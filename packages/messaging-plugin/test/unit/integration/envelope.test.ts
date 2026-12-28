@@ -243,7 +243,7 @@ describe('envelope guards found in review (PR #287)', () => {
     });
   }
 
-  it('names the kind of an aggregateVersion that is no number, and reads a refused promise', () => {
+  it('names the kind of an aggregateVersion that is no number', () => {
     const late = Promise.resolve(1);
     expect(() =>
       createEnvelope(runtime, guarded, { n: 1 }, { aggregateVersion: late } as never),

@@ -58,7 +58,7 @@ function checkIngressBehaviorEntry(
  * @param behavior - The entry
  * @param index - Its index in the declared list
  * @returns Nothing
- * @throws {TypeError} When the entry is no object with a `handle` method
+ * @throws {TypeError} When the entry has no `handle` method
  */
 function checkPipelineBehaviorEntry(behavior: unknown, index: number): void {
   // A function that carries a `handle` method works and stays accepted.
@@ -532,8 +532,9 @@ export function QueryHandler(type: string): SetuMethodDecorator {
  *   decorated handler
  * @returns A standard method decorator
  * @throws {TypeError} When a declared entry is neither a function nor an
- *   object with a `handle` method. The refusal happens when the decorator is
- *   applied.
+ *   object with a `handle` method. The refusal happens when
+ *   `@UseIngressBehaviors(...)` is called. A factory's result without a
+ *   `handle` method is refused during `start()`.
  */
 export function UseIngressBehaviors(
   ...behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[]
@@ -552,8 +553,8 @@ export function UseIngressBehaviors(
  *
  * @param behaviors - Behaviours to run around the decorated handler
  * @returns A standard method decorator
- * @throws {TypeError} When a declared entry is no object with a `handle`
- *   method. The refusal happens when the decorator is applied.
+ * @throws {TypeError} When a declared entry has no `handle` method. The
+ *   refusal happens when `@UsePipelineBehaviors(...)` is called.
  */
 export function UsePipelineBehaviors(
   ...behaviors: readonly IPipelineBehavior[]

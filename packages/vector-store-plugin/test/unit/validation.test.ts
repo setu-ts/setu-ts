@@ -3,7 +3,7 @@
  * is asserted by its error class and message, and every accepted value comes
  * back as a fresh copy the caller can no longer change.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   VectorDimensionError,
   VectorFilterError,
@@ -14,6 +14,7 @@ import type { VectorFieldType } from '@setu-ts/common';
 import { resolveCollections } from '../../src/services/collection-spec.ts';
 import { validateFilter } from '../../src/services/filter-validation.ts';
 import {
+  validateId,
   validateIds,
   validateRecords,
   validateScope,
@@ -119,6 +120,8 @@ describe('validateFilter', () => {
     [{ field: 'tag', op: 'in', value: 'a' }, '1 to 100 values'],
     [{ field: 'tag', op: 'in', value: Array.from({ length: 101 }, (_, i) => `v${i}`) }, '1 to 100'],
     [{ field: 'year', op: 'in', value: [1, Number.NaN] }, 'finite number'],
+    [{ field: 'year', op: 'in', value: [1, undefined] }, 'finite number; received undefined'],
+    [{ field: 'tag', op: 'in', value: [undefined] }, 'UTF-8 bytes; received undefined'],
     [{ field: 'tag', op: 'gt', value: 1 }, "'gt' needs a number field"],
     [{ and: [] }, 'at least one clause'],
     [{ and: { field: 'tag', op: 'eq', value: 'x' } }, 'at least one clause'],
@@ -346,5 +349,276 @@ describe('record validation', () => {
       'at most 1000',
     );
     expect(() => validateIds([''])).toThrow('record id');
+  });
+});
+
+describe('a refused value names its kind, and a refused promise is read', () => {
+  /** Runs `attempt` with a promise that fails 5 ms later, and reports what happened. */
+  async function refused(attempt: (late: never) => unknown): Promise<{
+    thrown: unknown;
+    unhandled: ReturnType<typeof vi.fn>;
+  }> {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    const late = new Promise((_resolve, reject) => {
+      setTimeout(() => reject(new Error('late')), 5);
+    }) as never;
+    try {
+      let thrown: unknown;
+      try {
+        await attempt(late);
+      } catch (error) {
+        thrown = error;
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      return { thrown, unhandled };
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  }
+
+  /** Expects `attempt` to refuse the late promise, naming it, with nothing left unhandled. */
+  async function expectRefused(attempt: (late: never) => unknown, message: string): Promise<void> {
+    const { thrown, unhandled } = await refused(attempt);
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain(message);
+    expect(unhandled).not.toHaveBeenCalled();
+  }
+
+  it('names the kind of a filter clause that is no object', () => {
+    // A promise is an object, so this refusal never fires for one; the kinds
+    // below are the values the clause check actually refuses.
+    expect(() => validateFilter(null, FIELDS)).toThrow(
+      'a filter clause must be an object; received null',
+    );
+    expect(() => validateFilter(['a'], FIELDS)).toThrow(
+      'a filter clause must be an object; received a list',
+    );
+    expect(() => validateFilter({ and: 7 } as never, FIELDS)).toThrow(
+      "an 'and' clause must hold at least one clause; received a number",
+    );
+  });
+
+  it("names the kind of an 'in' value that is no list, and reads every promise of a refused entry", async () => {
+    await expectRefused(
+      (late) => validateFilter({ field: 'tag', op: 'in', value: late } as never, FIELDS),
+      "'in' takes 1 to 100 values; received a promise",
+    );
+    await expectRefused(
+      (late) => validateFilter({ field: 'tag', op: 'in', value: ['a', late] } as never, FIELDS),
+      "'in' needs a non-empty string of at most 64 UTF-8 bytes; received a promise",
+    );
+  });
+
+  it.each<[string, (a: unknown, b: unknown) => unknown]>([
+    ['filter clauses', (a, b) => validateFilter({ and: [a, b] }, FIELDS)],
+    [
+      'filter values',
+      (a, b) =>
+        validateFilter({ and: [a, b].map((value) => ({ field: 'tag', op: 'eq', value })) }, FIELDS),
+    ],
+    [
+      'values after an unknown field',
+      (a, b) => validateFilter({ field: a, op: 'eq', value: b }, FIELDS),
+    ],
+    [
+      'record vectors',
+      (a, b) =>
+        validateRecords(
+          [a, b].map((vector) => ({ id: 'r', vector })),
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+    ],
+    [
+      'metadata after an undeclared key',
+      (a, b) =>
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], metadata: { other: a, tag: b } }],
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+    ],
+    [
+      'ids over the limit',
+      (a, b) => validateIds([a, b, ...Array.from({ length: 1000 }, () => 'x')]),
+    ],
+    ['records over the limit', (a, b) => validateRecords([a, b], 3, FIELDS, 1, 'upsert')],
+    [
+      'members of a class instance record',
+      (a, b) => {
+        class Row {
+          id = 'r';
+          vector = [a, b, 1];
+        }
+        return validateRecords([new Row()], 3, FIELDS, 500, 'upsert');
+      },
+    ],
+    [
+      'values of a class instance filter',
+      (a, b) => {
+        class Clause {
+          field = 'tag';
+          op = 'in';
+          value = [a, b];
+        }
+        return validateFilter({ and: [new Clause()] }, FIELDS);
+      },
+    ],
+  ])('reads every promise among refused %s', async (_label, run) => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    const late = (): Promise<never> =>
+      new Promise((_, reject) => setTimeout(() => reject(new Error('late')), 5));
+    try {
+      expect(() => run(late(), late())).toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('counts and copies the same entries of a list with its own iterator', () => {
+    class Listed extends Array<unknown> {
+      yielded: unknown[] = [];
+      override [Symbol.iterator](): ArrayIterator<unknown> {
+        return this.yielded[Symbol.iterator]();
+      }
+    }
+    const clause = { field: 'tag', op: 'eq', value: 'mine' };
+    const clauses = new Listed();
+    clauses.push(clause);
+    expect(validateFilter({ and: clauses }, FIELDS)).toEqual({ and: [clause] });
+
+    const ids = new Listed();
+    ids.push('a');
+    ids.yielded = Array.from({ length: 1001 }, () => 'b');
+    expect(validateIds(ids)).toEqual(['a']);
+
+    const row = { id: 'r', vector: [1, 0, 0] };
+    const records = new Listed();
+    records.push(row);
+    records.yielded = [row, { ...row, id: 's' }];
+    expect(validateRecords(records, 3, FIELDS, 1, 'upsert')).toHaveLength(1);
+
+    const vector = new Listed();
+    vector.push(1, 0, 0);
+    vector.yielded = [1, 0];
+    expect(validateVector(vector, 3)).toEqual([1, 0, 0]);
+  });
+
+  it('accepts a record that has a then method of its own', () => {
+    const record = { id: 'r', vector: [1, 0, 0], then: () => undefined };
+    expect(validateRecords([record], 3, FIELDS, 500, 'upsert')).toEqual([
+      { id: 'r', vector: [1, 0, 0], metadata: {} },
+    ]);
+  });
+
+  it('names the length of a list of the wrong length', () => {
+    expect(() => validateVector([1, 2], 3)).toThrow(
+      'a vector must have exactly 3 components; received a list of 2',
+    );
+    expect(() => validateFilter({ and: [] }, FIELDS)).toThrow('received a list of 0');
+  });
+
+  it('names the kind of a filter value of the wrong type', async () => {
+    await expectRefused(
+      (late) => validateFilter({ field: 'tag', op: 'eq', value: late } as never, FIELDS),
+      "'eq' needs a non-empty string of at most 64 UTF-8 bytes; received a promise",
+    );
+    await expectRefused(
+      (late) => validateFilter({ field: 'year', op: 'eq', value: late } as never, FIELDS),
+      "'eq' needs a finite number; received a promise",
+    );
+    await expectRefused(
+      (late) => validateFilter({ field: 'public', op: 'eq', value: late } as never, FIELDS),
+      "'eq' needs a boolean; received a promise",
+    );
+  });
+
+  it('names the kind of a scope or id that is no text', async () => {
+    await expectRefused(
+      (late) => validateScope(late),
+      'must be a non-empty, well-formed string of at most 64 UTF-8 bytes; received a promise',
+    );
+    await expectRefused(
+      (late) => validateId(late, 'record id'),
+      'a record id must be a non-empty, well-formed string of at most 256 UTF-8 bytes; received a promise',
+    );
+  });
+
+  it('names the kind of a vector that is no list, and reads every promise among refused components', async () => {
+    await expectRefused(
+      (late) => validateVector(late, 3),
+      'a vector must have exactly 3 components; received a promise',
+    );
+    await expectRefused(
+      (late) => validateVector([1, late, 0] as never, 3),
+      'every vector component must be a finite number; received a promise',
+    );
+  });
+
+  it('names the kind of refused records, ids and content', async () => {
+    await expectRefused(
+      (late) => validateRecords(late, 3, FIELDS, 500, 'upsert'),
+      'an upsert takes at most 500 records; received a promise',
+    );
+    await expectRefused(
+      (late) => validateRecords([late] as never, 3, FIELDS, 500, 'upsert'),
+      'each record must be an object; received a promise',
+    );
+    await expectRefused(
+      (late) => validateIds(late),
+      'delete takes an array of at most 1000 ids; received a promise',
+    );
+    await expectRefused(
+      (late) => validateIds(['a', late] as never),
+      'a record id must be a non-empty, well-formed string of at most 256 UTF-8 bytes; received a promise',
+    );
+    await expectRefused(
+      (late) =>
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], content: late }] as never,
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+      'record content must be a well-formed string of at most 8192 UTF-8 bytes; received a promise',
+    );
+  });
+
+  it('names the kind of refused metadata, and reads every promise among its values', async () => {
+    // A promise metadata object is an object with no own keys, so it is
+    // accepted as empty; the refused values below are the metadata VALUES.
+    await expectRefused(
+      (late) =>
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], metadata: { tag: late } }] as never,
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+      "record metadata 'tag' must be a non-empty string of at most 64 UTF-8 bytes; received a promise",
+    );
+    await expectRefused(
+      (late) =>
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], metadata: { year: late, tag: 7 } }] as never,
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+      "record metadata 'year' must be a finite number; received a promise",
+    );
   });
 });

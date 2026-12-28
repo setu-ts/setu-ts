@@ -1,5 +1,5 @@
 /** Validated MCP options and declarations. @module */
-import { describeValueKind } from '@setu-ts/common';
+import { describeValueKind, observeRefusedInput } from '@setu-ts/common';
 import { McpPluginConfigurationError } from './errors.ts';
 import { VERSION } from './version.ts';
 
@@ -78,7 +78,7 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
   if (path.length > 1 && path.endsWith('/')) fail('MCP path must not end with a slash.');
   const declarations = options.tools === undefined ? [] : options.tools;
   if (!Array.isArray(declarations)) {
-    fail(`MCP tools must be an array; received ${describeValueKind(options.tools)}.`);
+    fail(`MCP tools must be an array; received ${describeValueKind(declarations)}.`);
   }
   const names = new Set<string>();
   const tools = declarations.map((tool) => {
@@ -94,9 +94,10 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
       !/^[A-Za-z0-9_.-]{1,64}$/.test(tool.name)
     ) {
       // One entry is named; the promises among all of them are observed.
-      declarations.forEach(describeValueKind);
+      observeRefusedInput(declarations);
+      const kind = describeValueKind(tool);
       refuse(
-        `Invalid MCP tool name; received ${describeValueKind(isRecord(tool) ? tool.name : tool)}.`,
+        `Invalid MCP tool name; received ${kind === 'an object' ? describeValueKind(tool.name) : kind}.`,
       );
     }
     const description: unknown = tool.description;
@@ -148,7 +149,7 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
     fail(`Invalid MCP timeoutMs; received ${describeValueKind(timeoutMs)}.`);
   const allowedOrigins = options.allowedOrigins === undefined ? [] : options.allowedOrigins;
   if (!Array.isArray(allowedOrigins)) {
-    fail(`Invalid MCP allowedOrigins; received ${describeValueKind(options.allowedOrigins)}.`);
+    fail(`Invalid MCP allowedOrigins; received ${describeValueKind(allowedOrigins)}.`);
   }
   for (const origin of allowedOrigins) {
     try {
@@ -161,7 +162,7 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
         fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
     } catch {
       // One entry is named; the promises among all of them are observed.
-      allowedOrigins.forEach(describeValueKind);
+      observeRefusedInput(allowedOrigins);
       fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
     }
   }

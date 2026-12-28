@@ -250,7 +250,9 @@ WebSocketPlugin({ allowedOrigins: ['https://app.example.com', 'http://localhost:
 
 `WebSocketRouteOptions.guards` is route-scoped: guards run in declared order before the matched
 route's handshake, and the first `{ status }` refusal wins. It is separate from the plugin-level
-frame `behaviors` arm; no route-level behaviour arm exists.
+frame `behaviors` arm; no route-level behaviour arm exists. A `behaviors` entry without a `handle`
+method is refused with a `TypeError` naming its index: a declared one by `WebSocketPlugin(...)`, a
+factory's result during `start()`.
 
 Configuring one or more behaviours makes frame dispatch promise-mediated, so a synchronous
 `onMessage` runs after a microtask. With no behaviours configured, dispatch remains the direct,

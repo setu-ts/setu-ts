@@ -159,7 +159,7 @@ describe('DurableObjectLock TTL refusal (V13-204)', () => {
     },
   );
 
-  it('names the kind of a ttlMs that is no number, and reads a refused promise', async () => {
+  it('names the kind of a ttlMs that is no number', async () => {
     const lock = new DurableObjectLock(new FakeDurableObjectNamespace('lock'), {
       runtime: fakeRuntime(),
     });

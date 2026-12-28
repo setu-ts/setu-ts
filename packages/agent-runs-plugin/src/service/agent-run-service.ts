@@ -5,6 +5,7 @@ import {
   AgentRunStateError,
   callbackAnswers,
   observeCallback,
+  observeRefusedInput,
 } from '@setu-ts/common';
 import type { CallbackAnswers } from '@setu-ts/common';
 import type {
@@ -218,8 +219,13 @@ export class AgentRunService implements IAgentRunService {
   ): Promise<{ runId: string }> {
     const definition = this.deps.definitions.get(name);
     if (!definition || this.#closed) throw new AgentRunDefinitionError();
-    if (!input || !Array.isArray(input.messages)) throw new AgentRunStateError();
-    const encoded = JSON.stringify(input.messages);
+    const messages: unknown = input?.messages;
+    if (!Array.isArray(messages)) {
+      // Clients see this error, so its text says nothing about the value.
+      observeRefusedInput([input, messages]);
+      throw new AgentRunStateError();
+    }
+    const encoded = JSON.stringify(messages);
     if (new TextEncoder().encode(encoded).length > this.deps.options.maxInputBytes)
       throw new AgentRunStateError(413);
     const now = this.deps.runtime.now();
@@ -230,7 +236,7 @@ export class AgentRunService implements IAgentRunService {
       definition: definition.name,
       version: definition.version,
       status: 'running',
-      input: inputMessages(input.messages),
+      input: inputMessages(messages),
       leaseOwner: '',
       leaseVersion: 0,
       leaseUntil: 0,

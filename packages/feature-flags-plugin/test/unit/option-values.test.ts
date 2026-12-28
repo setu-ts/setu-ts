@@ -352,7 +352,7 @@ function recordingLogger(): ILogger & { readonly warn: ReturnType<typeof vi.fn> 
 }
 
 describe('stored definitions', () => {
-  it('names the first unwanted entry of a list, and reads a refused promise', () => {
+  it('names the kind of the first unwanted entry of a list', () => {
     const late = Promise.resolve('user-2');
     expect(
       () =>

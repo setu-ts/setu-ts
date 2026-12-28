@@ -27,7 +27,7 @@ import type {
 /** Every refusal names the package directory. */
 const checks = optionChecks('http-security-plugin');
 
-/** Shows a refused number as itself, and every other value as its kind. */
+/** Shows refused text and numbers as themselves, and every other value as its kind. */
 function shown(value: unknown): string {
   return typeof value === 'string' || typeof value === 'number'
     ? String(value)

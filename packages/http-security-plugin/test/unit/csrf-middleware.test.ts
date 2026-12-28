@@ -88,14 +88,20 @@ describe('opaque Origin under no-referrer (M119c)', () => {
     });
   }
 
-  it.each(['false', 0, null, {}])(
-    'refuses a non-boolean acceptNullOriginSameOrigin (%j) when built',
-    (value) => {
-      expect(() =>
-        csrfMiddleware({ acceptNullOriginSameOrigin: value as unknown as boolean }),
-      ).toThrow(new TypeError('csrfMiddleware: acceptNullOriginSameOrigin must be a boolean.'));
-    },
-  );
+  it.each([
+    ['false', 'a string'],
+    [0, 'a number'],
+    [null, 'null'],
+    [{}, 'an object'],
+  ])('refuses a non-boolean acceptNullOriginSameOrigin (%j) when built', (value, kind) => {
+    expect(() =>
+      csrfMiddleware({ acceptNullOriginSameOrigin: value as unknown as boolean }),
+    ).toThrow(
+      new TypeError(
+        `csrfMiddleware: acceptNullOriginSameOrigin must be a boolean; received ${kind}.`,
+      ),
+    );
+  });
 
   it('combines duplicated Fetch Metadata header lines and refuses them', async () => {
     const { ctx, response } = createFakeContext({

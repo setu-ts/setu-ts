@@ -4,6 +4,7 @@ import {
   callbackAnswers,
   describeValueKind,
   observeCallback,
+  observeRefusedInput,
   optionChecks,
 } from '../../src/checks.ts';
 import type { OptionChecks } from '../../src/checks.ts';
@@ -112,6 +113,93 @@ describe('optionChecks', () => {
     expect(checks.object('options', tagged)).toBe(tagged);
     const namespace: object = await import('../fixtures/odd-values.ts');
     expect(checks.object('options', namespace)).toBe(namespace);
+  });
+
+  it('reads the failures of every promise inside a refused value', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    const late = (): Promise<never> =>
+      new Promise((_, reject) => setTimeout(() => reject(new Error('late')), 5));
+    const getter = vi.fn(() => 1);
+    try {
+      const looped: Record<string, unknown> = { inner: [late(), { deep: [late()] }] };
+      looped['self'] = looped;
+      Object.defineProperty(looped, 'read', { enumerable: true, get: getter });
+      observeRefusedInput(late());
+      observeRefusedInput(looped);
+      observeRefusedInput(Object.assign(Object.create(null) as object, { member: late() }));
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      observeRefusedInput([proxy, null, 'text', late()]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(getter).not.toHaveBeenCalled();
+
+      class Holder {
+        member = late();
+      }
+      observeRefusedInput(new Holder());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toHaveBeenCalledOnce();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('reads a bounded number of entries, and tests only possible promises', () => {
+    const then = vi.spyOn(Promise.prototype, 'then');
+    try {
+      observeRefusedInput([[], {}, 'text', [{}]]);
+      expect(then).not.toHaveBeenCalled();
+      // The entry the refusal names is tested once, to describe its kind.
+      expect(() => checks.textList('names', [{}, {}, {}])).toThrow(TypeError);
+      expect(then).toHaveBeenCalledTimes(1);
+    } finally {
+      then.mockRestore();
+    }
+    const read = vi.fn();
+    const list = new Proxy([] as unknown[], {
+      getOwnPropertyDescriptor: (target, key) => {
+        read();
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    list.length = 300_000;
+    read.mockClear();
+    observeRefusedInput(list);
+    expect(read).toHaveBeenCalledTimes(100_000);
+  });
+
+  it('reads plain objects before long lists', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      observeRefusedInput(
+        Array.from({ length: 100 }, () => ({
+          numbers: Array.from({ length: 2000 }, () => 0),
+          data: { late: Promise.reject(new Error('late')) },
+        })),
+      );
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('accepts an instance of a class that extends a built-in value', () => {
+    class Store extends Map<string, string> {}
+    class Entries extends Set<string> {}
+    class Failure extends Error {}
+    for (const instance of [new Store(), new Entries(), new Failure('x')]) {
+      expect(checks.required.object('store', instance)).toBe(instance);
+    }
+    class Items extends Array<string> {}
+    for (const builtIn of [new Map(), new Set(), new TypeError('x'), new Items()]) {
+      expect(() => checks.object('store', builtIn)).toThrow(TypeError);
+    }
   });
 
   it('requires an options object without a callable then method', () => {

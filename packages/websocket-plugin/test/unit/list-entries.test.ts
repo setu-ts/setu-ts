@@ -81,7 +81,7 @@ async function until(predicate: () => boolean, description: string): Promise<voi
 
 /** Observes the plugin-level chain around one delivered frame. */
 async function deliverFrame(
-  behaviors: WebSocketPluginOptions['behaviors'],
+  options: { readonly behaviors?: WebSocketPluginOptions['behaviors'] | undefined },
   onMessage: (data: string) => void,
 ): Promise<void> {
   const recorder: { router: WebSocketUpgradeRouter | null } = { router: null };
@@ -92,7 +92,7 @@ async function deliverFrame(
       adapterPlugin(recorder),
       WebSocketPlugin({
         scalingNotice: false,
-        ...(behaviors === undefined ? {} : { behaviors }),
+        ...(options as Pick<WebSocketPluginOptions, 'behaviors'>),
         routes: [
           {
             path: '/ws',
@@ -225,21 +225,23 @@ describe('WebSocketPlugin behavior entries that keep working', () => {
       }
     }
     await deliverFrame(
-      [
-        new Stamped('instance'),
-        () => ({
-          handle: (_ctx: IngressContext, next: () => Promise<void>): void => {
-            seen.push('factory');
-            void next();
+      {
+        behaviors: [
+          new Stamped('instance'),
+          () => ({
+            handle: (_ctx: IngressContext, next: () => Promise<void>): void => {
+              seen.push('factory');
+              void next();
+            },
+          }),
+          {
+            handle: (_ctx: IngressContext, next: () => Promise<void>): void => {
+              seen.push('plain');
+              void next();
+            },
           },
-        }),
-        {
-          handle: (_ctx: IngressContext, next: () => Promise<void>): void => {
-            seen.push('plain');
-            void next();
-          },
-        },
-      ],
+        ],
+      },
       () => {
         // The frame reached the handler after every behaviour ran.
       },
@@ -248,12 +250,12 @@ describe('WebSocketPlugin behavior entries that keep working', () => {
   });
 
   it.each([
-    { label: 'an empty list', behaviors: [] as WebSocketPluginOptions['behaviors'] },
-    { label: 'the option left out', behaviors: undefined },
-    { label: 'the option as undefined', behaviors: undefined },
-  ])('delivers the frame with $label', async ({ behaviors }) => {
+    { label: 'an empty list', options: { behaviors: [] } },
+    { label: 'the option left out', options: {} },
+    { label: 'the option as undefined', options: { behaviors: undefined } },
+  ])('delivers the frame with $label', async ({ options }) => {
     const received: string[] = [];
-    await deliverFrame(behaviors, (data) => {
+    await deliverFrame(options, (data) => {
       received.push(data);
     });
     expect(received).toEqual(['frame']);

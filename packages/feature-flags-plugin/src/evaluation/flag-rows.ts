@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { describeValueKind, optionChecks } from '@setu-ts/common';
+import { describeValueKind, observeRefusedInput, optionChecks } from '@setu-ts/common';
 import type { FlagDefinition } from '../interfaces/index.ts';
 
 /** Every refusal names the package directory. */
@@ -22,7 +22,7 @@ function readIds(location: string, value: unknown): readonly string[] | undefine
     const ids: readonly unknown[] = Array.from(value as readonly unknown[]);
     if (ids.every((id): id is string => typeof id === 'string')) return Object.freeze(ids);
     // One entry is named; the promises among all of them are observed.
-    ids.forEach(describeValueKind);
+    observeRefusedInput(ids);
     const atFault = ids.find((id) => typeof id !== 'string');
     throw new TypeError(
       `feature-flags-plugin: '${location}' must be a list of strings; received a list holding ` +

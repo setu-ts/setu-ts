@@ -9,6 +9,7 @@ import {
   createCachedProbe,
   describeError,
   describeValueKind,
+  observeRefusedInput,
   type ILogger,
   type IMailer,
   type MailEnvelope,
@@ -105,13 +106,20 @@ const MAX_ENVELOPE_LIST_LENGTH = 1000;
  * @throws {TypeError} When the list or an attachment is invalid
  */
 function resolveAttachments(value: unknown): ResolvedAttachment[] {
-  if (!Array.isArray(value)) throw new TypeError('Mail attachments must be an array');
+  if (!Array.isArray(value)) {
+    throw new TypeError(`Mail attachments must be an array; received ${describeValueKind(value)}`);
+  }
   return value.map((attachment: unknown, index): ResolvedAttachment => {
-    const refuse = (field: string): never => {
-      throw new TypeError(`Mail attachment ${index}: invalid ${field}`);
+    const refuse = (field: string, received: unknown): never => {
+      observeRefusedInput(value);
+      const kind = describeValueKind(attachment);
+      throw new TypeError(
+        `Mail attachment ${index}: invalid ${field}; received ` +
+          (kind === 'an object' ? describeValueKind(received) : kind),
+      );
     };
     if (attachment === null || typeof attachment !== 'object' || Array.isArray(attachment))
-      refuse('attachment');
+      refuse('attachment', attachment);
     const { filename, content, contentType, contentId } = attachment as Record<string, unknown>;
     if (
       typeof filename !== 'string' ||
@@ -124,15 +132,15 @@ function resolveAttachments(value: unknown): ResolvedAttachment[] {
         return code < 0x20 || (code >= 0x7f && code <= 0x9f);
       })
     )
-      refuse('filename');
-    if (!(content instanceof Uint8Array) && typeof content !== 'string') refuse('content');
+      refuse('filename', filename);
+    if (!(content instanceof Uint8Array) && typeof content !== 'string') refuse('content', content);
     if (
       contentType !== undefined &&
       (typeof contentType !== 'string' ||
         !CONTENT_TYPE.test(contentType) ||
         COMPOSITE_TYPE.test(contentType))
     )
-      refuse('contentType');
+      refuse('contentType', contentType);
     if (
       contentId !== undefined &&
       (typeof contentId !== 'string' ||
@@ -140,7 +148,7 @@ function resolveAttachments(value: unknown): ResolvedAttachment[] {
         contentId.length > 255 ||
         !CONTENT_ID.test(contentId))
     )
-      refuse('contentId');
+      refuse('contentId', contentId);
     return {
       filename: filename as string,
       content:
@@ -233,8 +241,9 @@ export class MailService implements IMailer {
    * @param templates - The template engine (built from plugin options)
    * @param options - Default sender, interceptors, the event sink and the
    *   sink-failure logger
-   * @throws {TypeError} When `defaultFrom` is not text, an `interceptors`
-   *   entry is no function, or a present `onEvent` is no function
+   * @throws {TypeError} When `defaultFrom` is not non-empty text with clean
+   *   edges, `interceptors` is not a list of functions, or a present
+   *   `onEvent` is no function
    */
   constructor(provider: MailProvider, templates: TemplateEngine, options?: MailServiceOptions) {
     this.#provider = provider;
@@ -242,8 +251,8 @@ export class MailService implements IMailer {
     this.#defaultFrom = checks.text('defaultFrom', options?.defaultFrom);
     this.#probe = buildProbe(provider, options?.probeTiming);
     // Checked at construction, so a directly built service refuses an
-    // interceptor or sink that can never run instead of failing at the first
-    // send. (`MailPlugin` validates its own `interceptors` option with its
+    // interceptor or sink that can never run, instead of failing at the first
+    // send or losing every event. (`MailPlugin` validates its own `interceptors` option with its
     // own messages before it builds this service.)
     this.#interceptors = checks.functionList('interceptors', options?.interceptors) ?? [];
     this.#onEvent = checks.func('onEvent', options?.onEvent);
@@ -367,7 +376,19 @@ export class MailService implements IMailer {
    *   an attachment is invalid
    */
   #resolve(message: MailMessage): OutgoingMail {
+    const read: unknown[] = [];
+    try {
+      return this.#checked(message, read);
+    } catch (refusal) {
+      observeRefusedInput(read);
+      throw refusal;
+    }
+  }
+
+  /** `#resolve`'s checks. Adds what it reads to `read`, for a refusal. */
+  #checked(message: MailMessage, read: unknown[]): OutgoingMail {
     const from: unknown = message.from ?? this.#defaultFrom;
+    read.push(from);
     if (from === undefined) {
       throw new Error('MailMessage requires a "from" address or a configured default');
     }
@@ -378,6 +399,7 @@ export class MailService implements IMailer {
     }
     if (from.trim() === '') throw new TypeError('Mail from must not be blank');
     const { attachments, ...envelope } = message;
+    read.push(attachments, envelope);
     // An absent subject stays allowed (the provider decides); a present one
     // must be the text every provider and envelope show.
     const subject: unknown = envelope.subject;
@@ -415,8 +437,6 @@ export class MailService implements IMailer {
     for (const field of ['to', 'cc', 'bcc'] as const) {
       const list: unknown = lists[field];
       if (Array.isArray(list) && list.some((entry: unknown) => typeof entry !== 'string')) {
-        // One entry is named; the promises among all of them are observed.
-        list.forEach(describeValueKind);
         const atFault = list.find((entry: unknown) => typeof entry !== 'string');
         throw new TypeError(
           `Mail ${field} entries must be strings; received ${describeValueKind(atFault)}`,

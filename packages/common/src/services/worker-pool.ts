@@ -11,6 +11,8 @@
  * @module
  */
 
+import { describeValueKind, observeRefusedInput } from '../checks.ts';
+
 /**
  * Options for one {@linkcode IWorkerPool.run} call.
  *
@@ -76,23 +78,30 @@ const DETACHED_GETTER: (() => unknown) | undefined = Object.getOwnPropertyDescri
  * ```typescript
  * import { assertTransferList } from '@setu-ts/common';
  *
- * // Throws RangeError: transfer[1] must be an ArrayBuffer
+ * // Throws RangeError: transfer[1] must be an ArrayBuffer; received a string
  * assertTransferList([new ArrayBuffer(4), 'nope'], 'transfer');
  * ```
  * @since 0.14.0
  */
 export function assertTransferList(list: unknown, label: string): readonly ArrayBuffer[] {
   if (!Array.isArray(list)) {
-    throw new RangeError(`${label} must be an array of ArrayBuffer`);
+    throw new RangeError(
+      `${label} must be an array of ArrayBuffer; received ${describeValueKind(list)}`,
+    );
   }
   const seen = new Set<ArrayBuffer>();
   const validated: ArrayBuffer[] = [];
   for (let index = 0; index < list.length; index++) {
     const buffer: unknown = list[index];
     if (!(buffer instanceof ArrayBuffer)) {
-      throw new RangeError(`${label}[${index}] must be an ArrayBuffer`);
+      // One entry is named; the promises among all of them are observed.
+      observeRefusedInput(list);
+      throw new RangeError(
+        `${label}[${index}] must be an ArrayBuffer; received ${describeValueKind(buffer)}`,
+      );
     }
     if (seen.has(buffer)) {
+      observeRefusedInput(list);
       throw new RangeError(
         `${label}[${index}] duplicates an earlier entry; a buffer may be listed only once`,
       );

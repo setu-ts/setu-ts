@@ -5,7 +5,13 @@
  *
  * @module
  */
-import { VectorDimensionError, VectorRecordError, VectorScopeInvalidError } from '@setu-ts/common';
+import {
+  VectorDimensionError,
+  VectorRecordError,
+  VectorScopeInvalidError,
+  describeValueKind,
+  observeRefusedInput,
+} from '@setu-ts/common';
 import type { VectorFieldType, VectorMetadataValue, VectorRecord } from '@setu-ts/common';
 import {
   MAX_CONTENT_BYTES,
@@ -14,6 +20,8 @@ import {
   MAX_SCOPE_BYTES,
   MAX_STRING_VALUE_BYTES,
   isBoundedString,
+  listKind,
+  readList,
   utf8Bytes,
   MAX_FLOAT32,
   shownName,
@@ -29,7 +37,7 @@ import {
 export function validateScope(scope: unknown): string {
   if (!isBoundedString(scope, MAX_SCOPE_BYTES)) {
     throw new VectorScopeInvalidError(
-      `a vector-store scope must be a non-empty, well-formed string of at most ${MAX_SCOPE_BYTES} UTF-8 bytes`,
+      `a vector-store scope must be a non-empty, well-formed string of at most ${MAX_SCOPE_BYTES} UTF-8 bytes; received ${describeValueKind(scope)}`,
     );
   }
   return scope;
@@ -46,7 +54,7 @@ export function validateScope(scope: unknown): string {
 export function validateId(id: unknown, label: string): string {
   if (!isBoundedString(id, MAX_ID_BYTES)) {
     throw new VectorRecordError(
-      `a ${label} must be a non-empty, well-formed string of at most ${MAX_ID_BYTES} UTF-8 bytes`,
+      `a ${label} must be a non-empty, well-formed string of at most ${MAX_ID_BYTES} UTF-8 bytes; received ${describeValueKind(id)}`,
     );
   }
   return id;
@@ -62,13 +70,19 @@ export function validateId(id: unknown, label: string): string {
  */
 export function validateVector(vector: unknown, dimensions: number): number[] {
   if (!Array.isArray(vector) || vector.length !== dimensions) {
-    throw new VectorDimensionError(`a vector must have exactly ${dimensions} components`);
+    throw new VectorDimensionError(
+      `a vector must have exactly ${dimensions} components; received ${listKind(vector)}`,
+    );
   }
   const copy: number[] = [];
   let squares = 0;
-  for (const component of vector as unknown[]) {
+  // By index: the entries checked are the entries counted, whatever iterator the list has.
+  for (let index = 0; index < dimensions; index += 1) {
+    const component: unknown = vector[index];
     if (typeof component !== 'number' || !Number.isFinite(component)) {
-      throw new VectorDimensionError('every vector component must be a finite number');
+      throw new VectorDimensionError(
+        `every vector component must be a finite number; received ${describeValueKind(component)}`,
+      );
     }
     if (Math.abs(component) > MAX_FLOAT32) {
       throw new VectorDimensionError('every vector component must be within the float32 range');
@@ -95,10 +109,22 @@ export function validateVector(vector: unknown, dimensions: number): number[] {
  * @throws {VectorRecordError} When not an array, too long, or any id is invalid
  */
 export function validateIds(ids: unknown): string[] {
-  if (!Array.isArray(ids) || ids.length > MAX_IDS_PER_CALL) {
-    throw new VectorRecordError(`delete takes an array of at most ${MAX_IDS_PER_CALL} ids`);
+  try {
+    return checkIds(ids);
+  } catch (refusal) {
+    observeRefusedInput(ids);
+    throw refusal;
   }
-  return (ids as unknown[]).map((id) => validateId(id, 'record id'));
+}
+
+function checkIds(ids: unknown): string[] {
+  const list = readList(ids, MAX_IDS_PER_CALL);
+  if (list === undefined) {
+    throw new VectorRecordError(
+      `delete takes an array of at most ${MAX_IDS_PER_CALL} ids; received ${listKind(ids)}`,
+    );
+  }
+  return list.map((id) => validateId(id, 'record id'));
 }
 
 /**
@@ -120,12 +146,28 @@ export function validateRecords(
   max: number,
   operation: 'upsert' | 'replaceSource',
 ): VectorRecord[] {
-  if (!Array.isArray(records) || records.length > max) {
+  try {
+    return checkRecords(records, dimensions, fields, max, operation);
+  } catch (refusal) {
+    observeRefusedInput(records);
+    throw refusal;
+  }
+}
+
+function checkRecords(
+  records: unknown,
+  dimensions: number,
+  fields: ReadonlyMap<string, VectorFieldType>,
+  max: number,
+  operation: 'upsert' | 'replaceSource',
+): VectorRecord[] {
+  const list = readList(records, max);
+  if (list === undefined) {
     throw new VectorRecordError(
-      `${operation === 'upsert' ? 'an upsert' : 'a replaceSource call'} takes at most ${max} records`,
+      `${operation === 'upsert' ? 'an upsert' : 'a replaceSource call'} takes at most ${max} records; received ${listKind(records)}`,
     );
   }
-  const valid = (records as unknown[]).map((record) => validateRecord(record, dimensions, fields));
+  const valid = list.map((record) => validateRecord(record, dimensions, fields));
   // One write must not name an id twice: adapters disagree on it (PostgreSQL
   // refuses an upsert that touches a key twice; others keep the last copy).
   const ids = new Set<string>();
@@ -143,15 +185,41 @@ function validateRecord(
   dimensions: number,
   fields: ReadonlyMap<string, VectorFieldType>,
 ): VectorRecord {
-  if (record === null || typeof record !== 'object' || Array.isArray(record)) {
-    throw new VectorRecordError('each record must be an object');
-  }
   const source = record as Record<string, unknown>;
-  const id = validateId(own(source, 'id'), 'record id');
-  const vector = validateVector(own(source, 'vector'), dimensions);
-  const sourceId = own(source, 'sourceId');
-  const content = own(source, 'content');
-  const metadata = own(source, 'metadata');
+  // A promise has no id, so a record with one is never taken for a promise.
+  if (
+    record === null ||
+    typeof record !== 'object' ||
+    Array.isArray(record) ||
+    (!Object.hasOwn(source, 'id') && describeValueKind(record) === 'a promise')
+  ) {
+    throw new VectorRecordError(
+      `each record must be an object; received ${describeValueKind(record)}`,
+    );
+  }
+  const read = {
+    id: own(source, 'id'),
+    vector: own(source, 'vector'),
+    sourceId: own(source, 'sourceId'),
+    content: own(source, 'content'),
+    metadata: own(source, 'metadata'),
+  };
+  try {
+    return checkRecord(read, dimensions, fields);
+  } catch (refusal) {
+    observeRefusedInput(read);
+    throw refusal;
+  }
+}
+
+function checkRecord(
+  read: Readonly<Record<'id' | 'vector' | 'sourceId' | 'content' | 'metadata', unknown>>,
+  dimensions: number,
+  fields: ReadonlyMap<string, VectorFieldType>,
+): VectorRecord {
+  const { sourceId, content, metadata } = read;
+  const id = validateId(read.id, 'record id');
+  const vector = validateVector(read.vector, dimensions);
   if (
     content !== undefined &&
     (typeof content !== 'string' ||
@@ -159,7 +227,7 @@ function validateRecord(
       utf8Bytes(content) > MAX_CONTENT_BYTES)
   ) {
     throw new VectorRecordError(
-      `record content must be a well-formed string of at most ${MAX_CONTENT_BYTES} UTF-8 bytes`,
+      `record content must be a well-formed string of at most ${MAX_CONTENT_BYTES} UTF-8 bytes; received ${describeValueKind(content)}`,
     );
   }
   return {
@@ -178,16 +246,21 @@ function validateMetadata(
   const copy: Record<string, VectorMetadataValue> = {};
   if (metadata === undefined) return copy;
   if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
-    throw new VectorRecordError('record metadata must be an object');
+    throw new VectorRecordError(
+      `record metadata must be an object; received ${describeValueKind(metadata)}`,
+    );
   }
-  for (const key of Object.keys(metadata)) {
-    const type = fields.get(key);
-    if (type === undefined) {
-      throw new VectorRecordError(
-        `record metadata key '${shownName(key)}' is not declared filterable`,
-      );
-    }
-    const value = (metadata as Record<string, unknown>)[key];
+  const keys = Object.keys(metadata);
+  const undeclared = keys.find((key) => !fields.has(key));
+  if (undeclared !== undefined) {
+    throw new VectorRecordError(
+      `record metadata key '${shownName(undeclared)}' is not declared filterable`,
+    );
+  }
+  const values = keys.map((key) => (metadata as Record<string, unknown>)[key]);
+  for (const [index, key] of keys.entries()) {
+    const type = fields.get(key)!;
+    const value = values[index];
     const valid =
       type === 'string'
         ? isBoundedString(value, MAX_STRING_VALUE_BYTES)
@@ -195,8 +268,9 @@ function validateMetadata(
           ? typeof value === 'number' && Number.isFinite(value)
           : typeof value === 'boolean';
     if (!valid) {
+      observeRefusedInput(values);
       throw new VectorRecordError(
-        `record metadata '${key}' must be a ${type === 'string' ? `non-empty string of at most ${MAX_STRING_VALUE_BYTES} UTF-8 bytes` : type === 'number' ? 'finite number' : 'boolean'}`,
+        `record metadata '${key}' must be a ${type === 'string' ? `non-empty string of at most ${MAX_STRING_VALUE_BYTES} UTF-8 bytes` : type === 'number' ? 'finite number' : 'boolean'}; received ${describeValueKind(value)}`,
       );
     }
     // Declared field names cannot be `__proto__` (the grammar requires a

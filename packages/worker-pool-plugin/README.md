@@ -197,7 +197,7 @@ import { assertTransferList } from '@setu-ts/common';
 // before queueing, and transferable() with it (label `transferable() buffers`)
 // at wrap time — one implementation, two labels:
 assertTransferList([new ArrayBuffer(4), 'nope'], 'transfer');
-// Throws RangeError: transfer[1] must be an ArrayBuffer
+// Throws RangeError: transfer[1] must be an ArrayBuffer; received a string
 ```
 
 On the worker side a task returns `transferable(result, buffers)` from `@setu-ts/runtime/worker` to

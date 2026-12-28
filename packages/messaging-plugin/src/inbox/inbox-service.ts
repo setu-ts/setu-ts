@@ -21,6 +21,7 @@ import type {
 } from '@setu-ts/common';
 import {
   INBOX_RECORD_KIND,
+  describeValueKind,
   publishIdProblem,
   resolveProbeTiming,
   withDeadline,
@@ -374,7 +375,7 @@ export class InboxService implements IInbox {
   async parked(limit: number = DEFAULT_PARKED_LIMIT): Promise<readonly ParkedInboxEntry[]> {
     if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PARKED_LIMIT) {
       throw new RangeError(
-        `inbox: parked() limit must be an integer between 1 and ${MAX_PARKED_LIMIT}`,
+        `inbox: parked() limit must be an integer between 1 and ${MAX_PARKED_LIMIT}; received ${describeValueKind(limit)}`,
       );
     }
     const store = this.#active();

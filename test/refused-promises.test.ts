@@ -1,21 +1,19 @@
 /**
- * Every place that refuses a value names the kind it refused, and a refused
- * promise's later failure is read there, so it is never reported as unhandled.
+ * The places below refuse a value by naming its kind, and read a refused
+ * promise's later failure, so it is never reported as unhandled.
  *
  * Each row drives the place through its package's public surface with a
- * promise that fails 5 ms later in the one wrong option. Two places are
- * reached only inside their own package's unit tests instead, because no
- * public call reaches them with an unvalidated value: the principal member
- * kind in `auth-plugin` (`test/unit/principal-values.test.ts`) and the Qdrant
- * filter operator in `vector-store-plugin`
- * (`test/unit/qdrant-store.test.ts`). The `sdk` rows keep their texts exactly
- * as they are (a request error never says what was received); the value is
- * only read for its kind.
+ * promise that fails 5 ms later in the one wrong option. The `sdk` rows keep
+ * a text that names no kind (a request error never says what was received);
+ * the value is only read for its kind. A place that no public call reaches
+ * with an unchecked value has its case in its own package's unit tests.
  *
  * @module
  */
 import { expect, it, vi } from 'vitest';
 import {
+  assertStorageKey,
+  assertTransferList,
   checkMessageHandler,
   checkMessageTopic,
   checkSerializedMessage,
@@ -30,7 +28,13 @@ import {
   type IRuntimeServices,
   type StatResult,
 } from '@setu-ts/common';
-import { AuthPlugin, PasswordHasher, requireScopes } from '@setu-ts/auth-plugin';
+import {
+  AuthPlugin,
+  MemoryAccessTokenRevocationStore,
+  PasswordHasher,
+  requireAuth,
+  requireScopes,
+} from '@setu-ts/auth-plugin';
 import { DurableObjectLock, WorkersBroker } from '@setu-ts/cloudflare-plugin';
 import { CommandBus } from '@setu-ts/cqrs-plugin';
 import {
@@ -40,13 +44,14 @@ import {
   type DataSource,
 } from '@setu-ts/database-plugin';
 import { ConfigProvider } from '@setu-ts/feature-flags-plugin';
+import { grpcClientProvider } from '@setu-ts/grpc-plugin';
 import {
   csrfMiddleware,
   ipSecurityMiddleware,
   requestSizeMiddleware,
 } from '@setu-ts/http-security-plugin';
 import { idempotent, idempotentIngress, IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
-import { MailService, TemplateEngine } from '@setu-ts/mail-plugin';
+import { MailPlugin, MailService, TemplateEngine } from '@setu-ts/mail-plugin';
 import { McpPlugin, type McpPluginOptions, type McpToolDeclaration } from '@setu-ts/mcp-plugin';
 import { defineIntegrationEvent, publishIntegrationEvent } from '@setu-ts/messaging-plugin';
 import { MetricsPlugin, MetricsService } from '@setu-ts/metrics-plugin';
@@ -160,15 +165,58 @@ const rows: readonly Row[] = [
     place: 'common: createCapabilityToken name',
     run: (value) => createCapabilityToken(value as string),
   },
+  { place: 'common: storage key', run: (value) => assertStorageKey(value as string) },
+  { place: 'common: transfer list', run: (value) => assertTransferList(value, 'transfer') },
   // auth-plugin
   {
     place: 'auth-plugin: stored password hash',
     run: (value) => new PasswordHasher({} as IRuntimeServices).needsRehash(value as string),
   },
+  {
+    place: 'auth-plugin: hash secret',
+    run: (value) => new PasswordHasher({} as IRuntimeServices).hash(value as string),
+  },
+  {
+    place: 'auth-plugin: revocation expiry',
+    run: (value) =>
+      new MemoryAccessTokenRevocationStore({} as IRuntimeServices).revoke('jti', value as number),
+  },
   { place: 'auth-plugin: requireScopes scope', run: (value) => requireScopes(value as string) },
+  {
+    place: 'auth-plugin: strategies',
+    run: (value) => AuthPlugin({ strategies: value } as never),
+  },
+  {
+    place: 'auth-plugin: jwt.algorithm',
+    run: (value) => AuthPlugin({ jwt: { secret: 's'.repeat(32), algorithm: value } } as never),
+  },
+  {
+    place: 'auth-plugin: apiKey.validate',
+    run: (value) => AuthPlugin({ apiKey: { validate: value } } as never),
+  },
+  {
+    place: 'auth-plugin: requireAuth credentials',
+    run: (value) => requireAuth({ credentials: value } as never),
+  },
+  {
+    place: 'auth-plugin: requireAuth delegation',
+    run: (value) => requireAuth({ delegation: value } as never),
+  },
+  {
+    place: 'auth-plugin: signIn.basePath',
+    run: (value) => AuthPlugin({ signIn: { basePath: value, providers: [] } } as never),
+  },
   {
     place: 'auth-plugin: signIn.providers',
     run: (value) => AuthPlugin({ signIn: { providers: value } } as never),
+  },
+  {
+    place: 'auth-plugin: signIn.refreshPrincipal',
+    run: (value) => AuthPlugin({ signIn: { providers: [], refreshPrincipal: value } } as never),
+  },
+  {
+    place: 'auth-plugin: signIn.sessionStamp',
+    run: (value) => AuthPlugin({ signIn: { providers: [], sessionStamp: value } } as never),
   },
   // cloudflare-plugin
   {
@@ -242,6 +290,13 @@ const rows: readonly Row[] = [
       }),
   },
   {
+    place: 'database-plugin: contains value',
+    run: (value) =>
+      repository().findAll({
+        filter: { type: 'comparison', field: 'a', operator: 'contains', value } as never,
+      }),
+  },
+  {
     place: 'database-plugin: select',
     run: (value) => repository().findAll({ select: value as never }),
   },
@@ -264,6 +319,11 @@ const rows: readonly Row[] = [
   {
     place: 'feature-flags-plugin: flags users list entry',
     run: (value) => new ConfigProvider({ flag: { enabled: true, users: [value] } } as never),
+  },
+  // grpc-plugin
+  {
+    place: 'grpc-plugin: client target',
+    run: (value) => grpcClientProvider('billing.Client', {} as never, value as string),
   },
   // http-security-plugin
   {
@@ -345,6 +405,18 @@ const rows: readonly Row[] = [
   {
     place: 'mail-plugin: from',
     run: (value) => mailer().send({ to: 'to@example.com', from: value } as never),
+  },
+  {
+    place: 'mail-plugin: interceptors',
+    run: (value) => MailPlugin({ interceptors: value } as never),
+  },
+  {
+    place: 'mail-plugin: smtp auth user',
+    run: (value) =>
+      MailPlugin({
+        provider: 'smtp',
+        options: { host: 'smtp.example', port: 587, auth: { user: value, pass: 'p' } },
+      } as never),
   },
   {
     place: 'mail-plugin: subject',
@@ -530,10 +602,39 @@ const rows: readonly Row[] = [
     constantText: true,
     run: (value) => createClient({ baseUrl: 'https://shop.example/', headers: [value] } as never),
   },
+  {
+    place: 'sdk: request path',
+    constantText: true,
+    run: (value) =>
+      createClient({ baseUrl: 'https://shop.example/' } as never).request({
+        path: value,
+      } as never),
+  },
   // sse-plugin
   {
     place: 'sse-plugin: channel name',
     run: (value) => new SseService(undefined, {} as IRuntimeServices).channel(value as string),
+  },
+  {
+    place: 'sse-plugin: message id',
+    run: (value) =>
+      new SseService(undefined, {} as IRuntimeServices)
+        .channel('deploys')
+        .publish({ id: value, data: 'x' } as never),
+  },
+  {
+    place: 'sse-plugin: message event',
+    run: (value) =>
+      new SseService(undefined, {} as IRuntimeServices)
+        .channel('deploys')
+        .publish({ event: value, data: 'x' } as never),
+  },
+  {
+    place: 'sse-plugin: message retry',
+    run: (value) =>
+      new SseService(undefined, {} as IRuntimeServices)
+        .channel('deploys')
+        .publish({ retry: value, data: 'x' } as never),
   },
   // websocket-plugin
   { place: 'websocket-plugin: room name', run: (value) => new RoomRegistry().get(value as string) },
@@ -565,12 +666,16 @@ const rows: readonly Row[] = [
   },
 ];
 
-/** Every place that takes a list or a record of values; `run` puts the whole one there. */
+/** Places that take a list or a record of values; `run` puts the whole one there. */
 const listRows: readonly { readonly place: string; readonly run: (list: unknown[]) => unknown }[] =
   [
     {
       place: 'common: publish options header values',
       run: ([a, b]) => parsePublishOptions({ headers: { a, b } }),
+    },
+    {
+      place: 'common: transfer list entries',
+      run: (list) => assertTransferList(list, 'transfer'),
     },
     {
       place: 'auth-plugin: strategies',
@@ -579,6 +684,45 @@ const listRows: readonly { readonly place: string; readonly run: (list: unknown[
     {
       place: 'database-plugin: select',
       run: (list) => repository().findAll({ select: list } as never),
+    },
+    {
+      place: 'database-plugin: where',
+      run: ([a, b]) => repository().findAll({ where: { a, b } } as never),
+    },
+    {
+      place: 'database-plugin: orderBy',
+      run: ([a, b]) => repository().findAll({ orderBy: { a, b } } as never),
+    },
+    {
+      place: 'database-plugin: filter group',
+      run: (list) => repository().findAll({ filter: { type: 'and', filters: list } } as never),
+    },
+    {
+      place: 'database-plugin: filter group values',
+      run: (list) =>
+        repository().findAll({
+          filter: {
+            type: 'and',
+            filters: list.map((value) => ({
+              type: 'comparison',
+              field: 'id',
+              operator: 'eq',
+              value,
+            })),
+          },
+        } as never),
+    },
+    {
+      place: 'database-plugin: filter built by a class',
+      run: (list) => {
+        class Listed {
+          type = 'comparison';
+          field = 'id';
+          operator = 'in';
+          value = list;
+        }
+        return repository().findAll({ filter: new Listed() } as never);
+      },
     },
     {
       place: "database-plugin: 'in' filter",
@@ -610,6 +754,30 @@ const listRows: readonly { readonly place: string; readonly run: (list: unknown[
       place: 'mail-plugin: to',
       run: (list) => mailer().send({ to: list, subject: 's', text: 't' } as never),
     },
+    {
+      place: 'mail-plugin: attachments',
+      run: (list) =>
+        mailer().send({
+          to: 'to@example.com',
+          subject: 's',
+          text: 't',
+          attachments: list,
+        } as never),
+    },
+    {
+      place: 'mail-plugin: attachment contents',
+      run: (list) =>
+        mailer().send({
+          to: 'to@example.com',
+          subject: 's',
+          text: 't',
+          attachments: list.map((content) => ({ filename: 'a.txt', content })),
+        } as never),
+    },
+    {
+      place: 'mail-plugin: interceptors entries',
+      run: (list) => MailPlugin({ interceptors: list } as never),
+    },
     { place: 'mcp-plugin: tools', run: (list) => McpPlugin({ tools: list } as never) },
     {
       place: 'mcp-plugin: allowedOrigins',
@@ -627,6 +795,63 @@ const listRows: readonly { readonly place: string; readonly run: (list: unknown[
       place: 'sdk: headers record',
       run: ([a, b]) =>
         createClient({ baseUrl: 'https://shop.example/', headers: { a, b } } as never),
+    },
+    {
+      place: 'sdk: headers record list',
+      run: (list) =>
+        createClient({ baseUrl: 'https://shop.example/', headers: { a: list } } as never),
+    },
+    {
+      place: 'sdk: headers after an invalid name',
+      run: ([a, b]) =>
+        createClient({ baseUrl: 'https://shop.example/', headers: { 'a b': 'x', a, b } } as never),
+    },
+    {
+      place: 'sdk: headers held by a class instance',
+      run: ([a, b]) => {
+        class Held {
+          a = a;
+          b = b;
+        }
+        return createClient({ baseUrl: 'https://api.example' }).request({
+          method: 'GET',
+          path: 'items',
+          headers: new Held(),
+        } as never);
+      },
+    },
+    {
+      place: 'sdk: headers read from getters',
+      run: ([a, b]) =>
+        createClient({
+          baseUrl: 'https://api.example',
+          headers: {
+            get a() {
+              return a;
+            },
+            get b() {
+              return b;
+            },
+          },
+        } as never),
+    },
+    {
+      place: 'mail-plugin: two recipient fields',
+      run: ([a, b]) => mailer().send({ to: [a], cc: [b] } as never),
+    },
+    {
+      place: 'database-plugin: record key',
+      run: ([a, b]) => repository().findById({ a, b } as never),
+    },
+    {
+      place: 'auth-plugin: strategy built by a class',
+      run: ([a, b]) => {
+        class Strategy {
+          name = a;
+          authenticate = b;
+        }
+        return AuthPlugin({ strategies: [new Strategy()] } as never);
+      },
     },
   ];
 

@@ -81,15 +81,10 @@ export function translate(filter: VectorFilter): QdrantCondition {
     case 'lte':
       return { key, range: { [filter.op]: filter.value } };
     default: {
-      // The operator shows as itself when it is text; another kind names the
-      // operator, or the whole filter when the filter itself is no object.
+      // Text or a number shows as itself; any other operator shows its kind.
       const op: unknown = (filter as { op?: unknown }).op;
       const shown =
-        filter !== null && typeof filter === 'object'
-          ? typeof op === 'string' || typeof op === 'number'
-            ? String(op)
-            : describeValueKind(op)
-          : describeValueKind(filter);
+        typeof op === 'string' || typeof op === 'number' ? String(op) : describeValueKind(op);
       throw new TypeError(`qdrant: unsupported filter operator '${shown}'`);
     }
   }

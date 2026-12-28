@@ -1,4 +1,4 @@
-import { describeValueKind, optionChecks } from '@setu-ts/common/checks';
+import { observeRefusedInput, optionChecks } from '@setu-ts/common/checks';
 
 /** Configuration checks for SDK clients.
  * @since 0.15.0
@@ -84,14 +84,24 @@ export function reconnectOptions(
 export function readHeaders(value: HeadersInit | undefined, replace = false): Headers | undefined {
   if (value === undefined) return undefined;
   if (value instanceof Headers) return new Headers(value);
+  const read: unknown[] = [value];
+  try {
+    return copyHeaders(value, replace, read);
+  } catch (refusal) {
+    observeRefusedInput(read);
+    throw refusal;
+  }
+}
+
+/** Copies the headers, adding the entries it reads to `read` for a refusal. */
+function copyHeaders(
+  value: Exclude<HeadersInit, Headers>,
+  replace: boolean,
+  read: unknown[],
+): Headers {
   const result = new Headers();
-  // Observes the promises among the refused headers; the text says nothing about them.
-  const observeAll = (): void => {
-    Object.values(value).flat().forEach(describeValueKind);
-  };
   const add = (key: unknown, entry: unknown): void => {
     if (typeof key !== 'string' || typeof entry !== 'string') {
-      observeAll();
       throw new TypeError("sdk: 'headers' must contain string names and values.");
     }
     try {
@@ -102,16 +112,19 @@ export function readHeaders(value: HeadersInit | undefined, replace = false): He
     }
   };
   if (Array.isArray(value)) {
-    for (const entry of value) {
+    // Entry by entry: a wrong one is refused before the rest of the list is read.
+    for (const entry of value as readonly unknown[]) {
+      read.push(entry);
       if (!Array.isArray(entry) || entry.length !== 2) {
-        observeAll();
         throw new TypeError("sdk: 'headers' must contain name and value pairs.");
       }
       add(entry[0], entry[1]);
     }
   } else {
     const record = replace ? value : checks.required.record('headers', value);
-    for (const [key, entry] of Object.entries(record)) {
+    const entries = Object.entries(record);
+    read.push(entries);
+    for (const [key, entry] of entries) {
       if (entry !== undefined) add(key, entry);
     }
   }

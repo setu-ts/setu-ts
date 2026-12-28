@@ -164,6 +164,8 @@ and the CLI's command discovery rely on.
 ## Rules
 
 - No runtime-specific APIs — all timers, UUIDs, and clocks go through `IRuntimeServices`.
+- `createApplication({ plugins })` and `app.register(plugin)` refuse a plugin without a `register`
+  function with a `TypeError`.
 - No `console.*` — the kernel writes no output of its own. It reports through the registered logger,
   or through `runtime.reportError` when none is registered (see the unhandled-error rule below).
 - Listening requires both `CAPABILITIES.HTTP_ADAPTER` and a `port` option; otherwise `start()` skips

@@ -5,7 +5,7 @@
  * @module
  */
 
-import { describeValueKind } from '@setu-ts/common';
+import { describeValueKind, observeRefusedInput } from '@setu-ts/common';
 
 /**
  * The refusal for a `recipient` that is not a non-empty string, checked
@@ -42,7 +42,7 @@ export function idsRefusal(ids: unknown, method: string): TypeError | undefined 
     return undefined;
   }
   // One entry is named; the promises among all of them are observed.
-  if (Array.isArray(ids)) ids.forEach(describeValueKind);
+  observeRefusedInput(ids);
   const atFault = Array.isArray(ids)
     ? Array.from<unknown>(ids).find((id) => typeof id !== 'string')
     : ids;

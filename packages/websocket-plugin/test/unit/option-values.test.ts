@@ -392,9 +392,13 @@ describe('WebSocket routes', () => {
 
   it('refuses routes and behaviors that are not lists', () => {
     for (const name of ['routes', 'behaviors'] as const) {
-      for (const value of [null, 'route', 7]) {
+      for (const [value, kind] of [
+        [null, 'null'],
+        ['route', 'a string'],
+        [7, 'a number'],
+      ] as const) {
         expect(() => WebSocketPlugin({ [name]: value } as never)).toThrow(
-          new TypeError(`websocket-plugin: '${name}' must be a list.`),
+          new TypeError(`websocket-plugin: '${name}' must be a list; received ${kind}.`),
         );
       }
       // Control: left out and an empty list construct.

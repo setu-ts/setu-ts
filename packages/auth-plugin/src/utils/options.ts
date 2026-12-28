@@ -9,11 +9,18 @@
  */
 
 import type { AuthPluginOptions } from '../interfaces/index.ts';
-import { describeValueKind } from '@setu-ts/common';
+import { describeValueKind, observeRefusedInput } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
 
 /** RFC 9110 §5.6.2 `token`: what a header name and an authentication scheme are. */
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+/** Shows refused text and numbers as themselves, and every other value as its kind. */
+export function shown(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number'
+    ? String(value)
+    : describeValueKind(value);
+}
 
 /**
  * Reads an optional text option.
@@ -90,10 +97,14 @@ export function checkStrategyOptions(options: AuthPluginOptions): void {
     const { name, authenticate } = (strategy ?? {}) as { name?: unknown; authenticate?: unknown };
     if (typeof name !== 'string' || name.trim() === '' || typeof authenticate !== 'function') {
       // One entry is named; the promises among all of them are observed.
-      strategies.forEach(describeValueKind);
+      observeRefusedInput([strategies, name, authenticate]);
       const entry = describeValueKind(strategy);
-      const atFault = typeof name !== 'string' || name.trim() === '' ? name : authenticate;
-      const received = entry === 'an object' ? describeValueKind(atFault) : entry;
+      const [member, value] =
+        typeof name !== 'string' || name.trim() === ''
+          ? ['name', name]
+          : ['authenticate', authenticate];
+      const received =
+        entry === 'an object' ? `an object whose ${member} is ${describeValueKind(value)}` : entry;
       throw new AuthPluginConfigurationError(
         `auth-plugin: strategies[${index}] needs a non-empty name and an authenticate method; received ${received}`,
       );

@@ -5,7 +5,7 @@
  * adapter implements the full `IVectorStoreAdapter` signature, so a refused
  * call is proven to have made no adapter call at all.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   VectorCollectionUnknownError,
   VectorDimensionError,
@@ -332,6 +332,83 @@ describe('VectorStoreService.scopeFor', () => {
   it('refuses an invalid fixed scope', () => {
     expect(() => new VectorStoreService(recordingAdapter(), collections, { fixed: '' })).toThrow(
       VectorScopeInvalidError,
+    );
+  });
+});
+
+describe('VectorStoreService names the kind of a refused value and reads its promise', () => {
+  /** Runs `attempt` with a promise that fails 5 ms later, and reports what happened. */
+  async function refused(attempt: (late: never) => unknown): Promise<{
+    thrown: unknown;
+    unhandled: ReturnType<typeof vi.fn>;
+  }> {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    const late = new Promise((_resolve, reject) => {
+      setTimeout(() => reject(new Error('late')), 5);
+    }) as never;
+    try {
+      let thrown: unknown;
+      try {
+        await attempt(late);
+      } catch (error) {
+        thrown = error;
+      }
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      return { thrown, unhandled };
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  }
+
+  /** Expects `attempt` to refuse the late promise, naming it, with nothing left unhandled. */
+  async function expectRefused(
+    attempt: (service: VectorStoreService, late: never) => unknown,
+    message: string,
+  ): Promise<void> {
+    const adapter = recordingAdapter();
+    const service = new VectorStoreService(adapter, collections, 'required');
+    const { thrown, unhandled } = await refused((late) => attempt(service, late));
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain(message);
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(adapter.calls).toEqual([]);
+  }
+
+  it('names the kind of a query that is no object', async () => {
+    const service = new VectorStoreService(recordingAdapter(), collections, 'required');
+    await expect(service.query('documents', 't', null as never)).rejects.toThrow(
+      new VectorRecordError('a query must be an object; received null'),
+    );
+    await expectRefused(
+      (service, late) => service.query('documents', 't', late as never),
+      'a query must be an object; received a promise',
+    );
+  });
+
+  it('names the kind of a topK or minScore that is no number', async () => {
+    await expectRefused(
+      (service, late) =>
+        service.query('documents', 't', { vector: [1, 1, 0], topK: late } as never),
+      'topK must be an integer from 1 to 50; received a promise',
+    );
+    await expectRefused(
+      (service, late) =>
+        service.query('documents', 't', { vector: [1, 1, 0], topK: 5, minScore: late } as never),
+      'minScore must be a finite number from -1 to 1; received a promise',
+    );
+  });
+
+  it('names the kind of a replaceSource version of the wrong type', async () => {
+    // A promise options object is an object without a version, so the call is
+    // accepted as unversioned; a version of the wrong type is refused.
+    const records = [{ id: 'r1', vector: [1, 0, 0], sourceId: 's1' }];
+    await expectRefused(
+      (service, late) =>
+        service.replaceSource('documents', 't', 's1', records, { version: late } as never),
+      'a replaceSource version must be a non-negative safe integer; received a promise',
     );
   });
 });

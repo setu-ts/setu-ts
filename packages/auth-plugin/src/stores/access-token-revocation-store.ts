@@ -5,6 +5,7 @@
  */
 
 import type { IRuntimeServices } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 
 /**
  * Store for access-token identifiers revoked before their JWT expiry.
@@ -34,7 +35,11 @@ export class MemoryAccessTokenRevocationStore implements IAccessTokenRevocationS
 
   revoke(jti: string, expiresAt: number): Promise<void> {
     if (!Number.isFinite(expiresAt)) {
-      return Promise.reject(new Error('Access-token revocation expiry must be finite'));
+      return Promise.reject(
+        new Error(
+          `Access-token revocation expiry must be finite; received ${describeValueKind(expiresAt)}`,
+        ),
+      );
     }
     const now = this.#runtime.now();
     this.#sweepExpired(now);

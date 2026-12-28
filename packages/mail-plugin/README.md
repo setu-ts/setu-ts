@@ -87,12 +87,13 @@ await mailer.send({
 An array-valued `to`, `cc`, `bcc` or `attachments` with a missing entry (a sparse array) is refused
 with `TypeError: Mail <field> must be a list without holes` before any attachment is checked or the
 provider runs. A `to` that is neither a string nor an array is refused with
-`TypeError: Mail to must be a string or a list`, and a `cc` or `bcc` that is present but not an
-array with `TypeError: Mail <field> must be a list`. An entry of `to`, `cc` or `bcc` that is not a
-string (a `String` object, a nested array, a number) is refused with
-`TypeError: Mail <field> entries must be strings`. A `from` that is not a string once the default
-sender is applied is refused with `TypeError: Mail from must be a string`, and a `subject` that is
-present but not a string with `TypeError: Mail subject must be a string`. No refusal echoes the
+`TypeError: Mail to must be a string or a list; received <kind>`, and a `cc` or `bcc` that is
+present but not an array with `TypeError: Mail <field> must be a list; received <kind>`. An entry of
+`to`, `cc` or `bcc` that is not a string (a `String` object, a nested array, a number) is refused
+with `TypeError: Mail <field> entries must be strings; received <kind>`. A `from` that is not a
+string once the default sender is applied is refused with
+`TypeError: Mail from must be a string; received <kind>`, and a `subject` that is present but not a
+string with `TypeError: Mail subject must be a string; received <kind>`. No refusal echoes the
 value. Each list is read once, after the interceptors run, into a frozen copy, each attachment's
 fields are read once too, and the `from` that was checked is the one sent. The provider message is
 built from those reads. The `sending`, `sent` and provider-failure `failed` events carry one

@@ -66,6 +66,31 @@ describe('AgentRunService', () => {
       await h.close();
     }
   });
+  it.each<[string, (late: unknown) => unknown]>([
+    ['messages are a promise', (late) => ({ messages: late })],
+    ['input is a promise', (late) => late],
+  ])('refuses without a value and reads the promise when the %s', async (_label, input) => {
+    const h = await harness();
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const late = new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new Error('late')), 5);
+      });
+      await expect(
+        h.service.startAs({ tenantId: 't1', principalId: null }, 'demo', input(late) as never),
+      ).rejects.toMatchObject({ name: 'AgentRunStateError' });
+      // Nothing here handles the promise: only the refused place may.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      expect(unhandled).not.toHaveBeenCalled();
+      await late.catch(() => undefined);
+    } finally {
+      await h.close();
+      process.off('unhandledRejection', unhandled);
+    }
+  });
   it('repairs a decision whose process died before waking the waiting run', async () => {
     const h = await harness();
     try {

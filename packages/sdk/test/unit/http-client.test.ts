@@ -51,7 +51,7 @@ function buildClient(overrides: Partial<ClientOptions> = {}): {
 }
 
 describe('HttpClient', () => {
-  it('reads the kind of a refused header name or value, and says nothing about it', () => {
+  it('refuses a header name or value that is not text, without naming its kind', () => {
     const late = Promise.resolve('token');
     // A record value that is no text, and a list entry that is no name/value pair.
     expect(() =>
@@ -60,6 +60,20 @@ describe('HttpClient', () => {
     expect(() =>
       createClient({ baseUrl: 'https://api.example.com', headers: [late] } as never),
     ).toThrow("sdk: 'headers' must contain name and value pairs.");
+    // The refusal comes at the wrong entry, before the rest of the list is read.
+    let read = 0;
+    const headers = Object.assign([], {
+      *[Symbol.iterator]() {
+        while (read < 10) {
+          read += 1;
+          yield 'x';
+        }
+      },
+    });
+    expect(() => createClient({ baseUrl: 'https://api.example.com', headers } as never)).toThrow(
+      "sdk: 'headers' must contain name and value pairs.",
+    );
+    expect(read).toBe(1);
     // A list entry whose name is no text goes through the same read.
     expect(() =>
       createClient({ baseUrl: 'https://api.example.com', headers: [[late, 'v']] } as never),

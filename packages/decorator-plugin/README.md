@@ -226,7 +226,10 @@ Register the provider plugins a class uses (`QueuePlugin`, `SchedulerPlugin`, `E
 `idempotentIngress({ topics: ['orders'] })` from `@setu-ts/idempotency-plugin`, whose behaviour
 needs the resolved idempotency service. A factory is resolved ONCE per method at registration,
 against the service registry; a factory that throws refuses `start()` naming the class and method,
-with the original error as `cause`:
+with the original error as `cause`. A factory whose result has no `handle` method refuses `start()`
+with a `TypeError` naming the class, the method and the entry. An object without a `handle` method
+is refused with a `TypeError` when `@UseIngressBehaviors(...)` or `@UsePipelineBehaviors(...)` is
+called. `@UsePipelineBehaviors` takes no factories, so it also refuses a function without one.
 
 ```typescript
 import { DecoratorPlugin, Subscribe, UseIngressBehaviors } from '@setu-ts/decorator-plugin';

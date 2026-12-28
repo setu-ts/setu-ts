@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { VectorFilterError } from '@setu-ts/common';
+import { VectorFilterError, describeValueKind, observeRefusedInput } from '@setu-ts/common';
 import type { VectorFieldType, VectorFilter } from '@setu-ts/common';
 import {
   MAX_FILTER_CLAUSES,
@@ -15,6 +15,8 @@ import {
   MAX_IN_VALUES,
   MAX_STRING_VALUE_BYTES,
   isBoundedString,
+  listKind,
+  readList,
   shownName,
 } from './limits.ts';
 
@@ -32,22 +34,39 @@ export function validateFilter(
   filter: unknown,
   fields: ReadonlyMap<string, VectorFieldType>,
 ): VectorFilter {
-  const counter = { clauses: 0 };
-  return validateNode(filter, fields, 1, counter);
+  const counter: FilterCounter = { clauses: 0, read: [filter] };
+  try {
+    return validateNode(filter, fields, 1, counter);
+  } catch (refusal) {
+    observeRefusedInput(counter.read);
+    throw refusal;
+  }
+}
+
+/** The clauses counted so far, and what was read from them for a refusal. */
+interface FilterCounter {
+  clauses: number;
+  readonly read: unknown[];
+}
+
+function tooManyClauses(): VectorFilterError {
+  return new VectorFilterError(`filter has more than ${MAX_FILTER_CLAUSES} clauses`);
 }
 
 function validateNode(
   node: unknown,
   fields: ReadonlyMap<string, VectorFieldType>,
   depth: number,
-  counter: { clauses: number },
+  counter: FilterCounter,
 ): VectorFilter {
   counter.clauses += 1;
   if (counter.clauses > MAX_FILTER_CLAUSES) {
-    throw new VectorFilterError(`filter has more than ${MAX_FILTER_CLAUSES} clauses`);
+    throw tooManyClauses();
   }
   if (node === null || typeof node !== 'object' || Array.isArray(node)) {
-    throw new VectorFilterError('a filter clause must be an object');
+    throw new VectorFilterError(
+      `a filter clause must be an object; received ${describeValueKind(node)}`,
+    );
   }
   const record = node as Record<string, unknown>;
   if (Object.hasOwn(record, 'and')) {
@@ -58,21 +77,28 @@ function validateNode(
       throw new VectorFilterError(`filter nests deeper than ${MAX_FILTER_DEPTH}`);
     }
     const children = record['and'];
-    if (!Array.isArray(children) || children.length === 0) {
-      throw new VectorFilterError("an 'and' clause must hold at least one clause");
+    const clauses = readList(children, MAX_FILTER_CLAUSES);
+    if (clauses === undefined && Array.isArray(children)) {
+      counter.read.push(children);
+      throw tooManyClauses();
     }
+    if (clauses === undefined || clauses.length === 0) {
+      throw new VectorFilterError(
+        `an 'and' clause must hold at least one clause; received ${listKind(children)}`,
+      );
+    }
+    counter.read.push(clauses);
     return Object.freeze({
-      and: Object.freeze(
-        (children as unknown[]).map((child) => validateNode(child, fields, depth + 1, counter)),
-      ),
+      and: Object.freeze(clauses.map((child) => validateNode(child, fields, depth + 1, counter))),
     });
   }
-  return validateComparison(record, fields);
+  return validateComparison(record, fields, counter);
 }
 
 function validateComparison(
   record: Record<string, unknown>,
   fields: ReadonlyMap<string, VectorFieldType>,
+  counter: FilterCounter,
 ): VectorFilter {
   const keys = Object.keys(record);
   if (
@@ -81,9 +107,14 @@ function validateComparison(
     !Object.hasOwn(record, 'op') ||
     !Object.hasOwn(record, 'value')
   ) {
-    throw new VectorFilterError("a comparison must have exactly 'field', 'op' and 'value'");
+    const kind = describeValueKind(record);
+    throw new VectorFilterError(
+      "a comparison must have exactly 'field', 'op' and 'value'" +
+        (kind === 'an object' ? '' : `; received ${kind}`),
+    );
   }
   const { field, op, value } = record;
+  counter.read.push(field, op, value);
   if (typeof field !== 'string' || !fields.has(field)) {
     throw new VectorFilterError(
       `filter field '${shownName(field)}' is not declared filterable for this collection`,
@@ -99,14 +130,17 @@ function validateComparison(
       throw new VectorFilterError(`filter field '${field}' is boolean; use 'eq', not 'in'`);
     }
     // Copied once and the copy validated, so what is checked is what is returned.
-    const values: unknown[] | undefined =
-      Array.isArray(value) && value.length <= MAX_IN_VALUES ? [...(value as unknown[])] : undefined;
-    if (values === undefined || values.length === 0 || values.length > MAX_IN_VALUES) {
+    const values = readList(value, MAX_IN_VALUES);
+    if (values === undefined || values.length === 0) {
       throw new VectorFilterError(
-        `filter field '${field}' 'in' takes 1 to ${MAX_IN_VALUES} values`,
+        `filter field '${field}' 'in' takes 1 to ${MAX_IN_VALUES} values; received ${listKind(value)}`,
       );
     }
-    for (const entry of values) assertValue(field, op, entry, type);
+    // An index, not the entry itself: a refused entry may be `undefined`.
+    const atFault = values.findIndex((entry) => !valueOfType(entry, type));
+    if (atFault !== -1) {
+      assertValue(field, op, values[atFault], type);
+    }
     return Object.freeze({
       field,
       op,
@@ -127,18 +161,20 @@ function validateComparison(
   );
 }
 
+/** Whether one filter value matches the field's declared type. */
+function valueOfType(value: unknown, type: VectorFieldType): boolean {
+  return type === 'string'
+    ? isBoundedString(value, MAX_STRING_VALUE_BYTES)
+    : type === 'number'
+      ? typeof value === 'number' && Number.isFinite(value)
+      : typeof value === 'boolean';
+}
+
 function assertValue(field: string, op: string, value: unknown, type: VectorFieldType): void {
-  const valid =
+  if (valueOfType(value, type)) return;
+  throw new VectorFilterError(
     type === 'string'
-      ? isBoundedString(value, MAX_STRING_VALUE_BYTES)
-      : type === 'number'
-        ? typeof value === 'number' && Number.isFinite(value)
-        : typeof value === 'boolean';
-  if (!valid) {
-    throw new VectorFilterError(
-      type === 'string'
-        ? `filter field '${field}' '${op}' needs a non-empty string of at most ${MAX_STRING_VALUE_BYTES} UTF-8 bytes`
-        : `filter field '${field}' '${op}' needs a ${type === 'number' ? 'finite number' : 'boolean'}`,
-    );
-  }
+      ? `filter field '${field}' '${op}' needs a non-empty string of at most ${MAX_STRING_VALUE_BYTES} UTF-8 bytes; received ${describeValueKind(value)}`
+      : `filter field '${field}' '${op}' needs a ${type === 'number' ? 'finite number' : 'boolean'}; received ${describeValueKind(value)}`,
+  );
 }

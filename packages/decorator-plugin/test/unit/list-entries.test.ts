@@ -1,10 +1,10 @@
 /**
  * The entries `@UseIngressBehaviors` and `@UsePipelineBehaviors` receive are
- * checked when the decorator is applied, with a message naming the decorator
+ * checked when the decorator is called, with a message naming the decorator
  * and the entry's declared index; a `@UseIngressBehaviors` factory's result is
  * checked in `resolveBehaviors`, right after it is resolved, with the class
  * and method named beside it. An entry that can never work therefore refuses
- * at the decoration itself or stops the start — never the first delivery.
+ * at the declaration itself or stops the start — never the first delivery.
  * Every configuration that works keeps working, driven through a real kernel
  * application.
  *

@@ -94,9 +94,13 @@ function checkedIndicatorEntry(entry: unknown, index: number): HealthIndicatorEn
  *
  * @param options - Plugin configuration options
  * @returns A plugin that registers an `IHealthService` under `'health'`
- * @throws {TypeError} If details is not a boolean, readiness membership is
- *   invalid, or a declared indicator entry is no object with a `check`
- *   function
+ * @throws {TypeError} If the options or `endpoints` are not an object, an
+ *   endpoint is not a path, `details` is not a boolean, readiness membership
+ *   is invalid, or `indicators` is not a list or declares an entry that is no
+ *   object with a `check` function
+ * @throws {Error} If `indicatorTimeoutMs` is not a positive number of at most
+ *   2147483647
+ * @throws {RangeError} If `diagnostics` is invalid
  *
  * @example
  * ```typescript
@@ -128,7 +132,9 @@ export function HealthPlugin(options?: HealthPluginOptions): IPlugin {
   const supplied = checks.object('options', options);
   const readiness = compileReadiness(supplied?.readiness);
   if (supplied?.details !== undefined && typeof supplied.details !== 'boolean') {
-    throw new TypeError('HealthPlugin details must be a boolean.');
+    throw new TypeError(
+      `HealthPlugin details must be a boolean; received ${describeValueKind(supplied.details)}.`,
+    );
   }
   const details = supplied?.details ?? false;
   const suppliedEndpoints = checks.object('endpoints', supplied?.endpoints);

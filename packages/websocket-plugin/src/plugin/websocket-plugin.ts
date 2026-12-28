@@ -21,6 +21,7 @@ import {
   CAPABILITIES,
   compileRealtimeDiagnosticsAlias,
   createRealtimeObservationCollector,
+  describeValueKind,
   hasConnectionLinks,
   optionChecks,
   PLUGIN_PRIORITY,
@@ -51,7 +52,9 @@ const checks = optionChecks('websocket-plugin');
 function readList<T>(name: 'routes' | 'behaviors', value: readonly T[] | undefined): readonly T[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
-    throw new TypeError(`websocket-plugin: '${name}' must be a list.`);
+    throw new TypeError(
+      `websocket-plugin: '${name}' must be a list; received ${describeValueKind(value)}.`,
+    );
   }
   return value;
 }
@@ -109,7 +112,8 @@ function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehav
  *   whole number from 0 to 2^31-1, `heartbeatMs` or `idleTimeoutMs` is
  *   negative or not finite, or `heartbeatMs` is above 2^31-1
  * @throws {Error} When `idleTimeoutMs` is set without a `heartbeatMs` to
- *   sweep on. Every refusal happens when `WebSocketPlugin()` is called.
+ *   sweep on. These refusals happen when `WebSocketPlugin()` is called. The
+ *   result of a `routes` or `behaviors` factory is checked during `start()`.
  * @since 0.1.0
  */
 export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {

@@ -6,7 +6,7 @@
  * @module
  */
 
-import { describeValueKind } from '../checks.ts';
+import { describeValueKind, observeRefusedInput } from '../checks.ts';
 import { hasForbiddenAliasCharacter } from '../diagnostics/alias.ts';
 
 /**
@@ -336,6 +336,19 @@ function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
   } catch (error) {
     throw new RangeError('publish options headers could not be read', { cause: error });
   }
+  try {
+    return checkHeaders(names, values, symbolCount);
+  } catch (refusal) {
+    observeRefusedInput(values);
+    throw refusal;
+  }
+}
+
+function checkHeaders(
+  names: readonly string[],
+  values: readonly unknown[],
+  symbolCount: number,
+): Readonly<Record<string, string>> {
   if (symbolCount > 0) {
     throw new RangeError('publish options headers must not contain symbol keys');
   }
@@ -361,8 +374,6 @@ function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
     }
     const valueProblem = publishHeaderValueProblem(values[index]);
     if (valueProblem !== null) {
-      // One value is named; the promises among all of them are observed.
-      values.forEach(describeValueKind);
       throw new RangeError(
         `publish options header ${JSON.stringify(name)} value ${
           HEADER_VALUE_PROBLEM_TEXT[valueProblem]

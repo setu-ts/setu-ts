@@ -338,6 +338,9 @@ if (window.recordFailure()) {
 
 `callbackAnswers` checks callback results. `observeCallback` reports a background callback's throw
 or rejection once and drops reporting failures. `describeValueKind` labels an input for messages.
+`observeRefusedInput` reads the later failure of a refused promise, and of the promises inside a
+refused value's lists and plain objects. It reads at most 100,000 entries and does not look into
+class instances.
 
 ## Redaction
 
@@ -549,6 +552,7 @@ allowlist for baggage before forwarding it.
 | `none`                                | function  |
 | `normalizeIp`                         | function  |
 | `observeCallback`                     | function  |
+| `observeRefusedInput`                 | function  |
 | `ok`                                  | function  |
 | `openGivenRedisClient`                | function  |
 | `optionChecks`                        | function  |
@@ -1353,15 +1357,16 @@ allowlist for baggage before forwarding it.
 
 ### `@setu-ts/common/checks`
 
-| Export              | Kind      |
-| ------------------- | --------- |
-| `callbackAnswers`   | function  |
-| `describeValueKind` | function  |
-| `observeCallback`   | function  |
-| `optionChecks`      | function  |
-| `CallbackAnswers`   | interface |
-| `NumberRange`       | interface |
-| `OptionChecks`      | interface |
+| Export                | Kind      |
+| --------------------- | --------- |
+| `callbackAnswers`     | function  |
+| `describeValueKind`   | function  |
+| `observeCallback`     | function  |
+| `observeRefusedInput` | function  |
+| `optionChecks`        | function  |
+| `CallbackAnswers`     | interface |
+| `NumberRange`         | interface |
+| `OptionChecks`        | interface |
 
 ### `@setu-ts/common/response-cache`
 

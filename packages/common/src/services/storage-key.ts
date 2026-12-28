@@ -11,6 +11,7 @@
  *
  * @module
  */
+import { describeValueKind } from '../checks.ts';
 import { withHttpStatusHint } from '../errors/status-hint.ts';
 
 /**
@@ -27,11 +28,14 @@ import { withHttpStatusHint } from '../errors/status-hint.ts';
 export function storageKeyRefusal(path: unknown): Error | undefined {
   // Returned, never thrown: a provider method hands it back as a rejection.
   if (typeof path !== 'string') {
-    return withHttpStatusHint(new Error('storage-plugin: a key is not a string'), {
-      status: 400,
-      title: 'Bad Request',
-      detail: 'A storage key must be a string.',
-    });
+    return withHttpStatusHint(
+      new Error(`storage-plugin: a key is not a string; received ${describeValueKind(path)}`),
+      {
+        status: 400,
+        title: 'Bad Request',
+        detail: 'A storage key must be a string.',
+      },
+    );
   }
   // A key with nothing but '/' names no object: an empty key on S3 is
   // `GET /<bucket>/`, a listing of every key, and '/' on the local provider is

@@ -134,7 +134,9 @@ export class PasswordHasher {
    */
   async hash(secret: string): Promise<string> {
     if (typeof secret !== 'string' || secret === '') {
-      throw new TypeError('PasswordHasher.hash needs a non-empty string.');
+      throw new TypeError(
+        `PasswordHasher.hash needs a non-empty string; received ${describeValueKind(secret)}.`,
+      );
     }
     const salt = this.runtime.randomBytes(SALT_LENGTH);
     const hash = await this.deriveHash(secret, salt, this.iterations);

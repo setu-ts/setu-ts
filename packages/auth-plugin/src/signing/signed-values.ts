@@ -18,6 +18,7 @@ import type {
   VerifyUrlOptions,
   VerifyValueOptions,
 } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { decodeBase64Url, encodeBase64Url } from '../utils/base64url.ts';
 import { toBuffer } from '../utils/buffer.ts';
 import { parseDuration } from '../utils/duration.ts';
@@ -81,7 +82,9 @@ interface TokenParts {
  */
 function assertText(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value.isWellFormed()) {
-    throw new RangeError(`signed values: ${label} must be well-formed text.`);
+    throw new RangeError(
+      `signed values: ${label} must be well-formed text; received ${describeValueKind(value)}.`,
+    );
   }
   return value;
 }
@@ -97,7 +100,8 @@ function assertPurpose(purpose: unknown, allowReserved: boolean): string {
   if (typeof purpose !== 'string' || !PURPOSE.test(purpose)) {
     throw new RangeError(
       'signed values: a purpose is lowercase letters, digits, dots and hyphens, ' +
-        'starting with a letter or digit, at most 64 characters.',
+        'starting with a letter or digit, at most 64 characters; received ' +
+        `${describeValueKind(purpose)}.`,
     );
   }
   if (!allowReserved && purpose.startsWith(RESERVED_PURPOSE_PREFIX)) {
@@ -122,11 +126,14 @@ export function lifetimeMs(expiresIn: unknown): number {
     ms = parseDuration(expiresIn);
   } catch {
     throw new RangeError(
-      "signed values: expiresIn must be a duration such as '15m', '1h' or '7d', or a number of seconds.",
+      "signed values: expiresIn must be a duration such as '15m', '1h' or '7d', or a number " +
+        `of seconds; received ${describeValueKind(expiresIn)}.`,
     );
   }
   if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_LIFETIME_MS) {
-    throw new RangeError('signed values: expiresIn must be positive and at most 400 days.');
+    throw new RangeError(
+      `signed values: expiresIn must be positive and at most 400 days; received ${describeValueKind(expiresIn)}.`,
+    );
   }
   return ms;
 }
@@ -304,7 +311,7 @@ export class SignedValuesService implements ISignedValues {
   async signUrl(target: string, options: SignUrlOptions): Promise<string> {
     if (typeof target !== 'string' || !target.startsWith('/') || target.startsWith('//')) {
       throw new RangeError(
-        'signed values: signUrl takes an origin-relative path such as /files/7.',
+        `signed values: signUrl takes an origin-relative path such as /files/7; received ${describeValueKind(target)}.`,
       );
     }
     const origin = options.origin === undefined ? '' : assertOrigin(options.origin);
@@ -447,7 +454,9 @@ function urlMethod(method: unknown, signing: boolean): string {
   if (method === undefined) return 'GET';
   // Checked before upper-casing: `toUpperCase` maps some non-ASCII letters to ASCII ones.
   if (typeof method !== 'string' || !METHOD.test(method)) {
-    throw new RangeError('signed values: method must be an HTTP method such as GET or DELETE.');
+    throw new RangeError(
+      `signed values: method must be an HTTP method such as GET or DELETE; received ${describeValueKind(method)}.`,
+    );
   }
   const upper = method.toUpperCase();
   if (upper !== 'HEAD') return upper;

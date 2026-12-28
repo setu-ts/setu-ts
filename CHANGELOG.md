@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows
 
 - **BREAKING — common, kernel, runtime, sdk and most plugins** (PR pending) — An option of the wrong
   type (`null`, or `process.env` text for a number) or outside its documented range is refused with
-  a message that names it, before the application starts. Callback answers are checked too
+  a message that names it, before the application serves requests. Callback answers are checked too
   ([upgrade step](docs/upgrading.md#pass-options-of-the-documented-type-not-processenv-text-or-null)).
 - **BREAKING — kernel** (PR pending) — A route keeps the `middleware` and `middlewareGroups` lists
   it was registered with
@@ -405,9 +405,9 @@ All notable changes to this project are documented here. The format follows
   trace.
 - **website** (M152d) — `llms.txt` lists the example walkthroughs.
 - **common** (PR pending) — `optionChecks(owner)` and `callbackAnswers(…)`, with `observeCallback`,
-  `describeValueKind` and the types `OptionChecks`, `CallbackAnswers` and `NumberRange`, read option
-  values and callback answers the same way in every package. `@setu-ts/common/checks` exports them
-  too.
+  `observeRefusedInput`, `describeValueKind` and the types `OptionChecks`, `CallbackAnswers` and
+  `NumberRange`, read option values and callback answers the same way in every package.
+  `@setu-ts/common/checks` exports them too.
 - **common** (PR pending) — `SecretNotFoundError` and `isSecretNotFound`: how a secrets manager says
   that a secret does not exist.
 - **common** (PR pending) — `isMissingFileError`, `isUnreachablePathError`, `assertStorageKey` and

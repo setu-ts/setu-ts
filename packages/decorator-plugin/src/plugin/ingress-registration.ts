@@ -393,12 +393,13 @@ function ingressBehaviors(
 /**
  * Checks one behaviour a `@UseIngressBehaviors` factory returned: the class
  * and method the decorator sits on are named beside the decorator and the
- * entry's declared index, so the refusal points at the exact declaration.
+ * entry's index. With several `@UseIngressBehaviors` on one method, the index
+ * counts through all of them, starting with the one nearest the method.
  *
  * @param behavior - The factory's result
  * @param target - The class carrying the decorator
  * @param handler - The decorated method's name
- * @param index - The entry's index in the method's declared list
+ * @param index - The entry's index in the method's joined list
  * @returns The same behaviour
  * @throws {TypeError} When the result is no object with a `handle` method
  */

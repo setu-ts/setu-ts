@@ -45,7 +45,9 @@ const MAX_TIMER_MS = 2_147_483_647;
 
 function checkCredential(name: string, value: unknown): void {
   if (typeof value !== 'string' || value === '') {
-    throw new TypeError(`mail-plugin: '${name}' must be a non-empty string.`);
+    throw new TypeError(
+      `mail-plugin: '${name}' must be a non-empty string; received ${describeValueKind(value)}.`,
+    );
   }
 }
 

@@ -18,8 +18,9 @@ cutting a release renames that heading to the version and is a rename, not a rec
 CORS `origin` holds `*` or `,`.
 
 Plugin factories, exported classes and decorators refuse a value of the wrong type or outside the
-documented range when they receive it. Convert environment text yourself, and leave an unused option
-out instead of passing `null`:
+documented range when they receive it. Entries of `behaviors`, handler and `indicators` lists are
+checked too; the result of a factory entry is checked during `start()`. Convert environment text
+yourself, and leave an unused option out instead of passing `null`:
 
 ```typescript
 // Before

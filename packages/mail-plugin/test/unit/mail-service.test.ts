@@ -99,11 +99,11 @@ describe('MailService.send', () => {
       defaultFrom: 'nondefault@x.com',
     });
     const cases: [unknown, string][] = [
-      [{ filename: 'f', content: 'x' }, 'Mail attachments must be an array'],
-      ['not-a-list', 'Mail attachments must be an array'],
-      [[null], 'Mail attachment 0: invalid attachment'],
-      [['file'], 'Mail attachment 0: invalid attachment'],
-      [[['f', 'x']], 'Mail attachment 0: invalid attachment'],
+      [{ filename: 'f', content: 'x' }, 'Mail attachments must be an array; received an object'],
+      ['not-a-list', 'Mail attachments must be an array; received a string'],
+      [[null], 'Mail attachment 0: invalid attachment; received null'],
+      [['file'], 'Mail attachment 0: invalid attachment; received a string'],
+      [[['f', 'x']], 'Mail attachment 0: invalid attachment; received a list'],
     ];
     for (const [attachments, refusal] of cases) {
       const message = {

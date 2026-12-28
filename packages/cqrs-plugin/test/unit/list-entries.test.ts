@@ -12,7 +12,13 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { CqrsCommand, ICommandBus, IPlugin, TimerHandle } from '@setu-ts/common';
+import type {
+  CqrsCommand,
+  ICommandBus,
+  IPipelineBehavior,
+  IPlugin,
+  TimerHandle,
+} from '@setu-ts/common';
 
 import { CqrsPlugin } from '../../src/plugin/cqrs-plugin.ts';
 import type { CqrsPluginOptions } from '../../src/interfaces/index.ts';
@@ -230,6 +236,38 @@ describe('CqrsPlugin list entries that keep working', () => {
       await expect(bus.execute({ type: 'work', data: { seen } })).resolves.toEqual({
         seen: ['behavior'],
       });
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('runs a behavior and a handler whose classes extend Map, through the bus', async () => {
+    class Counting extends Map<string, number> {
+      handle(request: CqrsCommand, next: () => Promise<unknown>): Promise<unknown> {
+        this.set(request.type, (this.get(request.type) ?? 0) + 1);
+        return next();
+      }
+    }
+    class Prices extends Map<string, number> {
+      handle(command: CqrsCommand): number | undefined {
+        return this.get(command.data as string);
+      }
+    }
+    const counting = new Counting();
+    const app = createApplication({
+      plugins: [
+        fakeRuntimePlugin(),
+        CqrsPlugin({
+          behaviors: [counting as IPipelineBehavior],
+          commandHandlers: [{ type: 'price', handler: new Prices([['tea', 3]]) }],
+        }),
+      ],
+    });
+    await app.start();
+    try {
+      const bus = app.services.get<ICommandBus>(CAPABILITIES.COMMAND_BUS);
+      await expect(bus.execute({ type: 'price', data: 'tea' })).resolves.toBe(3);
+      expect(counting.get('price')).toBe(1);
     } finally {
       await app.stop();
     }

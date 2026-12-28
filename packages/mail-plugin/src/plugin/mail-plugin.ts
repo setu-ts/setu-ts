@@ -13,7 +13,13 @@ import type {
   IViewEngine,
   MailInterceptor,
 } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY, resolveProbeTiming } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  PLUGIN_PRIORITY,
+  describeValueKind,
+  observeRefusedInput,
+  resolveProbeTiming,
+} from '@setu-ts/common';
 import type {
   MailProvider,
   MailProviderOptions,
@@ -118,7 +124,7 @@ function validateInterceptors(value: unknown): readonly MailInterceptor[] | unde
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) {
     throw new TypeError(
-      'MailPlugin options.interceptors must be an array of interceptor functions',
+      `MailPlugin options.interceptors must be an array of interceptor functions; received ${describeValueKind(value)}`,
     );
   }
   // `Array.isArray` narrows `value` to `any[]`; rebinding it as `readonly
@@ -128,8 +134,10 @@ function validateInterceptors(value: unknown): readonly MailInterceptor[] | unde
   const interceptors: MailInterceptor[] = [];
   for (const interceptor of items) {
     if (typeof interceptor !== 'function') {
+      // One entry is named; the promises among all of them are observed.
+      observeRefusedInput(items);
       throw new TypeError(
-        'MailPlugin options.interceptors must contain only interceptor functions',
+        `MailPlugin options.interceptors must contain only interceptor functions; received ${describeValueKind(interceptor)}`,
       );
     }
     // The check proves it is a function; the option's declared type is

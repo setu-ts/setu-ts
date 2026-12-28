@@ -43,7 +43,13 @@ export interface OptionChecks<Absent> {
     name: string,
     value: readonly T[] | null | undefined,
   ): readonly T[] | Absent;
-  /** Requires an options object and returns it without copying. */
+  /**
+   * Requires an object and returns it without copying. Refuses lists, promises
+   * and other objects with a `then` method, buffer views, and the built-in
+   * values `Map`, `Set`, `Date`, `RegExp`, `Error` and the like. An instance of
+   * your own class is accepted, also when it extends `Map`, `Set` or `Error`,
+   * but not when it extends a list, a promise or a buffer view.
+   */
   object<T extends object>(name: string, value: T | null | undefined): T | Absent;
   /** Requires a plain object with valid text keys. */
   record<V>(
@@ -109,6 +115,58 @@ export function describeValueKind(value: unknown): string {
   }
 }
 
+/** The most entries {@linkcode observeRefusedInput} reads, so a refusal stays cheap. */
+const MAX_OBSERVED_ENTRIES = 100_000;
+
+/**
+ * Reads the later failure of a refused value that is a promise, and of the
+ * promises inside its lists and plain objects. It reads at most 100,000
+ * entries, plain objects before lists, so long lists of numbers do not use up
+ * the limit first. It calls no getter and does not look into an instance of a
+ * class: pass the values already read from one in a list.
+ *
+ * @param value - The refused value
+ * @since 0.15.0
+ */
+export function observeRefusedInput(value: unknown): void {
+  const seen = new Set<object>();
+  const records: object[] = [];
+  const lists: object[] = [];
+  const add = (member: unknown): void => {
+    if (member === null || (typeof member !== 'object' && typeof member !== 'function')) return;
+    try {
+      if (!Array.isArray(member) && !isPlainRecord(member)) {
+        observeRefused(member);
+      } else if (!seen.has(member)) {
+        seen.add(member);
+        (Array.isArray(member) ? lists : records).push(member);
+      }
+    } catch {
+      // An unreadable value holds nothing that can be observed.
+    }
+  };
+  add(value);
+  let left = MAX_OBSERVED_ENTRIES;
+  let nextRecord = 0;
+  let nextList = 0;
+  while (left > 0) {
+    const container = records[nextRecord] ?? lists[nextList];
+    if (container === undefined) return;
+    if (nextRecord < records.length) nextRecord += 1;
+    else nextList += 1;
+    try {
+      const keys = Array.isArray(container) ? undefined : Object.keys(container);
+      const count = Math.min(left, keys?.length ?? (container as unknown[]).length);
+      left -= count;
+      for (let index = 0; index < count; index += 1) {
+        add(Object.getOwnPropertyDescriptor(container, keys?.[index] ?? index)?.value);
+      }
+    } catch {
+      // An unreadable container holds nothing that can be observed.
+    }
+  }
+}
+
 function cleanText(value: unknown): value is string {
   return typeof value === 'string' && value !== '' && !BAD_TEXT_EDGE.test(value);
 }
@@ -138,13 +196,29 @@ const VALUE_TAGS: ReadonlySet<string> = new Set(
     .map((tag) => `[object ${tag}]`),
 );
 
+/** Whether an application's own class made `value`, such as a store that extends `Map`. */
+function isOwnClass(value: object): boolean {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  const made: unknown =
+    prototype === null
+      ? undefined
+      : Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+  return (
+    typeof made === 'function' &&
+    !/\{\s*\[native code\]\s*\}\s*$/.test(Function.prototype.toString.call(made))
+  );
+}
+
 function isOptionsObject<T extends object>(value: T | null | undefined): value is T {
   if (value === null || typeof value !== 'object') return false;
   try {
     // A class may name its own tag and a module namespace has one, so only
-    // the tags of built-in values are refused.
+    // the tags of built-in values are refused. An instance of a class that
+    // extends one of them is accepted, except a list, a promise, or a view
+    // of a buffer such as `DataView`.
     return (
-      !VALUE_TAGS.has(Object.prototype.toString.call(value)) &&
+      !Array.isArray(value) &&
+      (!VALUE_TAGS.has(Object.prototype.toString.call(value)) || isOwnClass(value)) &&
       !ArrayBuffer.isView(value) &&
       typeof readThen(value) !== 'function'
     );
@@ -254,7 +328,7 @@ export function optionChecks(
         return Object.freeze(items.map((item, index) => entry(`${name}[${index}]`, item)));
       } catch (refusal) {
         // One entry is named; the promises among all of them are observed.
-        items.forEach(observeRefused);
+        observeRefusedInput(items);
         throw refusal;
       }
     }

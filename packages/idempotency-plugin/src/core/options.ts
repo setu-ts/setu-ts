@@ -17,7 +17,7 @@ import type {
   RedactionPolicy,
   RouteIdempotencyMetadata,
 } from '@setu-ts/common';
-import { createRedactionService, describeValueKind } from '@setu-ts/common';
+import { createRedactionService, describeValueKind, observeRefusedInput } from '@setu-ts/common';
 import {
   DEFAULT_HTTP_LEASE_MS,
   DEFAULT_INGRESS_LEASE_MS,
@@ -240,13 +240,14 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): Idemp
     for (const name of replayHeaders) {
       if (typeof name !== 'string' || !isValidHeaderName(name)) {
         // One entry is named; the promises among all of them are observed.
-        replayHeaders.forEach(describeValueKind);
+        observeRefusedInput(replayHeaders);
         throw new IdempotencyConfigurationError(
           'replayHeaders',
           `idempotency: a replayHeaders entry is not a valid header name; received ${describeValueKind(name)}`,
         );
       }
       if (REPLAY_HEADER_DENY_SET.has(name.toLowerCase())) {
+        observeRefusedInput(replayHeaders);
         throw new IdempotencyConfigurationError(
           'replayHeaders',
           'idempotency: a replayHeaders entry is on the replay deny list',
@@ -309,7 +310,7 @@ function validateIngressTargets(
     for (const entry of list) {
       if (typeof entry !== 'string' || !isTextWithoutControls(entry, 1, MAX_INGRESS_TARGET_CHARS)) {
         // One entry is named; the promises among all of them are observed.
-        list.forEach(describeValueKind);
+        observeRefusedInput(list);
         throw new IdempotencyConfigurationError(
           field,
           `idempotency: a ${field} entry is invalid; received ${describeValueKind(entry)}`,

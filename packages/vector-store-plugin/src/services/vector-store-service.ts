@@ -10,6 +10,8 @@ import {
   VectorOperationUnsupportedError,
   VectorRecordError,
   VectorScopeRequiredError,
+  describeValueKind,
+  observeRefusedInput,
 } from '@setu-ts/common';
 import type {
   IRequestContext,
@@ -134,25 +136,17 @@ export class VectorStoreService implements IVectorStore {
   ): Promise<readonly VectorMatch[]> {
     const resolved = this.#collection(collection);
     const validScope = validateScope(scope);
-    if (query === null || typeof query !== 'object') {
-      throw new VectorRecordError('a query must be an object');
-    }
-    const { vector, topK, filter, minScore } = query;
-    if (typeof topK !== 'number' || !Number.isInteger(topK) || topK < 1 || topK > MAX_TOP_K) {
-      throw new VectorRecordError(`topK must be an integer from 1 to ${MAX_TOP_K}`);
-    }
+    // A promise has no topK, so a query with one is never taken for a promise.
     if (
-      minScore !== undefined &&
-      (typeof minScore !== 'number' || !Number.isFinite(minScore) || minScore < -1 || minScore > 1)
+      query === null ||
+      typeof query !== 'object' ||
+      (!('topK' in query) && describeValueKind(query) === 'a promise')
     ) {
-      throw new VectorRecordError('minScore must be a finite number from -1 to 1');
+      throw new VectorRecordError(
+        `a query must be an object; received ${describeValueKind(query)}`,
+      );
     }
-    const validQuery: VectorQuery = {
-      vector: validateVector(vector, resolved.spec.dimensions),
-      topK,
-      ...(filter === undefined ? {} : { filter: validateFilter(filter, resolved.fields) }),
-      ...(minScore === undefined ? {} : { minScore }),
-    };
+    const validQuery = validateQuery(query, resolved);
     return await this.#adapter.query(resolved.spec, validScope, validQuery);
   }
 
@@ -178,6 +172,35 @@ export class VectorStoreService implements IVectorStore {
   }
 }
 
+/** Checks a query and copies it. */
+function validateQuery(query: VectorQuery, resolved: ResolvedCollection): VectorQuery {
+  const { vector, topK, filter, minScore } = query;
+  try {
+    if (typeof topK !== 'number' || !Number.isInteger(topK) || topK < 1 || topK > MAX_TOP_K) {
+      throw new VectorRecordError(
+        `topK must be an integer from 1 to ${MAX_TOP_K}; received ${describeValueKind(topK)}`,
+      );
+    }
+    if (
+      minScore !== undefined &&
+      (typeof minScore !== 'number' || !Number.isFinite(minScore) || minScore < -1 || minScore > 1)
+    ) {
+      throw new VectorRecordError(
+        `minScore must be a finite number from -1 to 1; received ${describeValueKind(minScore)}`,
+      );
+    }
+    return {
+      vector: validateVector(vector, resolved.spec.dimensions),
+      topK,
+      ...(filter === undefined ? {} : { filter: validateFilter(filter, resolved.fields) }),
+      ...(minScore === undefined ? {} : { minScore }),
+    };
+  } catch (refusal) {
+    observeRefusedInput([query, vector, topK, filter, minScore]);
+    throw refusal;
+  }
+}
+
 /**
  * The version of a `replaceSource` call: absent, or a non-negative safe
  * integer. `NaN`, an infinity, a fraction or a negative number would make the
@@ -186,12 +209,16 @@ export class VectorStoreService implements IVectorStore {
 function validateVersion(options: VectorReplaceOptions | undefined): number | undefined {
   if (options === undefined) return undefined;
   if (options === null || typeof options !== 'object') {
-    throw new VectorRecordError('replaceSource options must be an object');
+    throw new VectorRecordError(
+      `replaceSource options must be an object; received ${describeValueKind(options)}`,
+    );
   }
   const { version } = options;
   if (version === undefined) return undefined;
   if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) {
-    throw new VectorRecordError('a replaceSource version must be a non-negative safe integer');
+    throw new VectorRecordError(
+      `a replaceSource version must be a non-negative safe integer; received ${describeValueKind(version)}`,
+    );
   }
   return version;
 }

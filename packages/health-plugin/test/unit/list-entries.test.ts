@@ -1,7 +1,6 @@
 /**
  * The entries of `HealthPlugin({ indicators })` — a declared indicator or one
- * its factory returned — must carry a `check` function. Today an object
- * without one stops the start with an unreadable failure; the refusal now
+ * its factory returned — must carry a `check` function. The refusal
  * names the option and the entry's declared index, at the factory call for a
  * declared entry and at `start()` for a factory's result. Every configuration
  * that works keeps working, driven through a real kernel application with
@@ -90,12 +89,11 @@ async function refusedAtStart(indicators: readonly unknown[], expected: string):
 }
 
 /** The names `/health` reports after the application started. */
-async function healthCheckNames(indicators: HealthPluginOptions['indicators']): Promise<string[]> {
+async function healthCheckNames(options: {
+  readonly indicators?: HealthPluginOptions['indicators'] | undefined;
+}): Promise<string[]> {
   const app = createApplication({
-    plugins: [
-      RuntimePlugin(),
-      HealthPlugin({ details: true, ...(indicators === undefined ? {} : { indicators }) }),
-    ],
+    plugins: [RuntimePlugin(), HealthPlugin({ details: true, ...options } as HealthPluginOptions)],
   });
   await app.start();
   try {
@@ -131,11 +129,11 @@ describe('HealthPlugin indicator entries', () => {
 
 describe('HealthPlugin indicator entries that keep working', () => {
   it.each([
-    { label: 'an empty list', indicators: [] as HealthPluginOptions['indicators'] },
-    { label: 'the option left out', indicators: undefined },
-    { label: 'the option as undefined', indicators: undefined },
-  ])('reports only the built-in self indicator with $label', async ({ indicators }) => {
-    expect(await healthCheckNames(indicators)).toEqual(['self']);
+    { label: 'an empty list', options: { indicators: [] } },
+    { label: 'the option left out', options: {} },
+    { label: 'the option as undefined', options: { indicators: undefined } },
+  ])('reports only the built-in self indicator with $label', async ({ options }) => {
+    expect(await healthCheckNames(options)).toEqual(['self']);
   });
 
   it('runs a mixed list of a class instance using this, a plain object and a factory', async () => {
@@ -149,11 +147,13 @@ describe('HealthPlugin indicator entries that keep working', () => {
         return Promise.resolve({ status: 'up', data: { owner: this.name } });
       }
     }
-    const names = await healthCheckNames([
-      new Owned('owned'),
-      { name: 'plain', check: () => Promise.resolve({ status: 'up' as const }) },
-      () => ({ name: 'built', check: () => Promise.resolve({ status: 'up' as const }) }),
-    ]);
+    const names = await healthCheckNames({
+      indicators: [
+        new Owned('owned'),
+        { name: 'plain', check: () => Promise.resolve({ status: 'up' as const }) },
+        () => ({ name: 'built', check: () => Promise.resolve({ status: 'up' as const }) }),
+      ],
+    });
     expect(names).toEqual(['built', 'owned', 'plain', 'self']);
   });
 });
