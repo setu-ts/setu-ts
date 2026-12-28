@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import type { HealthCheckResult, IHealthIndicator } from '@setu-ts/common';
@@ -16,20 +16,13 @@ import type { HealthCheckResult, IHealthIndicator } from '@setu-ts/common';
 import { HealthPlugin } from '../../src/plugin/health-plugin.ts';
 import type { HealthPluginOptions } from '../../src/interfaces/index.ts';
 
-/** A promise that rejects 5 ms after it was made. */
-function lateRejection(): Promise<never> {
-  return new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('failed 5 ms later')), 5);
-  });
-}
-
 /** One wrong declared entry, and the option and index the refusal must name. */
 const wrongEntries: readonly {
   readonly label: string;
   readonly make: () => unknown;
   readonly named: string;
 }[] = [
-  { label: 'a promise that fails 5 ms later', make: lateRejection, named: 'indicators[0]' },
+  { label: 'a promise', make: () => Promise.resolve(), named: 'indicators[0]' },
   { label: '{}', make: () => ({}), named: 'indicators[0].check' },
   { label: 'text', make: () => 'nope', named: 'indicators[0]' },
   { label: 'a number', make: () => 42, named: 'indicators[0]' },
@@ -44,31 +37,16 @@ const wrongFactoryResults: readonly {
 }[] = [
   { label: '{}', make: () => ({}), named: 'indicators[0].check' },
   { label: 'null', make: () => null, named: 'indicators[0]' },
-  { label: 'a promise that fails 5 ms later', make: lateRejection, named: 'indicators[0]' },
+  { label: 'a promise', make: () => Promise.resolve(), named: 'indicators[0]' },
 ];
 
-/**
- * Asserts the build refuses with a message naming `expected`, and that no
- * rejected value among the refused inputs surfaces as an unhandled rejection.
- */
-async function refusedAtBuild(build: () => unknown, expected: string): Promise<void> {
-  const unhandledRejection = vi.fn();
-  process.on('unhandledRejection', unhandledRejection);
-  try {
-    expect(build).toThrow(expected);
-  } finally {
-    // A refusal observes every promise it was given; give a 5 ms rejection
-    // its turn before the listener goes away.
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    process.off('unhandledRejection', unhandledRejection);
-  }
-  expect(unhandledRejection).not.toHaveBeenCalled();
+/** Asserts the build refuses with a message naming `expected`. */
+function refusedAtBuild(build: () => unknown, expected: string): void {
+  expect(build).toThrow(expected);
 }
 
 /** Builds the plugin and asserts `start()` refuses, naming `expected`. */
 async function refusedAtStart(indicators: readonly unknown[], expected: string): Promise<void> {
-  const unhandledRejection = vi.fn();
-  process.on('unhandledRejection', unhandledRejection);
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
@@ -82,10 +60,7 @@ async function refusedAtStart(indicators: readonly unknown[], expected: string):
     await expect(app.start()).rejects.toThrow(expected);
   } finally {
     await app.stop();
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    process.off('unhandledRejection', unhandledRejection);
   }
-  expect(unhandledRejection).not.toHaveBeenCalled();
 }
 
 /** The names `/health` reports after the application started. */
@@ -108,9 +83,9 @@ async function healthCheckNames(options: {
 describe('HealthPlugin indicator entries', () => {
   it.each(wrongEntries)(
     'refuses a declared entry that is $label when the plugin is created, naming $named',
-    async ({ make, named }) => {
+    ({ make, named }) => {
       const value = make();
-      await refusedAtBuild(
+      refusedAtBuild(
         () =>
           HealthPlugin({ indicators: [value] as NonNullable<HealthPluginOptions['indicators']> }),
         named,

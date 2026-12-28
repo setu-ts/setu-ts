@@ -431,9 +431,9 @@ All notable changes to this project are documented here. The format follows
   trace.
 - **website** (M152d) — `llms.txt` lists the example walkthroughs.
 - **common** (PR pending) — `optionChecks(owner)` and `callbackAnswers(…)`, with `observeCallback`,
-  `observeRefusedInput`, `describeValueKind` and the types `OptionChecks`, `CallbackAnswers` and
-  `NumberRange`, read option values and callback answers the same way in every package.
-  `@setu-ts/common/checks` exports them too.
+  `describeValueKind` and the types `OptionChecks`, `CallbackAnswers` and `NumberRange`, read option
+  values and callback answers the same way in every package. `@setu-ts/common/checks` exports them
+  too.
 - **common** (PR pending) — `SecretNotFoundError` and `isSecretNotFound`: how a secrets manager says
   that a secret does not exist.
 - **common** (PR pending) — `isMissingFileError`, `isUnreachablePathError`, `assertStorageKey` and

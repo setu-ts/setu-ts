@@ -11,7 +11,6 @@ import {
   VectorRecordError,
   VectorScopeRequiredError,
   describeValueKind,
-  observeRefusedInput,
 } from '@setu-ts/common';
 import type {
   IRequestContext,
@@ -175,30 +174,25 @@ export class VectorStoreService implements IVectorStore {
 /** Checks a query and copies it. */
 function validateQuery(query: VectorQuery, resolved: ResolvedCollection): VectorQuery {
   const { vector, topK, filter, minScore } = query;
-  try {
-    if (typeof topK !== 'number' || !Number.isInteger(topK) || topK < 1 || topK > MAX_TOP_K) {
-      throw new VectorRecordError(
-        `topK must be an integer from 1 to ${MAX_TOP_K}; received ${describeValueKind(topK)}`,
-      );
-    }
-    if (
-      minScore !== undefined &&
-      (typeof minScore !== 'number' || !Number.isFinite(minScore) || minScore < -1 || minScore > 1)
-    ) {
-      throw new VectorRecordError(
-        `minScore must be a finite number from -1 to 1; received ${describeValueKind(minScore)}`,
-      );
-    }
-    return {
-      vector: validateVector(vector, resolved.spec.dimensions),
-      topK,
-      ...(filter === undefined ? {} : { filter: validateFilter(filter, resolved.fields) }),
-      ...(minScore === undefined ? {} : { minScore }),
-    };
-  } catch (refusal) {
-    observeRefusedInput([query, vector, topK, filter, minScore]);
-    throw refusal;
+  if (typeof topK !== 'number' || !Number.isInteger(topK) || topK < 1 || topK > MAX_TOP_K) {
+    throw new VectorRecordError(
+      `topK must be an integer from 1 to ${MAX_TOP_K}; received ${describeValueKind(topK)}`,
+    );
   }
+  if (
+    minScore !== undefined &&
+    (typeof minScore !== 'number' || !Number.isFinite(minScore) || minScore < -1 || minScore > 1)
+  ) {
+    throw new VectorRecordError(
+      `minScore must be a finite number from -1 to 1; received ${describeValueKind(minScore)}`,
+    );
+  }
+  return {
+    vector: validateVector(vector, resolved.spec.dimensions),
+    topK,
+    ...(filter === undefined ? {} : { filter: validateFilter(filter, resolved.fields) }),
+    ...(minScore === undefined ? {} : { minScore }),
+  };
 }
 
 /**
@@ -208,8 +202,8 @@ function validateQuery(query: VectorQuery, resolved: ResolvedCollection): Vector
  */
 function validateVersion(options: VectorReplaceOptions | undefined): number | undefined {
   if (options === undefined) return undefined;
-  // A promise is an object too, so it is refused by its kind, which also reads
-  // its later failure. Options with a `version` are not checked for it.
+  // A promise is an object too, so it is refused by its kind. Options with a
+  // `version` are not checked for it.
   if (
     options === null ||
     typeof options !== 'object' ||

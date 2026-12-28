@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { VectorFilterError, describeValueKind, observeRefusedInput } from '@setu-ts/common';
+import { VectorFilterError, describeValueKind } from '@setu-ts/common';
 import type { VectorFieldType, VectorFilter } from '@setu-ts/common';
 import {
   MAX_FILTER_CLAUSES,
@@ -34,19 +34,12 @@ export function validateFilter(
   filter: unknown,
   fields: ReadonlyMap<string, VectorFieldType>,
 ): VectorFilter {
-  const counter: FilterCounter = { clauses: 0, read: [filter] };
-  try {
-    return validateNode(filter, fields, 1, counter);
-  } catch (refusal) {
-    observeRefusedInput(counter.read);
-    throw refusal;
-  }
+  return validateNode(filter, fields, 1, { clauses: 0 });
 }
 
-/** The clauses counted so far, and what was read from them for a refusal. */
+/** The clauses counted so far. */
 interface FilterCounter {
   clauses: number;
-  readonly read: unknown[];
 }
 
 function tooManyClauses(): VectorFilterError {
@@ -78,27 +71,22 @@ function validateNode(
     }
     const children = record['and'];
     const clauses = readList(children, MAX_FILTER_CLAUSES);
-    if (clauses === undefined && Array.isArray(children)) {
-      counter.read.push(children);
-      throw tooManyClauses();
-    }
+    if (clauses === undefined && Array.isArray(children)) throw tooManyClauses();
     if (clauses === undefined || clauses.length === 0) {
       throw new VectorFilterError(
         `an 'and' clause must hold at least one clause; received ${listKind(children)}`,
       );
     }
-    counter.read.push(clauses);
     return Object.freeze({
       and: Object.freeze(clauses.map((child) => validateNode(child, fields, depth + 1, counter))),
     });
   }
-  return validateComparison(record, fields, counter);
+  return validateComparison(record, fields);
 }
 
 function validateComparison(
   record: Record<string, unknown>,
   fields: ReadonlyMap<string, VectorFieldType>,
-  counter: FilterCounter,
 ): VectorFilter {
   const keys = Object.keys(record);
   if (
@@ -114,7 +102,6 @@ function validateComparison(
     );
   }
   const { field, op, value } = record;
-  counter.read.push(field, op, value);
   if (typeof field !== 'string' || !fields.has(field)) {
     throw new VectorFilterError(
       `filter field '${shownName(field)}' is not declared filterable for this collection`,

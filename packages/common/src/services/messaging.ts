@@ -6,7 +6,7 @@
  * @module
  */
 
-import { describeValueKind, observeRefusedInput } from '../checks.ts';
+import { describeValueKind } from '../checks.ts';
 import { hasForbiddenAliasCharacter } from '../diagnostics/alias.ts';
 
 /**
@@ -336,12 +336,7 @@ function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
   } catch (error) {
     throw new RangeError('publish options headers could not be read', { cause: error });
   }
-  try {
-    return checkHeaders(names, values, symbolCount);
-  } catch (refusal) {
-    observeRefusedInput(values);
-    throw refusal;
-  }
+  return checkHeaders(names, values, symbolCount);
 }
 
 function checkHeaders(

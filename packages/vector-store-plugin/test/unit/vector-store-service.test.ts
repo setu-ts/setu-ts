@@ -5,7 +5,7 @@
  * adapter implements the full `IVectorStoreAdapter` signature, so a refused
  * call is proven to have made no adapter call at all.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   VectorCollectionUnknownError,
   VectorDimensionError,
@@ -336,44 +336,17 @@ describe('VectorStoreService.scopeFor', () => {
   });
 });
 
-describe('VectorStoreService names the kind of a refused value and reads its promise', () => {
-  /** Runs `attempt` with a promise that fails 5 ms later, and reports what happened. */
-  async function refused(attempt: (late: never) => unknown): Promise<{
-    thrown: unknown;
-    unhandled: ReturnType<typeof vi.fn>;
-  }> {
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    const late = new Promise((_resolve, reject) => {
-      setTimeout(() => reject(new Error('late')), 5);
-    }) as never;
-    try {
-      let thrown: unknown;
-      try {
-        await attempt(late);
-      } catch (error) {
-        thrown = error;
-      }
-      await new Promise((resolve) => {
-        setTimeout(resolve, 10);
-      });
-      return { thrown, unhandled };
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
-  }
-
-  /** Expects `attempt` to refuse the late promise, naming it, with nothing left unhandled. */
+describe('VectorStoreService names the kind of a refused value', () => {
+  /** Expects `attempt` to refuse the promise it is given, naming it. */
   async function expectRefused(
     attempt: (service: VectorStoreService, late: never) => unknown,
     message: string,
   ): Promise<void> {
     const adapter = recordingAdapter();
     const service = new VectorStoreService(adapter, collections, 'required');
-    const { thrown, unhandled } = await refused((late) => attempt(service, late));
-    expect(thrown).toBeInstanceOf(Error);
-    expect((thrown as Error).message).toContain(message);
-    expect(unhandled).not.toHaveBeenCalled();
+    await expect(
+      Promise.resolve().then(() => attempt(service, Promise.resolve() as never)),
+    ).rejects.toThrow(message);
     expect(adapter.calls).toEqual([]);
   }
 

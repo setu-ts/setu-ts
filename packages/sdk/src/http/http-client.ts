@@ -8,7 +8,7 @@
  * @internal
  */
 
-import { callbackAnswers, observeRefusedInput } from '@setu-ts/common/checks';
+import { callbackAnswers } from '@setu-ts/common/checks';
 import { checks, endpoint, readHeaders, requestChecks, suppliedFetch } from './client-checks.ts';
 import { createDefaultClientTiming } from './timing.ts';
 import type {
@@ -240,7 +240,6 @@ export class HttpClient implements IHttpClient {
     const path = req.path;
     if (typeof path !== 'string') {
       // The text says nothing about the value, as in every request refusal.
-      observeRefusedInput([req, path]);
       throw new TypeError('ClientRequest.path must be a string.');
     }
     const method = requestChecks.required.text('method', req.method);

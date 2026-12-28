@@ -64,13 +64,13 @@ export function checkJob(
     integer: true,
   });
   const headers = checks.record<string>('options.headers', given?.headers);
-  // Every wrong header is described, so that no refused promise is left unread.
-  const [wrong] = Object.entries<unknown>(headers ?? {})
-    .filter(([, value]) => typeof value !== 'string')
-    .map(([header, value]) => [header, describeValueKind(value)]);
+  const wrong = Object.entries<unknown>(headers ?? {}).find(
+    ([, value]) => typeof value !== 'string',
+  );
   if (wrong !== undefined) {
     throw new TypeError(
-      `cloudflare-plugin: 'options.headers.${wrong[0]}' must be text; received ${wrong[1]}`,
+      `cloudflare-plugin: 'options.headers.${wrong[0]}' must be text; ` +
+        `received ${describeValueKind(wrong[1])}`,
     );
   }
   return { maxAttempts, headers };

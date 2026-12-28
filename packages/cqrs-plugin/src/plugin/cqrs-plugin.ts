@@ -15,7 +15,6 @@ import type {
 import {
   CAPABILITIES,
   describeValueKind,
-  observeRefusedInput,
   optionChecks,
   PLUGIN_PRIORITY,
   resolveRegistryEntry,
@@ -151,17 +150,6 @@ function checkHandlerEntry(
  * @since 0.1.0
  */
 export function CqrsPlugin(options?: CqrsPluginOptions): IPlugin {
-  try {
-    return createCqrsPlugin(options);
-  } catch (refusal) {
-    // One value is named; the promises among all of them are observed.
-    observeRefusedInput(options);
-    throw refusal;
-  }
-}
-
-/** Builds the plugin of {@linkcode CqrsPlugin}, which reads the promises in refused options. */
-function createCqrsPlugin(options?: CqrsPluginOptions): IPlugin {
   const behaviors = readList('behaviors', options?.behaviors);
   const commandHandlers = readList('commandHandlers', options?.commandHandlers);
   const queryHandlers = readList('queryHandlers', options?.queryHandlers);

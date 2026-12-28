@@ -40,7 +40,7 @@ import { renderDiagnosticName } from './errors/diagnostic-name.ts';
 
 /**
  * An isolation level as a refusal shows it: text as given, any other value by
- * its kind only, which also reads a refused promise's later failure.
+ * its kind only.
  */
 function shownLevel(level: unknown): string {
   return typeof level === 'string' ? `'${level}'` : describeValueKind(level);

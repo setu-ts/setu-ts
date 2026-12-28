@@ -3,31 +3,13 @@
  *
  * @module
  */
-import { describeValueKind, observeRefusedInput, optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { AddJobOptions, ProcessOptions } from '@setu-ts/common';
 
 /** The checks for this package's own options. */
 export const checks: ReturnType<typeof optionChecks> = optionChecks('queue-plugin');
 
 const CONTROL = /\p{Cc}/u;
-
-/**
- * Runs a check. When it refuses, the later failures of the promises in the
- * values it was given are read, because nobody else holds them.
- *
- * @param given - The values as given
- * @param check - The check
- * @returns What the check answers
- * @throws What the check throws
- */
-export function refusing<T>(given: unknown, check: () => T): T {
-  try {
-    return check();
-  } catch (refusal) {
-    observeRefusedInput(given);
-    throw refusal;
-  }
-}
 
 /**
  * The largest attempt budget a job accepts: the highest `maxAttempts` of
@@ -102,26 +84,24 @@ export function checkAddOptions(
   options: Pick<AddJobOptions, 'maxAttempts' | 'headers'> | undefined,
 ): Record<'maxAttempts', AddJobOptions['maxAttempts']> &
   Record<'headers', AddJobOptions['headers']> {
-  const given = refusing(options, () => checks.object('options', options));
+  const given = checks.object('options', options);
   const read = { maxAttempts: given?.maxAttempts, headers: given?.headers };
-  return refusing([given, read], () => {
-    const maxAttempts = checks.number('options.maxAttempts', read.maxAttempts, {
-      min: 1,
-      max: MAX_JOB_ATTEMPTS,
-      integer: true,
-    });
-    const headers = checks.record<string>('options.headers', read.headers);
-    const wrong = Object.entries<unknown>(headers ?? {}).find(
-      ([, value]) => typeof value !== 'string',
-    );
-    if (wrong !== undefined) {
-      throw new TypeError(
-        `queue-plugin: 'options.headers.${wrong[0]}' must be text; ` +
-          `received ${describeValueKind(wrong[1])}`,
-      );
-    }
-    return { maxAttempts, headers };
+  const maxAttempts = checks.number('options.maxAttempts', read.maxAttempts, {
+    min: 1,
+    max: MAX_JOB_ATTEMPTS,
+    integer: true,
   });
+  const headers = checks.record<string>('options.headers', read.headers);
+  const wrong = Object.entries<unknown>(headers ?? {}).find(
+    ([, value]) => typeof value !== 'string',
+  );
+  if (wrong !== undefined) {
+    throw new TypeError(
+      `queue-plugin: 'options.headers.${wrong[0]}' must be text; ` +
+        `received ${describeValueKind(wrong[1])}`,
+    );
+  }
+  return { maxAttempts, headers };
 }
 
 /**
@@ -140,15 +120,13 @@ export function checkProcessor(
   options: ProcessOptions | undefined,
   at = '',
 ): void {
-  refusing([processor, options], () => {
-    checks.required.func(`${at}processor`, processor as () => unknown);
-    const given = checks.object(`${at}options`, options);
-    if (given === undefined) return;
-    checks.number(`${at}options.concurrency`, given.concurrency, { min: 1, integer: true });
-    checks.func(`${at}options.onFailed`, given.onFailed);
-    checks.func(`${at}options.onCompleted`, given.onCompleted);
-    checks.func(`${at}options.onProgress`, given.onProgress);
-  });
+  checks.required.func(`${at}processor`, processor as () => unknown);
+  const given = checks.object(`${at}options`, options);
+  if (given === undefined) return;
+  checks.number(`${at}options.concurrency`, given.concurrency, { min: 1, integer: true });
+  checks.func(`${at}options.onFailed`, given.onFailed);
+  checks.func(`${at}options.onCompleted`, given.onCompleted);
+  checks.func(`${at}options.onProgress`, given.onProgress);
 }
 
 /**

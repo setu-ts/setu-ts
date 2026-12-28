@@ -26,7 +26,7 @@
  * @module
  * @since 0.14.0
  */
-import { describeValueKind, observeRefusedInput } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import type { DataChangeEvent, DataChangeSubscription, IDataChangeSource } from '@setu-ts/common';
 
 /**
@@ -105,8 +105,6 @@ export class DataChangeHooks implements IDataChangeSource {
     for (let index = 0; index < entities.length; index += 1) {
       const entity: unknown = Object.hasOwn(entities, index) ? entities[index] : undefined;
       if (typeof entity !== 'string' || entity === '') {
-        // One entry is named; the promises among all of them are observed.
-        observeRefusedInput(entities);
         throw new TypeError(
           `DataChangeHooks.subscribe: every entity must be a non-empty string; received ${describeValueKind(entity)}.`,
         );

@@ -2,7 +2,7 @@
  * Tests for authorization guard middleware factories.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   publicRoute,
   requireAllPermissions,
@@ -611,30 +611,14 @@ describe('M139a credential restrictions', () => {
       ).toThrow(AuthPluginConfigurationError);
     },
   );
-  it("names the kind of a credentials value that is not 'any', 'cookie' or 'header', and reads a refused promise", async () => {
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    try {
-      const late = new Promise((_resolve, reject) => {
-        setTimeout(() => reject(new Error('late')), 5);
-      });
-      try {
-        requireAuth({ credentials: late } as unknown as Parameters<typeof requireAuth>[0]);
-        expect.unreachable();
-      } catch (error) {
-        expect((error as Error).message).toBe(
-          "auth-plugin: requireAuth credentials must be 'any', 'cookie' or 'header'; received a promise",
-        );
-      }
-      // Nothing here handles the promise: only the refused place may.
-      await new Promise((resolve) => {
-        setTimeout(resolve, 10);
-      });
-      expect(unhandled).not.toHaveBeenCalled();
-      await late.catch(() => undefined);
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
+  it("names the kind of a credentials value that is not 'any', 'cookie' or 'header'", () => {
+    expect(() =>
+      requireAuth({ credentials: Promise.resolve() } as unknown as Parameters<
+        typeof requireAuth
+      >[0]),
+    ).toThrow(
+      "auth-plugin: requireAuth credentials must be 'any', 'cookie' or 'header'; received a promise",
+    );
   });
   it('refuses a delegation value that cannot become text with the plugin error, naming its kind', () => {
     const value: object = Object.create(null);

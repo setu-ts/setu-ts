@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { IPrincipal, PolicyCheck } from '@setu-ts/common';
 import { InvalidPrincipalError } from '../../src/errors.ts';
 import { RbacService } from '../../src/services/rbac-service.ts';
@@ -37,7 +37,7 @@ describe('checkedPrincipal', () => {
     }
   });
 
-  it('names the kind of a refused member, and reads a refused promise', async () => {
+  it('names the kind of a refused member', () => {
     /** The error `run` throws, or `undefined`. */
     const thrownOf = (run: () => unknown): unknown => {
       try {
@@ -46,31 +46,20 @@ describe('checkedPrincipal', () => {
         return error;
       }
     };
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    try {
-      const late = new Promise((_resolve, reject) => {
-        setTimeout(() => reject(new Error('late')), 5);
-      });
-      const promiseError = thrownOf(() =>
-        checkedPrincipal({ id: late } as unknown as IPrincipal, 'strategy'),
-      );
-      expect(promiseError).toBeInstanceOf(InvalidPrincipalError);
-      expect((promiseError as Error).message).toContain("'id' is a promise");
-      // An object and a function are named through the same kind reader.
-      const objectError = thrownOf(() =>
-        checkedPrincipal({ id: { a: 1 } } as unknown as IPrincipal, 'strategy'),
-      );
-      expect((objectError as Error).message).toContain("'id' is an object");
-      const functionError = thrownOf(() =>
-        checkedPrincipal({ id: (): string => 'a' } as unknown as IPrincipal, 'strategy'),
-      );
-      expect((functionError as Error).message).toContain("'id' is a function");
-      await late.catch(() => undefined);
-      expect(unhandled).not.toHaveBeenCalled();
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
+    const promiseError = thrownOf(() =>
+      checkedPrincipal({ id: Promise.resolve() } as unknown as IPrincipal, 'strategy'),
+    );
+    expect(promiseError).toBeInstanceOf(InvalidPrincipalError);
+    expect((promiseError as Error).message).toContain("'id' is a promise");
+    // An object and a function are named through the same kind reader.
+    const objectError = thrownOf(() =>
+      checkedPrincipal({ id: { a: 1 } } as unknown as IPrincipal, 'strategy'),
+    );
+    expect((objectError as Error).message).toContain("'id' is an object");
+    const functionError = thrownOf(() =>
+      checkedPrincipal({ id: (): string => 'a' } as unknown as IPrincipal, 'strategy'),
+    );
+    expect((functionError as Error).message).toContain("'id' is a function");
   });
 
   it('answers the same object for a usable user, and a copy when it is stored', () => {

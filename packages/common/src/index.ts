@@ -1116,13 +1116,7 @@ export { ERROR_TYPE_BASE, DATABASE_PROBLEM_TYPES } from './errors/problem-types.
 /** Options for joining an audit write to a transaction. @since 0.14.0 */
 export type { AuditLogOptions } from './services/audit.ts';
 
-export {
-  callbackAnswers,
-  describeValueKind,
-  observeCallback,
-  observeRefusedInput,
-  optionChecks,
-} from './checks.ts';
+export { callbackAnswers, describeValueKind, observeCallback, optionChecks } from './checks.ts';
 export type { CallbackAnswers, NumberRange, OptionChecks } from './checks.ts';
 export { isMissingFileError, isUnreachablePathError } from './errors/missing-file.ts';
 export { isSecretNotFound, SecretNotFoundError } from './errors/secret-not-found.ts';

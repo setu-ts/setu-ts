@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
@@ -61,13 +61,6 @@ function fakeRuntimePlugin(): IPlugin {
   };
 }
 
-/** A promise that rejects 5 ms after it was made. */
-function lateRejection(): Promise<never> {
-  return new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('failed 5 ms later')), 5);
-  });
-}
-
 /** Wraps one raw entry as the single entry of the named option. */
 function asEntry(
   option: 'behaviors' | 'commandHandlers' | 'queryHandlers',
@@ -98,7 +91,7 @@ function entryCases(
   const entryAt = option === 'behaviors' ? 'behaviors[0].handle' : `${option}[0].handler`;
   const at = option === 'behaviors' ? 'behaviors[0]' : `${option}[0]`;
   return [
-    { label: 'a promise that fails 5 ms later', make: lateRejection, named: at },
+    { label: 'a promise', make: () => Promise.resolve(), named: at },
     { label: '{}', make: () => ({}), named: entryAt },
     { label: 'text', make: () => 'nope', named: at },
     { label: 'a number', make: () => 42, named: at },
@@ -110,41 +103,23 @@ function entryCases(
 const factoryResults: readonly EntryCase[] = [
   { label: '{}', make: () => ({}), named: 'RESULT.handle' },
   { label: 'null', make: () => null, named: 'RESULT' },
-  { label: 'a promise that fails 5 ms later', make: lateRejection, named: 'RESULT' },
+  { label: 'a promise', make: () => Promise.resolve(), named: 'RESULT' },
 ];
 
-/**
- * Asserts the build refuses with a message naming `expected`, and that no
- * rejected value among the refused inputs surfaces as an unhandled rejection.
- */
-async function refusedAtBuild(build: () => unknown, expected: string): Promise<void> {
-  const unhandledRejection = vi.fn();
-  process.on('unhandledRejection', unhandledRejection);
-  try {
-    expect(build).toThrow(expected);
-  } finally {
-    // A refusal observes every promise it was given; give a 5 ms rejection
-    // its turn before the listener goes away.
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    process.off('unhandledRejection', unhandledRejection);
-  }
-  expect(unhandledRejection).not.toHaveBeenCalled();
+/** Asserts the build refuses with a message naming `expected`. */
+function refusedAtBuild(build: () => unknown, expected: string): void {
+  expect(build).toThrow(expected);
 }
 
 /** Builds the plugin and asserts `start()` refuses, naming `expected`. */
 async function refusedAtStart(options: CqrsPluginOptions, expected: string): Promise<void> {
-  const unhandledRejection = vi.fn();
-  process.on('unhandledRejection', unhandledRejection);
   const app = createApplication({ plugins: [fakeRuntimePlugin(), CqrsPlugin(options)] });
   try {
     // The refusal is `start()`'s own, so this application never serves.
     await expect(app.start()).rejects.toThrow(expected);
   } finally {
     await app.stop();
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    process.off('unhandledRejection', unhandledRejection);
   }
-  expect(unhandledRejection).not.toHaveBeenCalled();
 }
 
 describe('CqrsPlugin list entries', () => {
@@ -154,8 +129,8 @@ describe('CqrsPlugin list entries', () => {
 
       it.each(entryCases(option))(
         'refuses a declared entry that is $label when the plugin is created, naming $named',
-        async ({ make, named }) => {
-          await refusedAtBuild(() => CqrsPlugin(asEntry(option, make())), named);
+        ({ make, named }) => {
+          refusedAtBuild(() => CqrsPlugin(asEntry(option, make())), named);
         },
       );
 
@@ -180,13 +155,13 @@ describe('CqrsPlugin list options', () => {
     ['{}', () => ({})],
     ['text', () => 'nope'],
     ['a function', () => () => []],
-    ['a promise that fails 5 ms later', lateRejection],
+    ['a promise', () => Promise.resolve()],
   ];
 
   it.each(lists.flatMap((option) => wrong.map(([label, make]) => ({ option, label, make }))))(
     'refuses $option given $label instead of a list',
-    async ({ option, make }) => {
-      await refusedAtBuild(
+    ({ option, make }) => {
+      refusedAtBuild(
         () => CqrsPlugin({ [option]: make() }),
         `cqrs-plugin: '${option}' must be a list; received `,
       );
@@ -197,9 +172,9 @@ describe('CqrsPlugin list options', () => {
     (['commandHandlers', 'queryHandlers'] as const).flatMap((option) =>
       [undefined, null, 5, Symbol('work')].map((type) => ({ option, type })),
     ),
-  )('refuses a $option entry whose type is $type', async ({ option, type }) => {
+  )('refuses a $option entry whose type is $type', ({ option, type }) => {
     const handler = { handle: () => undefined };
-    await refusedAtBuild(
+    refusedAtBuild(
       () => CqrsPlugin({ [option]: [{ type, handler }] } as never),
       `cqrs-plugin: '${option}[0].type' must be text; received `,
     );

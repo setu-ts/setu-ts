@@ -17,7 +17,6 @@ import {
   CAPABILITIES,
   PLUGIN_PRIORITY,
   describeValueKind,
-  observeRefusedInput,
   resolveProbeTiming,
 } from '@setu-ts/common';
 import type {
@@ -134,8 +133,6 @@ function validateInterceptors(value: unknown): readonly MailInterceptor[] | unde
   const interceptors: MailInterceptor[] = [];
   for (const interceptor of items) {
     if (typeof interceptor !== 'function') {
-      // One entry is named; the promises among all of them are observed.
-      observeRefusedInput(items);
       throw new TypeError(
         `MailPlugin options.interceptors must contain only interceptor functions; received ${describeValueKind(interceptor)}`,
       );

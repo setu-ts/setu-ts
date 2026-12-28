@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import type { Component, IViewEngine } from '@setu-ts/common';
 
@@ -248,30 +248,9 @@ describe('MailService.sendTemplate — component arm (M102)', () => {
   });
 });
 
-/** A promise that rejects 5 ms after it was made. */
-function lateRejection(): Promise<never> {
-  return new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('failed 5 ms later')), 5);
-  });
-}
-
-/**
- * Asserts the constructor refuses with a message naming `expected`, and that
- * no rejected value among the refused inputs surfaces as an unhandled
- * rejection.
- */
-async function refusedAtConstruction(build: () => unknown, expected: string): Promise<void> {
-  const unhandledRejection = vi.fn();
-  process.on('unhandledRejection', unhandledRejection);
-  try {
-    expect(build).toThrow(expected);
-  } finally {
-    // A refusal observes every promise it was given; give a 5 ms rejection
-    // its turn before the listener goes away.
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    process.off('unhandledRejection', unhandledRejection);
-  }
-  expect(unhandledRejection).not.toHaveBeenCalled();
+/** Asserts the constructor refuses with a message naming `expected`. */
+function refusedAtConstruction(build: () => unknown, expected: string): void {
+  expect(build).toThrow(expected);
 }
 
 describe('MailService constructor — interceptors and event sink', () => {
@@ -282,10 +261,10 @@ describe('MailService constructor — interceptors and event sink', () => {
     { label: 'text', make: () => 'nope' },
     { label: 'a number', make: () => 42 },
     { label: 'null', make: () => null },
-    { label: 'a promise that fails 5 ms later', make: lateRejection },
-  ])('refuses interceptors that are $label, naming the option', async ({ make }) => {
+    { label: 'a promise', make: () => Promise.resolve() },
+  ])('refuses interceptors that are $label, naming the option', ({ make }) => {
     const value = make();
-    await refusedAtConstruction(
+    refusedAtConstruction(
       () =>
         new MailService(new RecordingProvider(), engine(), {
           interceptors: [value] as never,
@@ -299,10 +278,10 @@ describe('MailService constructor — interceptors and event sink', () => {
     { label: 'text', make: () => 'nope' },
     { label: 'a number', make: () => 42 },
     { label: 'null', make: () => null },
-    { label: 'a promise that fails 5 ms later', make: lateRejection },
-  ])('refuses an event sink that is $label, naming the option', async ({ make }) => {
+    { label: 'a promise', make: () => Promise.resolve() },
+  ])('refuses an event sink that is $label, naming the option', ({ make }) => {
     const value = make();
-    await refusedAtConstruction(
+    refusedAtConstruction(
       () =>
         new MailService(new RecordingProvider(), engine(), {
           onEvent: value as never,
@@ -311,8 +290,8 @@ describe('MailService constructor — interceptors and event sink', () => {
     );
   });
 
-  it('refuses an interceptors value that is no list, naming the option', async () => {
-    await refusedAtConstruction(
+  it('refuses an interceptors value that is no list, naming the option', () => {
+    refusedAtConstruction(
       () =>
         new MailService(new RecordingProvider(), engine(), {
           interceptors: 'nope' as never,

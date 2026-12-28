@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { describeValueKind, observeRefusedInput, optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { IIngressBehavior } from '@setu-ts/common';
 import type { IPubSubTransport, PubSubOptions } from './brokers/pubsub-broker.ts';
 import type { IServiceBusTransport, ServiceBusOptions } from './brokers/service-bus-broker.ts';
@@ -20,24 +20,6 @@ import type {
 
 /** The checks for this package's own options. */
 export const checks: ReturnType<typeof optionChecks> = optionChecks('messaging-plugin');
-
-/**
- * Runs a check. When it refuses, the later failures of the promises in the
- * values it was given are read, because nobody else holds them.
- *
- * @param given - The values as given
- * @param check - The check
- * @returns What the check answers
- * @throws What the check throws
- */
-export function refusing<T>(given: unknown, check: () => T): T {
-  try {
-    return check();
-  } catch (refusal) {
-    observeRefusedInput(given);
-    throw refusal;
-  }
-}
 
 /** The `broker` words `MessagingPlugin` knows. */
 export const BROKER_TYPES: readonly MessagingBrokerType[] = [
@@ -123,20 +105,18 @@ function checkDefaultQueue(value: unknown): void {
  *   string of well-formed Unicode, or `fanOut` is given and not `true`
  */
 export function checkSubscribeOptions(options: unknown, at = 'options'): void {
-  refusing(options, () => {
-    const given = checks.object(at, options as { queue?: unknown; fanOut?: unknown } | undefined);
-    if (given === undefined) return;
-    if (given.queue !== undefined) {
-      checkName(`${at}.queue`, given.queue);
-      checkQueueText(`${at}.queue`, given.queue as string);
-    }
-    if (given.fanOut !== undefined && given.fanOut !== true) {
-      throw new TypeError(
-        `messaging-plugin: '${at}.fanOut' must be true or left out; ` +
-          `received ${describeValueKind(given.fanOut)}`,
-      );
-    }
-  });
+  const given = checks.object(at, options as { queue?: unknown; fanOut?: unknown } | undefined);
+  if (given === undefined) return;
+  if (given.queue !== undefined) {
+    checkName(`${at}.queue`, given.queue);
+    checkQueueText(`${at}.queue`, given.queue as string);
+  }
+  if (given.fanOut !== undefined && given.fanOut !== true) {
+    throw new TypeError(
+      `messaging-plugin: '${at}.fanOut' must be true or left out; ` +
+        `received ${describeValueKind(given.fanOut)}`,
+    );
+  }
 }
 
 /**
@@ -165,13 +145,11 @@ export function checkSubscription(
   index: number,
 ): SubscriptionDefinition {
   const at = `subscriptions[${index}]`;
-  return refusing(definition, () => {
-    checks.required.object(at, definition);
-    checkName(`${at}.topic`, definition.topic);
-    checks.required.func(`${at}.handler`, definition.handler);
-    checkSubscribeOptions(definition.options, `${at}.options`);
-    return definition;
-  });
+  checks.required.object(at, definition);
+  checkName(`${at}.topic`, definition.topic);
+  checks.required.func(`${at}.handler`, definition.handler);
+  checkSubscribeOptions(definition.options, `${at}.options`);
+  return definition;
 }
 
 /**

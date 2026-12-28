@@ -5,7 +5,7 @@
  * @module
  */
 
-import { describeValueKind, observeRefusedInput } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 
 /**
  * The refusal for a `recipient` that is not a non-empty string, checked
@@ -39,7 +39,6 @@ export function recipientRefusal(recipient: unknown, method: string): TypeError 
  */
 export function checkedIds(ids: unknown, method: string): readonly string[] | TypeError {
   if (!Array.isArray(ids)) {
-    observeRefusedInput(ids);
     return new TypeError(
       `${method}: ids must be a list of strings; received ${describeValueKind(ids)}`,
     );
@@ -48,8 +47,6 @@ export function checkedIds(ids: unknown, method: string): readonly string[] | Ty
   for (let index = 0; index < ids.length; index += 1) {
     const id: unknown = Object.hasOwn(ids, index) ? ids[index] : undefined;
     if (typeof id !== 'string') {
-      // One entry is named; the promises among all of them are observed.
-      observeRefusedInput(ids);
       return new TypeError(
         `${method}: ids must be a list of strings; received ${describeValueKind(id)}`,
       );

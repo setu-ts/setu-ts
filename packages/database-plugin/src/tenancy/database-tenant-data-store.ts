@@ -100,7 +100,6 @@ import {
   checkWritePrecondition,
   describeValueKind,
   EntityNotFoundError,
-  observeRefusedInput,
   UnknownPayloadFieldError,
 } from '@setu-ts/common';
 import { conditionalDelete, conditionalUpdate } from '../repositories/conditional-write.ts';
@@ -259,15 +258,11 @@ async function bindTenantSchema(unitOfWork: object, schema: string): Promise<voi
  * key (`$where`, `$or`) or an object value (`{ $ne: … }`) as a QUERY OPERATOR —
  * server-side JavaScript in the `$where` case. Neither the key nor the value is
  * echoed: a filter is often request-derived, so the refusal names the value's
- * kind only. The entries `Object.entries` has already read are observed before
- * the refusal is thrown, so a promise among them — also one the loop never
- * reached — has a reader for its later failure.
+ * kind only.
  */
 function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
-  const entries = Object.entries(filter);
-  for (const [key, value] of entries) {
+  for (const [key, value] of Object.entries(filter)) {
     if (key.startsWith('$')) {
-      observeRefusedInput(entries.map((entry) => entry[1]));
       throw new TypeError(
         "DatabaseTenantDataStore.find: a filter key may not start with '$' (equality only)",
       );
@@ -277,7 +272,6 @@ function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
       value instanceof Date ||
       ['string', 'number', 'boolean', 'bigint'].includes(typeof value);
     if (!scalar) {
-      observeRefusedInput(entries.map((entry) => entry[1]));
       throw new TypeError(
         `DatabaseTenantDataStore.find: filter values must be scalars (equality only); received ${describeValueKind(value)}`,
       );

@@ -10,7 +10,6 @@ import {
   VectorRecordError,
   VectorScopeInvalidError,
   describeValueKind,
-  observeRefusedInput,
 } from '@setu-ts/common';
 import type { VectorFieldType, VectorMetadataValue, VectorRecord } from '@setu-ts/common';
 import {
@@ -109,15 +108,6 @@ export function validateVector(vector: unknown, dimensions: number): number[] {
  * @throws {VectorRecordError} When not an array, too long, or any id is invalid
  */
 export function validateIds(ids: unknown): string[] {
-  try {
-    return checkIds(ids);
-  } catch (refusal) {
-    observeRefusedInput(ids);
-    throw refusal;
-  }
-}
-
-function checkIds(ids: unknown): string[] {
   const list = readList(ids, MAX_IDS_PER_CALL);
   if (list === undefined) {
     throw new VectorRecordError(
@@ -140,21 +130,6 @@ function checkIds(ids: unknown): string[] {
  * @throws {VectorDimensionError} On a bad vector
  */
 export function validateRecords(
-  records: unknown,
-  dimensions: number,
-  fields: ReadonlyMap<string, VectorFieldType>,
-  max: number,
-  operation: 'upsert' | 'replaceSource',
-): VectorRecord[] {
-  try {
-    return checkRecords(records, dimensions, fields, max, operation);
-  } catch (refusal) {
-    observeRefusedInput(records);
-    throw refusal;
-  }
-}
-
-function checkRecords(
   records: unknown,
   dimensions: number,
   fields: ReadonlyMap<string, VectorFieldType>,
@@ -197,29 +172,10 @@ function validateRecord(
       `each record must be an object; received ${describeValueKind(record)}`,
     );
   }
-  const read = {
-    id: own(source, 'id'),
-    vector: own(source, 'vector'),
-    sourceId: own(source, 'sourceId'),
-    content: own(source, 'content'),
-    metadata: own(source, 'metadata'),
-  };
-  try {
-    return checkRecord(read, dimensions, fields);
-  } catch (refusal) {
-    observeRefusedInput(read);
-    throw refusal;
-  }
-}
-
-function checkRecord(
-  read: Readonly<Record<'id' | 'vector' | 'sourceId' | 'content' | 'metadata', unknown>>,
-  dimensions: number,
-  fields: ReadonlyMap<string, VectorFieldType>,
-): VectorRecord {
-  const { sourceId, content, metadata } = read;
-  const id = validateId(read.id, 'record id');
-  const vector = validateVector(read.vector, dimensions);
+  const id = validateId(own(source, 'id'), 'record id');
+  const vector = validateVector(own(source, 'vector'), dimensions);
+  const sourceId = own(source, 'sourceId');
+  const content = own(source, 'content');
   if (
     content !== undefined &&
     (typeof content !== 'string' ||
@@ -235,7 +191,7 @@ function checkRecord(
     vector,
     ...(sourceId === undefined ? {} : { sourceId: validateId(sourceId, 'source id') }),
     ...(content === undefined ? {} : { content: content as string }),
-    metadata: validateMetadata(metadata, fields),
+    metadata: validateMetadata(own(source, 'metadata'), fields),
   };
 }
 
@@ -252,7 +208,7 @@ function validateMetadata(
   }
   const keys = Object.keys(metadata);
   // A promise is an object too. One without own keys would read as empty
-  // metadata, so it is refused by its kind, which also reads its later failure.
+  // metadata, so it is refused by its kind.
   if (keys.length === 0 && 'then' in metadata) {
     const kind = describeValueKind(metadata);
     if (kind === 'a promise') {
@@ -265,10 +221,9 @@ function validateMetadata(
       `record metadata key '${shownName(undeclared)}' is not declared filterable`,
     );
   }
-  const values = keys.map((key) => (metadata as Record<string, unknown>)[key]);
-  for (const [index, key] of keys.entries()) {
+  for (const key of keys) {
     const type = fields.get(key)!;
-    const value = values[index];
+    const value = (metadata as Record<string, unknown>)[key];
     const valid =
       type === 'string'
         ? isBoundedString(value, MAX_STRING_VALUE_BYTES)
@@ -276,7 +231,6 @@ function validateMetadata(
           ? typeof value === 'number' && Number.isFinite(value)
           : typeof value === 'boolean';
     if (!valid) {
-      observeRefusedInput(values);
       throw new VectorRecordError(
         `record metadata '${key}' must be a ${type === 'string' ? `non-empty string of at most ${MAX_STRING_VALUE_BYTES} UTF-8 bytes` : type === 'number' ? 'finite number' : 'boolean'}; received ${describeValueKind(value)}`,
       );

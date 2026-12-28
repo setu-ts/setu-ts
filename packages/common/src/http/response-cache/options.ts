@@ -147,10 +147,11 @@ export function varyValues(
 ): readonly ResponseCacheVaryValue[] {
   // `Array.from` reads the holes of a sparse list as `undefined`.
   const list = Array.from(values);
-  // Every wrong entry is described, so that no refused promise is left unread.
-  const [wrong] = list.filter((value) => !isVaryValue(value)).map(describeValueKind);
-  if (wrong !== undefined) {
-    throw new TypeError(`${label} must hold text, numbers or booleans; received ${wrong}.`);
+  const wrong = list.findIndex((value) => !isVaryValue(value));
+  if (wrong !== -1) {
+    throw new TypeError(
+      `${label} must hold text, numbers or booleans; received ${describeValueKind(list[wrong])}.`,
+    );
   }
   return list as readonly ResponseCacheVaryValue[];
 }

@@ -10,7 +10,7 @@
  *
  * @module
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
@@ -27,13 +27,6 @@ import {
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 
-/** A promise that rejects 5 ms after it was made. */
-function lateRejection(): Promise<never> {
-  return new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('failed 5 ms later')), 5);
-  });
-}
-
 /**
  * The wrong declared entries both decorators refuse, with the decorator and
  * index the refusal must name.
@@ -45,8 +38,8 @@ const wrongEntries: readonly {
   readonly pipelineNamed: string;
 }[] = [
   {
-    label: 'a promise that fails 5 ms later',
-    make: lateRejection,
+    label: 'a promise',
+    make: () => Promise.resolve(),
     ingressNamed: '@UseIngressBehaviors[0]',
     pipelineNamed: '@UsePipelineBehaviors[0]',
   },
@@ -80,25 +73,12 @@ const wrongEntries: readonly {
 const wrongFactoryResults: readonly { readonly label: string; readonly make: () => unknown }[] = [
   { label: '{}', make: () => ({}) },
   { label: 'null', make: () => null },
-  { label: 'a promise that fails 5 ms later', make: lateRejection },
+  { label: 'a promise', make: () => Promise.resolve() },
 ];
 
-/**
- * Asserts the build refuses with a message naming `expected`, and that no
- * rejected value among the refused inputs surfaces as an unhandled rejection.
- */
-async function refusedAtBuild(build: () => unknown, expected: string): Promise<void> {
-  const unhandledRejection = vi.fn();
-  process.on('unhandledRejection', unhandledRejection);
-  try {
-    expect(build).toThrow(expected);
-  } finally {
-    // A refusal observes every promise it was given; give a 5 ms rejection
-    // its turn before the listener goes away.
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    process.off('unhandledRejection', unhandledRejection);
-  }
-  expect(unhandledRejection).not.toHaveBeenCalled();
+/** Asserts the build refuses with a message naming `expected`. */
+function refusedAtBuild(build: () => unknown, expected: string): void {
+  expect(build).toThrow(expected);
 }
 
 /** Waits until `predicate` holds, so an async delivery is observed, not raced. */
@@ -117,8 +97,8 @@ describe('@UseIngressBehaviors and @UsePipelineBehaviors entries', () => {
 
   it.each(wrongEntries)(
     'refuses a @UseIngressBehaviors entry that is $label when the decorator is applied, naming $ingressNamed',
-    async ({ make, ingressNamed }) => {
-      await refusedAtBuild(() => {
+    ({ make, ingressNamed }) => {
+      refusedAtBuild(() => {
         const value = make();
         class Holder {
           @UseIngressBehaviors(value as never)
@@ -131,8 +111,8 @@ describe('@UseIngressBehaviors and @UsePipelineBehaviors entries', () => {
 
   it.each(wrongEntries)(
     'refuses a @UsePipelineBehaviors entry that is $label when the decorator is applied, naming $pipelineNamed',
-    async ({ make, pipelineNamed }) => {
-      await refusedAtBuild(() => {
+    ({ make, pipelineNamed }) => {
+      refusedAtBuild(() => {
         const value = make();
         class Holder {
           @UsePipelineBehaviors(value as never)
@@ -143,8 +123,8 @@ describe('@UseIngressBehaviors and @UsePipelineBehaviors entries', () => {
     },
   );
 
-  it('refuses a @UsePipelineBehaviors entry that is a function without a handle method, which could never run', async () => {
-    await refusedAtBuild(() => {
+  it('refuses a @UsePipelineBehaviors entry that is a function without a handle method, which could never run', () => {
+    refusedAtBuild(() => {
       class Holder {
         @UsePipelineBehaviors(((): unknown => undefined) as never)
         run(): void {}
@@ -162,8 +142,6 @@ describe('@UseIngressBehaviors and @UsePipelineBehaviors entries', () => {
         @UseIngressBehaviors(() => result as never)
         process(): void {}
       }
-      const unhandledRejection = vi.fn();
-      process.on('unhandledRejection', unhandledRejection);
       const app = createApplication({
         plugins: [
           RuntimePlugin(),
@@ -176,12 +154,6 @@ describe('@UseIngressBehaviors and @UsePipelineBehaviors entries', () => {
         await expect(app.start()).rejects.toThrow('Jobs.process (@UseIngressBehaviors[0])');
       } finally {
         await app.stop();
-        if (result instanceof Promise) {
-          // The refused result is observed by the checks; give it its turn.
-          await new Promise((resolve) => setTimeout(resolve, 15));
-          expect(unhandledRejection).not.toHaveBeenCalled();
-        }
-        process.off('unhandledRejection', unhandledRejection);
       }
     },
   );

@@ -5,7 +5,6 @@ import {
   AgentRunStateError,
   callbackAnswers,
   observeCallback,
-  observeRefusedInput,
 } from '@setu-ts/common';
 import type { CallbackAnswers } from '@setu-ts/common';
 import type {
@@ -222,7 +221,6 @@ export class AgentRunService implements IAgentRunService {
     const messages: unknown = input?.messages;
     if (!Array.isArray(messages)) {
       // Clients see this error, so its text says nothing about the value.
-      observeRefusedInput([input, messages]);
       throw new AgentRunStateError();
     }
     const encoded = JSON.stringify(messages);

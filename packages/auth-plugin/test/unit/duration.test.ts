@@ -2,7 +2,7 @@
  * Tests for duration parsing utility.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { parseDuration } from '../../src/utils/duration.ts';
 
 describe('parseDuration', () => {
@@ -99,25 +99,10 @@ describe('parseDuration', () => {
       expect(() => parseDuration('1x')).toThrow('Invalid duration format');
     });
 
-    it('names the kind of a value that is no text, and reads a refused promise', async () => {
-      const unhandled = vi.fn();
-      process.on('unhandledRejection', unhandled);
-      try {
-        const late = new Promise((_resolve, reject) => {
-          setTimeout(() => reject(new Error('late')), 5);
-        });
-        expect(() => parseDuration(late as unknown as string)).toThrow(
-          'A duration must be text such as "30s", "5m", "1h" or "7d"; received a promise',
-        );
-        // Nothing here handles the promise: only the refused place may.
-        await new Promise((resolve) => {
-          setTimeout(resolve, 10);
-        });
-        expect(unhandled).not.toHaveBeenCalled();
-        await late.catch(() => undefined);
-      } finally {
-        process.off('unhandledRejection', unhandled);
-      }
+    it('names the kind of a value that is no text', () => {
+      expect(() => parseDuration(Promise.resolve() as unknown as string)).toThrow(
+        'A duration must be text such as "30s", "5m", "1h" or "7d"; received a promise',
+      );
     });
   });
 });

@@ -22,7 +22,7 @@ import type {
   OrderDirection,
   WritePrecondition,
 } from '@setu-ts/common';
-import { describeValueKind, observeRefusedInput, withHttpStatusHint } from '@setu-ts/common';
+import { describeValueKind, withHttpStatusHint } from '@setu-ts/common';
 import { InvalidQueryError } from '../errors.ts';
 
 /** The levels a filter may nest. Prisma refuses a query nested about 60 groups deep. */
@@ -43,7 +43,6 @@ const MAX_FIELDS = 1_000;
 /** Refuses more names than an option may hold. */
 function checkFieldCount(names: readonly unknown[], option: string): void {
   if (names.length > MAX_FIELDS) {
-    observeRefusedInput(names);
     throw new InvalidQueryError(`'${option}' may not name more than ${MAX_FIELDS} fields.`);
   }
 }
@@ -166,7 +165,6 @@ function isPathSegment(name: unknown): name is string {
 /** One read of every own field of a plain record, or a refusal naming `option`. */
 function fieldsOf(record: unknown, option: string): [string, unknown][] {
   if (!isPlainObject(record)) {
-    observeRefusedInput(record);
     throw new InvalidQueryError(
       `'${option}' must be a plain object of field names; received ${describeValueKind(record)}.`,
     );
@@ -174,7 +172,6 @@ function fieldsOf(record: unknown, option: string): [string, unknown][] {
   const entries = Object.entries(record);
   checkFieldCount(entries, option);
   if (!entries.every(([name]) => isFieldName(name))) {
-    observeRefusedInput(entries);
     throw new InvalidQueryError(
       `'${option}' field names must be non-empty and may not begin with '$' or be a reserved name such as '__proto__'.`,
     );
@@ -192,7 +189,6 @@ function fieldsOf(record: unknown, option: string): [string, unknown][] {
 export function checkWhere(where: unknown): Record<string, unknown> {
   const entries = fieldsOf(where, 'where');
   if (!entries.every(([, value]) => isPlainValue(value))) {
-    observeRefusedInput(entries);
     const atFault = entries.find(([, value]) => !isPlainValue(value))?.[1];
     throw new InvalidQueryError(
       `'where' takes plain values only: ${VALUE_RULE}. Write a comparison as a 'filter', ` +
@@ -214,23 +210,16 @@ export function checkFilter(filter: unknown): FilterExpression {
   const budget: FilterBudget = {
     left: MAX_FILTER_EXPRESSIONS,
     names: MAX_FILTER_PATH_NAMES,
-    read: [filter],
   };
-  try {
-    return checkNode(filter, 1, budget);
-  } catch (refusal) {
-    observeRefusedInput(budget.read);
-    throw refusal;
-  }
+  return checkNode(filter, 1, budget);
 }
 
-/** What a filter may still hold, and what was read from it for a refusal. */
+/** What a filter may still hold. */
 interface FilterBudget {
   /** The expressions left. */
   left: number;
   /** The path names left. */
   names: number;
-  readonly read: unknown[];
 }
 
 /** Checks one filter node; `depth` counts the nodes above it, itself included. */
@@ -252,7 +241,6 @@ function checkNode(node: unknown, depth: number, budget: FilterBudget): FilterEx
       );
     }
     const children: unknown[] = Array.from(filters);
-    budget.read.push(children);
     budget.left -= children.length;
     if (budget.left < 0) throw tooManyExpressions();
     return { type, filters: children.map((child) => checkNode(child, depth + 1, budget)) };
@@ -266,7 +254,6 @@ function checkNode(node: unknown, depth: number, budget: FilterBudget): FilterEx
     );
   }
   const { field, operator, value } = node as Record<string, unknown>;
-  budget.read.push(field, operator, value);
   if (!OPERATORS.has(operator)) {
     throw new InvalidQueryError(
       `A 'filter' operator must be one of eq, contains, gt, gte, lt, lte and in; received ${describeValueKind(operator)}.`,
@@ -361,7 +348,6 @@ export function checkOrderBy(orderBy: unknown): Record<string, OrderDirection> {
   const entries = fieldsOf(orderBy, 'orderBy');
   const isDirection = (value: unknown): boolean => value === 'asc' || value === 'desc';
   if (!entries.every(([, direction]) => isDirection(direction))) {
-    observeRefusedInput(entries);
     const atFault = entries.find(([, direction]) => !isDirection(direction))?.[1];
     throw new InvalidQueryError(
       `An 'orderBy' direction must be 'asc' or 'desc'; received ${describeValueKind(atFault)}.`,
@@ -381,7 +367,6 @@ export function checkSelect(select: unknown): string[] {
   const fields: unknown[] | undefined = Array.isArray(select) ? Array.from(select) : undefined;
   checkFieldCount(fields ?? [], 'select');
   if (fields?.every(isFieldName)) return fields as string[];
-  observeRefusedInput(fields ?? select);
   const atFault = Array.isArray(select) ? fields?.find((name) => !isFieldName(name)) : select;
   throw new InvalidQueryError(
     `'select' must be an array of non-empty field names that do not begin with '$' and are not ` +
@@ -437,12 +422,7 @@ export function checkEntityKey(id: EntityKey): EntityKey {
     return id;
   }
   const entries = fieldsOf(id, 'id');
-  try {
-    for (const [, value] of entries) checkKeyValue(value);
-  } catch (refusal) {
-    observeRefusedInput(entries);
-    throw refusal;
-  }
+  for (const [, value] of entries) checkKeyValue(value);
   return Object.fromEntries(entries) as EntityKey;
 }
 

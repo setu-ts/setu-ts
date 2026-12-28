@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { CAPABILITIES, RouteRegistrationError } from '@setu-ts/common';
 import type {
   EnvVarSpec,
@@ -566,30 +566,19 @@ describe('a plugin is received through one gate', () => {
       make: (): unknown => ({ name: 'i', version: '1.0.0', register: 42 }),
     },
     {
-      label: 'a register member that is a promise failing 5 ms later',
+      label: 'a register member that is a promise',
       make: (): unknown => ({
         name: 'p',
         version: '1.0.0',
-        register: new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error('failed 5 ms later')), 5);
-        }),
+        register: Promise.resolve(),
       }),
     },
-  ])('refuses $label, naming plugin.register, at both ways a plugin gets in', async ({ make }) => {
-    const unhandledRejection = vi.fn();
-    process.on('unhandledRejection', unhandledRejection);
-    try {
-      const plugin = make() as IPlugin;
-      // `createApplication({ plugins })` and a later `register()` call both
-      // reach the one gate, before the application is started at all.
-      expect(() => createApplication().register(plugin)).toThrow('plugin.register');
-      expect(() => createApplication({ plugins: [plugin] })).toThrow('plugin.register');
-      // The refusal observes the promise it was given; give it its turn.
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    } finally {
-      process.off('unhandledRejection', unhandledRejection);
-    }
-    expect(unhandledRejection).not.toHaveBeenCalled();
+  ])('refuses $label, naming plugin.register, at both ways a plugin gets in', ({ make }) => {
+    const plugin = make() as IPlugin;
+    // `createApplication({ plugins })` and a later `register()` call both
+    // reach the one gate, before the application is started at all.
+    expect(() => createApplication().register(plugin)).toThrow('plugin.register');
+    expect(() => createApplication({ plugins: [plugin] })).toThrow('plugin.register');
   });
 
   it('keeps a class instance whose register is inherited working, and serves a request', async () => {

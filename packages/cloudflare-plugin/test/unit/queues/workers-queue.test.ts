@@ -16,7 +16,7 @@ afterAll(() => {
  * prevent is a message that is silently discarded.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { IJob, IQueue } from '@setu-ts/common';
 import type { QueueTimers } from '../../../src/queues/workers-queue.ts';
 import type { TimerHandle } from '@setu-ts/common';
@@ -1201,21 +1201,12 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(producer.sends[0]?.body).toMatchObject({ maxAttempts: 2 });
   });
 
-  it('add leaves no refused promise unread', async () => {
+  it('add names a promise given as the name or as a header', async () => {
     const { queue } = build();
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    try {
-      const late = () => Promise.reject(new Error('late'));
-      await expect(queue.add(late() as never, {})).rejects.toThrow("'name'");
-      await expect(
-        queue.add('j', {}, { headers: { a: late(), b: late() } } as never),
-      ).rejects.toThrow("'options.headers.a'");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      expect(unhandled).not.toHaveBeenCalled();
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
+    await expect(queue.add(Promise.resolve() as never, {})).rejects.toThrow('received a promise');
+    await expect(
+      queue.add('j', {}, { headers: { a: 'x', b: Promise.resolve() } } as never),
+    ).rejects.toThrow("'options.headers.b' must be text; received a promise");
   });
 
   it.each([undefined, '', ' ', 'a\0b'])('process refuses the name %j', (name) => {

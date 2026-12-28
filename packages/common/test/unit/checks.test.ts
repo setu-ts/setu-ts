@@ -4,7 +4,6 @@ import {
   callbackAnswers,
   describeValueKind,
   observeCallback,
-  observeRefusedInput,
   optionChecks,
 } from '../../src/checks.ts';
 import type { OptionChecks } from '../../src/checks.ts';
@@ -113,80 +112,6 @@ describe('optionChecks', () => {
     expect(checks.object('options', tagged)).toBe(tagged);
     const namespace: object = await import('../fixtures/odd-values.ts');
     expect(checks.object('options', namespace)).toBe(namespace);
-  });
-
-  it('reads the failures of every promise inside a refused value', async () => {
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    const late = (): Promise<never> =>
-      new Promise((_, reject) => setTimeout(() => reject(new Error('late')), 5));
-    const getter = vi.fn(() => 1);
-    try {
-      const looped: Record<string, unknown> = { inner: [late(), { deep: [late()] }] };
-      looped['self'] = looped;
-      Object.defineProperty(looped, 'read', { enumerable: true, get: getter });
-      observeRefusedInput(late());
-      observeRefusedInput(looped);
-      observeRefusedInput(Object.assign(Object.create(null) as object, { member: late() }));
-      const { proxy, revoke } = Proxy.revocable({}, {});
-      revoke();
-      observeRefusedInput([proxy, null, 'text', late()]);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(unhandled).not.toHaveBeenCalled();
-      expect(getter).not.toHaveBeenCalled();
-
-      class Holder {
-        member = late();
-      }
-      observeRefusedInput(new Holder());
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(unhandled).toHaveBeenCalledOnce();
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
-  });
-
-  it('reads a bounded number of entries, and tests only possible promises', () => {
-    const then = vi.spyOn(Promise.prototype, 'then');
-    try {
-      observeRefusedInput([[], {}, 'text', [{}]]);
-      expect(then).not.toHaveBeenCalled();
-      // The entry the refusal names is tested once, to describe its kind.
-      expect(() => checks.textList('names', [{}, {}, {}])).toThrow(TypeError);
-      expect(then).toHaveBeenCalledTimes(1);
-    } finally {
-      then.mockRestore();
-    }
-    const read = vi.fn();
-    const list = new Proxy([] as unknown[], {
-      getOwnPropertyDescriptor: (target, key) => {
-        read();
-        return Reflect.getOwnPropertyDescriptor(target, key);
-      },
-    });
-    list.length = 300_000;
-    read.mockClear();
-    observeRefusedInput(list);
-    expect(read).toHaveBeenCalledTimes(100_000);
-  });
-
-  it('reads plain objects before long lists', async () => {
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    try {
-      observeRefusedInput(
-        Array.from({ length: 100 }, () => ({
-          numbers: Array.from({ length: 2000 }, () => 0),
-          data: { late: Promise.reject(new Error('late')) },
-        })),
-      );
-      await new Promise((resolve) => {
-        setTimeout(resolve, 5);
-      });
-      expect(unhandled).not.toHaveBeenCalled();
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
   });
 
   it('accepts an instance of a class that extends a built-in value', () => {
@@ -454,23 +379,15 @@ describe('callback checks', () => {
 });
 
 describe('refused values', () => {
-  it('observes a refused promise and leaves another thenable alone', async () => {
+  it('names a promise and calls no then', async () => {
     const checks = optionChecks('common');
-    const unhandled = vi.fn();
     const then = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    try {
-      expect(() => checks.boolean('flag', Promise.reject(new Error('late')))).toThrow("'flag'");
-      const late = [Promise.reject(new Error('one')), Promise.reject(new Error('two'))];
-      expect(() => checks.textList('names', late)).toThrow("'names[0]'");
-      expect(describeValueKind(Promise.reject(new Error('late')))).toBe('a promise');
-      expect(() => checks.boolean('flag', { then })).toThrow('received a promise');
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      expect(unhandled).not.toHaveBeenCalled();
-      expect(then).not.toHaveBeenCalled();
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
+    const promise = Promise.resolve();
+    expect(describeValueKind(promise)).toBe('a promise');
+    expect(() => checks.textList('names', [promise])).toThrow("'names[0]'");
+    expect(() => checks.boolean('flag', { then })).toThrow('received a promise');
+    await turn();
+    expect(then).not.toHaveBeenCalled();
   });
 
   it('shows a number only when it is outside a range', () => {

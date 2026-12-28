@@ -46,7 +46,6 @@ import {
   checkJobData,
   checkJobName,
   checkProcessor,
-  refusing,
   checks,
   roundWaitMs,
 } from '../options.ts';
@@ -781,10 +780,8 @@ export class QueueService implements IQueue {
   }
 
   async add<T>(name: string, data: T, options?: AddJobOptions): Promise<string> {
-    refusing(options, () => {
-      checkJobName(name);
-      checkJobData(data);
-    });
+    checkJobName(name);
+    checkJobData(data);
     const { headers, maxAttempts = this.#defaultMaxAttempts } = checkAddOptions(options);
     const id = this.#runtime.uuid();
     const now = this.#runtime.now();
@@ -794,18 +791,16 @@ export class QueueService implements IQueue {
     const waitMs =
       options?.delayMs === undefined
         ? 0
-        : Math.max(0, roundWaitMs(refusing(options, () => resolveDelayMs(options.delayMs!))));
+        : Math.max(0, roundWaitMs(resolveDelayMs(options.delayMs)));
     const availableAtMs = options?.delayMs === undefined ? now : now + waitMs;
     // Whole 1–2147483647; refused before anything is enqueued (plan M149 D1).
     const timeoutMs =
       options?.timeoutMs === undefined
         ? undefined
-        : refusing(options, () => resolveTimeoutMs(options.timeoutMs!, 'options.timeoutMs'));
+        : resolveTimeoutMs(options.timeoutMs, 'options.timeoutMs');
     // Whole 0–9; refused before anything is enqueued (plan M149 D4).
     const priority =
-      options?.priority === undefined
-        ? undefined
-        : refusing(options, () => resolvePriority(options.priority!));
+      options?.priority === undefined ? undefined : resolvePriority(options.priority);
 
     const job: StoredJob<T> = {
       id,
@@ -896,19 +891,16 @@ export class QueueService implements IQueue {
   }
 
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void {
-    refusing([processor, options], () => this.#refuseUnusableName(name));
+    this.#refuseUnusableName(name);
     checkProcessor(processor, options);
     const concurrency = options?.concurrency ?? 1;
     // Whole 1–2147483647, refused at registration (plan M149 D1).
     const timeoutMs =
       options?.timeoutMs === undefined
         ? undefined
-        : refusing(options, () => resolveTimeoutMs(options.timeoutMs!, 'options.timeoutMs'));
+        : resolveTimeoutMs(options.timeoutMs, 'options.timeoutMs');
     // Whole numbers of at least 1, refused at registration (plan M149 D5).
-    const limiter =
-      options?.limiter === undefined
-        ? undefined
-        : refusing(options, () => resolveLimiter(options.limiter!));
+    const limiter = options?.limiter === undefined ? undefined : resolveLimiter(options.limiter);
     if (limiter !== undefined && this.#adapter.supportsRateLimit === false) {
       throw new QueueRateLimitUnsupportedError(this.#adapterLabel());
     }
@@ -982,15 +974,13 @@ export class QueueService implements IQueue {
     if (this.#adapter.supportsRecurring === false || store === undefined) {
       throw new RecurringNotSupportedError(this.#adapterLabel());
     }
-    refusing(options, () => {
-      this.#refuseUnusableName(name);
-      checks.required.object('options', options);
-      if (options.id !== undefined) checkJobName(options.id, 'options.id');
-      if (typeof options.cron !== 'string') {
-        throw new TypeError("queue-plugin: 'options.cron' must be text");
-      }
-      checkJobData(data);
-    });
+    this.#refuseUnusableName(name);
+    checks.required.object('options', options);
+    if (options.id !== undefined) checkJobName(options.id, 'options.id');
+    if (typeof options.cron !== 'string') {
+      throw new TypeError("queue-plugin: 'options.cron' must be text");
+    }
+    checkJobData(data);
     const id = options.id ?? name;
     const cron = options.cron;
     const raw = JSON.stringify({ id, name, cron, data });

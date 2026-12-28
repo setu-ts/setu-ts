@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
@@ -61,13 +61,6 @@ function adapterPlugin(recorder: { router: WebSocketUpgradeRouter | null }): IPl
       ctx.services.register(CAPABILITIES.HTTP_ADAPTER, adapter);
     },
   };
-}
-
-/** A promise that rejects 5 ms after it was made. */
-function lateRejection(): Promise<never> {
-  return new Promise<never>((_, reject) => {
-    setTimeout(() => reject(new Error('failed 5 ms later')), 5);
-  });
 }
 
 /** Waits until `predicate` holds, so an async dispatch is observed, not raced. */
@@ -125,7 +118,7 @@ const wrongEntries: readonly {
   readonly make: () => unknown;
   readonly named: string;
 }[] = [
-  { label: 'a promise that fails 5 ms later', make: lateRejection, named: 'behaviors[0]' },
+  { label: 'a promise', make: () => Promise.resolve(), named: 'behaviors[0]' },
   { label: '{}', make: () => ({}), named: 'behaviors[0].handle' },
   { label: 'text', make: () => 'nope', named: 'behaviors[0]' },
   { label: 'a number', make: () => 42, named: 'behaviors[0]' },
@@ -140,31 +133,16 @@ const wrongFactoryResults: readonly {
 }[] = [
   { label: '{}', make: () => ({}), named: 'behaviors[0].handle' },
   { label: 'null', make: () => null, named: 'behaviors[0]' },
-  { label: 'a promise that fails 5 ms later', make: lateRejection, named: 'behaviors[0]' },
+  { label: 'a promise', make: () => Promise.resolve(), named: 'behaviors[0]' },
 ];
 
-/**
- * Asserts the build refuses with a message naming `expected`, and that no
- * rejected value among the refused inputs surfaces as an unhandled rejection.
- */
-async function refusedAtBuild(build: () => unknown, expected: string): Promise<void> {
-  const unhandledRejection = vi.fn();
-  process.on('unhandledRejection', unhandledRejection);
-  try {
-    expect(build).toThrow(expected);
-  } finally {
-    // A refusal observes every promise it was given; give a 5 ms rejection
-    // its turn before the listener goes away.
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    process.off('unhandledRejection', unhandledRejection);
-  }
-  expect(unhandledRejection).not.toHaveBeenCalled();
+/** Asserts the build refuses with a message naming `expected`. */
+function refusedAtBuild(build: () => unknown, expected: string): void {
+  expect(build).toThrow(expected);
 }
 
 /** Builds the plugin and asserts `start()` refuses, naming `expected`. */
 async function refusedAtStart(behaviors: readonly unknown[], expected: string): Promise<void> {
-  const unhandledRejection = vi.fn();
-  process.on('unhandledRejection', unhandledRejection);
   const app = createApplication({
     plugins: [
       fakeRuntimePlugin(),
@@ -181,18 +159,15 @@ async function refusedAtStart(behaviors: readonly unknown[], expected: string): 
     await expect(app.start()).rejects.toThrow(expected);
   } finally {
     await app.stop();
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    process.off('unhandledRejection', unhandledRejection);
   }
-  expect(unhandledRejection).not.toHaveBeenCalled();
 }
 
 describe('WebSocketPlugin behavior entries', () => {
   it.each(wrongEntries)(
     'refuses a declared entry that is $label when the plugin is created, naming $named',
-    async ({ make, named }) => {
+    ({ make, named }) => {
       const value = make();
-      await refusedAtBuild(
+      refusedAtBuild(
         () =>
           WebSocketPlugin({
             behaviors: [value] as NonNullable<WebSocketPluginOptions['behaviors']>,

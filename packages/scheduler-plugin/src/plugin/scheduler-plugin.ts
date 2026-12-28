@@ -22,10 +22,9 @@ import {
   CAPABILITIES,
   causeMessage,
   createConnectionErrorReporter,
-  observeRefusedInput,
   resolveRegistryEntry,
 } from '@setu-ts/common';
-import { checkJob, checkLockOptions, checks, isJobName, readList, refusing } from '../options.ts';
+import { checkJob, checkLockOptions, checks, isJobName, readList } from '../options.ts';
 import { SchedulerOptionRenamedError, SchedulerUnavailableError } from '../errors.ts';
 import { assertTimeZone, DEFAULT_TIME_ZONE } from '../cron/time-zone.ts';
 import type {
@@ -81,11 +80,6 @@ function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehav
  * @since 0.1.0
  */
 export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
-  return refusing(options, () => createSchedulerPlugin(options));
-}
-
-/** Builds the plugin of {@linkcode SchedulerPlugin}, which reads the promises in refused options. */
-function createSchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
   // The option was `timezone` before 0.14.0. A caller that still passes it —
   // from JavaScript or built configuration, where the type cannot catch it —
   // is refused rather than silently given UTC.
@@ -309,7 +303,7 @@ function createSchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
       // final. That gate also closes the second door a deferral could not —
       // a later plugin resolving this service in its own `register()`.
       for (const slot of jobInstances) {
-        await scheduleDeclaredJob(service, slot.entry, slot.index, jobs);
+        await scheduleDeclaredJob(service, slot.entry, slot.index);
       }
 
       // Register health indicator
@@ -355,7 +349,7 @@ function createSchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
                 ctx.services,
                 `SchedulerPlugin({ jobs })[${slot.index}]`,
               );
-              await scheduleDeclaredJob(service, definition, slot.index, [definition]);
+              await scheduleDeclaredJob(service, definition, slot.index);
             }
 
             // LAST: the chain is final, so any fire held during startup may run.
@@ -425,7 +419,7 @@ class BehaviorChainSchedulerService extends SchedulerService {
     options?: CronScheduleOptions<T>,
   ): Promise<void> {
     // The wrapper is always a function, so the given handler is checked first.
-    checkJob(name, handler, options, expression);
+    checkJob(name, handler, options);
     await super.cron(
       name,
       expression,
@@ -450,7 +444,7 @@ class BehaviorChainSchedulerService extends SchedulerService {
     options?: ScheduleOptions<T>,
   ): Promise<void> {
     // The wrapper is always a function, so the given handler is checked first.
-    checkJob(name, handler, options, intervalMs);
+    checkJob(name, handler, options);
     await super.every(
       name,
       intervalMs,
@@ -475,7 +469,7 @@ class BehaviorChainSchedulerService extends SchedulerService {
     options?: ScheduleOptions<T>,
   ): Promise<void> {
     // The wrapper is always a function, so the given handler is checked first.
-    checkJob(name, handler, options, delayMs);
+    checkJob(name, handler, options);
     await super.delay(
       name,
       delayMs,
@@ -497,7 +491,6 @@ class BehaviorChainSchedulerService extends SchedulerService {
  * @param definition - The definition to register
  * @param index - The entry's position in the DECLARED `jobs` array, not among
  *   entries of its own kind — the only thing that points at the failing entry
- * @param declared - What the refusal's promises are looked for in: the declared list, or one entry
  * @returns Resolves when the registration call completes
  * @throws {Error} If the definition is refused; the message names the option,
  * the declared index and the job's own `name` when it has a usable one, with
@@ -508,13 +501,10 @@ async function scheduleDeclaredJob(
   service: IScheduler,
   definition: SchedulerJobDefinition,
   index: number,
-  declared: readonly unknown[],
 ): Promise<void> {
   try {
     await scheduleDefinition(service, definition);
   } catch (cause) {
-    // One entry is named; the promises among all of them are observed.
-    observeRefusedInput(declared);
     // X23-1: the underlying refusal names only what was wrong with one cron
     // field, and an application declaring several jobs is then told an
     // expression is bad with nothing saying WHICH entry produced it. The plugin holds both the declared index and the job's own name, so
@@ -536,7 +526,6 @@ async function scheduleDeclaredJob(
  *
  * @param service - The connected scheduler service
  * @param definition - The definition to register
- * @param declared - What the refusal's promises are looked for in: the declared list, or one entry
  * @returns Resolves when the registration call completes
  * @throws {TypeError} When the definition is no object or its `trigger` is unknown
  */

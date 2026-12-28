@@ -9,7 +9,7 @@
  */
 
 import type { AuthPluginOptions } from '../interfaces/index.ts';
-import { describeValueKind, observeRefusedInput } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
 
 /** RFC 9110 §5.6.2 `token`: what a header name and an authentication scheme are. */
@@ -127,8 +127,6 @@ export function checkStrategyOptions(options: AuthPluginOptions): void {
   strategies.forEach((strategy: unknown, index) => {
     const { name, authenticate } = (strategy ?? {}) as { name?: unknown; authenticate?: unknown };
     if (typeof name !== 'string' || name.trim() === '' || typeof authenticate !== 'function') {
-      // One entry is named; the promises among all of them are observed.
-      observeRefusedInput([strategies, name, authenticate]);
       const entry = describeValueKind(strategy);
       const [member, value] =
         typeof name !== 'string' || name.trim() === ''

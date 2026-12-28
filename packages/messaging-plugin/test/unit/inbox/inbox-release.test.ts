@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { httpStatusHintOf, type InboxRecord } from '@setu-ts/common';
 import { InboxNotReadyError, InboxRowStateError } from '../../../src/index.ts';
 import { InboxService } from '../../../src/inbox/inbox-service.ts';
@@ -77,26 +77,10 @@ describe('IInbox.parked', () => {
     }
   });
 
-  it('names the kind of a limit that is no number, and reads a refused promise', async () => {
-    const { service } = harness();
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    try {
-      const late = new Promise((_resolve, reject) => {
-        setTimeout(() => reject(new Error('late')), 5);
-      });
-      await expect(service.parked(late as never)).rejects.toThrow(
-        'inbox: parked() limit must be an integer between 1 and 1000; received a promise',
-      );
-      // Nothing here handles the promise: only the refused place may.
-      await new Promise((resolve) => {
-        setTimeout(resolve, 10);
-      });
-      expect(unhandled).not.toHaveBeenCalled();
-      await late.catch(() => undefined);
-    } finally {
-      process.off('unhandledRejection', unhandled);
-    }
+  it('names the kind of a limit that is no number', async () => {
+    await expect(harness().service.parked(Promise.resolve() as never)).rejects.toThrow(
+      'inbox: parked() limit must be an integer between 1 and 1000; received a promise',
+    );
   });
 });
 

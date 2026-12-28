@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { SignedValuesService, lifetimeMs } from '../../src/signing/signed-values.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { lenientDecode, spareBitVariants } from '../fixtures/base64url-variants.ts';
@@ -548,63 +548,38 @@ describe('SignedValuesService URLs', () => {
   });
 });
 
-describe('a refused value names its kind, and a refused promise is read', () => {
-  /** Runs `attempt` with a promise that fails 5 ms later, and reports what happened. */
-  async function refused(attempt: (late: never) => unknown): Promise<{
-    thrown: unknown;
-    unhandled: ReturnType<typeof vi.fn>;
-  }> {
-    const unhandled = vi.fn();
-    process.on('unhandledRejection', unhandled);
-    const late = new Promise((_resolve, reject) => {
-      setTimeout(() => reject(new Error('late')), 5);
-    }) as never;
+describe('a refused value names its kind', () => {
+  /** The error `attempt` refuses with, given a promise. */
+  async function refused(attempt: (promise: never) => unknown): Promise<unknown> {
     try {
-      let thrown: unknown;
-      try {
-        await attempt(late);
-      } catch (error) {
-        thrown = error;
-      }
-      await new Promise((resolve) => {
-        setTimeout(resolve, 10);
-      });
-      return { thrown, unhandled };
-    } finally {
-      process.off('unhandledRejection', unhandled);
+      await attempt(Promise.resolve() as never);
+    } catch (error) {
+      return error;
     }
+    return undefined;
   }
 
   it('refuses a purpose that is no text, naming its kind', async () => {
     const { signer } = service();
-    const { thrown, unhandled } = await refused((late) =>
-      signer.sign(late as string, 1, { expiresIn: 60 }),
-    );
+    const thrown = await refused((late) => signer.sign(late as string, 1, { expiresIn: 60 }));
     expect(thrown).toBeInstanceOf(RangeError);
     expect((thrown as Error).message).toContain('at most 64 characters; received a promise');
-    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it('refuses a bind that is no well-formed text, naming its kind', async () => {
     const { signer } = service();
-    const { thrown, unhandled } = await refused((late) =>
-      signer.sign('invite', 1, { expiresIn: 60, bind: late }),
-    );
+    const thrown = await refused((late) => signer.sign('invite', 1, { expiresIn: 60, bind: late }));
     expect(thrown).toBeInstanceOf(RangeError);
     expect((thrown as Error).message).toContain(
       'bind must be well-formed text; received a promise',
     );
-    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it('refuses an expiresIn that is no duration, naming its kind', async () => {
     const { signer } = service();
-    const { thrown, unhandled } = await refused((late) =>
-      signer.sign('invite', 1, { expiresIn: late as never }),
-    );
+    const thrown = await refused((late) => signer.sign('invite', 1, { expiresIn: late as never }));
     expect(thrown).toBeInstanceOf(RangeError);
     expect((thrown as Error).message).toContain('or a number of seconds; received a promise');
-    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it('names the kind of an out-of-range expiresIn string', () => {
@@ -615,25 +590,19 @@ describe('a refused value names its kind, and a refused promise is read', () => 
 
   it('refuses a signUrl target that is no path, naming its kind', async () => {
     const { signer } = service();
-    const { thrown, unhandled } = await refused((late) =>
-      signer.signUrl(late as string, { expiresIn: 60 }),
-    );
+    const thrown = await refused((late) => signer.signUrl(late as string, { expiresIn: 60 }));
     expect(thrown).toBeInstanceOf(RangeError);
     expect((thrown as Error).message).toContain(
       'signUrl takes an origin-relative path such as /files/7; received a promise',
     );
-    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it('refuses a method that is no HTTP method token, naming its kind', async () => {
     const { signer } = service();
-    const { thrown, unhandled } = await refused((late) =>
-      signer.signUrl('/x', { expiresIn: 60, method: late }),
-    );
+    const thrown = await refused((late) => signer.signUrl('/x', { expiresIn: 60, method: late }));
     expect(thrown).toBeInstanceOf(RangeError);
     expect((thrown as Error).message).toContain(
       'must be an HTTP method such as GET or DELETE; received a promise',
     );
-    expect(unhandled).not.toHaveBeenCalled();
   });
 });

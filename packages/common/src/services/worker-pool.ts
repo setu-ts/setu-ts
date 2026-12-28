@@ -11,7 +11,7 @@
  * @module
  */
 
-import { describeValueKind, observeRefusedInput } from '../checks.ts';
+import { describeValueKind } from '../checks.ts';
 
 /**
  * Options for one {@linkcode IWorkerPool.run} call.
@@ -94,14 +94,11 @@ export function assertTransferList(list: unknown, label: string): readonly Array
   for (let index = 0; index < list.length; index++) {
     const buffer: unknown = list[index];
     if (!(buffer instanceof ArrayBuffer)) {
-      // One entry is named; the promises among all of them are observed.
-      observeRefusedInput(list);
       throw new RangeError(
         `${label}[${index}] must be an ArrayBuffer; received ${describeValueKind(buffer)}`,
       );
     }
     if (seen.has(buffer)) {
-      observeRefusedInput(list);
       throw new RangeError(
         `${label}[${index}] duplicates an earlier entry; a buffer may be listed only once`,
       );

@@ -1,5 +1,5 @@
 /** Validated MCP options and declarations. @module */
-import { describeValueKind, observeRefusedInput, optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import { McpPluginConfigurationError } from './errors.ts';
 import { VERSION } from './version.ts';
 
@@ -82,8 +82,6 @@ function checkedOrigins(origins: unknown, fail: (message: string) => never): rea
       )
         fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
     } catch {
-      // One entry is named; the promises among all of them are observed.
-      observeRefusedInput(list);
       fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
     }
     checked.push(origin);
@@ -129,8 +127,6 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
       typeof tool.name !== 'string' ||
       !/^[A-Za-z0-9_.-]{1,64}$/.test(tool.name)
     ) {
-      // One entry is named; the promises among all of them are observed.
-      observeRefusedInput(declarations);
       const kind = describeValueKind(tool);
       refuse(
         `Invalid MCP tool name; received ${kind === 'an object' ? describeValueKind(tool.name) : kind}.`,

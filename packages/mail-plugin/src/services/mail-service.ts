@@ -9,7 +9,6 @@ import {
   createCachedProbe,
   describeError,
   describeValueKind,
-  observeRefusedInput,
   type ILogger,
   type IMailer,
   type MailEnvelope,
@@ -111,7 +110,6 @@ function resolveAttachments(value: unknown): ResolvedAttachment[] {
   }
   return value.map((attachment: unknown, index): ResolvedAttachment => {
     const refuse = (field: string, received: unknown): never => {
-      observeRefusedInput(value);
       const kind = describeValueKind(attachment);
       throw new TypeError(
         `Mail attachment ${index}: invalid ${field}; received ` +
@@ -376,19 +374,7 @@ export class MailService implements IMailer {
    *   an attachment is invalid
    */
   #resolve(message: MailMessage): OutgoingMail {
-    const read: unknown[] = [];
-    try {
-      return this.#checked(message, read);
-    } catch (refusal) {
-      observeRefusedInput(read);
-      throw refusal;
-    }
-  }
-
-  /** `#resolve`'s checks. Adds what it reads to `read`, for a refusal. */
-  #checked(message: MailMessage, read: unknown[]): OutgoingMail {
     const from: unknown = message.from ?? this.#defaultFrom;
-    read.push(from);
     if (from === undefined) {
       throw new Error('MailMessage requires a "from" address or a configured default');
     }
@@ -399,7 +385,6 @@ export class MailService implements IMailer {
     }
     if (from.trim() === '') throw new TypeError('Mail from must not be blank');
     const { attachments, ...envelope } = message;
-    read.push(attachments, envelope);
     // An absent subject stays allowed (the provider decides); a present one
     // must be the text every provider and envelope show.
     const subject: unknown = envelope.subject;

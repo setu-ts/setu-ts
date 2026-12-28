@@ -232,9 +232,8 @@ const MAX_DESCRIBED_LENGTH = 64;
 
 /**
  * Renders a refused value for an error message: objects and functions are
- * named by their kind (`describeValueKind`, which also reads a refused
- * promise's later failure), strings are quoted and escaped so control
- * characters cannot forge log lines, and long text is truncated so a
+ * named by their kind (`describeValueKind`), strings are quoted and escaped so
+ * control characters cannot forge log lines, and long text is truncated so a
  * caller-supplied value cannot inflate the message.
  */
 function describe(value: unknown): string {

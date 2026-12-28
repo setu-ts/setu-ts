@@ -416,11 +416,9 @@ describe('job arguments', () => {
     for (const headers of [null, 'abc', 5, ['a'], new Headers(), { a: 1 }, { a: null }]) {
       await expect(queue.add('jobs', 1, { headers } as never)).rejects.toThrow("'options.headers");
     }
-    // The runner fails on an unhandled rejection, so both promises must be observed.
-    const late = () => Promise.reject(new Error('late'));
     await expect(
-      queue.add('jobs', 1, { headers: { a: late(), b: late() } } as never),
-    ).rejects.toThrow("'options.headers.a'");
+      queue.add('jobs', 1, { headers: { a: 'x', b: Promise.resolve() } } as never),
+    ).rejects.toThrow("'options.headers.b' must be text; received a promise");
     expect(stored).toEqual([]);
     class Later {
       get delayMs(): number {

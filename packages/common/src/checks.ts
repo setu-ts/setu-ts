@@ -68,15 +68,6 @@ const PATH_REMEDY = 'Supply an absolute path without control characters or trail
 const NUMBER_REMEDY = 'Convert environment text yourself with Number(value) and check the bounds.';
 const LIST_REMEDY = 'For one entry, use [value].';
 
-/** Observes a refused promise. Any other thenable is left alone: reading it may start its work. */
-function observeRefused(value: unknown): void {
-  try {
-    void Promise.prototype.then.call(value, undefined, ignore);
-  } catch {
-    // Not a promise.
-  }
-}
-
 function readThen(value: unknown): unknown {
   if (value === null || (typeof value !== 'object' && typeof value !== 'function'))
     return undefined;
@@ -84,7 +75,6 @@ function readThen(value: unknown): unknown {
 }
 
 /** Describes the kind of a refused value for diagnostics without including its contents.
- * A refused promise is observed, because its later rejection has no other reader.
  * @param value - The received value
  * @returns A short description of its kind
  * @since 0.15.0
@@ -106,64 +96,11 @@ export function describeValueKind(value: unknown): string {
     default:
       try {
         if (Array.isArray(value)) return 'a list';
-        observeRefused(value);
         if (typeof readThen(value) === 'function') return 'a promise';
       } catch {
         // An unreadable object still has a kind.
       }
       return typeof value === 'function' ? 'a function' : 'an object';
-  }
-}
-
-/** The most entries {@linkcode observeRefusedInput} reads, so a refusal stays cheap. */
-const MAX_OBSERVED_ENTRIES = 100_000;
-
-/**
- * Reads the later failure of a refused value that is a promise, and of the
- * promises inside its lists and plain objects. It reads at most 100,000
- * entries, plain objects before lists, so long lists of numbers do not use up
- * the limit first. It calls no getter and does not look into an instance of a
- * class: pass the values already read from one in a list.
- *
- * @param value - The refused value
- * @since 0.15.0
- */
-export function observeRefusedInput(value: unknown): void {
-  const seen = new Set<object>();
-  const records: object[] = [];
-  const lists: object[] = [];
-  const add = (member: unknown): void => {
-    if (member === null || (typeof member !== 'object' && typeof member !== 'function')) return;
-    try {
-      if (!Array.isArray(member) && !isPlainRecord(member)) {
-        observeRefused(member);
-      } else if (!seen.has(member)) {
-        seen.add(member);
-        (Array.isArray(member) ? lists : records).push(member);
-      }
-    } catch {
-      // An unreadable value holds nothing that can be observed.
-    }
-  };
-  add(value);
-  let left = MAX_OBSERVED_ENTRIES;
-  let nextRecord = 0;
-  let nextList = 0;
-  while (left > 0) {
-    const container = records[nextRecord] ?? lists[nextList];
-    if (container === undefined) return;
-    if (nextRecord < records.length) nextRecord += 1;
-    else nextList += 1;
-    try {
-      const keys = Array.isArray(container) ? undefined : Object.keys(container);
-      const count = Math.min(left, keys?.length ?? (container as unknown[]).length);
-      left -= count;
-      for (let index = 0; index < count; index += 1) {
-        add(Object.getOwnPropertyDescriptor(container, keys?.[index] ?? index)?.value);
-      }
-    } catch {
-      // An unreadable container holds nothing that can be observed.
-    }
   }
 }
 
@@ -324,13 +261,7 @@ export function optionChecks(
       for (let index = 0, length = value.length; index < length; index++) {
         items.push(Object.hasOwn(value, index) ? value[index] : undefined);
       }
-      try {
-        return Object.freeze(items.map((item, index) => entry(`${name}[${index}]`, item)));
-      } catch (refusal) {
-        // One entry is named; the promises among all of them are observed.
-        observeRefusedInput(items);
-        throw refusal;
-      }
+      return Object.freeze(items.map((item, index) => entry(`${name}[${index}]`, item)));
     }
 
     function entry<T>(

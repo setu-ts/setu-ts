@@ -28,8 +28,7 @@ import type { SseMessage } from '@setu-ts/common';
  * 6. `retry` present and not a safe integer ≥ 0 →
  *    `SSE message retry must be a non-negative whole number of milliseconds`
  *
- * A wrong-type refusal also names the kind of the value it received, and a
- * refused promise is read there, so its failure is never unhandled.
+ * A wrong-type refusal also names the kind of the value it received.
  *
  * Field order: `id:`, `event:`, `data:` (one `data:` line per line of payload),
  * `retry:`, terminated by a blank line. Omitted fields emit **no** line.
