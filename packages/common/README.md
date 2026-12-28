@@ -1526,6 +1526,7 @@ builds the "row after this one" comparison for every `CursorValue`, as legs of `
 `nulls` is `'lowest'` or `'highest'`, where the store sorts nulls. A backend translates the clauses
 into its own query language.
 `assertCursorKinds(payload, orderBy, keyColumns, { nullable, missing?, date?, scalar?, exactTime? })`
-throws `InvalidCursorError` for a value the store cannot compare on its field. `mintNextCursor`
-takes a sixth argument, `cursorValue(row, field)`, through which a backend returns an exact time or
-a missing field, as a new object: one the row itself stores is refused.
+throws `InvalidCursorError` for a value the store cannot compare on its field, and a `TypeError`
+when `scalar` answers anything but `true` or `false`. `mintNextCursor` takes a sixth argument,
+`cursorValue(row, field)`, through which a backend returns an exact time or a missing field, as a
+new object: one the row itself stores is refused.

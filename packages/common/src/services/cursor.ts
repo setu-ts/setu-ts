@@ -400,6 +400,7 @@ export function keysetAfter(
  *   { nullable: (field) => field === 'rank' },
  * );
  * @throws {InvalidCursorError} When the store cannot compare a value at its field
+ * @throws {TypeError} When the `scalar` callback answers anything but `true` or `false`
  * @since 0.15.0
  */
 export function assertCursorKinds(
@@ -415,13 +416,18 @@ export function assertCursorKinds(
   },
 ): void {
   const columns = checks.textList('keyColumns', keyColumns);
+  // A wrong answer is the adapter's mistake, so it is a TypeError, not an InvalidCursorError.
+  const answered = (field: string, value: string | number | Date | boolean): boolean | undefined =>
+    options.scalar === undefined
+      ? undefined
+      : checks.boolean('scalar()', options.scalar(field, value));
   const check = (field: string, value: CursorValue): void => {
     const key = columns.includes(field);
     const nullable = !key && options.nullable(field);
     if (value === null) {
       if (nullable) return;
     } else if (value instanceof Date) {
-      if (options.date !== false && options.scalar?.(field, value) !== false) return;
+      if (options.date !== false && answered(field, value) !== false) return;
     } else if (typeof value === 'object') {
       if (
         value.t === 'U'
@@ -430,8 +436,8 @@ export function assertCursorKinds(
       )
         return;
     } else if (typeof value === 'boolean') {
-      if (!key && options.scalar?.(field, value) !== false) return;
-    } else if (options.scalar?.(field, value) !== false) {
+      if (!key && answered(field, value) !== false) return;
+    } else if (answered(field, value) !== false) {
       return;
     }
     throw new InvalidCursorError('Cursor value kind is incompatible with its sort or key field.');

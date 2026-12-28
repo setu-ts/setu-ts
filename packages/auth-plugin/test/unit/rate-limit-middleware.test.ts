@@ -401,11 +401,40 @@ describe('rateLimitMiddleware', () => {
       }
     });
 
-    it('rejects an empty or non-printable-ASCII policyName', () => {
-      for (const policyName of ['', 'é', 'a\nb']) {
-        expect(() => rateLimitMiddleware({ windowMs: 60000, max: 1, policyName })).toThrow(
-          new TypeError('rateLimitMiddleware: policyName must be non-empty printable ASCII'),
+    it('refuses a policyName that is not a non-empty printable-ASCII string, naming its kind', () => {
+      const refused: readonly unknown[] = [
+        null,
+        42,
+        {},
+        ['a'],
+        true,
+        Promise.resolve('a'),
+        '',
+        'é',
+        'a\nb',
+      ];
+      for (const policyName of refused) {
+        let caught: unknown;
+        try {
+          rateLimitMiddleware({ windowMs: 60000, max: 1, policyName } as never);
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, String(policyName)).toBeInstanceOf(TypeError);
+        expect((caught as Error).message, String(policyName)).toBe(
+          `rateLimitMiddleware: policyName must be non-empty printable ASCII; received ${describeValueKind(policyName)}`,
         );
+      }
+      for (const policyName of [undefined, 'default', 'a"b\\c']) {
+        expect(
+          () =>
+            rateLimitMiddleware({
+              windowMs: 60000,
+              max: 1,
+              ...(policyName === undefined ? {} : { policyName }),
+            }),
+          String(policyName),
+        ).not.toThrow();
       }
     });
 
@@ -474,6 +503,12 @@ describe('rateLimitMiddleware', () => {
       ['keyGenerator', {}],
       ['keyGenerator', [() => 'k']],
       ['keyGenerator', Promise.resolve(() => 'k')],
+      ['store', null],
+      ['store', 'memory'],
+      ['exclude', null],
+      ['exclude', 'skip'],
+      ['exclude', {}],
+      ['exclude', Promise.resolve([])],
     ])('refuses %s set to %j, naming the kind', (option, value) => {
       let caught: unknown;
       try {
@@ -487,6 +522,41 @@ describe('rateLimitMiddleware', () => {
       expect(message, `${option}: ${String(value)}`).toContain(
         `received ${describeValueKind(value)}`,
       );
+    });
+
+    it.each([
+      ['an object without it', { reset: (): Promise<void> => Promise.resolve() }],
+      ['a list', ['store']],
+      ['a promise', Promise.resolve({})],
+    ])('refuses a store that lacks the one required method (%s), naming it', (_label, store) => {
+      let caught: unknown;
+      try {
+        rateLimitMiddleware({ windowMs: 60_000, max: 1, store } as never);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toBe(
+        "rateLimitMiddleware: 'store.increment' must be a function; received undefined. Supply a callback.",
+      );
+    });
+
+    it('accepts any object that carries the method', () => {
+      const store = Object.assign(new Map(), {
+        increment: (): Promise<RateLimitResult> => Promise.resolve({ count: 1, resetTime: 0 }),
+      });
+      expect(() => rateLimitMiddleware({ windowMs: 60_000, max: 1, store } as never)).not.toThrow();
+    });
+
+    it('refuses an exclude entry that is no path or regular expression, naming the entry', () => {
+      let caught: unknown;
+      try {
+        rateLimitMiddleware({ windowMs: 60_000, max: 1, exclude: ['no-slash'] } as never);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toContain("'exclude[0]' must be");
     });
 
     it('keeps the working values working and drives a limiter through requests', async () => {
@@ -528,6 +598,90 @@ describe('rateLimitMiddleware', () => {
       await silent(spent.ctx, () => Promise.resolve());
       expect(spent.captured.status).toBe(429);
       expect(spent.captured.body).not.toMatchObject({ detail: 'Rate limit exceeded' });
+    });
+  });
+
+  describe('store and exclude options', () => {
+    /**
+     * A store whose methods sit on the prototype and read the instance through
+     * `this` — the shape a real backend store has. The check must accept it
+     * without calling a method or copying the object.
+     */
+    class CountingStore implements RateLimitStore {
+      counted = 0;
+      lastKey = '';
+      readonly #start: number;
+
+      constructor(start: number) {
+        this.#start = start;
+      }
+
+      increment(key: string, windowMs: number): Promise<RateLimitResult> {
+        this.counted += 1;
+        this.lastKey = key;
+        return Promise.resolve({ count: this.counted, resetTime: this.#start + windowMs });
+      }
+
+      reset(): Promise<void> {
+        this.counted = 0;
+        return Promise.resolve();
+      }
+    }
+
+    it('drives a limiter through real calls on a class instance whose methods use this', async () => {
+      const runtime = createFakeRuntime();
+      const store = new CountingStore(runtime.now());
+      const limiter = rateLimitMiddleware({ windowMs: 60_000, max: 1, store });
+
+      const first = createContext(runtime, { ip: '1.2.3.4' });
+      await limiter(first.ctx, () => Promise.resolve());
+      expect(first.captured.status).toBe(200);
+
+      const second = createContext(runtime, { ip: '1.2.3.4' });
+      await limiter(second.ctx, () => Promise.resolve());
+      expect(second.captured.status).toBe(429);
+
+      // The methods ran on the instance itself: the state `this` reads counted
+      // both calls, and the last key arrived complete.
+      expect(store.counted).toBe(2);
+      expect(store.lastKey).toBe('p:7:default|w:60000|ip:1.2.3.4');
+    });
+
+    it('keeps the working values working: left out, the shipped memory store, the default list', async () => {
+      const runtime = createFakeRuntime();
+      // Left out: the memory store counts, so the second identical request is limited.
+      const leftOut = rateLimitMiddleware({ windowMs: 60_000, max: 1 });
+      await leftOut(createContext(runtime, { ip: '9.9.9.9' }).ctx, () => Promise.resolve());
+      const spent = createContext(runtime, { ip: '9.9.9.9' });
+      await leftOut(spent.ctx, () => Promise.resolve());
+      expect(spent.captured.status).toBe(429);
+      // The shipped memory store passed directly is accepted.
+      const shipped = rateLimitMiddleware({
+        windowMs: 60_000,
+        max: 1,
+        store: new MemoryRateLimitStore(runtime),
+      });
+      const shippedRequest = createContext(runtime, { ip: '8.8.8.8' });
+      await shipped(shippedRequest.ctx, () => Promise.resolve());
+      expect(shippedRequest.captured.status).toBe(200);
+      // `exclude` left out exempts the operational paths; `[]` exempts nothing.
+      const withDefaultList = rateLimitMiddleware({ windowMs: 60_000, max: 0 });
+      const probe = createContext(runtime, { ip: '7.7.7.7', path: '/live' });
+      await withDefaultList(probe.ctx, () => Promise.resolve());
+      expect(probe.captured.status).toBe(200);
+      const nothingExempt = rateLimitMiddleware({
+        windowMs: 60_000,
+        max: 0,
+        exclude: [],
+      });
+      const limited = createContext(runtime, { ip: '7.7.7.7', path: '/live' });
+      await nothingExempt(limited.ctx, () => Promise.resolve());
+      expect(limited.captured.status).toBe(429);
+      // `policyName` left out reads as the default name in the header fields.
+      const unnamed = rateLimitMiddleware({ windowMs: 60_000, max: 1 });
+      const named = createContext(runtime, { ip: '6.6.6.6' });
+      await unnamed(named.ctx, () => Promise.resolve());
+      expect(named.captured.headers.get('RateLimit-Policy')).toBe('"default";q=1;w=60');
     });
   });
 
