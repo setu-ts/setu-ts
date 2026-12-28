@@ -928,9 +928,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       fallback: undefined,
       ttlMs: PROBE_TTL_MS,
       timeoutMs: PROBE_TIMEOUT_MS,
-      hrtime: this.#runtime.hrtime.bind(this.#runtime),
-      setTimer: (fn, ms) => this.#runtime.setTimeout(fn, ms),
-      clearTimer: (handle) => this.#runtime.clearTimeout(handle),
+      ...resolveProbeTiming(this.#runtime),
     });
     this.#abandoned.clear();
     this.#ready = true;

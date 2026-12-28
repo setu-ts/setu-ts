@@ -169,7 +169,7 @@ describe('multi-tenancy — real kernel app', () => {
         },
       },
       lifecycle: { onInit: (fn: () => void) => inits.push(fn), onClose: () => undefined },
-      runtime: { uuid: () => 'u', hrtime: () => 0 },
+      runtime: { uuid: () => 'u', hrtime: () => 0, platform: () => 'node' },
     } as never);
     expect((await registered.check!()).data?.registry).toBe('factory');
   });

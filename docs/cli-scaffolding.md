@@ -136,8 +136,8 @@ after you edit them it writes for the new runtime.
 - **Deno → Node or Bun:** the reverse — remove `deno.json` and add the manifests the matching target
   emits.
 - **To or from Workers:** the entry (`src/index.ts`) and `setu.config.ts` change, because Workers
-  passes its bindings to `RuntimePlugin({ env })`. Your routes, middleware and plugins under `src/`
-  stay the same.
+  passes its bindings and `waitUntil` to `RuntimePlugin({ env, waitUntil })`. Your routes,
+  middleware and plugins under `src/` stay the same.
 
 ## Choose a message broker and job queue
 

@@ -235,10 +235,11 @@ describe('createCachedProbe', () => {
 });
 
 describe('resolveProbeTiming', () => {
-  // A runtime double carrying ONLY the three members the helper reads.
-  const fakeRuntime = () => {
+  // A runtime double with a manually controlled clock and timers.
+  const fakeRuntime = (platform: ReturnType<IRuntimeServices['platform']> = 'node') => {
     const state = { now: 0, timers: [] as Array<{ ms: number }>, cleared: [] as unknown[] };
     const runtime = {
+      platform: () => platform,
       hrtime: (): number => state.now,
       setTimeout: (_fn: () => void, ms: number): unknown => {
         state.timers.push({ ms });
@@ -250,6 +251,49 @@ describe('resolveProbeTiming', () => {
     } as unknown as IRuntimeServices;
     return { runtime, state };
   };
+
+  it('keeps the outcome of the newest probe when an older one finishes last', async () => {
+    const { runtime, state } = fakeRuntime('cloudflare-workers');
+    const older = new Deferred();
+    let calls = 0;
+    const probe = createCachedProbe({
+      ...resolveProbeTiming(runtime),
+      probe: () => (++calls === 1 ? older.promise : Promise.resolve(true)),
+    });
+    const first = probe();
+    expect(await probe()).toBe(true);
+    older.resolve(false);
+    expect(await first).toBe(false);
+    state.now = 1;
+    expect(await probe()).toBe(true);
+    expect(calls).toBe(2);
+  });
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'handles unfinished probes on %s',
+    async (platform) => {
+      const { runtime, state } = fakeRuntime(platform);
+      const first = new Deferred();
+      let calls = 0;
+      const probe = createCachedProbe({
+        ...resolveProbeTiming(runtime),
+        probe: () => (++calls === 1 ? first.promise : Promise.resolve(true)),
+      });
+      const pending = probe();
+      const later = probe();
+      await Promise.resolve();
+      const expectedCalls = platform === 'node' ? 1 : 2;
+      expect(calls).toBe(expectedCalls);
+      if (platform === 'node') {
+        first.resolve(true);
+        expect(await pending).toBe(true);
+      }
+      expect(await later).toBe(true);
+      state.now = 1;
+      expect(await probe()).toBe(true);
+      expect(calls).toBe(expectedCalls);
+    },
+  );
 
   it('binds every member to the injected runtime — no ambient clock exists', () => {
     // The regression this pins: the helper must not reach for

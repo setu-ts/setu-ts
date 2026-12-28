@@ -145,7 +145,7 @@ afterEach(() => {
  */
 async function loadEntry(
   queue = false,
-): Promise<{ worker: WorkerModule['default']; log: BootLog }> {
+): Promise<{ worker: WorkerModule['default']; log: BootLog; kept: readonly unknown[] }> {
   const dir = await tempDir({ prefix: 'workers-entry-' });
   tempDirs.push(dir);
   await nodeFs.mkdir(`${dir}/src`);
@@ -170,7 +170,7 @@ export const createMessagingHandler = createQueueHandler;
   await nodeFs.writeFile(`${dir}/src/index.ts`, rendered);
   await nodeFs.writeFile(
     `${dir}/src/cloudflare-workers-stub.mjs`,
-    'export function waitUntil() {}\n',
+    'export const kept = [];\nexport function waitUntil(promise) {\n  kept.push(promise);\n}\n',
   );
   await nodeFs.writeFile(
     `${dir}/setu.config.ts`,
@@ -185,7 +185,9 @@ export function createApp(env: Record<string, unknown>) {
   log.built.push(name);
   return Promise.resolve({
     start: () =>
-      env.FAIL_LATER
+      env.SLOW
+        ? new Promise<void>((resolve) => setTimeout(resolve, 20))
+        : env.FAIL_LATER
         ? new Promise<void>((_, reject) => setTimeout(() => reject(new Error('late')), 20))
         : env.FAIL
         ? Promise.reject(new Error('boot failed'))
@@ -210,7 +212,10 @@ export function createApp(env: Record<string, unknown>) {
   );
   const entry = (await import(`file://${dir}/src/index.ts`)) as WorkerModule;
   const config = (await import(`file://${dir}/setu.config.ts`)) as { log: BootLog };
-  return { worker: entry.default, log: config.log };
+  const platform = (await import(`file://${dir}/src/cloudflare-workers-stub.mjs`)) as {
+    kept: readonly unknown[];
+  };
+  return { worker: entry.default, log: config.log, kept: platform.kept };
 }
 
 /** Lets pending boots and best-effort `stop()` calls settle. */
@@ -368,6 +373,67 @@ describe('generated Workers entry keeps one app per binding environment', () => 
     expect((await first).status).toBe(503);
     expect(await body(worker, env)).toBe('x');
     expect(log.built).toEqual(['x', 'a', 'b', 'x']);
+  });
+});
+
+it('hands each startup to waitUntil once', async () => {
+  const { worker, kept } = await loadEntry();
+  const env = { NAME: 'a', SLOW: true };
+  await Promise.all([body(worker, env), body(worker, env)]);
+  expect(kept).toHaveLength(1);
+  expect(await body(worker, { NAME: 'b' })).toBe('b');
+  expect(kept).toHaveLength(2);
+});
+
+describe('a startup the request cannot wait for', () => {
+  /** Lets a test fail one request's wait while the startup itself goes on. */
+  function loseWaits(count: number): ((error: Error) => void)[] {
+    const lose: ((error: Error) => void)[] = [];
+    const original = Promise.prototype.catch;
+    let kept = false;
+    vi.spyOn(Promise.prototype, 'catch').mockImplementation(function (
+      this: Promise<unknown>,
+      onRejected,
+    ) {
+      // The first call is the entry keeping the startup alive, not a request's wait.
+      if (!kept || lose.length === count) {
+        kept = true;
+        return original.call(this, onRejected);
+      }
+      return new Promise((_, reject) => lose.push(reject)).then(undefined, onRejected);
+    });
+    return lose;
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is forgotten, so the next request starts again', async () => {
+    expectedFailedBoots = 1;
+    const { worker, log } = await loadEntry();
+    const env: Record<string, unknown> = { NAME: 'x', SLOW: true };
+    const lose = loseWaits(1);
+    const first = worker.fetch(request(), env);
+    lose[0](new Error('lost'));
+    expect((await first).status).toBe(503);
+    expect(await body(worker, env)).toBe('x');
+    expect(await body(worker, env)).toBe('x');
+    expect(log.built).toEqual(['x', 'x']);
+  });
+
+  it('leaves the application that replaced it in place', async () => {
+    expectedFailedBoots = 2;
+    const { worker, log } = await loadEntry();
+    const env: Record<string, unknown> = { NAME: 'x', SLOW: true };
+    const lose = loseWaits(2);
+    const first = worker.fetch(request(), env);
+    const second = worker.fetch(request(), env);
+    lose[0](new Error('lost'));
+    expect((await first).status).toBe(503);
+    expect(await body(worker, env)).toBe('x'); // the replacement
+    // The second wait on the forgotten startup fails only now.
+    lose[1](new Error('lost'));
+    expect((await second).status).toBe(503);
+    expect(await body(worker, env)).toBe('x');
+    expect(log.built).toEqual(['x', 'x']);
   });
 });
 

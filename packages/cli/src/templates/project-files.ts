@@ -1052,6 +1052,8 @@ function acquire(env: Record<string, unknown>): BootedApp {
       lastUse: 0,
       retired: false,
     };
+    // The startup may outlive the request that began it.
+    waitUntil(created.app.catch(() => undefined));
     created.app.then(
       () => {
         created.started = true;
@@ -1094,7 +1096,11 @@ async function withApplication<T>(
 ): Promise<T> {
   const booted = acquire(env);
   try {
-    const app = await booted.app;
+    const app = await booted.app.catch((error: unknown) => {
+      // This request could not wait for the startup: the next one starts again.
+      if (apps.get(env) === booted) apps.delete(env);
+      throw error;
+    });
     return await use(app);
   } finally {
     release(booted);

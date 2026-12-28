@@ -177,6 +177,7 @@ async function reconnectWithRetry(queue: RabbitMqQueue, attempts = 40): Promise<
 
 function makeRuntime(): IRuntimeServices {
   return {
+    platform: () => 'node',
     hrtime: () => performance.now(),
     now: () => Date.now(),
     uuid: () => crypto.randomUUID(),

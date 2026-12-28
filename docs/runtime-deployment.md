@@ -31,21 +31,29 @@ import { createApp } from './setu.config.ts';
 // Fetch mode (testing; the Workers section below supplies the binding-aware factory).
 // Share startup across concurrent requests. After plugin registration begins,
 // a failed application cannot start again, so every retry builds a fresh one.
+interface Invocation {
+  waitUntil(promise: Promise<unknown>): void;
+}
 let starting: Promise<IKernelApplication> | undefined;
-function started(): Promise<IKernelApplication> {
-  starting ??= (async () => {
-    const app = await createApp();
-    await app.start();
-    return app;
-  })().catch((error: unknown) => {
-    starting = undefined;
+function started(invocation?: Invocation): Promise<IKernelApplication> {
+  if (starting === undefined) {
+    starting = (async () => {
+      const app = await createApp();
+      await app.start();
+      return app;
+    })();
+    // On Workers, the start may outlive the request that began it.
+    invocation?.waitUntil(starting.catch(() => undefined));
+  }
+  const attempt = starting;
+  return attempt.catch((error: unknown) => {
+    if (starting === attempt) starting = undefined;
     throw error;
   });
-  return starting;
 }
 export default {
-  async fetch(request: Request): Promise<Response> {
-    return (await started()).fetch(request);
+  async fetch(request: Request, _env?: unknown, invocation?: Invocation): Promise<Response> {
+    return (await started(invocation)).fetch(request);
   },
 };
 
@@ -471,7 +479,7 @@ import { env, waitUntil } from 'cloudflare:workers';
 // CloudflareWorkersHttpAdapter; `env` populates `runtime.env`.
 function createApp(): IKernelApplication {
   const app = createApplication({
-    plugins: [RuntimePlugin({ env }), CloudflarePlugin({ env, waitUntil })],
+    plugins: [RuntimePlugin({ env, waitUntil }), CloudflarePlugin({ env, waitUntil })],
   });
 
   app.router.get('/', async (ctx) => {
@@ -481,20 +489,26 @@ function createApp(): IKernelApplication {
 }
 
 // Start once, on the first request, and share that start across concurrent
-// requests. A FAILED attempt is forgotten, so the next request constructs a
-// fresh application: the kernel cannot retry start() once registration began.
+// requests. An attempt that failed, or that a request could not wait for, is
+// forgotten, so the next request constructs a fresh application: the kernel
+// cannot retry start() once registration began.
 let application: Promise<IKernelApplication> | undefined;
 
 function app(): Promise<IKernelApplication> {
-  application ??= (async () => {
-    const created = createApp();
-    await created.start();
-    return created;
-  })().catch((error: unknown) => {
-    application = undefined;
+  if (application === undefined) {
+    application = (async () => {
+      const created = createApp();
+      await created.start();
+      return created;
+    })();
+    // The start may outlive the request that began it.
+    waitUntil(application.catch(() => undefined));
+  }
+  const attempt = application;
+  return attempt.catch((error: unknown) => {
+    if (application === attempt) application = undefined;
     throw error;
   });
-  return application;
 }
 
 // Export the fetch handler — Workers invokes this per request.
@@ -504,6 +518,8 @@ export default {
   },
 };
 ```
+
+Give every call your startup makes its own time limit: requests wait while the application starts.
 
 The entry `setu new --runtime cloudflare-workers` generates goes further: it takes `env` from each
 request rather than from the module, keeps one application per binding set so a deploy that changes
@@ -647,7 +663,7 @@ declare const env: WorkerEnv;
 declare const waitUntil: (promise: Promise<unknown>) => void;
 
 const app = createApplication({
-  plugins: [RuntimePlugin({ env }), CloudflarePlugin({ env, waitUntil })],
+  plugins: [RuntimePlugin({ env, waitUntil }), CloudflarePlugin({ env, waitUntil })],
 });
 
 async function reportUsage(_value: string | null): Promise<void> {

@@ -263,6 +263,7 @@ describe('GCS local ENOENT is a fault', () => {
 describe('GCS refuses endpoint beside STORAGE_EMULATOR_HOST', () => {
   const runtime = (host?: string): IRuntimeServices =>
     ({
+      platform: () => 'node',
       now: () => 0,
       hrtime: () => 0,
       setTimeout,

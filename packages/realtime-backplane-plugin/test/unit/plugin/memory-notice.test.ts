@@ -29,6 +29,7 @@ function createContext(): Harness {
 
   const ctx = {
     runtime: {
+      platform: () => 'node',
       uuid: (): string => `uuid-${++counter}`,
       hrtime: (): number => performance.now(),
       setTimeout: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),

@@ -28,7 +28,12 @@ describe('FcmProvider', () => {
   });
 
   it('throws for each service-account field missing when no tokenSource is given', () => {
-    const runtime = {} as IRuntimeServices;
+    const runtime = {
+      platform: () => 'node',
+      hrtime: () => 0,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    } as unknown as IRuntimeServices;
 
     expect(() => new FcmProvider({ projectId: 'p' } as FcmProviderOptions)).toThrow(
       'FcmProvider requires "clientEmail"',

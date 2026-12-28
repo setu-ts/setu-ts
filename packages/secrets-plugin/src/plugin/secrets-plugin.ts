@@ -346,9 +346,7 @@ function buildReachabilityProbe(
     probe: () => isHealthy.call(provider),
     ttlMs: PROBE_TTL_MS,
     timeoutMs: PROBE_TIMEOUT_MS,
-    hrtime: timing.hrtime,
-    setTimer: timing.setTimer,
-    clearTimer: timing.clearTimer,
+    ...timing,
   });
 }
 

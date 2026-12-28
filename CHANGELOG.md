@@ -726,6 +726,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **common, auth, notification, multi-tenancy** (#PENDING) — On Cloudflare Workers, issuer keys,
+  role grants, health probes, FCM tokens and tenant lookups no longer wait for a call that another
+  request started.
+- **auth-plugin** (#PENDING) — On Cloudflare Workers, issuer key and discovery refreshes are handed
+  to the runtime's `waitUntil`.
+- **cli** (#PENDING) — A generated Worker's startup can finish after the request that began it, and
+  a request that cannot wait for it lets the next one start the application again. Not breaking: an
+  existing project keeps its file
+  ([upgrade step](docs/upgrading.md#let-a-workers-startup-finish-with-waituntil)).
 - **common, static-plugin, react-router-plugin** (#669) — An `Accept-Encoding` quality of `0.`
   refuses that encoding, as `0` does.
 - **kernel** (#669) — An empty path in a group with an empty prefix is listed as `/`.

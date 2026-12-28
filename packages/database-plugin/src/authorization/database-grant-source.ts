@@ -18,8 +18,8 @@
  * `IRepository.findAll` takes no `AbortSignal`, so the signal is checked
  * before the query is issued; a query already running keeps running on the
  * database after the check has denied. AuthPlugin coalesces identical
- * concurrent questions, which bounds how many abandoned copies one principal
- * can create.
+ * concurrent questions (except on Workers), which bounds how many abandoned
+ * copies one principal can create.
  *
  * @module
  */

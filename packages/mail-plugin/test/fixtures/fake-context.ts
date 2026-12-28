@@ -43,6 +43,7 @@ export function createFakeContext(withLogger = false): FakeContext {
   // which is what made the omission surface as a `TypeError` rather than as a
   // wrong answer.
   const runtime = {
+    platform: () => 'node',
     env: {},
     hrtime: (): number => performance.now(),
     setTimeout: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),

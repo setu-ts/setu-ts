@@ -394,6 +394,7 @@ describe('MailPlugin wiring for the new options', () => {
     let ticks = 0;
     const ctx = {
       runtime: {
+        platform: () => 'node',
         dns: {
           resolveHost: () => Promise.resolve(['127.0.0.1']),
           resolveSrv: () => Promise.resolve([]),

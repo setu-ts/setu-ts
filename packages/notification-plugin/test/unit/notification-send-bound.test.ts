@@ -265,7 +265,12 @@ describe('the default HTTP and the plugin', () => {
     'runs the %s bound on the runtime timers',
     async (provider) => {
       const setTimer = vi.fn(() => 1);
-      const runtime = { hrtime: () => 0, setTimeout: setTimer, clearTimeout: vi.fn() };
+      const runtime = {
+        platform: () => 'node',
+        hrtime: () => 0,
+        setTimeout: setTimer,
+        clearTimeout: vi.fn(),
+      };
       const ctx = {
         runtime,
         services: { has: (token: string) => token === CAPABILITIES.RUNTIME, get: () => runtime },

@@ -189,6 +189,7 @@ async function indicatorForAdapter(adapter: IDatabaseAdapter) {
     },
     lifecycle: { onClose: () => {} },
     runtime: {
+      platform: () => 'node',
       // Each read advances 1 s: well inside the 10-second progress window.
       hrtime: () => (clock += 1000),
       setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),

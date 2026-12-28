@@ -50,6 +50,7 @@ export function createFakeContext(
   // reachability probe builds on it — a runtime missing them is a
   // contract-violating double that hides defects.
   const runtime = {
+    platform: () => 'node',
     env,
     hrtime: (): number => performance.now(),
     setTimeout: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),

@@ -74,6 +74,34 @@ describe('createVectorStoreIndicator', () => {
     const result = await createVectorStoreIndicator(adapter, runtime, () => false)();
     expect(result).toEqual({ status: 'down', data: { adapter: 'memory', reachable: false } });
   });
+
+  it('one probe timing out does not settle another that overlaps it', async () => {
+    const timers: (() => void)[] = [];
+    const clock = {
+      ...createRuntimeServices(),
+      platform: () => 'cloudflare-workers' as const,
+      setTimeout: (fn: () => void) => {
+        timers.push(fn);
+        return timers.length as never;
+      },
+      clearTimeout: () => {},
+    };
+    const answers = [Promise.withResolvers<boolean>(), Promise.withResolvers<boolean>()];
+    let calls = 0;
+    const check = createVectorStoreIndicator(
+      probed(() => answers[calls++]!.promise),
+      clock,
+      () => false,
+    );
+    const first = check();
+    const second = check();
+    await Promise.resolve();
+    expect(timers).toHaveLength(4);
+    timers[0]!();
+    expect((await first).status).toBe('down');
+    answers[1]!.resolve(true);
+    expect((await second).status).toBe('up');
+  });
   it('warns once, debugs repeats, reports false, ignores unknown and logs recovery', async () => {
     const { runtime, advance } = clockedRuntime();
     const logger = { warn: vi.fn(), info: vi.fn(), debug: vi.fn() };

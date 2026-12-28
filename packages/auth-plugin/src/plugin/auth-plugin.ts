@@ -379,7 +379,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       // Abort key-set fetches at the START of stop(): the kernel drains
       // in-flight requests before onClose, so a request parked on a fetch
       // would otherwise hold shutdown for up to fetchTimeoutMs. Cached sets
-      // stay usable for requests still being served in this window.
+      // stay usable for requests still being served in this window. On Workers a
+      // fetch belongs to its request and ends at its own timeout instead.
       ctx.lifecycle.onStopping(() => {
         for (const keySet of issuerKeySets) {
           keySet.close();
