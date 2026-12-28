@@ -156,8 +156,9 @@ marker, but only the stores marked Yes give the full guarantee. Your own store s
 `revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside session ids, holding the payload
 `{ "__setu_marker": "revoked" }` (or `"superseded"`, with `"next": "<new id>"` when a regeneration
 replaced the id), or `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. A session id
-whose delete failed holds `"revoked"` or `"superseded"` too, without `next`. The cookie strategy has
-no row to revoke; `signIn.sessionStamp` (above) is its answer.
+whose delete failed holds `"revoked"` or `"superseded"` too, without `next`, so do not use
+`__setu_marker` as a session key. The cookie strategy has no row to revoke; `signIn.sessionStamp`
+(above) is its answer.
 
 ### Concurrent requests
 

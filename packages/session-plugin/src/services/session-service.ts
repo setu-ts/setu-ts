@@ -85,9 +85,19 @@ const SUCCESSOR_FIELD = 'next';
  */
 const MARKER_TTL_MARGIN_MS = 1000;
 
+/**
+ * The marker a failed delete overwrote a session row with. It is the row's only key, so a session
+ * that stores a value of its own under that name beside others stays a session.
+ */
+function rowMarker(row: SessionData | null): MarkerKind | undefined {
+  return row === null || Object.keys(row).length !== 1
+    ? undefined
+    : MARKER_KINDS.find((kind) => row[MARKER_FIELD] === kind);
+}
+
 /** Whether no session is left in a row: it is absent, or a failed delete overwrote it. */
 function isGone(row: SessionData | null): boolean {
-  return row === null || MARKER_KINDS.some((kind) => row[MARKER_FIELD] === kind);
+  return row === null || rowMarker(row) !== undefined;
 }
 
 /** Whether an id is a marker id rather than a session id. */
@@ -395,7 +405,7 @@ export class SessionService implements ISessionService {
           Promise.all([this.#hasMarker(source, ['revoked']), store.read(source)]),
         );
         // The row itself says so when a sign-out could not delete it.
-        if (revoked || row?.[MARKER_FIELD] === 'revoked') {
+        if (revoked || rowMarker(row) === 'revoked') {
           // That sign-out may have failed before it reached a renewed session; this one retries.
           if (signsOut(session)) await this.#revoke(source, 'revoked');
           return this.#refused(ctx);
@@ -811,12 +821,21 @@ export class SessionService implements ISessionService {
       visited.add(current);
       const [next, revoked] = await Promise.all([
         this.#successorOf(current),
-        this.#hasMarker(current, ['revoked']),
+        this.#signedOut(current),
       ]);
       if (revoked) return true;
       current = next;
     }
     return false;
+  }
+
+  /** Whether a sign-out ended `id`: its marker says so, or its row when the delete failed. */
+  async #signedOut(id: string): Promise<boolean> {
+    const [marked, row] = await Promise.all([
+      this.#hasMarker(id, ['revoked']),
+      this.#store!.read(id),
+    ]);
+    return marked || rowMarker(row) === 'revoked';
   }
 
   /** Whether any of the given markers is present for `id`; a read fault propagates. */
@@ -857,7 +876,7 @@ export class SessionService implements ISessionService {
         await this.#linkAll(written, siblings);
         const [signedOut, ...ended] = await Promise.all([
           this.#hasMarker(written, kinds),
-          this.#hasMarker(source, kinds),
+          this.#signedOut(source),
           ...[...siblings].map((id) => this.#endedSince(id)),
         ]);
         // A sign-out that reached the new id may have read its link before the siblings were in it.

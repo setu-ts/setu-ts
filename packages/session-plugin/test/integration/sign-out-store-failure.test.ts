@@ -264,6 +264,49 @@ describe('a row that a failed delete overwrote', () => {
   });
 });
 
+describe('a sign-out that left its marker only in the row', () => {
+  const onlyRow = FAULTS.at(-1)![1];
+
+  it('refuses a late regeneration of the id that session was renewed from', async () => {
+    const f = await setUp();
+    const late = await f.open(f.cookie);
+    const renewed = await renew(f, f.cookie);
+    const out = await f.open(renewed.cookie);
+    out.session.destroy();
+    f.store.fails = onlyRow;
+    await expect(out.commit()).rejects.toThrow('failed');
+    f.store.fails = () => false;
+    late.session.regenerate();
+    expect(await late.commit()).toBe('refused');
+    expect(late.cookies()).toEqual([]);
+  });
+
+  it('refuses a regeneration it overtook before the marker check', async () => {
+    const f = await setUp();
+    const request = await f.open(f.cookie);
+    request.session.regenerate();
+    const write = f.store.write.bind(f.store);
+    f.store.write = async (key, data, ttlMs) => {
+      await write(key, data, ttlMs);
+      // The new row is written: the old one is overwritten before the regeneration reads it again.
+      if (key === request.session.id) {
+        await write(f.id, { __setu_marker: 'revoked' }, ttlMs);
+      }
+    };
+    expect(await request.commit()).toBe('refused');
+    expect(request.cookies()).toEqual([]);
+    expect(f.store.rows.has(request.session.id)).toBe(false);
+  });
+
+  it('is not mistaken for a session with a value of its own under that name', async () => {
+    const f = await setUp();
+    const request = await f.open(f.cookie);
+    request.session.set('__setu_marker', 'revoked');
+    expect(await request.commit()).toBe('written');
+    expect(await f.user(f.cookie)).toBe('u1');
+  });
+});
+
 describe('a commit whose first store read fails', () => {
   const row: FaultyStore['fails'] = (step, key) => step === 'read' && isRow(key);
   const marker: FaultyStore['fails'] = (step, key) => step === 'read' && key.startsWith('revoked:');
