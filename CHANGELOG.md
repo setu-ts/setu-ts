@@ -239,6 +239,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — messaging-plugin** (#669) — Once the broker begins to stop, `subscribe`,
   `subscribeBatch` and `respond` reject on every broker of `MessagingPlugin`
   ([upgrade step](docs/upgrading.md#call-subscribe-while-the-application-starts)).
+- **BREAKING — messaging-plugin** (#PENDING) — On `redis-streams`, `request()` needs `EXPIRE` and
+  `DEL`: it fails with `ReplyInboxUnavailableError` when Redis refuses `EXPIRE`
+  ([upgrade step](docs/upgrading.md#allow-expire-and-del-for-a-limited-redis-user)).
 
 ### Added
 
@@ -652,6 +655,18 @@ All notable changes to this project are documented here. The format follows
   `setu.config.ts` writes it out in the one call that loads it. For anything else, such as
   `'.env.' + name` or plugins from another module, no secret goes to a file the application does not
   load.
+- **messaging-plugin** (#PENDING) — A stop ends a Redis Streams reply inbox at once and deletes its
+  stream, whatever `blockSizeMs` is.
+- **messaging-plugin** (#PENDING) — On NATS, Pub/Sub and Kafka a reply inbox has a limited time to
+  open, after which the next request opens a new one. A stop waits at most 5 seconds for it, 10 on
+  Kafka.
+- **messaging-plugin** (#PENDING) — A Kafka client whose connect fails is disconnected, so the
+  process can end.
+- **queue, cache, scheduler** (#PENDING) — A Redis `connect()` that a `disconnect()` overtakes
+  rejects with an error that says so, instead of reporting a connection. A `RedisQueue.requeue()` it
+  overtakes rejects with `RedisQueue is not connected`.
+- **cloudflare-plugin** (#PENDING) — `cacheApiMiddleware` stores nothing for a request that arrives
+  inside a database transaction, and says so once.
 - **cli** (#PENDING) — `setu add mail` and `setu add vector-store` name the variables they did not
   write to a dotenv file, and why. `setu add database` with Drizzle says so when the CLI cannot tell
   which dotenv file the application loads.
