@@ -179,6 +179,24 @@ describe('the values of the stores', () => {
     expect(() => new MemoryStore('', { timers: 5 as never })).toThrow("'options.timers'");
   });
 
+  it('runs the service on a store that is a function carrying the methods', async () => {
+    const kept = new Map<string, unknown>();
+    const callable = Object.assign((): void => {}, store, {
+      get: (key: string) => Promise.resolve(kept.get(key) ?? null),
+      set: (key: string, value: unknown) => {
+        kept.set(key, value);
+        return Promise.resolve();
+      },
+    }) as never;
+    const service = new CacheService(callable, '');
+    await service.set('a', 1);
+    await expect(service.get('a')).resolves.toBe(1);
+    const build = (given: unknown) =>
+      CachePlugin({ store: 'custom', options: { store: given as never } });
+    expect(() => build(callable)).not.toThrow();
+    expect(() => build(() => {})).toThrow("'options.store.get'");
+  });
+
   it('names the method a custom store lacks', () => {
     for (const method of ['get', 'set', 'delete', 'has', 'clear', 'isHealthy', 'setNow']) {
       const partial = { ...store, [method]: 1 } as never;

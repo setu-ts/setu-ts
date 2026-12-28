@@ -507,6 +507,16 @@ describe('a custom broker', () => {
   const build = (instance: unknown): IPlugin =>
     MessagingPlugin({ broker: 'custom', instance: instance as ICustomMessageBroker });
 
+  it('may be a function that carries the methods', async () => {
+    const { instance } = customBroker({});
+    const app = createApplication({
+      plugins: [RuntimePlugin(), build(Object.assign((): void => {}, instance))],
+    });
+    await expect(app.start()).resolves.toBeDefined();
+    await app.stop();
+    expect(() => build(() => {})).toThrow("'instance.");
+  });
+
   it('has every method of the contract', () => {
     for (const { label, make } of refusedValues('object', ['undefined', 'null'])) {
       expect(() => build(make()), label).toThrow("'instance'");

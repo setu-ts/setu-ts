@@ -21,6 +21,16 @@ describe('createTraceContextInterceptor', () => {
     expect(second.headers.get('traceparent')).toBe(`00-${TRACE_ID}-${spanId}-01`);
   });
 
+  it('takes a function that carries a member, and refuses one that carries none', async () => {
+    const source = Object.assign((): void => {}, {
+      activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),
+    });
+    const ctx = { url: new URL('https://example.test'), headers: new Headers() };
+    await createTraceContextInterceptor(source)(ctx);
+    expect(ctx.headers.get('traceparent')).toBe(`00-${TRACE_ID}-${SPAN_ID}-01`);
+    expect(() => createTraceContextInterceptor((() => {}) as never)).toThrow("'source'");
+  });
+
   it('preserves a caller header', async () => {
     const interceptor = createTraceContextInterceptor({
       activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),

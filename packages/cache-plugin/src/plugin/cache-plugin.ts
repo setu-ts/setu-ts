@@ -328,7 +328,10 @@ function customStoreOf(options: CacheStoreOptions): ICacheStore {
       "CachePlugin({ store: 'custom' }) requires options.store: the application-built ICacheStore to wrap",
     );
   }
-  checks.object('options.store', store);
+  // A function that carries the methods works and stays accepted.
+  if (typeof store !== 'function') {
+    checks.object('options.store', store);
+  }
   for (const method of ['get', 'set', 'delete', 'has', 'clear'] as const) {
     checks.required.func(`options.store.${method}`, store[method]);
   }

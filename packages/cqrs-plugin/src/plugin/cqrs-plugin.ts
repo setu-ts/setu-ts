@@ -59,7 +59,7 @@ function readList<T>(name: keyof CqrsPluginOptions, value: readonly T[] | undefi
  * @param behavior - The entry
  * @param index - Its index in the declared list
  * @returns The same entry
- * @throws {TypeError} When the entry is no object with a `handle` method
+ * @throws {TypeError} When the entry has no `handle` method
  */
 function checkBehavior(behavior: IPipelineBehavior, index: number): IPipelineBehavior {
   // A function that carries a `handle` method works and stays accepted.
@@ -77,7 +77,7 @@ function checkBehavior(behavior: IPipelineBehavior, index: number): IPipelineBeh
  * @param handler - The handler
  * @param at - The option and index as declared, for the refusal text
  * @returns Nothing
- * @throws {TypeError} When the handler is no object with a `handle` method
+ * @throws {TypeError} When the handler has no `handle` method
  */
 function checkHandler(handler: ICommandHandler | IQueryHandler, at: string): void {
   // A function that carries a `handle` method works and stays accepted.

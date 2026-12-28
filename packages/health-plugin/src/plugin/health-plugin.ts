@@ -73,8 +73,7 @@ function createDisabledHealthSource(): IHealthDiagnosticsSource {
  * @param indicator - The indicator
  * @param index - Its index in the declared list
  * @returns The same indicator
- * @throws {TypeError} When the indicator is no object, or its `check` is no
- *   function
+ * @throws {TypeError} When the indicator has no `check` method
  */
 function checkedIndicator(indicator: IHealthIndicator, index: number): IHealthIndicator {
   // A function that carries a `check` method works and stays accepted.

@@ -581,6 +581,21 @@ describe('a plugin is received through one gate', () => {
     expect(() => createApplication({ plugins: [plugin] })).toThrow('plugin.register');
   });
 
+  it('runs a plugin that is a function carrying register, and refuses a plugin factory not called', async () => {
+    let registered = 0;
+    const callable = Object.assign(function callable(): void {}, {
+      version: '1.0.0',
+      register: () => {
+        registered += 1;
+      },
+    });
+    const app = createApplication({ plugins: [runtimePlugin(), callable] });
+    await app.start();
+    await app.stop();
+    expect(registered).toBe(1);
+    expect(() => createApplication({ plugins: [(() => callable) as never] })).toThrow("'plugin'");
+  });
+
   it('keeps a class instance whose register is inherited working, and serves a request', async () => {
     class InheritedRegisterPlugin implements IPlugin {
       readonly name = 'inherited-register';

@@ -66,7 +66,7 @@ function readList<T>(name: 'routes' | 'behaviors', value: readonly T[] | undefin
  * @param behavior - The entry
  * @param index - Its index in the declared list
  * @returns The same entry
- * @throws {TypeError} When the entry is no object with a `handle` method
+ * @throws {TypeError} When the entry has no `handle` method
  */
 function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehavior {
   // A function that carries a `handle` method works and stays accepted.

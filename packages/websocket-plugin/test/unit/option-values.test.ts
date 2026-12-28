@@ -306,6 +306,12 @@ describe('WebSocket routes', () => {
     ws.closeAll();
   });
 
+  it('takes a function that carries a handler, and refuses one that carries none', () => {
+    const handlers = Object.assign((): void => {}, { onMessage: (): void => {} });
+    expect(resolveRoute('/chat', handlers).handlers).toBe(handlers);
+    expect(() => resolveRoute('/chat', (() => {}) as never)).toThrow("'handlers'");
+  });
+
   it('refuses a handler or an event handler that is not a function', () => {
     const ws = service();
     expect(() => ws.route('/ws', { onOpen: 'open' as never })).toThrow(

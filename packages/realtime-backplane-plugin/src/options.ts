@@ -105,7 +105,11 @@ export function checkBackplaneOptions(options: RealtimeBackplanePluginOptions): 
   checks.required.object('options', options);
   checks.oneOf('transport', options.transport, ['memory', 'messaging', 'redis', 'custom']);
   if (options.transport === 'custom') {
-    const instance = checks.required.object('instance', options.instance);
+    const { instance } = options;
+    // A function that carries the methods works and stays accepted.
+    if (typeof instance !== 'function') {
+      checks.required.object('instance', instance);
+    }
     for (const method of ['connect', 'publish', 'subscribe', 'close'] as const) {
       checks.required.func(`instance.${method}`, instance[method]);
     }
