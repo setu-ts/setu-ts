@@ -94,12 +94,17 @@ committed during the stall keeps its new id), without following its successor li
 regeneration deletes only its new row). A failed regeneration's cleanup never touches the link. A
 link names one successor. When two regenerations of one id both commit (a double-submitted sign-in,
 say), the later link replaces the earlier, so the two also link their new ids to each other: a
-sign-out from either, or with the old id, ends both. Both answered the same browser, which keeps
-whichever cookie reached it last; the sign-out's cleared cookie wins only if its response arrives
-after both. Two limits remain. A sign-out can miss a session when more than two regenerations are
-involved (three overlap, one of the two is regenerated again while the other is still committing, or
-a session that came from two overlapping regenerations is itself regenerated twice at once), or when
-the store fails during one of them. A session it did not reach stays valid until its row expires
+sign-out from either, or with the old id, ends both. A browser that sent both keeps whichever cookie
+reached it last; the sign-out's cleared cookie wins only if its response arrives after both.
+
+At most 16 live sessions stay linked. A further overlapping regeneration ends another linked one,
+never its own new session or the one it overlapped with, and a regeneration ended that way before it
+answered is refused. The links skip ended sessions, so a renewal and a repeated sign-out make a
+limited number of store calls. The first sign-out with an old cookie makes about four for each
+renewal since that cookie.
+
+Two limits remain. The links do not cover every case of more than two overlapping regenerations, or
+of a store failure during one. A session a sign-out did not reach stays valid until its row expires
 (under `rolling`, its own commits keep extending it). An application that must end every session of
 a user for certain sets `signIn.sessionStamp` (below).
 

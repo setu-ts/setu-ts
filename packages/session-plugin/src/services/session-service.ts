@@ -57,8 +57,10 @@ function signsOut(session: Session): boolean {
 
 /**
  * The two revocation marker kinds. `revoked` is written for a sign-out (`destroy()`, or a commit
- * that moves a stored session back into the cookie) and for a commit that reached its fence past
- * every marker; `superseded` for the old id of a `regenerate()`. A marker lives under its own id,
+ * that moves a stored session back into the cookie) and for a commit that kept its id and reached
+ * its fence past every marker; `superseded` for the old id of a `regenerate()`, for a linked session
+ * ended over {@linkcode MAX_LINKED_SESSIONS}, and, in the row itself when its delete fails, for the
+ * new id of a regeneration that failed or stalled. A marker lives under its own id,
  * `<kind>:<session id>`, so a racing commit to the session id cannot overwrite it. Session ids are
  * UUIDs and never contain `:`.
  */
@@ -84,6 +86,12 @@ const SUCCESSOR_FIELD = 'next';
  * still keeps it for the whole window in which a request that loaded the session may commit.
  */
 const MARKER_TTL_MARGIN_MS = 1000;
+
+/** How many ids a walk along the links may pass before the links are pointed past the ended ones. */
+const MAX_LINK_PATH = 8;
+
+/** How many live sessions that came from overlapping regenerations stay linked to each other. */
+const MAX_LINKED_SESSIONS = 16;
 
 /**
  * The marker a failed delete overwrote a session row with. It is the row's only key, so a session
@@ -673,6 +681,7 @@ export class SessionService implements ISessionService {
   ): Promise<string | undefined> {
     const store = this.#store!;
     const ttlMs = this.#config.longestLifetimeMs + MARKER_TTL_MARGIN_MS;
+    const outermost = visited.size === 0;
     visited.add(id);
     let fault: { readonly error: unknown } | undefined;
     let replaced: string | undefined;
@@ -718,6 +727,17 @@ export class SessionService implements ISessionService {
       }
     }
     if (fault !== undefined) throw fault.error;
+    if (outermost && visited.size > MAX_LINK_PATH) {
+      // Every id is revoked now: a repeated sign-out needs to reach only the last one. The sign-out
+      // is complete, so a fault here does not fail it.
+      const last = [...visited].at(-1)!;
+      visited.delete(last);
+      try {
+        for (const ended of visited) await this.#link(ended, last);
+      } catch {
+        // The links that stay unchanged still name the next id.
+      }
+    }
     return replaced;
   }
 
@@ -787,6 +807,7 @@ export class SessionService implements ISessionService {
    */
   async #linkAll(written: string, siblings: ReadonlySet<string>): Promise<void> {
     const seen = new Set([written]);
+    const path: string[] = [];
     let tail = written;
     for (const sibling of siblings) {
       if (seen.has(sibling)) continue;
@@ -794,11 +815,41 @@ export class SessionService implements ISessionService {
       let current: string | undefined = sibling;
       while (current !== undefined && !seen.has(current)) {
         seen.add(current);
+        path.push(current);
         tail = current;
         current = await this.#successorOf(current);
       }
     }
     if (tail !== written) await this.#link(tail, written);
+    if (path.length > MAX_LINK_PATH) await this.#shorten(written, path, siblings);
+  }
+
+  /**
+   * Keeps the ring of linked sessions short: ends live ones over {@linkcode MAX_LINKED_SESSIONS},
+   * but never `written` or the session a sibling lives on as, and points the links past ended ids.
+   */
+  async #shorten(
+    written: string,
+    path: readonly string[],
+    siblings: ReadonlySet<string>,
+  ): Promise<void> {
+    const rows = await Promise.all(path.map((id) => this.#store!.read(id)));
+    const live = new Set(path.filter((_, index) => !isGone(rows[index]!)));
+    const kept = new Set(
+      [...siblings].map((id) => path.slice(path.indexOf(id)).find((next) => live.has(next))),
+    );
+    for (const id of [...live].filter((each) => !kept.has(each))) {
+      // `written` is live too.
+      if (live.size < MAX_LINKED_SESSIONS) break;
+      await this.#revoke(id, 'superseded');
+      live.delete(id);
+    }
+    // The first of each run of ended ids is what a walk reaches; the others drop out of the ring.
+    for (const [index, id] of path.entries()) {
+      if (live.has(id) || (index > 0 && !live.has(path[index - 1]!))) continue;
+      const next = path.slice(index).find((later) => live.has(later)) ?? written;
+      if (next !== path[index + 1]) await this.#link(id, next);
+    }
   }
 
   /** The id a regeneration of `id` moved the session to, from its link or its `superseded` marker. */
@@ -850,7 +901,8 @@ export class SessionService implements ISessionService {
    * the restored id checks both markers of that id, and a regenerating write
    * checks that its source, its own new id and the sessions other
    * regenerations of the source moved to (`others`, and the link read again)
-   * were not signed out meanwhile. It links itself with those sessions first.
+   * were not signed out meanwhile, and that no overlapping one ended its new id over the limit.
+   * It links itself with those sessions first.
    * When the check fails, or the check itself throws, the commit deletes its
    * own write.
    */
@@ -882,6 +934,12 @@ export class SessionService implements ISessionService {
         // A sign-out that reached the new id may have read its link before the siblings were in it.
         if (signedOut) await this.#revoke(written, 'revoked');
         marked = signedOut || ended.includes(true);
+        // Last, so that whichever overlapping commit answers last still has its session: one that
+        // ended this session over the limit after this read is itself still running.
+        if (!marked && siblings.size > 0 && (await this.#hasMarker(written, ['superseded']))) {
+          await this.#removeRow(written, 'superseded');
+          return true;
+        }
       } else {
         marked = await this.#hasMarker(source, kinds);
       }
