@@ -349,7 +349,7 @@ export class IssuerKeySet {
       await this.#discoveryInflight;
       return;
     }
-    // The login route shares the key set's cooldown.
+    // Sign-in and key refreshes share this discovery cooldown.
     const usable = this.#discoveryUsable(now);
     if (
       this.#discoveryAttemptAt !== null &&

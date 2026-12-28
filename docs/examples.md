@@ -1302,11 +1302,12 @@ pnpm --dir apps/cloudflare run smoke            # needs `wrangler` on PATH
 
 **Read, in order:**
 
-- [`setu.config.ts`](../apps/cloudflare/setu.config.ts) — registers this application's WORKER_ENV,
-  spreads GENERATED_PLUGINS and calls registerModules(app.router, app.services).
+- [`setu.config.ts`](../apps/cloudflare/setu.config.ts) — registers this application's WORKER_ENV
+  and WORKER_WAIT_UNTIL, spreads GENERATED_PLUGINS and calls registerModules(app.router,
+  app.services).
 - [`src/plugins/index.ts`](../apps/cloudflare/src/plugins/index.ts) — the CLI-owned barrel registers
   CloudflareRuntimePlugin and MessagingSubscriptionsPlugin. The zero-argument runtime plugin reads
-  WORKER_ENV at startup, keeping environments isolated between applications.
+  both at startup, keeping environments isolated between applications.
 - [`src/modules/index.ts`](../apps/cloudflare/src/modules/index.ts) — the managed audit, diagnostics
   and values module indexes activate their controllers.
 
