@@ -362,6 +362,21 @@ describe('config parser timeout', () => {
     expect(p.fs.read(`${DIR}/.env.test`)).not.toContain(secret);
   });
 
+  it('asks for a missing signing secret in the environment when Git can see the file', async () => {
+    const settings = `JWT_SECRET=${'already-configured-secret-'.repeat(2)}\n`;
+    const p = project({ 'conf/.gitignore': '!app.env\n', 'conf/app.env': settings });
+    const configPath = `${DIR}/setu.config.ts`;
+    const config = p.fs
+      .read(configPath)
+      .replace("envFilePath: '.env'", "envFilePath: 'conf/app.env'");
+    await p.fs.writeFile(configPath, new TextEncoder().encode(config));
+    expect(await p.run(['add', 'auth', '--signed-values', '--yes'])).toBe(0);
+    const output = p.output.join('\n');
+    expect(output).toContain('Set SIGNING_SECRET in the environment');
+    expect(output).not.toContain('Set SIGNING_SECRET in conf/app.env');
+    expect(p.fs.read(`${DIR}/conf/app.env`)).toBe(settings);
+  });
+
   it('records a kept member secret and creates independent test and operator values', async () => {
     const secret = 'already-configured-secret-'.repeat(2);
     const settings = `JWT_SECRET=${secret}\n`;

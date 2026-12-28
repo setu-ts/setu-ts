@@ -73,11 +73,11 @@ setu credentials init --dir apps/api --dry-run
 
 - It creates the encrypted file `SecretsPlugin({ provider: 'credentials-file' })` reads, at `--file`
   (default `config/credentials.json`), and prints the `SecretsPlugin` registration line.
-- The key goes into the project's dotenv file and is not printed, except, outside Workers, in a
-  project that loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`, for example)
-  or whose `envFilePath` the CLI finds it cannot read, or when a nested `.gitignore` brings that
-  file back into Git. Then it is printed once; keep that output out of shared logs. Set the key in
-  your production secret store too.
+- The key goes into the project's dotenv file and is not printed. Outside Workers there are three
+  exceptions: the project loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`,
+  for example), the CLI finds it cannot read `envFilePath`, or a nested `.gitignore` brings the file
+  back into Git. Then it is printed once; keep that output out of shared logs. Set the key in your
+  production secret store too.
 - It never replaces a key or a file. To change values, use the editing script in the secrets-plugin
   README.
 
@@ -227,10 +227,10 @@ setu db:migrate -- --verbose --dry
   package from outside the framework with `import()`, or passes the application to a function from
   another file. Passing `app.router` or `app.services` is fine. Nor does it guess when it cannot
   follow what `createApp` returns to a `createApplication` or starter call in this file, as with
-  `return apps[0]` or a class method, or when only code that `createApp` does not reach names the
-  path. Return the application directly, or from a plain function in the same file. One plugin
-  imported ready-made from another file goes unnoticed: the CLI finds no `envFilePath` and uses
-  `.env` on Bun and Node.
+  `return apps[0]` or a class method, or when the path is named only in code that neither
+  `createApp` nor the file's top level runs, such as an uncalled function. Return the application
+  directly, or from a plain function in the same file. One plugin imported ready-made from another
+  file goes unnoticed: the CLI finds no `envFilePath` and uses `.env` on Bun and Node.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
 - The editing script reads the key from your shell, so load it from the dotenv file first

@@ -1854,6 +1854,13 @@ const APPLICATION_PATH_READINGS: readonly ReadingRow[] = (
       PATH_A,
     ],
     [
+      'a module variable awaits a preload',
+      IMPORTED_OPTIONS +
+        `let config = await loadConfig({} as never, ${CONFIG_PATH});` +
+        app('return createApplication(opts);'),
+      PATH_A,
+    ],
+    [
       'a module constant preloads a path without await',
       IMPORTED_OPTIONS +
         `export const config = loadConfig({} as never, ${CONFIG_PATH});` +

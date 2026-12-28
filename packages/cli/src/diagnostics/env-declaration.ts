@@ -146,7 +146,7 @@ const VALUE_BEARING_TS: ReadonlySet<string> = new Set([
 ]);
 
 /** Whether a node's whole subtree is type-level (members there are not uses). */
-function isTypeOnlyNode(node: AstNode): boolean {
+export function isTypeOnlyNode(node: AstNode): boolean {
   return node.type.startsWith('TS') && !VALUE_BEARING_TS.has(node.type);
 }
 
@@ -1541,7 +1541,10 @@ function resolveCall(call: RecognizedCall, facts: WalkFacts): CallAnswer {
   return answerOfOptions(configLiteral.literal, facts);
 }
 
-/** Follows references from the exported entry and module-level setup. */
+/**
+ * Follows references from the exported entry, the statements at the top level of
+ * the file, and the top-level variables that hold a `loadConfig` result.
+ */
 function reachesNamedPath(
   program: AstNode,
   entry: AstNode | ConfigBinding,
@@ -1554,12 +1557,7 @@ function reachesNamedPath(
     if (statement.type.endsWith('Statement')) pending.push(statement);
     const declaration =
       statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
-    if (
-      !isNode(declaration) ||
-      declaration.type !== 'VariableDeclaration' ||
-      declaration.kind !== 'const'
-    )
-      continue;
+    if (!isNode(declaration) || declaration.type !== 'VariableDeclaration') continue;
     for (const declarator of nodeList(declaration.declarations)) {
       const init = isNode(declarator.init) ? unwrapValue(declarator.init) : undefined;
       const call =
@@ -1622,7 +1620,8 @@ function sameDeclaration(left: Definite, right: Definite): boolean {
  * - `paths` means the loading options establish the same validated literal
  *   path or ordered list, and the exported application, when present, can
  *   be followed to recognised builders called here. A loading call naming the
- *   path must be reachable from that entry or from module-level setup.
+ *   path must be reachable from that entry or from a top-level statement or
+ *   `loadConfig` variable.
  *   A possibly unset instance must have a matching fallback path.
  * - `absent` means the file is empty, or it builds the application here with
  *   visible options and plugin lists, and the loading calls establish no

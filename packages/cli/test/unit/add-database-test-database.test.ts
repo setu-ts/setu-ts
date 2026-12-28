@@ -243,6 +243,52 @@ describe('setu add database and the test database', () => {
     },
   );
 
+  const guardedHelper =
+    "import { createApp } from '../setu.config.ts'; async function build() { return await createApp(); } " +
+    'export async function start() { assertTestDatabase(); return build(); } ';
+  it.each([
+    ['held in another exported name', 'export const raw = build;', false],
+    ['exported under another name', 'export { build as raw };', false],
+    ['held in an object', 'export const support = { build };', false],
+    ['called by a method', 'export const support = { raw() { return build(); } };', false],
+    ['called by a class', 'export class Support { raw() { return build(); } }', false],
+    ['handed to a function', 'export const raw = () => retry(build);', false],
+    ['called in a callback', 'export const raw = () => retry(() => build());', false],
+    ['wrapped once', 'export const raw = once(build);', false],
+    ['called where written', 'export const raw = () => (async () => build())();', false],
+    ['called by a test hook', 'beforeAll(() => build());', false],
+    ['called as a default value', 'export function raw(app = build()) { return app; }', false],
+    ['bypassed by the builder itself', 'export const raw = once(createApp);', false],
+    ['bypassed by exporting the builder', 'export { createApp };', false],
+    ['named only in a type', 'export type App = Awaited<ReturnType<typeof build>>;', true],
+    [
+      'handed on after the check',
+      'export const raw = () => { assertTestDatabase(); return retry(() => build(), build); };',
+      true,
+    ],
+  ] as const)(
+    'counts every use of a helper that builds the app: %s',
+    async (_title, source, found) => {
+      const p = await project();
+      await p.write('.env.test', 'OTHER=1\n');
+      await p.write(APP_SUPPORT_PATH, guardedHelper + source);
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.out.join('\n').includes(`${APP_SUPPORT_PATH} was edited`)).toBe(!found);
+    },
+  );
+
+  it('counts a default import held under the name createApp', async () => {
+    const p = await project();
+    await p.write('.env.test', 'OTHER=1\n');
+    await p.write(
+      APP_SUPPORT_PATH,
+      "import createApp from '../setu.config.ts'; export const raw = () => createApp(); " +
+        'export function start() { assertTestDatabase(); return createTestHarness(); }',
+    );
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.out.join('\n')).toContain(`${APP_SUPPORT_PATH} was edited`);
+  });
+
   it.each(TEST_ADDRESSES.filter(([, reason]) => reason !== undefined))(
     'reports a refused test address without promising a database: %s',
     async (address, reason) => {

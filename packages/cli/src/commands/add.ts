@@ -143,7 +143,11 @@ import {
 } from '../schematics/test-harness.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { isCoveredDotenvName, localDotenvPath } from '../templates/env-file.ts';
-import { envFileDeclaration, type EnvFileDeclaration } from '../diagnostics/env-declaration.ts';
+import {
+  envFileDeclaration,
+  isTypeOnlyNode,
+  type EnvFileDeclaration,
+} from '../diagnostics/env-declaration.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import type { EnvVariable, LocalImport } from '../templates/registry.ts';
 import {
@@ -5612,7 +5616,11 @@ async function addOne(
                 ? `SIGNING_SECRET entry ${shortEntry} in ${escapeName(envFile)} is shorter than 32 bytes: every entry of the rotation must be at least 32 bytes, so signedValues was not added. Change it, then run this again.`
                 : `SIGNING_SECRET entry ${equalEntry} in ${escapeName(envFile)} equals ${variableName}: a signing secret must differ from it, so signedValues was not added. Change one of them, then run this again.`;
           else if (!signingUsable) {
-            deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
+            deps.log(
+              blockedBy === undefined
+                ? secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes)
+                : secretEnvIgnoreNotice(signingName, blockedBy),
+            );
             signedValuesProblem = `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
           } else if (start?.blocked === true)
             signedValuesProblem = `The start task in ${start.file} cannot read ${escapeName(envFile)}, so signedValues was not added.`;
@@ -7576,7 +7584,7 @@ async function startTaskBlocks(
 function callsTestDatabaseCheck(program: AstNode): boolean {
   const body = nodeList(program.body);
   const functions = new Set<AstNode>();
-  const scope = indexConfigBindings(program);
+  const scope = indexConfigBindings(program, undefined, true);
   for (const statement of body) {
     if (statement.exportKind === 'type' || statement.source != null) continue;
     if (
@@ -7607,7 +7615,8 @@ function callsTestDatabaseCheck(program: AstNode): boolean {
   for (const fn of scope.returns.keys()) {
     if (!isNode(fn.body)) continue;
     const statements = fn.body.type === 'BlockStatement' ? nodeList(fn.body.body) : [fn.body];
-    supports.set(fn, testSupportBody(statements, scope));
+    // A parameter's default value runs before the body.
+    supports.set(fn, testSupportBody([...nodeList(fn.params), ...statements], scope));
   }
   const top = supports.get(program)!;
   const unguarded = testSupportBuilders(supports, true);
@@ -7628,6 +7637,27 @@ interface TestSupportBody {
   readonly unguarded: boolean;
   readonly guarded: boolean;
   readonly calls: ReadonlyMap<AstNode, boolean>;
+}
+
+/** Whether a declaration or a `const` holds the function, so its references show each use. */
+function namedFunction(fn: AstNode, scope: ReturnType<typeof indexConfigBindings>): boolean {
+  if (fn.type === 'FunctionDeclaration')
+    return localFunction(scope.functionBindings.get(fn)) === fn;
+  const holder = scope.positions.get(fn)?.parent;
+  return (
+    holder?.type === 'VariableDeclarator' &&
+    isNode(holder.id) &&
+    localFunction(scope.bindings.get(holder.id)) === fn
+  );
+}
+
+/** Whether the child only declares or spells a name, and so reads no value. */
+function namesOnly(node: AstNode, key: string): boolean {
+  return (
+    key === 'exported' ||
+    (key === 'id' && identifierName(node.id) !== undefined) ||
+    ((key === 'property' || key === 'key') && node.computed !== true)
+  );
 }
 
 /** Finds all functions that can reach a builder, optionally before a guard. */
@@ -7656,7 +7686,11 @@ function testSupportBuilders(
   return reached;
 }
 
-/** Reads the statements in execution order, ignoring dormant nested functions. */
+/**
+ * Reads the statements in execution order. Every reference to a builder or to a
+ * local function counts as a call there, because whatever receives it may call
+ * it. A function that no name holds counts where it is written.
+ */
 function testSupportBody(
   body: readonly AstNode[],
   scope: ReturnType<typeof indexConfigBindings>,
@@ -7666,47 +7700,46 @@ function testSupportBody(
   let unguarded = false;
   let guarded = false;
   let canReturn = false;
+  const call = (fn: AstNode): void => {
+    calls.set(fn, guarded && (calls.get(fn) ?? true));
+  };
   for (const statement of body) {
     if (statement.type === 'ImportDeclaration' || statement.exportKind === 'type') continue;
     if (!canReturn && statement.type === 'ExpressionStatement' && isNode(statement.expression)) {
       const expression = unwrapValue(statement.expression);
-      const call =
+      const check =
         expression?.type === 'AwaitExpression' && isNode(expression.argument)
           ? unwrapValue(expression.argument)
           : expression;
       if (
-        call?.type === 'CallExpression' &&
-        isNode(call.callee) &&
-        identifierName(unwrapValue(call.callee)) === 'assertTestDatabase'
+        check?.type === 'CallExpression' &&
+        isNode(check.callee) &&
+        identifierName(unwrapValue(check.callee)) === 'assertTestDatabase'
       )
         guarded = true;
     }
     const pending = [statement];
     while (pending.length > 0) {
       const node = pending.pop()!;
-      if (isFunctionNode(node) || node.type.endsWith('Method')) continue;
+      if (isTypeOnlyNode(node) || node.exportKind === 'type') continue;
+      if (isFunctionNode(node) || node.type.endsWith('Method')) {
+        if (!namedFunction(node, scope)) call(node);
+        continue;
+      }
       if (node.type === 'ReturnStatement') canReturn = true;
-      const callee =
-        node.type === 'CallExpression' && isNode(node.callee)
-          ? unwrapValue(node.callee)
-          : undefined;
-      if (callee !== undefined) {
-        const binding = scope.bindings.get(callee);
-        const local = localFunction(binding);
-        if (local !== undefined) calls.set(local, guarded && (calls.get(local) ?? true));
-        const name =
-          callee.type === 'MemberExpression'
-            ? callee.computed === true
-              ? stringValue(callee.property)
-              : identifierName(callee.property)
-            : (binding?.imported?.imported ?? identifierName(callee));
-        if (TEST_APP_BUILDERS.has(name)) {
-          builds = true;
-          if (!guarded) unguarded = true;
-        }
+      const binding = scope.bindings.get(node);
+      const local = localFunction(binding);
+      if (local !== undefined) call(local);
+      const name =
+        node.type === 'MemberExpression' && node.computed === true
+          ? stringValue(node.property)
+          : identifierName(node.type === 'MemberExpression' ? node.property : node);
+      if (TEST_APP_BUILDERS.has(name) || TEST_APP_BUILDERS.has(binding?.imported?.imported)) {
+        builds = true;
+        if (!guarded) unguarded = true;
       }
       for (const [key, child] of Object.entries(node)) {
-        if (AST_METADATA.has(key)) continue;
+        if (AST_METADATA.has(key) || namesOnly(node, key)) continue;
         if (isNode(child)) pending.push(child);
         else for (const entry of nodeList(child)) pending.push(entry);
       }

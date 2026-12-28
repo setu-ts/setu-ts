@@ -14365,10 +14365,10 @@ without replacing existing entries or changing `check`. See
 
 `setu credentials init [--file <path>] [--key-name <name>] [--dir <path>] [--dry-run]` creates the
 encrypted credentials file `SecretsPlugin({ provider: 'credentials-file' })` reads and writes its
-key into the project's dotenv file (printing it once, only when the project loads none but
-`.env.test`, the CLI finds it cannot read `envFilePath`, or a nested `.gitignore` brings that file
-back into Git), with the `SecretsPlugin` registration line; an existing file is refused and never
-overwritten. See
+key into the project's dotenv file (printing it once, and only outside Workers, when the project
+loads none but `.env.test`, the CLI finds it cannot read `envFilePath`, or a nested `.gitignore`
+brings that file back into Git), with the `SecretsPlugin` registration line; an existing file is
+refused and never overwritten. See
 [encrypted credentials](docs/cli-build.md#encrypted-credentials-setu-credentials-init).
 
 `setu build [--dir <path>] [--dry-run]` checks CLI wiring and bundles one Node project or workspace
