@@ -225,15 +225,25 @@ export class CloudBrokerUnavailableError extends Error {
 /**
  * Thrown by {@linkcode GcpPubSubBroker} and {@linkcode ServiceBusBroker} when
  * the per-instance RPC reply subscription cannot be created (missing `Manage`
- * right or the reply topic does not exist).
+ * right or the reply topic does not exist), and by
+ * {@linkcode RedisStreamsBroker} when the server refuses the expiry a reply
+ * inbox needs: allow `EXPIRE` and `DEL` for the user the broker connects as.
  *
  * @since 0.1.0
  */
 export class ReplyInboxUnavailableError extends Error {
-  constructor(topic: string) {
+  /**
+   * @param topic - The reply topic or inbox address that could not be opened
+   * @param options - Since 0.15.0: `reason` replaces the default explanation
+   *   in the message, and `cause` carries the underlying error
+   */
+  constructor(topic: string, options?: { readonly reason?: string; readonly cause?: unknown }) {
     super(
-      `Cannot create reply subscription on topic "${topic}" — ` +
-        'the reply topic must pre-exist and the identity needs the Manage right',
+      options?.reason === undefined
+        ? `Cannot create reply subscription on topic "${topic}" — ` +
+            'the reply topic must pre-exist and the identity needs the Manage right'
+        : `Cannot open the reply inbox "${topic}": ${options.reason}`,
+      options?.cause === undefined ? undefined : { cause: options.cause },
     );
     this.name = 'ReplyInboxUnavailableError';
   }

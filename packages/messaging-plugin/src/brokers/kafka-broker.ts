@@ -716,26 +716,22 @@ export class KafkaBroker implements MessageBrokerAdapter {
       connect(): Promise<void>;
       disconnect(): Promise<void>;
     };
-    await producer.connect();
+    try {
+      await producer.connect();
+    } catch (error) {
+      // kafkajs keeps the connection of a client whose connect() failed until
+      // disconnect() is called, and that connection keeps the process running.
+      await this.#releaseFailedConnect(generation, producer);
+      throw error;
+    }
     await refuseStopped(producer);
     const admin = resolved.probeAdmin;
     if (admin !== null) {
       try {
         await admin.connect();
       } catch (error) {
-        // The producer is already connected: release it, or a failed start()
-        // leaves a live connection that keeps the process running (M101b class).
-        try {
-          await producer.disconnect();
-        } catch {
-          // The admin failure is what the caller needs.
-        }
-        // After a disconnect the fields may belong to a later connect already.
-        if (generation === this.#generation) {
-          this.#producer = null;
-          this.#factory = null;
-          this.#probeAdmin = null;
-        }
+        // The producer is already connected, and the admin keeps its connection.
+        await this.#releaseFailedConnect(generation, producer, admin);
         throw error;
       }
       await refuseStopped(producer, admin);
@@ -766,6 +762,27 @@ export class KafkaBroker implements MessageBrokerAdapter {
     });
     this.#ready = true;
     this.#supervisor.start();
+  }
+
+  /**
+   * Releases the clients of a `connect()` that failed and gives the broker's
+   * fields back. The releases run side by side and their failures are ignored:
+   * the original error is what the caller needs.
+   *
+   * @param generation - The connection generation this `connect()` began in
+   * @param clients - The created clients to release
+   */
+  async #releaseFailedConnect(
+    generation: number,
+    ...clients: Array<{ disconnect(): Promise<void> }>
+  ): Promise<void> {
+    await Promise.allSettled(clients.map((client) => client.disconnect()));
+    // After a disconnect the fields may belong to a later connect already.
+    if (generation === this.#generation) {
+      this.#producer = null;
+      this.#factory = null;
+      this.#probeAdmin = null;
+    }
   }
 
   /**
@@ -1639,6 +1656,10 @@ export class KafkaBroker implements MessageBrokerAdapter {
             this.#groupAdmin = null;
             this.#groupAdminConnect = null;
           }
+          // kafkajs keeps the connection of a client whose connect() failed
+          // until disconnect() is called; the read error is what the caller
+          // needs, and the release is not waited for.
+          void created.disconnect().catch(() => {});
           throw error;
         });
       }

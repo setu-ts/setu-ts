@@ -70,6 +70,68 @@ describe('M113a Kafka bounds and start position', () => {
     }
   });
 
+  it('releases the producer whose connect failed, and connects again later', async () => {
+    const factory = new FakeKafkaFactory();
+    const producer = factory.producer();
+    const disconnect = vi.spyOn(producer, 'disconnect');
+    vi.spyOn(producer, 'connect').mockRejectedValueOnce(new Error('broker down'));
+    const broker = new KafkaBroker(createFakeRuntime(), new JsonSerializer(), { client: factory });
+    await expect(broker.connect()).rejects.toThrow('broker down');
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(broker.isReady()).toBe(false);
+    // The fields were given back: a later connect() works.
+    await broker.connect();
+    expect(broker.isReady()).toBe(true);
+    await broker.publish('orders', {});
+    await broker.disconnect();
+  });
+
+  it('releases the producer and the admin together when the admin cannot connect, even when the producer refuses to close', async () => {
+    const factory = new FakeKafkaFactory();
+    const producer = factory.producer();
+    const admin = new FakeKafkaAdmin();
+    vi.spyOn(factory, 'admin').mockReturnValue(admin);
+    vi.spyOn(admin, 'connect').mockRejectedValue(new Error('admin down'));
+    const producerDisconnect = vi
+      .spyOn(producer, 'disconnect')
+      .mockRejectedValue(new Error('close refused'));
+    const adminDisconnect = vi.spyOn(admin, 'disconnect');
+    const broker = new KafkaBroker(createFakeRuntime(), new JsonSerializer(), { client: factory });
+    try {
+      await expect(broker.connect()).rejects.toThrow('admin down');
+      expect(producerDisconnect).toHaveBeenCalledTimes(1);
+      expect(adminDisconnect).toHaveBeenCalledTimes(1);
+      expect(broker.isReady()).toBe(false);
+    } finally {
+      await broker.disconnect();
+    }
+  });
+
+  it('releases the group admin whose connect failed, and still opens the subscription', async () => {
+    const factory = new FakeKafkaFactory();
+    const warn = vi.fn();
+    const broker = new KafkaBroker(createFakeRuntime(), new JsonSerializer(), {
+      client: factory,
+      logger: { error: vi.fn(), warn },
+    });
+    await broker.connect();
+    const admin = new FakeKafkaAdmin();
+    vi.spyOn(admin, 'connect').mockRejectedValue(new Error('group admin down'));
+    const adminDisconnect = vi.spyOn(admin, 'disconnect');
+    vi.spyOn(factory, 'admin').mockReturnValue(admin);
+    try {
+      await broker.subscribe('orders', () => {}, { queue: 'workers' });
+      // The failed connect was released, and its failure forgotten.
+      expect(adminDisconnect).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const consumer = factory.consumer({ groupId: 'workers' });
+      expect(consumer.calls.some((c) => c.method === 'run')).toBe(true);
+    } finally {
+      vi.restoreAllMocks();
+      await broker.disconnect();
+    }
+  });
+
   it('retries the group admin connect on the next subscribe after one failure', async () => {
     const factory = new FakeKafkaFactory();
     const warn = vi.fn();
