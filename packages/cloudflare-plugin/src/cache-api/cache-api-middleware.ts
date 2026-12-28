@@ -156,6 +156,9 @@ function defaultKey(ctx: IRequestContext, scope: ResponseScope): string | undefi
  *
  * - the request is not a `GET` — the key is a URL string the Cache API resolves
  *   as a GET, so a `POST` could otherwise be answered from a cached `GET`;
+ * - a transaction of the default database was open when the request arrived: a stored response is
+ *   still replayed, but none is stored, with one warning. Register this middleware before the one
+ *   that opens the transaction;
  * - `bypass` returned `true`;
  * - `key` answered `undefined`, as the default one does when no key can keep the request apart
  *   from another: see `cacheApiKey`;
@@ -224,11 +227,16 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
     // that response and its handler would never run — a mutation silently
     // discarded behind a 200. Reachable whenever this sits on the global
     // pipeline rather than a single GET route.
-    if (
-      cache === undefined ||
-      ctx.request.method !== 'GET' ||
-      (await rules.bypass(ctx, (message) => writeLine(ctx, (logger) => logger.warn(message))))
-    ) {
+    if (cache === undefined || ctx.request.method !== 'GET') {
+      await next();
+      ctx.response.header(STATUS_HEADER, 'BYPASS');
+      return;
+    }
+
+    // Before the first wait: the transaction may end while a callback runs.
+    const begunInTransaction = inTransaction(ctx);
+
+    if (await rules.bypass(ctx, (message) => writeLine(ctx, (logger) => logger.warn(message)))) {
       await next();
       ctx.response.header(STATUS_HEADER, 'BYPASS');
       return;
@@ -300,12 +308,21 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
     });
 
     if (platform.length === 0 && shared.length === 0) {
-      const after = new Headers(headers);
-      if (judgement.vary !== null) after.set('vary', judgement.vary);
-      const stored = headerDifference(before, after);
-      const expires = after.get('expires');
-      const copy = buildStoredResponse(status, stored, judgement, body, { ttlSeconds, expires });
-      await store(ctx, cache, key, copy);
+      if (begunInTransaction) {
+        warnOnce(
+          ctx,
+          warned,
+          'cloudflare-cache-api: nothing is stored for this route, because it runs inside a ' +
+            'database transaction. Register cacheApiMiddleware before the middleware that opens it',
+        );
+      } else {
+        const after = new Headers(headers);
+        if (judgement.vary !== null) after.set('vary', judgement.vary);
+        const stored = headerDifference(before, after);
+        const expires = after.get('expires');
+        const copy = buildStoredResponse(status, stored, judgement, body, { ttlSeconds, expires });
+        await store(ctx, cache, key, copy);
+      }
     } else {
       const late = shared.find((reason) => reason === 'tenant' || reason === 'locale');
       if (late !== undefined) {
@@ -337,6 +354,14 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
 
     ctx.response.header(STATUS_HEADER, 'MISS');
   };
+}
+
+/** Whether a transaction of the default database is open; a named database's is not seen. */
+function inTransaction(ctx: IRequestContext): boolean {
+  return (
+    ctx.services.has(CAPABILITIES.TRANSACTION_SCOPE) &&
+    ctx.services.get(CAPABILITIES.TRANSACTION_SCOPE).isOpen()
+  );
 }
 
 /** The tenant and locale by now. */
