@@ -136,6 +136,11 @@ describe('driver condition signals', () => {
       expect(isConnectionLostMidCall({ name: 'TimeoutError', code })).toBe(true);
       expect(isConnectionLostMidCall({ code })).toBe(true);
     }
+    // The AWS SDK's `requestTimeout`, then a socket timeout the SDK renamed.
+    const bound = { name: 'TimeoutError', code: 'ETIMEDOUT' };
+    expect(classifyDriverError(bound, 'dynamodb')).toBe('timeout');
+    expect(isConnectionLostMidCall(bound, 'dynamodb')).toBe(false);
+    expect(isConnectionLostMidCall({ ...bound, syscall: 'read' }, 'dynamodb')).toBe(true);
     expect(isConnectionLostMidCall({ code: 'P1017' })).toBe(true);
     expect(isConnectionLostMidCall(adapterCause('ConnectionClosed'))).toBe(true);
     expect(isConnectionLostMidCall({ code: 'P1008' })).toBe(false);
