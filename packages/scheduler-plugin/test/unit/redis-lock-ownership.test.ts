@@ -254,6 +254,7 @@ it.each([0, 50])(
     });
     await lock.connect();
     await lock.acquire('job', 5000);
+    const hostTimers = vi.spyOn(globalThis, 'setTimeout');
     const stopping = lock.disconnect();
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
     const start = runtime.now();
@@ -264,6 +265,9 @@ it.each([0, 50])(
     await stopping;
     expect(raw.isOpen).toBe(false);
     expect(reporter).toHaveBeenCalledTimes(1);
+    // One limit, on the runtime's timers: no second one waits on the host's.
+    expect(hostTimers.mock.calls.filter(([, ms]) => ms === 5000)).toEqual([]);
+    hostTimers.mockRestore();
     hung.resolve();
   },
 );

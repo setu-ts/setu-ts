@@ -267,14 +267,9 @@ export class RedisLock implements IDistributedLock {
 
   async #close(client: IRedisLockClient): Promise<void> {
     try {
-      await withDeadline(() => closeOwnedRedisClient(client), {
+      await closeOwnedRedisClient(client, undefined, {
         timeoutMs: Math.min(this.#commandTimeoutMs || 5000, 5000),
         timing: this.#timing,
-        onTimeout: () => {
-          const { disconnect } = client as { disconnect?: unknown };
-          if (typeof disconnect === 'function') (disconnect as () => void).call(client);
-          return new Error('The Redis lock client did not acknowledge shutdown');
-        },
       });
     } catch {
       this.#options.reportWarning?.('scheduler-plugin: Redis lock client did not close gracefully');
