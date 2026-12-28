@@ -474,7 +474,7 @@ All notable changes to this project are documented here. The format follows
   they print the setting instead of using `.env`.
 - **cli** (#PENDING) — `setu add` and `setu credentials init` do not write a secret into a dotenv
   file that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the
-  variable to set.
+  variable to set. A usable secret already there is kept, and `add` registers the plugin.
 - **cli** (#PENDING) — Generated tests stop when `DATABASE_URL` in `.env.test` is blank or is a
   PostgreSQL address without a database name, which the driver would fill in from elsewhere.
 - **cli** (#PENDING) — `setu add database` lists a SQLite file in the ignore files when its address
@@ -482,7 +482,7 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — `setu adopt` names a nested `.env.test` that has to be moved by hand.
 - **cli** (#PENDING) — A project file that takes the parser longer than 5 seconds no longer holds a
   command: `setu check` reports it as `setu.E012`, or `setu.E018` for a page, and commands that plan
-  edits from the parsed file, such as `setu sync` and `setu generate`, stop first.
+  edits from the parsed file, such as `setu add`, `setu sync` and `setu generate`, stop first.
 - **logger-plugin** (#PENDING) — With `transport: 'pino'`, an application whose output nobody reads
   any more exits when it stops; on Node and Deno it kept running. Lines go through `console.log`, so
   on Node a slow reader can miss the last ones at exit; an injected `pinoFactory` keeps its own

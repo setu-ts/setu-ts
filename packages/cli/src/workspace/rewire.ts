@@ -1090,10 +1090,11 @@ async function keptCapabilities(
   installed: ReadonlySet<string>,
   manifest: WorkspaceManifest,
   change: TransportChange['kind'],
+  path: string,
 ): Promise<ReadonlySet<BusCapability>> {
   if (config === undefined) return new Set();
   const parser = await loadConfigParser();
-  const read = readAdoptedConfig(parser, config);
+  const read = readAdoptedConfig(parser, config, path);
   const omitted = omittedCapabilities(
     parser,
     read,
@@ -1156,8 +1157,14 @@ export async function planTransportChange(
     const memberDir = joinPath(dir, context.root);
 
     const config = await readText(fs, joinPath(memberDir, CONFIG_FILE));
+    const kept = await keptCapabilities(
+      config,
+      context.installed,
+      manifest,
+      change.kind,
+      joinPath(context.root, CONFIG_FILE),
+    );
     const reach = await discoveryReach(fs, dir, memberDir, config, input);
-    const kept = await keptCapabilities(config, context.installed, manifest, change.kind);
     const missing = missingCalls(config, input, reach, kept);
     if (change.kind === 'broker' && kept.has('queue'))
       notes.push(

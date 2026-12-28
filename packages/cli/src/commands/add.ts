@@ -55,8 +55,19 @@ import {
   withControllerArtifact,
 } from '../seams/http.ts';
 import { renderModuleIndex } from '../seams/modules.ts';
-import { identifierName, isNode, type AstNode } from '../diagnostics/ast.ts';
-import { AST_METADATA } from '../diagnostics/config-bindings.ts';
+import {
+  identifierName,
+  isFunctionNode,
+  isNode,
+  nodeList,
+  unwrapValue,
+  type AstNode,
+} from '../diagnostics/ast.ts';
+import {
+  AST_METADATA,
+  indexConfigBindings,
+  localFunction,
+} from '../diagnostics/config-bindings.ts';
 import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
 import {
@@ -4783,6 +4794,12 @@ async function addOne(
     return EXIT_ERROR;
   }
 
+  const configPath = joinPath(dir, CONFIG_MODULE);
+  const initialConfig = await readProjectText(deps, configPath, CONFIG_MODULE);
+  if (initialConfig === null || configOverCap(initialConfig, configPath, deps)) return EXIT_ERROR;
+  const initialAst =
+    initialConfig === undefined ? undefined : await parseAddConfigAst(initialConfig);
+
   let runtime: TargetRuntime;
   try {
     runtime = await detectTargetRuntime(deps.fs, dir);
@@ -4887,15 +4904,6 @@ async function addOne(
     return EXIT_ERROR;
   }
   const searchDirs = await installSearchDirs(deps.fs, dir);
-  const configPath = joinPath(dir, 'setu.config.ts');
-  // A project may have no configuration. One that exists and cannot be read stops
-  // the run before any write: what this package needs there would be a guess.
-  const initialConfig = await readProjectText(deps, configPath, CONFIG_MODULE);
-  if (initialConfig === null) return EXIT_ERROR;
-  // The import lexer reads a setu.config.ts of at most CONFIG_LEXER_MAX_BYTES.
-  // Refuse an oversized one up front, before any write, so the cap is the bound
-  // every later reader of the config inherits rather than a shape that runs away.
-  if (configOverCap(initialConfig, configPath, deps)) return EXIT_ERROR;
   if (
     bare === 'react-router-plugin' &&
     (initialConfig === undefined ||
@@ -5272,15 +5280,7 @@ async function addOne(
   // config can have arbitrary composition and is not ours to rewrite.
   const installedAfter = new Set(await detectPlugins(deps.fs, dir));
   installedAfter.add(bare);
-  // The configuration is read once, before both the signing-secret planning and
-  // the wiring below. The transactional decision reads it too: a configured call
-  // already carrying `transactional` is the developer's own and is left alone.
-  const configText = await readProjectText(deps, configPath, CONFIG_MODULE);
-  if (configText === null) return EXIT_ERROR;
-  // The config is read again here, and the wiring below is planned and written
-  // from this snapshot, so the cap applies to it too: a file enlarged since the
-  // first read is refused rather than read past the bound.
-  if (configOverCap(configText, configPath, deps)) return EXIT_ERROR;
+  const configText = initialConfig;
   // The option facts this run's `--signed-values` and `--remember` decisions
   // read, parsed once from the configuration as it was read, before any edit.
   // Only a registration written directly — the starter's arm, a `plugins` list
@@ -5293,7 +5293,7 @@ async function addOne(
   // asks the same facts whether the registration is a direct call.
   const optionFacts =
     (bare === 'auth-plugin' || bare === 'session-plugin') && configText !== undefined
-      ? await parseAddConfigAst(configText)
+      ? initialAst
       : undefined;
   // Where the config AST found an auth or session registration: a direct call
   // or one it cannot read means the wiring note never names the starter's arm.
@@ -5438,19 +5438,7 @@ async function addOne(
       description: 'Use a random signing secret of at least 32 characters.',
       generated: 'secret',
     };
-    const declaration = configText === undefined ? undefined : await envFileDeclaration(configText);
-    const envEdits: GeneratedFile[] = [];
-    // The JWT secret this run generated, when it generated one: a generated
-    // SIGNING_SECRET is drawn until it differs from it, because AuthPlugin
-    // refuses a signing secret equal to the JWT secret.
-    let generatedJwt: string | undefined;
-    const env = await planAddEnvVariable(deps, dir, runtime, configText, envEdits, variable, () => {
-      const value = (deps.secret ?? generateSecret)();
-      generatedJwt = value;
-      return value;
-    });
-    if (!env.ok) return EXIT_ERROR;
-    const candidate = env.envFile;
+    const candidate = await resolveEnvFile(runtime, configText);
     const existing =
       candidate === undefined
         ? undefined
@@ -5469,17 +5457,33 @@ async function addOne(
           );
     if (guards?.ok === false) return EXIT_ERROR;
     const blockedBy = guards?.blockedBy;
-    const envFile = blockedBy === undefined ? candidate : undefined;
+    const envEdits: GeneratedFile[] = [];
+    // The signing secret must differ from the JWT secret this plan creates or keeps.
+    let generatedJwt: string | undefined;
+    const env =
+      blockedBy !== undefined || candidate === undefined
+        ? { ok: true, added: false }
+        : await planAddEnvVariable(deps, dir, runtime, configText, envEdits, variable, () => {
+            const value = (deps.secret ?? generateSecret)();
+            generatedJwt = value;
+            return value;
+          });
+    if (!env.ok) return EXIT_ERROR;
+    const secret = dotenvSecret(existing ?? '', variableName, runtime);
+    const secretBytes = secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
+    const keptExposedSecret = blockedBy !== undefined && secretBytes >= 32;
+    const envFile = blockedBy === undefined || keptExposedSecret ? candidate : undefined;
     if (envFile !== undefined) {
+      if (keptExposedSecret)
+        deps.log(
+          `${escapeName(blockedBy)} exposes ${escapeName(envFile)} to Git. The existing ${variableName} was kept.`,
+        );
       // The registration is written only for a value the app can load: one this
       // run generated, or one the file already holds at the 32-byte floor the
       // signing plugins refuse below. A commented-out, inline-emptied or short
       // value is not that value, and the call is printed instead. So is one whose
       // length the CLI cannot know: a `$`, a repeated assignment, or a file the
       // runtimes would not read alike.
-      const secret = dotenvSecret(existing ?? '', variableName, runtime);
-      const secretBytes =
-        secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
       const secretHeld = env.added || secretBytes >= 32;
       // A Deno start task without the read permission starts the app as if the
       // file were missing, so a call written beside it would stop at startup.
@@ -5505,7 +5509,7 @@ async function addOne(
             ? secret.value
             : undefined;
         let signingValue: string | undefined = '';
-        if (assignedEnvValue(existing ?? '', signingName) === undefined) {
+        if (!keptExposedSecret && assignedEnvValue(existing ?? '', signingName) === undefined) {
           signingValue = undefined;
           for (let draw = 0; draw < SIGNING_SECRET_DRAWS && signingValue === undefined; draw++) {
             const value = (deps.secret ?? generateSecret)();
@@ -5521,20 +5525,22 @@ async function addOne(
         } else {
           // Planned into the SAME edit list as the JWT row: both rows land in one
           // file, and a second list for the same path would write over the first.
-          const signing = await planAddEnvVariable(
-            deps,
-            dir,
-            runtime,
-            configText,
-            envEdits,
-            {
-              name: signingName,
-              description:
-                'Use a random signing secret of at least 32 characters, different from JWT_SECRET.',
-              generated: 'secret',
-            },
-            signingValue,
-          );
+          const signing = keptExposedSecret
+            ? { ok: true, added: false }
+            : await planAddEnvVariable(
+                deps,
+                dir,
+                runtime,
+                configText,
+                envEdits,
+                {
+                  name: signingName,
+                  description:
+                    'Use a random signing secret of at least 32 characters, different from JWT_SECRET.',
+                  generated: 'secret',
+                },
+                signingValue,
+              );
           if (!signing.ok) return EXIT_ERROR;
           signingInFile =
             signing.added || assignedEnvValue(existing ?? '', signingName) !== undefined;
@@ -5587,6 +5593,10 @@ async function addOne(
         for (const notice of guards?.notices ?? []) deps.log(notice);
       edits.push(...envEdits);
     } else {
+      const declaration =
+        blockedBy !== undefined || configText === undefined
+          ? undefined
+          : await envFileDeclaration(configText);
       deps.log(secretEnvironmentLine(declaration, variableName, blockedBy));
       if (signedValuesRequested) {
         deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET', blockedBy));
@@ -5602,6 +5612,7 @@ async function addOne(
     // A clone has no dotenv file, so its tests take their secrets from a committed
     // one that no start script loads.
     if (
+      !keptExposedSecret &&
       (await planTestSecrets(deps, {
         dir,
         runtime,
@@ -5629,7 +5640,9 @@ async function addOne(
       // of the others: `--signed-values` adds SIGNING_SECRET beside
       // JWT_SECRET, and a member that already carries one must still gain the
       // other rather than skip the record because one name is present.
-      const recorded = [variableName, ...(signingInFile ? ['SIGNING_SECRET'] : [])];
+      const recorded = keptExposedSecret
+        ? []
+        : [variableName, ...(signingInFile ? ['SIGNING_SECRET'] : [])];
       const missing = recorded.filter((name) => !secrets.includes(name));
       const next: WorkspaceManifest = {
         ...manifest,
@@ -5756,9 +5769,9 @@ async function addOne(
   // CloudflarePlugin call already carries a `messaging` key, decided by the
   // config AST's fact and never by a separate text scan.
   const cloudflareMessaging =
-    runtime === 'cloudflare-workers' && bare === 'messaging-plugin' && configText !== undefined
-      ? (await parseAddConfigAst(configText)).cloudflareMessaging
-      : false;
+    runtime === 'cloudflare-workers' &&
+    bare === 'messaging-plugin' &&
+    initialAst?.cloudflareMessaging === true;
 
   let configSource: string | undefined;
   let openApiEdit: BearerOpenApiEdit | undefined;
@@ -5784,7 +5797,7 @@ async function addOne(
       // unconfirmed registration withholds every edit, so the merge is only
       // attempted where this command may write the configuration at all.
       const existingOpenApi =
-        bare === 'openapi-plugin' ? (await parseAddConfigAst(config)).openApiSecurity : 'absent';
+        bare === 'openapi-plugin' ? (initialAst?.openApiSecurity ?? 'absent') : 'absent';
       const signedValuesEdit =
         signedValuesSeam === undefined ||
         configRetargeted ||
@@ -5893,13 +5906,17 @@ async function addOne(
         bare,
         configRetargeted,
         bare === 'auth-plugin' && imported === undefined && installing,
-      ).catch(() => undefined);
+      ).catch((cause: unknown): undefined => {
+        if (cause instanceof ConfigParseTimeoutError) throw cause;
+        return undefined;
+      });
       const contents = openApiEdit?.source ?? imported;
       if (contents !== undefined) edits.push({ path: configPath, contents });
       configWired = imported !== undefined;
       configSource = contents ?? config;
     }
-  } catch {
+  } catch (cause) {
+    if (cause instanceof ConfigParseTimeoutError) throw cause;
     // `setu add` remains useful for non-scaffolded projects: a wiring step that
     // throws leaves the text known, and the printed guidance takes over.
   }
@@ -6395,7 +6412,7 @@ async function addOne(
         const path = joinPath(dir, file);
         const current = await readExistingText(deps.fs, path);
         if (current === undefined) continue;
-        const support = parseFile(supportParser, current);
+        const support = parseFile(supportParser, current, false, file);
         if (support === undefined) {
           editedSupport(file);
           continue;
@@ -6427,11 +6444,12 @@ async function addOne(
         });
       }
       const testAddress = parseNodeEnv(testValues)['DATABASE_URL'];
+      const noTestAddress = testAddress === undefined || testAddress.trim() === '';
       const stops =
-        checking.length === 0 || (testAddress !== undefined && testAddress !== '')
+        checking.length === 0 || !noTestAddress
           ? ''
           : `: those that use ${checking.join(' or ')} stop with an error`;
-      if (testAddress === undefined || testAddress.trim() === '')
+      if (noTestAddress)
         deps.log(
           configText !== undefined && configNamesEnvTest(configText)
             ? `  The tests have no database of their own while setu.config.ts names .env.test${stops}.`
@@ -7554,21 +7572,97 @@ async function startTaskBlocks(
     : { file: manifest.file, blocked: access === 'blocked' };
 }
 
-/** Finds a direct call of the test database check in a parsed support file. */
+/** Finds a database guard before the code that builds the application. */
 function callsTestDatabaseCheck(program: AstNode): boolean {
-  const pending = [program];
-  while (pending.length > 0) {
-    const node = pending.pop()!;
-    if (node.type === 'CallExpression' && identifierName(node.callee) === 'assertTestDatabase')
-      return true;
-    for (const [key, value] of Object.entries(node)) {
-      if (AST_METADATA.has(key)) continue;
-      if (Array.isArray(value)) {
-        for (const child of value) if (isNode(child)) pending.push(child);
-      } else if (isNode(value)) pending.push(value);
+  const body = nodeList(program.body);
+  const top = testSupportBody(body);
+  const functions = new Set<AstNode>();
+  let scope: ReturnType<typeof indexConfigBindings> | undefined;
+  for (const statement of body) {
+    if (statement.exportKind === 'type' || statement.source != null) continue;
+    if (
+      statement.type !== 'ExportNamedDeclaration' &&
+      statement.type !== 'ExportDefaultDeclaration'
+    )
+      continue;
+    const declaration = isNode(statement.declaration)
+      ? unwrapValue(statement.declaration)
+      : undefined;
+    if (declaration !== undefined && isFunctionNode(declaration)) functions.add(declaration);
+    for (const entry of nodeList(declaration?.declarations)) {
+      const fn = isNode(entry.init) ? unwrapValue(entry.init) : undefined;
+      if (fn !== undefined && isFunctionNode(fn)) functions.add(fn);
+    }
+    for (const specifier of nodeList(statement.specifiers)) {
+      if (specifier.exportKind === 'type') continue;
+      const name = identifierName(specifier.local);
+      if (name === undefined) continue;
+      scope ??= indexConfigBindings(program);
+      const fn = localFunction(scope.top.get(name));
+      if (fn !== undefined) functions.add(fn);
     }
   }
-  return false;
+  const builds = [...functions]
+    .map((fn) => {
+      if (!isNode(fn.body)) return { builds: false, guarded: false };
+      return testSupportBody(
+        fn.body.type === 'BlockStatement' ? nodeList(fn.body.body) : [fn.body],
+      );
+    })
+    .filter((support) => support.builds);
+  return (
+    top.guarded || (!top.builds && builds.length > 0 && builds.every((support) => support.guarded))
+  );
+}
+
+const TEST_APP_BUILDERS: ReadonlySet<string | undefined> = new Set([
+  'createApp',
+  'createTestHarness',
+]);
+
+/** Reads the statements in execution order, ignoring dormant nested functions. */
+function testSupportBody(body: readonly AstNode[]): {
+  readonly builds: boolean;
+  readonly guarded: boolean;
+} {
+  let builds = false;
+  let guarded = false;
+  let beforeApp = true;
+  for (const statement of body) {
+    if (statement.type === 'ImportDeclaration' || statement.exportKind === 'type') continue;
+    if (beforeApp && statement.type === 'ExpressionStatement' && isNode(statement.expression)) {
+      const expression = unwrapValue(statement.expression);
+      const call =
+        expression?.type === 'AwaitExpression' && isNode(expression.argument)
+          ? unwrapValue(expression.argument)
+          : expression;
+      if (
+        call?.type === 'CallExpression' &&
+        isNode(call.callee) &&
+        identifierName(unwrapValue(call.callee)) === 'assertTestDatabase'
+      )
+        guarded = true;
+    }
+    const pending = [statement];
+    while (pending.length > 0) {
+      const node = pending.pop()!;
+      if (isFunctionNode(node) || node.type.endsWith('Method')) continue;
+      if (node.type === 'ReturnStatement' || TEST_APP_BUILDERS.has(identifierName(node)))
+        beforeApp = false;
+      if (
+        node.type === 'CallExpression' &&
+        isNode(node.callee) &&
+        TEST_APP_BUILDERS.has(identifierName(unwrapValue(node.callee)))
+      )
+        builds = true;
+      for (const [key, child] of Object.entries(node)) {
+        if (AST_METADATA.has(key)) continue;
+        if (isNode(child)) pending.push(child);
+        else for (const entry of nodeList(child)) pending.push(entry);
+      }
+    }
+  }
+  return { builds, guarded };
 }
 
 /**

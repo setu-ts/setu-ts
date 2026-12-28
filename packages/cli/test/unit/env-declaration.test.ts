@@ -1,3 +1,4 @@
+import { parseConfigAst } from '../../src/diagnostics/config-ast.ts';
 /**
  * Reading a configuration's `envFilePath` from the parsed syntax tree: what
  * each accepted and refused form reads as, what every generated project and
@@ -2550,7 +2551,7 @@ describe('the walk ends on deep and repeated shapes', () => {
       'a returned name with many values',
       () =>
         `${KERNEL_IMPORT}\ncreateApplication({});\nexport function createApp() { let a; ${'a=1;'.repeat(100_000)}${'return a;'.repeat(50_000)} }`,
-      'absent',
+      'unreadable',
     ],
     [
       'many names from one long specifier',
@@ -2651,5 +2652,246 @@ describe('credentials init against the reader', () => {
       .find((entry) => entry.startsWith('SETU_CREDENTIALS_KEY='));
     expect(line).toMatch(/^SETU_CREDENTIALS_KEY=[A-Za-z0-9_-]{43}$/);
     expect(fs.has('/app/.env')).toBe(false);
+  });
+});
+
+describe('the exported application result', () => {
+  const imports = `${KERNEL}
+import { ConfigPlugin } from '@setu-ts/config-plugin';
+import { createApp as shared, SharedApp, list } from './shared.ts';
+`;
+  const local = 'createApplication({ plugins: [ConfigPlugin()] })';
+  const named = "createApplication({ plugins: [ConfigPlugin({ envFilePath: 'a.env' })] })";
+  const either = (value: string, other = local): string =>
+    `export async function createApp() { if (process.env.X) return ${value}; return ${other}; }`;
+  const rows = [
+    ['an imported call', either('shared()'), UNREADABLE],
+    [
+      'a helper returning a mixed argument',
+      `function decorate(x){ return x; }
+     export function createApp(){ const app = process.env.X ? shared() : ${local}; return decorate(app); }`,
+      UNREADABLE,
+    ],
+    [
+      'a register call on a local object',
+      'const remote = { register(){ return shared(); } };' + either('remote.register()', named),
+      UNREADABLE,
+    ],
+    [
+      'a method on a local object',
+      'const remote = { build(){ return shared(); } };' + either('remote.build()'),
+      UNREADABLE,
+    ],
+    ['a constructor', either('new SharedApp()'), UNREADABLE],
+    ['a promise factory', either('Promise.resolve(shared())'), UNREADABLE],
+    [
+      'a helper returning an imported result',
+      'const id = x => x;' + either('id(shared())'),
+      UNREADABLE,
+    ],
+    ['an imported call beside a named path', either('shared()', named), UNREADABLE],
+    ['a constructor beside a named path', either('new SharedApp()', named), UNREADABLE],
+    [
+      'a dynamic import beside a named path',
+      either("(await import('./shared.ts')).createApp()", named),
+      UNREADABLE,
+    ],
+    [
+      'a builder chosen from a table',
+      `const b = { local: () => ${named}, shared }; export function createApp(){ return b[process.env.K](); }`,
+      UNREADABLE,
+    ],
+    ['a sequence', either('(0, shared())'), UNREADABLE],
+    ['an object', either('{ value: shared() }'), UNREADABLE],
+    ['an array', either('[shared()]'), UNREADABLE],
+    ['a tagged template', either('shared`value`'), UNREADABLE],
+    ['an inline function call', either('(() => shared())()'), UNREADABLE],
+    ['an unknown callee', either('build()'), UNREADABLE],
+    [
+      'an entry point parameter',
+      `export function createApp(builder) { if (process.env.X) return builder; return ${named}; }`,
+      UNREADABLE,
+    ],
+    [
+      'a merged namespace',
+      `const path = 'a.env'; namespace N { export const path = 'b.env'; }
+     namespace N { export const app = () => createApplication({ plugins: [ConfigPlugin({ envFilePath: path })] }); }
+     export function createApp() { return N.app(); }`,
+      UNREADABLE,
+    ],
+    [
+      'an enum member that shadows an outer name',
+      `const path = 'a.env'; enum E { path = 'b.env', setup = ConfigPlugin({ envFilePath: path }) as never }
+     export function createApp() { return createApplication({}); }`,
+      UNREADABLE,
+    ],
+    [
+      'a reassigned loop binding',
+      `export function createApp(){ const app = ${local}; for (let p of [1]) { p = list[0]; app.register(p); } return app; }`,
+      UNREADABLE,
+    ],
+    [
+      'a returned name reused as a loop target',
+      `export function createApp() { let app = ${named}; for (app of list) return app; return app; }`,
+      UNREADABLE,
+    ],
+    [
+      'an entry parameter passed a local value only by recursion',
+      `export function createApp(value) { if (process.env.X) return value; return createApp(${named}); }`,
+      UNREADABLE,
+    ],
+    [
+      'a helper returning a local app',
+      `function decorate(x) { return x; } export function createApp() { return decorate(${local}); }`,
+      ABSENT,
+    ],
+  ] as const;
+  it('keeps an unknown result out of the delegation warning', async () => {
+    const undecided = imports + either('new SharedApp()');
+    const forwarded = imports + either('shared()');
+    expect(await envFileDeclaration(undecided)).toEqual(UNREADABLE);
+    expect((await parseConfigAst(undecided)).delegatedCreateApp).toBeUndefined();
+    expect((await parseConfigAst(forwarded)).delegatedCreateApp?.reason).toContain('shared()');
+  });
+  it.each(rows)('reads %s', async (_name, source, expected) => {
+    expect(await envFileDeclaration(imports + source)).toEqual(expected);
+  });
+});
+
+describe('registrations that are visible in the same file', () => {
+  const imports = `${KERNEL}
+import { ConfigPlugin } from '@setu-ts/config-plugin';
+import { LoggerPlugin } from '@setu-ts/logger-plugin';
+import { plugin, ExternalPlugin } from './shared.ts';
+`;
+  const build = (options: string): string =>
+    `createApplication({ plugins: [ConfigPlugin(${options})] })`;
+  const register = (prefix: string, argument: string, options = ''): string =>
+    imports + prefix + app(`const app = ${build(options)}; app.register(${argument}); return app;`);
+  const rows = [
+    [
+      'a function returning an object',
+      "function audit() { return { name: 'audit', register() {} }; }",
+      'audit()',
+      ABSENT,
+    ],
+    [
+      'an arrow returning an object',
+      "const audit = () => ({ name: 'audit', register() {} });",
+      'audit()',
+      ABSENT,
+    ],
+    [
+      'a local class with constant members',
+      "class LocalPlugin { name = 'audit'; register() {} }",
+      'new LocalPlugin()',
+      ABSENT,
+    ],
+    ['a factory returning an import', 'function audit() { return plugin; }', 'audit()', UNREADABLE],
+    [
+      'a factory that can return an import',
+      "const audit = () => flag ? { name: 'audit' } : plugin;",
+      'audit()',
+      UNREADABLE,
+    ],
+    [
+      'a factory returning its parameter',
+      'function audit(value) { return value; }',
+      "audit({ name: 'audit' })",
+      UNREADABLE,
+    ],
+    [
+      'a factory returning an object with an imported spread',
+      'const audit = () => ({ ...plugin });',
+      'audit()',
+      UNREADABLE,
+    ],
+    [
+      'a factory returning an object with an unknown key',
+      'const audit = () => ({ [key]: 1 });',
+      'audit()',
+      UNREADABLE,
+    ],
+    [
+      'a local class with a superclass',
+      "class LocalPlugin extends ExternalPlugin { name = 'audit'; }",
+      'new LocalPlugin()',
+      UNREADABLE,
+    ],
+    [
+      'a local class given an imported constructor argument',
+      "class LocalPlugin { name = 'audit'; register() {} }",
+      'new LocalPlugin(plugin)',
+      UNREADABLE,
+    ],
+    [
+      'a constructor that returns an import',
+      'class LocalPlugin { constructor() { return plugin; } }',
+      'new LocalPlugin()',
+      UNREADABLE,
+    ],
+    [
+      'a class with an unknown member name',
+      'class LocalPlugin { [key]() {} }',
+      'new LocalPlugin()',
+      UNREADABLE,
+    ],
+    [
+      'a class reassigned to an import',
+      'class LocalPlugin {} LocalPlugin = ExternalPlugin;',
+      'new LocalPlugin()',
+      UNREADABLE,
+    ],
+    [
+      'a class used outside construction',
+      'class LocalPlugin {} plugin(LocalPlugin);',
+      'new LocalPlugin()',
+      UNREADABLE,
+    ],
+    [
+      'a factory result first stored in a variable',
+      "const audit = () => ({ name: 'audit' }); const held = audit();",
+      'held',
+      UNREADABLE,
+    ],
+  ] as const;
+  it.each(rows)('reads %s without a named path', async (_title, prefix, argument, expected) => {
+    expect(await envFileDeclaration(register(prefix, argument))).toEqual(expected);
+  });
+  it.each(rows)('keeps the named path beside %s', async (_title, prefix, argument) => {
+    expect(
+      await envFileDeclaration(register(prefix, argument, "{ envFilePath: 'a.env' }")),
+    ).toEqual({ kind: 'paths', paths: ['a.env'] });
+  });
+
+  it('reads a builder passed directly to a helper that returns its parameter', async () => {
+    const decorate = 'function decorate(value) { return value; }';
+    expect(
+      await envFileDeclaration(imports + decorate + app(`return decorate(${build('')});`)),
+    ).toEqual(ABSENT);
+    const named = build("{ envFilePath: 'a.env' }");
+    expect(
+      await envFileDeclaration(imports + decorate + app(`return decorate(${named});`)),
+    ).toEqual({ kind: 'paths', paths: ['a.env'] });
+  });
+
+  it.each([
+    [
+      'a filtered list',
+      'return createApplication({ plugins: [ConfigPlugin(OPTIONS), flag && LoggerPlugin()].filter(Boolean) });',
+    ],
+    [
+      'a list changed with push',
+      'const plugins = [ConfigPlugin(OPTIONS)]; plugins.push(LoggerPlugin()); return createApplication({ plugins });',
+    ],
+  ])('leaves %s unknown unless a path is written', async (_title, source) => {
+    expect(await envFileDeclaration(imports + app(source.replace('OPTIONS', '')))).toEqual(
+      UNREADABLE,
+    );
+    expect(
+      await envFileDeclaration(
+        imports + app(source.replace('OPTIONS', "{ envFilePath: 'a.env' }")),
+      ),
+    ).toEqual({ kind: 'paths', paths: ['a.env'] });
   });
 });

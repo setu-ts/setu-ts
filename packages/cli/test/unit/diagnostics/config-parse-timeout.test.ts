@@ -20,6 +20,7 @@ import { importOrigins } from '../../../src/utils/import-origins.ts';
 import { duplicateIdentifier } from '../../../src/utils/template-identifiers.ts';
 import { projectFiles, resolveHost } from '../../../src/templates/project-files.ts';
 import { CLASS_BASED_TEMPLATE } from '../../../src/templates/class-based.ts';
+import { MICROSERVICE_TEMPLATE } from '../../../src/templates/microservice.ts';
 import { REST_TEMPLATE } from '../../../src/templates/rest.ts';
 import { readPluginReach } from '../../../src/workspace/config-graph.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
@@ -188,13 +189,15 @@ describe('config parser timeout', () => {
     }
   });
 
-  it('leaves test support unreadable while adding database support', async () => {
+  it('refuses database setup when test support cannot be read', async () => {
     const path = 'test/support/app.ts';
     const support = `assertTestDatabase();\n${heldSource}`;
     const p = project({ [path]: support });
-    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
-    expect(p.output.join('\n')).toContain(`${path} was edited, so it was left alone`);
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read ${path}: ${UNREADABLE}.`);
+    expect(p.output.join('\n')).not.toContain('was edited');
     expect(p.fs.read(`${DIR}/${path}`)).toBe(support);
+    expect(p.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a kept Drizzle configuration it cannot read even with a dialect flag', async () => {
@@ -214,6 +217,79 @@ describe('config parser timeout', () => {
     expect(p.fs.projectWrites).toEqual([]);
   });
 
+  it.each([[false], [true]])(
+    'refuses to add mail with dry run %s when the config times out',
+    async (dryRun) => {
+      const p = project({ 'setu.config.ts': heldSource });
+      expect(await p.run(['add', 'mail', '--yes', ...(dryRun ? ['--dry-run'] : [])])).toBe(1);
+      expect(p.output.join('\n')).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+      expect(p.fs.projectWrites).toEqual([]);
+    },
+  );
+
+  it('refuses to write an agent brief when the config times out', async () => {
+    const p = project({ 'setu.config.ts': heldSource });
+    expect(await p.run(['agents'])).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+    expect(p.fs.projectWrites).toEqual([]);
+  });
+
+  it.each(['check', 'build', 'add'])(
+    'reports a config timeout without judging the existing brief in %s',
+    async (command) => {
+      const p = project({}, MICROSERVICE_TEMPLATE);
+      expect(await p.run(['agents'])).toBe(0);
+      await p.fs.writeFile(`${DIR}/setu.config.ts`, new TextEncoder().encode(heldSource));
+      p.output.length = 0;
+      expect(await p.run(command === 'add' ? ['add', 'mail', '--yes'] : [command])).toBe(1);
+      const output = p.output.join('\n');
+      if (command !== 'add') expect(output).toContain('setu.E012');
+      expect(output).toContain(UNREADABLE);
+      expect(output).not.toContain('setu.W008');
+      expect(output).not.toContain('edited by hand');
+    },
+  );
+
+  it('names the member config when it times out while planning a broker change', async () => {
+    const p = project({});
+    expect(await p.run(['adopt'])).toBe(0);
+    await p.fs.writeFile(`${DIR}/apps/svc/setu.config.ts`, new TextEncoder().encode(heldSource));
+    p.output.length = 0;
+    expect(await p.run(['workspace', 'broker', 'nats'])).toBe(1);
+    expect(p.output.join('\n')).toContain(`Cannot read apps/svc/setu.config.ts: ${UNREADABLE}.`);
+  });
+
+  it('prints the credentials key when it cannot read the dotenv destination in time', async () => {
+    const p = project({ 'setu.config.ts': heldSource });
+    expect(await p.run(['credentials', 'init'])).toBe(0);
+    expect(p.output.join('\n')).toContain(
+      `${UNREADABLE}, so the CLI could not tell which dotenv file to use.`,
+    );
+    expect(p.output.join('\n')).toContain('Store this key as');
+    expect(p.fs.projectWrites.some((path) => path.includes('credentials'))).toBe(true);
+  });
+
+  it('uses an existing secret and names the ignore file that exposes it', async () => {
+    const secret = 'already-configured-secret-'.repeat(2);
+    const settings = `SESSION_SECRET=${secret}\n`;
+    const p = project({
+      'conf/.gitignore': '!app.env\n',
+      'conf/app.env': settings,
+    });
+    const configPath = `${DIR}/setu.config.ts`;
+    const config = p.fs
+      .read(configPath)
+      .replace("envFilePath: '.env'", "envFilePath: 'conf/app.env'");
+    await p.fs.writeFile(configPath, new TextEncoder().encode(config));
+    expect(await p.run(['add', 'session', '--yes'])).toBe(0);
+    const output = p.output.join('\n');
+    expect(output).toContain('conf/.gitignore exposes conf/app.env to Git');
+    expect(output).not.toContain(secret);
+    expect(p.fs.read(`${DIR}/setu.config.ts`)).toContain('SessionPlugin(');
+    expect(p.fs.read(`${DIR}/conf/app.env`)).toBe(settings);
+    expect(p.fs.projectWrites.filter((path) => /\.env/.test(path))).toEqual([]);
+  });
+
   it.each([
     ['the bus configuration', 'setu.config.ts'],
     ['the development entry', 'main.dev.ts'],
@@ -223,6 +299,21 @@ describe('config parser timeout', () => {
     expect(p.output.join('\n')).toContain(`Cannot read ${path}: ${UNREADABLE}.`);
     expect(p.fs.read(`${DIR}/${path}`)).toBe(heldSource);
     expect(p.fs.projectWrites).toEqual([]);
+  });
+
+  it('refuses adoption when the dotenv destination read times out after the bus read', async () => {
+    const p = project({});
+    const path = `${DIR}/setu.config.ts`;
+    await p.fs.writeFile(path, new TextEncoder().encode(`${p.fs.read(path)}\n${heldSource}\n`));
+    let reads = 0;
+    parseControl.canHold = () => ++reads === 3;
+    try {
+      expect(await p.run(['adopt'])).toBe(1);
+      expect(p.output.join('\n')).toContain(`Cannot read setu.config.ts: ${UNREADABLE}.`);
+      expect(p.fs.has(`${DIR}/apps/svc/setu.config.ts`)).toBe(false);
+    } finally {
+      parseControl.canHold = () => true;
+    }
   });
 
   it.each([

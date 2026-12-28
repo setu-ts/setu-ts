@@ -27,14 +27,18 @@ export type ProjectFacts = {
 };
 
 /** Gather facts without importing or booting application code. */
-export async function gatherFacts(fs: ICliFileSystem, dir: string): Promise<ProjectFacts> {
+export async function gatherFacts(
+  fs: ICliFileSystem,
+  dir: string,
+  configPath = 'setu.config.ts',
+): Promise<ProjectFacts> {
   const project = await detectProject(fs, dir);
   if (project.kind === 'unreadable')
     throw new Error(`Cannot read ${project.path}: ${project.reason}`);
   if (project.kind !== 'project') throw new Error(`${dir}: not a project`);
   const runtime = await detectTargetRuntime(fs, dir);
   const installed = await detectPlugins(fs, dir);
-  const messaging = await detectMessagingHost(fs, dir, installed);
+  const messaging = await detectMessagingHost(fs, dir, installed, configPath);
   const commandBodies: Record<string, string> = {};
   for (const manifest of project.manifests) {
     const read = await readJsonManifest(fs, manifest.path);

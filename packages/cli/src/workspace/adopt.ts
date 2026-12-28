@@ -382,7 +382,7 @@ export async function planAdoption(
   let envFilePath: string | undefined;
   const creates: AdoptCreatedFile[] = [];
   const ignoreRules: string[] = [];
-  const declaration = await envFileDeclaration(source);
+  const declaration = await envFileDeclaration(source, CONFIG_MODULE);
   const configuredPath =
     declaration.kind === 'paths' && declaration.paths.length === 1
       ? declaration.paths[0]

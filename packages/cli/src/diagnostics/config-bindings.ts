@@ -14,9 +14,13 @@ export interface ConfigBinding {
   readonly uses: AstNode[];
   imported?: ValueImport;
   fn?: AstNode;
+  classDeclaration?: AstNode;
   argumentsOwner?: AstNode;
   constant?: AstNode;
   loopLists?: AstNode[];
+  parameter?: { readonly owner: AstNode; readonly index: number };
+  indirect?: true;
+  namespaceBlocks?: number;
 }
 
 export interface ConfigPosition {
@@ -54,6 +58,8 @@ const BLOCK_SCOPES: ReadonlySet<string> = new Set([
   'TSModuleBlock',
 ]);
 
+export const LOGICAL_ASSIGNMENTS: ReadonlySet<unknown> = new Set(['??=', '||=', '&&=']);
+
 const METHODS: ReadonlySet<string> = new Set(['ObjectMethod', 'ClassMethod', 'ClassPrivateMethod']);
 
 export const AST_METADATA: ReadonlySet<string> = new Set([
@@ -79,7 +85,12 @@ interface Scope {
 type Event =
   | { readonly kind: 'enter' | 'leave'; readonly names: Names }
   | { readonly kind: 'identifier'; readonly name: string; readonly node: AstNode }
-  | { readonly kind: 'assignment'; readonly target: AstNode; readonly value: AstNode };
+  | {
+      readonly kind: 'assignment';
+      readonly target: AstNode;
+      readonly value?: AstNode;
+      readonly operator: unknown;
+    };
 
 type Frame =
   | { readonly node: AstNode; readonly scope: Scope; readonly position?: ConfigPosition }
@@ -100,6 +111,7 @@ function declarePattern(names: Names, pattern: unknown, value: unknown): void {
   for (const name of bound) {
     const binding = bindingIn(names, name);
     if (isNode(value)) binding.values.push(value);
+    if (identifierName(pattern) === undefined) binding.indirect = true;
   }
 }
 
@@ -156,7 +168,7 @@ function indexNodes(
       binding.fn = node;
       functionBindings.set(node, binding);
     } else if (node.type === 'ClassDeclaration' && name !== undefined) {
-      bindingIn(frame.scope.names, name);
+      bindingIn(frame.scope.names, name).classDeclaration = node;
     } else if (node.type === 'ClassExpression' && name !== undefined) {
       bindingIn(scope.names, name);
     } else if (node.type === 'VariableDeclarator') {
@@ -180,12 +192,18 @@ function indexNodes(
         'TSDeclareFunction',
       ].includes(node.type)
     ) {
-      bindingIn(scope.names, name);
+      const binding = bindingIn(scope.names, name);
+      if (node.type === 'TSModuleDeclaration')
+        binding.namespaceBlocks = (binding.namespaceBlocks ?? 0) + 1;
     }
     if (scope.owner === node) {
       if (node.type !== 'ArrowFunctionExpression')
         bindingIn(scope.names, 'arguments').argumentsOwner = node;
-      for (const param of nodeList(node.params)) declarePattern(scope.names, param, undefined);
+      nodeList(node.params).forEach((param, index) => {
+        declarePattern(scope.names, param, undefined);
+        const name = identifierName(param);
+        if (name !== undefined) bindingIn(scope.names, name).parameter = { owner: node, index };
+      });
       returns.set(
         node,
         isNode(node.body) && node.body.type !== 'BlockStatement' ? [node.body] : [],
@@ -202,14 +220,29 @@ function indexNodes(
         (binding.loopLists ??= []).push(node.right);
       }
     }
-    if (node.type === 'ReturnStatement' && scope.owner !== undefined && isNode(node.argument)) {
-      returns.get(scope.owner)?.push(node.argument);
+    if (node.type === 'ReturnStatement' && scope.owner !== undefined) {
+      returns.get(scope.owner)?.push(isNode(node.argument) ? node.argument : node);
       if (keepPositions) returnOwners.set(node, scope.owner);
     }
     const reference = identifierName(node);
     if (reference !== undefined) events.push({ kind: 'identifier', name: reference, node });
     if (node.type === 'AssignmentExpression' && isNode(node.left) && isNode(node.right))
-      events.push({ kind: 'assignment', target: node.left, value: node.right });
+      events.push({
+        kind: 'assignment',
+        target: node.left,
+        value: node.right,
+        operator: node.operator,
+      });
+    // Mutations without an ordinary value assignment leave the binding's
+    // value uncertain. The imported-delegation search ignores this marker.
+    if (node.type === 'UpdateExpression' && isNode(node.argument))
+      events.push({ kind: 'assignment', target: node.argument, operator: node.operator });
+    if (
+      (node.type === 'ForInStatement' || node.type === 'ForOfStatement') &&
+      isNode(node.left) &&
+      node.left.type !== 'VariableDeclaration'
+    )
+      events.push({ kind: 'assignment', target: node.left, operator: node.type });
     const children: Frame[] = [];
     const enclosingChildren: Frame[] = [];
     for (const [key, value] of Object.entries(node)) {
@@ -262,7 +295,16 @@ export function indexConfigBindings(
     } else if (event.kind === 'assignment') {
       const names = new Set<string>();
       collectPatternNames(event.target, names);
-      for (const name of names) active.get(name)?.at(-1)?.values.push(event.value);
+      for (const name of names) {
+        const binding = active.get(name)?.at(-1);
+        if (binding === undefined) continue;
+        if (event.value !== undefined) binding.values.push(event.value);
+        if (
+          identifierName(event.target) === undefined ||
+          (event.operator !== '=' && !LOGICAL_ASSIGNMENTS.has(event.operator))
+        )
+          binding.indirect = true;
+      }
     } else if (event.kind === 'identifier') {
       const binding = active.get(event.name)?.at(-1);
       if (binding === undefined) continue;
@@ -271,4 +313,9 @@ export function indexConfigBindings(
     }
   }
   return { top, bindings, ...index };
+}
+
+/** The only value of an ordinary local function binding. */
+export function localFunction(binding: ConfigBinding | undefined): AstNode | undefined {
+  return binding?.values.length === 1 ? binding.fn : undefined;
 }

@@ -148,8 +148,9 @@ PostgreSQL database. It reads the address from `.env.test` alone. A test that st
 through `test/support/server.ts` or `test/support/app.ts` stops with an error when `DATABASE_URL` in
 the environment differs from the address in `.env.test`, when `.env.test` names none, when that
 address refers to another variable, as `${DB_NAME}` does, or when a PostgreSQL address has no
-database name: write it in full. `add` leaves an edited file alone and prints what to add to it. To
-test against another database, such as one your CI starts, put its address in `.env.test`.
+database name: write it in full. `add` leaves an edited file alone and prints what to add to it; one
+that takes longer than 5 seconds to parse stops the command before it writes. To test against
+another database, such as one your CI starts, put its address in `.env.test`.
 
 On Deno the commands are printed instead, ready to run or to add as `deno.json` tasks. Drizzle's
 name the permissions they use; the write one covers the config's `out` folder when `setu` can read
@@ -273,7 +274,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - A secret's env file already in `.gitignore` gets a `git rm --cached` hint. A custom env path is
   appended to an existing `.dockerignore`. When a `.gitignore` in a folder on that path brings the
   file back (`!app.env`), the secret is not written: the run names that `.gitignore` and the
-  variable to set.
+  variable to set. If the file already holds a usable secret, the run keeps it, registers the plugin
+  and names the `.gitignore`; it writes no secret, in `.env.test` either.
+- A `setu.config.ts` that takes longer than 5 seconds to parse refuses every `setu add` (exit 1,
+  nothing written), with `--dry-run` too.
 - For a project at or under `apps/<name>`, a `setu.workspace.json` above it that cannot be read or
   is invalid refuses the command (exit 1, nothing written); a project elsewhere under that manifest
   keeps the standalone behaviour.
@@ -288,9 +292,8 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   the key to add. A starter's readable `auth` arm is told to add `signedValues: {}` inside it.
 - `--remember` takes a positive whole number of seconds (exit 2 otherwise), and is refused with exit
   1 before any write when shorter than the session's `maxAge` (from the call or the starter's
-  `session` arm), naming both numbers. A `maxAge` the CLI cannot read is not refused, unless the
-  config takes longer than 5 seconds to parse: the run prints "Could not confirm maxAge", because
-  SessionPlugin checks the pair at boot.
+  `session` arm), naming both numbers. A `maxAge` the CLI cannot read is not refused: the run prints
+  "Could not confirm maxAge", because SessionPlugin checks the pair at boot.
 - A `SessionPlugin` call that already sets `rememberMaxAge` keeps it; a different value is named and
   left. A starter `session` arm is told, inside the arm, to add `rememberMaxAge: <seconds>`; an arm
   written as `undefined`, `null` or `false` counts as not set. Every printed registration carries

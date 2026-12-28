@@ -28,14 +28,12 @@ import {
 } from './ast.ts';
 import { findReexportedCreateApp, loadConfigParser, parseFile } from './config-ast.ts';
 import { DEVTOOL_SOURCES_MODULE, GENERATED_PLUGIN_LISTS } from '../constants.ts';
-import {
-  APPLICATION_BUILDERS,
-  findDelegatedCreateApp,
-  LOGICAL_ASSIGNMENTS,
-} from './delegated-create-app.ts';
+import { APPLICATION_BUILDERS, applicationOrigin } from './delegated-create-app.ts';
 import {
   AST_METADATA,
   indexConfigBindings,
+  localFunction,
+  LOGICAL_ASSIGNMENTS,
   type ConfigBinding,
   type ConfigBindings,
   type ConfigPosition,
@@ -169,6 +167,8 @@ interface WalkFacts {
   readonly calls: RecognizedCall[];
   /** The nodes of those calls. */
   readonly callNodes: Set<AstNode>;
+  readonly localPluginDeclarations: Map<AstNode, boolean>;
+  readonly localLoops: Map<ConfigBinding, boolean>;
   /** Options, spreads and list entries read so far, held under {@linkcode SPREAD_WORK_LIMIT}. */
   spreadWork: number;
   /** A configuration package or a project module is loaded in a way the reader does not follow. */
@@ -226,6 +226,7 @@ interface WalkFrame {
   readonly key: string | undefined;
   /** Every node under a type-only ancestor: its names are not uses. */
   readonly inType: boolean;
+  readonly inNamespaceOrEnum: boolean;
   readonly insideImport: boolean;
   /** Whether identifiers in this subtree bind rather than reference. */
   readonly binding: boolean;
@@ -243,6 +244,7 @@ function rootFrame(program: AstNode): WalkFrame {
     parent: undefined,
     key: undefined,
     inType: false,
+    inNamespaceOrEnum: false,
     insideImport: false,
     binding: false,
     inOptions: false,
@@ -362,6 +364,8 @@ function collectFacts(
     changeable: new Set(),
     calls: [],
     callNodes: new Set(),
+    localPluginDeclarations: new Map(),
+    localLoops: new Map(),
     spreadWork: 0,
     delegated: false,
     lists: [],
@@ -387,6 +391,7 @@ function collectFacts(
     if (node.type === 'CallExpression' || node.type === 'OptionalCallExpression') {
       const call = recognizeCall(node, functionLocals, namespaceLocals);
       if (call !== undefined) {
+        if (frame.inNamespaceOrEnum) facts.misused = true;
         if (BUILDERS.has(call.name)) facts.applications.push(node);
         if (call.name === 'createApplication') {
           const [options] = call.args;
@@ -438,12 +443,18 @@ function collectFacts(
     facts.generatedUntrusted ||= changesGeneratedList(frame, facts, imports);
 
     const subtreeInType = frame.inType || isTypeOnlyNode(node);
+    const uncertainTypeScope =
+      node.type === 'TSEnumDeclaration' ||
+      (node.type === 'TSModuleDeclaration' &&
+        isNode(node.id) &&
+        (scope?.bindings.get(node.id)?.namespaceBlocks ?? 0) > 1);
     for (const [field, value] of Object.entries(node)) {
       if (AST_METADATA.has(field)) continue;
       const common = {
         parent: node,
         key: field,
         inType: subtreeInType,
+        inNamespaceOrEnum: frame.inNamespaceOrEnum || uncertainTypeScope,
         insideImport: frame.insideImport || node.type === 'ImportDeclaration',
         binding: childBinding(node, field, frame.binding),
         inOptions:
@@ -693,11 +704,71 @@ function isDevtoolMember(
 }
 
 /** Checks forwarding independently of application uses and plugin lists. */
-function isForwarded(program: AstNode, indexed: ConfigBindings | undefined): boolean {
-  return (
-    findReexportedCreateApp(program, true) !== undefined ||
-    findDelegatedCreateApp(program, indexed) !== undefined
+function forwardedOrigin(
+  program: AstNode,
+  applications: readonly AstNode[],
+  indexed: ConfigBindings | undefined,
+): ReturnType<typeof applicationOrigin> {
+  return findReexportedCreateApp(program, true) === undefined
+    ? applicationOrigin(program, new Set(applications), indexed)
+    : 'elsewhere';
+}
+
+/** The constructor and all instance members must be visible in this file. */
+function isLocalPluginClass(
+  declaration: AstNode,
+  binding: ConfigBinding,
+  facts: WalkFacts,
+  scope: ConfigBindings,
+): boolean {
+  if (
+    declaration.superClass != null ||
+    nodeList(declaration.decorators).length !== 0 ||
+    !isNode(declaration.body)
+  )
+    return false;
+  for (const use of binding.uses) {
+    if (!facts.valueReferences.has(use)) continue;
+    const position = outsideValueWrappers(use, scope);
+    if (position?.parent.type !== 'NewExpression' || position.key !== 'callee') return false;
+  }
+  return nodeList(declaration.body.body).every(
+    (member) =>
+      (member.type === 'ClassProperty' ||
+        (member.type === 'ClassMethod' && member.kind !== 'constructor')) &&
+      nodeList(member.decorators).length === 0 &&
+      memberKey(member).constant,
   );
+}
+
+/** Resolves only a direct local factory call or construction in a registration. */
+function isLocalPluginConstruction(
+  value: AstNode,
+  scope: ConfigBindings,
+  facts: WalkFacts,
+): boolean {
+  const callee = isNode(value.callee) ? unwrapValue(value.callee) : undefined;
+  const binding = callee?.type === 'Identifier' ? scope.bindings.get(callee) : undefined;
+  if (binding === undefined || binding.indirect === true) return false;
+  const constructs = value.type === 'NewExpression';
+  const declaration = constructs ? binding.classDeclaration : localFunction(binding);
+  if (declaration === undefined) return false;
+  if (constructs && (binding.values.length !== 0 || argumentNodes(value).length !== 0))
+    return false;
+  if (declaration.async === true || declaration.generator === true) return false;
+
+  const cached = facts.localPluginDeclarations.get(declaration);
+  if (cached !== undefined) return cached;
+  const returned = scope.returns.get(declaration) ?? [];
+  const safe = constructs
+    ? isLocalPluginClass(declaration, binding, facts, scope)
+    : returned.length > 0 &&
+      returned.every((value) => {
+        const object = unwrapValue(value);
+        return object?.type === 'ObjectExpression' && isLocalObject(object, facts, 0);
+      });
+  facts.localPluginDeclarations.set(declaration, safe);
+  return safe;
 }
 
 function localRegistration(
@@ -714,20 +785,36 @@ function localRegistration(
   const isPluginCall = (call: AstNode): boolean =>
     facts.callNodes.has(call) ||
     (isNode(call.callee) && scope.bindings.get(call.callee)?.imported !== undefined);
-  if (CALL_TYPES.has(argument.type)) return isPluginCall(argument);
+  const isLocalPlugin = (value: AstNode): boolean =>
+    (CALL_TYPES.has(value.type) && isPluginCall(value)) ||
+    (value.type === 'ObjectExpression' && isLocalObject(value, facts, 0));
+  if (CALL_TYPES.has(argument.type) || argument.type === 'NewExpression')
+    return isLocalPlugin(argument) || isLocalPluginConstruction(argument, scope, facts);
   const name = identifierName(argument);
   if (name === undefined)
     return argument.type === 'ObjectExpression' && isLocalObject(argument, facts, 0);
   const binding = scope.bindings.get(argument);
-  if (binding?.loopLists !== undefined)
-    return binding.loopLists.every((list) => isLocalList(list, facts, imports, 0));
+  if (binding?.indirect === true) return false;
+  if (binding?.loopLists !== undefined) {
+    if (!binding.loopLists.every((list) => isLocalList(list, facts, imports, 0))) return false;
+    const cached = facts.localLoops.get(binding);
+    if (cached !== undefined) return cached;
+    const safe = binding.values.every((value) => {
+      const plain = unwrapValue(value);
+      if (plain === undefined) return false;
+      const name = identifierName(plain);
+      if (name === undefined) return isLocalPlugin(plain);
+      if (scope.bindings.get(plain)?.imported !== undefined) return true;
+      const followed = followName(plain, name, 0, facts);
+      return followed.kind === 'node' && isLocalPlugin(followed.node);
+    });
+    facts.localLoops.set(binding, safe);
+    return safe;
+  }
   if (binding?.imported !== undefined) return true;
   const followed = followName(argument, name, 0, facts);
   if (followed.kind !== 'node') return false;
-  return (
-    (CALL_TYPES.has(followed.node.type) && isPluginCall(followed.node)) ||
-    (followed.node.type === 'ObjectExpression' && isLocalObject(followed.node, facts, 0))
-  );
+  return isLocalPlugin(followed.node);
 }
 
 const PROMISE_MEMBERS: ReadonlySet<string> = new Set(['then', 'catch', 'finally']);
@@ -764,10 +851,6 @@ function trackedMember(
     !(use?.parent.type === 'AssignmentExpression' && use.key === 'left') &&
     !(use?.parent.type === 'UnaryExpression' && use.parent.operator === 'delete')
   );
-}
-
-function localFunction(binding: ConfigBinding | undefined): AstNode | undefined {
-  return binding?.values.length === 1 ? binding.fn : undefined;
 }
 
 /** Schedules the results of direct calls and checks every other reference to the helper. */
@@ -827,9 +910,10 @@ function usesAreLocal(scope: ConfigBindings, facts: WalkFacts, imports: Imported
   const seenNodes = new Set<AstNode>();
   const seenBindings = new Set<ConfigBinding>();
   const returningFunctions = new Set<AstNode>();
+  const returnedParameters = new Map<AstNode, ReadonlySet<ConfigBinding>>();
   const localCalls = new Map<
     AstNode,
-    { readonly params: readonly unknown[]; readonly spread: number }
+    { readonly fn: AstNode; readonly params: readonly unknown[]; readonly spread: number }
   >();
   const addBinding = (target: unknown): boolean => {
     if (identifierName(target) === undefined || !isNode(target)) return false;
@@ -867,7 +951,6 @@ function usesAreLocal(scope: ConfigBindings, facts: WalkFacts, imports: Imported
     ) {
       if (!trackedMember(parent, pending, scope, facts, imports)) return false;
     } else if (CALL_TYPES.has(parent.type) && key === 'arguments') {
-      if (identifierName(value) === undefined) return false;
       let call = localCalls.get(parent);
       if (call === undefined) {
         const callee = isNode(parent.callee) ? unwrapValue(parent.callee) : undefined;
@@ -875,13 +958,31 @@ function usesAreLocal(scope: ConfigBindings, facts: WalkFacts, imports: Imported
         if (fn === undefined || facts.argumentReaders.has(fn) || !Array.isArray(fn.params))
           return false;
         call = {
+          fn,
           params: fn.params,
           spread: argumentNodes(parent).findIndex((arg) => arg.type === 'SpreadElement'),
         };
         localCalls.set(parent, call);
       }
-      if ((call.spread >= 0 && call.spread < index) || !addBinding(call.params[index]))
-        return false;
+      const param = call.params[index];
+      if (identifierName(value) === undefined) {
+        // A constructed value can travel through a helper that returns this
+        // very parameter. Its other uses are checked below like any alias.
+        let returned = returnedParameters.get(call.fn);
+        if (returned === undefined) {
+          const bindings = new Set<ConfigBinding>();
+          for (const result of scope.returns.get(call.fn) ?? []) {
+            const inner = unwrapValue(result);
+            const binding = inner === undefined ? undefined : scope.bindings.get(inner);
+            if (binding?.parameter?.owner === call.fn) bindings.add(binding);
+          }
+          returned = bindings;
+          returnedParameters.set(call.fn, returned);
+        }
+        const target = isNode(param) ? scope.bindings.get(param) : undefined;
+        if (target === undefined || !returned.has(target)) return false;
+      }
+      if ((call.spread >= 0 && call.spread < index) || !addBinding(param)) return false;
     } else if (
       parent.type === 'ReturnStatement' ||
       (parent.type === 'ArrowFunctionExpression' && key === 'body')
@@ -1421,25 +1522,29 @@ function sameDeclaration(left: Definite, right: Definite): boolean {
  * Renamed and namespace imports retain their meaning.
  *
  * - `paths` means the loading options establish the same validated literal
- *   path or ordered list, and the configuration neither re-exports the
- *   application nor returns an application built by another module. A
- *   possibly unset instance must have a matching fallback path.
+ *   path or ordered list, and the exported application, when present, can
+ *   be followed to recognised builders called in this file. A possibly unset
+ *   instance must have a matching fallback path.
  * - `absent` means the file is empty, or it builds the application here with
  *   visible options and plugin lists, and the loading calls establish no
  *   path. Application aliases and helper results may be used through visible
  *   local calls, constant member reads or exports. Promise continuation
  *   members and returns through unsupported functions make absence uncertain.
  *   The CLI can apply the runtime's dotenv convention to `absent`.
- * - `unreadable` covers forwarded applications, unknown or conflicting
+ * - `unreadable` covers applications built elsewhere or of unknown origin, conflicting
  *   loading options, and missing or externally used application composition
  *   when no path is known. The caller can report the value for manual setup.
  *
  * @param configSource - The project's `setu.config.ts` text
+ * @param pathOnTimeout - The file to name if the caller reports a timeout separately
  * @returns The declaration's kind, with its validated paths when it has them
  */
-export async function envFileDeclaration(configSource: string): Promise<EnvFileDeclaration> {
+export async function envFileDeclaration(
+  configSource: string,
+  pathOnTimeout?: string,
+): Promise<EnvFileDeclaration> {
   const parser = await loadConfigParser();
-  const parsed = parseFile(parser, configSource);
+  const parsed = parseFile(parser, configSource, false, pathOnTimeout);
   if (parsed === undefined) return { kind: 'unreadable' };
   const functionLocals = new Map<string, { readonly specifier: string; readonly name: string }>();
   const namespaceLocals = new Map<string, string>();
@@ -1520,7 +1625,8 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
   );
   if (facts.misused || shadowed) return { kind: 'unreadable' };
   const hasApplication = facts.applications.length > 0;
-  if (isForwarded(parsed.program, indexed)) return { kind: 'unreadable' };
+  if (forwardedOrigin(parsed.program, facts.applications, indexed) !== 'local')
+    return { kind: 'unreadable' };
   const answers: CallAnswer[] = [];
   for (const call of facts.calls) {
     const answer = resolveCall(call, facts);
@@ -1585,6 +1691,7 @@ export async function envFileDeclaration(configSource: string): Promise<EnvFileD
  * unexpected.
  *
  * @param configSource - The project's `setu.config.ts` text
+ * @param pathOnTimeout - The file to name if the caller reports a timeout separately
  * @returns The validated relative path, or `undefined` when none, several, or
  *   an unusable one is declared
  */

@@ -1,4 +1,5 @@
 /** Creates the encrypted credentials file `setu credentials init` writes. @module */
+import { ConfigParseTimeoutError } from '../diagnostics/config-ast.ts';
 import { failureMessage } from '../utils/filesystem-errors.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { generateCredentialsKey, sealCredentials } from '@setu-ts/secrets-plugin';
@@ -256,7 +257,15 @@ async function credentialsUnlocked(
     const runtime = await detectTargetRuntime(deps.fs, dir);
     const config = await readProjectText(deps, joinPath(dir, CONFIG_MODULE), CONFIG_MODULE);
     if (config === null) return EXIT_ERROR;
-    const candidate = await resolveEnvFile(runtime, config ?? undefined);
+    const candidate = await resolveEnvFile(runtime, config, CONFIG_MODULE).catch(
+      (error: unknown): undefined => {
+        if (!(error instanceof ConfigParseTimeoutError)) throw error;
+        deps.log(
+          `${CONFIG_MODULE}: ${error.reason}, so the CLI could not tell which dotenv file to use.`,
+        );
+        return undefined;
+      },
+    );
     const currentEnv =
       candidate === undefined
         ? undefined

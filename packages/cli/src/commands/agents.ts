@@ -185,7 +185,11 @@ export async function writeAgentBriefs(
       briefs.push({ dir: root, section: renderWorkspaceRoot(workspace, VERSION) });
       for (const member of workspace.members) {
         const memberDir = joinPath(root, 'apps', member.name);
-        const facts = await gatherFacts(deps.fs, memberDir);
+        const facts = await gatherFacts(
+          deps.fs,
+          memberDir,
+          joinPath('apps', member.name, 'setu.config.ts'),
+        );
         briefs.push({ dir: memberDir, section: renderBrief(facts, true), facts });
       }
     } else {

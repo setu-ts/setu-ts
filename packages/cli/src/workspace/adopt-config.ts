@@ -542,16 +542,21 @@ function readCredentials(program: AstNode): CredentialsFact {
  *
  * @param parser - The parser, from `loadConfigParser`
  * @param source - The `setu.config.ts` text
+ * @param path - The config's path relative to the project or workspace
  * @returns The two registrations and the credentials file's path
  * @throws {ConfigParseTimeoutError} When the project config cannot be parsed in time
  */
-export function readAdoptedConfig(parser: ConfigParser, source: string): AdoptedConfig {
+export function readAdoptedConfig(
+  parser: ConfigParser,
+  source: string,
+  path: string = 'setu.config.ts',
+): AdoptedConfig {
   let program: AstNode;
   try {
     program = parser.parse(source, CONFIG_PARSER_OPTIONS).program as unknown as AstNode;
   } catch (error) {
     if (error instanceof ConfigParseTimeoutError)
-      throw new ConfigParseTimeoutError(error.reason, 'setu.config.ts');
+      throw new ConfigParseTimeoutError(error.reason, path);
     const reason = 'setu.config.ts could not be parsed';
     return {
       messaging: { kind: 'undecided', reason },

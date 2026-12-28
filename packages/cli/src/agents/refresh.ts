@@ -9,6 +9,7 @@
  *
  * @module
  */
+import { ConfigParseTimeoutError } from '../diagnostics/config-ast.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { VERSION, type TargetRuntime } from '../constants.ts';
 import { cliInvocation } from '../templates/project-files.ts';
@@ -76,8 +77,8 @@ function isInside(path: string, dir: string): boolean {
  *
  * A brief is added when its file already holds a `setu agents` section, that section was up to date
  * (the version it is stamped with aside), and the planned files change what it says. Only the text
- * between its markers changes. A brief that cannot be read, compared or written is left out, so an
- * advisory file never fails the command: {@linkcode reportAgentsHint} says why afterwards.
+ * between its markers changes. A brief that cannot be read, compared or written is left out.
+ * {@linkcode reportAgentsHint} reports stale sections when their facts can be read.
  *
  * @param fs - The CLI's filesystem
  * @param dir - The project, member or workspace root the command works on (absolute)
@@ -186,6 +187,7 @@ export async function reportAgentsHint(
     if (state.state !== 'stale') return false;
     await assertWritable(fs, dir, workspace);
   } catch (cause) {
+    if (cause instanceof ConfigParseTimeoutError) return false;
     reason = failureText(cause);
   }
   deps.log(`Left the agent brief as it is. ${reason}.`);

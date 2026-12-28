@@ -19,7 +19,13 @@ import {
   VALUE_WRAPPERS,
   type AstNode,
 } from './ast.ts';
-import { indexConfigBindings, type ConfigBinding, type ConfigBindings } from './config-bindings.ts';
+import {
+  indexConfigBindings,
+  localFunction,
+  LOGICAL_ASSIGNMENTS,
+  type ConfigBinding,
+  type ConfigBindings,
+} from './config-bindings.ts';
 import { collectPatternNames, packageOf } from './import-bindings.ts';
 
 /** Where a configuration's application comes from when it does not compose it alone. */
@@ -50,7 +56,6 @@ export const APPLICATION_BUILDERS: ReadonlyMap<string, readonly string[]> = new 
 
 const CALLS: ReadonlySet<string> = new Set(['CallExpression', 'OptionalCallExpression']);
 const MEMBERS: ReadonlySet<string> = new Set(['MemberExpression', 'OptionalMemberExpression']);
-export const LOGICAL_ASSIGNMENTS: ReadonlySet<unknown> = new Set(['??=', '||=', '&&=']);
 
 type Value = AstNode | ConfigBinding;
 
@@ -205,4 +210,130 @@ export function findDelegatedCreateApp(
     line: lineOf(whole ? exported.node : node),
     whole,
   };
+}
+
+/** The receiver of the kernel's fluent registration form, when written directly. */
+function registrationReceiver(call: AstNode): AstNode | undefined {
+  if (call.type !== 'CallExpression' || !isNode(call.callee)) return undefined;
+  const member = unwrapValue(call.callee);
+  if (member?.type !== 'MemberExpression' || !isNode(member.object)) return undefined;
+  const name =
+    member.computed === true ? stringValue(member.property) : identifierName(member.property);
+  return name === 'register' ? unwrapValue(member.object) : undefined;
+}
+
+/**
+ * Proves the exported entry's results for dotenv selection. The separate
+ * delegation search still supplies the existing wiring diagnostics.
+ */
+export function applicationOrigin(
+  program: AstNode,
+  builders: ReadonlySet<AstNode>,
+  scope: ConfigBindings = indexConfigBindings(program),
+): 'local' | 'elsewhere' | 'unknown' {
+  const body = nodeList(program.body);
+  const entry = exportedValue(body, scope);
+  if (entry === undefined)
+    return body.some((node) => node.type === 'TSExportAssignment') ? 'unknown' : 'local';
+
+  const pending: { readonly value: Value; readonly entry: boolean }[] = [];
+  const seen = [new Set<Value>(), new Set<Value>()] as const;
+  const inputs = new Map<ConfigBinding, AstNode[]>();
+  const minArguments = new Map<AstNode, number>();
+  const usedParameters = new Set<ConfigBinding>();
+  const seenReturns = new Set<AstNode>();
+  let builtHere = false;
+  let unknown = false;
+  const add = (value: unknown, entry = false): void => {
+    if (isNode(value)) pending.push({ value, entry });
+    else unknown = true;
+  };
+  const returns = (fn: AstNode): void => {
+    if (seenReturns.has(fn)) return;
+    seenReturns.add(fn);
+    const values = scope.returns.get(fn) ?? [];
+    if (fn.generator === true || values.length === 0) unknown = true;
+    else for (const value of values) add(value);
+  };
+
+  pending.push({ value: entry.binding ?? entry.node, entry: true });
+  while (pending.length > 0) {
+    const item = pending.pop()!;
+    const { value } = item;
+    const visited = seen[item.entry ? 1 : 0];
+    if (visited.has(value)) continue;
+    visited.add(value);
+    if (!isNode(value)) {
+      if (value.imported !== undefined) return 'elsewhere';
+      if (value.indirect === true || value.loopLists !== undefined) unknown = true;
+      if (value.parameter !== undefined) {
+        usedParameters.add(value);
+        for (const argument of inputs.get(value) ?? []) add(argument);
+      } else if (value.values.length === 0) unknown = true;
+      for (const assigned of value.values) add(assigned, item.entry);
+      continue;
+    }
+    if (VALUE_WRAPPERS.has(value.type)) add(value.expression, item.entry);
+    else if (value.type === 'AwaitExpression') add(value.argument, item.entry);
+    else if (value.type === 'ConditionalExpression') {
+      add(value.consequent, item.entry);
+      add(value.alternate, item.entry);
+    } else if (value.type === 'LogicalExpression') {
+      add(value.left, item.entry);
+      add(value.right, item.entry);
+    } else if (value.type === 'AssignmentExpression') {
+      add(value.right, item.entry);
+      if (LOGICAL_ASSIGNMENTS.has(value.operator)) add(value.left, item.entry);
+      else if (value.operator !== '=') unknown = true;
+    } else if (item.entry && isFunctionNode(value)) {
+      minArguments.set(value, 0);
+      returns(value);
+    } else if (builders.has(value)) builtHere = true;
+    else if (value.type === 'CallExpression') {
+      const receiver = registrationReceiver(value);
+      if (
+        receiver !== undefined &&
+        (builders.has(receiver) || registrationReceiver(receiver) !== undefined)
+      ) {
+        // Kernel registration returns its receiver. Follow only a direct
+        // chain, whose receiver cannot have been replaced through an alias.
+        add(receiver, item.entry);
+        continue;
+      }
+      const callee = isNode(value.callee) ? unwrapValue(value.callee) : undefined;
+      const binding = callee === undefined ? undefined : scope.bindings.get(callee);
+      if (binding?.imported !== undefined) return 'elsewhere';
+      const fn = localFunction(binding);
+      if (fn === undefined || binding?.indirect === true) {
+        unknown = true;
+        continue;
+      }
+      const args = nodeList(value.arguments);
+      const params: readonly unknown[] = Array.isArray(fn.params) ? fn.params : [];
+      const spread = args.findIndex((arg) => arg.type === 'SpreadElement');
+      const count = spread === -1 ? args.length : spread;
+      minArguments.set(fn, Math.min(count, minArguments.get(fn) ?? count));
+      for (let i = 0; i < Math.min(count, params.length); i++) {
+        const param: unknown = params[i];
+        const target = isNode(param) ? scope.bindings.get(param) : undefined;
+        if (target?.parameter === undefined) continue;
+        if (usedParameters.has(target)) add(args[i]);
+        else {
+          const values = inputs.get(target);
+          if (values === undefined) inputs.set(target, [args[i]!]);
+          else values.push(args[i]!);
+        }
+      }
+      returns(fn);
+    } else {
+      const binding = value.type === 'Identifier' ? scope.bindings.get(value) : undefined;
+      if (binding === undefined) unknown = true;
+      else pending.push({ value: binding, entry: item.entry });
+    }
+  }
+  for (const binding of usedParameters) {
+    const { owner, index } = binding.parameter!;
+    if (index >= (minArguments.get(owner) ?? 0)) unknown = true;
+  }
+  return builtHere && !unknown ? 'local' : 'unknown';
 }

@@ -151,28 +151,62 @@ describe('setu add database and the test database', () => {
     }
   });
 
+  const buildApp = 'export async function build() { return createApp(); }';
   it.each([
-    ['a direct call', 'assertTestDatabase();', true],
-    ['an awaited call', 'await assertTestDatabase();', true],
-    ['a call on the same line as its condition', 'if (x) assertTestDatabase();', true],
-    ['a parenthesized callee', '(assertTestDatabase)();', true],
-    ['a block comment', '/*\nassertTestDatabase();\n*/', false],
-    ['a line comment', '// assertTestDatabase();', false],
-    ['template text', 'const text = `\nassertTestDatabase();\n`;', false],
-    ['a declaration', 'function assertTestDatabase() {}', false],
-    ['an import', "import { assertTestDatabase } from './mine.ts';", false],
+    ['a direct call', `assertTestDatabase(); ${buildApp}`, true],
+    ['an awaited call', `await assertTestDatabase(); ${buildApp}`, true],
+    ['a conditional call', `if (process.env.CI) assertTestDatabase(); ${buildApp}`, false],
+    [
+      'a Worker harness that starts after the check',
+      'export async function startTestServer() { assertTestDatabase(); const harness = createTestHarness({ workers: [] }); return harness.listen(); }',
+      true,
+    ],
+    ['a parenthesized callee', `(assertTestDatabase)(); ${buildApp}`, true],
+    [
+      'a call in the exported builder',
+      'export async function build() { assertTestDatabase(); return await createApp(); }',
+      true,
+    ],
+    [
+      'a call in an unused function',
+      `function unused() { assertTestDatabase(); } ${buildApp}`,
+      false,
+    ],
+    [
+      'a return before the call',
+      'export async function build() { if (skip) return; assertTestDatabase(); return createApp(); }',
+      false,
+    ],
+    [
+      'a call after the app is built',
+      'export async function build() { const app = await createApp(); assertTestDatabase(); return app; }',
+      false,
+    ],
+    [
+      'a guard in another export',
+      'export function other() { assertTestDatabase(); } ' + buildApp,
+      false,
+    ],
+    ['a block comment', '/*\nassertTestDatabase();\n*/\n' + buildApp, false],
+    ['a line comment', '// assertTestDatabase();\n' + buildApp, false],
+    ['template text', 'const text = `\nassertTestDatabase();\n`; ' + buildApp, false],
+    ['a declaration', 'function assertTestDatabase() {} ' + buildApp, false],
+    ['an import', "import { assertTestDatabase } from './mine.ts'; " + buildApp, false],
     ['an incomplete file', 'assertTestDatabase();\nconst =', false],
-  ] as const)('finds the check only in a parsed call: %s', async (_title, source, found) => {
-    const p = await project();
-    await p.write('.env.test', 'OTHER=1\n');
-    for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) await p.write(file, source);
-    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
-    for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) {
-      expect(p.read(file)).toBe(source);
-      expect(p.out.join('\n').includes(`${file} was edited`)).toBe(!found);
-    }
-    expect(p.out.join('\n').includes('stop with an error')).toBe(found);
-  });
+  ] as const)(
+    'recognises an unconditional check before the app is built: %s',
+    async (_title, source, found) => {
+      const p = await project();
+      await p.write('.env.test', 'OTHER=1\n');
+      for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) await p.write(file, source);
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) {
+        expect(p.read(file)).toBe(source);
+        expect(p.out.join('\n').includes(`${file} was edited`)).toBe(!found);
+      }
+      expect(p.out.join('\n').includes('stop with an error')).toBe(found);
+    },
+  );
 
   it.each(TEST_ADDRESSES.filter(([, reason]) => reason !== undefined))(
     'reports a refused test address without promising a database: %s',
@@ -187,7 +221,7 @@ describe('setu add database and the test database', () => {
         reason === '.env.test names no test database' ? 'have no database of their own' : reason,
       );
       expect(out).not.toContain('The tests have their own database');
-      expect(out).not.toContain('stop with an error');
+      expect(out.includes('stop with an error')).toBe(address.trim() === '');
       if (address.trim() !== '') expect(out).not.toContain(address);
       expect(out).not.toContain('hidden');
     },

@@ -381,10 +381,30 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
       const installed = await detectPlugins(deps.fs, dir);
       const diagnosis = await diagnoseProject(deps.fs, dir, installed);
       const workspace = await findBriefWorkspace(deps.fs, dir, deps.warnAboutAncestorManifest);
-      const brief = await briefStaleFindings(deps.fs, dir, async () => {
-        const facts = await gatherFacts(deps.fs, dir);
-        return workspace === undefined ? renderBrief(facts) : renderBrief(facts, true);
-      });
+      const configTimedOut = diagnosis.findings.some(
+        (finding) =>
+          finding.kind === 'config-unreadable' &&
+          finding.path === 'setu.config.ts' &&
+          'timedOut' in finding,
+      );
+      const brief = configTimedOut
+        ? NO_BRIEF_FINDINGS
+        : await briefStaleFindings(deps.fs, dir, async () => {
+            const facts = await gatherFacts(deps.fs, dir);
+            return workspace === undefined ? renderBrief(facts) : renderBrief(facts, true);
+          }).catch((error: unknown): BriefCheck => {
+            if (!(error instanceof ConfigParseTimeoutError)) throw error;
+            return {
+              findings: [
+                {
+                  kind: 'config-unreadable',
+                  path: error.path ?? 'setu.config.ts',
+                  reason: error.reason,
+                  timedOut: true,
+                },
+              ],
+            };
+          });
       // An unreadable AGENTS.md is refused by name and fails the run; the rest
       // of the project is still checked, as for a member whose .env is a link.
       if (brief.refusal !== undefined) deps.error(brief.refusal);

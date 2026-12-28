@@ -261,9 +261,10 @@ entry, and every finding carries both pointers:
   import from anything but a relative path or a known `@setu-ts/*` package; and source Babel cannot
   parse. Automatic edits keep their stricter lexer.
 - A config that takes longer than 5 seconds to parse is reported as `E012`, and no check of its
-  wiring runs. Any other unclassifiable config produces one `W001` on `setu.config.ts`, naming the
-  construct, line and affected symbols; the check cannot tell whether it registers them. When the
-  construct is the name `Object`, the finding also names the literal rewrite.
+  wiring or of the `AGENTS.md` section (`W008`) runs. Any other unclassifiable config produces one
+  `W001` on `setu.config.ts`, naming the construct, line and affected symbols; the check cannot tell
+  whether it registers them. When the construct is the name `Object`, the finding also names the
+  literal rewrite.
 - For `E005`, a mention in a comment, an import declaration or a type position is not a hand
   registration; any other mention is. It also counts a used value binding that reaches the
   artifact's own file as one of its registered symbols, its default export or a namespace, directly

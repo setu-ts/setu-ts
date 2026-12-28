@@ -123,13 +123,16 @@ export function withEnvVariable(
  *
  * @param runtime - The project's target runtime
  * @param config - The project's `setu.config.ts` text, when it has one
+ * @param pathOnTimeout - The config path when the caller needs a distinct timeout result
  * @returns The dotenv file relative to the project directory, or `undefined`
  */
 export async function resolveEnvFile(
   runtime: TargetRuntime,
   config: string | undefined,
+  pathOnTimeout?: string,
 ): Promise<string | undefined> {
-  const declaration = config === undefined ? undefined : await envFileDeclaration(config);
+  const declaration =
+    config === undefined ? undefined : await envFileDeclaration(config, pathOnTimeout);
   return runtime === 'cloudflare-workers'
     ? '.dev.vars'
     : declaration?.kind === 'paths'
@@ -385,8 +388,8 @@ async function planDotenvIgnore(
  * dotenv path in a workspace manifest is {@linkcode planMemberEnvFileRecord}'s
  * job, which both commands also call.
  *
- * A nested Git exception that restores visibility requires manual setup.
- * Neither ignore file is edited in that case.
+ * A nested Git exception that restores visibility blocks a secret write and
+ * leaves both ignore files alone. The caller decides whether an existing value suffices.
  *
  * @param deps - The filesystem and error sink
  * @param dir - The project directory
