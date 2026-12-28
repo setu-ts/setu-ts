@@ -649,7 +649,15 @@ describe('project write lock', () => {
   });
 
   /** Every writing command outside `add`, `generate`, `sync` and `credentials`. */
-  const PROJECT_COMMANDS = [['adopt'], ['agents'], ['client'], ['devtool', 'enable']] as const;
+  const PROJECT_COMMANDS = [
+    ['adopt'],
+    ['agents'],
+    ['client'],
+    ['types'],
+    ['devtool', 'enable'],
+  ] as const;
+  // These start the application, which this in-memory project cannot do.
+  const STARTS_THE_APP: readonly string[] = ['client', 'types'];
   const WORKSPACE_COMMANDS = [
     ['workspace', 'ports', '--reallocate'],
     ['workspace', 'broker', 'nats'],
@@ -701,13 +709,15 @@ describe('project write lock', () => {
         expect(h.fs.read(`${h.lock}/owner.json`)).toBe(owner);
         // Nothing is written, so nothing is claimed and the held lock is not read.
         const directories = h.fs.mkdirs.length;
-        for (const readOnly of argv[0] === 'client' ? ['--help'] : ['--dry-run', '--help'])
+        for (const readOnly of STARTS_THE_APP.includes(argv[0])
+          ? ['--help']
+          : ['--dry-run', '--help'])
           expect(await runCli([...argv, readOnly], h.deps), h.errors.text()).toBe(0);
         expect(h.fs.writes.length).toBe(before);
         expect(h.fs.mkdirs.length).toBe(directories);
       });
 
-      if (argv[0] !== 'client')
+      if (!STARTS_THE_APP.includes(argv[0]))
         it(`${argv.join(' ')} in ${root} writes only while it holds the lock, then releases it`, async () => {
           const h = await seeded(root);
           let held = 0;

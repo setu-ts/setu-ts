@@ -443,6 +443,7 @@ describe('help text agrees with the inventory', () => {
     ['agents', ['agents', '--help']],
     ['check', ['check', '--help']],
     ['client', ['client', '--help']],
+    ['types', ['types', '--help']],
     ['sync', ['sync', '--help']],
     ['adopt', ['adopt', '--help']],
     ['workspace ports', ['workspace', 'ports', '--help']],

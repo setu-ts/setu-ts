@@ -68,6 +68,22 @@ describe('loadApp', () => {
     );
   });
 
+  it('explains factory failures for the types caller with the --config remedy', async () => {
+    await expect(
+      loadApp(
+        '/app',
+        undefined,
+        () =>
+          Promise.resolve({
+            createApp: () => {
+              throw new Error('binding unavailable');
+            },
+          }),
+        'types',
+      ),
+    ).rejects.toThrow(/binding unavailable\n {2}`setu types` reads .*`--config <module>`/);
+  });
+
   it('returns the application the factory produces', async () => {
     const loaded = await loadApp('/app', undefined, () =>
       Promise.resolve({ createApp: () => app }),

@@ -34,8 +34,18 @@ function isMissingModule(cause: unknown, specifier: string): boolean {
   );
 }
 
-/** Uses the project's formatter; the CLI copy is a fallback only when it is absent. */
-async function projectPrettier(root: string, load: ClientPackageLoader): Promise<PrettierApi> {
+/**
+ * Uses the project's formatter; the CLI copy is a fallback only when it is absent.
+ *
+ * @param root - The project root
+ * @param load - Project package loader
+ * @returns Prettier's formatting API
+ * @throws {Error} When the project's Prettier has no formatting API
+ */
+export async function projectPrettier(
+  root: string,
+  load: ClientPackageLoader,
+): Promise<PrettierApi> {
   let module: Record<string, unknown>;
   try {
     module = await load('prettier', root);

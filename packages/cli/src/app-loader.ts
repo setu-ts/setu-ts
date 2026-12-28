@@ -437,6 +437,9 @@ export async function denoInstallRefusal(
   );
 }
 
+/** The command a boot failure is explained for. */
+export type AppLoadPurpose = 'plugin commands' | 'client' | 'types';
+
 /**
  * Imports the project's config module and calls its factory.
  *
@@ -456,7 +459,7 @@ export async function loadApp(
   dir: string,
   config?: string,
   load: AppLoader = importModule,
-  purpose: 'plugin commands' | 'client' = 'plugin commands',
+  purpose: AppLoadPurpose = 'plugin commands',
 ): Promise<IApplication> {
   const url = toFileUrl(configModulePath(dir, config));
 
@@ -495,10 +498,13 @@ export async function loadApp(
         (purpose === 'client'
           ? '  `setu client` cannot read the OpenAPI document by booting the application; ' +
             'pass `--input <file|url>` to read a saved or served document instead.'
-          : `  Plugin commands are unavailable in this project because building the ` +
-            `application failed. \`setu\` constructs it to discover them, with inert ` +
-            `platform bindings — anything a plugin READS at construction time will not ` +
-            `be there.`),
+          : purpose === 'types'
+            ? '  `setu types` reads the route names from the running application; ' +
+              'pass `--config <module>` with a `createApp` that builds it without what is missing here.'
+            : `  Plugin commands are unavailable in this project because building the ` +
+              `application failed. \`setu\` constructs it to discover them, with inert ` +
+              `platform bindings — anything a plugin READS at construction time will not ` +
+              `be there.`),
       { cause },
     );
   }

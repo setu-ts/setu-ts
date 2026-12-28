@@ -1,0 +1,192 @@
+import type { IRouterApi, RouteInfo } from '@setu-ts/common';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+
+import { parseArgs } from '../../src/args.ts';
+import { runTypesCommand } from '../../src/commands/types.ts';
+import { missingRouteTypes, readCommonDeclarations } from '../../src/types/installed-common.ts';
+import { renderRouteNames, TYPES_MARKER } from '../../src/types/render.ts';
+import { createFakeApp } from '../fixtures/fake-app.ts';
+import { createFakeFs } from '../fixtures/fake-fs.ts';
+
+const OUTPUT = '/app/src/setu-types.ts';
+const ROUTES: readonly RouteInfo[] = [
+  {
+    method: 'GET',
+    path: '/todos/:id',
+    definition: { name: 'todos.show', handler: (ctx) => ctx.response.json({}) },
+  },
+];
+const TEXT = renderRouteNames(ROUTES, 'node');
+
+function harness(seed: Readonly<Record<string, string>> = {}) {
+  const fs = createFakeFs({ '/app/package.json': '{}', ...seed });
+  const out: string[] = [];
+  const err: string[] = [];
+  const base = createFakeApp();
+  const router = { listRoutes: () => ROUTES } as unknown as IRouterApi;
+  const start = vi.fn(base.start);
+  const stop = vi.fn(base.stop);
+  const createApp = vi.fn((): unknown =>
+    Object.create(base, {
+      router: { value: router },
+      start: { value: start },
+      stop: { value: stop },
+    }),
+  );
+  const deps = {
+    fs,
+    cwd: '/app',
+    log: (line: string) => out.push(line),
+    error: (line: string) => err.push(line),
+    warnAboutAncestorManifest: () => {},
+    loadApp: vi.fn(() => Promise.resolve({ createApp })),
+    importFromProject: () =>
+      Promise.resolve({
+        resolveConfigFile: () => Promise.resolve(null),
+        resolveConfig: () => Promise.resolve(null),
+        format: (text: string) => Promise.resolve(text),
+      }),
+    readCommonDeclarations: (_root: string): Promise<string | undefined> =>
+      Promise.resolve('export type { AppRoutes };'),
+  };
+  const run = (argv: readonly string[] = [], changed: Partial<typeof deps> = {}) =>
+    runTypesCommand(parseArgs(argv), { ...deps, ...changed });
+  return { fs, out, err, base, start, stop, createApp, deps, run };
+}
+
+describe('setu types', () => {
+  it('writes the route names of the started application, then finds it up to date', async () => {
+    const h = harness();
+    expect(await h.run(), h.err.join('\n')).toBe(0);
+    expect(h.fs.read(OUTPUT)).toBe(TEXT);
+    // No port: the application starts without listening, and is stopped.
+    expect(h.start).toHaveBeenCalledExactlyOnceWith();
+    expect(h.stop).toHaveBeenCalledOnce();
+    expect(await h.run(['--check']), h.err.join('\n')).toBe(0);
+    expect(h.out.at(-1)).toBe('src/setu-types.ts is up to date');
+    expect(h.fs.projectWrites).toEqual([OUTPUT]);
+  });
+
+  it.each([
+    ['a missing file', undefined, 'does not exist; run `setu types`.'],
+    ['a stale file', `${TYPES_MARKER}\nexport {};\n`, 'is out of date; run `setu types`'],
+  ])('--check fails on %s and writes nothing', async (_state, contents, message) => {
+    const h = harness(contents === undefined ? {} : { [OUTPUT]: contents });
+    expect(await h.run(['--check'])).toBe(1);
+    expect(h.err.join('\n')).toContain(message);
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('--dry-run plans the file and writes nothing', async () => {
+    const h = harness();
+    expect(await h.run(['--dry-run', '--output', 'types/routes.ts'])).toBe(0);
+    expect(h.out.join('\n')).toContain('types/routes.ts');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it.each([
+    ['--check with --dry-run', ['--check', '--dry-run'], 'cannot be used together'],
+    ['--output without a value', ['--output'], '--output requires a value'],
+    ['an absolute output', ['--output', '/tmp/x.ts'], 'must be a relative .ts path'],
+    ['another extension', ['--output', 'x.js'], 'must be a relative .ts path'],
+    ['a path outside the project', ['--output', '../x.ts'], '/x.ts'],
+  ])('refuses %s as a usage error', async (_case, argv, message) => {
+    const h = harness();
+    expect(await h.run(argv)).toBe(2);
+    expect(h.err.join('\n')).toContain(message);
+    expect(h.deps.loadApp).not.toHaveBeenCalled();
+  });
+
+  it('refuses a file it did not write before it starts the application', async () => {
+    const h = harness({ [OUTPUT]: 'export const mine = 1;\n' });
+    expect(await h.run()).toBe(1);
+    expect(h.err.join('\n')).toContain('was not written by `setu types`');
+    expect(h.deps.loadApp).not.toHaveBeenCalled();
+    expect(h.fs.read(OUTPUT)).toBe('export const mine = 1;\n');
+  });
+
+  it('refuses a file the application wrote there while it ran', async () => {
+    const h = harness();
+    h.start.mockImplementation(async () => {
+      await h.base.start();
+      await h.fs.writeFile(OUTPUT, new TextEncoder().encode('from a startup hook'));
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.err.join('\n')).toContain('was not written by `setu types`');
+    expect(h.fs.read(OUTPUT)).toBe('from a startup hook');
+  });
+
+  it.each([
+    ['is not installed', undefined, 'setu add common'],
+    ['has no route types', 'export type { IRouterApi };', 'update the @setu-ts packages'],
+  ])('refuses when @setu-ts/common %s', async (_case, declarations, message) => {
+    const h = harness();
+    const readCommonDeclarations = () => Promise.resolve(declarations);
+    expect(await h.run([], { readCommonDeclarations })).toBe(1);
+    expect(h.err.join('\n')).toContain(message);
+    expect(h.deps.loadApp).not.toHaveBeenCalled();
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('names --config when the application cannot be built', async () => {
+    const h = harness();
+    h.createApp.mockImplementation(() => {
+      throw new Error('no binding');
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.err.join('\n')).toContain('no binding');
+    expect(h.err.join('\n')).toContain('pass `--config <module>`');
+  });
+
+  it('stops an application whose start fails, and writes nothing', async () => {
+    const h = harness();
+    h.start.mockRejectedValue(new Error('database unreachable'));
+    expect(await h.run()).toBe(1);
+    expect(h.err.join('\n')).toContain('database unreachable');
+    expect(h.stop).toHaveBeenCalledOnce();
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('reports an interrupt during start and writes nothing', async () => {
+    const h = harness();
+    const abort = new AbortController();
+    h.start.mockImplementation(() => {
+      abort.abort();
+      return h.base.start();
+    });
+    const code = await runTypesCommand(parseArgs([]), { ...h.deps, interrupt: abort.signal });
+    expect(code).toBe(130);
+    expect(h.err).toEqual(['Interrupted; nothing was written.']);
+    expect(h.stop).toHaveBeenCalledOnce();
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('refuses a workspace root and a folder without a project', async () => {
+    const h = harness({ '/app/setu.workspace.json': '{"version":2,"members":[]}' });
+    expect(await h.run()).toBe(1);
+    expect(h.err.join('\n')).toContain('Run `setu types` in a member');
+    expect(await h.run(['--dir', '/empty'])).toBe(1);
+    expect(h.err.at(-1)).toContain('holds no deno.json, deno.jsonc or package.json');
+  });
+});
+
+describe('the installed @setu-ts/common', () => {
+  it('is read from the project or a folder above it, and from nowhere else', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'setu-types-'));
+    try {
+      expect(await readCommonDeclarations(root)).toBeUndefined();
+      const common = join(root, 'node_modules/@setu-ts/common');
+      await mkdir(join(common, 'dist'), { recursive: true });
+      await writeFile(join(common, 'dist/index.d.ts'), 'export type { AppRoutesOld };');
+      expect(await missingRouteTypes(root)).toContain('cannot check route names');
+      await writeFile(join(common, 'dist/index.d.ts'), 'export type { AppRoutes };');
+      expect(await missingRouteTypes(root)).toBeUndefined();
+      expect(await missingRouteTypes(join(root, 'apps/api'))).toBeUndefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
