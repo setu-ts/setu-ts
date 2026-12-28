@@ -133,6 +133,7 @@ const wrongFactoryResults: readonly {
 }[] = [
   { label: '{}', make: () => ({}), named: 'behaviors[0].handle' },
   { label: 'null', make: () => null, named: 'behaviors[0]' },
+  { label: 'a function without handle', make: () => () => undefined, named: 'behaviors[0].handle' },
   { label: 'a promise', make: () => Promise.resolve(), named: 'behaviors[0]' },
 ];
 
@@ -187,6 +188,18 @@ describe('WebSocketPlugin behavior entries', () => {
 });
 
 describe('WebSocketPlugin behavior entries that keep working', () => {
+  it('runs a function with a handle method that a factory returned', async () => {
+    const seen: string[] = [];
+    const callable = Object.assign((): void => {}, {
+      handle: (_ctx: IngressContext, next: () => Promise<void>): Promise<void> => {
+        seen.push('behavior');
+        return next();
+      },
+    });
+    await deliverFrame({ behaviors: [() => callable] }, () => seen.push('handler'));
+    expect(seen).toEqual(['behavior', 'handler']);
+  });
+
   it('runs a mixed list of a class instance using this, a factory and a plain object in declared order', async () => {
     const seen: string[] = [];
     class Stamped implements IIngressBehavior {

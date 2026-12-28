@@ -94,7 +94,10 @@ function checkDefinition(
  * @throws {TypeError} When the entry is no object with a `handle` method
  */
 function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehavior {
-  checks.required.object(`behaviors[${index}]`, behavior);
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof behavior !== 'function') {
+    checks.required.object(`behaviors[${index}]`, behavior);
+  }
   checks.required.func(`behaviors[${index}].handle`, behavior.handle);
   return behavior;
 }

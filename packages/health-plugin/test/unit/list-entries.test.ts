@@ -37,6 +37,7 @@ const wrongFactoryResults: readonly {
 }[] = [
   { label: '{}', make: () => ({}), named: 'indicators[0].check' },
   { label: 'null', make: () => null, named: 'indicators[0]' },
+  { label: 'a function without check', make: () => () => undefined, named: 'indicators[0].check' },
   { label: 'a promise', make: () => Promise.resolve(), named: 'indicators[0]' },
 ];
 
@@ -103,6 +104,13 @@ describe('HealthPlugin indicator entries', () => {
 });
 
 describe('HealthPlugin indicator entries that keep working', () => {
+  it('runs a function with a check method that a factory returned', async () => {
+    const callable = Object.assign(function callable(): void {}, {
+      check: () => Promise.resolve({ status: 'up' as const }),
+    });
+    expect(await healthCheckNames({ indicators: [() => callable] })).toEqual(['callable', 'self']);
+  });
+
   it.each([
     { label: 'an empty list', options: { indicators: [] } },
     { label: 'the option left out', options: {} },

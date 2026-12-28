@@ -16,7 +16,13 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
 import { CqrsPlugin } from '@setu-ts/cqrs-plugin';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { CqrsRequest, IPipelineBehavior, ICommandBus, IQueue } from '@setu-ts/common';
+import type {
+  CqrsRequest,
+  ICommandBus,
+  IngressContext,
+  IPipelineBehavior,
+  IQueue,
+} from '@setu-ts/common';
 
 import {
   CommandHandler,
@@ -73,6 +79,7 @@ const wrongEntries: readonly {
 const wrongFactoryResults: readonly { readonly label: string; readonly make: () => unknown }[] = [
   { label: '{}', make: () => ({}) },
   { label: 'null', make: () => null },
+  { label: 'a function without handle', make: () => () => undefined },
   { label: 'a promise', make: () => Promise.resolve() },
 ];
 
@@ -162,6 +169,38 @@ describe('@UseIngressBehaviors and @UsePipelineBehaviors entries', () => {
 describe('decorator entries that keep working', () => {
   beforeEach(() => {
     metadataStore.clear();
+  });
+
+  it('runs a function with a handle method that a @UseIngressBehaviors factory returned', async () => {
+    const order: string[] = [];
+    const callable = Object.assign((): void => {}, {
+      handle: (_ctx: IngressContext, next: () => Promise<void>): Promise<void> => {
+        order.push('callable');
+        return next();
+      },
+    });
+    class Jobs {
+      @Processor('callable-job')
+      @UseIngressBehaviors(() => callable)
+      process(): void {
+        order.push('job');
+      }
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ ingress: [Jobs] }),
+      ],
+    });
+    await app.start();
+    try {
+      await app.services.get<IQueue>(CAPABILITIES.QUEUE).add('callable-job', {});
+      await until(() => order.length === 2, 'the job');
+      expect(order).toEqual(['callable', 'job']);
+    } finally {
+      await app.stop();
+    }
   });
 
   it('runs a @UsePipelineBehaviors list of a class instance using this and a function that carries handle, in declared order', async () => {

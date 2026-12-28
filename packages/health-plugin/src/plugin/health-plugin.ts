@@ -77,7 +77,10 @@ function createDisabledHealthSource(): IHealthDiagnosticsSource {
  *   function
  */
 function checkedIndicator(indicator: IHealthIndicator, index: number): IHealthIndicator {
-  checks.required.object(`indicators[${index}]`, indicator);
+  // A function that carries a `check` method works and stays accepted.
+  if (typeof indicator !== 'function') {
+    checks.required.object(`indicators[${index}]`, indicator);
+  }
   checks.required.func(`indicators[${index}].check`, indicator.check);
   return indicator;
 }

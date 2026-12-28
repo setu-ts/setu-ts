@@ -62,7 +62,10 @@ function readList<T>(name: keyof CqrsPluginOptions, value: readonly T[] | undefi
  * @throws {TypeError} When the entry is no object with a `handle` method
  */
 function checkBehavior(behavior: IPipelineBehavior, index: number): IPipelineBehavior {
-  checks.required.object(`behaviors[${index}]`, behavior);
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof behavior !== 'function') {
+    checks.required.object(`behaviors[${index}]`, behavior);
+  }
   checks.required.func(`behaviors[${index}].handle`, behavior.handle);
   return behavior;
 }
@@ -77,7 +80,10 @@ function checkBehavior(behavior: IPipelineBehavior, index: number): IPipelineBeh
  * @throws {TypeError} When the handler is no object with a `handle` method
  */
 function checkHandler(handler: ICommandHandler | IQueryHandler, at: string): void {
-  checks.required.object(at, handler);
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof handler !== 'function') {
+    checks.required.object(at, handler);
+  }
   checks.required.func(`${at}.handle`, handler.handle as () => unknown);
 }
 

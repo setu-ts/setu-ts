@@ -410,7 +410,10 @@ function checkedResolvedBehavior(
   index: number,
 ): IIngressBehavior {
   const at = `${memberLabel(target, handler)} (@UseIngressBehaviors[${index}])`;
-  checks.required.object(at, behavior);
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof behavior !== 'function') {
+    checks.required.object(at, behavior);
+  }
   checks.required.func(`${at}.handle`, behavior.handle);
   return behavior;
 }
