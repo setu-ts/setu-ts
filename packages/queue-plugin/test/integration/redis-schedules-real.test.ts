@@ -304,8 +304,9 @@ describe.each(REDIS_CLIENTS)('recurring schedules on %s', (variant) => {
         const schedule = row('external', 'beat');
         const key = prefix + 'schedules';
         await store.storeRecurring(schedule.id, everyMinute, schedule.raw!, 0, 'epoch');
-        const time = await now();
-        await inspect.zadd(key + '.due', time - 1, schedule.id);
+        // A run of this schedule that is overdue: the last full minute.
+        const past = Math.floor((await now()) / 60_000) * 60_000;
+        await inspect.zadd(key + '.due', past, schedule.id);
         await store.storeRecurring(
           schedule.id,
           everyMinute,
@@ -313,7 +314,7 @@ describe.each(REDIS_CLIENTS)('recurring schedules on %s', (variant) => {
           0,
           'unused',
         );
-        expect(await inspect.zscore(key + '.due', schedule.id)).toBe(String(time - 1));
+        expect(await inspect.zscore(key + '.due', schedule.id)).toBe(String(past));
         const {
           due: [due],
           nowMs,
