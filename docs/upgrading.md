@@ -119,7 +119,7 @@ These are now refused, with `QueueTopicConflictError`, `SharedDefaultQueueError`
 Use one queue per topic, and leave `queue` out for the default. For two subscribers of one topic,
 give each its own `queue`, or pass `fanOut: true` to give each every message.
 
-### Subscribe while the application starts
+### Call `subscribe` while the application starts
 
 **Who:** applications that call `subscribe`, `subscribeBatch` or `respond` while they stop, such as
 from an `onStopping` hook.

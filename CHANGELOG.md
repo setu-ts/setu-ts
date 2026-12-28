@@ -234,7 +234,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#use-well-formed-text-for-queue-and-defaultqueue)).
 - **BREAKING — messaging-plugin** (PR pending) — Once the broker begins to stop, `subscribe`,
   `subscribeBatch` and `respond` reject on every broker of `MessagingPlugin`
-  ([upgrade step](docs/upgrading.md#subscribe-while-the-application-starts)).
+  ([upgrade step](docs/upgrading.md#call-subscribe-while-the-application-starts)).
 
 ### Added
 
