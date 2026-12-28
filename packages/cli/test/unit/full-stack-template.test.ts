@@ -111,7 +111,17 @@ it('X87-2 renders member app and Vite ports from discovery and preserves standal
     expect(dev).toContain("import { SERVICE_PORT, VITE_PORT } from './src/discovery/services.ts'");
     expect(dev).toContain('const port = SERVICE_PORT;');
     expect(dev).toContain('const vitePort = VITE_PORT;');
-    expect(member.find((file) => file.path === 'README.md')!.contents).toContain('ports come from');
+    const memberReadme = member.find((file) => file.path === 'README.md')!.contents;
+    expect(memberReadme).toContain('ports come from');
+    // Its own sentence first, then the paragraphs every full-stack project gets.
+    expect(memberReadme, runtime).toContain(
+      'Application and Vite ports come from `setu.workspace.json` through the generated discovery module.',
+    );
+    expect(
+      memberReadme.split('\nBoth ports answer only on this machine.').length - 1,
+      runtime,
+    ).toBe(1);
+    expect(memberReadme, runtime).not.toContain('`PORT` (3000)');
     const standalone = projectFiles('web', runtime, host).find(
       (file) => file.path === 'dev.ts',
     )!.contents;
@@ -863,7 +873,11 @@ describe('full-stack template | X85 rows (M130 §3.11)', () => {
       'cloudflare-workers',
       resolveHost(FULL_STACK_TEMPLATE, 'cloudflare-workers'),
     );
-    expect(workers.find((file) => file.path === 'README.md')!.contents).not.toContain('DEV_HOST');
+    const workersReadme = workers.find((file) => file.path === 'README.md')!.contents;
+    expect(workersReadme).not.toContain('DEV_HOST');
+    // Neither the port note nor the host paragraphs it shares with a member.
+    expect(workersReadme).not.toContain('Both ports answer only on this machine.');
+    expect(workersReadme).not.toContain('Application and Vite ports come from');
   });
 
   it('installs the stop loop before start, drains 20 s and exits 0 on a cancelled start', () => {

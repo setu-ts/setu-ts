@@ -179,6 +179,27 @@ describe('PinoLogger', () => {
     }
   });
 
+  it('does not call itself when console.log is sent to the logger later', async () => {
+    const lines: unknown[] = [];
+    const print = vi.spyOn(console, 'log').mockImplementation((line) => void lines.push(line));
+    try {
+      const logger = await PinoLogger.create();
+      /* eslint-disable no-console -- an application that sends the console to its logger. */
+      console.log = (line: string) => logger.info(line);
+      console.log('from a library');
+      /* eslint-enable no-console */
+      expect(lines.map((line) => JSON.parse(String(line)).msg)).toEqual(['from a library']);
+    } finally {
+      print.mockRestore();
+    }
+  });
+
+  it('gives an injected factory the options only', async () => {
+    const received = vi.fn((..._args: unknown[]) => fakePino);
+    await PinoLogger.create({ pinoFactory: received });
+    expect(received.mock.calls.map((args) => args.length)).toEqual([1]);
+  });
+
   it('passes bindings as base to Pino', async () => {
     let receivedBase: Record<string, unknown> | undefined;
     fakePino = new FakePino({ level: 'info' });

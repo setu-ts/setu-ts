@@ -1351,7 +1351,7 @@ app.register(
 | Transport   | Description                                                                                             |
 | ----------- | ------------------------------------------------------------------------------------------------------- |
 | `'console'` | Runtime-independent JSON lines (or pretty text) via `console`. Default.                                 |
-| `'pino'`    | Pino-backed, loaded via `await import('pino')` or injected factory. `register()` is async.              |
+| `'pino'`    | Pino-backed, written via `console` unless `pinoFactory` is given. `register()` is async.                |
 | `'noop'`    | Discards all output. For tests or disabling logging.                                                    |
 | `'custom'`  | Wraps `LoggerPluginOptions.logger: ILogger` with framework level filtering and redaction. Since 0.11.0. |
 

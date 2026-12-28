@@ -34,6 +34,7 @@ const hostname = runtime.env.DEV_HOST || '127.0.0.1';
 // A file module always has a directory; the fallback only satisfies the type.
 const root = import.meta.dirname ?? '.';
 
+const ownListeners = new Set(process.listeners('SIGTERM'));
 let server: vite.ViteDevServer | undefined;
 let listening = false;
 try {
@@ -73,6 +74,12 @@ try {
 }
 
 const viteServer = server;
+// Vite answers SIGTERM by exiting the process before the application has stopped.
+// The stop listeners below close both. A SIGTERM listener that a Vite plugin adds
+// while Vite starts is removed too.
+for (const listener of process.listeners('SIGTERM')) {
+  if (!ownListeners.has(listener)) process.off('SIGTERM', listener);
+}
 
 // Allows what Vite allows on its own port: localhost, an IP address, or a name in
 // server.allowedHosts (vite.config.ts), where '.example.test' covers subdomains.

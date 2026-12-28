@@ -661,6 +661,25 @@ Then add `isAllowedHost` and the `development-hosts` middleware from
 [the development guide](react-router-dev.md#4-add-the-host-check-and-the-proxy-route) before the
 proxy route.
 
+### Let `dev.ts` finish its shutdown on `SIGTERM`
+
+**Who:** full-stack projects on Node, Bun or Deno, whose `dev.ts` the CLI wrote earlier.
+
+Vite ends the process on `SIGTERM` before your application has stopped. In `dev.ts`, add this line
+before the one that calls `vite.createServer()`, outside any `try`:
+
+```ts
+const ownListeners = new Set(process.listeners('SIGTERM'));
+```
+
+Then remove the listener Vite added, on the line after `viteServer` is set:
+
+```ts
+for (const listener of process.listeners('SIGTERM')) {
+  if (!ownListeners.has(listener)) process.off('SIGTERM', listener);
+}
+```
+
 ### Remove `prerender` from `react-router.config.ts`
 
 **Who:** applications on `@setu-ts/react-router-plugin` whose configuration sets `prerender`.

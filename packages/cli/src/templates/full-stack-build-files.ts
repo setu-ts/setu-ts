@@ -440,7 +440,8 @@ export const FULL_STACK_CHECK_TASK: Readonly<Record<string, string>> = {
 /**
  * The development entry a full-stack project carries on Deno, Node and Bun, run
  * by its start:dev script, and on Deno also by `dev`. One body for all three:
- * it reaches the runtime only through `createRuntimeServices`.
+ * it reaches the runtime through `createRuntimeServices`, and `process` only for
+ * the SIGTERM listener Vite adds.
  *
  * Runs Vite in-process, hands its server build to the SSR plugin through
  * `createApp`'s `ssr` parameter, and proxies Vite's client URLs (all under
@@ -498,7 +499,7 @@ ${LISTEN_ADDRESS}
 // A file module always has a directory; the fallback only satisfies the type.
 const root = import.meta.dirname ?? '.';
 
-let server: vite.ViteDevServer | undefined;
+${OWN_LISTENERS}let server: vite.ViteDevServer | undefined;
 let listening = false;
 try {
   server = await vite.createServer({
@@ -535,7 +536,7 @@ try {
 }
 
 const viteServer = server;
-
+${VITE_SIGNAL}
 ${HOST_RULE}// Re-read on every request, so an edited route is served without a restart.
 const loadServerBuild = async (): Promise<ServerBuild> =>
   (await viteServer.ssrLoadModule('virtual:react-router/server-build')) as ServerBuild;
@@ -618,6 +619,19 @@ const LISTEN_ADDRESS = `// This machine only. DEV_HOST=0.0.0.0 opens the port to
 const hostname = ${runtimeEnvRead('DEV_HOST', '127.0.0.1')};
 `;
 
+/** The line of `dev.ts` that notes the SIGTERM listeners present before Vite adds its own. */
+const OWN_LISTENERS = `const ownListeners = new Set(process.listeners('SIGTERM'));
+`;
+
+/** The lines of `dev.ts` that leave SIGTERM to its own stop listeners. */
+const VITE_SIGNAL = `// Vite answers SIGTERM by exiting the process before the application has stopped.
+// The stop listeners below close both. A SIGTERM listener that a Vite plugin adds
+// while Vite starts is removed too.
+for (const listener of process.listeners('SIGTERM')) {
+  if (!ownListeners.has(listener)) process.off('SIGTERM', listener);
+}
+`;
+
 /** The function of `dev.ts` that applies Vite's `server.allowedHosts` to a host name. */
 const HOST_RULE = `// Allows what Vite allows on its own port: localhost, an IP address, or a name in
 // server.allowedHosts (vite.config.ts), where '.example.test' covers subdomains.
@@ -650,7 +664,7 @@ const HOST_CHECK = `  app.middleware.add(
 
 /** Renders the start the way earlier releases wrote it, to recognise their files. */
 function withEarlierStart(source: string): string {
-  return [LISTEN_ADDRESS, HOST_RULE, HOST_CHECK]
+  return [LISTEN_ADDRESS, OWN_LISTENERS, VITE_SIGNAL, HOST_RULE, HOST_CHECK]
     .reduce((text, part) => text.replace(part, ''), source)
     .replace('app.start({ port, hostname, ', 'app.start({ port, ');
 }

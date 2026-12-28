@@ -483,6 +483,15 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#PENDING) — A project file that takes the parser longer than 5 seconds no longer holds a
   command: `setu check` reports it as `setu.E012`, or `setu.E018` for a page, and commands that plan
   edits from the parsed file, such as `setu sync` and `setu generate`, stop first.
+- **logger-plugin** (#PENDING) — With `transport: 'pino'`, an application whose output nobody reads
+  any more exits when it stops; on Node and Deno it kept running. Lines go through `console.log`, so
+  on Node a slow reader can miss the last ones at exit; an injected `pinoFactory` keeps its own
+  output.
+- **cli** (#PENDING) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop
+  and exits 0; Vite ended the process first. Not breaking: an existing project keeps its file
+  ([upgrade step](docs/upgrading.md#let-devts-finish-its-shutdown-on-sigterm)).
+- **cli** (#PENDING) — The README of a full-stack workspace member explains `DEV_HOST` and
+  `server.allowedHosts`, as a standalone project's does.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in
