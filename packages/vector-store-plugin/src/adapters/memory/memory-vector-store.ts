@@ -15,6 +15,7 @@ import type {
   VectorQuery,
   VectorRecord,
 } from '@setu-ts/common';
+import { memoryChecks } from '../../option-checks.ts';
 
 interface StoredRecord {
   readonly id: string;
@@ -54,9 +55,13 @@ export class MemoryVectorStore implements IVectorStoreAdapter {
   readonly #collections = new Map<string, Map<string, Map<string, StoredRecord>>>();
   readonly #onClose: (() => void | Promise<void>) | undefined;
 
-  /** @param options - Optional shutdown callback */
+  /**
+   * @param options - Optional shutdown callback
+   * @throws {TypeError} When `onClose` is not a function
+   */
   constructor(options: MemoryVectorStoreOptions = {}) {
-    this.#onClose = options.onClose;
+    const { onClose } = memoryChecks.required.object('options', options);
+    this.#onClose = memoryChecks.func('onClose', onClose);
   }
 
   /** @inheritdoc */

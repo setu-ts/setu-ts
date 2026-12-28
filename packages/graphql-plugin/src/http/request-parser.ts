@@ -52,8 +52,21 @@ export function parsePostBody(body: unknown): GraphqlRequestParams {
     throw err;
   }
 
-  // operationName is optional
-  if (obj.operationName !== undefined && typeof obj.operationName !== 'string') {
+  return { query: obj.query, ...parseRequestMembers(obj) };
+}
+
+/** Reads optional GraphQL request fields before the query is resolved.
+ * @since 0.15.0
+ */
+export function parseRequestMembers(
+  obj: Record<string, unknown>,
+): Omit<GraphqlRequestParams, 'query'> {
+  // A null operation name leaves operation selection to GraphQL.
+  if (
+    obj.operationName !== undefined &&
+    obj.operationName !== null &&
+    typeof obj.operationName !== 'string'
+  ) {
     const err = new Error('Operation name must be a string') as ParseError;
     err.code = 'BAD_REQUEST';
     throw err;
@@ -74,9 +87,7 @@ export function parsePostBody(body: unknown): GraphqlRequestParams {
     throw err;
   }
 
-  const result: GraphqlRequestParams = {
-    query: obj.query,
-  };
+  const result: Omit<GraphqlRequestParams, 'query'> = {};
 
   if (typeof obj.operationName === 'string') {
     result.operationName = obj.operationName;
@@ -88,12 +99,8 @@ export function parsePostBody(body: unknown): GraphqlRequestParams {
   }
 
   // Parse extensions (object-or-absent)
-  if (obj.extensions !== undefined) {
-    if (
-      typeof obj.extensions !== 'object' ||
-      obj.extensions === null ||
-      Array.isArray(obj.extensions)
-    ) {
+  if (obj.extensions !== undefined && obj.extensions !== null) {
+    if (typeof obj.extensions !== 'object' || Array.isArray(obj.extensions)) {
       const err = new Error('Extensions must be a JSON object') as ParseError;
       err.code = 'INVALID_EXTENSIONS';
       throw err;
@@ -136,13 +143,13 @@ export function parseGetQuery(query: Record<string, string | string[]>): Graphql
       err.code = 'INVALID_VARIABLES';
       throw err;
     }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    if (parsed !== null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
       const err = new Error('Variables must be a JSON object') as ParseError;
       err.code = 'INVALID_VARIABLES';
       throw err;
     }
     // Pass variables through verbatim (B2)
-    result.variables = parsed as Record<string, unknown>;
+    if (parsed !== null) result.variables = parsed as Record<string, unknown>;
   }
 
   // C6: parse extensions from GET query string so APQ works over GET.
@@ -155,9 +162,12 @@ export function parseGetQuery(query: Record<string, string | string[]>): Graphql
       err.code = 'INVALID_EXTENSIONS';
       throw err;
     }
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      result.extensions = parsed as Record<string, unknown>;
+    if (parsed !== null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+      const err = new Error('Extensions must be a JSON object') as ParseError;
+      err.code = 'INVALID_EXTENSIONS';
+      throw err;
     }
+    if (parsed !== null) result.extensions = parsed as Record<string, unknown>;
   }
 
   return result;

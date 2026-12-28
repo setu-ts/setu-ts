@@ -1,11 +1,12 @@
 /**
- * FileAuditStorage — persists audit entries as JSONL via `runtime.fs`. Uses
- * read-modify-write (no native append primitive on `IFileSystem`).
+ * FileAuditStorage — persists audit entries as JSONL via `runtime.fs`.
  *
  * Node/Deno/Bun only; throws at construction when `fs` is absent (Workers/edge).
  *
  * @module
  */
+import { isMissingFileError } from '@setu-ts/common';
+import { checks, readAuditQuery, readAuditPath } from '../options.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import type { AuditQuery, IAuditStorage, StoredAuditEntry } from '../interfaces/index.ts';
 import { freezeAuditRecord, matchAuditQuery, orderAndLimit } from './audit-record.ts';
@@ -22,16 +23,40 @@ function parentDir(path: string): string | undefined {
   return path.slice(0, idx);
 }
 
+/** What every store in this process that writes the same file shares. */
+interface FileWriteState {
+  tail: Promise<void>;
+  /** Whether the next native append looks at the last byte of the file first. */
+  checkEnd: boolean;
+}
+
+const fileStates = new WeakMap<IFileSystem, Map<string, FileWriteState>>();
+
+function stateFor(fs: IFileSystem, path: string): FileWriteState {
+  let paths = fileStates.get(fs);
+  if (paths === undefined) {
+    paths = new Map();
+    fileStates.set(fs, paths);
+  }
+  let state = paths.get(path);
+  if (state === undefined) {
+    state = { tail: Promise.resolve(), checkEnd: true };
+    paths.set(path, state);
+  }
+  return state;
+}
+
 /**
- * File-backed audit storage. Writes JSONL to `path` via `runtime.fs`.
+ * File-backed audit storage. Writes JSONL to `path` via `runtime.fs`. Use one
+ * writing process per file: the store puts its own appends in order, not those
+ * of another process.
  *
- * At construction, when `fs` is absent, throws the documented error. Uses
- * read-modify-write (read the whole file, append a line, write back).
+ * At construction, when `fs` is absent, throws the documented error.
  */
 export class FileAuditStorage implements IAuditStorage {
   private readonly fs: IFileSystem;
   private readonly path: string;
-  private _lock: Promise<void> = Promise.resolve();
+  private readonly file: FileWriteState;
   private _dirEnsured = false;
   /**
    * Whether the MOST RECENT append failed. Read by {@linkcode isHealthy}, and
@@ -52,25 +77,27 @@ export class FileAuditStorage implements IAuditStorage {
     if (!options?.fs) {
       throw new Error('FileAuditStorage requires runtime.fs which is absent on edge platforms');
     }
+    options = checks.required.object('options', options);
     this.fs = options.fs;
-    this.path = options.path ?? './audit.log';
+    this.path = readAuditPath(options.path) ?? './audit.log';
+    this.file = stateFor(this.fs, this.path);
   }
 
   /**
-   * Read-modify-write with serialized in-process appends via `_lock`.
-   * Cross-process file contention is inherent to the OS file and not solved here.
+   * Serializes in-process appends through the file write queue.
    */
   async append(entry: StoredAuditEntry): Promise<void> {
     const entryCopy = structuredClone(entry);
-    const next = this._lock.then(() => this.readModifyWrite(entryCopy));
+    const next = this.file.tail.then(() => this.writeEntry(entryCopy));
     // The chain always resets to fulfilled so a single failure never bricks future writes,
     // and records the outcome on the way through so `isHealthy` can report it:
-    this._lock = next.then(
+    this.file.tail = next.then(
       () => {
         this._lastAppendFailed = false;
       },
       () => {
         this._lastAppendFailed = true;
+        this.file.checkEnd = true;
       },
     );
     await next; // still propagates THIS append's error to its caller
@@ -80,7 +107,7 @@ export class FileAuditStorage implements IAuditStorage {
    * Creates the target file's parent directory (recursively) on first write, so
    * a configured `path` in a not-yet-existing directory does not fail with
    * ENOENT. Idempotent: runs once per instance (guarded by `_dirEnsured`), and
-   * is serialized by the `_lock` chain so there is no race on the flag.
+   * is serialized by the file write queue so there is no race on the flag.
    */
   private async ensureDir(): Promise<void> {
     if (this._dirEnsured) return;
@@ -91,30 +118,43 @@ export class FileAuditStorage implements IAuditStorage {
     this._dirEnsured = true;
   }
 
-  private async readModifyWrite(entry: StoredAuditEntry): Promise<void> {
-    await this.ensureDir();
-    let content = '';
-    try {
-      const buf = await this.fs.readFile(this.path);
-      content = new TextDecoder().decode(buf);
-    } catch {
-      // File doesn't exist yet; treat as empty.
-    }
+  private async writeEntry(entry: StoredAuditEntry): Promise<void> {
     const line = JSON.stringify(entry) + '\n';
-    const updated =
-      content.length === 0 || content.endsWith('\n') ? content + line : content + '\n' + line;
-    await this.fs.writeFile(this.path, new TextEncoder().encode(updated));
+    if (this.fs.appendFile !== undefined) {
+      await this.ensureDir();
+      const prefix = this.file.checkEnd ? await this.nativeAppendPrefix() : '';
+      await this.fs.appendFile(this.path, new TextEncoder().encode(prefix + line));
+      this.file.checkEnd = false;
+    } else {
+      const content = await this.readContent();
+      await this.ensureDir();
+      const separator = content.length === 0 || content.endsWith('\n') ? '' : '\n';
+      await this.fs.writeFile(this.path, new TextEncoder().encode(content + separator + line));
+    }
+  }
+
+  private async nativeAppendPrefix(): Promise<string> {
+    try {
+      const bytes = await this.fs.readFile(this.path);
+      return bytes.length === 0 || bytes[bytes.length - 1] === 10 ? '' : '\n';
+    } catch (error) {
+      return isMissingFileError(error) ? '' : '\n';
+    }
+  }
+
+  private async readContent(): Promise<string> {
+    try {
+      return new TextDecoder().decode(await this.fs.readFile(this.path));
+    } catch (error) {
+      if (isMissingFileError(error)) return '';
+      throw error;
+    }
   }
 
   /** Reads and filters lines via {@linkcode matchAuditQuery}. */
   async query(criteria?: AuditQuery): Promise<StoredAuditEntry[]> {
-    let content: string;
-    try {
-      const buf = await this.fs.readFile(this.path);
-      content = new TextDecoder().decode(buf);
-    } catch {
-      return [];
-    }
+    criteria = readAuditQuery(criteria);
+    const content = await this.readContent();
     const lines = content.split('\n').filter((l) => l.trim().length > 0);
     // Guard per-line JSON parse so one malformed line doesn't break query().
     const entries: StoredAuditEntry[] = [];
@@ -182,6 +222,6 @@ export class FileAuditStorage implements IAuditStorage {
 
   /** Awaits the serialized write chain so no in-flight append is lost on close. */
   close(): Promise<void> {
-    return this._lock;
+    return this.file.tail;
   }
 }

@@ -125,3 +125,9 @@ describe('assertFieldKeyIds', () => {
     expect(() => assertFieldKeyIds('a', ['a'.repeat(33)], 'f')).toThrow(RangeError);
   });
 });
+
+it('requires key IDs to be a list', () => {
+  expect(() => assertFieldKeyIds('v1', 'v1' as unknown as readonly string[], 'fieldKeys')).toThrow(
+    /fieldKeys.keys.*list/,
+  );
+});

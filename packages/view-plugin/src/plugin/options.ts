@@ -21,7 +21,11 @@ import type { IViewEngine } from '@setu-ts/common';
  * - `'custom'`: requires {@linkcode ViewPluginCustom.view}; the supplied
  *   engine is registered verbatim — this is how a by-name engine (Handlebars,
  *   Eta) participates: it adapts each compiled template to a
- *   `(props) => string` function, which is already a `Component<P>`.
+ *   `(props) => string` function, which is already a `Component<P>`. The
+ *   engine's `render` must be a function.
+ *
+ * `engine` is one of those three words. Left out, it is `'hono-jsx'`; any
+ * other value is refused when `ViewPlugin()` is called.
  *
  * There is deliberately no plugin-level `layout` option: such an option
  * would wrap EVERY render — including the fragments and partial responses

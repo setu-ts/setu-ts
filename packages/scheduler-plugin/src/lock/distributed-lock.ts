@@ -55,12 +55,15 @@ export interface LockTimeouts {
 export function resolveLockTimeouts(options: DistributedLockOptions | undefined): LockTimeouts {
   const acquireTimeoutMs = checkLockTimeout(
     'distributedLock.acquireTimeoutMs',
-    options?.acquireTimeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS,
+    options?.acquireTimeoutMs === undefined ? DEFAULT_ACQUIRE_TIMEOUT_MS : options.acquireTimeoutMs,
   );
   const commandTimeoutMs = checkLockTimeout(
     'distributedLock.commandTimeoutMs',
-    options?.commandTimeoutMs ??
-      (acquireTimeoutMs === 0 ? DEFAULT_REDIS_COMMAND_TIMEOUT_MS : acquireTimeoutMs),
+    options?.commandTimeoutMs === undefined
+      ? acquireTimeoutMs === 0
+        ? DEFAULT_REDIS_COMMAND_TIMEOUT_MS
+        : acquireTimeoutMs
+      : options.commandTimeoutMs,
   );
   if (acquireTimeoutMs !== 0 && commandTimeoutMs > acquireTimeoutMs) {
     throw new RangeError(
@@ -75,24 +78,26 @@ export function resolveLockTimeouts(options: DistributedLockOptions | undefined)
  * Resolves a distributed lock implementation based on plugin options.
  *
  * Priority: injected `lock` > `storage: 'redis'` > `MemoryLock` (default).
+ * `enabled: false` always gives a `MemoryLock`.
  *
  * @param options - Plugin options containing lock configuration
  * @param runtime - Runtime services (needed for MemoryLock clock)
  * @param connectionErrorReporter - Receives the connection errors of the Redis
  *   lock's client, also of an injected one; unused for an injected lock and for
  *   `MemoryLock`
+ * @param reportWarning - Reports a failed graceful close. @since 0.15.0
  * @returns The resolved lock implementation
- * @throws {Error} If `distributedLock.storage` is not `'redis'` and no lock is injected
  */
 export async function resolveLock(
   options: SchedulerPluginOptions | undefined,
   runtime: IRuntimeServices,
   connectionErrorReporter?: ConnectionErrorReporter,
+  reportWarning?: (message: string) => void,
 ): Promise<IDistributedLock> {
   const distOpts = options?.distributedLock;
 
-  // Injected custom lock takes priority
-  if (distOpts?.lock !== undefined) {
+  // Injected custom lock takes priority, unless the shared lock is switched off
+  if (distOpts?.lock !== undefined && distOpts.enabled !== false) {
     return distOpts.lock;
   }
 
@@ -100,7 +105,9 @@ export async function resolveLock(
   if (distOpts?.enabled && distOpts.storage === 'redis') {
     return new RedisLock({
       url: distOpts.url ?? 'redis://localhost:6379',
-      commandTimeoutMs: resolveLockTimeouts(distOpts).commandTimeoutMs,
+      runtime,
+      ...resolveLockTimeouts(distOpts),
+      ...(reportWarning === undefined ? {} : { reportWarning }),
       ...(distOpts.client !== undefined
         ? { client: distOpts.client as import('../interfaces/index.ts').IRedisLockClient }
         : {}),

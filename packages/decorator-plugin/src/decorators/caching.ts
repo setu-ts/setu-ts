@@ -34,7 +34,7 @@
 import '../metadata/symbol-metadata.ts';
 
 import type { GetOrSetOptions, ICacheService } from '@setu-ts/common';
-import { CAPABILITIES, createCapabilityToken, serializeError } from '@setu-ts/common';
+import { CAPABILITIES, createCapabilityToken, serializeError, optionChecks } from '@setu-ts/common';
 
 import { labelOf, rejectably, requireBinding } from '../metadata/method-binding.ts';
 import type {
@@ -43,6 +43,8 @@ import type {
 } from '../metadata/method-binding.ts';
 import { defer } from '../metadata/pending.ts';
 import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
+
+const checks = optionChecks('decorator-plugin');
 
 /**
  * Options for {@linkcode Cacheable}. The type parameter is the decorated
@@ -211,6 +213,8 @@ function cacheKeyOf<A extends unknown[]>(
 export function Cacheable<A extends unknown[]>(
   options: CacheableOptions<A>,
 ): CacheableMethodDecorator<A> {
+  checks.required.object('options', options);
+  checks.text('cache', options.cache);
   const token =
     options.cache === undefined
       ? CAPABILITIES.CACHE
@@ -296,6 +300,9 @@ export function Cacheable<A extends unknown[]>(
 export function CacheEvict<A extends unknown[]>(
   options: CacheEvictOptions<A>,
 ): CacheEvictMethodDecorator<A> {
+  checks.required.object('options', options);
+  checks.text('cache', options.cache);
+  checks.boolean('allEntries', options.allEntries);
   const token =
     options.cache === undefined
       ? CAPABILITIES.CACHE

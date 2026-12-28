@@ -9,7 +9,7 @@
  * @module
  */
 import type { ValidationIssue } from '@setu-ts/common';
-import type { FormatValidationErrors, ValidationErrorFormatter } from './error-formatter.ts';
+import type { FormatValidationErrors, BuiltInErrorFormatter } from './error-formatter.ts';
 
 /**
  * Framework-standard validation error formatter.
@@ -26,7 +26,7 @@ import type { FormatValidationErrors, ValidationErrorFormatter } from './error-f
  * @param issues - The validation issues to format
  * @returns The default formatted error body
  */
-export const defaultFormatter: ValidationErrorFormatter = (
+export const defaultFormatter: BuiltInErrorFormatter = (
   issues: readonly ValidationIssue[],
 ): FormatValidationErrors => {
   return {
@@ -59,7 +59,7 @@ export const defaultFormatter: ValidationErrorFormatter = (
  * @param issues - The validation issues to format
  * @returns The compatibility-formatted error body
  */
-export const nestjsFormatter: ValidationErrorFormatter = (
+export const nestjsFormatter: BuiltInErrorFormatter = (
   issues: readonly ValidationIssue[],
 ): FormatValidationErrors => {
   return {

@@ -18,6 +18,7 @@ import type {
   LaunchDarklyContext,
 } from './launchdarkly-module.ts';
 import { adaptLaunchDarklyModule, loadLaunchDarklyModule } from './launchdarkly-module.ts';
+import { readLaunchDarklyConfig } from '../option-values.ts';
 
 /** The key LaunchDarkly evaluates for a context carrying no `userId`. */
 const ANONYMOUS_KEY = '__anonymous__';
@@ -232,6 +233,9 @@ export class LaunchDarklyProvider implements FlagProvider {
   readonly type = 'launchdarkly' as const;
 
   readonly #config: LaunchDarklyProviderConfig;
+  /** The checked SDK key and SDK options of the configuration. */
+  readonly #sdkKey: string | undefined;
+  readonly #ldOptions: Readonly<Record<string, unknown>> | undefined;
   readonly #logger: ILogger | undefined;
   readonly #fallbackValue: boolean;
   readonly #maxCachedContexts: number;
@@ -282,12 +286,19 @@ export class LaunchDarklyProvider implements FlagProvider {
    * refills in flight
    * @throws {RangeError} When maxCachedContexts is not a positive integer, or
    * `initTimeoutSeconds` is not a finite number in `(0, 2147483]`
+   * @throws {TypeError} When `sdkKey` is not clean text and no client is
+   * injected, `fallbackValue` is not a boolean, or `ldOptions` is not an object
    */
   constructor(config: LaunchDarklyProviderConfig, logger?: ILogger, maxCachedContexts = 10_000) {
     if (!Number.isInteger(maxCachedContexts) || maxCachedContexts <= 0) {
       throw new RangeError('feature-flags: maxCachedContexts must be a positive integer');
     }
-    const initTimeoutSeconds = config.initTimeoutSeconds ?? DEFAULT_INIT_TIMEOUT_SECONDS;
+    const checked = readLaunchDarklyConfig(config);
+    // Only an absent option takes the default: `null` reaches the check below.
+    const initTimeoutSeconds =
+      config.initTimeoutSeconds === undefined
+        ? DEFAULT_INIT_TIMEOUT_SECONDS
+        : config.initTimeoutSeconds;
     // No zero: LaunchDarkly reads `timeout: 0` as "do not wait" and the
     // deadline below reads 0 as "unbounded", which mean opposite things.
     if (
@@ -301,8 +312,10 @@ export class LaunchDarklyProvider implements FlagProvider {
     }
     this.#initTimeoutSeconds = initTimeoutSeconds;
     this.#config = config;
+    this.#sdkKey = checked.sdkKey;
+    this.#ldOptions = checked.ldOptions;
     this.#logger = logger;
-    this.#fallbackValue = config.fallbackValue ?? false;
+    this.#fallbackValue = checked.fallbackValue;
     this.#maxCachedContexts = maxCachedContexts;
   }
 
@@ -531,7 +544,7 @@ export class LaunchDarklyProvider implements FlagProvider {
 
   /** Builds a client from the injected or lazily-imported module. */
   async #buildClient(): Promise<ILaunchDarklyClient> {
-    const { sdkKey } = this.#config;
+    const sdkKey = this.#sdkKey;
     if (sdkKey === undefined || sdkKey === '') {
       throw new Error(
         "feature-flags: the 'launchdarkly' provider requires options.sdkKey " +
@@ -542,7 +555,7 @@ export class LaunchDarklyProvider implements FlagProvider {
       this.#config.module === undefined
         ? await loadLaunchDarklyModule()
         : adaptLaunchDarklyModule(this.#config.module);
-    return module.init(sdkKey, this.#config.ldOptions);
+    return module.init(sdkKey, this.#ldOptions);
   }
 
   /**

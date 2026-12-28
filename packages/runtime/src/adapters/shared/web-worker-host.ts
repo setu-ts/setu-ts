@@ -10,7 +10,10 @@
  * @module
  */
 
+import { optionChecks } from '@setu-ts/common';
 import type { IWorkerHandle, IWorkerHost } from '@setu-ts/common';
+
+const checks = optionChecks('runtime');
 
 /**
  * Minimal shape of a web `Worker` instance as used by this host.
@@ -112,13 +115,15 @@ function normalizeErrorEvent(event: unknown): Error {
  * {@linkcode WebWorkerHostOptions.exitEventName}
  * @returns A worker host; its `spawn` throws when the runtime has no `Worker`
  * constructor
+ * @throws {TypeError} When `exitEventName` is not text
  * @since 0.1.0
  */
 export function createWebWorkerHost(
   globals: WebWorkerGlobals = readWebWorkerGlobals(),
   options: WebWorkerHostOptions = {},
 ): IWorkerHost {
-  const exitEventName = options.exitEventName;
+  checks.object('options', options);
+  const exitEventName = checks.text('exitEventName', options.exitEventName);
   return {
     spawn(specifier: string): IWorkerHandle {
       const WorkerCtor = globals.Worker;

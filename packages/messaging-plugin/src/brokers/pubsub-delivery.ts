@@ -11,7 +11,7 @@ import { withDeadline } from '@setu-ts/common';
 import { PublishTimeoutError } from '../errors.ts';
 import { type BatchAccumulator, createBatchAccumulator } from './batch-accumulator.ts';
 import type { ResolvedConsumerRetry } from './consumer-retry.ts';
-import { isFinalFailure, UnreadableMessageError } from './failure-policy.ts';
+import { sharedVerdict, UnreadableMessageError } from './failure-policy.ts';
 import { HandlerDrain } from './handler-drain.ts';
 import type { IPubSubTransport } from './pubsub-broker.ts';
 import type { PubSubOrdering } from './pubsub-ordering.ts';
@@ -238,7 +238,7 @@ export class PubSubDeliveries {
     } catch (error) {
       if (!this.#unsettled.has(message)) return true;
       this.#options.write(this.#options.describeFailure(error));
-      return await this.#fail(message, error);
+      return await this.#fail(message, this.#verdictOn(error));
     } finally {
       this.#started.delete(message);
     }
@@ -258,7 +258,7 @@ export class PubSubDeliveries {
           items.push(this.#read(message));
           readable.push(message);
         } catch (error) {
-          await this.#failQuietly(message, error);
+          await this.#failQuietly(message, this.#verdictOn(error));
         }
       }
       if (!readable.some((message) => this.#unsettled.has(message))) return;
@@ -267,7 +267,8 @@ export class PubSubDeliveries {
       } catch (error) {
         if (!readable.some((message) => this.#unsettled.has(message))) return;
         this.#options.write(this.#options.describeFailure(error));
-        for (const message of readable) await this.#failQuietly(message, error);
+        const verdict = this.#verdictOn(error);
+        for (const message of readable) await this.#failQuietly(message, verdict);
         return;
       }
       for (const message of readable) this.#settleQuietly(message, 'ack');
@@ -295,12 +296,19 @@ export class PubSubDeliveries {
     };
   }
 
+  /** Whether a failure is final; `isRetryable` is asked once. */
+  #verdictOn(error: unknown): () => Promise<boolean> {
+    const { policy, write } = this.#options;
+    if (policy?.retry !== true) return () => Promise.resolve(false);
+    return sharedVerdict(error, policy, () => write('Pub/Sub retry classifier failed'));
+  }
+
   /** Gives a failed message back, or stores its copy and acknowledges it. */
-  async #fail(message: PubSubMessage, error: unknown): Promise<boolean> {
-    const { policy, deadLetterTopic, write } = this.#options;
-    const final =
-      policy?.retry === true &&
-      isFinalFailure(error, policy, () => write('Pub/Sub retry classifier failed'));
+  async #fail(message: PubSubMessage, verdict: () => Promise<boolean>): Promise<boolean> {
+    const { deadLetterTopic } = this.#options;
+    const final = await verdict();
+    // It may have been given back while `isRetryable` was still answering.
+    if (!this.#unsettled.has(message)) return false;
     if (!final || deadLetterTopic === undefined) {
       this.#settle(message, 'nack');
       return false;
@@ -331,10 +339,10 @@ export class PubSubDeliveries {
     return true;
   }
 
-  async #failQuietly(message: PubSubMessage, error: unknown): Promise<void> {
+  async #failQuietly(message: PubSubMessage, verdict: () => Promise<boolean>): Promise<void> {
     if (!this.#unsettled.has(message)) return;
     try {
-      await this.#fail(message, error);
+      await this.#fail(message, verdict);
     } catch {
       this.#reportSettlement();
     }

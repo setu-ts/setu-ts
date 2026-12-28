@@ -104,13 +104,14 @@ describe('RedisQueue atomic transitions (eval present)', () => {
       'queue:email:rate',
       'queue:email:rate:config',
       'queue:email:record:',
+      // ARGV: limit, visibilityTimeoutMs, limiterActive, limiterMax,
+      // limiterDurationMs, recordsEnabled — no nowMs, the script reads the
+      // server's TIME itself.
       10,
       30000,
-      100,
       '0',
       0,
       0,
-      // ARGV[7]: the records flag — records are kept by default.
       '1',
     ]);
     await queue.disconnect();
@@ -192,7 +193,7 @@ describe('RedisQueue atomic transitions (eval present)', () => {
 
     expect(client.evals.at(-1)!.at(-5)).toEqual('1');
     expect(await client.hget('queue:email:jobs', 'j1')).toBeNull();
-    expect(await client.hget('queue:email:dead:jobs', 'j1')).not.toBeNull();
+    expect(await client.hget('queue:email:dead-jobs', 'j1')).not.toBeNull();
     expect(client.calls.some((c) => c.method === 'expire')).toBe(true);
     await queue.disconnect();
   });

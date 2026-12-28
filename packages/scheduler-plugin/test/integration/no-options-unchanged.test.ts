@@ -1,8 +1,8 @@
 /**
  * No-options-unchanged (M86 §3.9) — with no behaviours configured, the
  * dispatch is byte-identical to the pre-chain behaviour: the handler is
- * invoked with the identical job object (the registered payload reference,
- * uncloned), and no promise mediation sits between the executor and the
+ * invoked directly, with its own copy of the payload, and no promise mediation
+ * sits between the executor and the
  * handler — the handler's own return value is what the dispatch hands back,
  * and a synchronous handler completes within the call itself.
  *
@@ -26,7 +26,13 @@ const ONE_FIRE_MS = 200;
 
 /** A job-shaped constant for the dispatch-seam tests. */
 function job(): ScheduledJob {
-  return { id: 'job-1', name: 'tick', data: undefined, attempts: 1 };
+  return {
+    id: 'job-1',
+    name: 'tick',
+    data: undefined,
+    attempts: 1,
+    signal: new AbortController().signal,
+  };
 }
 
 /** Builds a minimal plugin context around the given runtime. */
@@ -51,7 +57,7 @@ function createCtx(runtime: FakeRuntime): {
 }
 
 describe('Scheduler zero-configuration dispatch is unchanged (M86 §3.9)', () => {
-  it('hands the handler the identical job object — the registered payload reference, uncloned', async () => {
+  it('hands the handler a copy of the registered payload', async () => {
     const runtime = new FakeRuntime();
     const { ctx, registered } = createCtx(runtime);
     await SchedulerPlugin().register(ctx);
@@ -73,14 +79,14 @@ describe('Scheduler zero-configuration dispatch is unchanged (M86 §3.9)', () =>
     expect(seen).toHaveLength(1);
     expect(seen[0]?.id).toBeTruthy();
     expect(seen[0]?.name).toBe('send-email');
-    // The IDENTICAL payload reference — no cloning, no envelope in between.
-    expect(seen[0]?.data).toBe(payload);
+    expect(seen[0]?.data).toEqual(payload);
     expect(seen[0]?.attempts).toBe(1);
 
     // Recurring: exactly one fire per interval, nothing else changed.
     await runtime.advance(ONE_FIRE_MS);
     expect(seen).toHaveLength(2);
-    expect(seen[1]?.data).toBe(payload);
+    expect(seen[1]?.data).toEqual(payload);
+    expect(seen[1]?.data).not.toBe(seen[0]?.data);
   });
 
   it('an explicitly empty behaviors arm dispatches identically', async () => {

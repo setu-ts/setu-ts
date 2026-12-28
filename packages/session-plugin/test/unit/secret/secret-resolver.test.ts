@@ -8,7 +8,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, SecretNotFoundError } from '@setu-ts/common';
 import type { ISecretManager } from '@setu-ts/common';
 
 import { SessionSecretMissingError } from '../../../src/errors.ts';
@@ -24,7 +24,7 @@ function manager(values: Record<string, string | Error>): ISecretManager {
     get: (name: string) => {
       const value = values[name];
       if (value === undefined) {
-        return Promise.reject(new Error(`no secret '${name}'`));
+        return Promise.reject(new SecretNotFoundError(name));
       }
       if (value instanceof Error) {
         return Promise.reject(value);
@@ -83,6 +83,16 @@ describe('resolveSecrets', () => {
     expect(secrets).toEqual([LONG, OTHER]);
   });
 
+  it('preserves white space in explicit string and list secrets', async () => {
+    const spaced = ` ${LONG} `;
+    const deps = { services: new FakeRegistry(), env: {} };
+    await expect(resolveSecrets({ secret: spaced }, deps)).resolves.toEqual([spaced]);
+    await expect(resolveSecrets({ secret: [spaced, OTHER] }, deps)).resolves.toEqual([
+      spaced,
+      OTHER,
+    ]);
+  });
+
   it('reads from the secrets manager when no explicit secret is given', async () => {
     const registry = new FakeRegistry();
     registry.register(CAPABILITIES.SECRETS, manager({ SESSION_SECRET: LONG }));
@@ -105,11 +115,10 @@ describe('resolveSecrets', () => {
     expect(secrets).toEqual([LONG]);
   });
 
-  it('falls back to the environment when the manager THROWS', async () => {
+  it('falls back to the environment when the manager reports a missing secret', async () => {
     const registry = new FakeRegistry();
     registry.register(CAPABILITIES.SECRETS, manager({}));
 
-    // The branch that makes a dev machine work against a production provider.
     const secrets = await resolveSecrets(
       {},
       {
@@ -120,18 +129,13 @@ describe('resolveSecrets', () => {
     expect(secrets).toEqual([LONG]);
   });
 
-  it('falls back to the environment when the manager returns an empty string', async () => {
+  it('requires a non-empty value from the secrets manager', async () => {
     const registry = new FakeRegistry();
     registry.register(CAPABILITIES.SECRETS, manager({ SESSION_SECRET: '' }));
 
-    const secrets = await resolveSecrets(
-      {},
-      {
-        services: registry,
-        env: { SESSION_SECRET: LONG },
-      },
-    );
-    expect(secrets).toEqual([LONG]);
+    await expect(
+      resolveSecrets({}, { services: registry, env: { SESSION_SECRET: LONG } }),
+    ).rejects.toThrow("The store gave no text for session secret 'SESSION_SECRET'");
   });
 
   it('reads the environment when no secrets capability is registered', async () => {

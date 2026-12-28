@@ -35,12 +35,12 @@ describe('createStaticHandler', () => {
       realPath: (path: string) => Promise.resolve(path),
       readFile: (path: string) => {
         const data = fs.files.get(path);
-        if (!data) throw new Error('ENOENT');
+        if (!data) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         return Promise.resolve(data);
       },
       stat: (path: string) => {
         const stat = fs.stats.get(path);
-        if (!stat) throw new Error('ENOENT');
+        if (!stat) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
         return Promise.resolve(stat);
       },
       writeFile: (path: string, data: Uint8Array) => {
@@ -474,7 +474,7 @@ describe('createStaticHandler', () => {
     const handler = createStaticHandler({
       fs: {
         ...fs,
-        realPath: () => Promise.reject(new Error('ENOENT')),
+        realPath: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
       },
       root: '/root',
       urlPrefix: '/',

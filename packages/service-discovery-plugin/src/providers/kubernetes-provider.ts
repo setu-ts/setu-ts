@@ -6,6 +6,7 @@
 import { withDeadline, resolveProbeTiming } from '@setu-ts/common';
 import type { IRuntimeServices, ServiceInstance, Unsubscribe } from '@setu-ts/common';
 import type { DiscoveryProvider, IDiscoveryHttp } from '../interfaces/index.ts';
+import { checks, readKubernetesOptions } from '../option-checks.ts';
 import { DiscoveryUnavailableError } from '../errors.ts';
 import { headerSafeToken } from '../http/header-token.ts';
 import { watchKubernetesService } from './kubernetes-watch.ts';
@@ -81,7 +82,15 @@ export class KubernetesProvider implements DiscoveryProvider {
    * @param runtime - Supplies the monotonic clock, timers, and `fs`
    */
   constructor(options: KubernetesProviderOptions, http: IDiscoveryHttp, runtime: IRuntimeServices) {
-    this.#options = options;
+    const checked = readKubernetesOptions(options);
+    const apiServer = checks.required.text('apiServer', checked.apiServer);
+    this.#options = {
+      namespace: checked.namespace,
+      apiServer,
+      ...(checked.token === undefined ? {} : { token: checked.token }),
+      ...(checked.portName === undefined ? {} : { portName: checked.portName }),
+      ...(checked.secure === undefined ? {} : { secure: checked.secure }),
+    };
     this.#http = http;
     this.#runtime = runtime;
   }
@@ -165,18 +174,27 @@ export class KubernetesProvider implements DiscoveryProvider {
    * @param body - The parsed list response
    * @param serviceName - The service the slices belong to
    * @returns The mapped instances
-   * @throws {DiscoveryUnavailableError} If several ports exist and none was named
+   * @throws {DiscoveryUnavailableError} If several ports exist and none was named,
+   *   or if `portName` is set, no slice has that port, and some slice declares a port
    */
   mapSlices(body: unknown, serviceName: string): readonly ServiceInstance[] {
     const list = body as SliceList;
     const items = list.items ?? [];
     const instances: ServiceInstance[] = [];
+    const declaredNames: string[] = [];
+    let foundNamedPort = false;
 
     for (const slice of items) {
+      for (const entry of slice.ports ?? []) {
+        if (entry.port === undefined) continue;
+        const name = entry.name || '<unnamed>';
+        if (!declaredNames.includes(name)) declaredNames.push(name);
+      }
       const port = this.#selectPort(slice.ports ?? [], serviceName);
       if (port === null) {
         continue;
       }
+      if (this.#options.portName !== undefined) foundNamedPort = true;
       for (const endpoint of slice.endpoints ?? []) {
         // The API reference states `conditions.ready` nil means TRUE, so
         // treating `undefined` as not-ready would silently discard every
@@ -194,6 +212,12 @@ export class KubernetesProvider implements DiscoveryProvider {
           });
         }
       }
+    }
+    if (this.#options.portName !== undefined && !foundNamedPort && declaredNames.length > 0) {
+      throw new DiscoveryUnavailableError(
+        `Service '${serviceName}' has no port named '${this.#options.portName}'; ` +
+          `its ports are: ${declaredNames.join(', ')}.`,
+      );
     }
     return instances;
   }
@@ -272,7 +296,8 @@ export class KubernetesProvider implements DiscoveryProvider {
   /**
    * Chooses the port, refusing to guess when several exist.
    *
-   * @returns The port, or `null` when the slice declares none
+   * @returns The port, or `null` when the slice declares none or, with
+   *   `portName` set, does not declare that port
    * @throws {DiscoveryUnavailableError} If several exist and none was named
    */
   #selectPort(ports: readonly SlicePort[], serviceName: string): number | null {
@@ -289,7 +314,7 @@ export class KubernetesProvider implements DiscoveryProvider {
     if (declared.length === 1) {
       return declared[0].port;
     }
-    const names = declared.map((entry) => entry.name ?? '<unnamed>').join(', ');
+    const names = declared.map((entry) => entry.name || '<unnamed>').join(', ');
     throw new DiscoveryUnavailableError(
       `Service '${serviceName}' exposes several ports (${names}); ` +
         "set the 'portName' option to choose one.",

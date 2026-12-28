@@ -1,3 +1,8 @@
+import {
+  acceptedCronExpressions,
+  cronRunSequences,
+  refusedCronExpressions,
+} from '../../../common/test/fixtures/cron-expressions.ts';
 import { describe, expect, it } from 'vitest';
 import { cronNextMs } from '../../src/scheduler/cron-calculator.ts';
 
@@ -96,4 +101,35 @@ describe('cronNextMs', () => {
     // Should fire on 15th OR Monday
     expect(next).toBeGreaterThan(baseTime);
   });
+});
+
+it.each(acceptedCronExpressions)('accepts every matching minute of %s', (expression, minutes) => {
+  let current = Date.parse('2025-12-31T23:59:00Z');
+  const actual: number[] = [];
+  for (
+    current = cronNextMs(expression, current);
+    new Date(current).getUTCHours() === 0;
+    current = cronNextMs(expression, current)
+  ) {
+    actual.push(new Date(current).getUTCMinutes());
+  }
+  expect(actual).toEqual(minutes);
+});
+
+it.each(refusedCronExpressions)('refuses unsupported field forms in %s', (expression, field) => {
+  const expected =
+    field === 'expression'
+      ? /^Cron expression must have five fields: minute, hour, day of month, month, day of week\.$/
+      : new RegExp(
+          `^Cron ${field} must be a comma-separated list of \\*, numbers, ranges, \\*/step or range/step within \\d+–\\d+, with ascending ranges and positive steps\\.$`,
+        );
+  expect(() => cronNextMs(expression, Date.UTC(2026, 0, 1))).toThrow(expected);
+});
+
+it.each(cronRunSequences)('runs %s in clock order after %s', (expression, start, runs) => {
+  let current = Date.parse(start);
+  for (const run of runs) {
+    current = cronNextMs(expression, current);
+    expect(current).toBe(Date.parse(run));
+  }
 });

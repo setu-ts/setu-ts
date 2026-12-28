@@ -14,8 +14,9 @@ import type {
   QueueProcessorOutcome,
   QueueSettlementState,
 } from '@setu-ts/common';
-import { composeBehaviorChain, QueueShutdownError } from '@setu-ts/common';
+import { composeBehaviorChain, isAbortRejection } from '@setu-ts/common';
 import type { StoredJob } from '../interfaces/index.ts';
+import { roundWaitMs } from '../options.ts';
 import { computeBackoffMs } from '../retry/retry-strategy.ts';
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { AttemptTimeout } from './job-timeout.ts';
@@ -38,6 +39,7 @@ interface JobRunnerAdapter {
     availableAtMs: number,
     attempts: number,
     claimToken: string,
+    waitMs?: number,
   ): Promise<void>;
   deadLetter(
     name: string,
@@ -206,8 +208,10 @@ function inertAbortSignal(): AbortSignal {
  * acknowledgement and the record write).
  * On failure with attempts < maxAttempts: calls `requeue` with backoff.
  * On failure at maxAttempts: calls `deadLetter` after `onFailed`.
- * On a rejection with the drain's `QueueShutdownError` (plan M149 R4):
- * requeues at once WITHOUT spending an attempt and WITHOUT `onFailed`.
+ * On a rejection that answers the drain's abort — the attempt's signal was
+ * aborted by the drain, and the rejection is its reason, a wrapped one, or
+ * the platform's `AbortError` — requeues at once WITHOUT spending an attempt
+ * and WITHOUT `onFailed`.
  * At the timeout deadline: settles the attempt as failed with the deadline's
  * `JobTimeoutError` through the normal path at once, while the processor's
  * promise keeps running detached — its late settle runs nothing (plan M149
@@ -254,23 +258,26 @@ export async function runJob<T>(
   try {
     resolved = await invokeProcessor(processor, job, hooks);
   } catch (error) {
-    // The drain's abort reason requeues WITHOUT spending an attempt and
-    // WITHOUT `onFailed` (plan M149 R4): the job never got its chance.
-    // `instanceof` can throw (a revoked proxy); a value whose identity cannot
-    // be read is a normal failure, not a shutdown.
-    const shutdown: boolean = isShutdownRejection(error);
-    if (shutdown) {
+    // A rejection that answers the drain's abort requeues WITHOUT spending an
+    // attempt and WITHOUT `onFailed`: the job never got its chance. Everything
+    // else is a normal failure — also a shutdown error thrown while nothing
+    // stops this attempt, and a time limit that fired before the drain's
+    // abort reached the signal.
+    const stopped: boolean = isStoppedByDrain(error, hooks);
+    if (stopped) {
       await settle(
         hooks,
         'retryable-error',
         'requeued',
         () =>
+          // The job waits none: the next connection can take it at once.
           adapter.requeue(
             storedJob.name,
             storedJob.id,
             runtime.now(),
             storedJob.attempts,
             claimToken,
+            0,
           ),
         report,
       );
@@ -296,7 +303,7 @@ export async function runJob<T>(
           hooks?.warn?.(
             'queue retryDelayMs function failed or returned a non-finite value; retrying without delay',
           );
-        } else backoffMs = Math.max(0, Math.min(result, 2147483647));
+        } else backoffMs = Math.max(0, Math.min(roundWaitMs(result), 2147483647));
       }
       const availableAtMs = runtime.now() + backoffMs;
       report?.('queue job failed — retrying', error, {
@@ -311,7 +318,14 @@ export async function runJob<T>(
         'retryable-error',
         'requeued',
         () =>
-          adapter.requeue(storedJob.name, storedJob.id, availableAtMs, nextAttempts, claimToken),
+          adapter.requeue(
+            storedJob.name,
+            storedJob.id,
+            availableAtMs,
+            nextAttempts,
+            claimToken,
+            backoffMs,
+          ),
         report,
       );
       notifyOutcome(hooks, storedJob.name, 'retried', report);
@@ -440,19 +454,21 @@ function attemptMembers<T>(hooks: JobRunnerHooks<T> | undefined): AttemptMembers
 }
 
 /**
- * Whether a rejection carries the drain's `QueueShutdownError` (plan M149
- * R4). `instanceof` can throw (a revoked proxy); a value whose identity
- * cannot be read is a normal failure, not a shutdown.
+ * Whether a rejection is the answer to the drain's abort, so the job is put
+ * back without spending an attempt. BOTH must hold: this attempt's own
+ * signal was aborted by the drain — not by its time limit — and the
+ * rejection is the answer to that abort, the reason itself, one behind up to
+ * eight `cause` links, or the platform's `AbortError`. An error that cannot
+ * be read, such as a revoked proxy, is a normal failure.
  *
  * @param error - The thrown value
- * @returns Whether it is the shutdown reason
+ * @param hooks - The observers carrying the attempt's timeout
+ * @returns Whether the drain's abort caused the rejection
  */
-function isShutdownRejection(error: unknown): boolean {
-  try {
-    return error instanceof QueueShutdownError;
-  } catch {
-    return false;
-  }
+function isStoppedByDrain<T>(error: unknown, hooks: JobRunnerHooks<T> | undefined): boolean {
+  const timeout = hooks?.timeout;
+  if (timeout === undefined || !timeout.abortedByDrain) return false;
+  return isAbortRejection(error, timeout.signal.reason);
 }
 
 /**

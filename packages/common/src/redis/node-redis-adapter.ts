@@ -1,4 +1,5 @@
 /** Structural node-redis bridge for the seven Redis consumers. @module */
+import { observeCallback, optionChecks } from '../checks.ts';
 import { deadlineRangeError, withDeadline } from '../health/deadline.ts';
 import { markCreatedByFactory } from './client-ownership.ts';
 import { normalizeResp3 } from './resp3.ts';
@@ -151,7 +152,13 @@ class RedisAdapter {
    * deliver every message once per subscribe.
    */
   readonly #dispatch = (message: string, channel: string): void => {
-    for (const listener of this.#listeners) listener(channel, message);
+    for (const listener of this.#listeners) {
+      const result = listener(channel, message);
+      observeCallback(
+        () => result,
+        () => undefined,
+      );
+    }
   };
 
   /**
@@ -171,7 +178,7 @@ class RedisAdapter {
     this.#timeoutMs = options.commandTimeoutMs === undefined ? 15_000 : options.commandTimeoutMs;
     const refusal = deadlineRangeError('commandTimeoutMs', this.#timeoutMs);
     if (refusal !== null) throw refusal;
-    this.#onError = options.onError;
+    this.#onError = optionChecks('common').func('onError', options.onError);
     if (typeof client === 'function') {
       const factory = factoryIsFresh ? client : freshClients(client);
       this.#factory = factory;
@@ -197,12 +204,10 @@ class RedisAdapter {
       if (!this.#everReady && this.#firstConnectErrorResolve !== undefined) {
         this.#firstConnectErrorResolve(error);
       }
-      try {
-        this.#onError?.(error);
-      } catch {
-        // The application's handler failed; the error still surfaces through
-        // the rejected command and health.
-      }
+      observeCallback(
+        () => this.#onError?.(error),
+        () => undefined,
+      );
     });
     for (const [event, listener] of this.#pending.splice(0)) client.on(event, listener);
     return client;

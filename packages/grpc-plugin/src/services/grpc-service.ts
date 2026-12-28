@@ -30,6 +30,7 @@ import {
   isWithinBasePath,
   normalizeBasePath,
 } from '../transports/rpc-dispatcher.ts';
+import { resolveOptions } from '../plugin/resolve-options.ts';
 import { buildConnectRouter, type ServiceEntry } from '../transports/connect-router-builder.ts';
 import { callFromRequest, responseFromReply, textReply } from '../transports/rpc-call.ts';
 import type { EmbeddedDescriptors } from '../descriptors/embedded-descriptors.ts';
@@ -104,17 +105,24 @@ export class GrpcService implements IGrpcService {
    */
   readonly available = true;
 
+  /**
+   * @param init - The runtime, descriptors, options and collaborators
+   * @throws {TypeError} When an option of `init.options` is not of its
+   *   documented type; see {@linkcode GrpcPluginOptions}
+   */
   constructor(init: GrpcServiceOptions) {
     this.#connectRuntime = init.connectRuntime;
     this.#embeddedDescriptors = init.embeddedDescriptors;
-    this.#options = init.options;
+    // The same check the plugin runs, so a service built directly refuses the
+    // options the plugin refuses.
+    this.#options = resolveOptions(init.options);
     this.#healthService = init.healthService;
     this.#resolveLogger = init.resolveLogger;
     this.#clients = init.clients;
-    this.#serve = init.options.serve ?? true;
-    this.#basePath = normalizeBasePath(init.options.basePath ?? DEFAULT_BASE_PATH);
+    this.#serve = this.#options.serve ?? true;
+    this.#basePath = normalizeBasePath(this.#options.basePath ?? DEFAULT_BASE_PATH);
 
-    for (const entry of init.options.services ?? []) {
+    for (const entry of this.#options.services ?? []) {
       this.addService(entry.definition as GrpcServiceDefinition, entry.implementation);
     }
   }

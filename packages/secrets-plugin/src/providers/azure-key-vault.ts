@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { readAzureOptions } from './options.ts';
 import type { DeadlineOptions } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { IAzureSecretsClient, SecretProvider } from '../interfaces/index.ts';
@@ -144,7 +145,10 @@ export function adaptAzureModule(
     async getSecret(name: string): Promise<string | null> {
       try {
         const secret = await bounded((abortSignal) => client.getSecret(name, { abortSignal }));
-        return secret.value ?? null;
+        if (typeof secret?.value !== 'string') {
+          throw new TypeError('Key Vault read must return a string value.');
+        }
+        return secret.value;
       } catch (error) {
         if (isAzureNotFound(error)) {
           return null;
@@ -226,7 +230,7 @@ export class AzureKeyVaultProvider implements SecretProvider {
    * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
   constructor(options?: AzureKeyVaultProviderOptions) {
-    this.#options = options ?? {};
+    this.#options = readAzureOptions(options);
     this.#deadline = resolveSecretsDeadline(this.#options.requestTimeoutMs, this.#options.timing);
   }
 

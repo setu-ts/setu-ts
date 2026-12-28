@@ -793,7 +793,7 @@ describe('RabbitMQ consumer retry', () => {
             : {
                 isRetryable: () => {
                   classifications++;
-                  return classifier();
+                  return Promise.resolve(classifier());
                 },
               }),
         },

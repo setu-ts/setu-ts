@@ -10,6 +10,7 @@
  */
 import type { IRuntimeServices, ServiceInstance, Unsubscribe } from '@setu-ts/common';
 import type { DiscoveryProvider, StaticServiceDefinition } from '../interfaces/index.ts';
+import { readStaticServices } from '../option-checks.ts';
 
 /**
  * Serves a configured instance list.
@@ -31,6 +32,7 @@ export class StaticProvider implements DiscoveryProvider {
     services: Readonly<Record<string, readonly StaticServiceDefinition[]>>,
     runtime: IRuntimeServices,
   ) {
+    readStaticServices(services);
     this.#services = services;
     this.#runtime = runtime;
   }
@@ -75,10 +77,9 @@ export class StaticProvider implements DiscoveryProvider {
   }
 
   #instances(serviceName: string): readonly ServiceInstance[] {
-    const definitions = this.#services[serviceName];
-    if (definitions === undefined) {
-      return [];
-    }
+    const definitions = Object.hasOwn(this.#services, serviceName)
+      ? this.#services[serviceName]
+      : [];
     return definitions.map((definition) => ({
       id: definition.id ?? `${definition.host}:${definition.port}`,
       serviceName,

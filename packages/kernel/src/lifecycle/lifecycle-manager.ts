@@ -6,8 +6,11 @@
  */
 import type { IRequestContext } from '@setu-ts/common';
 import type { ILifecycleApi } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
 
 import { monotonicElapsed } from '../diagnostics/projection.ts';
+
+const checks = optionChecks('kernel');
 
 type VoidHook = () => void | Promise<void>;
 type RequestHook = (ctx: IRequestContext) => void | Promise<void>;
@@ -106,46 +109,55 @@ export class LifecycleManager implements ILifecycleApi {
   }
 
   onRegister(fn: () => void | Promise<void>): void {
+    checks.required.func('onRegister', fn);
     if (this.#lateClose !== undefined) return;
     this.#register.push(fn);
   }
 
   onInit(fn: () => void | Promise<void>): void {
+    checks.required.func('onInit', fn);
     if (this.#lateClose !== undefined) return;
     this.#init.push(fn);
   }
 
   onBootstrap(fn: () => void | Promise<void>): void {
+    checks.required.func('onBootstrap', fn);
     if (this.#lateClose !== undefined) return;
     this.#bootstrap.push(fn);
   }
 
   onRequest(fn: (ctx: IRequestContext) => void | Promise<void>): void {
+    checks.required.func('onRequest', fn);
     if (this.#lateClose !== undefined) return;
     this.#request.push(fn);
   }
 
   onResponse(fn: (ctx: IRequestContext) => void | Promise<void>): void {
+    checks.required.func('onResponse', fn);
     if (this.#lateClose !== undefined) return;
     this.#response.push(fn);
   }
 
   onError(fn: (error: Error, ctx: IRequestContext) => void | Promise<void>): void {
+    checks.required.func('onError', fn);
     if (this.#lateClose !== undefined) return;
     this.#error.push(fn);
   }
 
   onStopping(fn: () => void | Promise<void>): void {
+    checks.required.func('onStopping', fn);
     if (this.#lateClose !== undefined) return;
     this.#stopping.push(fn);
   }
 
   onShutdown(fn: () => void | Promise<void>): void {
+    checks.required.func('onShutdown', fn);
     if (this.#lateClose !== undefined) return;
     this.#shutdown.push(fn);
   }
 
   onClose(fn: () => void | Promise<void>): void {
+    checks.required.func('onClose', fn);
     if (this.#lateClose !== undefined) {
       this.#lateClose(fn);
       return;

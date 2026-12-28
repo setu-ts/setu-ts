@@ -1,3 +1,5 @@
+import { SecretNotFoundError } from '@setu-ts/common';
+import { SecretsService } from '../../src/index.ts';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -71,7 +73,7 @@ describe('adaptGcpModule', () => {
     const store = new Map<string, string>([['token', 'v']]);
     const facade = adaptGcpModule(fakeGcpModule(store), { projectId: 'proj' });
     expect(await facade.accessSecretVersion('token')).toBe('v');
-    expect(await facade.accessSecretVersion('absent')).toBeNull();
+    await expect(facade.accessSecretVersion('absent')).rejects.toThrow('must return');
 
     await facade.addSecretVersion('token', 'v2');
     expect(store.get('token')).toBe('v2');
@@ -140,4 +142,28 @@ describe('GcpSecretManagerProvider', () => {
       expect(error).toBeInstanceOf(Error);
     }
   });
+});
+
+it('reports only the backend missing answer as SecretNotFoundError at the service', async () => {
+  async function service(error?: unknown) {
+    const client = adaptGcpModule(
+      fakeGcpModule(new Map([['present', 'value']]), error === undefined ? undefined : { error }),
+      { projectId: 'project' },
+    );
+    const provider = new GcpSecretManagerProvider({ client });
+    await provider.connect();
+    return new SecretsService(provider, { cacheTtlSeconds: 0 });
+  }
+  const present = await service();
+  await expect(present.get('present')).resolves.toBe('value');
+  await expect(present.get('malformed')).rejects.not.toBeInstanceOf(SecretNotFoundError);
+
+  const missing = await service({ code: 5 });
+  await expect(missing.get('absent')).rejects.toBeInstanceOf(SecretNotFoundError);
+  await expect(missing.has('absent')).resolves.toBe(false);
+
+  const error = Object.assign(new Error('denied'), { statusCode: 403 });
+  const denied = await service(error);
+  await expect(denied.get('absent')).rejects.toMatchObject({ cause: error });
+  await expect(denied.has('absent')).rejects.toMatchObject({ cause: error });
 });

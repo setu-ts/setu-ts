@@ -18,7 +18,7 @@ export type StaticPluginOptions = {
   root: string;
 
   /**
-   * The filesystem to use for file operations.
+   * Filesystem for direct StaticFilesService construction. The plugin uses the runtime filesystem.
    */
   fs?: IFileSystem;
 
@@ -43,7 +43,7 @@ export type StaticPluginOptions = {
    * Cache-Control header configuration (default: function returning immutable
    * for hashed assets, must-revalidate for others).
    * - A string is used verbatim for all responses.
-   * - A function is called per request with the FULL leading-slash request
+   * - A function is awaited per request with the FULL leading-slash request
    *   path INCLUDING `urlPrefix` (`/assets/app-A9acsx54.js` for
    *   `urlPrefix: '/assets'`) — a cache policy is about the URL the client
    *   caches under, so the served path is the input, never the prefix-stripped
@@ -52,7 +52,7 @@ export type StaticPluginOptions = {
    *   sidecar's, so a hashed asset keeps its policy whichever encoding is
    *   negotiated. See `CacheControlOptions` for the full contract.
    */
-  cacheControl?: string | ((requestPath: string) => string);
+  cacheControl?: string | ((requestPath: string) => string | Promise<string>);
 
   /**
    * Enable ETag generation (default: true).
@@ -73,9 +73,7 @@ export type StaticPluginOptions = {
    * Maximum file size to read fully into memory (default: 1MB).
    * Files larger than this will use streaming when available. A value that
    * is not a finite, non-negative number (`NaN` from an unset variable) throws
-   * a `RangeError` when the handler is built: by `StaticFilesService` at
-   * construction, so at application start for the plugin, wherever a file
-   * system exists.
+   * a `RangeError` when creating the plugin or constructing the service.
    */
   maxBufferBytes?: number;
 };

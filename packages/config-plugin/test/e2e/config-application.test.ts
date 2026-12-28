@@ -78,7 +78,7 @@ describe('ConfigPlugin E2E — with real application', () => {
 
     const schema = z.object({
       PORT: z.coerce.number().default(3000),
-      DEBUG: z.coerce.boolean().default(false),
+      DEBUG: z.stringbool().default(false),
       NAME: z.string().min(1),
     });
 

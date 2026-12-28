@@ -1,14 +1,17 @@
 /** Independent subscription names and the portable fan-out contract. @module */
 import type { ISubscription, SubscribeOptions } from '@setu-ts/common';
+import { checkSubscribeOptions } from '../options.ts';
 
 /**
- * Validates the mutually exclusive delivery modes.
+ * Checks subscription options, the mutually exclusive delivery modes included.
  * @param options - Subscription options
  * @returns Whether independent delivery was requested
+ * @throws {TypeError} When an option has the wrong type
  * @throws {RangeError} When fanOut and queue are combined
  * @since 0.14.1
  */
 export function wantsFanOut(options: SubscribeOptions | undefined): boolean {
+  checkSubscribeOptions(options);
   if (options?.fanOut !== true) return false;
   if (options.queue !== undefined)
     throw new RangeError('SubscribeOptions.fanOut cannot be combined with queue');

@@ -31,6 +31,7 @@ import {
   scopeCondition,
   scopedFilter,
 } from './qdrant-filter.ts';
+import { qdrantChecks } from '../../option-checks.ts';
 import { MAX_RECORDS_PER_CALL } from '../../services/limits.ts';
 
 const CLIENT_METHODS = [
@@ -135,7 +136,8 @@ export class QdrantVectorStore implements IVectorStoreAdapter {
 
   /**
    * @param options - The client and shutdown callback
-   * @throws {TypeError} When the client lacks a method the adapter calls
+   * @throws {TypeError} When the client lacks a method the adapter calls, or
+   *   `onClose` is not a function
    */
   constructor(options: QdrantVectorStoreOptions) {
     const client = (options as { client?: unknown } | undefined)?.client as
@@ -150,7 +152,7 @@ export class QdrantVectorStore implements IVectorStoreAdapter {
       );
     }
     this.#client = options.client;
-    this.#onClose = options.onClose;
+    this.#onClose = qdrantChecks.func('onClose', options.onClose);
   }
 
   /** @inheritdoc */

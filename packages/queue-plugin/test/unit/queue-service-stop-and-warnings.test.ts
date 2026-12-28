@@ -2,6 +2,7 @@
  * Service-level stop bounds: a drain bound of 0 still aborts running jobs,
  * and no late-warning timer outlives `disconnect`.
  */
+import { batch } from '../fixtures/recurring.ts';
 import { describe, expect, it, vi } from 'vitest';
 import type { IJob } from '@setu-ts/common';
 import { QueueShutdownError } from '@setu-ts/common';
@@ -150,7 +151,7 @@ describe('QueueService stop bounds and warning sets', () => {
     // The first recurring read hangs on a stalled backend and never settles.
     vi.spyOn(adapter, 'fetchRecurringDue')
       .mockReturnValueOnce(new Promise(() => {}))
-      .mockResolvedValue([]);
+      .mockResolvedValue(batch());
     await service.connect();
     await runtime.advanceMs(150);
     const firstStop = service.disconnect();

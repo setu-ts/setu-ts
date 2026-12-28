@@ -111,7 +111,7 @@ describe('scheduler drain through a kernel app', () => {
     expect(stopResolved).toBe(true);
     expect(closed).toEqual(['observer']);
     // The job's lock was released: a second holder acquires it at once.
-    expect(await lock.acquire('scheduler:job:job', 1000)).not.toBeNull();
+    expect(await lock.acquire('scheduler:run:job', 1000)).not.toBeNull();
   });
 
   it('past the bound the stop goes on with one warning naming the job', async () => {

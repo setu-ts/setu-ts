@@ -372,23 +372,34 @@ export interface InstrumentationConfig {
 }
 
 /**
- * Configuration for auto-instrumentations.
+ * How one auto-instrumentation is set: `true` switches it on with the
+ * library's defaults, an {@linkcode InstrumentationConfig} switches it on
+ * with settings or an injected instance, and `false` leaves it off.
+ *
+ * @since 0.15.0
+ */
+export type InstrumentationSwitch = true | false | InstrumentationConfig;
+
+/**
+ * Configuration for auto-instrumentations. Each member is an
+ * {@linkcode InstrumentationSwitch}; an omitted member leaves its
+ * instrumentation off.
  *
  * @since 0.2.0
  */
 export interface InstrumentationsConfig {
   /** node:http/https via @opentelemetry/instrumentation-http. Node-only; no-op elsewhere. */
-  readonly http?: true | InstrumentationConfig;
+  readonly http?: InstrumentationSwitch;
   /** Node undici/fetch via @opentelemetry/instrumentation-undici. Node-only; no-op elsewhere. */
-  readonly fetch?: true | InstrumentationConfig;
+  readonly fetch?: InstrumentationSwitch;
   /** ioredis via @opentelemetry/instrumentation-ioredis. Node-only; no-op elsewhere. */
-  readonly ioredis?: true | InstrumentationConfig;
+  readonly ioredis?: InstrumentationSwitch;
   /** node-redis via @opentelemetry/instrumentation-redis. Node-only; no-op elsewhere. @since 0.11.0 */
-  readonly redis?: true | InstrumentationConfig;
+  readonly redis?: InstrumentationSwitch;
   /** amqplib via @opentelemetry/instrumentation-amqplib. Node-only; no-op elsewhere. */
-  readonly amqplib?: true | InstrumentationConfig;
+  readonly amqplib?: InstrumentationSwitch;
   /** kafkajs via @opentelemetry/instrumentation-kafkajs. Node-only; no-op elsewhere. */
-  readonly kafkajs?: true | InstrumentationConfig;
+  readonly kafkajs?: InstrumentationSwitch;
   /**
    * node-postgres via @opentelemetry/instrumentation-pg. Node-only; no-op
    * elsewhere. The instrumentation records no statement parameter values
@@ -397,7 +408,7 @@ export interface InstrumentationsConfig {
    *
    * @since 0.14.0
    */
-  readonly pg?: true | InstrumentationConfig;
+  readonly pg?: InstrumentationSwitch;
   /**
    * mysql2 via @opentelemetry/instrumentation-mysql2. Node-only; no-op
    * elsewhere. Statements are masked by default: quoted strings and numeric
@@ -416,7 +427,7 @@ export interface InstrumentationsConfig {
    *
    * @since 0.14.0
    */
-  readonly mysql2?: true | InstrumentationConfig;
+  readonly mysql2?: InstrumentationSwitch;
   /**
    * mongodb via @opentelemetry/instrumentation-mongodb. Node-only; no-op
    * elsewhere. The instrumentation's own default serializer masks command
@@ -425,5 +436,5 @@ export interface InstrumentationsConfig {
    *
    * @since 0.14.0
    */
-  readonly mongodb?: true | InstrumentationConfig;
+  readonly mongodb?: InstrumentationSwitch;
 }

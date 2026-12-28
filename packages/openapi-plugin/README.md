@@ -199,15 +199,17 @@ record of `OpenApiDocumentDefinition`) and `SwaggerOptions.primary` /
 `documents` publishes part of the API as its own document, listed in the same Swagger UI. A name
 must match `^[a-z][a-z0-9-]*$` and not be `default`; a string prefix must not end with `/` or
 contain `*` — in the segment-boundary scheme a trailing `/` or a glob matches nothing, so the
-springdoc `'/api/v1/**'` habit is refused at construction rather than matching nothing. Each
-document is served at its own endpoint (default `/openapi/<name>.json`), excluded from every
-document, and built at start-up with the whole document; the built documents are the cached ones the
-spec routes serve (a later `addSchema` invalidates them as today).
+springdoc `'/api/v1/**'` habit is refused at construction rather than matching nothing. `prefixes`
+is required; a string prefix starts with `/` and has clean edges and no control characters.
+`endpoint`, when given, starts with `/`. `apiVersion`, when given, is non-empty text with clean
+edges. Each document is served at its own endpoint (default `/openapi/<name>.json`), excluded from
+every document, and built at start-up with the whole document; the built documents are the cached
+ones the spec routes serve (a later `addSchema` invalidates them as today).
 `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`);
 `getDocument` is on the `IOpenApiService` interface, so a capability lookup reaches it.
 
 `OpenApiDocumentDefinition` is
-`{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`,
+`{ prefixes, endpoint?, title?, version?, apiVersion?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`,
 where `deriveSecurity` is `{ scheme, headerParameter? }` or `false`. `prefixes` are the registered
 route patterns (as `listRoutes()` reports them) the document contains: a string prefix matches a
 registered pattern that equals it or has it as a leading segment (`'/api/v1'` matches `/api/v1` and
@@ -250,7 +252,8 @@ name dropped from a route's parameters, an empty named document, and any other d
 generator cannot surface in the document itself. Each distinct message fires at most once per
 generator instance. Unset, warnings are discarded: a standalone `OpenApiGenerator` user opts in by
 setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when none is given and a
-logger is registered.
+logger is registered. A failing `onWarning` does not stop the document from being built; through
+`OpenApiPlugin`, the logger gets one `warn` line for the failure.
 
 <!-- version:history -->
 

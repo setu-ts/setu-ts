@@ -5,6 +5,7 @@
  * @since 0.2.0
  */
 
+import { optionChecks } from '@setu-ts/common';
 import { isValidLockTtl } from '../lock/lock-ttl.ts';
 import type { IDurableObjectState } from './do-facades.ts';
 
@@ -77,8 +78,10 @@ export class DistributedLockObjectCore {
    * @param options - Optional seams; the defaults are the deployment path
    */
   constructor(state: IDurableObjectState, options: DistributedLockObjectCoreOptions = {}) {
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.required.object('options', options);
     this.#state = state;
-    this.#now = options.now ?? Date.now;
+    this.#now = checks.func('now', config.now)?.bind(config) ?? Date.now;
   }
 
   /**

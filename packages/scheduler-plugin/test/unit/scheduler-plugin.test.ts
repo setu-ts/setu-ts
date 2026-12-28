@@ -16,6 +16,7 @@ describe('SchedulerPlugin', () => {
     expect(plugin.name).toBe('scheduler-plugin');
     expect(plugin.version).toBe(manifest.version);
     expect(plugin.provides).toEqual(['scheduler']);
+    expect(plugin.optionalDependencies).toEqual(['logger']);
     expect(plugin.priority).toBe(100);
   });
 
@@ -62,11 +63,10 @@ describe('SchedulerPlugin', () => {
     );
   });
 
-  it('reads null options (from JavaScript) as every default', () => {
+  it('refuses options that are no object', () => {
     const untyped = null as unknown as SchedulerPluginOptions;
-    const plugin: IPlugin = SchedulerPlugin(untyped);
-    expect(plugin.name).toBe('scheduler-plugin');
-    expect(plugin.provides).toEqual(['scheduler']);
+    expect(() => SchedulerPlugin(untyped)).toThrow(TypeError);
+    expect(() => SchedulerPlugin(untyped)).toThrow("'options'");
   });
 
   it('register() wires service under "scheduler" token', async () => {
@@ -147,7 +147,7 @@ describe('SchedulerPlugin', () => {
     const fake = new FakeRedisClient();
     const disconnect = vi.spyOn(RedisLock.prototype, 'disconnect');
     const plugin = SchedulerPlugin({
-      distributedLock: { enabled: true, storage: 'redis', client: fake },
+      distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'test:', client: fake },
     });
 
     const runtime = new FakeRuntime();

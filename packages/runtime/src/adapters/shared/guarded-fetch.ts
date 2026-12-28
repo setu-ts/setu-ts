@@ -31,10 +31,12 @@ import * as nodeHttps from 'node:https';
 import * as nodeDns from 'node:dns';
 import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
-import { OutboundRequestRefusedError } from '@setu-ts/common';
+import { OutboundRequestRefusedError, optionChecks } from '@setu-ts/common';
 import type { GuardedFetch, GuardedFetchOptions, IDnsResolver } from '@setu-ts/common';
 import type { OutgoingHttpHeaders } from 'node:http';
 import { addressRangeOf, isPublicAddress } from './address-policy.ts';
+
+const checks = optionChecks('runtime');
 
 // ---------------------------------------------------------------------------
 // Contract
@@ -232,22 +234,27 @@ export interface IResolvedGuardedFetchOptions {
 export function resolveGuardedFetchOptions(
   options?: GuardedFetchOptions,
 ): IResolvedGuardedFetchOptions {
-  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  checks.object('options', options);
+  // Only an absent bound takes its default: `null` reaches the check below it.
+  const timeoutMs = options?.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : options.timeoutMs;
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_MS) {
     throw new RangeError(
       `timeoutMs must be a positive integer up to ${MAX_TIMER_MS} milliseconds — ` +
         'a guarded request is never unbounded',
     );
   }
-  const maxResponseBytes = options?.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  const maxResponseBytes =
+    options?.maxResponseBytes === undefined ? DEFAULT_MAX_RESPONSE_BYTES : options.maxResponseBytes;
   if (!Number.isInteger(maxResponseBytes) || maxResponseBytes <= 0) {
     throw new RangeError('maxResponseBytes must be a positive integer — 0 refuses every response');
   }
-  const maxRequestBytes = options?.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
+  const maxRequestBytes =
+    options?.maxRequestBytes === undefined ? DEFAULT_MAX_REQUEST_BYTES : options.maxRequestBytes;
   if (!Number.isInteger(maxRequestBytes) || maxRequestBytes <= 0) {
     throw new RangeError('maxRequestBytes must be a positive integer — 0 refuses every request');
   }
-  for (const entry of options?.trustedOrigins ?? []) {
+  const trustedOrigins = checks.textList('trustedOrigins', options?.trustedOrigins) ?? [];
+  for (const entry of trustedOrigins) {
     let parsed: URL;
     try {
       parsed = new URL(entry);
@@ -261,9 +268,10 @@ export function resolveGuardedFetchOptions(
       );
     }
   }
-  const resolver = options?.resolver;
+  const resolver = checks.object('resolver', options?.resolver);
+  if (resolver !== undefined) checks.required.func('resolver.resolveHost', resolver.resolveHost);
   return {
-    trustedOrigins: [...(options?.trustedOrigins ?? [])],
+    trustedOrigins: [...trustedOrigins],
     timeoutMs,
     maxResponseBytes,
     maxRequestBytes,

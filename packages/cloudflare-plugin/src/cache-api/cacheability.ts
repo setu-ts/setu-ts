@@ -119,6 +119,7 @@ export function assessCacheability(input: CacheabilityInput): readonly CacheRefu
       headers,
       judgement: judgeResponse(headers),
       perVisitor: false,
+      authenticationFailed: false,
       freshSeconds: undefined,
       credential: 'none',
       before: nobody,

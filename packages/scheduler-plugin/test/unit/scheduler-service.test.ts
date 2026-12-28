@@ -26,7 +26,7 @@ describe('SchedulerService lock reachability (M113b)', () => {
       await service.connect();
       expect(await indicator()).toEqual({
         status: 'up',
-        data: { connected: true, lock: { reachable: reachable ?? 'unknown' } },
+        data: { connected: true, overdue: 0, lock: { reachable: reachable ?? 'unknown' } },
       });
       await service.disconnect();
     });
@@ -37,7 +37,7 @@ describe('SchedulerService lock reachability (M113b)', () => {
     await service.connect();
     expect(await indicator()).toEqual({
       status: 'up',
-      data: { connected: true, lock: { reachable: 'unknown' } },
+      data: { connected: true, overdue: 0, lock: { reachable: 'unknown' } },
     });
     await service.disconnect();
   });
@@ -92,7 +92,7 @@ describe('SchedulerService lock reachability (M113b)', () => {
     await runtime.advance(2000);
     expect(await pending).toEqual({
       status: 'up',
-      data: { connected: true, lock: { reachable: 'unknown' } },
+      data: { connected: true, overdue: 0, lock: { reachable: 'unknown' } },
     });
     expect(runtime.getPendingTimerCount()).toBe(0);
     expect((await indicator()).data?.lock).toEqual({ reachable: 'unknown' });
@@ -106,7 +106,10 @@ describe('SchedulerService lock reachability (M113b)', () => {
       calls++;
       return Promise.resolve(true);
     });
-    const down = { status: 'down', data: { connected: false, lock: { reachable: 'unknown' } } };
+    const down = {
+      status: 'down',
+      data: { connected: false, overdue: 0, lock: { reachable: 'unknown' } },
+    };
     expect(await indicator()).toEqual(down);
     expect(calls).toBe(0);
     expect(runtime.getPendingTimerCount()).toBe(0);
@@ -506,8 +509,9 @@ describe('SchedulerService', () => {
     };
     const service = new SchedulerService(runtime, lock, { logger });
     await service.connect();
-    await service.delay('log-job', 50, () => {});
+    await service.every('log-job', 50, () => {});
     await runtime.advance(50);
+    await service.disconnect();
 
     const entry = entries.find((e) => e.msg.includes('could not acquire lock'));
     expect(entry).toBeDefined();
@@ -530,10 +534,11 @@ describe('SchedulerService', () => {
     };
     const service = new SchedulerService(runtime, lock, { logger });
     await service.connect();
-    await service.delay('non-error-acquire', 50, () => {});
+    await service.every('non-error-acquire', 50, () => {});
     await runtime.advance(50);
 
     expect(entries[0]?.meta?.['error']).toBe('acquire string failure');
+    await service.disconnect();
 
     // Same for a non-Error from release.
     const { logger: logger2, entries: entries2 } = createRecordingLogger();

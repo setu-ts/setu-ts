@@ -38,13 +38,15 @@ const url = await storage.getSignedUrl('avatars/user-1', { expiresIn: 3600 });
 
 ## Behaviour the types do not show
 
-- `maxSize` is bytes per file and defaults to 10485760; oversized files or bodies answer 413. A
-  disallowed type answers 415; too many files 400. Outages reject (503/504).
+- `maxSize` is bytes per file and defaults to 10485760; oversized files or bodies answer 413.
+  `maxSize` and `maxFiles` are whole numbers of at least 1. A disallowed type answers 415; too many
+  files 400. Outages reject (503/504).
 - Upload field names must match; the default `fieldname` is `'file'`. Non-multipart requests pass
   through without uploading anything.
 - Missing reads throw `StorageObjectNotFoundError` (404, @setu-ts/common). Memory download URLs are
   synthetic.
-- Signed URL `expiresIn` is seconds. Local storage rejects signed URL requests.
+- Signed URL `expiresIn` is whole seconds; S3 and B2 allow at most 604800. Local storage rejects
+  signed URL requests.
 
 ## Other options
 

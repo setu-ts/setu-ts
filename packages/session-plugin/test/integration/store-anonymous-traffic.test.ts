@@ -2,7 +2,7 @@
  * V9-46 through a REAL kernel application (M113e plan §3.3): with a store and
  * form CSRF on, anonymous page views that render a form write NO store rows,
  * while the token they carry still verifies; signing in writes exactly one row,
- * and signing out (by clearing the user key) deletes it so a copy of the
+ * and signing out (by `clear()`) deletes it so a copy of the
  * signed-in cookie restores nothing.
  *
  * @module
@@ -52,7 +52,7 @@ async function start(store: RecordingStore): Promise<IKernelApplication> {
   });
   app.router.get('/me', (ctx) => ctx.response.json({ user: getSession(ctx).get('user') ?? null }));
   app.router.post('/logout', (ctx) => {
-    getSession(ctx).delete('user');
+    getSession(ctx).clear();
     return ctx.response.json({ ok: true });
   });
   await app.start();

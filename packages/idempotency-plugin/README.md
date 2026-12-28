@@ -85,7 +85,8 @@ The middleware runs these steps in this order:
 
 1. **Safe method** — `GET`, `HEAD`, `OPTIONS` pass through with no store call.
 2. **Key extraction** — from the configured header (default `Idempotency-Key`), a body field, or a
-   function.
+   function, which may be asynchronous. A function returns `undefined` for a missing key; any other
+   value that is not usable text is an invalid key.
 3. **Missing key with `required: false`** passes through, before any principal check.
 4. **Principal** — `principal: 'required'` (the default) answers `401` when no principal is present.
    When nobody could tell who the caller is, because authentication itself failed, both modes answer
@@ -96,7 +97,8 @@ The middleware runs these steps in this order:
    `response: 'status'` unless the response is safe to show any anonymous caller.
 5. **Missing key with `required: true`** answers `400`; an invalid key answers `400`.
 6. **Fingerprint** — by default a SHA-256 over the method, path, raw query, content-type and body
-   bytes.
+   bytes. A `fingerprint` function, which may be asynchronous, returns text instead (empty text
+   counts); any other answer throws `TypeError` before a key is claimed.
 7. **Scope and key derivation**, then **claim**.
 8. **Outcome** — replay, or an error status.
 
@@ -180,6 +182,9 @@ The key includes the **consumer** identity (`IngressContext.consumer`), so two s
 topic each run once rather than one being skipped as a "duplicate". On a listed topic, **pass
 `queue` to `subscribe` for competing-consumer subscriptions**; a queue-less subscription's consumer
 id is per process, so a redelivery to another replica is not de-duplicated.
+
+The `key`, `fingerprint` and `scope` functions may be asynchronous; the work runs only after they
+have answered.
 
 On a listed topic or job with no key, the behaviour throws a named refusal: a queue job dead-letters
 after its attempts, and a broker redelivers per its own policy.
@@ -326,11 +331,11 @@ committed real-backend suite uses Drizzle.
 **Expiry and retention.** A record is authoritative from commit until the scheduled purge deletes
 it; `expiresAt` (from `within`'s `ttlMs`, default 86,400,000 ms) only makes it ELIGIBLE. `within`'s
 `ttlMs` must be an integer from 60,000 ms (one minute) to 2,592,000,000 ms (30 days); outside that
-range every call fails with `IdempotencyConfigurationError` "idempotency: within ttlMs is out of
-range". The purge deletes up to `purge.batch` (default 100) eligible records every
-`purge.intervalMs` (default 60,000), so **the table stays bounded only while inflow stays below that
-rate**. A key reused after `ttlMs` replays until the purge runs. On Workers, set
-`purge: { schedule: false }` and call `service.purgeTransactional()` from a Cron Trigger.
+range every call fails with an `IdempotencyConfigurationError` that names `within.ttlMs`. The purge
+deletes up to `purge.batch` (default 100) eligible records every `purge.intervalMs` (default
+60,000), so **the table stays bounded only while inflow stays below that rate**. A key reused after
+`ttlMs` replays until the purge runs. On Workers, set `purge: { schedule: false }` and call
+`service.purgeTransactional()` from a Cron Trigger.
 
 **Known purge race.** Two purges running at once (two replicas, or a manual `purgeTransactional()`
 beside the scheduled one) can delete a record that a client re-created in the moment between them,

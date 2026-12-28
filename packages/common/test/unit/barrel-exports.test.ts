@@ -1142,6 +1142,30 @@ it('exports exactly the realtime event symbols the protocol shares', async () =>
   expect('REALTIME_EVENT_ID_MAX_LENGTH' in common).toBe(false);
 });
 
+it('serves the option and callback checks from the subpath and barrel', async () => {
+  const subpath = await import('@setu-ts/common/checks');
+  const barrel = await import('../../src/index.ts');
+  expect(subpath.optionChecks).toBe(barrel.optionChecks);
+  expect(subpath.callbackAnswers).toBe(barrel.callbackAnswers);
+  expect(subpath.describeValueKind).toBe(barrel.describeValueKind);
+  expect(subpath.observeCallback).toBe(barrel.observeCallback);
+  expect(subpath.optionChecks('demo').required.boolean('enabled', false)).toBe(false);
+});
+
+it('exports the address normalizer and the IPv6 expansion the plugins import by name', () => {
+  // Pinned against the BARREL: `http-security-plugin` publishes and compares addresses through
+  // these two, and `auth-plugin` masks a client's network with them (the M56 defect class).
+  expect(typeof common.normalizeIp).toBe('function');
+  expect(typeof common.ipv6ToBigInt).toBe('function');
+  expect(common.normalizeIp('::FFFF:C633:6407')).toBe('198.51.100.7');
+  expect(common.ipv6ToBigInt(common.normalizeIp('2001:DB8::1'))).toBe(
+    0x20010db8000000000000000000000001n,
+  );
+  // The pieces the two functions keep private stay private.
+  expect('parseIpv6Groups' in common).toBe(false);
+  expect('IPV6_CHARS' in common).toBe(false);
+});
+
 it('keeps the response-cache rules on their subpath', async () => {
   const subpath = await import('@setu-ts/common/response-cache');
   const names = Object.keys(subpath).sort();
@@ -1149,6 +1173,7 @@ it('keeps the response-cache rules on their subpath', async () => {
     'SINGLE_RESPONSE_HEADERS',
     'ageSeconds',
     'assessStorable',
+    'checkCacheKey',
     'freshnessSeconds',
     'headerDifference',
     'initialAgeSeconds',
@@ -1157,9 +1182,11 @@ it('keeps the response-cache rules on their subpath', async () => {
     'mergeStoredHeaders',
     'requestCredential',
     'responseCacheKey',
+    'responseCacheRules',
     'servableTo',
     'variantKey',
     'varyNames',
+    'varyValues',
   ]);
   const common = await import('../../src/index.ts');
   for (const name of names) expect(name in common).toBe(false);

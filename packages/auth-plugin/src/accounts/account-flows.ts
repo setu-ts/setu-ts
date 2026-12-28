@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { CAPABILITIES, isPromiseLike } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind, isPromiseLike } from '@setu-ts/common';
 import type {
   AccountFlowCallOptions,
   EmailVerificationOutcome,
@@ -138,7 +138,9 @@ export class AccountFlowsService implements IAccountFlows {
         email.length > MAX_EMAIL_LENGTH ||
         !email.includes('@')
       ) {
-        throw new RangeError('account flows: not an email address.');
+        throw new RangeError(
+          `account flows: not an email address; received ${describeValueKind(email)}.`,
+        );
       }
     } catch (error) {
       return Promise.reject(error as Error);
@@ -188,14 +190,14 @@ export class AccountFlowsService implements IAccountFlows {
     options?: AccountFlowCallOptions,
   ): Promise<PasswordResetOutcome> {
     this.#flow('passwordReset');
-    const scope = this.#scope(options);
+    const scope = this.#scope(options?.tenant);
     if (
       typeof newPassword !== 'string' ||
       newPassword.length === 0 ||
       newPassword.length > MAX_PASSWORD_LENGTH
     ) {
       throw new RangeError(
-        `account flows: a new password is 1 to ${MAX_PASSWORD_LENGTH} characters.`,
+        `account flows: a new password is 1 to ${MAX_PASSWORD_LENGTH} characters; received ${describeValueKind(newPassword)}.`,
       );
     }
     if (scope === null) return { status: 'invalid' };
@@ -267,7 +269,7 @@ export class AccountFlowsService implements IAccountFlows {
     options?: AccountFlowCallOptions,
   ): Promise<EmailVerificationOutcome> {
     this.#flow('emailVerification');
-    const scope = this.#scope(options);
+    const scope = this.#scope(options?.tenant);
     if (scope === null) return { status: 'invalid' };
     const record = await this.#redeeming(token, scope);
     if (record === null) return { status: 'invalid' };
@@ -314,11 +316,11 @@ export class AccountFlowsService implements IAccountFlows {
   /**
    * The scope a call names, or `null` for a malformed tenant.
    *
+   * @param tenant - The tenant the call stated, read once from its options
    * @throws {AccountFlowConfigurationError} When multi-tenancy is registered and the
    *   call states no tenant: refused before any lookup, alike for every address
    */
-  #scope(options: AccountFlowCallOptions | undefined): AccountScope | null {
-    const tenant: unknown = options?.tenant;
+  #scope(tenant: unknown): AccountScope | null {
     if (tenant === undefined) {
       if (this.#deps.services.has(CAPABILITIES.MULTI_TENANCY)) {
         throw new AccountFlowConfigurationError(
@@ -335,9 +337,12 @@ export class AccountFlowsService implements IAccountFlows {
 
   /** The scope of a call that issues a token, which refuses a malformed tenant by name. */
   #issueScope(options: AccountFlowCallOptions | undefined): AccountScope {
-    const scope = this.#scope(options);
+    const tenant: unknown = options?.tenant;
+    const scope = this.#scope(tenant);
     if (scope === null) {
-      throw new RangeError('account flows: the tenant must be a non-empty, well-formed string.');
+      throw new RangeError(
+        `account flows: the tenant must be a non-empty, well-formed string; received ${describeValueKind(tenant)}.`,
+      );
     }
     return scope;
   }

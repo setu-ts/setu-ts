@@ -20,7 +20,7 @@
  *
  * @module
  */
-import { hasForbiddenAliasCharacter } from '@setu-ts/common';
+import { hasForbiddenAliasCharacter, optionChecks } from '@setu-ts/common';
 import type {
   DiagnosticsInspectorState,
   IStorageDiagnosticsSource,
@@ -86,18 +86,18 @@ const ENCODER = new TextEncoder();
  * @internal
  */
 export function compileStorageDiagnosticsAlias(options: StorageDiagnosticsOptions): string {
-  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
-    throw new TypeError(STORAGE_DIAGNOSTICS_ERRORS.shape);
-  }
-  for (const key of Object.keys(options)) {
+  const config = optionChecks('storage-plugin', {
+    error: () => new TypeError(STORAGE_DIAGNOSTICS_ERRORS.shape),
+  }).required.object('diagnostics', options);
+  for (const key of Object.keys(config)) {
     if (!OPTION_KEYS.has(key)) {
       throw new TypeError(STORAGE_DIAGNOSTICS_ERRORS.extraKey);
     }
   }
-  if (options.enabled !== true) {
+  if (config.enabled !== true) {
     throw new TypeError(STORAGE_DIAGNOSTICS_ERRORS.enabled);
   }
-  const alias: unknown = options.alias;
+  const alias: unknown = config.alias;
   if (typeof alias !== 'string') {
     throw new TypeError(STORAGE_DIAGNOSTICS_ERRORS.aliasType);
   }

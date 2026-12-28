@@ -18,8 +18,12 @@ import {
   markPerVisitorResponse,
   PRIVATE_NO_STORE,
 } from '@setu-ts/common';
+import { readSecurityHeadersOptions } from './option-values.ts';
 
-/** Options for Content-Security-Policy header. */
+/**
+ * Options for Content-Security-Policy header. Each directive and the report
+ * URI is clean text; each flag is a boolean.
+ */
 export interface ContentSecurityPolicyOptions {
   /** Default source directive. */
   readonly defaultSrc?: string;
@@ -63,7 +67,7 @@ export interface ContentSecurityPolicyOptions {
   readonly formAction?: string;
   /**
    * Emit `upgrade-insecure-requests`. Browsers ignore it in a report-only
-   * policy, so it takes effect only when the policy is enforced.
+   * policy, so it takes effect only when the policy is enforced. A boolean.
    * @since 0.14.0
    */
   readonly upgradeInsecureRequests?: boolean;
@@ -71,20 +75,20 @@ export interface ContentSecurityPolicyOptions {
    * Generate a nonce per request (16 random bytes, base64) and append
    * `'nonce-<value>'` to `script-src`. Requires `scriptSrc`. Read it with
    * `cspNonceOf(ctx)` from `@setu-ts/common`; a response that reads it is sent
-   * `Cache-Control: private, no-store`.
+   * `Cache-Control: private, no-store`. A boolean.
    * @since 0.14.0
    */
   readonly nonce?: boolean;
   /**
    * Also append the nonce to `style-src`. Requires `nonce` and `styleSrc`. A
    * nonce in `style-src` makes browsers ignore `'unsafe-inline'` there, which
-   * blocks the `style` attributes React components write.
+   * blocks the `style` attributes React components write. A boolean.
    * @since 0.14.0
    */
   readonly styleNonce?: boolean;
   /**
    * Send `Content-Security-Policy-Report-Only` instead: violations are
-   * reported (console, `report-uri`) and nothing is blocked.
+   * reported (console, `report-uri`) and nothing is blocked. A boolean.
    * @since 0.14.0
    */
   readonly reportOnly?: boolean;
@@ -94,17 +98,17 @@ export interface ContentSecurityPolicyOptions {
 
 /** Options for Strict-Transport-Security header. */
 export interface StrictTransportSecurityOptions {
-  /** Max age in seconds. Default: 31536000 (1 year). */
+  /** Max age in seconds. Default: 31536000 (1 year). A whole number of at least 0. */
   readonly maxAge?: number;
-  /** Include subdomains. Default: true. */
+  /** Include subdomains. Default: true. A boolean. */
   readonly includeSubDomains?: boolean;
-  /** Preload directive. */
+  /** Preload directive. A boolean. */
   readonly preload?: boolean;
 }
 
 /** Options for security headers middleware. */
 export interface SecurityHeadersOptions {
-  /** Enable/disable all security headers. Defaults to `true`. */
+  /** Enable/disable all security headers. Defaults to `true`. A boolean. */
   readonly enabled?: boolean;
   /**
    * Content-Security-Policy configuration.
@@ -118,27 +122,33 @@ export interface SecurityHeadersOptions {
    */
   readonly strictTransportSecurity?: StrictTransportSecurityOptions | false;
   /**
-   * X-Frame-Options value.
+   * X-Frame-Options value: `DENY` or `SAMEORIGIN`, in either case, sent as given.
    * Set to `false` to omit. `undefined` uses default (`DENY`).
    */
   readonly xFrameOptions?: string | false;
   /**
-   * X-Content-Type-Options value.
+   * X-Content-Type-Options value: `nosniff`.
    * Set to `false` to omit. `undefined` uses default (`nosniff`).
    */
   readonly xContentTypeOptions?: string | false;
   /**
-   * Referrer-Policy value.
+   * Referrer-Policy value: one or more of `no-referrer`,
+   * `no-referrer-when-downgrade`, `origin`, `origin-when-cross-origin`,
+   * `same-origin`, `strict-origin`, `strict-origin-when-cross-origin` and
+   * `unsafe-url`, separated by commas; white space around a comma is allowed
+   * and the text is sent as given.
    * Set to `false` to omit. `undefined` uses default (`no-referrer`).
    */
   readonly referrerPolicy?: string | false;
   /**
-   * Permissions-Policy value.
+   * Permissions-Policy value: clean text.
    * Set to `false` to omit. `undefined` uses default (none by default).
    */
   readonly permissionsPolicy?: string | false;
   /**
-   * Cross-Origin-Opener-Policy value. Set to `false` to omit. `undefined` uses
+   * Cross-Origin-Opener-Policy value: `unsafe-none`,
+   * `same-origin-allow-popups`, `same-origin` or `noopener-allow-popups`,
+   * with or without a `report-to` parameter. Set to `false` to omit. `undefined` uses
    * the default `same-origin-allow-popups`: a cross-origin opener loses its
    * handle on this window. A popup that leaves for another origin and comes
    * back to a page of this app (a sign-in or payment callback) loses
@@ -149,14 +159,15 @@ export interface SecurityHeadersOptions {
    */
   readonly crossOriginOpenerPolicy?: string | false;
   /**
-   * Cross-Origin-Embedder-Policy value (`require-corp`, `credentialless`).
+   * Cross-Origin-Embedder-Policy value: `unsafe-none`, `require-corp` or
+   * `credentialless`, with or without a `report-to` parameter.
    * No default.
    * @since 0.14.0
    */
   readonly crossOriginEmbedderPolicy?: string | false;
   /**
-   * Cross-Origin-Resource-Policy value (`same-origin`, `same-site`,
-   * `cross-origin`). No default: `same-origin` stops other origins embedding
+   * Cross-Origin-Resource-Policy value: `same-origin`, `same-site` or
+   * `cross-origin`. No default: `same-origin` stops other origins embedding
    * this app's images and fonts.
    * @since 0.14.0
    */
@@ -194,20 +205,25 @@ interface NoncePolicy {
  * @param options - Security headers configuration
  * @returns A middleware function that sets security headers
  * @throws {RangeError} When `nonce` is set without `scriptSrc`, or `styleNonce`
- *   without `nonce` or `styleSrc`, or when a configured value contains a control character
- *   other than TAB (a line break, NUL, DEL or another C0 control) or a character above U+00FF;
- *   nothing is checked with `enabled: false`
+ *   without `nonce` or `styleSrc`, when a configured value contains a control character
+ *   other than TAB (a line break, NUL, DEL or another C0 control) or a character above U+00FF,
+ *   or when the HSTS `maxAge` is not a whole number of at least 0
+ * @throws {TypeError} When a boolean option is not a boolean, when a directive or
+ *   policy text is not clean text, or when a header option is not `false` or one
+ *   of its values
+ *
+ * Nothing is checked with `enabled: false`.
  */
 export function securityHeadersMiddleware(
   options: SecurityHeadersOptions = {},
 ): MiddlewareFunction {
-  const enabled = options.enabled ?? true;
+  const settings = readSecurityHeadersOptions(options);
 
-  if (!enabled) {
+  if (!settings.enabled) {
     return (_ctx, next) => next();
   }
 
-  const csp = options.contentSecurityPolicy;
+  const csp = settings.contentSecurityPolicy;
   const noncePolicy =
     csp !== false && csp !== undefined && csp.nonce === true ? buildNoncePolicy(csp) : undefined;
   if (csp !== false && csp !== undefined && csp.nonce !== true && csp.styleNonce === true) {
@@ -216,7 +232,7 @@ export function securityHeadersMiddleware(
 
   // One frozen record, the same object on every request: the kernel validates
   // it once and copies it into each response in one step (`setHeaders`).
-  const headerList = buildHeaders(options, noncePolicy);
+  const headerList = buildHeaders(settings, noncePolicy);
   for (const [name, value] of headerList) assertHeaderValue(name, value);
   if (noncePolicy !== undefined) {
     assertHeaderValue(noncePolicy.headerName, noncePolicy.segments.join(''));

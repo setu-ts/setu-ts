@@ -258,6 +258,7 @@ export const scheduler = SchedulerPlugin({
   distributedLock: {
     enabled: true,
     storage: 'redis',
+    keyPrefix: 'data-retention:',
     url: 'redis://redis:6379',
     // Longer than a run can take: a lock that expires mid-run lets another replica start.
     ttlMs: 15 * 60_000,

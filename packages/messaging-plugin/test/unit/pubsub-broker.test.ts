@@ -1055,7 +1055,7 @@ describe('subscribe ack/nack path', () => {
         nackCalled = true;
       },
     });
-    await Promise.resolve();
+    await flushCloud();
     expect(ackCalled).toBe(false);
     expect(nackCalled).toBe(true);
   });

@@ -98,6 +98,7 @@ import {
 import {
   CAPABILITIES,
   checkWritePrecondition,
+  describeValueKind,
   EntityNotFoundError,
   UnknownPayloadFieldError,
 } from '@setu-ts/common';
@@ -256,7 +257,8 @@ async function bindTenantSchema(unitOfWork: object, schema: string): Promise<voi
  * but the filter reaches the backend's `where`, and MongoDB reads a `$`-prefixed
  * key (`$where`, `$or`) or an object value (`{ $ne: … }`) as a QUERY OPERATOR —
  * server-side JavaScript in the `$where` case. Neither the key nor the value is
- * echoed: a filter is often request-derived.
+ * echoed: a filter is often request-derived, so the refusal names the value's
+ * kind only.
  */
 function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
   for (const [key, value] of Object.entries(filter)) {
@@ -271,7 +273,7 @@ function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
       ['string', 'number', 'boolean', 'bigint'].includes(typeof value);
     if (!scalar) {
       throw new TypeError(
-        'DatabaseTenantDataStore.find: filter values must be scalars (equality only)',
+        `DatabaseTenantDataStore.find: filter values must be scalars (equality only); received ${describeValueKind(value)}`,
       );
     }
   }

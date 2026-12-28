@@ -400,6 +400,21 @@ function buildFilter(target: D1Target, filter: FilterExpression, params: unknown
 }
 
 /**
+ * Refuse a sort direction other than `'asc'` and `'desc'`. A page calls it
+ * before it resolves the sort, so a list and a page answer the same `400`.
+ *
+ * @param orderBy - Field-to-direction map
+ * @throws {CloudflareUnsupportedError} On another direction
+ */
+export function assertD1Directions(orderBy: Readonly<Record<string, unknown>>): void {
+  for (const direction of Object.values(orderBy)) {
+    if (direction !== 'asc' && direction !== 'desc') {
+      throw queryRefusal("an 'orderBy' direction must be 'asc' or 'desc'.");
+    }
+  }
+}
+
+/**
  * Build the `ORDER BY` fragment.
  *
  * @param target - The table the columns belong to
@@ -409,13 +424,12 @@ function buildFilter(target: D1Target, filter: FilterExpression, params: unknown
 function buildOrderBy(target: D1Target, orderBy: Record<string, string>): string {
   const entries = Object.entries(orderBy);
   if (entries.length === 0) return '';
+  assertD1Directions(orderBy);
 
-  const clauses = entries.map(([column, direction]) => {
-    if (direction !== 'asc' && direction !== 'desc') {
-      throw queryRefusal("an 'orderBy' direction must be 'asc' or 'desc'.");
-    }
-    return `${qualifiedColumn(target, column, 'order column')} ${direction === 'desc' ? 'DESC' : 'ASC'}`;
-  });
+  const clauses = entries.map(
+    ([column, direction]) =>
+      `${qualifiedColumn(target, column, 'order column')} ${direction === 'desc' ? 'DESC' : 'ASC'}`,
+  );
   return ` ORDER BY ${clauses.join(', ')}`;
 }
 

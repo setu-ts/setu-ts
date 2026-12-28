@@ -22,6 +22,7 @@ import {
 } from '../diagnostics/provenance.ts';
 import type { ConfigPluginOptions } from '../options.ts';
 import { loadConfig } from '../services/load-config.ts';
+import { readConfigOptions } from '../services/read-options.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
@@ -56,13 +57,17 @@ const PLUGIN_NAME = 'config-plugin';
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
+ * @throws {TypeError} When an option has the wrong type
  * @since 0.1.0
  */
 export function ConfigPlugin(options?: ConfigPluginOptions): IPlugin {
+  // Every option is read here, before an application exists, and the values
+  // read here are the ones `register()` loads with.
+  const given = readConfigOptions(options);
   // Compile once, at construction: an invalid diagnostics option refuses
   // before any application exists, never mid-startup.
   const diagnosticsPolicy =
-    options?.diagnostics === undefined ? null : compileConfigDiagnosticsPolicy(options.diagnostics);
+    given.diagnostics === undefined ? null : compileConfigDiagnosticsPolicy(given.diagnostics);
 
   return {
     name: PLUGIN_NAME,
@@ -78,7 +83,7 @@ export function ConfigPlugin(options?: ConfigPluginOptions): IPlugin {
       // Delegation, not a second copy: `loadConfig` owns merging, expansion,
       // validation, and the `instance` short-circuit, so a snapshot built
       // before the application starts and one built here are the same code.
-      const config = await loadConfig(runtime, options);
+      const config = await loadConfig(runtime, given);
       ctx.services.register<IConfig>(CAPABILITIES.CONFIG, config);
       // Always registers a provenance source under the eager token, so the
       // connector can tell "no config plugin" from "present but off".

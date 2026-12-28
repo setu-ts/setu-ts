@@ -102,7 +102,7 @@ describe('page policies through kernel dispatch', () => {
       const post = routes.find((route) => route.method === 'POST')!.definition;
       expect(get.handler).toBe(post.handler);
       expect(get.middleware).toHaveLength(1);
-      expect(get.middlewareGroups).toBe(post.middlewareGroups);
+      expect(get.middlewareGroups?.groups).toEqual(post.middlewareGroups?.groups);
       const hit = await app.inject({ method: 'GET', url: '/robots.txt' });
       expect(hit.statusCode).toBe(200);
       expect(hit.body).toBe('User-agent: *');

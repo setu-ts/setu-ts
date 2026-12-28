@@ -992,6 +992,31 @@ describe('DataChangeHooks — the registry itself', () => {
     expect(hooks.watches('W', identity)).toBe(false);
   });
 
+  it('subscribe names the kind of a refused entities and of a refused entry', () => {
+    expect(() =>
+      // @ts-expect-error — a JavaScript caller can pass a promise.
+      new DataChangeHooks().subscribe({ entities: Promise.resolve() }, () => Promise.resolve()),
+    ).toThrow('subscribe: entities must be an array of entity names; received a promise');
+    expect(() =>
+      // @ts-expect-error — the list holds a number, not a name.
+      new DataChangeHooks().subscribe({ entities: ['Widget', 42] }, () => Promise.resolve()),
+    ).toThrow('every entity must be a non-empty string; received a number');
+  });
+
+  it('subscribe reads each entity once and registers the names it checked', () => {
+    let reads = 0;
+    const entities = ['Widget'];
+    Object.defineProperty(entities, 0, {
+      get: () => (++reads === 1 ? 'Widget' : 'Other'),
+      enumerable: true,
+    });
+    const hooks = new DataChangeHooks();
+    hooks.subscribe({ entities }, () => Promise.resolve());
+    expect(reads).toBe(1);
+    expect(hooks.watches('Widget', identity)).toBe(true);
+    expect(hooks.watches('Other', identity)).toBe(false);
+  });
+
   it('unsubscribing stops delivery and a second unsubscribe call is a no-op', async () => {
     const { service, hooks } = await buildMemoryService();
     const seen: DataChangeEvent[] = [];

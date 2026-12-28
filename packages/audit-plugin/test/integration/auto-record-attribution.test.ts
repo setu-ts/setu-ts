@@ -505,168 +505,53 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     }
   });
 
-  it('a function with a callable then fails synchronously and detaches its rejection', async () => {
-    // A FUNCTION with a callable `then` is a thenable: its rejection must be
-    // detached (no unhandled rejection) and the write must fail with the
-    // thenable TypeError — not the object-shape one that would skip the
-    // detach.
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandled);
+  it.each(['object', 'function'] as const)(
+    'awaits a %s with a then method before recording attribution',
+    async (shape) => {
+      const attributed = Promise.resolve({ userId: 'awaited-actor', metadata: { source: shape } });
+      const then = attributed.then.bind(attributed);
+      const hook = shape === 'object' ? { then } : Object.assign(() => undefined, { then });
+      const harness = await startHarness({
+        attribute: () => hook as unknown as Promise<AuditAttributionResult>,
+      });
+      try {
+        const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+        await orders.create({ id: 'o1' });
+        expect(await orders.findById('o1')).not.toBeNull();
+        expect(await harness.audit.query()).toEqual([
+          expect.objectContaining({ userId: 'awaited-actor', metadata: { source: shape } }),
+        ]);
+      } finally {
+        await harness.app.stop();
+      }
+    },
+  );
+
+  it('calls attribution on the supplied dataChanges object', async () => {
     const harness = await startHarness({
-      attribute: (() => {
-        const rejected = Promise.reject(new Error('callable-thenable-rejection'));
-        const fn = (() => undefined) as (() => void) & { then?: unknown };
-        fn.then = (onFulfilled?: unknown, onRejected?: unknown) =>
-          rejected.then(onFulfilled as never, onRejected as never);
-        return fn;
-      }) as unknown as AuditAttribution,
+      attribute(this: { entities: readonly string[] }) {
+        return { userId: this.entities[0]! };
+      },
     });
     try {
-      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
-      expect(await orders.findById('o1')).toBeNull();
-      expect(await harness.audit.query()).toHaveLength(0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(unhandled).toEqual([]);
+      await harness.db.getRepository('orders').create({ id: 'o1' });
+      expect(await harness.audit.query()).toEqual([expect.objectContaining({ userId: 'orders' })]);
     } finally {
-      process.off('unhandledRejection', onUnhandled);
       await harness.app.stop();
     }
   });
 
-  it('a then whose return value is a non-native thenable is never called', async () => {
-    // `{ then() { return { async then() { throw } } } }`: draining the
-    // returned value's own `then` would CREATE a rejected promise. The
-    // write still fails synchronously and nothing is left unhandled.
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandled);
-    const harness = await startHarness({
-      attribute: (() => {
-        const returned: Record<string, unknown> = {
-          // The compiled shape of `async then() { throw }`: a `then` that
-          // RETURNS a rejected promise.
-          then(): Promise<void> {
-            return Promise.reject(new Error('nested-then-created-rejection'));
-          },
-        };
-        return { then: () => returned } as unknown as AuditAttributionResult;
-      }) as unknown as AuditAttribution,
-    });
+  it('awaits a promise created in another realm', async () => {
+    const answer = runInNewContext(
+      "Promise.resolve({ userId: 'foreign-actor' })",
+    ) as Promise<AuditAttributionResult>;
+    const harness = await startHarness({ attribute: () => answer });
     try {
-      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o-nested' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
-      expect(await harness.audit.query()).toHaveLength(0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(unhandled).toEqual([]);
+      await harness.db.getRepository('orders').create({ id: 'o1' });
+      expect(await harness.audit.query()).toEqual([
+        expect.objectContaining({ userId: 'foreign-actor' }),
+      ]);
     } finally {
-      process.off('unhandledRejection', onUnhandled);
-      await harness.app.stop();
-    }
-  });
-
-  it('a then returning a rejected promise from another realm leaves nothing unhandled', async () => {
-    // A GENUINE promise from a `node:vm` context fails `instanceof Promise`
-    // in this realm; its rejection must still be detached.
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandled);
-    const harness = await startHarness({
-      attribute: (() => {
-        const foreign: unknown = runInNewContext("Promise.reject(new Error('cross-realm'))");
-        expect(foreign instanceof Promise).toBe(false);
-        return { then: () => foreign } as unknown as AuditAttributionResult;
-      }) as unknown as AuditAttribution,
-    });
-    try {
-      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
-      expect(await orders.findById('o1')).toBeNull();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-      await harness.app.stop();
-    }
-  });
-
-  it('a two-level shape whose inner then returns a rejected promise leaks nothing', async () => {
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandled);
-    const harness = await startHarness({
-      attribute: (() => {
-        const inner = {
-          then(_onFulfilled?: unknown, _onRejected?: unknown): Promise<never> {
-            return Promise.reject(new Error('two-level-inner-rejection'));
-          },
-        };
-        return {
-          then: (onFulfilled?: unknown, onRejected?: unknown) =>
-            (inner as { then: (...args: unknown[]) => Promise<never> }).then(
-              onFulfilled,
-              onRejected,
-            ),
-        } as unknown as AuditAttributionResult;
-      }) as unknown as AuditAttribution,
-    });
-    try {
-      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o-two-level' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
-      expect(await harness.audit.query()).toHaveLength(0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-      await harness.app.stop();
-    }
-  });
-
-  it('an object whose async then throws fails synchronously with nothing unhandled', async () => {
-    // The `then` call returns a promise when `then` is `async`; that hidden
-    // promise rejects, and the one-level detach must handle it.
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandled);
-    const harness = await startHarness({
-      attribute: (() => ({
-        // A `then` that RETURNS a rejected promise (what an `async then`
-        // that throws compiles to).
-        then(): Promise<void> {
-          return Promise.reject(new Error('async-then-throws'));
-        },
-      })) as unknown as AuditAttribution,
-    });
-    try {
-      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o2' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
-      expect(await orders.findById('o2')).toBeNull();
-      expect(await harness.audit.query()).toHaveLength(0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(unhandled).toEqual([]);
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
       await harness.app.stop();
     }
   });
@@ -696,19 +581,28 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     }
   });
 
-  it('a hook returning a Promise fails the write and records nothing', async () => {
-    // An `async` hook reached from JavaScript returns a thenable: the hook
-    // must return synchronously. The write fails with the naming TypeError,
-    // nothing is recorded, and the detached rejection is NOT unhandled (the
-    // suite would report an unhandled rejection otherwise).
+  it('awaits a promised attribution before writing the audit row', async () => {
     const harness = await startHarness({
-      attribute: (() => Promise.resolve({ userId: 'late-actor' })) as unknown as AuditAttribution,
+      attribute: () => Promise.resolve({ userId: 'late-actor' }),
     });
     try {
       const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
+      await orders.create({ id: 'o1' });
+      expect(await orders.findById('o1')).not.toBeNull();
+      expect(await harness.audit.query()).toEqual([
+        expect.objectContaining({ userId: 'late-actor' }),
+      ]);
+    } finally {
+      await harness.app.stop();
+    }
+  });
+
+  it('rolls back a write when the promised attribution rejects', async () => {
+    const failure = new Error('late failure');
+    const harness = await startHarness({ attribute: () => Promise.reject(failure) });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o1' })).rejects.toBe(failure);
       expect(await orders.findById('o1')).toBeNull();
       expect(await harness.audit.query()).toHaveLength(0);
     } finally {
@@ -716,25 +610,7 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     }
   });
 
-  it('a hook returning a rejected Promise fails the write and leaves no unhandled rejection', async () => {
-    // A native Promise: refused with the naming error, nothing recorded.
-    const harness = await startHarness({
-      attribute: (() => Promise.reject(new Error('late failure'))) as unknown as AuditAttribution,
-    });
-    try {
-      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(await orders.findById('o1')).toBeNull();
-      expect(await harness.audit.query()).toHaveLength(0);
-    } finally {
-      await harness.app.stop();
-    }
-  });
-
-  it('a thenable whose then throws still fails the write with the naming error', async () => {
+  it('a thenable whose then throws still fails the write with its cause', async () => {
     const thenable = {
       then(): never {
         throw new Error('then exploded');
@@ -745,9 +621,7 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     });
     try {
       const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow('then exploded');
       expect(await orders.findById('o1')).toBeNull();
     } finally {
       await harness.app.stop();
@@ -768,9 +642,7 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     });
     try {
       const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow('bare thenable failure');
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(await orders.findById('o1')).toBeNull();
     } finally {
@@ -778,7 +650,7 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     }
   });
 
-  it('a then getter that throws still fails the write with the naming error', async () => {
+  it('a then getter that throws still fails the write with its cause', async () => {
     const hostile = {
       get then(): never {
         throw new Error('getter exploded');
@@ -789,9 +661,7 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     });
     try {
       const orders = harness.db.getRepository<Record<string, unknown>>('orders');
-      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
-        'audit record.dataChanges.attribute must return synchronously',
-      );
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow('getter exploded');
       expect(await orders.findById('o1')).toBeNull();
     } finally {
       await harness.app.stop();
@@ -814,23 +684,23 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     {
       what: 'a non-string userId',
       value: { userId: 42 },
-      message: /non-string userId/,
+      message: /must return a string userId/,
       neverEchoes: '42',
     },
     {
       what: 'a null userId',
       value: { userId: null },
-      message: /non-string userId/,
+      message: /must return a string userId/,
     },
     {
       what: 'an array metadata',
       value: { metadata: [] },
-      message: /not a plain object/,
+      message: /must return metadata as a plain object/,
     },
     {
       what: 'a string metadata',
       value: { metadata: 'nope' },
-      message: /not a plain object/,
+      message: /must return metadata as a plain object/,
       neverEchoes: 'nope',
     },
   ];
@@ -967,10 +837,10 @@ describe('applyAttribution — the merge seam', () => {
     };
   }
 
-  it('calls the hook once with the async context value and merges userId and metadata', () => {
+  it('calls the hook once with the async context value and merges userId and metadata', async () => {
     const entry = emptyEntry();
     const { carrier, saw } = carrierOf({ userId: 'u1', metadata: { a: 1 } });
-    applyAttribution(entry, carrier);
+    await applyAttribution(entry, carrier);
     expect(saw).toEqual([requestSentinel]);
     expect(entry.userId).toBe('u1');
     expect(entry.metadata).toEqual({ a: 1 });
@@ -978,30 +848,30 @@ describe('applyAttribution — the merge seam', () => {
     expect(entry).toMatchObject({ action: 'create', resource: 'orders', result: 'success' });
   });
 
-  it('merges nothing when the result carries neither field', () => {
+  it('merges nothing when the result carries neither field', async () => {
     // An array IS an object, so it is accepted — it simply carries neither
     // attributed field, exactly like `{}`.
     for (const result of [{}, [], { userId: undefined, metadata: undefined }]) {
       const entry = emptyEntry();
-      applyAttribution(entry, carrierOf(result).carrier);
+      await applyAttribution(entry, carrierOf(result).carrier);
       expect(entry.userId).toBeUndefined();
       expect(entry.metadata).toBeUndefined();
     }
   });
 
-  it('merges each field on its own', () => {
+  it('merges each field on its own', async () => {
     const onlyUser = emptyEntry();
-    applyAttribution(onlyUser, carrierOf({ userId: 'u1' }).carrier);
+    await applyAttribution(onlyUser, carrierOf({ userId: 'u1' }).carrier);
     expect(onlyUser.userId).toBe('u1');
     expect(onlyUser.metadata).toBeUndefined();
 
     const onlyMetadata = emptyEntry();
-    applyAttribution(onlyMetadata, carrierOf({ metadata: { a: 1 } }).carrier);
+    await applyAttribution(onlyMetadata, carrierOf({ metadata: { a: 1 } }).carrier);
     expect(onlyMetadata.userId).toBeUndefined();
     expect(onlyMetadata.metadata).toEqual({ a: 1 });
   });
 
-  it('reads each field once, so a getter cannot pass the check and then change', () => {
+  it('reads each field once, so a getter cannot pass the check and then change', async () => {
     // A getter that answers a string while checked and an object once read
     // again: read once, the checked value is the recorded one.
     let userIdReads = 0;
@@ -1017,42 +887,38 @@ describe('applyAttribution — the merge seam', () => {
       },
     };
     const entry = emptyEntry();
-    applyAttribution(entry, carrierOf(shifty).carrier);
+    await applyAttribution(entry, carrierOf(shifty).carrier);
     expect(entry.userId).toBe('u1');
     expect(entry.metadata).toEqual({ a: 1 });
     expect([userIdReads, metadataReads]).toEqual([1, 1]);
   });
 
-  it('does nothing at all without a carrier', () => {
+  it('does nothing at all without a carrier', async () => {
     const entry = emptyEntry();
-    applyAttribution(entry, undefined);
+    await applyAttribution(entry, undefined);
     expect(entry.userId).toBeUndefined();
     expect(entry.metadata).toBeUndefined();
     expect(entry).toMatchObject({ action: 'create', resource: 'orders', result: 'success' });
   });
 
-  it('refuses a non-object result and a wrong-shaped field, naming the hook and the field', () => {
+  it('refuses a non-object result and a wrong-shaped field, naming the hook and the field', async () => {
     const refusals: readonly { readonly value: unknown; readonly message: RegExp }[] = [
       { value: undefined, message: /must return an object/ },
       { value: null, message: /must return an object/ },
       { value: 'u1', message: /must return an object/ },
       { value: 42, message: /must return an object/ },
-      { value: { userId: 42 }, message: /returned a non-string userId/ },
-      { value: { userId: null }, message: /returned a non-string userId/ },
-      { value: { metadata: [] }, message: /metadata that is not a plain object/ },
-      { value: { metadata: 'nope' }, message: /metadata that is not a plain object/ },
-      { value: { metadata: new Date(0) }, message: /metadata that is not a plain object/ },
+      { value: { userId: 42 }, message: /must return a string userId/ },
+      { value: { userId: null }, message: /must return a string userId/ },
+      { value: { metadata: [] }, message: /must return metadata as a plain object/ },
+      { value: { metadata: 'nope' }, message: /must return metadata as a plain object/ },
+      { value: { metadata: new Date(0) }, message: /must return metadata as a plain object/ },
     ];
     for (const refusal of refusals) {
       const entry = emptyEntry();
-      const failure: unknown = (() => {
-        try {
-          applyAttribution(entry, carrierOf(refusal.value).carrier);
-          return undefined;
-        } catch (caught: unknown) {
-          return caught;
-        }
-      })();
+      const failure: unknown = await applyAttribution(
+        entry,
+        carrierOf(refusal.value).carrier,
+      ).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(TypeError);
       const message = (failure as Error).message;
       expect(message).toMatch(refusal.message);

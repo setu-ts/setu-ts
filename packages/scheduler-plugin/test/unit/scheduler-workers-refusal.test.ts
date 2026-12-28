@@ -74,6 +74,7 @@ describe('SchedulerPlugin on Cloudflare Workers (X9-2)', () => {
       distributedLock: {
         enabled: true,
         storage: 'redis',
+        keyPrefix: 'test:',
         client: {
           set() {
             return Promise.reject(new Error('redis must never be touched'));

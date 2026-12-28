@@ -10,6 +10,7 @@
  * @since 0.1.0
  */
 
+import { describeValueKind } from '@setu-ts/common';
 import type { SseMessage } from '@setu-ts/common';
 
 /**
@@ -26,6 +27,8 @@ import type { SseMessage } from '@setu-ts/common';
  * 5. `data` is `undefined` → `SSE message data must not be undefined`
  * 6. `retry` present and not a safe integer ≥ 0 →
  *    `SSE message retry must be a non-negative whole number of milliseconds`
+ *
+ * A wrong-type refusal also names the kind of the value it received.
  *
  * Field order: `id:`, `event:`, `data:` (one `data:` line per line of payload),
  * `retry:`, terminated by a blank line. Omitted fields emit **no** line.
@@ -51,13 +54,13 @@ export function encodeSseMessage(msg: SseMessage): string {
   const { id, event, data, retry } = msg;
 
   if (id !== undefined && typeof id !== 'string') {
-    throw new TypeError('SSE message id must be a string');
+    throw new TypeError(`SSE message id must be a string; received ${describeValueKind(id)}`);
   }
   if (id !== undefined && /[\r\n\0]/.test(id)) {
     throw new TypeError('SSE message id must not contain a line break or NUL');
   }
   if (event !== undefined && typeof event !== 'string') {
-    throw new TypeError('SSE message event must be a string');
+    throw new TypeError(`SSE message event must be a string; received ${describeValueKind(event)}`);
   }
   if (event !== undefined && /[\r\n]/.test(event)) {
     throw new TypeError('SSE message event must not contain a line break');
@@ -66,7 +69,9 @@ export function encodeSseMessage(msg: SseMessage): string {
     throw new TypeError('SSE message data must not be undefined');
   }
   if (retry !== undefined && !(Number.isSafeInteger(retry) && retry >= 0)) {
-    throw new TypeError('SSE message retry must be a non-negative whole number of milliseconds');
+    throw new TypeError(
+      `SSE message retry must be a non-negative whole number of milliseconds; received ${describeValueKind(retry)}`,
+    );
   }
 
   let result = '';

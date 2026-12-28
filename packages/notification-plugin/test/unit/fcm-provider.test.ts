@@ -57,6 +57,18 @@ describe('FcmProvider', () => {
     ).not.toThrow();
   });
 
+  it.each([
+    ['projectId', 7],
+    ['projectId', ' my-project'],
+    ['clientEmail', 7],
+    ['tokenSource', 'ya29'],
+    ['http', 'fetch'],
+  ])('refuses %s: %j when it is constructed, without the value', (member, value) => {
+    const build = (): FcmProvider => new FcmProvider(options({ [member]: value }));
+    expect(build).toThrow(`'${member}`);
+    expect(build).not.toThrow(/ya29|my-project|number 7/);
+  });
+
   it('POSTs to the v1 messages:send endpoint with a Bearer token', async () => {
     const http = createFakeFcmHttp();
     const provider = new FcmProvider(options({ http }));

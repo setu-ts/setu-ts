@@ -360,3 +360,22 @@ describe('resolveProbeTiming', () => {
     });
   });
 });
+
+describe('createCachedProbe timing options', () => {
+  const base = { probe: () => Promise.resolve(true), hrtime: () => 0 };
+
+  it.each([-1, NaN, Infinity])('refuses ttlMs %s at construction', (ttlMs) => {
+    expect(() => createCachedProbe({ ...base, ttlMs })).toThrow(RangeError);
+  });
+
+  it.each([0, -0.5, NaN, Infinity, 2_147_483_648])(
+    'refuses timeoutMs %s at construction',
+    (timeoutMs) => {
+      expect(() => createCachedProbe({ ...base, timeoutMs })).toThrow(RangeError);
+    },
+  );
+
+  it('accepts zero TTL and a positive fractional timeout', () => {
+    expect(() => createCachedProbe({ ...base, ttlMs: 0, timeoutMs: 0.5 })).not.toThrow();
+  });
+});

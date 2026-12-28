@@ -15,6 +15,7 @@
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import {
   accessWasDecided,
+  AUTHENTICATION_FAILURE_STATE_KEY,
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
   ifNoneMatchMatches,
@@ -36,16 +37,19 @@ import {
   judgeResponse,
   mergeStoredHeaders,
   requestCredential,
+  responseCacheRules,
   servableTo,
 } from '@setu-ts/common/response-cache';
 import type { CachedResponsePayload, CacheMiddlewareOptions } from '../interfaces/index.ts';
+import type { FollowedTransaction } from '../services/cache-service.ts';
 import type { WriteTicket } from '../services/load-registry.ts';
 import { warnSafely } from '../services/write-attempts.ts';
 import type { Placed, Variants } from '../services/response-store.ts';
-import { loggerOf, ResponseStore } from '../services/response-store.ts';
+import { followTransaction, loggerOf, ResponseStore } from '../services/response-store.ts';
 import { requestCacheKey } from '../utils/cache-key.ts';
 import type { StoredResponse } from '../utils/cache-payload.ts';
 import { encodeBody } from '../utils/cache-payload.ts';
+import { checks } from '../utils/option-checks.ts';
 import { classifyTtl } from '../utils/ttl.ts';
 
 /** The request methods this middleware reads from and writes to the cache. */
@@ -79,6 +83,8 @@ interface Exchange {
   readonly next: () => Promise<void>;
   readonly settings: Settings;
   readonly responses: ResponseStore;
+  /** The transaction the request came in; it may end before the lookup or the handler does. */
+  readonly transaction: FollowedTransaction | undefined;
   readonly key: string;
   /** The response headers set before the cache. */
   readonly before: Headers;
@@ -100,37 +106,51 @@ interface Shareable {
  *
  * @param options - Optional middleware configuration
  * @returns The middleware function
- * @throws {RangeError} When `ttlSeconds` is not finite or too large
+ * @throws {RangeError} When `ttlSeconds` is not finite or too large, or a status is no whole number
+ *   from 100 to 599
+ * @throws {TypeError} When another option has the wrong type
  * @since 0.1.0
  */
 export function cacheMiddleware(options?: CacheMiddlewareOptions): MiddlewareFunction {
   // Refused here, before any request runs a handler whose response could then
   // not be stored (V13-294): a `NaN` from an unset environment variable fails
   // at start-up, not as a 500 after the work is done.
+  const rules = responseCacheRules('cache-plugin', options);
   classifyTtl(options?.ttlSeconds);
-  const { key: keyOf, vary, bypass } = options ?? {};
-  const token = options?.store ?? CAPABILITIES.CACHE;
+  const token = checks.text('store', options?.store) ?? CAPABILITIES.CACHE;
   const settings: Settings = {
     ttlSeconds: options?.ttlSeconds,
-    cacheableStatuses: options?.cacheableStatuses ?? [200],
-    credentialCookies: options?.credentialCookies,
-    credentialHeaders: options?.credentialHeaders ?? [],
+    cacheableStatuses: rules.cacheableStatuses,
+    credentialCookies: rules.credentialCookies,
+    credentialHeaders: rules.credentialHeaders,
     orderWarned: false,
   };
 
   const middleware: MiddlewareFunction = async (ctx, next) => {
-    if (!CACHEABLE_METHODS.has(ctx.request.method.toUpperCase()) || bypass?.(ctx) === true) {
+    if (!CACHEABLE_METHODS.has(ctx.request.method.toUpperCase())) {
       await next();
       return;
     }
+    // Before the first wait: the transaction may end while a callback runs.
+    const transaction = followTransaction(ctx, token);
+    if (
+      await rules.bypass(ctx, (message) =>
+        warnSafely(loggerOf(ctx), message, { path: ctx.request.path }),
+      )
+    ) {
+      await next();
+      return;
+    }
+    const { key, scope } = await requestCacheKey(ctx, rules);
     const exchange: Exchange = {
       ctx,
       next,
       settings,
       responses: new ResponseStore(ctx, token),
-      key: requestCacheKey(ctx, keyOf, vary),
+      transaction,
+      key,
       before: new Headers(ctx.response.snapshot().headers),
-      scope: scopeOf(ctx),
+      scope,
     };
     const answer = await answerFromCache(exchange);
     if (answer === undefined) ctx.response.header('X-Cache', 'MISS');
@@ -213,9 +233,8 @@ async function runHandler(
   known: Variants | undefined,
   shared?: WriteTicket,
 ): Promise<Shareable | undefined> {
-  const { ctx, next, settings, responses, key, before, scope } = exchange;
+  const { ctx, next, settings, responses, transaction, key, before, scope } = exchange;
   return await responses.withTicket(key, async (own) => {
-    const transaction = responses.followTransaction();
     await next();
     const snapshot = ctx.response.snapshot();
     // Judged as varying on `Cookie` when a component said so; the live response is not changed.
@@ -233,6 +252,7 @@ async function runHandler(
       headers: snapshot.headers,
       judgement,
       perVisitor: ctx.state.get(PER_VISITOR_RESPONSE_STATE_KEY) === true,
+      authenticationFailed: ctx.state.has(AUTHENTICATION_FAILURE_STATE_KEY),
       freshSeconds,
       credential: credentialOf(ctx, settings),
       credentialHeaders: settings.credentialHeaders,

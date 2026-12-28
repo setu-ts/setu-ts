@@ -9,13 +9,16 @@
  *
  * @module
  */
-import { RouteRegistrationError } from '@setu-ts/common';
+import { RouteRegistrationError, optionChecks } from '@setu-ts/common';
 import type {
   HttpMethod,
   IRouterApi,
+  MiddlewareFunction,
+  OptionChecks,
   RouteDefinition,
   RouteHandler,
   RouteInfo,
+  RouteMiddlewareGroups,
   RouteVersionSelector,
 } from '@setu-ts/common';
 
@@ -34,6 +37,10 @@ export interface RouteEntry {
   pattern: string;
   method: HttpMethod;
   definition: RouteDefinition;
+  /** The route's own stages, copied when the route was checked; dispatch runs these. */
+  middleware: readonly MiddlewareFunction[];
+  /** The checked group lists with `select` on its declaring object, when the route has groups. */
+  middlewareGroups?: RouteMiddlewareGroups;
   index: number;
   /**
    * Static-segment count — hoisted to registration time (AI_GUIDELINES §14) and
@@ -160,6 +167,69 @@ const ROUTE_ENTRY = Symbol('setu.router.entry');
 
 /** Shared empty params. Frozen, so a caller cannot mutate it into a shared surprise. */
 const EMPTY_PARAMS: Record<string, string> = Object.freeze({});
+
+const checks = optionChecks('kernel');
+
+type RouteChecks = OptionChecks<undefined> & { readonly required: OptionChecks<never> };
+
+/**
+ * The checks for one route registration: a wrong value refuses the route
+ * with a `RouteRegistrationError`, as every other refused route is.
+ *
+ * @param method - The route's HTTP method
+ * @param path - The path supplied by the caller
+ * @returns Checks labelled `kernel` whose refusals are `RouteRegistrationError`
+ */
+function routeChecks(method: HttpMethod, path: string): RouteChecks {
+  return optionChecks('kernel', {
+    error: (message) => new RouteRegistrationError('unsupported-pattern', method, path, message),
+  });
+}
+
+/**
+ * Checks a route definition's members as the router reads them: `handler` is
+ * required, a present `middleware` is a required list of functions, declared
+ * groups map names to lists of functions with a `select` function, and `name`
+ * and `version` are text. The handler and `select` stay on the caller's object
+ * and are called on it; the lists are returned as frozen copies.
+ *
+ * @param checks - The registration's checks
+ * @param definition - The definition the caller registered
+ * @returns The checked stage lists dispatch runs
+ */
+function checkRouteDefinition(
+  checks: RouteChecks,
+  definition: RouteDefinition,
+): Pick<RouteEntry, 'middleware' | 'middlewareGroups'> {
+  checks.required.object('route', definition);
+  checks.required.func('handler', definition.handler);
+  // A present member is checked as required, so `middleware: undefined` is refused.
+  const middleware =
+    'middleware' in definition
+      ? checks.required.functionList('middleware', definition.middleware)
+      : [];
+  const declaring = checks.object('middlewareGroups', definition.middlewareGroups);
+  let middlewareGroups: RouteMiddlewareGroups | undefined;
+  if (declaring !== undefined) {
+    const declared = checks.required.record('middlewareGroups.groups', declaring.groups);
+    const groups: Record<string, readonly MiddlewareFunction[]> = {};
+    for (const key of Object.keys(declared)) {
+      // Defined, not assigned: a group may have any name, `__proto__` included.
+      Object.defineProperty(groups, key, {
+        enumerable: true,
+        value: checks.required.functionList(`middlewareGroups.groups.${key}`, declared[key]),
+      });
+    }
+    const select = checks.required.func('middlewareGroups.select', declaring.select);
+    middlewareGroups = Object.freeze({
+      groups: Object.freeze(groups),
+      select: select.bind(declaring),
+    });
+  }
+  checks.text('name', definition.name);
+  checks.text('version', definition.version);
+  return { middleware, ...(middlewareGroups === undefined ? {} : { middlewareGroups }) };
+}
 
 /**
  * Decodes Hono's raw (still percent-encoded) param values.
@@ -449,9 +519,15 @@ export class Router implements IRouterApi {
     method: HttpMethod,
     path: string,
     route: RouteHandler | RouteDefinition,
-    groupPrefix = '',
+    group?: string,
   ): void {
+    const checks = routeChecks(method, path);
+    // Outside a group the path is the whole pattern, so it cannot be empty;
+    // inside a group an empty path is the group's own prefix and stays legal.
+    if (group === undefined || path !== '') checks.required.text('path', path);
+    const groupPrefix = group ?? '';
     const definition: RouteDefinition = typeof route === 'function' ? { handler: route } : route;
+    const stages = checkRouteDefinition(checks, definition);
     const version = definition.version;
     // `'uri'` turns the version into a path prefix here, so the route keeps
     // today's `/v1/...` spelling and the historical key; the id is not
@@ -470,8 +546,8 @@ export class Router implements IRouterApi {
       groupPath === '' ? versionedPath : joinGroupPath(groupPath, versionedPath);
     // The pattern reported to diagnostics, `listRoutes`, `ctx.route` and
     // OpenAPI: the served one once a group or a version has shaped it, else the
-    // caller's spelling unchanged.
-    const reportedPath = groupPath === '' && !prefixesVersion ? path : registeredPath;
+    // caller's spelling unchanged. An empty path in a group without a prefix is `/`.
+    const reportedPath = groupPath === '' && !prefixesVersion ? path || '/' : registeredPath;
     const key = this.#entryKey(method, registeredPath, version);
     if (REGEX_PARAMETER.test(registeredPath)) {
       throw new RouteRegistrationError(
@@ -541,6 +617,7 @@ export class Router implements IRouterApi {
       pattern: reportedPath,
       method,
       definition,
+      ...stages,
       index: this.#index++,
       statics: staticSegmentCount(segments),
       wildcards: wildcardSegmentCount(segments),
@@ -564,7 +641,7 @@ export class Router implements IRouterApi {
       method,
       pattern: reportedPath,
       owner,
-      middlewareCount: definition.middleware?.length ?? 0,
+      middlewareCount: stages.middleware.length,
     });
 
     // Register on Hono with a stub handler. The stub does NOT execute the
@@ -632,6 +709,9 @@ export class Router implements IRouterApi {
         'group() takes only a prefix and a configure callback; set `middleware` on each route in the group to share a guard.',
       );
     }
+    // An empty prefix groups routes without moving them.
+    if (prefix !== '') prefix = checks.required.text('prefix', prefix);
+    checks.required.func('configure', configure);
     configure(new GroupRouter(this, prefix));
   }
 
@@ -951,10 +1031,40 @@ export class Router implements IRouterApi {
       method: entry.method,
       path: entry.pattern,
       ...(entry.owner === undefined ? {} : { owner: entry.owner }),
-      definition: entry.definition,
+      definition: listedDefinition(entry),
       ...(this.#versionSelector === undefined ? {} : { versionSelector: this.#versionSelector }),
     }));
   }
+}
+
+/**
+ * The definition a route list shows: the caller's own, with the stage lists
+ * dispatch runs in place of the caller's, which may have changed since.
+ *
+ * @param entry - The registered route
+ * @returns The definition for startup scans and documents
+ */
+function listedDefinition(entry: RouteEntry): RouteDefinition {
+  const { definition, middleware, middlewareGroups } = entry;
+  const bare = middleware.length === 0 && middlewareGroups === undefined;
+  if (bare && !('middleware' in definition) && !('middlewareGroups' in definition)) {
+    return definition;
+  }
+  // The members a class declares on its prototype are not copied by the spread.
+  const { handler, schema, name, version } = definition;
+  const listed: { -readonly [Member in keyof RouteDefinition]: RouteDefinition[Member] } = {
+    ...definition,
+    handler,
+    ...(schema === undefined ? {} : { schema }),
+    ...(name === undefined ? {} : { name }),
+    ...(version === undefined ? {} : { version }),
+  };
+  // Dispatch runs no stage that the route was not registered with.
+  if (middleware.length === 0) delete listed.middleware;
+  else listed.middleware = middleware;
+  if (middlewareGroups === undefined) delete listed.middlewareGroups;
+  else listed.middlewareGroups = middlewareGroups;
+  return listed;
 }
 
 /**
@@ -1031,6 +1141,8 @@ class GroupRouter implements IRouterApi {
         'group() takes only a prefix and a configure callback; set `middleware` on each route in the group to share a guard.',
       );
     }
+    if (prefix !== '') prefix = checks.required.text('prefix', prefix);
+    checks.required.func('configure', configure);
     this.#parent.group(joinGroupPath(this.#prefix, prefix), configure);
   }
 

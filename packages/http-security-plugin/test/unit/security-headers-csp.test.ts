@@ -251,26 +251,40 @@ describe('securityHeadersMiddleware nonce refusals', () => {
         contentSecurityPolicy: { defaultSrc: "'self'\r\nX-Injected: 1" },
       }),
     ).toThrow(/Content-Security-Policy contains a control character/);
+    // A control character at the edge of a text option is refused as unclean text.
     expect(() =>
       securityHeadersMiddleware({
         contentSecurityPolicy: { nonce: true, scriptSrc: "'self'", baseUri: "'self'\n" },
       }),
-    ).toThrow(RangeError);
+    ).toThrow(TypeError);
+    expect(() =>
+      securityHeadersMiddleware({
+        contentSecurityPolicy: { nonce: true, scriptSrc: "'self'", baseUri: "'self'\n" },
+      }),
+    ).toThrow(/'headers\.contentSecurityPolicy\.baseUri' must be .* clean edges/);
+    // Through the plugin: a free-text header reaches the header check.
+    expect(() =>
+      HttpSecurityPlugin({ headers: { permissionsPolicy: 'camera=(),\0microphone=()' } }),
+    ).toThrow(/Permissions-Policy contains/);
+    // Through the plugin: a word option holding one is refused as not one of its values.
     expect(() =>
       HttpSecurityPlugin({ headers: { crossOriginResourcePolicy: 'same-site\0' } }),
-    ).toThrow(/Cross-Origin-Resource-Policy contains/);
+    ).toThrow(TypeError);
+    expect(() =>
+      HttpSecurityPlugin({ headers: { crossOriginResourcePolicy: 'same-site\0' } }),
+    ).toThrow(/Cross-Origin-Resource-Policy contains|'headers\.crossOriginResourcePolicy' must be/);
   });
 
   it('should refuse a header option holding a character above U+00FF, at construction', () => {
-    for (const bad of [
-      'https://x.example/\u20ac',
-      "'self'\u2028",
-      'https://b\u00fccher.example\u0101',
-    ]) {
+    for (const bad of ['https://x.example/\u20ac', 'https://b\u00fccher.example\u0101']) {
       expect(() =>
         securityHeadersMiddleware({ contentSecurityPolicy: { scriptSrc: bad } }),
       ).toThrow(/outside ISO-8859-1/);
     }
+    // A line separator at the edge of a text option is refused as unclean text.
+    expect(() =>
+      securityHeadersMiddleware({ contentSecurityPolicy: { scriptSrc: "'self'\u2028" } }),
+    ).toThrow(/'headers\.contentSecurityPolicy\.scriptSrc' must be .* clean edges/);
     expect(() =>
       securityHeadersMiddleware({
         contentSecurityPolicy: { defaultSrc: 'https://xn--bcher-kva.example' },

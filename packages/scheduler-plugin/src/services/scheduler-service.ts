@@ -13,6 +13,7 @@
  * @module
  */
 import {
+  callbackAnswers,
   createCachedProbe,
   deadlineRangeError,
   resolveProbeTiming,
@@ -26,9 +27,9 @@ import type {
   IRuntimeServices,
   IScheduler,
   ProbeTiming,
-  RetryOptions,
   ScheduleOptions,
   SchedulerJobHandler,
+  TimerHandle,
 } from '@setu-ts/common';
 import type {
   CronRegistryEntry,
@@ -42,9 +43,13 @@ import { assertTimeZone, DEFAULT_TIME_ZONE, ZoneClock } from '../cron/time-zone.
 import { cronNextInZone } from '../cron/zoned-next.ts';
 import { DEFAULT_ACQUIRE_TIMEOUT_MS } from '../lock/distributed-lock.ts';
 import { JobRegistry } from '../jobs/job-registry.ts';
-import { run } from '../jobs/job-executor.ts';
+import { copyJobData, messageOf, run } from '../jobs/job-executor.ts';
 import type { RunOutcome } from '../jobs/job-executor.ts';
-import { armAt } from '../timers/bounded-timer.ts';
+import { checkJob } from '../options.ts';
+import { armAt, sleepUntil } from '../timers/bounded-timer.ts';
+import { SchedulerLockUnavailableError, SchedulerShutdownError } from '../errors.ts';
+import { MemoryLock } from '../lock/memory-lock.ts';
+import { RedisLock } from '../lock/redis-lock.ts';
 import type { FireObservation } from '../diagnostics/scheduler-observations.ts';
 import type { SchedulerObservationCollector } from '../diagnostics/scheduler-observations.ts';
 
@@ -67,6 +72,10 @@ let writeSchedulerCollector: (
 export interface SchedulerServiceOptions {
   /** Receives fire, lock and handler failures. */
   logger?: ILogger | undefined;
+  /** Reads the current logger. @since 0.15.0 */
+  getLogger?: () => ILogger | undefined;
+  /** Prefix shared by replicas of one application. @since 0.15.0 */
+  keyPrefix?: string | undefined;
   /** Lock TTL in milliseconds. @default 30000 */
   ttlMs?: number | undefined;
   /**
@@ -92,6 +101,14 @@ export interface SchedulerServiceOptions {
    * @since 0.15.0
    */
   drainTimeoutMs?: number | undefined;
+}
+
+/** The lock answered an acquire with neither a token nor `null`. */
+class UnusableLockAnswer extends Error {}
+
+/** Whether an acquire's answer proves the lock is held here. */
+function isLockToken(answer: unknown): answer is string {
+  return typeof answer === 'string' && answer !== '';
 }
 
 /** The largest delay a runtime timer accepts (2^31 - 1 ms). */
@@ -131,14 +148,21 @@ export function resolveDrainTimeoutMs(value: number | undefined): number {
  * Scheduler service implementing IScheduler.
  *
  * Owns the job registry, timer arming, job executor, and distributed
- * lock. All times come from `runtime.now()`, all timers from
- * `runtime.set*` / `runtime.clear*`.
+ * lock. The runtime supplies both the wall and monotonic clocks and all timers.
  */
 export class SchedulerService implements IScheduler {
   #registry: JobRegistry;
   #runtime: IRuntimeServices;
   #lock: IDistributedLock;
-  #logger: ILogger | undefined;
+  #getLogger: () => ILogger | undefined;
+  #keyPrefix: string;
+  #handlers = new Map<RegistryEntry, AbortController>();
+  #executing = new Set<string>();
+  #overdue = new Set<RegistryEntry>();
+
+  get #logger(): ILogger | undefined {
+    return this.#getLogger();
+  }
   #ttlMs: number;
   #acquireTimeoutMs: number;
   #timing: ProbeTiming;
@@ -158,20 +182,30 @@ export class SchedulerService implements IScheduler {
   #running = new Map<RegistryEntry<unknown>, Promise<void>>();
   /** Entries resumed while a fire was in flight; armed when that fire settles. */
   #rearmOnSettle = new WeakSet<RegistryEntry<unknown>>();
-  /** A resume still awaiting its slot re-claim; a second resume waits for it. */
-  #pendingResume = new WeakMap<RegistryEntry<unknown>, Promise<void>>();
+  /** The last queued claim for each delay name, including its cleanup. */
+  #pendingDelayClaims = new Map<string, { entry: DelayRegistryEntry; claim: Promise<void> }>();
+  /** Delays that are over or removed, while their slot is still being released. */
+  #ended = new WeakSet<RegistryEntry<unknown>>();
   /** Counts pause() calls per entry, so a resume can see a pause made during its await. */
   #pauseCount = new WeakMap<RegistryEntry<unknown>, number>();
   /** Set once a drain began: nothing arms a timer or starts a fire until the next connect(). */
   #intakeStopped = false;
+  /** Whether the lock's last answer to an acquire was neither a token nor `null`. */
+  #lockAnswerUnusable = false;
+  /** Whether that was already logged at `warn`. */
+  #warnedLockAnswer = false;
+  /** Reads the lock's own health answer. */
+  readonly #lockHealthAnswers = callbackAnswers(
+    'scheduler-plugin',
+    'distributedLock.lock.isHealthy',
+    () => this.#logger,
+  );
   /** The drain in progress or completed since the last connect(); shared by every caller. */
   #draining: Promise<void> | null = null;
 
   /**
-   * The M98k collector, set only by the owning SchedulerPlugin through
-   * {@linkcode attachSchedulerCollector}. `undefined` means unobserved:
-   * every fire then runs the pre-M98k path — the only added work is this
-   * field read; no clock is read and no label is derived.
+   * The collector is set by the owning plugin through {@linkcode attachSchedulerCollector}.
+   * A fire without a collector derives no observation labels.
    */
   #collector: SchedulerObservationCollector | undefined = undefined;
 
@@ -194,7 +228,8 @@ export class SchedulerService implements IScheduler {
     this.#registry = new JobRegistry();
     this.#runtime = runtime;
     this.#lock = lock;
-    this.#logger = options?.logger;
+    this.#getLogger = options?.getLogger ?? (() => options?.logger);
+    this.#keyPrefix = options?.keyPrefix ?? '';
     this.#ttlMs = options?.ttlMs ?? 30000;
     this.#acquireTimeoutMs = acquireTimeoutMs;
     // The plugin validates and passes its bound; a service built directly does not wait.
@@ -233,15 +268,32 @@ export class SchedulerService implements IScheduler {
    * rejection. That continuation is the guarantee for every lock
    * implementation, not only Redis.
    *
+   * An answer that is neither a non-empty string nor `null` is no proof that
+   * this instance holds the lock, so it rejects too and the fire is skipped.
+   *
    * @param key - The lock key
    * @param ttlMs - The lock TTL
    * @param jobName - The job the acquire serves, for the late-release log
-   * @returns The acquire's own outcome, or a rejection when the bound fires
+   * @returns The token, or `null` when another instance holds the lock
+   * @throws {UnusableLockAnswer} When the lock answered with anything else
+   * @throws The acquire's own rejection, or an error when the bound fires
    */
-  #acquire(key: string, ttlMs: number, jobName: string): Promise<string | null> {
-    if (this.#acquireTimeoutMs === 0) {
-      return this.#lock.acquire(key, ttlMs);
+  async #acquire(key: string, ttlMs: number, jobName: string): Promise<string | null> {
+    const answer: unknown =
+      this.#acquireTimeoutMs === 0 || this.#lock instanceof RedisLock
+        ? await this.#lock.acquire(key, ttlMs)
+        : await this.#acquireBounded(key, ttlMs, jobName);
+    if (answer === null || isLockToken(answer)) {
+      this.#lockAnswerUnusable = false;
+      this.#warnedLockAnswer = false;
+      return answer;
     }
+    this.#lockAnswerUnusable = true;
+    throw new UnusableLockAnswer("The lock's acquire must return a non-empty string or null");
+  }
+
+  /** The acquire under its bound; {@linkcode #acquire} has the rules. */
+  #acquireBounded(key: string, ttlMs: number, jobName: string): Promise<string | null> {
     let pending: Promise<string | null> | undefined;
     const timeoutMs = this.#acquireTimeoutMs;
     return withDeadline(() => (pending = this.#lock.acquire(key, ttlMs)), {
@@ -250,7 +302,7 @@ export class SchedulerService implements IScheduler {
       onTimeout: () => {
         pending?.then(
           (late) => {
-            if (late !== null) {
+            if (isLockToken(late)) {
               void this.#releaseAbandoned(key, late, jobName);
             }
           },
@@ -262,6 +314,22 @@ export class SchedulerService implements IScheduler {
   }
 
   /**
+   * Logs an acquire that failed. A lock that answers wrongly does so on every
+   * fire, so that is one `warn` and then `debug`; anything else is an `error`.
+   */
+  #reportAcquireFailure(message: string, error: unknown): void {
+    const data = { error: messageOf(error) };
+    if (!(error instanceof UnusableLockAnswer)) {
+      this.#logger?.error(message, data);
+    } else if (this.#warnedLockAnswer) {
+      this.#logger?.debug(message, data);
+    } else {
+      this.#warnedLockAnswer = true;
+      this.#logger?.warn(message, data);
+    }
+  }
+
+  /**
    * Releases a token an abandoned acquire returned after its bound fired.
    * Best-effort: a failure is logged and the lock expires on its own TTL.
    */
@@ -270,7 +338,7 @@ export class SchedulerService implements IScheduler {
       await this.#lock.release(key, token);
     } catch (error) {
       this.#logger?.error(`Job '${jobName}': could not release an abandoned lock`, {
-        error: error instanceof Error ? error.message : String(error),
+        error: messageOf(error),
       });
     }
   }
@@ -289,9 +357,9 @@ export class SchedulerService implements IScheduler {
    * Disconnect the service: stop future attempts, clear timers, and release
    * every one-shot slot this service holds, each release bounded by the
    * acquire timeout. In-flight handlers may still reach a final outcome. A
-   * slot still being claimed by an unfinished `delay()` call is not released
-   * here; it expires on its own TTL. It does not wait for a running fire:
-   * {@linkcode SchedulerService.drain} does that.
+   * delay claim that is answered later gives its token back while the lock
+   * still can; otherwise the slot expires on its own TTL. It does not wait for
+   * a running fire: {@linkcode SchedulerService.drain} does that.
    */
   async disconnect(): Promise<void> {
     this.#connected = false;
@@ -321,10 +389,9 @@ export class SchedulerService implements IScheduler {
    * From the moment it is called no fire starts, whatever would start one: an
    * armed timer, a re-arm after a fire, a resume, or a job registered from now
    * on. Waiting retries are cancelled through their abort signals, so a
-   * handler waiting out its backoff ends at once; a handler already running
-   * continues to its end and its outcome is recorded as for any fire. The
-   * drain then waits until every running fire has settled, its lock release
-   * included, or until `drainTimeoutMs` passes, when one warning names the
+   * handler waiting out its backoff ends at once. A running handler is signaled
+   * shortly before the drain ends. The drain waits for running fires and their
+   * lock releases or until `drainTimeoutMs` passes, when one warning names the
    * jobs still running and it resolves. With a bound of `0` it does not wait.
    *
    * `cron()`, `every()`, `delay()` and `remove()` keep working while it
@@ -364,11 +431,17 @@ export class SchedulerService implements IScheduler {
   }
 
   async #drainInternal(): Promise<void> {
-    // `0` does not wait: no timer is armed and nothing is awaited, so the
-    // fires still running finish after the drain has resolved.
+    const abortHandlers = (): void => {
+      for (const controller of this.#handlers.values()) {
+        controller.abort(new SchedulerShutdownError());
+      }
+    };
     if (this.#drainTimeoutMs === 0) {
+      abortHandlers();
       return;
     }
+    const abortAt = this.#drainTimeoutMs - Math.min(1000, Math.ceil(this.#drainTimeoutMs / 2));
+    const abortTimer = this.#timing.setTimer(abortHandlers, abortAt);
     const { promise: expired, resolve: expire } = Promise.withResolvers<void>();
     const deadline = this.#timing.setTimer(expire, this.#drainTimeoutMs);
     try {
@@ -381,6 +454,7 @@ export class SchedulerService implements IScheduler {
       }
     } finally {
       this.#timing.clearTimer(deadline);
+      this.#timing.clearTimer(abortTimer);
     }
   }
 
@@ -415,7 +489,10 @@ export class SchedulerService implements IScheduler {
    */
   createHealthIndicator(): HealthIndicatorFn {
     const probe = createCachedProbe<boolean | undefined>({
-      probe: async () => this.#lock.isHealthy?.(),
+      probe: async () => {
+        const answer: unknown = await this.#lock.isHealthy?.();
+        return answer === undefined ? undefined : this.#lockHealthAnswers.yesNo(answer, false);
+      },
       fallback: undefined,
       ttlMs: 5000,
       timeoutMs: 2000,
@@ -426,11 +503,13 @@ export class SchedulerService implements IScheduler {
       const reachable = connected ? await probe() : undefined;
       return {
         // A shared lock outage stops job fires, not request serving. Keep
-        // readiness tied to lifecycle and expose reachability for alerting.
+        // readiness tied to lifecycle and expose reachability for alerting. A
+        // lock whose answers cannot be used counts as unreachable.
         status: connected ? 'up' : 'down',
         data: {
           connected,
-          lock: { reachable: reachable ?? 'unknown' },
+          overdue: this.#overdue.size,
+          lock: { reachable: this.#lockAnswerUnusable ? false : (reachable ?? 'unknown') },
         },
       };
     };
@@ -441,8 +520,12 @@ export class SchedulerService implements IScheduler {
    * `options.timeZone` or the service's default zone (see `IScheduler.cron`
    * for the daylight-saving rule).
    * Long waits use bounded chunks and never dispatch before the due time.
-   * @throws {RangeError} Rejects a non-finite or negative `retry.delay`, or a
-   * `timeZone` that is not an IANA zone name.
+   * @throws {TypeError} Rejects a name that is blank or holds a control character,
+   * a handler that is no function, options or a `retry` that are no object, a
+   * `retry.limit` that is no number, or an unknown `retry.backoff`.
+   * @throws {RangeError} Rejects a non-finite or negative `retry.delay`, a
+   * `retry.limit` that is not a whole number of at least 1, or a `timeZone` that
+   * is not an IANA zone name.
    */
   async cron<T = unknown>(
     name: string,
@@ -454,7 +537,7 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
-    this.#validateRetryDelay(name, options?.retry);
+    checkJob(name, handler, options);
 
     const clock = this.#clockFor(
       options?.timeZone === undefined
@@ -475,8 +558,8 @@ export class SchedulerService implements IScheduler {
       paused: false,
       nextRunAtMs,
       timerHandle: null,
-      generation: 0,
-      ...(options?.data !== undefined ? { data: options.data as unknown } : {}),
+      data: copyJobData(name, options?.data),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options?.retry !== undefined ? { retry: options.retry } : {}),
     };
 
@@ -494,8 +577,9 @@ export class SchedulerService implements IScheduler {
    * on distributed-lock slot keys (M70l). The period is unchanged; only the
    * phase moves, and never later than `intervalMs` after registration.
    * Long intervals use bounded timer chunks without an upper interval limit.
-   * @throws {RangeError} Rejects a non-finite or non-positive `intervalMs`,
-   * or a non-finite or negative `retry.delay`.
+   * @throws {TypeError} Rejects a bad name, handler or `retry.backoff`, as `cron()` does.
+   * @throws {RangeError} Rejects an `intervalMs` that is not finite or is below 1,
+   * and a bad `retry.delay` or `retry.limit`, as `cron()` does.
    */
   async every<T = unknown>(
     name: string,
@@ -507,10 +591,10 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
-    if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
-      throw new RangeError(`Job '${name}': intervalMs must be a finite number > 0`);
+    checkJob(name, handler, options);
+    if (!Number.isFinite(intervalMs) || intervalMs < 1) {
+      throw new RangeError(`Job '${name}': intervalMs must be a finite number >= 1`);
     }
-    this.#validateRetryDelay(name, options?.retry);
 
     const now = this.#runtime.now();
     const nextRunAtMs = this.#gridAlignedNextRun(now, intervalMs);
@@ -519,12 +603,13 @@ export class SchedulerService implements IScheduler {
       name,
       kind: 'every',
       intervalMs,
+      dueAt: this.#runtime.hrtime() + (nextRunAtMs - now),
       handler: handler as SchedulerJobHandler<unknown>,
       paused: false,
       nextRunAtMs,
       timerHandle: null,
-      generation: 0,
-      ...(options?.data !== undefined ? { data: options.data as unknown } : {}),
+      data: copyJobData(name, options?.data),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options?.retry !== undefined ? { retry: options.retry } : {}),
     };
 
@@ -538,7 +623,9 @@ export class SchedulerService implements IScheduler {
    * Schedule a one-shot delayed job.
    * Long delays use bounded chunks and never dispatch before the due time.
    * Zero is accepted; there is no upper delay limit.
-   * @throws {RangeError} Rejects a non-finite or negative `delayMs` or `retry.delay`.
+   * @throws {TypeError} Rejects a bad name, handler or `retry.backoff`, as `cron()` does.
+   * @throws {RangeError} Rejects a non-finite or negative `delayMs`, and a bad
+   * `retry.delay` or `retry.limit`, as `cron()` does.
    */
   async delay<T = unknown>(
     name: string,
@@ -550,10 +637,10 @@ export class SchedulerService implements IScheduler {
       throw new Error('SchedulerService is not connected');
     }
 
+    checkJob(name, handler, options);
     if (!Number.isFinite(delayMs) || delayMs < 0) {
       throw new RangeError(`Job '${name}': delayMs must be a finite number >= 0`);
     }
-    this.#validateRetryDelay(name, options?.retry);
 
     const now = this.#runtime.now();
     const nextRunAtMs = now + delayMs;
@@ -562,32 +649,39 @@ export class SchedulerService implements IScheduler {
       name,
       kind: 'delay',
       delayMs,
+      dueAt: this.#runtime.hrtime() + delayMs,
       handler: handler as SchedulerJobHandler<unknown>,
       paused: false,
       nextRunAtMs,
       timerHandle: null,
-      generation: 0,
-      slotClaim: 'failed',
+      contended: false,
+      slotExpiresAt: 0,
       slotToken: null,
-      ...(options?.data !== undefined ? { data: options.data as unknown } : {}),
+      data: copyJobData(name, options?.data),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options?.retry !== undefined ? { retry: options.retry } : {}),
     };
 
     this.#registry.add(entry);
-    // F2: claim the fire slot at REGISTRATION, not at fire time. A delay's
-    // `nextRunAtMs` is `now + delayMs`, which carries per-replica startup
-    // skew — two replicas registering the same delay 700 ms apart would
-    // compute different fire times and a fire-time key on `nextRunAtMs`
-    // would never collide. The slot is therefore keyed on the job NAME
-    // (skew-independent): the first registration claims it, a later
-    // replica's registration finds it held and marks its entry
-    // not-claimed, so exactly one replica runs the handler when the
-    // timers fire. The slot is released when the entry leaves the
-    // registry (fire, `remove`, or the lock's own ttl expiry), so a
-    // re-registration under the same name gets a fresh slot.
-    await this.#claimDelaySlot(entry);
     this.#names.add(name);
-    this.#armTimer(entry);
+    try {
+      await this.#claimDelaySlot(entry, delayMs + this.#ttlMs);
+    } catch (error) {
+      this.#forget(entry);
+      throw error;
+    }
+    if (this.#canArmDelay(entry) && !entry.paused) this.#armTimer(entry);
+  }
+
+  #isRegistered(entry: RegistryEntry): boolean {
+    return this.#registry.has(entry.name) && this.#registry.get(entry.name) === entry;
+  }
+
+  #forget(entry: RegistryEntry): void {
+    if (!this.#isRegistered(entry)) return;
+    if (entry.timerHandle !== null) this.#runtime.clearTimeout(entry.timerHandle);
+    this.#registry.remove(entry.name);
+    this.#names.delete(entry.name);
   }
 
   /**
@@ -630,35 +724,29 @@ export class SchedulerService implements IScheduler {
       return;
     }
 
-    const pending = this.#pendingResume.get(entry);
-    if (pending !== undefined) {
-      await pending;
-      return this.resume(name);
-    }
-
-    if (entry.kind === 'delay' && entry.slotClaim === 'claimed' && entry.slotToken === null) {
-      // The slot was released at disconnect; another replica may hold it now.
+    if (entry.kind === 'delay') {
       const pauses = this.#pauseCount.get(entry) ?? 0;
-      const claim = this.#claimDelaySlot(entry);
-      this.#pendingResume.set(entry, claim);
-      try {
-        await claim;
-      } finally {
-        this.#pendingResume.delete(entry);
+      const pending = this.#pendingDelayClaims.get(name);
+      if (pending?.entry === entry) {
+        try {
+          await pending.claim;
+        } catch (error) {
+          // The claim of a fire that was paused; this resume makes its own.
+          if (!this.#isRegistered(entry)) throw error;
+        }
+        if (!this.#canArmDelay(entry) || (this.#pauseCount.get(entry) ?? 0) !== pauses) return;
+        // A renewal may have been cancelled before taking a token.
+        return this.resume(name);
       }
-      if (!this.#connected || !this.#registry.has(name) || this.#registry.get(name) !== entry) {
-        // Removed, replaced or disconnected during the claim: give back the
-        // slot just taken, or no replica could run the job until its TTL.
-        await this.#releaseDelaySlot(entry);
-        return;
+
+      if (!entry.contended && entry.slotToken === null) {
+        await this.#claimDelaySlot(entry, entry.delayMs + this.#ttlMs);
+        if (!this.#canArmDelay(entry) || (this.#pauseCount.get(entry) ?? 0) !== pauses) return;
       }
-      // A pause during the claim wins; the entry stays paused, slot held.
-      if ((this.#pauseCount.get(entry) ?? 0) !== pauses) return;
     }
 
     if (this.#running.has(entry)) {
       entry.paused = false;
-      entry.generation = (entry.generation ?? 0) + 1;
       this.#rearmOnSettle.add(entry);
       return;
     }
@@ -668,9 +756,6 @@ export class SchedulerService implements IScheduler {
 
   /** Computes the resumed entry's next fire and arms it. */
   #armResumed(entry: RegistryEntry<unknown>): void {
-    // disconnect() clears #names; a job armed after a reconnect must be
-    // visible to the next disconnect, which walks #names.
-    this.#names.add(entry.name);
     const now = this.#runtime.now();
 
     let nextRunAtMs: number;
@@ -689,14 +774,14 @@ export class SchedulerService implements IScheduler {
         break;
     }
 
-    // C1 FIX: Assign nextRunAtMs BEFORE arming the timer so #armTimer uses the fresh value
     entry.nextRunAtMs = nextRunAtMs;
+    if (entry.kind !== 'cron') {
+      entry.dueAt = this.#runtime.hrtime() + (nextRunAtMs - now);
+    }
 
     this.#armTimer(entry);
 
     entry.paused = false;
-    // C4 FIX: Increment generation to prevent double-fire if pause()+resume() fires during an in-flight job
-    entry.generation = (entry.generation ?? 0) + 1;
   }
 
   /**
@@ -711,52 +796,103 @@ export class SchedulerService implements IScheduler {
     // F2: a delay entry leaving the registry through remove() releases its
     // registration-time slot, so the name can be re-registered fresh.
     if (entry.kind === 'delay') {
+      this.#ended.add(entry);
       await this.#releaseDelaySlot(entry);
     }
-    // An in-flight fire may have removed this entry, and a new one may have
-    // been registered under the name, while the release was awaited.
-    if (this.#registry.has(name) && this.#registry.get(name) === entry) {
-      this.#registry.remove(name);
-      this.#names.delete(name);
-    }
+    this.#forget(entry);
   }
 
   /**
-   * Return the next scheduled fire time.
+   * Returns the next fire on the wall clock. A running delay has no next fire.
    */
   async getNextRun(name: string): Promise<number> {
-    return this.#registry.getNextRun(name);
+    const entry = this.#registry.get(name);
+    const scheduled = this.#registry.getNextRun(name);
+    const now = this.#runtime.now();
+    const running = this.#running.has(entry);
+    switch (entry.kind) {
+      case 'delay':
+        if (running) throw new Error(`Job '${name}' is already running`);
+        return now + Math.max(0, entry.dueAt - this.#runtime.hrtime());
+      case 'every': {
+        const mono = this.#runtime.hrtime();
+        const dueAt = running ? this.#planEvery(entry, now, mono).dueAt : entry.dueAt;
+        const armed = now + (dueAt - mono);
+        if (this.#connected && !this.#intakeStopped && armed > now) {
+          return this.#plannedEveryRun(entry, now, armed);
+        }
+        return this.#gridAlignedNextRun(now, entry.intervalMs);
+      }
+      case 'cron':
+        return running || scheduled <= now
+          ? cronNextInZone(entry.compiled, entry.clock, now)
+          : scheduled;
+    }
   }
 
   // --- Internal helpers ---
 
-  /** Refuses invalid retry delays before registration; large finite waits are valid. */
-  #validateRetryDelay(name: string, retry: RetryOptions | undefined): void {
-    if (retry !== undefined && (!Number.isFinite(retry.delay) || retry.delay < 0)) {
-      throw new RangeError(`Job '${name}': retry.delay must be a finite number >= 0`);
+  /** The next wait of an `every` job after the fire that set its last occurrence. */
+  #planEvery(
+    entry: EveryRegistryEntry<unknown>,
+    wall: number,
+    mono: number,
+  ): { nextRunAtMs: number; dueAt: number } {
+    let nextRunAtMs = this.#gridAlignedNextRun(wall, entry.intervalMs);
+    if (entry.realigns !== true) {
+      const intervals = Math.max(1, Math.floor((mono - entry.dueAt) / entry.intervalMs) + 1);
+      return { nextRunAtMs, dueAt: entry.dueAt + intervals * entry.intervalMs };
     }
+    // Align the next wait after a clock step or a repeated rounded occurrence.
+    if (nextRunAtMs === entry.lastOccurrence) nextRunAtMs += entry.intervalMs;
+    return { nextRunAtMs, dueAt: mono + (nextRunAtMs - wall) };
+  }
+
+  /** When a timer of an `every` job armed for `armed` leads to a run. */
+  #plannedEveryRun(entry: EveryRegistryEntry<unknown>, now: number, armed: number): number {
+    const occurrence = Math.round(armed / entry.intervalMs) * entry.intervalMs;
+    const early = occurrence - armed;
+    const waits = !this.#isLocalLock() && early >= this.#ttlMs / 2;
+    if (occurrence === entry.lastOccurrence) {
+      // That occurrence ran already: the timer only realigns to a later one.
+      const next = this.#gridAlignedNextRun(waits ? occurrence : armed, entry.intervalMs);
+      return next === occurrence ? next + entry.intervalMs : next;
+    }
+    // A small difference is the drift of two clocks, not a clock step.
+    const drift = Math.min(1000, entry.intervalMs / 10);
+    const onGrid = waits || Math.abs(early) < drift;
+    return onGrid && occurrence > now ? occurrence : Math.ceil(armed);
+  }
+
+  /** Whether the lock is this process's own, so that no replica shares its slots. */
+  #isLocalLock(): boolean {
+    return Object.getPrototypeOf(this.#lock) === MemoryLock.prototype;
   }
 
   /**
-   * Arms bounded chunks to `nextRunAtMs`, checking the due time on every wake.
-   * `every` retains its epoch grid alignment. Every re-arm updates the live
-   * handle so pause, remove and disconnect cancel the current chunk. A
-   * draining service arms nothing: the timer would start a fire after the
-   * drain began.
+   * Arms bounded waits on the wall clock for cron and on the monotonic clock
+   * for interval and delay jobs. Each re-arm stores the handle used by pause,
+   * remove and disconnect. A draining service arms no timers.
    */
   #armTimer(entry: RegistryEntry<unknown>): void {
     if (this.#intakeStopped) {
       return;
     }
+    // disconnect() clears #names; the next one must find a job armed since.
+    this.#names.add(entry.name);
     const controller = new AbortController();
     this.#runControllers.set(entry, controller);
     armAt(
       this.#runtime,
-      entry.nextRunAtMs,
-      () => this.#track(entry, this.#fire(entry, controller.signal)),
+      entry.kind === 'cron' ? entry.nextRunAtMs : entry.dueAt,
+      () => {
+        entry.timerHandle = null;
+        return this.#track(entry, this.#fire(entry, controller.signal));
+      },
       (handle) => {
         entry.timerHandle = handle;
       },
+      entry.kind === 'cron' ? undefined : () => this.#runtime.hrtime(),
     );
   }
 
@@ -776,76 +912,74 @@ export class SchedulerService implements IScheduler {
     return (Math.floor(now / intervalMs) + 1) * intervalMs;
   }
 
-  /**
-   * The fire-slot key for a `delay` entry.
-   *
-   * F2: keyed on the job NAME, never on `nextRunAtMs`. A delay's intended
-   * fire time is `now + delayMs`, which carries per-replica startup skew —
-   * two replicas registering the same delay 700 ms apart would compute
-   * different instants, and a fire-time key on the instant would never
-   * collide, so both replicas would run. The name is what identifies "the
-   * same one-shot job" across replicas, and it is skew-independent.
-   *
-   * The `:once` suffix keeps the slot distinct from the per-handler
-   * OVERLAP mutex, which is keyed `scheduler:job:<name>`: the slot is held
-   * from registration until the fire settles, and a bare-name key would
-   * make the mutex acquire at fire time always lose to the slot's own
-   * claim.
-   */
-  #delaySlotKey(entry: DelayRegistryEntry<unknown>): string {
-    return `scheduler:job:${entry.name}:once`;
+  /** The named slot shared by replicas that register the same delay. */
+  #delaySlotKey(entry: DelayRegistryEntry): string {
+    return `${this.#keyPrefix}scheduler:once:${entry.name}`;
+  }
+
+  #canArmDelay(entry: DelayRegistryEntry): boolean {
+    return (
+      this.#connected &&
+      !this.#intakeStopped &&
+      this.#isRegistered(entry) &&
+      !this.#ended.has(entry)
+    );
   }
 
   /**
-   * Claims the fire slot for a `delay` entry at REGISTRATION time (F2).
-   *
-   * The claim happens here, not in {@linkcode #fire}, because the dedup must
-   * be decided before either replica's timer fires: the first registration
-   * claims the name slot, a later replica's registration finds it held and
-   * marks its entry not-claimed, so exactly one replica runs the handler
-   * when the timers fire. The slot lives for the entry's whole life — the
-   * delay itself plus the handler's worst-case runtime (`ttlMs`) — and is
-   * released when the entry leaves the registry ({@linkcode #fire},
-   * {@linkcode remove}), so a re-registration under the same name gets a
-   * fresh slot. A lock failure is treated as not-claimed (skip the run),
-   * never as a reason to drop the schedule.
-   *
-   * **Known limitation — the job is LOST if this replica leaves before it
-   * fires.** Because the claim is decided here rather than at fire time, a
-   * replica that finds the slot held sets `slotClaim = 'contended'` once and never
-   * re-attempts. If the claiming replica then dies — a crash, or a graceful
-   * {@linkcode disconnect}, which clears timers and releases the slot —
-   * between this registration and the fire, the original due fire is lost on
-   * every replica already registered and nothing reports it; a graceful
-   * disconnect frees the slot, so a LATER registration of the name can claim it
-   * and schedule a new fire. The exposure window is `delayMs`. `cron` and `every`
-   * do not share it: they claim at fire time, so the next fire re-contends.
+   * Queues the claim behind the previous claim of the name, and behind the
+   * release of a token that claim took for a delay that is gone. A lock whose
+   * acquire is answered after its bound is not waited for.
    */
-  async #claimDelaySlot(entry: DelayRegistryEntry<unknown>): Promise<void> {
-    const slotKey = this.#delaySlotKey(entry);
-    try {
-      const token = await this.#acquire(slotKey, this.#ttlMs + entry.delayMs, entry.name);
-      if (token === null) {
-        // Another replica registered this delay first; its fire runs the
-        // handler. This replica keeps its armed timer (it must still leave
-        // the registry cleanly) but skips the run.
-        entry.slotClaim = 'contended';
-        return;
-      }
-      entry.slotToken = token;
-      entry.slotClaim = 'claimed';
-    } catch (error) {
-      // Lock backend unreachable — treat as not-claimed rather than risk a
-      // duplicate run; the schedule is kept, the run is skipped.
-      this.#logger?.error(`Job '${entry.name}': could not claim fire slot`, {
-        error: error instanceof Error ? error.message : String(error),
+  #claimDelaySlot(entry: DelayRegistryEntry, ttlMs: number, renewal?: AbortSignal): Promise<void> {
+    const name = entry.name;
+    const previous = this.#pendingDelayClaims.get(name)?.claim;
+    const ready = previous?.catch(() => {}) ?? Promise.resolve();
+    const claim = ready
+      .then(() => this.#takeDelaySlot(entry, ttlMs, renewal))
+      .finally(() => {
+        if (this.#pendingDelayClaims.get(name)?.claim === claim)
+          this.#pendingDelayClaims.delete(name);
       });
-      entry.slotClaim = 'failed';
+    this.#pendingDelayClaims.set(name, { entry, claim });
+    return claim;
+  }
+
+  async #takeDelaySlot(
+    entry: DelayRegistryEntry,
+    ttlMs: number,
+    renewal?: AbortSignal,
+  ): Promise<void> {
+    if (
+      !this.#connected ||
+      !this.#isRegistered(entry) ||
+      this.#ended.has(entry) ||
+      renewal?.aborted
+    ) {
+      return;
     }
+    const key = this.#delaySlotKey(entry);
+    try {
+      if (renewal !== undefined && entry.slotToken !== null) {
+        await this.#releaseBounded(key, entry.slotToken);
+        entry.slotToken = null;
+        if (renewal.aborted) return;
+      }
+      const expiresAt = this.#runtime.hrtime() + ttlMs;
+      const token = await this.#acquire(key, ttlMs, entry.name);
+      entry.slotToken = token;
+      entry.contended = token === null;
+      entry.slotExpiresAt = expiresAt;
+    } catch (error) {
+      throw new SchedulerLockUnavailableError(entry.name, error);
+    }
+    if (!this.#canArmDelay(entry)) return this.#releaseDelaySlot(entry);
+    // A disconnect during the claim cleared the names; the next one must find this slot.
+    this.#names.add(entry.name);
   }
 
   /**
-   * Releases the fire slot a `delay` entry claimed at registration (F2).
+   * Releases a delay entry's fire slot.
    *
    * Called on every path by which a delay entry leaves the registry. A
    * failed release is contained: the slot expires on its own TTL, and a
@@ -862,24 +996,24 @@ export class SchedulerService implements IScheduler {
     await this.#releaseSlot(entry.name, this.#delaySlotKey(entry), token);
   }
 
-  /** Gives a fire slot back within the acquire bound; a failure is logged and never thrown. */
+  /** Gives a fire slot back and reports a failed release. */
   async #releaseSlot(name: string, slotKey: string, token: string): Promise<void> {
     try {
-      if (this.#acquireTimeoutMs === 0) {
-        await this.#lock.release(slotKey, token);
-      } else {
-        const timeoutMs = this.#acquireTimeoutMs;
-        await withDeadline(() => this.#lock.release(slotKey, token), {
-          timeoutMs,
-          timing: this.#timing,
-          onTimeout: () => new Error(`lock release did not settle within ${timeoutMs} ms`),
-        });
-      }
+      await this.#releaseBounded(slotKey, token);
     } catch (error) {
       this.#logger?.error(`Job '${name}': could not release fire slot`, {
-        error: error instanceof Error ? error.message : String(error),
+        error: messageOf(error),
       });
     }
+  }
+
+  async #releaseBounded(key: string, token: string): Promise<void> {
+    if (this.#acquireTimeoutMs === 0) return this.#lock.release(key, token);
+    return withDeadline(() => this.#lock.release(key, token), {
+      timeoutMs: this.#acquireTimeoutMs,
+      timing: this.#timing,
+      onTimeout: () => new Error('The lock release timed out'),
+    });
   }
 
   /**
@@ -893,26 +1027,27 @@ export class SchedulerService implements IScheduler {
    * see it — and dedup cannot see a still-running previous fire. Two locks,
    * because they answer two different questions.
    *
-   * A `null` token (another instance holds the lock) and a rejecting
-   * `acquire`/`release` are all skip-this-fire conditions, never
-   * cancel-the-schedule conditions, so this never throws to the caller.
+   * A contended or failed acquire skips a recurring fire. A delay keeps its slot
+   * and may retry the acquire. A failed release is contained on either path.
    */
   async #runWithLock(
     entry: RegistryEntry<unknown>,
     lockKey: string,
     fireObs: FireObservation | null,
     signal: AbortSignal,
+    reportLockFailure = true,
   ): Promise<RunOutcome | null> {
     const collector = this.#collector;
     let token: string | null;
     try {
-      token = await this.#acquire(lockKey, this.#ttlMs, entry.name);
+      token = this.#executing.has(entry.name)
+        ? null
+        : await this.#acquire(lockKey, this.#ttlMs, entry.name);
     } catch (error) {
       // Lock backend unreachable — skip this fire, keep the schedule.
-      this.#logger?.error(`Job '${entry.name}': could not acquire lock`, {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      collector?.fireSettled(fireObs, 'lock-failed', null, null);
+      if (reportLockFailure)
+        this.#reportAcquireFailure(`Job '${entry.name}': could not acquire lock`, error);
+      if (entry.kind !== 'delay') collector?.fireSettled(fireObs, 'lock-failed', null, null);
       return null;
     }
 
@@ -920,11 +1055,14 @@ export class SchedulerService implements IScheduler {
       // Another instance holds the handler mutex — a previous fire of this
       // same job is still running there. This is overlap protection, NOT
       // per-fire dedup; that is the slot lock's job (M70l C3).
-      this.#logger?.debug(`Job '${entry.name}': lock held elsewhere, skipping this fire`);
-      collector?.fireSettled(fireObs, 'contended', null, null);
+      if (entry.kind !== 'delay') {
+        this.#logger?.debug(`Job '${entry.name}': lock held elsewhere, skipping this fire`);
+        collector?.fireSettled(fireObs, 'contended', null, null);
+      }
       return null;
     }
 
+    this.#executing.add(entry.name);
     // Observed dispatch: clocks are read ONLY here, and only through the
     // collector's guard — an unattached service never reads one (the plan's
     // hot-path rule). The attempt observer is resolved once per dispatch; an
@@ -939,34 +1077,73 @@ export class SchedulerService implements IScheduler {
     const dispatchStart = observed
       ? (collector as SchedulerObservationCollector).monotonic()
       : null;
+    let overdueTimer: TimerHandle | undefined;
+    const clearOverdueTimer = (): void => {
+      if (overdueTimer !== undefined) this.#runtime.clearTimeout(overdueTimer);
+    };
+    let missedNext = false;
+    let timedOut = false;
+    let warned = false;
+    const warnOverdue = (): void => {
+      if (missedNext && !warned && (entry.timeoutMs === undefined || timedOut)) {
+        warned = true;
+        this.#logger?.warn(`Job '${entry.name}': still running at its next scheduled time`);
+      }
+    };
     try {
-      const jobId = this.#runtime.uuid();
-      const runOptions =
-        attempts === undefined
-          ? { runtime: this.#runtime, logger: this.#logger, signal }
-          : { runtime: this.#runtime, logger: this.#logger, attempts, signal };
+      if (entry.kind !== 'delay' && !signal.aborted) {
+        signal.addEventListener('abort', clearOverdueTimer, { once: true });
+        const clock =
+          entry.kind === 'cron' ? () => this.#runtime.now() : () => this.#runtime.hrtime();
+        const next =
+          entry.kind === 'cron'
+            ? cronNextInZone(entry.compiled, entry.clock, entry.nextRunAtMs)
+            : entry.dueAt + entry.intervalMs;
+        armAt(
+          this.#runtime,
+          next,
+          () => {
+            missedNext = true;
+            this.#overdue.add(entry);
+            warnOverdue();
+          },
+          (handle) => {
+            overdueTimer = handle;
+          },
+          clock,
+        );
+      }
       const outcome = await run(
-        jobId,
+        this.#runtime.uuid(),
         entry.name,
         entry.handler,
         entry.data,
         entry.retry,
-        runOptions,
+        {
+          runtime: this.#runtime,
+          getLogger: this.#getLogger,
+          attempts,
+          signal,
+          timeoutMs: entry.timeoutMs,
+          onAttempt: (controller) => {
+            if (controller === undefined) this.#handlers.delete(entry);
+            else this.#handlers.set(entry, controller);
+          },
+          onTimeout: () => {
+            timedOut = true;
+            warnOverdue();
+          },
+        },
       );
       collector?.fireSettled(
         fireObs,
         'dispatched',
-        // The collector counts null as failed too: false honestly means this
-        // fire did not succeed, including cancellation before attempt 1.
-        outcome === 'succeeded',
+        outcome === 'shutdown' ? null : outcome === 'succeeded',
         collector?.elapsedSince(dispatchStart) ?? null,
       );
       return outcome;
     } catch (error) {
-      // Handler exhausted retries — log but do not crash the scheduler loop.
-      this.#logger?.error(`Job '${entry.name}' failed permanently`, {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      this.#logger?.error(`Job '${entry.name}' failed permanently`, { error: messageOf(error) });
       collector?.fireSettled(
         fireObs,
         'dispatched',
@@ -975,13 +1152,17 @@ export class SchedulerService implements IScheduler {
       );
       return 'failed';
     } finally {
+      clearOverdueTimer();
+      signal.removeEventListener('abort', clearOverdueTimer);
+      this.#overdue.delete(entry);
       try {
-        await this.#lock.release(lockKey, token);
+        await this.#releaseBounded(lockKey, token);
       } catch (error) {
-        // The lock expires on its own TTL — a failed release must not kill the job.
         this.#logger?.error(`Job '${entry.name}': could not release lock`, {
-          error: error instanceof Error ? error.message : String(error),
+          error: messageOf(error),
         });
+      } finally {
+        this.#executing.delete(entry.name);
       }
     }
   }
@@ -1001,6 +1182,7 @@ export class SchedulerService implements IScheduler {
       if (
         this.#connected &&
         !entry.paused &&
+        !this.#ended.has(entry) &&
         this.#registry.has(entry.name) &&
         this.#registry.get(entry.name) === entry
       ) {
@@ -1012,7 +1194,7 @@ export class SchedulerService implements IScheduler {
       settle();
       try {
         this.#logger?.error(`Job '${entry.name}': fire failed unexpectedly`, {
-          error: error instanceof Error ? error.message : String(error),
+          error: messageOf(error),
         });
       } catch {
         // The logger itself failed; nothing further can report it.
@@ -1022,156 +1204,142 @@ export class SchedulerService implements IScheduler {
     return settled;
   }
 
-  async #fire(entry: RegistryEntry<unknown>, signal: AbortSignal): Promise<void> {
-    // C4 FIX: Capture generation at fire START to detect if pause()+resume() fires during await
-    const fireGen = entry.generation ?? 0;
-
-    // M98k: observe the fire at its entry. The attachment check gates every
-    // clock read — an unattached service reads no clock and derives no
-    // label; an unapproved job resolves to `null` after one map lookup.
-    const fireObs =
-      this.#collector === undefined
-        ? null
-        : this.#collector.fireBegin(entry.name, entry.nextRunAtMs);
-
-    // The fire-slot lock — per-fire dedup across replicas (X10-2), distinct
-    // from the per-handler overlap mutex below. The keying differs by kind
-    // because the two kinds of "same fire" are different:
-    //
-    // `cron`/`every`: keyed on the time this fire was INTENDED for
-    // (`nextRunAtMs`, grid-aligned by §3.3), acquired HERE at fire time,
-    // never released, and expired by the shared ttlMs. Two replicas whose
-    // timers land anywhere in the same intended slot therefore agree that
-    // exactly ONE of them runs: the second `acquire` returns null and the
-    // fire is skipped locally while the local schedule still re-arms below.
-    // Keying on the intended instant rather than `runtime.now()` makes the
-    // slot immune to timer jitter — `#armTimer` uses
-    // `Math.max(0, nextRunAtMs - now)`, so a late timer still computes the
-    // slot it was armed for.
-    //
-    // `delay` (F2): keyed on the job NAME and claimed at REGISTRATION time
-    // in `delay()` — see {@linkcode #claimDelaySlot}. The name is what
-    // identifies "the same one-shot job" across replicas; `nextRunAtMs`
-    // cannot be the key because it carries per-replica skew. The slot is
-    // released when the entry leaves the registry, so re-registration gets
-    // a fresh slot.
-    let slotClaimed: boolean;
-    let slot: { readonly key: string; readonly token: string } | undefined;
+  async #fire(entry: RegistryEntry, signal: AbortSignal): Promise<void> {
     if (entry.kind === 'delay') {
-      slotClaimed = entry.slotClaim === 'claimed';
-      if (entry.slotClaim === 'contended') {
-        // Another replica registered this delay first and will run it.
-        this.#logger?.debug(`Job '${entry.name}': fire slot claimed by another instance, skipping`);
-        this.#collector?.fireSettled(fireObs, 'contended', null, null);
-      } else if (entry.slotClaim === 'failed') {
-        // The claim at registration could not reach the lock backend (logged
-        // there). Count it as the every/cron arm counts the same failure.
-        this.#collector?.fireSettled(fireObs, 'lock-failed', null, null);
-      }
-    } else {
-      const slotKey = `scheduler:job:${entry.name}:${String(entry.nextRunAtMs)}`;
-      slotClaimed = true;
-      try {
-        const slotToken = await this.#acquire(slotKey, this.#ttlMs, entry.name);
-        if (slotToken === null) {
-          // Another replica claimed this exact fire. Skip the run — but keep
-          // the local re-arm logic below, or this replica would silently stop
-          // scheduling after the first contended tick.
-          this.#logger?.debug(
-            `Job '${entry.name}': fire slot already claimed by another instance, skipping`,
-          );
-          slotClaimed = false;
-          this.#collector?.fireSettled(fireObs, 'contended', null, null);
-        } else {
-          slot = { key: slotKey, token: slotToken };
-        }
-      } catch (error) {
-        // Lock backend unreachable — treat as unclaimed-but-unprovable and skip
-        // the run rather than risk a duplicate; the schedule still re-arms.
-        this.#logger?.error(`Job '${entry.name}': could not claim fire slot`, {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        slotClaimed = false;
-        this.#collector?.fireSettled(fireObs, 'lock-failed', null, null);
-      }
+      await this.#fireDelay(entry, signal);
+      return;
     }
 
-    const lockKey = `scheduler:job:${entry.name}`;
-
-    // Skipping a fire must never cancel the schedule: a contended lock is the
-    // NORMAL multi-instance path, and a lock backend blip is transient. Every
-    // lock failure below is contained here so the re-arm logic still runs.
-    const outcome = slotClaimed ? await this.#runWithLock(entry, lockKey, fireObs, signal) : null;
-
-    // Stopped or paused before the handler's first call: give the slot back, so that another
-    // replica whose timer has yet to fire can run this one.
-    if (slot !== undefined && outcome === 'not-started') {
-      await this.#releaseSlot(entry.name, slot.key, slot.token);
-    }
-
-    // One-shot delay jobs are removed after firing, regardless of pause state.
-    if (entry.kind === 'delay') {
-      // Only an unfinished paused fire is resumable. Success and exhausted
-      // retries are final even if pause aborted the fire while it was running.
-      // Disconnect must release the slot regardless of the run's outcome.
-      if (signal.aborted && this.#connected && outcome !== 'succeeded' && outcome !== 'failed') {
+    const now = this.#runtime.now();
+    const occurrence =
+      entry.kind === 'every'
+        ? Math.round(now / entry.intervalMs) * entry.intervalMs
+        : entry.nextRunAtMs;
+    const previous = entry.kind === 'every' ? entry.lastOccurrence : undefined;
+    const high = entry.kind === 'every' ? entry.highestOccurrence : undefined;
+    const local = entry.kind === 'every' && this.#isLocalLock();
+    let realign = false;
+    if (entry.kind === 'every') {
+      if (!local && occurrence - now >= this.#ttlMs / 2) {
+        // Wait for the grid time so the slot claim still covers replicas that fire there.
+        entry.nextRunAtMs = occurrence;
+        entry.dueAt = this.#runtime.hrtime() + (occurrence - now);
+        this.#armTimer(entry);
         return;
       }
-      // F2: the entry is leaving the registry — release the slot it claimed
-      // at registration so a later re-registration under the same name gets
-      // a fresh slot. (No-op when this entry never held it.)
-      await this.#releaseDelaySlot(entry);
-      // C6 FIX: Guard against mid-fire remove() — if remove() was called while
-      // the handler was in flight, the entry is already gone; skip removing again.
-      if (this.#registry.has(entry.name) && this.#registry.get(entry.name) === entry) {
-        // Resume may already have armed this entry again while its handler
-        // settled. A final result must not leave that timer live.
-        if (entry.timerHandle !== null) this.#runtime.clearTimeout(entry.timerHandle);
-        this.#registry.remove(entry.name);
-        this.#names.delete(entry.name);
+      if (occurrence === previous && entry.lastOccurrenceDueAt !== undefined) {
+        // A full interval can round back to the same slot. Restore the timer's grid phase.
+        realign = this.#runtime.hrtime() >= entry.lastOccurrenceDueAt + entry.intervalMs;
+      } else {
+        entry.lastOccurrenceDueAt = entry.dueAt;
       }
-      return;
+      entry.lastOccurrence = occurrence;
+      entry.realigns = realign || Math.abs(now - occurrence) >= this.#ttlMs / 2;
+      entry.highestOccurrence = Math.max(high ?? occurrence, occurrence);
     }
 
-    // Only a non-aborted recurring fire may re-arm.
-    if (signal.aborted) return;
-
-    // C3 FIX: Guard for disconnect() — if service disconnected while fire was in flight,
-    // do not re-arm a new timer.
-    if (!this.#connected) {
-      return;
+    if (occurrence !== previous) {
+      const fireObs = this.#collector?.fireBegin(entry.name, occurrence) ?? null;
+      const localClockStep = local && high !== undefined && occurrence <= high;
+      const slotKey = `${this.#keyPrefix}scheduler:slot:${occurrence}:${entry.name}`;
+      const lockKey = `${this.#keyPrefix}scheduler:run:${entry.name}`;
+      if (localClockStep) {
+        await this.#runWithLock(entry, lockKey, fireObs, signal);
+      } else {
+        const token = await this.#claimRecurringSlot(entry, slotKey, fireObs);
+        if (token !== null) {
+          const outcome = await this.#runWithLock(entry, lockKey, fireObs, signal);
+          // A fire that stopped before the handler started leaves the slot available.
+          if (outcome === 'not-started') await this.#releaseSlot(entry.name, slotKey, token);
+        }
+      }
     }
 
-    // C3 FIX: Guard for remove() — if entry was removed while fire was in flight,
-    // do not re-arm.
-    if (!this.#registry.has(entry.name)) {
-      return;
-    }
-
-    // If the job was paused while this fire was in flight (across the lock /
-    // handler awaits), do not re-arm — resume() arms a fresh timer instead.
-    if (entry.paused) {
-      return;
-    }
-
-    // C4 FIX: Re-check generation — if it changed, a resume() armed a new timer; skip.
-    if (entry.generation !== fireGen) {
-      // Generation changed due to pause()+resume() during this fire.
-      // The resume() already armed a new timer, so skip re-arming here.
-      // Reset generation to allow normal re-arming on the NEXT fire.
-      entry.generation = fireGen;
-      return;
-    }
-
+    if (signal.aborted || !this.#connected || !this.#isRegistered(entry)) return;
+    const wall = this.#runtime.now();
     if (entry.kind === 'cron') {
-      entry.nextRunAtMs = cronNextInZone(entry.compiled, entry.clock, this.#runtime.now());
-      this.#armTimer(entry);
+      entry.nextRunAtMs = cronNextInZone(entry.compiled, entry.clock, wall);
     } else {
-      entry.nextRunAtMs = this.#gridAlignedNextRun(this.#runtime.now(), entry.intervalMs);
-      // F1: re-arm for the delay to the NEXT grid boundary, not a full
-      // interval — the boundary is what `nextRunAtMs` already points at.
-      this.#armTimer(entry);
+      Object.assign(entry, this.#planEvery(entry, wall, this.#runtime.hrtime()));
     }
+    this.#armTimer(entry);
+  }
+
+  async #claimRecurringSlot(
+    entry: RegistryEntry,
+    key: string,
+    fireObs: FireObservation | null,
+  ): Promise<string | null> {
+    try {
+      const token = await this.#acquire(key, this.#ttlMs, entry.name);
+      if (token === null) {
+        this.#logger?.debug(
+          `Job '${entry.name}': fire slot already claimed by another instance, skipping`,
+        );
+        this.#collector?.fireSettled(fireObs, 'contended', null, null);
+      }
+      return token;
+    } catch (error) {
+      this.#reportAcquireFailure(`Job '${entry.name}': could not claim fire slot`, error);
+      this.#collector?.fireSettled(fireObs, 'lock-failed', null, null);
+      return null;
+    }
+  }
+
+  async #fireDelay(entry: DelayRegistryEntry, signal: AbortSignal): Promise<void> {
+    const fireObs = this.#collector?.fireBegin(entry.name, entry.nextRunAtMs) ?? null;
+    const lockKey = `${this.#keyPrefix}scheduler:run:${entry.name}`;
+    let waitMs = 1000;
+    let renewalFailed = false;
+    let outcome: RunOutcome | null = null;
+    while (!signal.aborted && !entry.contended) {
+      let ready = true;
+      if (entry.slotExpiresAt <= this.#runtime.hrtime() || entry.slotToken === null) {
+        try {
+          await this.#claimDelaySlot(entry, this.#ttlMs, signal);
+          // Given up without an answer: the job is being removed or stopped.
+          if (entry.slotToken === null) break;
+          renewalFailed = false;
+        } catch (error) {
+          if (!renewalFailed) {
+            this.#logger?.warn(`Job '${entry.name}': could not renew fire slot`, {
+              error: messageOf(
+                error instanceof SchedulerLockUnavailableError ? error.cause : error,
+              ),
+            });
+          }
+          renewalFailed = true;
+          ready = false;
+        }
+        if (signal.aborted || entry.contended) break;
+      }
+      if (ready) {
+        outcome = await this.#runWithLock(entry, lockKey, fireObs, signal, waitMs === 1000);
+        if (outcome !== null) break;
+      }
+      await sleepUntil(this.#runtime, this.#runtime.hrtime() + waitMs, signal, () =>
+        this.#runtime.hrtime(),
+      );
+      waitMs = Math.min(waitMs * 2, 30_000);
+    }
+    if (entry.contended) {
+      this.#logger?.debug(`Job '${entry.name}': fire slot claimed by another instance, skipping`);
+      this.#collector?.fireSettled(fireObs, 'contended', null, null);
+    }
+
+    // A paused delay that never reached a final result can be resumed.
+    if (
+      signal.aborted &&
+      this.#connected &&
+      this.#isRegistered(entry) &&
+      outcome !== 'succeeded' &&
+      outcome !== 'failed' &&
+      outcome !== 'shutdown'
+    )
+      return;
+    this.#ended.add(entry);
+    await this.#releaseDelaySlot(entry);
+    this.#forget(entry);
   }
 }
 

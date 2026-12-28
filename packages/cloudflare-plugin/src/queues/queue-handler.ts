@@ -13,7 +13,7 @@
  */
 
 import type { IApplication, IQueue } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, optionChecks } from '@setu-ts/common';
 import { instanceToken } from '../instance-token.ts';
 import type { IQueueMessageBatch } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
@@ -81,7 +81,8 @@ export interface QueueHandlerOptions {
  * @since 0.2.0
  */
 export function createQueueHandler(app: IApplication, options?: QueueHandlerOptions): QueueHandler {
-  const token = instanceToken(CAPABILITIES.QUEUE, options?.name);
+  const config = optionChecks('cloudflare-plugin').object('options', options);
+  const token = instanceToken(CAPABILITIES.QUEUE, config?.name);
 
   // `async`, so a resolution failure arrives as a REJECTED promise rather than
   // a synchronous throw. `QueueHandler` is declared `=> Promise<void>`, and the

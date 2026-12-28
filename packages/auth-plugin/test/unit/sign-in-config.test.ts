@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { AuthPluginConfigurationError } from '../../src/errors.ts';
 import { compileSignIn, DEFAULT_SIGN_IN_BASE_PATH } from '../../src/sign-in/config.ts';
 import { MemoryPasskeyStore } from '../../src/stores/passkey-store.ts';
 import type { OAuth2Provider, OidcProvider, SignInConfig } from '../../src/interfaces/index.ts';
@@ -110,6 +111,20 @@ describe('compileSignIn', () => {
     for (const basePath of ['/Auth', '/auth/', '/a//b', 'auth', '/a_b']) {
       expect(refusal(config([oidc()], basePath)), basePath).toContain('basePath');
     }
+  });
+
+  it('refuses a base path that cannot become text with the plugin error, naming its kind', () => {
+    const value: object = Object.create(null);
+    expect(() =>
+      compileSignIn({ providers: [], basePath: value } as unknown as SignInConfig),
+    ).toThrow(AuthPluginConfigurationError);
+    expect(refusal({ providers: [], basePath: value } as unknown as SignInConfig)).toBe(
+      "auth-plugin: signIn.basePath must be / or kebab-case segments without a trailing slash, got 'an object'",
+    );
+    // Text keeps showing as itself.
+    expect(refusal({ providers: [], basePath: '/no trailing' } as SignInConfig)).toBe(
+      "auth-plugin: signIn.basePath must be / or kebab-case segments without a trailing slash, got '/no trailing'",
+    );
   });
 
   it('refuses a provider name that is not kebab-case or duplicates another', () => {

@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { checks } from '../providers/options.ts';
 
 import type { IFieldKeyring, ISecretManager } from '@setu-ts/common';
 import { assertFieldKeyIds, causeMessage, createFieldKeyring } from '@setu-ts/common';
@@ -18,8 +19,16 @@ import type { SecretsFieldKeysOptions } from '../interfaces/index.ts';
  * @param options - The `fieldKeys` option
  * @throws {RangeError} On an invalid key id, no keys, or an unknown `current`
  */
-export function validateFieldKeysOption(options: SecretsFieldKeysOptions): void {
-  assertFieldKeyIds(options.current, Object.keys(options.keys), 'fieldKeys');
+export function validateFieldKeysOption(options: SecretsFieldKeysOptions): SecretsFieldKeysOptions {
+  const checked = checks.required.object('fieldKeys', options);
+  const current = checks.required.text('fieldKeys.current', checked.current);
+  const names = checks.required.record('fieldKeys.keys', checked.keys);
+  assertFieldKeyIds(current, Object.keys(names), 'fieldKeys');
+  const keys = Object.fromEntries(
+    Object.entries(names).map(([id, name]) => [id, checks.required.text('fieldKeys.keys', name)]),
+  );
+  const blindIndex = checks.text('fieldKeys.blindIndex', checked.blindIndex);
+  return { current, keys, ...(blindIndex === undefined ? {} : { blindIndex }) };
 }
 
 /**

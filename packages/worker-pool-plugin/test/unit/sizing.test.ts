@@ -8,10 +8,6 @@ import { WorkerPoolPlugin, WorkerPoolService } from '../../src/index.ts';
 import type { WorkerPoolPluginOptions } from '../../src/index.ts';
 import { budgetLimitOf } from '../../src/services/worker-pool-service.ts';
 import { createFakeRuntime, FakeHost, FakeTimers } from '../fixtures/fakes.ts';
-import { createApplication } from '@setu-ts/kernel';
-import { RuntimePlugin } from '@setu-ts/runtime';
-import type { IWorkerPool } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
 
 describe('worker sizing', () => {
   it('refuses a non-number maxWorkers with the documented RangeError, Symbol included', () => {
@@ -21,6 +17,7 @@ describe('worker sizing', () => {
       ['4', '"4"'], // strings are quoted, so control characters are escaped
       [4n, '4'],
       [null, 'null'],
+      [(): string => 'a', 'a function'], // objects and functions are named by their kind
     ] as const) {
       const options = { maxWorkers: value } as unknown as WorkerPoolPluginOptions;
       expect(() => validateSizingOptions(options)).toThrow(RangeError);
@@ -47,7 +44,7 @@ describe('worker sizing', () => {
     await service.shutdown();
   });
 
-  it('uses the validated plugin and per-pool timeouts, read once, and ignores inherited pools', async () => {
+  it('uses the validated per-pool timeout, read once', async () => {
     const host = new FakeHost();
     const timers = new FakeTimers();
     let poolReads = 0;
@@ -57,22 +54,31 @@ describe('worker sizing', () => {
         return poolReads === 1 ? 50 : -1;
       },
     };
-    const inherited = Object.create({ inherited: { taskTimeoutMs: NaN } });
-    const options = { host, pools: Object.assign(inherited, { m: pool }) };
+    const options = { host, pools: { m: pool } };
     const service = new WorkerPoolService(options, createFakeRuntime(timers));
     expect(poolReads).toBe(1);
     const task = service.run('m', 1).catch((error: Error) => error.name);
     host.handles[0].emitReady();
     timers.fire();
     await expect(task).resolves.toBe('WorkerTaskTimeoutError');
-    // The inherited entry was neither validated nor applied: its module gets
-    // the plugin default (30 000 ms), so a fired task-scale timer leaves it running.
-    const other = service.run('inherited', 2);
-    host.handles[1].emitReady();
-    host.handles[1].replyOk('ran');
-    await expect(other).resolves.toBe('ran');
     expect(poolReads).toBe(1);
     await service.shutdown();
+  });
+
+  it('refuses a pools object with a prototype at both entry points, naming pools', () => {
+    const inherited = Object.create({ inherited: { taskTimeoutMs: NaN } });
+    const options = { pools: Object.assign(inherited, { m: { taskTimeoutMs: 50 } }) };
+    for (const construct of [
+      () => WorkerPoolPlugin(options as unknown as WorkerPoolPluginOptions),
+      () =>
+        new WorkerPoolService(
+          options as unknown as WorkerPoolPluginOptions,
+          createFakeRuntime(new FakeTimers()),
+        ),
+    ]) {
+      expect(construct).toThrow(TypeError);
+      expect(construct).toThrow("worker-pool-plugin: 'pools' must be a plain object");
+    }
   });
 
   it('treats a null or undefined pools entry as no overrides instead of throwing', async () => {
@@ -116,7 +122,7 @@ describe('worker sizing', () => {
     };
     expect(() =>
       validateSizingOptions({ maxWorkers: hostile } as unknown as WorkerPoolPluginOptions),
-    ).toThrow('received [unprintable object]');
+    ).toThrow('received an object');
   });
 
   it('reads each option once, so an accessor cannot change the validated value', () => {
@@ -233,32 +239,17 @@ describe('worker sizing', () => {
     expect(resolveMaxWorkers(readSizingOptions({ maxWorkers: Infinity }), 4)).toBe(Infinity);
   });
   for (const entry of ['factory', 'service']) {
-    it(`keeps valid modules usable with NaN legacy sizes through ${entry}`, async () => {
-      const host = new FakeHost();
-      const options = {
-        host,
-        defaultPoolSize: NaN,
-        pools: { bad: { size: NaN }, good: { size: 1 } },
-      };
-      const app = createApplication({ plugins: [RuntimePlugin(), WorkerPoolPlugin(options)] });
-      if (entry === 'factory') await app.start();
-      const pool: IWorkerPool =
-        entry === 'factory'
-          ? app.services.get<IWorkerPool>(CAPABILITIES.WORKER_POOL)
-          : new WorkerPoolService(options, createFakeRuntime(new FakeTimers()));
-      try {
-        const task = pool.run('good', 42).then(
-          (result) => ({ result }),
-          (error: Error) => ({ error }),
-        );
-        expect(host.handles).toHaveLength(1);
-        host.handles[0].emitReady();
-        host.handles[0].replyOk(42);
-        await expect(task).resolves.toEqual({ result: 42 });
-        expect(resolveMaxWorkers(readSizingOptions(options), 2)).toBe(2);
-      } finally {
-        if (entry === 'factory') await app.stop();
-        else await pool.shutdown();
+    it(`refuses a NaN pool size through the ${entry}, as it refuses defaultPoolSize`, () => {
+      for (const [options, name] of [
+        [{ defaultPoolSize: NaN }, "worker-pool-plugin: 'defaultPoolSize'"],
+        [{ pools: { bad: { size: NaN } } }, 'worker-pool-plugin: \'pools["bad"].size\''],
+      ] as const) {
+        const construct = () =>
+          entry === 'factory'
+            ? WorkerPoolPlugin(options)
+            : new WorkerPoolService(options, createFakeRuntime(new FakeTimers()));
+        expect(construct).toThrow(RangeError);
+        expect(construct).toThrow(`${name} must be a whole number at least 1 (or Infinity)`);
       }
     });
   }

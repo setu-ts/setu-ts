@@ -18,8 +18,15 @@ import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import { JobPriorityUnsupportedError, QueueRateLimitUnsupportedError } from '@setu-ts/common';
 import { StaleClaimError } from '../errors.ts';
 import type { ConnectionErrorReporter, ConnectionWatch } from '@setu-ts/common';
-import type { JobStateRecord, QueueRateLimit } from '@setu-ts/common';
-import type { QueueAdapter, QueueDepths, ReserveOptions } from './queue-adapter.ts';
+import type { JobStateRecord, QueueRateLimit, RecurringSchedule } from '@setu-ts/common';
+import { RedisSchedules } from './redis-schedules.ts';
+import type {
+  IRecurringBatch,
+  IRecurringOccurrence,
+  QueueAdapter,
+  QueueDepths,
+  ReserveOptions,
+} from './queue-adapter.ts';
 import {
   ACK_SCRIPT,
   DEAD_LETTER_SCRIPT,
@@ -30,22 +37,17 @@ import {
   RATE_CONFIG_CONFLICT,
   REQUEUE_SCRIPT,
   RESERVE_SCRIPT,
+  SET_ASIDE_SCRIPT,
   UPDATE_PROGRESS_SCRIPT,
 } from './redis-queue-scripts.ts';
+import { checks } from '../options.ts';
+import { logId, parseStoredJob } from './stored-job.ts';
 import {
-  DEFAULT_MAX_RECORDS,
-  DEFAULT_RESULT_MAX_BYTES,
-  DEFAULT_RETAIN_COMPLETED_MS,
-  DEFAULT_RETAIN_FAILED_MS,
   decodeJobRecord,
   type QueueResultsOptions,
+  resolveAdapterResults,
 } from '../state/job-record.ts';
-import type {
-  IRedisQueueClient,
-  RedisQueueOptions,
-  StoredJob,
-  StoredRecurring,
-} from '../interfaces/index.ts';
+import type { IRedisQueueClient, RedisQueueOptions, StoredJob } from '../interfaces/index.ts';
 
 /**
  * The client shape the retention path needs: `expire` is optional on the
@@ -97,7 +99,7 @@ const MAX_REDIS_COMMAND_TIMEOUT_MS = 2_147_483_647;
  * @throws {RangeError} If the value is not a number from `0` to `2147483647`
  */
 export function resolveCommandTimeoutMs(value: number | undefined): number {
-  const resolved = value ?? DEFAULT_REDIS_COMMAND_TIMEOUT_MS;
+  const resolved = value === undefined ? DEFAULT_REDIS_COMMAND_TIMEOUT_MS : value;
   if (
     typeof resolved !== 'number' ||
     !Number.isFinite(resolved) ||
@@ -209,6 +211,46 @@ export function validateClient(client: unknown): client is IRedisQueueClient {
   return true;
 }
 
+/** The longest dead-letter retention: the span of a JavaScript date, in milliseconds. */
+const MAX_DEAD_LETTER_TTL_MS = 8_640_000_000_000_000;
+
+/**
+ * One reserve call reads no further rows once it has set this many unreadable
+ * bodies aside. A run of unreadable bodies must not turn one call into an
+ * unbounded walk of the ready set; the next call picks up where this one
+ * stopped.
+ */
+const RESERVE_MAX_SET_ASIDE = 100;
+
+/**
+ * Checks the Redis options, for `QueuePlugin` and for `RedisQueue` itself.
+ * `results` has its own check, `resolveResultsOptions`.
+ *
+ * @param options - The options as given
+ * @returns Nothing
+ * @throws {TypeError} When an option has the wrong type
+ * @throws {RangeError} When a number or the key prefix is out of its range
+ * @throws {Error} When the given client lacks a command the queue uses
+ * @internal
+ */
+export function checkRedisQueueOptions(options: RedisQueueOptions | undefined): void {
+  const given = checks.object('options', options);
+  if (given === undefined) return;
+  resolveKeyPrefix(given.keyPrefix);
+  resolveVisibilityTimeoutMs(given.visibilityTimeoutMs);
+  resolveCommandTimeoutMs(given.commandTimeoutMs);
+  checks.text('url', given.url);
+  if (given.client !== undefined && !validateClient(given.client)) {
+    throw new Error(
+      'Injected Redis client does not match the required structural shape ' +
+        '(needs: zadd, zrangebyscore, zrem, hset, hget, hdel, del, quit)',
+    );
+  }
+  checks.number('deadLetterTtlMs', given.deadLetterTtlMs, { min: 1, max: MAX_DEAD_LETTER_TTL_MS });
+  checks.object('connectionErrorReporter', given.connectionErrorReporter);
+  checks.func('reportWarning', given.reportWarning);
+}
+
 /**
  * Resolve the Redis client: prefer injected `options.client`, then lazy-load
  * ioredis from npm.
@@ -231,12 +273,6 @@ async function resolveClient(
   commandTimeoutMs: number,
 ): Promise<{ readonly client: IRedisQueueClient; readonly watch: ConnectionWatch }> {
   if (injectedClient !== undefined) {
-    if (!validateClient(injectedClient)) {
-      throw new Error(
-        'Injected Redis client does not match the required structural shape ' +
-          '(needs: zadd, zrangebyscore, zrem, hset, hget, hdel, del, quit)',
-      );
-    }
     return { client: injectedClient, watch: watchConnection(injectedClient, reporter) };
   }
   const RedisCtor = await loadIoredis();
@@ -259,25 +295,33 @@ const DISCONNECTED_STATUSES: ReadonlySet<string> = new Set(['reconnecting', 'clo
  * pattern to prevent double-dispatch.
  *
  * Key structure per job name:
- * - `queue:<name>:ready` - ZSET (score = availableAtMs, plus a step per job of one ms) — priority level 0
+ * - `queue:<name>:ready` - ZSET (score = the job's due time — `availableAtMs`,
+ *   or the server clock plus a wait the caller gave — plus a step per job of
+ *   one ms) — priority level 0
  * - `queue:<name>:ready:<p>` - ZSET per priority level 1–9 (same score)
  * - `queue:<name>:processing` - ZSET (score = lease deadline on the Redis clock)
  * - `queue:<name>:claims` / `stalls` - HASH (delivery tokens / abandoned attempts)
  * - `queue:<name>:claimseq` - persistent INCR sequence shared across replicas
  * - `queue:<name>:dead` - ZSET (score = deadLetterAtMs, member = jobId)
+ * - `queue:<name>:dead-jobs` - HASH (dead payloads; only when a TTL is configured)
  * - `queue:<name>:jobs` - HASH (field = jobId, value = JSON job)
- * - `queue:<name>:dead:jobs` - HASH (dead payloads; only when a TTL is configured)
  * - `queue:<name>:record:<id>` - HASH (the job's stored record; records need eval)
  * - `queue:<name>:rate` / `rate:config` - the shared start-rate window (eval only)
  *
  * Recurring jobs:
- * - `queue:recurring:due` - ZSET (score = nextRunAtMs, member = recurringId)
- * - `queue:recurring:jobs` - HASH (field = recurringId, value = JSON recurring)
+ * - `queue:schedules` - HASH (field = schedule id, value = schedule JSON)
+ * - `queue:schedules.due` - ZSET (score = next run time, member = schedule id)
+ * - `queue:schedules.epoch` - STRING (identifies the current schedule store)
+ *
+ * Clients without `eval` use separate commands for recurring schedules and can
+ * add an occurrence twice when multiple replicas run it.
  *
  * @since 0.1.0
  */
 export class RedisQueue implements QueueAdapter {
   #client: IRedisQueueClient | null = null;
+  readonly #schedules: RedisSchedules;
+  #scheduleConnection = 0;
   /** The reporter and reconnect counter on `#client`; detached on disconnect. */
   #watch: ConnectionWatch | undefined;
   #url: string;
@@ -297,6 +341,11 @@ export class RedisQueue implements QueueAdapter {
    * per name and setting — a NEW different setting warns again).
    */
   readonly #rateConflictWarned = new Set<string>();
+  /**
+   * Name-and-id keys whose damaged-record warning already fired (once per
+   * record — a repeated read of the same damaged record stays silent).
+   */
+  readonly #recordWarned = new Set<string>();
   #warnedInactiveLease = false;
   /** Renewed lease, present only while connected to an eval-capable client. */
   claimRenewal?: NonNullable<QueueAdapter['claimRenewal']>;
@@ -315,6 +364,14 @@ export class RedisQueue implements QueueAdapter {
     const client = this.#client ?? this.#injectedClient;
     return client === undefined || client === null || typeof client.eval === 'function';
   }
+  /** Whether the Redis client can read the server clock for schedules. @since 0.15.0 */
+  get supportsRecurring(): boolean {
+    const client = this.#client ?? this.#injectedClient;
+    return (
+      client === undefined || typeof client.eval === 'function' || typeof client.call === 'function'
+    );
+  }
+
   #ready = false;
   /**
    * M70c: present only when the client exposes `ping()`; its absence is
@@ -331,6 +388,7 @@ export class RedisQueue implements QueueAdapter {
    *   a duration outside the finite timer range (`0` disables only commandTimeoutMs)
    */
   constructor(options?: RedisQueueOptions) {
+    checkRedisQueueOptions(options);
     this.#keyPrefix = resolveKeyPrefix(options?.keyPrefix);
     this.#visibilityTimeoutMs = resolveVisibilityTimeoutMs(options?.visibilityTimeoutMs);
     this.#commandTimeoutMs = resolveCommandTimeoutMs(options?.commandTimeoutMs);
@@ -339,16 +397,8 @@ export class RedisQueue implements QueueAdapter {
     this.#deadLetterTtlMs = options?.deadLetterTtlMs;
     this.#reporter = options?.connectionErrorReporter;
     this.#reportWarning = options?.reportWarning;
-    const results = options?.results;
-    this.#results =
-      results === false
-        ? false
-        : {
-            maxBytes: results?.maxBytes ?? DEFAULT_RESULT_MAX_BYTES,
-            retainCompletedMs: results?.retainCompletedMs ?? DEFAULT_RETAIN_COMPLETED_MS,
-            retainFailedMs: results?.retainFailedMs ?? DEFAULT_RETAIN_FAILED_MS,
-            maxRecords: results?.maxRecords ?? DEFAULT_MAX_RECORDS,
-          };
+    this.#schedules = new RedisSchedules(this.#keyPrefix, (message) => this.#warnSchedule(message));
+    this.#results = resolveAdapterResults(options?.results);
   }
 
   #key(...parts: readonly string[]): string {
@@ -377,6 +427,7 @@ export class RedisQueue implements QueueAdapter {
     if (this.#ready) {
       return;
     }
+    const generation = ++this.#scheduleConnection;
     const resolved = await resolveClient(
       this.#url,
       this.#injectedClient,
@@ -384,6 +435,10 @@ export class RedisQueue implements QueueAdapter {
       this.#commandTimeoutMs,
     );
     const { client, watch } = resolved;
+    if (generation !== this.#scheduleConnection) {
+      watch.detach();
+      return;
+    }
     this.#client = client;
     // A watch left by an earlier or concurrent attempt is replaced, not
     // stacked: each attempt would otherwise add a listener pair (N-3).
@@ -413,6 +468,7 @@ export class RedisQueue implements QueueAdapter {
       if (this.#watch === watch) this.#watch = undefined;
       throw error;
     }
+    if (generation !== this.#scheduleConnection) return;
     this.#ready = true;
     this.#installProbe();
     this.#installDepths();
@@ -475,38 +531,43 @@ export class RedisQueue implements QueueAdapter {
   }
 
   async disconnect(): Promise<void> {
+    this.#scheduleConnection++;
     // Detached only after QUIT, in a finally: an ioredis client with no
     // 'error' listener prints QUIT's EPIPE on an unreachable server to the
     // console (M131a re-audit N-4), and a shared injected client must not report
     // into this stopped component afterwards.
     const watch = this.#watch;
     this.#watch = undefined;
-    try {
-      // A client this component built from a URL, or one a factory created, is
-      // ours to close. A client the application passed in stays open for the
-      // application; only our listener comes off.
-      if (
-        this.#client &&
-        (this.#injectedClient === undefined || closesGivenRedisClient(this.#client))
-      ) {
-        await closeOwnedRedisClient(this.#client, this.#ready);
-      }
-    } finally {
-      watch?.detach();
-    }
+    // Cleared before the close, which can fail or take its whole time limit: either way this queue
+    // is no longer connected, and a later connect() of a queue built from a URL opens a new client.
+    const client = this.#client;
+    const opened = this.#ready;
     this.#client = null;
     this.#ready = false;
     delete this.isHealthy;
     delete this.depths;
     delete this.getJobRecord;
     delete this.claimRenewal;
+    try {
+      // A client this component built from a URL, or one a factory created, is
+      // ours to close. A client the application passed in stays open for the
+      // application; only our listener comes off.
+      if (
+        client !== null &&
+        (this.#injectedClient === undefined || closesGivenRedisClient(client))
+      ) {
+        await closeOwnedRedisClient(client, opened);
+      }
+    } finally {
+      watch?.detach();
+    }
   }
 
   isReady(): boolean {
     return this.#ready;
   }
 
-  async enqueue<T>(job: StoredJob<T>): Promise<void> {
+  async enqueue<T>(job: StoredJob<T>, waitMs?: number): Promise<void> {
     if (!this.#client) {
       throw new Error('RedisQueue is not connected');
     }
@@ -525,7 +586,17 @@ export class RedisQueue implements QueueAdapter {
 
     const atomic = this.#atomic(
       [jobsKey, ...readyKeys, this.#recordPrefix(job.name)],
-      [job.id, payload, job.availableAtMs, priority, this.#recordsKept() ? '1' : '0', job.name],
+      [
+        job.id,
+        payload,
+        job.availableAtMs,
+        priority,
+        this.#recordsKept() ? '1' : '0',
+        job.name,
+        // The wait is empty when none was given; the script then keeps the
+        // carried availableAtMs as the due time.
+        waitMs === undefined ? '' : waitMs,
+      ],
     );
     if (atomic !== null) {
       await atomic(ENQUEUE_SCRIPT);
@@ -536,7 +607,8 @@ export class RedisQueue implements QueueAdapter {
     await this.#client.hset(jobsKey, job.id, payload);
 
     // Add to the level-0 ready set with score = availableAtMs (the non-atomic
-    // path never carries a priority above 0; `add` refuses those earlier)
+    // path never carries a priority above 0; `add` refuses those earlier, and
+    // a wait needs the server's clock, so it applies only on the script path)
     await this.#client.zadd(this.#readyKey(job.name, 0), job.availableAtMs, job.id);
   }
 
@@ -562,42 +634,72 @@ export class RedisQueue implements QueueAdapter {
     const readyKeys = this.#readyKeys(name);
     const processingKey = this.#key(name, 'processing');
     const jobsKey = this.#key(name, 'jobs');
+    const reserveKeys = [
+      ...readyKeys,
+      processingKey,
+      jobsKey,
+      this.#key(name, 'claims'),
+      this.#key(name, 'stalls'),
+      this.#key(name, 'claimseq'),
+      this.#key(name, 'rate'),
+      this.#key(name, 'rate', 'config'),
+      this.#recordPrefix(name),
+    ];
+    const limiterActive = limiter === undefined ? '0' : '1';
+    const limiterMax = limiter === undefined ? 0 : limiter.max;
+    const limiterDurationMs = limiter === undefined ? 0 : limiter.durationMs;
+    const recordsEnabled = this.#recordsKept() ? '1' : '0';
 
-    const atomic = this.#atomic(
-      [
-        ...readyKeys,
-        processingKey,
-        jobsKey,
-        this.#key(name, 'claims'),
-        this.#key(name, 'stalls'),
-        this.#key(name, 'claimseq'),
-        this.#key(name, 'rate'),
-        this.#key(name, 'rate', 'config'),
-        this.#recordPrefix(name),
-      ],
-      [
-        limit,
-        this.#visibilityTimeoutMs,
-        nowMs,
-        limiter === undefined ? '0' : '1',
-        limiter === undefined ? 0 : limiter.max,
-        limiter === undefined ? 0 : limiter.durationMs,
-        this.#recordsKept() ? '1' : '0',
-      ],
-    );
-    if (atomic !== null) {
-      const rows = (await atomic(RESERVE_SCRIPT)) as unknown[];
-      // The conflict marker precedes the rows; the warning runs AFTER the
-      // rows are mapped and GUARDED: a throwing warn sink must
-      // never reject the reserve and strand the leased jobs in processing.
-      const conflict = typeof rows[0] === 'string' && rows[0] === RATE_CONFIG_CONFLICT;
-      if (conflict) rows.shift();
-      const leased = rows.map((row) => {
-        const [raw, stalls, claimToken] = row as readonly [string, number, string];
-        const job = JSON.parse(raw) as StoredJob<T>;
-        return { ...job, attempts: Math.max(job.attempts, 1) + stalls, claimToken };
-      });
-      if (conflict) this.#warnRateConflict(name, limiter);
+    if (typeof this.#client.eval === 'function') {
+      const leased: StoredJob<T>[] = [];
+      let setAside = 0;
+      // Unreadable rows give their slots back, so another round reads on until
+      // the slots are filled, nothing more is due, or the cap is reached.
+      while (leased.length < limit && setAside < RESERVE_MAX_SET_ASIDE) {
+        const atomic = this.#atomic(reserveKeys, [
+          limit - leased.length,
+          this.#visibilityTimeoutMs,
+          limiterActive,
+          limiterMax,
+          limiterDurationMs,
+          recordsEnabled,
+          // No nowMs: the script reads the server's TIME itself, so due
+          // selection and reclaim do not follow the caller's clock.
+        ]);
+        if (atomic === null) break;
+        let rows: unknown[];
+        try {
+          rows = (await atomic(RESERVE_SCRIPT)) as unknown[];
+        } catch (error) {
+          // The jobs of an earlier round are leased to this caller already, so
+          // they are handed over; the next reserve meets the fault again.
+          if (leased.length > 0) break;
+          throw error;
+        }
+        // The conflict marker precedes the rows; the warning runs GUARDED:
+        // a throwing warn sink must never reject the reserve and strand
+        // leased jobs in processing.
+        const conflict = typeof rows[0] === 'string' && rows[0] === RATE_CONFIG_CONFLICT;
+        if (conflict) rows.shift();
+        if (conflict) this.#warnRateConflict(name, limiter);
+        const unreadable: { id: string; token: string }[] = [];
+        for (const row of rows) {
+          const [id, raw, stalls, claimToken] = row as readonly [string, string, number, string];
+          const parsed = parseStoredJob(raw, name, id);
+          if (parsed === null) {
+            unreadable.push({ id, token: claimToken });
+            continue;
+          }
+          leased.push({
+            ...parsed,
+            attempts: Math.max(parsed.attempts, 1) + stalls,
+            claimToken,
+          } as StoredJob<T>);
+        }
+        if (unreadable.length === 0) break;
+        setAside += unreadable.length;
+        if (!(await this.#setAsideRows(name, unreadable, nowMs))) break;
+      }
       return leased;
     }
 
@@ -617,6 +719,7 @@ export class RedisQueue implements QueueAdapter {
     }
 
     const jobs: StoredJob<T>[] = [];
+    let setAside = false;
 
     // For each due job: remove from ready, add to processing, fetch payload
     for (const id of dueIds) {
@@ -628,13 +731,161 @@ export class RedisQueue implements QueueAdapter {
 
       // Fetch payload
       const raw = await this.#client.hget(jobsKey, id);
-      if (raw) {
-        const job = JSON.parse(raw) as StoredJob<T>;
-        jobs.push(job);
+      if (raw === null) {
+        // Nothing to deliver, and the id must not sit in processing forever.
+        await this.#client.zrem(processingKey, id);
+        continue;
       }
+      const parsed = parseStoredJob(raw, name, id);
+      if (parsed === null) {
+        // A failure must not lose the jobs this call has taken already.
+        try {
+          await this.#setAside(name, id, '', nowMs);
+          this.#warnUnreadable(name, id);
+          setAside = true;
+        } catch {
+          this.#warnSetAsideFailed(name, id, 1, 'it stays in the processing set');
+        }
+        continue;
+      }
+      jobs.push(parsed as StoredJob<T>);
     }
+    if (setAside) await this.#sweepAfterSetAside(name, nowMs);
 
     return jobs as readonly StoredJob<T>[];
+  }
+
+  /**
+   * Sets aside the leased rows of one round whose stored body no reader
+   * accepts. The rows go together, so one that waits for its time limit does
+   * not use up the lease of the jobs taken with it. Rows that fail are
+   * reported once, stay leased, and are tried again when the lease runs out.
+   * A claim that another delivery took over is left alone, silently: that
+   * delivery owns the job.
+   *
+   * @param name - Job name
+   * @param rows - The id and claim token of each unreadable row
+   * @param nowMs - Caller time, stamped on the dead set
+   * @returns Whether at least one row was set aside
+   */
+  async #setAsideRows(
+    name: string,
+    rows: readonly { id: string; token: string }[],
+    nowMs: number,
+  ): Promise<boolean> {
+    const settled = await Promise.allSettled(
+      rows.map(({ id, token }) => this.#setAside(name, id, token, nowMs)),
+    );
+    let moved = false;
+    const failed: string[] = [];
+    settled.forEach((outcome, index) => {
+      const { id } = rows[index];
+      if (outcome.status === 'rejected') {
+        failed.push(id);
+      } else if (outcome.value) {
+        moved = true;
+        this.#warnUnreadable(name, id);
+      }
+    });
+    if (failed.length > 0) {
+      this.#warnSetAsideFailed(
+        name,
+        failed[0],
+        failed.length,
+        'it stays leased and is tried again when its lease runs out',
+      );
+    }
+    if (moved) await this.#sweepAfterSetAside(name, nowMs);
+    return moved;
+  }
+
+  /**
+   * Moves one job with an unreadable body to the dead set, its bytes
+   * unchanged. With `eval` one claim-checked script does it; without, the
+   * payload moves before the dead-set insert, as in {@link RedisQueue.deadLetter}.
+   *
+   * @param name - Job name
+   * @param id - Job id
+   * @param token - The claim token of this delivery
+   * @param nowMs - Caller time, stamped on the dead set
+   * @returns `false` when another delivery holds the claim
+   */
+  async #setAside(name: string, id: string, token: string, nowMs: number): Promise<boolean> {
+    const client = this.#client;
+    if (client === null) throw new Error('RedisQueue is not connected');
+    const processingKey = this.#key(name, 'processing');
+    const deadKey = this.#key(name, 'dead');
+    const atomic = this.#atomic(
+      [
+        processingKey,
+        deadKey,
+        this.#key(name, 'jobs'),
+        this.#key(name, 'dead-jobs'),
+        this.#key(name, 'claims'),
+        this.#key(name, 'stalls'),
+        this.#key(name, 'rate'),
+        this.#recordPrefix(name),
+      ],
+      [
+        id,
+        token,
+        this.#retention() === null ? '0' : '1',
+        this.#recordsKept() ? '1' : '0',
+        this.#results === false ? 0 : this.#results.retainFailedMs,
+        nowMs,
+      ],
+    );
+    if (atomic !== null) return (await atomic(SET_ASIDE_SCRIPT)) !== 0;
+    // Last out of processing, so a failure on the way leaves the id in a set.
+    await this.#moveDeadLetterPayload(name, id);
+    await client.zadd(deadKey, nowMs, id);
+    await client.zrem(processingKey, id);
+    return true;
+  }
+
+  /**
+   * Applies the dead-letter retention after a set-aside. A failure changes
+   * nothing for the jobs of the call: the next dead job sweeps again.
+   */
+  async #sweepAfterSetAside(name: string, nowMs: number): Promise<void> {
+    try {
+      await this.#sweepDeadLetters(name, nowMs);
+    } catch {
+      // The next dead-letter or set-aside repeats the sweep.
+    }
+  }
+
+  /**
+   * Reports one unreadable stored body, with the job's name and id and
+   * nothing from the body itself. Guarded: a throwing warn sink must not
+   * reject the reserve.
+   */
+  #warnUnreadable(name: string, id: string): void {
+    try {
+      this.#reportWarning?.(
+        `RedisQueue: the stored body of job ${logId(id)} on ${JSON.stringify(name)} ` +
+          'is not a readable job; the job was set aside in the dead set',
+      );
+    } catch {
+      // A throwing warn sink must not reject the reserve.
+    }
+  }
+
+  /**
+   * Reports once for all rows of one round that could not be set aside, with
+   * the job's name, the first id and the count, and nothing from the body or
+   * the error. Guarded: a throwing warn sink must not reject the reserve.
+   */
+  #warnSetAsideFailed(name: string, id: string, count: number, after: string): void {
+    const others = count === 1 ? '' : ` and ${count - 1} more`;
+    try {
+      this.#reportWarning?.(
+        `RedisQueue: setting aside the unreadable body of job ${logId(id)}${others} on ` +
+          `${JSON.stringify(name)} failed; ${after}`,
+      );
+    } catch {
+      // A throwing warn sink must not reject the reserve.
+    }
   }
 
   /**
@@ -709,6 +960,8 @@ export class RedisQueue implements QueueAdapter {
     availableAtMs: number,
     attempts: number,
     claimToken?: string,
+    waitMs?: number,
+    unstarted = false,
   ): Promise<void> {
     if (!this.#client) {
       throw new Error('RedisQueue is not connected');
@@ -719,14 +972,27 @@ export class RedisQueue implements QueueAdapter {
 
     // Fetch current job
     const raw = await this.#client.hget(jobsKey, id);
-    if (!raw) {
+    if (raw === null) {
       if (typeof this.#client.eval === 'function') throw new StaleClaimError();
       return;
     }
 
-    const job = JSON.parse(raw) as StoredJob<T>;
+    const parsed = parseStoredJob(raw, name, id);
+    if (parsed === null) {
+      // The stored body is no longer a job that can run again. A fault or a
+      // lost claim is answered as for any other requeue.
+      const nowMs = availableAtMs - (waitMs ?? 0);
+      if (!(await this.#setAside(name, id, claimToken ?? '', nowMs))) throw new StaleClaimError();
+      this.#warnUnreadable(name, id);
+      await this.#sweepAfterSetAside(name, nowMs);
+      return;
+    }
 
-    // Update job
+    // Update job from the STORED text: a body parseStoredJob accepted is
+    // valid JSON of a valid job, and re-reading it keeps every stored
+    // member in its stored place instead of rewriting the body in a
+    // canonical order.
+    const job = JSON.parse(raw) as StoredJob<T>;
     const updated: StoredJob<T> = { ...job, availableAtMs, attempts };
     const payload = JSON.stringify(updated);
 
@@ -740,8 +1006,20 @@ export class RedisQueue implements QueueAdapter {
         this.#key(name, 'claims'),
         this.#key(name, 'stalls'),
         this.#recordPrefix(name),
+        this.#key(name, 'rate'),
       ],
-      [id, payload, availableAtMs, claimToken ?? '', this.#recordsKept() ? '1' : '0', attempts],
+      [
+        id,
+        payload,
+        availableAtMs,
+        claimToken ?? '',
+        this.#recordsKept() ? '1' : '0',
+        attempts,
+        // The wait is empty when none was given; the script then keeps the
+        // carried availableAtMs as the due time.
+        waitMs === undefined ? '' : waitMs,
+        unstarted ? '1' : '0',
+      ],
     );
     if (atomic !== null) {
       if ((await atomic(REQUEUE_SCRIPT)) === 0) throw new StaleClaimError();
@@ -755,7 +1033,8 @@ export class RedisQueue implements QueueAdapter {
     await this.#client.zrem(processingKey, id);
 
     // Add back to the level-0 ready set with new score (priority stays in the
-    // payload; without `eval` no priority above 0 was ever accepted)
+    // payload; without `eval` no priority above 0 was ever accepted, and a
+    // wait needs the server's clock, so it applies only on the script path)
     await this.#client.zadd(this.#readyKey(name, 0), availableAtMs, id);
   }
 
@@ -779,7 +1058,7 @@ export class RedisQueue implements QueueAdapter {
         processingKey,
         deadKey,
         this.#key(name, 'jobs'),
-        this.#key(name, 'dead', 'jobs'),
+        this.#key(name, 'dead-jobs'),
         this.#key(name, 'claims'),
         this.#key(name, 'stalls'),
         this.#recordPrefix(name),
@@ -848,7 +1127,7 @@ export class RedisQueue implements QueueAdapter {
   /**
    * Moves a dead job's payload out of the LIVE jobs hash, when a TTL is set.
    *
-   * The payload goes into a dedicated `queue:<name>:dead:jobs`, and the expiry
+   * The payload goes into a dedicated `queue:<name>:dead-jobs`, and the expiry
    * {@link RedisQueue.#sweepDeadLetters} applies lands on that key and the dead
    * set — never on `queue:<name>:jobs`. That hash holds the payload of every
    * job for this name, not only dead ones, so expiring it destroys work that is
@@ -882,7 +1161,7 @@ export class RedisQueue implements QueueAdapter {
     }
     const { client } = retention;
     const jobsKey = this.#key(name, 'jobs');
-    const deadJobsKey = this.#key(name, 'dead', 'jobs');
+    const deadJobsKey = this.#key(name, 'dead-jobs');
 
     // Move the payload out of the LIVE hash: that key holds every queued job's
     // payload for this name, so it can carry no expiry of its own.
@@ -930,7 +1209,7 @@ export class RedisQueue implements QueueAdapter {
     }
     const { client, ttlMs } = retention;
     const deadKey = this.#key(name, 'dead');
-    const deadJobsKey = this.#key(name, 'dead', 'jobs');
+    const deadJobsKey = this.#key(name, 'dead-jobs');
 
     // Sweep whatever has now outlived the retention.
     const expired = await client.zrangebyscore(deadKey, 0, nowMs - ttlMs);
@@ -1005,6 +1284,10 @@ export class RedisQueue implements QueueAdapter {
    * with one script, so a concurrent settle or expiry cannot return
    * a torn half-record.
    *
+   * An id that carries a `:` answers `null` without asking Redis: the id
+   * completes the record key, and could carry it into another name's key
+   * space.
+   *
    * @param name - Job name
    * @param id - Job id
    * @returns The record, or `null` when none exists
@@ -1021,6 +1304,10 @@ export class RedisQueue implements QueueAdapter {
     }
     const evaluate = client.eval;
     this.getJobRecord = async (name: string, id: string): Promise<JobStateRecord | null> => {
+      // The id completes the record key, so an id that carries a `:` can make
+      // the key land inside another name's key space. Such a read is refused
+      // here, without asking Redis.
+      if (id.includes(':')) return null;
       const flat = (await evaluate.call(
         client,
         GET_RECORD_SCRIPT,
@@ -1035,7 +1322,23 @@ export class RedisQueue implements QueueAdapter {
       // The key names the job, so the call's own name and id are its identity:
       // a record the reserve script created (a producer that keeps no
       // records) holds no `id` or `name` field of its own.
-      return decodeJobRecord({ ...fields, id, name });
+      const decoded = decodeJobRecord({ ...fields, id, name });
+      if (decoded === null) {
+        const seen = `${name}\u0000${id}`;
+        if (!this.#recordWarned.has(seen)) {
+          this.#recordWarned.add(seen);
+          try {
+            this.#reportWarning?.(
+              `RedisQueue: the stored record of job ${logId(id)} on ` +
+                `${JSON.stringify(name)} is damaged and reads as if none was kept`,
+            );
+          } catch {
+            // A throwing warn sink must not reject the read.
+          }
+        }
+        return null;
+      }
+      return decoded;
     };
   }
 
@@ -1108,64 +1411,71 @@ export class RedisQueue implements QueueAdapter {
     };
   }
 
-  async storeRecurring(rec: StoredRecurring): Promise<void> {
-    if (!this.#client) {
-      throw new Error('RedisQueue is not connected');
-    }
-
-    const dueKey = this.#key('recurring', 'due');
-    const jobsKey = this.#key('recurring', 'jobs');
-
-    // Store recurring job
-    await this.#client.hset(jobsKey, rec.id, JSON.stringify(rec));
-
-    // Add to due set with score = nextRunAtMs
-    await this.#client.zadd(dueKey, rec.nextRunAtMs, rec.id);
+  /** Writes a schedule on Redis's clock. @since 0.15.0 */
+  storeRecurring(
+    id: string,
+    cron: string,
+    raw: string,
+    _nowMs: number,
+    epoch: string,
+  ): Promise<void> {
+    return this.#withSchedules((client, active) =>
+      this.#schedules.store(client, id, cron, raw, epoch, active),
+    );
   }
 
-  async fetchRecurringDue(nowMs: number): Promise<readonly StoredRecurring[]> {
-    if (!this.#client) {
-      throw new Error('RedisQueue is not connected');
-    }
-
-    const dueKey = this.#key('recurring', 'due');
-    const jobsKey = this.#key('recurring', 'jobs');
-
-    // Get due recurring jobs
-    const dueIds = await this.#client.zrangebyscore(dueKey, '-inf', nowMs);
-
-    const recs: StoredRecurring[] = [];
-    for (const id of dueIds) {
-      const raw = await this.#client.hget(jobsKey, id);
-      if (raw) {
-        recs.push(JSON.parse(raw) as StoredRecurring);
-      }
-    }
-
-    return recs as readonly StoredRecurring[];
+  /** Removes one schedule. @since 0.15.0 */
+  removeRecurring(id: string): Promise<boolean> {
+    return this.#withSchedules((client, active) => this.#schedules.remove(client, id, active));
   }
 
-  async advanceRecurring(id: string, nextRunAtMs: number): Promise<void> {
-    if (!this.#client) {
-      throw new Error('RedisQueue is not connected');
+  /** Lists active schedules. @since 0.15.0 */
+  listRecurring(): Promise<readonly RecurringSchedule[]> {
+    return this.#withSchedules((client, active) => this.#schedules.list(client, active));
+  }
+
+  /** Reads up to 100 due schedules on Redis's clock. @since 0.15.0 */
+  fetchRecurringDue(
+    _nowMs: number,
+    newEpoch: () => string,
+    active: () => boolean,
+  ): Promise<IRecurringBatch> {
+    return this.#withSchedules((client, current) =>
+      this.#schedules.due(client, newEpoch, () => current() && active()),
+    );
+  }
+
+  /** Fires one occurrence if its original body and score still match. @since 0.15.0 */
+  fireRecurring(
+    occurrence: IRecurringOccurrence,
+    next: { readonly job: StoredJob; readonly nextRunAtMs: number } | null,
+    active: () => boolean,
+  ): Promise<boolean> {
+    const name = next?.job.name ?? '';
+    return this.#withSchedules((client, current) =>
+      this.#schedules.fire(client, occurrence, next, () => current() && active(), [
+        this.#key(name, 'jobs'),
+        this.#readyKey(name, 0),
+        next !== null && this.#recordsKept() ? this.#recordPrefix(name) + next.job.id : '',
+      ]),
+    );
+  }
+
+  #withSchedules<T>(
+    run: (client: IRedisQueueClient, active: () => boolean) => Promise<T>,
+  ): Promise<T> {
+    const client = this.#client;
+    const generation = this.#scheduleConnection;
+    if (client === null || !this.#ready)
+      return Promise.reject(new Error('RedisQueue is not connected'));
+    return run(client, () => generation === this.#scheduleConnection);
+  }
+
+  #warnSchedule(message: string): void {
+    try {
+      this.#reportWarning?.(message);
+    } catch {
+      // A warning sink cannot interrupt the store.
     }
-
-    const dueKey = this.#key('recurring', 'due');
-    const jobsKey = this.#key('recurring', 'jobs');
-
-    // Fetch current recurring job
-    const raw = await this.#client.hget(jobsKey, id);
-    if (!raw) {
-      return;
-    }
-
-    const rec = JSON.parse(raw) as StoredRecurring;
-
-    // Update
-    const updated: StoredRecurring = { ...rec, nextRunAtMs };
-    await this.#client.hset(jobsKey, id, JSON.stringify(updated));
-
-    // Update score in due set
-    await this.#client.zadd(dueKey, nextRunAtMs, id);
   }
 }

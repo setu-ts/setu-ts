@@ -393,12 +393,13 @@ import { encodeSqsEnvelope, decodeSqsEnvelope } from '../../src/adapters/sqs-env
 describe('SNS job publishing', () => {
   for (const telemetry of [undefined, fakeTelemetry().service]) {
     it.each([
-      { label: 'NaN attempts', data: {}, maxAttempts: NaN },
-      { label: 'undefined data', data: undefined, maxAttempts: 3 },
-      { label: 'BigInt data', data: 1n, maxAttempts: 3 },
+      { label: 'NaN attempts', data: {}, maxAttempts: NaN, refusal: RangeError },
+      { label: 'attempts above the limit', data: {}, maxAttempts: 1_000_001, refusal: RangeError },
+      { label: 'undefined data', data: undefined, maxAttempts: 3, refusal: TypeError },
+      { label: 'BigInt data', data: 1n, maxAttempts: 3, refusal: TypeError },
     ])(
       `rejects $label consistently with telemetry=${telemetry !== undefined}`,
-      async ({ data, maxAttempts }) => {
+      async ({ data, maxAttempts, refusal }) => {
         const publish = vi.fn(() => Promise.resolve('mid'));
         const publisher = new SnsPublisher({
           topicArn: 'topic',
@@ -409,7 +410,7 @@ describe('SNS job publishing', () => {
         try {
           await expect(
             publisher.publishJob('build', data, { id: 'explicit', maxAttempts }),
-          ).rejects.toThrow(TypeError);
+          ).rejects.toThrow(refusal);
           expect(publish).not.toHaveBeenCalled();
         } finally {
           await publisher.disconnect();
@@ -451,7 +452,7 @@ describe('SNS job publishing', () => {
     ).toBeUndefined();
     await expect(
       publisher.publishJob('build', {}, { id: 'explicit', maxAttempts: NaN }),
-    ).rejects.toThrow(TypeError);
+    ).rejects.toThrow(RangeError);
     await publisher.disconnect();
   });
   it.each([true, false])(

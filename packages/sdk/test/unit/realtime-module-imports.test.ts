@@ -1,5 +1,5 @@
 import * as nodeFs from 'node:fs/promises';
-/** Guards Node/Bun source loading from accidental common value imports. */
+/** Guards the realtime clients from loading the whole of `@setu-ts/common`. */
 
 import { describe, expect, it } from 'vitest';
 
@@ -21,12 +21,15 @@ const MODULES = [
  */
 const IMPORT = /import\s+(type\s+)?[\s\S]*?from\s+['"]([^'"]+)['"]/g;
 
-/** Lists non-type imports of `@setu-ts/common` in one module's source. */
+/**
+ * Lists non-type imports of the `@setu-ts/common` barrel in one module's
+ * source. A leaf such as `@setu-ts/common/checks` loads only itself.
+ */
 export function valueImportsOfCommon(source: string): readonly string[] {
   const found: string[] = [];
   for (const match of source.matchAll(IMPORT)) {
     const [, typeOnly, specifier] = match;
-    if (specifier?.includes('@setu-ts/common') && typeOnly === undefined) {
+    if (/@setu-ts\/common(@[^/]*)?$/.test(specifier ?? '') && typeOnly === undefined) {
       found.push(specifier);
     }
   }
@@ -34,7 +37,7 @@ export function valueImportsOfCommon(source: string): readonly string[] {
 }
 
 describe('SDK realtime module imports', () => {
-  it('keeps every common import type-only for direct Node and Bun source loading', async () => {
+  it('loads leaves of common only, never its barrel', async () => {
     for (const module of MODULES) {
       const source = await nodeFs.readFile(
         new URL(`../../src/realtime/${module}`, import.meta.url),

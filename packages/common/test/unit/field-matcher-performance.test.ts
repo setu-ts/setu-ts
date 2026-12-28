@@ -6,9 +6,12 @@ import { createOldFieldMatcher } from '../fixtures/old-field-matcher.ts';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('compiled field matcher', () => {
+  it('refuses an empty policy field key', () => {
+    expect(() => createFieldMatcher({ '': 'secret' }, false)).toThrow(/'fields key'/);
+  });
+
   it('is equivalent to the old matcher over generated paths, pattern shapes and specificity ties', () => {
     const shapes = [
-      '',
       'a',
       'a.b',
       '*',

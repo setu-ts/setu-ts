@@ -6,6 +6,10 @@
 
 import type { StatResult } from '../runtime.ts';
 
+import { optionChecks } from '../checks.ts';
+
+const checks = optionChecks('common');
+
 /**
  * Options for conditional request handling.
  *
@@ -83,7 +87,8 @@ export function ifNoneMatchMatches(ifNoneMatch: string, etag: string): boolean {
  * @since 0.14.0
  */
 export function shouldReturn304(options: ConditionalOptions): boolean {
-  const { etag = true, stat, ifNoneMatch, ifModifiedSince } = options;
+  const { stat, ifNoneMatch, ifModifiedSince } = options;
+  const etag = checks.boolean('etag', options.etag) ?? true;
 
   // If-None-Match takes precedence over If-Modified-Since (RFC 9110 §13.1.3)
   if (etag && ifNoneMatch) {

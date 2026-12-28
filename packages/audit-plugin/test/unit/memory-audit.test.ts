@@ -81,7 +81,7 @@ describe('MemoryAuditStorage', () => {
     expect(results[1].id).toBe('5');
   });
 
-  it('query with limit: 0 returns none', async () => {
+  it('query requires a limit of at least one', async () => {
     const storage = new MemoryAuditStorage();
     await storage.append({
       id: '1',
@@ -90,8 +90,7 @@ describe('MemoryAuditStorage', () => {
       resource: 'r',
       result: 'success',
     });
-    const results = await storage.query({ limit: 0 });
-    expect(results.length).toBe(0);
+    await expect(storage.query({ limit: 0 })).rejects.toThrow('limit');
   });
 
   it('close() resolves (no-op)', async () => {

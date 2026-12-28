@@ -38,6 +38,7 @@ import type { ID1Database, ID1PreparedStatement } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import type { D1Statement, D1Target } from './d1-sql.ts';
 import {
+  assertD1Directions,
   buildCount,
   buildDelete,
   buildDeleteWhere,
@@ -103,6 +104,7 @@ async function findD1Page(
   query: NormalizedQuery,
 ): Promise<PageResult> {
   assertD1Limit(query.limit, 1);
+  assertD1Directions(query.orderBy);
   // §3.10 — offset and cursor are contradictory; refuse before any call.
   if (query.offset !== 0 && query.cursor !== undefined) {
     return Promise.reject(

@@ -33,7 +33,8 @@ export const secrets = SecretsPlugin({
 
 - Environment names are uppercased and `/`, `-` and `.` become `_`; the configured prefix is
   prepended first. The example reads database/password from APP_DATABASE_PASSWORD.
-- `get` rejects when absent; `has` returns false. Both successful reads populate the cache.
+- `get` rejects with `SecretNotFoundError` when absent; `has` returns false. Both successful reads
+  populate the cache.
 - `options.cacheTtl` is seconds (300 default, 0 disables). Env reads fall back to string config
   values unless `options.configFallback: false`.
 - `rotate` writes through the provider and refreshes this process's cache; other instances keep the

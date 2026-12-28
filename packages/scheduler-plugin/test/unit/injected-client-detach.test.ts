@@ -6,6 +6,7 @@
  * @module
  */
 import { EventEmitter } from 'node:events';
+import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { RedisLock } from '../../src/lock/redis-lock.ts';
 
@@ -38,6 +39,7 @@ describe('RedisLock injected client', () => {
     const client = eventClient(['set', 'quit', 'eval']);
     const reporter = { report: vi.fn(), recovered: vi.fn() };
     const lock = new RedisLock({
+      runtime: new FakeRuntime(),
       url: 'redis://127.0.0.1:1',
       client: client as never,
       connectionErrorReporter: reporter,
@@ -53,6 +55,7 @@ describe('RedisLock injected client', () => {
     const client = createdByFactory(quitEmitsError(eventClient(['set', 'quit', 'eval'])));
     const reporter = { report: vi.fn(), recovered: vi.fn() };
     const lock = new RedisLock({
+      runtime: new FakeRuntime(),
       url: 'redis://127.0.0.1:1',
       client: client as never,
       connectionErrorReporter: reporter,
@@ -65,7 +68,11 @@ describe('RedisLock injected client', () => {
 
   it('a repeated connect after disconnect leaves one listener pair (N-3)', async () => {
     const client = eventClient(['set', 'quit', 'eval']);
-    const lock = new RedisLock({ url: 'redis://127.0.0.1:1', client: client as never });
+    const lock = new RedisLock({
+      runtime: new FakeRuntime(),
+      url: 'redis://127.0.0.1:1',
+      client: client as never,
+    });
     await lock.connect();
     await lock.disconnect();
     await lock.connect();

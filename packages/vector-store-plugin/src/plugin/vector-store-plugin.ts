@@ -17,6 +17,7 @@ import type {
   VectorCollectionSpec,
 } from '@setu-ts/common';
 import { createVectorStoreIndicator } from '../health/indicator.ts';
+import { pluginChecks } from '../option-checks.ts';
 import { resolveCollections } from '../services/collection-spec.ts';
 import { validateScope } from '../services/record-validation.ts';
 import { VectorStoreService } from '../services/vector-store-service.ts';
@@ -77,18 +78,9 @@ export interface VectorStorePluginOptions {
  * @since 0.12.0
  */
 export function VectorStorePlugin(options: VectorStorePluginOptions): IPlugin {
-  if (options === null || typeof options !== 'object') {
-    throw new TypeError('VectorStorePlugin: options are required.');
-  }
+  options = pluginChecks.required.object('options', options);
   const collections = resolveCollections(options.collections);
-  const tenancy = options.tenancy ?? 'required';
-  if (
-    tenancy !== 'required' &&
-    (typeof tenancy !== 'object' || typeof tenancy.fixed !== 'string')
-  ) {
-    throw new TypeError("VectorStorePlugin: tenancy must be 'required' or { fixed: string }.");
-  }
-  if (tenancy !== 'required') validateScope(tenancy.fixed);
+  const tenancy = resolveTenancy(options.tenancy);
   const source = options.adapter;
   if (typeof source !== 'function') assertAdapter(source);
 
@@ -136,6 +128,20 @@ export function VectorStorePlugin(options: VectorStorePluginOptions): IPlugin {
       );
     },
   };
+}
+
+/**
+ * Reads the tenancy mode. A fixed scope is copied, so a later edit to the
+ * caller's object cannot change the scope the service uses.
+ */
+function resolveTenancy(tenancy: VectorStoreTenancy | undefined): VectorStoreTenancy {
+  if (tenancy === undefined || tenancy === 'required') return 'required';
+  if (tenancy === null || typeof tenancy !== 'object' || typeof tenancy.fixed !== 'string') {
+    throw new TypeError("VectorStorePlugin: tenancy must be 'required' or { fixed: string }.");
+  }
+  const { fixed } = tenancy;
+  validateScope(fixed);
+  return { fixed };
 }
 
 function assertAdapter(adapter: unknown): asserts adapter is IVectorStoreAdapter {

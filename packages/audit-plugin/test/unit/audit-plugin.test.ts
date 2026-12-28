@@ -1,14 +1,14 @@
 /**
  * Tests for AuditPlugin factory + createStorage.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AuditPlugin, createStorage } from '../../src/plugin/audit-plugin.ts';
 import { MemoryAuditStorage } from '../../src/storage/memory-audit.ts';
 import { LogAuditStorage } from '../../src/storage/log-audit.ts';
 import { DatabaseAuditStorage } from '../../src/storage/database-audit.ts';
 import { FileAuditStorage } from '../../src/storage/file-audit.ts';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
-import type { IPluginContext } from '@setu-ts/common';
+import type { ILogger, IPluginContext } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { IAuditDbClient } from '../../src/interfaces/index.ts';
 import manifest from '../../deno.json' with { type: 'json' };
@@ -132,6 +132,24 @@ describe('createStorage', () => {
     expect(() => createStorage('log', {}, fakeContext)).toThrow(
       'LogAuditStorage requires the logger capability',
     );
+  });
+
+  it('starts when the logger that should carry a warning throws', () => {
+    const warn = vi.fn(() => {
+      throw new Error('logger');
+    });
+    const logger = { level: 'warn', warn } as unknown as ILogger;
+    const quiet = {
+      ...fakeContext,
+      logger,
+      services: { get: () => logger, has: () => true },
+      runtime: { ...fakeContext.runtime, fs: {} },
+    } as unknown as IPluginContext;
+    // The logger's own level hides 'info' records.
+    expect(createStorage('log', {}, quiet)).toBeInstanceOf(LogAuditStorage);
+    // The filesystem cannot append.
+    expect(createStorage('file', {}, quiet)).toBeInstanceOf(FileAuditStorage);
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 
   it('file without fs throws', () => {

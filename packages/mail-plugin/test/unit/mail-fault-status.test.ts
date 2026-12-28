@@ -148,13 +148,21 @@ describe('SMTP', () => {
       ['closed', { port: await listen(createServer(close)), secure: true }, 504],
       ['reset', { port: await listen(createServer(resetHandshake)), secure: true }, 504],
       ['STARTTLS', { port: await listen(createServer(offersStartTls)) }, 504],
-      ['port 99999', { port: 99_999 }, MASKED],
     ] as const) {
       const provider = new SmtpProvider({ host: '127.0.0.1', ...options });
       await provider.connect();
       expect(await statusOf(provider.send(mail)), name).toBe(status);
       await provider.disconnect();
     }
+    // A port that is not one is refused at construction; the bad-port error
+    // shape a transport still reports is classified as a masked 500.
+    expect(() => new SmtpProvider({ host: '127.0.0.1', port: 99_999 })).toThrow(RangeError);
+    const badPort = Object.assign(new Error('bad port'), {
+      code: 'ECONNECTION',
+      command: 'CONN',
+      originalCode: 'ERR_SOCKET_BAD_PORT',
+    });
+    expect(httpStatusHintOf(toSmtpError(badPort, false))?.status).toBe(MASKED);
   });
 
   it('keeps the original as the cause, and wraps a transport that rejects with no Error', () => {

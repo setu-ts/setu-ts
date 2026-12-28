@@ -45,8 +45,8 @@ export const audit = AuditPlugin({
 - `record.dataChanges` records listed entities' writes transactionally. Needs
   `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`. `connection` picks a named instance.
   Per-tenant services use the default. `before: true` reads one row per watched update or delete.
-  Synchronous `attribute` attaches request data and needs runtime async context. A throw or invalid
-  result fails the write.
+  `attribute`, sync or async, attaches request data and needs runtime async context. A throw or
+  invalid result fails the write.
 - `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
 - `integrity` HMAC-signs each entry; a key is bytes or `{ secretName }` read at start, ≥32 bytes.
   `verifyAuditEntries` reports a damaged or missing stamp, never throws.

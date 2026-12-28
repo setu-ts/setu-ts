@@ -251,9 +251,14 @@ describe('KubernetesProvider — EndpointSlice mapping', () => {
   it('skips a slice whose named port is absent', () => {
     const { provider } = setup({ portName: 'grpc' });
     const body = {
-      items: [{ endpoints: [{ addresses: ['10.1.0.1'] }], ports: [{ name: 'http', port: 8080 }] }],
+      items: [
+        { endpoints: [{ addresses: ['10.1.0.1'] }], ports: [{ name: 'http', port: 8080 }] },
+        { endpoints: [{ addresses: ['10.1.0.2'] }], ports: [{ name: 'grpc', port: 9090 }] },
+      ],
     };
-    expect(provider.mapSlices(body, 'billing')).toEqual([]);
+    expect(provider.mapSlices(body, 'billing')).toEqual([
+      { id: '10.1.0.2:9090', serviceName: 'billing', host: '10.1.0.2', port: 9090, secure: false },
+    ]);
   });
 
   it('skips a slice that declares no port', () => {

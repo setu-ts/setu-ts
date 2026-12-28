@@ -19,6 +19,8 @@ function queueDouble(): IQueue & {
     registered,
     add: () => Promise.resolve('job-id'),
     addRecurring: async () => {},
+    removeRecurring: () => Promise.resolve(false),
+    listRecurring: () => Promise.resolve([]),
     process(
       name: string,
       _processor: (job: IJob<never>) => unknown,

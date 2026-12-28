@@ -65,15 +65,15 @@ await app.start();
 
 ## Options
 
-| Option             | Type                                | Default     | Description                                                                   |
-| ------------------ | ----------------------------------- | ----------- | ----------------------------------------------------------------------------- |
-| `envFilePath`      | `string \| readonly string[]`       | `undefined` | Path(s) to `.env` files. No file loading when absent.                         |
-| `envFileOptional`  | `boolean`                           | `false`     | Skip an ABSENT configured path instead of throwing (unreadable still throws). |
-| `validationSchema` | `StructuralSchema<T>`               | `undefined` | Zod-compatible whole-snapshot schema for startup validation.                  |
-| `sections`         | `readonly ConfigSection<unknown>[]` | `undefined` | Typed, declared-key sections to validate and cache at startup.                |
-| `expandVariables`  | `boolean`                           | `true`      | Expand `${NAME}` references in values.                                        |
-| `instance`         | `IConfig`                           | `undefined` | An already-loaded snapshot to register verbatim; nothing is read.             |
-| `diagnostics`      | `ConfigDiagnosticsOptions`          | `undefined` | Opt-in value-free provenance; absent registers a `disabled` source.           |
+| Option             | Type                                | Default     | Description                                                                                                         |
+| ------------------ | ----------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| `envFilePath`      | `string \| readonly string[]`       | `undefined` | Path(s) to `.env` files. No file loading when absent.                                                               |
+| `envFileOptional`  | `boolean`                           | `false`     | Skip only a file that does not exist; an unreadable file still throws. On Deno, grant read permission for the file. |
+| `validationSchema` | `StructuralSchema<T>`               | `undefined` | Zod-compatible whole-snapshot schema for startup validation.                                                        |
+| `sections`         | `readonly ConfigSection<unknown>[]` | `undefined` | Typed, declared-key sections to validate and cache at startup.                                                      |
+| `expandVariables`  | `boolean`                           | `true`      | Expand `${NAME}` references in values.                                                                              |
+| `instance`         | `IConfig`                           | `undefined` | An already-loaded snapshot to register verbatim; nothing is read.                                                   |
+| `diagnostics`      | `ConfigDiagnosticsOptions`          | `undefined` | Opt-in value-free provenance; absent registers a `disabled` source.                                                 |
 
 ## Configuration Precedence
 
@@ -120,7 +120,7 @@ import { z } from 'zod';
 const AppConfigSchema = z.object({
   PORT: z.coerce.number().default(3000),
   DATABASE_URL: z.string().url(),
-  DEBUG: z.coerce.boolean().default(false),
+  DEBUG: z.stringbool().default(false),
 });
 
 app.register(

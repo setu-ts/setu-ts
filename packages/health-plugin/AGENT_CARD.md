@@ -44,7 +44,9 @@ const report = await health.checkReady();
 
 ## Other options
 
-- `endpoints` replaces the default path object; omitted keys skip their routes.
-- `createHttpIndicator` also takes `timeoutMs` and an injected `fetcher`.
+- `endpoints` changes the probe paths; each starts with `/`. A member set to `undefined` registers
+  no route; an omitted member uses its default.
+- `createHttpIndicator` also takes `timeoutMs` (a whole number from `1` to `2147483647`) and an
+  injected `fetcher`.
 - `diagnostics` with `enabled: true` and indicator aliases enables minimized observations under
   `CAPABILITIES.HEALTH_DIAGNOSTICS` (`IHealthDiagnosticsSource`); `scheduled` opts into polling.

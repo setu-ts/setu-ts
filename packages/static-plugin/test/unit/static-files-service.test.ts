@@ -66,8 +66,8 @@ describe('StaticFilesService', () => {
 
 it('delegates a missing file to the configured handler', async () => {
   const fs = {
-    stat: () => Promise.reject(new Error('ENOENT')),
-    readFile: () => Promise.reject(new Error('ENOENT')),
+    stat: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
+    readFile: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
     readdir: () => Promise.resolve([]),
     mkdir: () => Promise.resolve(),
     rm: () => Promise.resolve(),

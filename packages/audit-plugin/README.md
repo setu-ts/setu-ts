@@ -7,12 +7,12 @@ appended to the selected storage.
 
 Storage backends:
 
-| Backend                | `storage` id | Persistence                                | Dependency                                         |
-| ---------------------- | ------------ | ------------------------------------------ | -------------------------------------------------- |
-| `MemoryAuditStorage`   | `memory`     | in-process array (**non-durable**)         | none (every runtime, incl. Cloudflare Workers)     |
-| `LogAuditStorage`      | `log`        | routed to the resolved `ILogger`           | the `logger` capability (LoggerPlugin)             |
-| `DatabaseAuditStorage` | `database`   | rows via an injected `IAuditDbClient`      | an injected client facade (inject-only, no driver) |
-| `FileAuditStorage`     | `file`       | JSONL via `runtime.fs` (read-modify-write) | writable `runtime.fs` (Node/Deno/Bun only)         |
+| Backend                | `storage` id | Persistence                           | Dependency                                         |
+| ---------------------- | ------------ | ------------------------------------- | -------------------------------------------------- |
+| `MemoryAuditStorage`   | `memory`     | in-process array (**non-durable**)    | none (every runtime, incl. Cloudflare Workers)     |
+| `LogAuditStorage`      | `log`        | routed to the resolved `ILogger`      | the `logger` capability (LoggerPlugin)             |
+| `DatabaseAuditStorage` | `database`   | rows via an injected `IAuditDbClient` | an injected client facade (inject-only, no driver) |
+| `FileAuditStorage`     | `file`       | JSONL via `runtime.fs`                | writable `runtime.fs` (Node/Deno/Bun only)         |
 
 The default backend is `memory` — zero-dependency and portable, but **non-durable**: it is lost on
 restart. Select `log`, `database`, or `file` for production. No database driver is ever a hard
@@ -184,8 +184,9 @@ export function readTrail(client: IAuditDbClient) {
 
 Only equality fields (`action`, `resource`, `result`, `userId`, `resourceId`) reach `select`.
 `from`/`to` are inclusive filters applied in memory over every matched row; there is no offset or
-paging. `limit` keeps the newest N records, returned in ascending timestamp order. For a large
-trail, query the table directly so the database can bound the scan.
+paging. `from` and `to` are finite epoch milliseconds , and `limit` is a whole number of at least 1.
+Any other query rejects with `TypeError`. `limit` keeps the newest N records, returned in ascending
+timestamp order. For a large trail, query the table directly so the database can bound the scan.
 
 ## Recording data changes automatically
 
@@ -272,23 +273,21 @@ app.register(
 );
 ```
 
-The hook is synchronous and is called once per recorded row, inside the write's own transaction:
-with the request context object when the write happens inside a request — a principal that
-authentication middleware (priority 300) attaches AFTER the attribution middleware (priority 15)
-installed the context is still visible, because the context object is carried, not a snapshot — and
-with `undefined` for work not started from a request (a job armed at startup, a script). The request
-context travels on the runtime's async context, so work a request schedules — a timer, a
-`scheduler.delay()` job, an un-awaited promise — still sees that request (and keeps it in memory
-until it runs) and is attributed to its actor. Its return is merged: `userId` when the result has a
-string one and `metadata` when it has a plain object; keys beside those two are ignored, so a hook
-cannot set or override `action`, `resource`, `resourceId`, `before`, `after` or `result`, which the
-framework derives from the write itself. A hook that throws — or returns a non-object, a non-string
-`userId`, or a `metadata` that is not a plain object — fails the write exactly like a storage
-failure: the rejection propagates and the data change rolls back with its audit row. A thenable
-return — an `async` hook reached from JavaScript — fails the write the same way (a rejection handler
-is attached through its `then`, so a rejection is never left unhandled), with a `TypeError` naming
-the hook. A bad return is a `TypeError` whose message names the hook and the bad field, never the
-value. Redaction and integrity apply to the attributed entry exactly as for every entry.
+The hook may return a promise, and is called once per recorded row, inside the write's own
+transaction, which awaits the result: with the request context object when the write happens inside
+a request — a principal that authentication middleware (priority 300) attaches AFTER the attribution
+middleware (priority 15) installed the context is still visible, because the context object is
+carried, not a snapshot — and with `undefined` for work not started from a request (a job armed at
+startup, a script). The request context travels on the runtime's async context, so work a request
+schedules — a timer, a `scheduler.delay()` job, an un-awaited promise — still sees that request (and
+keeps it in memory until it runs) and is attributed to its actor. Its return is merged: `userId`
+when the result has a string one and `metadata` when it has a plain object; keys beside those two
+are ignored, so a hook cannot set or override `action`, `resource`, `resourceId`, `before`, `after`
+or `result`, which the framework derives from the write itself. A hook that throws or rejects — or
+returns a non-object, a non-string `userId`, or a `metadata` that is not a plain object — fails the
+write exactly like a storage failure: the rejection propagates and the data change rolls back with
+its audit row. A bad return is a `TypeError` whose message names the hook and the bad field, never
+the value. Redaction and integrity apply to the attributed entry exactly as for every entry.
 
 Without `attribute` nothing changes: no middleware, no async context, and recorded entries carry no
 `userId` or `metadata` of their own. Configuring it adds one global `audit-attribution` middleware
@@ -428,10 +427,10 @@ which leaves one gap it is honest about: a directory that is readable but not wr
 
 - `memory` and `log` run on every target, including Cloudflare Workers.
 - `file` requires a writable `runtime.fs`; it throws at registration on runtimes without one
-  (Workers/edge). The committed `IFileSystem` has no native append, so writes are read-modify-write
-  and concurrent appends are serialized; on shutdown the plugin's `onClose` drains any in-flight
-  write. The target file's parent directory is created recursively on first write, so a configured
-  `path` in a not-yet-existing directory (e.g. `./var/log/audit.log`) does not fail with `ENOENT`.
+  (Workers/edge). Concurrent appends are serialized; on shutdown the plugin's `onClose` drains any
+  in-flight write. The target file's parent directory is created recursively on first write, so a
+  configured `path` in a not-yet-existing directory (e.g. `./var/log/audit.log`) does not fail with
+  `ENOENT`.
 - `database` is inject-only — there is no canonical SQL driver to lazy-load. Equality filters
   (`action`/`resource`/`result`/`userId`/`resourceId`) are delegated to the client's `select` WHERE;
   time-range (`from`/`to`), ordering, and `limit` are applied in-process.

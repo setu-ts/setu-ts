@@ -12,24 +12,10 @@ import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import type { ISqsTransport } from '../../src/adapters/sqs-queue.ts';
 import { SqsQueue } from '../../src/adapters/sqs-queue.ts';
+import { createFakeAmqpConnection } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
 import manifest from '../../deno.json' with { type: 'json' };
-
-/**
- * A Redis address the test suite is deliberately NOT permitted to reach: the
- * package's own `deno.json` grants `test.permissions.net` for port 6379 only, so
- * a connect here always fails, deterministically and immediately, whatever is
- * running on the machine. Widening that grant would break this test's premise.
- * See plans/milestone-53-real-backend-ci.md §3.4 and §3.6.
- */
-const UNREACHABLE_REDIS_URL = 'redis://127.0.0.1:6390';
-// NOT a port in the test net-permission list (5672/6379/9324). The wrong-shaped
-// client must be dropped and the lazy-load path taken, which we observe as a
-// connect failure — so the target has to be unreachable. Using 5673 (outside the
-// net list) makes the lazy-load fail deterministically regardless of whether a
-// real RabbitMQ is live on 5672 (it is, under the M70c §3.7 CI service).
-const UNREACHABLE_RABBITMQ_URL = 'amqp://127.0.0.1:5673';
 
 /**
  * Fake runtime for testing.
@@ -248,22 +234,12 @@ describe('QueuePlugin', () => {
 
   it('builds RabbitMqQueue when adapter is rabbitmq', async () => {
     // Use a fake AMQP client to avoid needing a real RabbitMQ connection
-    const fakeClient = {
-      createChannel: () =>
-        Promise.resolve({
-          assertQueue: () => Promise.resolve({ queue: 'test' }),
-          publish: () => true,
-          get: () => Promise.resolve(false),
-          ack: () => {},
-          close: () => Promise.resolve(),
-        }),
-      close: () => Promise.resolve(),
-    };
+    const fakeClient = createFakeAmqpConnection();
     const ctx = new FakeContext();
     const plugin = QueuePlugin({
       adapter: 'rabbitmq',
       url: 'amqp://localhost:5672',
-      client: fakeClient as never,
+      client: fakeClient,
       prefix: 'test.prefix',
     });
 
@@ -274,17 +250,7 @@ describe('QueuePlugin', () => {
   });
 
   it('the rabbitmq arm ignores commandTimeoutMs — it bounds Redis commands only (M101a)', async () => {
-    const fakeClient = {
-      createChannel: () =>
-        Promise.resolve({
-          assertQueue: () => Promise.resolve({ queue: 'test' }),
-          publish: () => true,
-          get: () => Promise.resolve(false),
-          ack: () => {},
-          close: () => Promise.resolve(),
-        }),
-      close: () => Promise.resolve(),
-    };
+    const fakeClient = createFakeAmqpConnection();
     // A value the redis arm refuses at construction is neither validated nor
     // read on the rabbitmq arm.
     expect(() => QueuePlugin({ adapter: 'redis', commandTimeoutMs: -1 })).toThrow(RangeError);
@@ -292,65 +258,33 @@ describe('QueuePlugin', () => {
     const plugin = QueuePlugin({
       adapter: 'rabbitmq',
       url: 'amqp://localhost:5672',
-      client: fakeClient as never,
+      client: fakeClient,
       commandTimeoutMs: -1,
     });
     await plugin.register(ctx as never);
     expect(ctx.services.get<IQueue>('queue')).toBeDefined();
   });
 
-  it('drops wrong-shaped redis client and falls through to lazy-load', async () => {
-    // Wrong-shaped client: defined but missing required methods
-    const wrongShapedRedisClient = {
-      zadd: () => 0,
-      // Missing: zrangebyscore, zrem, hset, hget, hdel, del, quit
-    };
-    const ctx = new FakeContext();
-    const plugin = QueuePlugin({
-      adapter: 'redis',
-      // NOT the default 6379. The wrong-shaped client must be dropped and the
-      // lazy-load path taken, which we observe as a connect failure — so the
-      // target has to be unreachable. Hardcoding 6379 made this pass only while
-      // no Redis was listening; under M53's CI it is live, register() would
-      // succeed, and the test would fail.
-      url: UNREACHABLE_REDIS_URL,
-      client: wrongShapedRedisClient as never,
-    });
-
-    await expect(plugin.register(ctx as never)).rejects.toThrow();
+  it('refuses a redis client that lacks a command', () => {
+    // Missing: zrangebyscore, zrem, hset, hget, hdel, del, quit
+    const client = { zadd: () => 0 };
+    expect(() => QueuePlugin({ adapter: 'redis', client: client as never })).toThrow(
+      'Injected Redis client does not match the required structural shape',
+    );
   });
 
-  it('drops wrong-shaped rabbitmq client and falls through to lazy-load', async () => {
-    // Wrong-shaped client: defined but missing required methods
-    const wrongShapedAmqpClient = {
-      createChannel: () => Promise.resolve({}),
-      // Missing: close
-    };
-    const ctx = new FakeContext();
-    const plugin = QueuePlugin({
-      adapter: 'rabbitmq',
-      // NOT the default 5672. The wrong-shaped client must be dropped and the
-      // lazy-load path taken, which we observe as a connect failure — so the
-      // target has to be unreachable. Hardcoding 5672 made this pass only while
-      // 5672 was outside the test net permission; now that the M70c §3.7 outage
-      // suite grants 5672 (and a real RabbitMQ is live there in CI), the
-      // lazy-load would succeed and the test would fail.
-      url: UNREACHABLE_RABBITMQ_URL,
-      client: wrongShapedAmqpClient as never,
-    });
-
-    // The plugin should not throw; it falls through to lazy-load amqplib
-    // Since the target is unreachable, the lazy-load will fail at connect time
-    // We're testing that the wrong-shaped client is DROPPED (guard fails)
-    // and the code proceeds to the lazy-load path
-    await expect(plugin.register(ctx as never)).rejects.toThrow();
+  it('refuses a rabbitmq connection that lacks a method', () => {
+    // Missing: close
+    const client = { createChannel: () => Promise.resolve({}) };
+    expect(() => QueuePlugin({ adapter: 'rabbitmq', client: client as never })).toThrow(
+      'Injected AMQP client does not match the required structural shape',
+    );
   });
 
-  it('throws on unknown adapter', async () => {
-    const ctx = new FakeContext();
-    const plugin = QueuePlugin({ adapter: 'unknown' as never });
-
-    await expect(plugin.register(ctx as never)).rejects.toThrow('Unknown queue adapter');
+  it('refuses an unknown adapter before the application exists', () => {
+    expect(() => QueuePlugin({ adapter: 'unknown' as never })).toThrow(
+      "'adapter' must be one of 'memory', 'redis', 'rabbitmq', 'sqs'",
+    );
   });
 
   it('registers health indicator', async () => {
@@ -474,11 +408,8 @@ describe('QueuePlugin SQS adapter', () => {
     expect(queue).toBeDefined();
   });
 
-  it('throws when sqs config is missing', async () => {
-    const ctx = new FakeContext();
-    const plugin = QueuePlugin({ adapter: 'sqs' });
-
-    await expect(plugin.register(ctx as never)).rejects.toThrow(
+  it('refuses the sqs adapter without its options', () => {
+    expect(() => QueuePlugin({ adapter: 'sqs' })).toThrow(
       'SQS adapter requires options.sqs configuration',
     );
   });

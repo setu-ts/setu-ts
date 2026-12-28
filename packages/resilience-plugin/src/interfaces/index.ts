@@ -42,7 +42,7 @@ export interface ResiliencePluginOptions {
   /**
    * Default circuit-breaker policy used when a `wrap` or `policy` sets
    * `circuitBreaker: true`. Count or failure-rate arm. Invalid policies throw a
-   * `RangeError` during plugin registration and when selected by `wrap()` or
+   * `RangeError` at plugin construction and when selected by `wrap()` or
    * `policy()`, through the shared
    * breakerPolicyRangeError check. Fields of both arms are refused.
    */

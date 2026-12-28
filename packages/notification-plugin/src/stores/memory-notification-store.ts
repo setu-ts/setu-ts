@@ -13,8 +13,9 @@ import type {
   StoredNotification,
 } from '@setu-ts/common';
 import { decodeCursor, encodeCursor } from '@setu-ts/common';
+import { checks } from '../option-checks.ts';
 import { resolveListLimit } from './list-limit.ts';
-import { recipientRefusal } from './recipient.ts';
+import { checkedIds, recipientRefusal } from './recipient.ts';
 
 /** One kept notification, with its insertion sequence for a stable order. */
 interface Entry {
@@ -160,8 +161,8 @@ export class MemoryNotificationStore implements INotificationStore {
    * @param options - `unreadOnly`, `limit` (1–100, default 20) and `cursor`;
    *   absent or `null` means none
    * @returns One page, with `nextCursor` when more follow
-   * @throws {TypeError} When `recipient` is not a non-empty string (the
-   *   promise rejects)
+   * @throws {TypeError} When `recipient` is not a non-empty string, or
+   *   `unreadOnly` is not a boolean (the promise rejects)
    * @throws {RangeError} When `limit` is out of range, or `cursor` is malformed
    *   or was issued for another recipient (the promise rejects)
    * @since 0.14.0
@@ -175,6 +176,7 @@ export class MemoryNotificationStore implements INotificationStore {
     // `?? {}` rather than a parameter default: a JavaScript caller's `null`
     // means "no options" too.
     const { unreadOnly, limit: requested, cursor } = options ?? {};
+    checks.boolean('unreadOnly', unreadOnly);
     const limit = resolveListLimit(requested);
     const binding = await cursorBinding(recipient);
     const anchor = cursor === undefined ? undefined : readCursor(cursor, binding);
@@ -210,15 +212,19 @@ export class MemoryNotificationStore implements INotificationStore {
    * @param recipient - Whose notifications
    * @param ids - The notification ids
    * @returns How many changed
+   * @throws {TypeError} When `recipient` is not a non-empty string, or `ids`
+   *   is not a list of strings (the promise rejects)
    * @since 0.14.0
    */
   markRead(recipient: string, ids: readonly string[]): Promise<number> {
     const refusal = recipientRefusal(recipient, 'MemoryNotificationStore.markRead');
     if (refusal !== undefined) return Promise.reject(refusal);
+    const checked = checkedIds(ids, 'MemoryNotificationStore.markRead');
+    if (checked instanceof TypeError) return Promise.reject(checked);
     const entries = this.#byRecipient.get(recipient);
     const now = this.#runtime.now();
     let changed = 0;
-    for (const id of ids) {
+    for (const id of checked) {
       const entry = entries?.get(id);
       if (entry !== undefined && entry.readAt === undefined) {
         entry.readAt = now;
@@ -251,14 +257,18 @@ export class MemoryNotificationStore implements INotificationStore {
    * @param recipient - Whose notifications
    * @param ids - The notification ids
    * @returns How many were deleted
+   * @throws {TypeError} When `recipient` is not a non-empty string, or `ids`
+   *   is not a list of strings (the promise rejects)
    * @since 0.14.0
    */
   delete(recipient: string, ids: readonly string[]): Promise<number> {
     const refusal = recipientRefusal(recipient, 'MemoryNotificationStore.delete');
     if (refusal !== undefined) return Promise.reject(refusal);
+    const checked = checkedIds(ids, 'MemoryNotificationStore.delete');
+    if (checked instanceof TypeError) return Promise.reject(checked);
     const entries = this.#byRecipient.get(recipient);
     let deleted = 0;
-    for (const id of ids) {
+    for (const id of checked) {
       if (entries?.delete(id) === true) deleted++;
     }
     if (entries !== undefined && entries.size === 0) this.#byRecipient.delete(recipient);

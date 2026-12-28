@@ -20,8 +20,70 @@ import type {
   GraphqlScalarResolver,
   ResolverMap,
   SubscriptionResolver,
+  TypeResolverMap,
 } from '../interfaces/options.ts';
 import { GraphqlSchemaError } from '../errors/graphql-errors.ts';
+import { schemaChecks } from '../interfaces/option-checks.ts';
+
+/**
+ * The functions of a scalar given as a class instance, such as graphql's own
+ * `GraphQLScalarType`; its other members describe the scalar and are not
+ * resolvers. `undefined` for a plain object and for anything else.
+ */
+function scalarFunctions(type: unknown): Record<string, unknown> | undefined {
+  if (typeof type !== 'object' || type === null) return undefined;
+  const prototype: unknown = Object.getPrototypeOf(type);
+  if (prototype === null || prototype === Object.prototype) return undefined;
+  const { serialize, parseValue, parseLiteral } = type as GraphqlScalarResolver;
+  const members = { serialize, parseValue, parseLiteral };
+  // A member that is no function stays, so that the check names it.
+  return Object.values(members).some((value) => typeof value === 'function') ? members : undefined;
+}
+
+/** Resolver entries that hold only the scalar functions of a class instance. */
+const scalarEntries = new WeakSet<object>();
+
+/** Copies a resolver map and checks callable entries before schema construction.
+ * @since 0.15.0
+ */
+export function readResolvers(resolvers: ResolverMap | undefined): ResolverMap | undefined {
+  const types = schemaChecks.record('resolvers', resolvers);
+  if (types === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(types).map(([typeName, type]) => {
+      const base = `resolvers.${typeName}`;
+      const scalar = scalarFunctions(type);
+      const fields = schemaChecks.required.record(
+        base,
+        scalar ?? (type as Record<string, unknown>),
+      );
+      const entries = Object.entries(fields).flatMap<[string, TypeResolverMap[string]]>(
+        ([field, resolver]) => {
+          if (resolver === undefined) return [];
+          const name = `${base}.${field}`;
+          if (typeof resolver === 'object' && resolver !== null) {
+            const config = resolver as SubscriptionResolver;
+            const subscribe = schemaChecks.required.func(`${name}.subscribe`, config.subscribe);
+            const resolve = schemaChecks.func(`${name}.resolve`, config.resolve);
+            return [
+              [
+                field,
+                {
+                  subscribe: subscribe.bind(config),
+                  ...(resolve === undefined ? {} : { resolve: resolve.bind(config) }),
+                },
+              ],
+            ];
+          }
+          return [[field, schemaChecks.required.func(name, resolver as () => unknown).bind(type)]];
+        },
+      );
+      const copy = Object.fromEntries(entries);
+      if (scalar !== undefined) scalarEntries.add(copy);
+      return [typeName, copy];
+    }),
+  );
+}
 
 /**
  * Narrow a resolver-map entry to a subscription resolver.
@@ -81,6 +143,12 @@ export function attachResolvers(schema: GraphqlSchemaLike, resolverMap: Resolver
     if (!isObject && isScalar) {
       // It's a scalar — attach scalar resolver methods
       const scalarResolver = fieldResolvers as GraphqlScalarResolver;
+      for (const member of ['serialize', 'parseValue', 'parseLiteral'] as const) {
+        const given: unknown = scalarResolver[member];
+        if (given !== undefined && typeof given !== 'function') {
+          throw new GraphqlSchemaError(`Resolver for "${typeName}.${member}" must be a function`);
+        }
+      }
       if (typeof scalarResolver.serialize === 'function') {
         scalarType.serialize = scalarResolver.serialize;
       }
@@ -91,6 +159,13 @@ export function attachResolvers(schema: GraphqlSchemaLike, resolverMap: Resolver
         scalarType.parseLiteral = scalarResolver.parseLiteral;
       }
       continue;
+    }
+
+    if (scalarEntries.has(fieldResolvers)) {
+      // Its other members were not read, so a field's resolver could be missing.
+      throw new GraphqlSchemaError(
+        `Resolvers for "${typeName}" must be a plain object, not a class instance: it is not a scalar`,
+      );
     }
 
     if (!isObject) {

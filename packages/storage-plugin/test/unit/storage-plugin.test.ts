@@ -56,7 +56,7 @@ describe('createProvider', () => {
     // discriminated, so the cast stands in for a JavaScript caller.
     expect(() =>
       createProvider({ provider: 'invalid' } as unknown as StoragePluginOptions, fakeRuntime),
-    ).toThrow('Unsupported storage provider');
+    ).toThrow("'provider' must be one of");
   });
 
   it('b2 type builds S3Provider with derived B2 endpoint', () => {
@@ -122,10 +122,10 @@ describe('StoragePlugin', () => {
     await onCloseHandlers[0]!();
   });
 
-  it('unknown provider type at registration throws', async () => {
-    const { ctx } = createFakeContext();
-    const plugin = StoragePlugin({ provider: 'nonexistent' } as unknown as StoragePluginOptions);
-    await expect(plugin.register!(ctx)).rejects.toThrow('Unsupported storage provider');
+  it('refuses an unknown provider type when the plugin is created', () => {
+    expect(() =>
+      StoragePlugin({ provider: 'nonexistent' } as unknown as StoragePluginOptions),
+    ).toThrow("'provider' must be one of");
   });
 
   it('s3 provider can be wired', () => {

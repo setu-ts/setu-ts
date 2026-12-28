@@ -12,11 +12,6 @@ import type {
   SignedUpload,
   SignedUploadUrlOptions,
 } from '@setu-ts/common';
-import {
-  BackendUnavailableError,
-  OptionalDependencyUnavailableError,
-  StorageOperationUnsupportedError,
-} from '@setu-ts/common';
 import type { IGcsClient, StorageProvider } from '../interfaces/index.ts';
 import {
   createEagerEventStream,
@@ -26,9 +21,22 @@ import {
 import { hasMethods } from './shape.ts';
 import type { StorageDeadline, StorageOperation } from './fault.ts';
 import { answeredBelow500, resolveRequestTimeout, runBounded, toStorageError } from './fault.ts';
-import { signedUploadKeyRefusal, storageKeyRefusal } from '../services/storage-key.ts';
+import {
+  BackendUnavailableError,
+  describeValueKind,
+  OptionalDependencyUnavailableError,
+  optionChecks,
+  storageKeyRefusal,
+  StorageOperationUnsupportedError,
+} from '@setu-ts/common';
+import { signedUploadKeyRefusal } from '../services/storage-key.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
-import { assertStreamOptions, assertUploadSigningOptions } from './upload-options.ts';
+import {
+  assertStreamOptions,
+  assertUploadSigningOptions,
+  readSignedExpiry,
+  signedExpiryDate,
+} from './upload-options.ts';
 import type {
   CreateWriteStreamOptions,
   File,
@@ -193,6 +201,30 @@ export interface GcsProviderOptions {
   requestTimeoutMs?: number | undefined;
   /** Injected client facade; bypasses the lazy SDK import. */
   client?: IGcsClient | undefined;
+}
+
+const checks = optionChecks('storage-plugin');
+
+/**
+ * Reads the GCS provider's options once.
+ *
+ * @param options - The options as given
+ * @returns The checked options
+ * @throws {TypeError | RangeError} When an option is not usable
+ * @since 0.15.0
+ * @internal
+ */
+export function readGcsProviderOptions(options: GcsProviderOptions): GcsProviderOptions {
+  const config = checks.required.object('options', options);
+
+  return {
+    bucket: checks.required.text('bucket', config.bucket),
+    projectId: checks.text('projectId', config.projectId),
+    endpoint: checks.text('endpoint', config.endpoint),
+    endpointAuth: checks.boolean('endpointAuth', config.endpointAuth),
+    requestTimeoutMs: resolveRequestTimeout(config.requestTimeoutMs),
+    client: checks.object('client', config.client),
+  };
 }
 
 // ── Validation ────────────────────────────────────────────────────────────
@@ -468,8 +500,8 @@ export class GcsProvider implements StorageProvider {
     timing?: StorageDeadline['timing'],
     env?: IRuntimeServices['env'],
   ) {
-    this.#options = options ?? { bucket: '' };
-    this.#now = now;
+    this.#options = options === undefined ? { bucket: '' } : readGcsProviderOptions(options);
+    this.#now = checks.func('now', now);
     this.#env = env;
     this.#checkEndpoint();
     this.#deadline = {
@@ -720,27 +752,27 @@ export class GcsProvider implements StorageProvider {
    * @returns The signed URL
    * @throws {Error} (as a rejection) When the provider has no clock — construct
    *   it with `now`, or register it through `StoragePlugin`
+   * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1
    */
-  getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+  async getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
-    if (refusal !== undefined) return Promise.reject(refusal);
+    if (refusal !== undefined) throw refusal;
+    const expiresIn = readSignedExpiry(options);
 
     if (this.#client === null) {
-      return Promise.reject(new Error('GcsProvider is not connected. Call connect() first.'));
+      throw new Error('GcsProvider is not connected. Call connect() first.');
     }
     const now = this.#now;
     if (now === undefined) {
-      return Promise.reject(
-        new Error(
-          'GcsProvider.getSignedUrl needs a clock: pass now to the constructor, or register ' +
-            'the provider through StoragePlugin',
-        ),
+      throw new Error(
+        'GcsProvider.getSignedUrl needs a clock: pass now to the constructor, or register ' +
+          'the provider through StoragePlugin',
       );
     }
-    return this.#call('getSignedUrl', async () => {
-      // The SDK reads a numeric `expires` as epoch MILLISECONDS.
-      const expires = now() + options.expiresIn * 1000;
+    // The SDK reads a numeric `expires` as epoch MILLISECONDS.
+    const expires = signedExpiryDate(now(), expiresIn).getTime();
+    return await this.#call('getSignedUrl', async () => {
       const [url] = await this.#getFile(path).getSignedUrl({ action: 'read', expires });
       return url;
     });
@@ -799,7 +831,9 @@ export class GcsProvider implements StorageProvider {
       options.maxBytes !== undefined &&
       (!Number.isInteger(options.maxBytes) || options.maxBytes < 1)
     ) {
-      throw new RangeError('maxBytes must be a whole number of at least 1');
+      throw new RangeError(
+        `maxBytes must be a whole number of at least 1; received ${describeValueKind(options.maxBytes)}`,
+      );
     }
     this.#assertConnected();
     const now = this.#now;

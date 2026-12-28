@@ -338,6 +338,13 @@ describe('MetricsService', () => {
         help: 'Unknown',
       }),
     ).toThrow('Unknown metric type');
+    // A type that is no text or number is named by its kind.
+    expect(() =>
+      service.register('test_metric', {
+        type: Promise.resolve('counter') as unknown as 'counter',
+        help: 'Unknown',
+      }),
+    ).toThrow('Unknown metric type: a promise');
   });
 
   it('snapshot with counter labels', () => {

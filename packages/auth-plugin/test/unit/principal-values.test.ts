@@ -37,6 +37,31 @@ describe('checkedPrincipal', () => {
     }
   });
 
+  it('names the kind of a refused member', () => {
+    /** The error `run` throws, or `undefined`. */
+    const thrownOf = (run: () => unknown): unknown => {
+      try {
+        return run();
+      } catch (error) {
+        return error;
+      }
+    };
+    const promiseError = thrownOf(() =>
+      checkedPrincipal({ id: Promise.resolve() } as unknown as IPrincipal, 'strategy'),
+    );
+    expect(promiseError).toBeInstanceOf(InvalidPrincipalError);
+    expect((promiseError as Error).message).toContain("'id' is a promise");
+    // An object and a function are named through the same kind reader.
+    const objectError = thrownOf(() =>
+      checkedPrincipal({ id: { a: 1 } } as unknown as IPrincipal, 'strategy'),
+    );
+    expect((objectError as Error).message).toContain("'id' is an object");
+    const functionError = thrownOf(() =>
+      checkedPrincipal({ id: (): string => 'a' } as unknown as IPrincipal, 'strategy'),
+    );
+    expect((functionError as Error).message).toContain("'id' is a function");
+  });
+
   it('answers the same object for a usable user, and a copy when it is stored', () => {
     const user = {
       id: '0',

@@ -249,31 +249,27 @@ describe('GraphqlPlugin — subscriptions / APQ / lifecycle wiring', () => {
     expect(wired.routes.map(([r]) => r)).toContain('POST /graphql');
   });
 
-  it.each([Number.NaN, 0, -5])(
-    'refuses apq.ttlSeconds of %s at registration, with or without a cache',
-    async (ttlSeconds) => {
-      for (const hasCache of [true, false]) {
-        const wired = createWiredContext({ hasRuntime: true, hasCache });
-        const plugin = GraphqlPlugin({ typeDefs, resolvers, apq: { ttlSeconds } });
-        await expect(plugin.register(wired.ctx)).rejects.toThrow(
-          /GraphQL APQ: ttlSeconds must be a finite number of seconds above 0/,
-        );
-      }
+  it.each([Number.NaN, 0, -5])('requires positive apq.ttlSeconds (%s)', (ttlSeconds) => {
+    expect(() => GraphqlPlugin({ typeDefs, resolvers, apq: { ttlSeconds } })).toThrow(
+      /ttlSeconds must be a finite number of seconds above 0/,
+    );
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, 0])(
+    'requires a positive whole number of apq.maxEntries (%s)',
+    (maxEntries) => {
+      expect(() => GraphqlPlugin({ typeDefs, resolvers, apq: { maxEntries } })).toThrow(
+        /maxEntries must be a whole number of at least 1/,
+      );
     },
   );
 
-  it.each([Number.NaN, Number.POSITIVE_INFINITY, 0])(
-    'refuses apq.maxEntries of %s at registration, with or without a cache',
-    async (maxEntries) => {
-      for (const hasCache of [true, false]) {
-        const wired = createWiredContext({ hasRuntime: true, hasCache });
-        const plugin = GraphqlPlugin({ typeDefs, resolvers, apq: { maxEntries } });
-        await expect(plugin.register(wired.ctx)).rejects.toThrow(
-          /GraphQL APQ: maxEntries must be a whole number of at least 1/,
-        );
-      }
-    },
-  );
+  it('uses ordinary GraphQL routes with APQ off and no runtime capability', async () => {
+    const wired = createWiredContext({ hasRuntime: false });
+    const plugin = GraphqlPlugin({ typeDefs, resolvers, apq: false });
+    await expect(plugin.register(wired.ctx)).resolves.toBeUndefined();
+    expect(wired.routes.map(([route]) => route)).toEqual(['POST /graphql', 'GET /graphql']);
+  });
 
   it('APQ with RUNTIME registers and constructs the resolver', async () => {
     const wired = createWiredContext({ hasRuntime: true, hasCache: true });

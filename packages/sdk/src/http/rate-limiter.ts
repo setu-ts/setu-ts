@@ -45,6 +45,8 @@ export function createRateLimiter(
       const oldest = timestamps[0]!;
       const waitMs = windowMs - (now - oldest);
 
+      if (!Number.isFinite(waitMs)) throw new RangeError('Rate limit wait must be finite.');
+
       if (waitMs > 0) {
         try {
           await timing.sleep(waitMs, signal);

@@ -5,7 +5,7 @@
  */
 
 import type { IPlugin, IPluginContext } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { HealthCheckResult, HealthIndicatorFn } from '@setu-ts/common';
 import type { FeatureFlagsPluginOptions, FlagProvider } from '../interfaces/index.ts';
 import { ConfigProvider } from '../providers/config-provider.ts';
@@ -13,6 +13,7 @@ import { MemoryProvider } from '../providers/memory-provider.ts';
 import { DatabaseProvider } from '../providers/database-provider.ts';
 import { LaunchDarklyProvider } from '../providers/launchdarkly-provider.ts';
 import { FeatureFlagService } from '../services/feature-flags-service.ts';
+import { checks } from '../option-values.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
@@ -22,7 +23,8 @@ const PLUGIN_NAME = 'feature-flags-plugin';
  * Creates a flag provider from plugin options.
  *
  * Dispatches on the `provider` discriminant, wiring the DB arm with
- * `ctx.runtime` and `ctx.logger`.
+ * `ctx.runtime` and `ctx.logger`. Each provider checks its own options when
+ * it is constructed.
  *
  * @param options - Plugin options (discriminated union).
  * @param ctx - Plugin context (for `runtime` / `logger`).
@@ -35,12 +37,11 @@ export function createProvider(
 ): FlagProvider {
   switch (options.provider) {
     case 'config': {
-      return new ConfigProvider(options.options.flags);
+      return new ConfigProvider(checks.required.object('options', options.options).flags);
     }
 
     case 'memory': {
-      const initialFlags = options.options?.flags;
-      return new MemoryProvider(initialFlags);
+      return new MemoryProvider(checks.object('options', options.options)?.flags);
     }
 
     case 'database': {
@@ -55,12 +56,14 @@ export function createProvider(
 
     case 'custom': {
       // Narrowed by switch discriminant — no cast needed.
-      return options.options.instance;
+      return checks.required.object('options', options.options).instance;
     }
 
     default:
       throw new Error(
-        `Unrecognized feature flags provider: ${(options as { provider: string }).provider}`,
+        "Unrecognized feature flags provider: 'provider' must be one of 'config', 'memory', " +
+          `'database', 'launchdarkly', 'custom'; received ` +
+          `${describeValueKind((options as { readonly provider: unknown }).provider)}.`,
       );
   }
 }
@@ -99,8 +102,9 @@ export function FeatureFlagsPlugin(options: FeatureFlagsPluginOptions): IPlugin 
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
+      checks.required.object('options', options);
       const provider = createProvider(options, ctx);
-      const service = new FeatureFlagService(provider);
+      const service = new FeatureFlagService(provider, ctx.logger);
 
       // Await start so DB provider finishes its initial load + arms timer
       await service.start();

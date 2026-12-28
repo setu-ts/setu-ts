@@ -25,7 +25,7 @@
  * @since 0.8.0
  */
 import { describeError } from '../errors/describe-error.ts';
-import { isPromiseLike } from '../http.ts';
+import { observeCallback } from '../checks.ts';
 import type { ILogger } from '../services/logger.ts';
 
 /**
@@ -120,17 +120,13 @@ export function createConnectionErrorReporter(
   let total = 0;
 
   const write = (action: (logger: ConnectionErrorLogger) => unknown): void => {
-    try {
-      const logger = options.logger();
-      if (logger !== undefined) {
-        const result = action(logger);
-        // An `async` log method fails by rejecting, which nobody else sees.
-        if (isPromiseLike(result)) Promise.resolve(result).catch(() => {});
-      }
-    } catch {
-      // A failing log sink must never become an uncaught exception inside the
-      // driver's event emitter; the event is dropped instead.
-    }
+    observeCallback(
+      () => {
+        const logger = options.logger();
+        return logger === undefined ? undefined : action(logger);
+      },
+      () => undefined,
+    );
   };
 
   return {
@@ -218,8 +214,18 @@ export function attachConnectionErrorReporter(
     return false;
   }
   const source = client as ErrorEventSource;
-  source.on('error', (error) => reporter.report(error));
-  source.on('ready', () => reporter.recovered());
+  source.on('error', (error) =>
+    observeCallback(
+      () => reporter.report(error),
+      () => undefined,
+    ),
+  );
+  source.on('ready', () =>
+    observeCallback(
+      () => reporter.recovered(),
+      () => undefined,
+    ),
+  );
   return true;
 }
 
@@ -256,10 +262,18 @@ export function watchConnection(
 ): ConnectionWatch {
   let detached = false;
   const onError = (error: unknown): void => {
-    if (!detached) reporter.report(error);
+    if (!detached)
+      observeCallback(
+        () => reporter.report(error),
+        () => undefined,
+      );
   };
   const onReady = (): void => {
-    if (!detached) reporter.recovered();
+    if (!detached)
+      observeCallback(
+        () => reporter.recovered(),
+        () => undefined,
+      );
   };
   const attached =
     (typeof client === 'object' || typeof client === 'function') &&

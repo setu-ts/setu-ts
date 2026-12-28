@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { httpStatusHintOf } from '@setu-ts/common';
-import { assertStorageKey } from '../../src/services/storage-key.ts';
+import { assertStorageKey } from '@setu-ts/common';
 import { StorageService } from '../../src/services/storage-service.ts';
 import type { StorageProvider } from '../../src/interfaces/index.ts';
 import { AzureBlobProvider } from '../../src/providers/azure-provider.ts';

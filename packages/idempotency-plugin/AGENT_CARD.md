@@ -30,6 +30,8 @@ export function registerPaymentRoutes(router: IRouterApi): void {
 - `leaseMs` and `ttlMs` are milliseconds, defaulting to 60000 and 86400000 for HTTP.
 - The default memory store is process-local; it cannot coordinate replicas. A completed record
   suppresses repeat processing only within the store's retention and claim limits.
+- `key`, `fingerprint` and an ingress `scope` may be asynchronous functions that return text; a
+  `key` function returns `undefined` for a missing key.
 - Place `idempotent()` last so rejected guards or validation leave the key unused. Forward
   `derivedIdempotencyKey(ctx)` to a downstream provider that deduplicates.
 

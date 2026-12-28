@@ -45,7 +45,8 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
   unless supplied. Regenerate for per-operation `idempotencyHeader`.
 - SSE payloads default to JSON parsing. Reconnects are unlimited unless bounded by `maxAttempts`;
   `client.close()` or the abort signal stops the stream and future reconnects.
-- Realtime and SSE reset their reconnect budget after five seconds open.
+- Realtime and SSE reset their reconnect budget after five seconds open. `parse` and event callbacks
+  may be asynchronous.
 
 ## Other options
 

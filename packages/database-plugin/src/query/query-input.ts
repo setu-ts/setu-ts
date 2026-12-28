@@ -22,7 +22,7 @@ import type {
   OrderDirection,
   WritePrecondition,
 } from '@setu-ts/common';
-import { withHttpStatusHint } from '@setu-ts/common';
+import { describeValueKind, withHttpStatusHint } from '@setu-ts/common';
 import { InvalidQueryError } from '../errors.ts';
 
 /** The levels a filter may nest. Prisma refuses a query nested about 60 groups deep. */
@@ -165,7 +165,9 @@ function isPathSegment(name: unknown): name is string {
 /** One read of every own field of a plain record, or a refusal naming `option`. */
 function fieldsOf(record: unknown, option: string): [string, unknown][] {
   if (!isPlainObject(record)) {
-    throw new InvalidQueryError(`'${option}' must be a plain object of field names.`);
+    throw new InvalidQueryError(
+      `'${option}' must be a plain object of field names; received ${describeValueKind(record)}.`,
+    );
   }
   const entries = Object.entries(record);
   checkFieldCount(entries, option);
@@ -187,9 +189,11 @@ function fieldsOf(record: unknown, option: string): [string, unknown][] {
 export function checkWhere(where: unknown): Record<string, unknown> {
   const entries = fieldsOf(where, 'where');
   if (!entries.every(([, value]) => isPlainValue(value))) {
+    const atFault = entries.find(([, value]) => !isPlainValue(value))?.[1];
     throw new InvalidQueryError(
       `'where' takes plain values only: ${VALUE_RULE}. Write a comparison as a 'filter', ` +
-        'and leave a field out instead of passing undefined.',
+        'and leave a field out instead of passing undefined; received ' +
+        `${describeValueKind(atFault)}.`,
     );
   }
   return Object.fromEntries(entries);
@@ -203,29 +207,38 @@ export function checkWhere(where: unknown): Record<string, unknown> {
  * @throws {InvalidQueryError} When a node, field, operator or value is not one the contract has
  */
 export function checkFilter(filter: unknown): FilterExpression {
-  return checkNode(filter, 1, { left: MAX_FILTER_EXPRESSIONS, names: MAX_FILTER_PATH_NAMES });
+  const budget: FilterBudget = {
+    left: MAX_FILTER_EXPRESSIONS,
+    names: MAX_FILTER_PATH_NAMES,
+  };
+  return checkNode(filter, 1, budget);
 }
 
-/**
- * Checks one filter node; `depth` counts the nodes above it, itself included,
- * and `budget` the expressions and path names the whole filter may still hold.
- */
-function checkNode(
-  node: unknown,
-  depth: number,
-  budget: { left: number; names: number },
-): FilterExpression {
+/** What a filter may still hold. */
+interface FilterBudget {
+  /** The expressions left. */
+  left: number;
+  /** The path names left. */
+  names: number;
+}
+
+/** Checks one filter node; `depth` counts the nodes above it, itself included. */
+function checkNode(node: unknown, depth: number, budget: FilterBudget): FilterExpression {
   if (depth > MAX_FILTER_DEPTH) {
     throw new InvalidQueryError(`'filter' may not nest deeper than ${MAX_FILTER_DEPTH} levels.`);
   }
   if (typeof node !== 'object' || node === null) {
-    throw new InvalidQueryError("'filter' must be a filter expression.");
+    throw new InvalidQueryError(
+      `'filter' must be a filter expression; received ${describeValueKind(node)}.`,
+    );
   }
   const { type } = node as { type?: unknown };
   if (type === 'and' || type === 'or') {
     const { filters } = node as { filters?: unknown };
     if (!Array.isArray(filters)) {
-      throw new InvalidQueryError("A 'filter' group must list its expressions in 'filters'.");
+      throw new InvalidQueryError(
+        `A 'filter' group must list its expressions in 'filters'; received ${describeValueKind(filters)}.`,
+      );
     }
     const children: unknown[] = Array.from(filters);
     budget.left -= children.length;
@@ -233,12 +246,17 @@ function checkNode(
     return { type, filters: children.map((child) => checkNode(child, depth + 1, budget)) };
   }
   if (type !== 'comparison') {
-    throw new InvalidQueryError("A 'filter' node's type must be 'comparison', 'and' or 'or'.");
+    // A promise or a list cannot name a type, so it is the node that is described.
+    const kind = describeValueKind(node);
+    const received = kind === 'an object' ? describeValueKind(type) : kind;
+    throw new InvalidQueryError(
+      `A 'filter' node's type must be 'comparison', 'and' or 'or'; received ${received}.`,
+    );
   }
   const { field, operator, value } = node as Record<string, unknown>;
   if (!OPERATORS.has(operator)) {
     throw new InvalidQueryError(
-      "A 'filter' operator must be one of eq, contains, gt, gte, lt, lte and in.",
+      `A 'filter' operator must be one of eq, contains, gt, gte, lt, lte and in; received ${describeValueKind(operator)}.`,
     );
   }
   return {
@@ -274,6 +292,7 @@ export function checkExpandedPathLists(
 
 /** Checks a filter field: one name, or a path into a stored document. */
 function checkFilterField(field: unknown, budget: { names: number }): string | readonly string[] {
+  let atFault = field;
   if (Array.isArray(field)) {
     const path: unknown[] = Array.from(field);
     budget.names -= Math.max(0, path.length - 1);
@@ -283,12 +302,16 @@ function checkFilterField(field: unknown, budget: { names: number }): string | r
       );
     }
     if (isFieldName(path[0]) && path.every(isPathSegment)) return path as string[];
+    const isUsable = (name: unknown, index: number): boolean =>
+      index === 0 ? isFieldName(name) : isPathSegment(name);
+    atFault = path.length === 0 ? path : path.find((name, index) => !isUsable(name, index));
   } else if (isFieldName(field)) {
     return field;
   }
   throw new InvalidQueryError(
     "A 'filter' field must be a non-empty name, or a non-empty path of them; the first may not " +
-      "begin with '$' and none may be a reserved name such as '__proto__'.",
+      "begin with '$' and none may be a reserved name such as '__proto__'; received " +
+      `${describeValueKind(atFault)}.`,
   );
 }
 
@@ -296,15 +319,22 @@ function checkFilterField(field: unknown, budget: { names: number }): string | r
 function checkOperand(operator: unknown, value: unknown): unknown {
   if (operator === 'contains') {
     if (typeof value === 'string') return value;
-    throw new InvalidQueryError("A 'contains' filter takes text.");
+    throw new InvalidQueryError(
+      `A 'contains' filter takes text; received ${describeValueKind(value)}.`,
+    );
   }
   if (operator === 'in') {
     const members: unknown[] | undefined = Array.isArray(value) ? Array.from(value) : undefined;
     if (members?.every(isPlainValue)) return members;
-    throw new InvalidQueryError(`An 'in' filter takes an array of plain values: ${VALUE_RULE}.`);
+    const atFault = members === undefined ? value : members.find((member) => !isPlainValue(member));
+    throw new InvalidQueryError(
+      `An 'in' filter takes an array of plain values: ${VALUE_RULE}; received ${describeValueKind(atFault)}.`,
+    );
   }
   if (isPlainValue(value)) return value;
-  throw new InvalidQueryError(`A 'filter' value must be a plain value: ${VALUE_RULE}.`);
+  throw new InvalidQueryError(
+    `A 'filter' value must be a plain value: ${VALUE_RULE}; received ${describeValueKind(value)}.`,
+  );
 }
 
 /**
@@ -316,8 +346,12 @@ function checkOperand(operator: unknown, value: unknown): unknown {
  */
 export function checkOrderBy(orderBy: unknown): Record<string, OrderDirection> {
   const entries = fieldsOf(orderBy, 'orderBy');
-  if (!entries.every(([, direction]) => direction === 'asc' || direction === 'desc')) {
-    throw new InvalidQueryError("An 'orderBy' direction must be 'asc' or 'desc'.");
+  const isDirection = (value: unknown): boolean => value === 'asc' || value === 'desc';
+  if (!entries.every(([, direction]) => isDirection(direction))) {
+    const atFault = entries.find(([, direction]) => !isDirection(direction))?.[1];
+    throw new InvalidQueryError(
+      `An 'orderBy' direction must be 'asc' or 'desc'; received ${describeValueKind(atFault)}.`,
+    );
   }
   return Object.fromEntries(entries) as Record<string, OrderDirection>;
 }
@@ -333,8 +367,10 @@ export function checkSelect(select: unknown): string[] {
   const fields: unknown[] | undefined = Array.isArray(select) ? Array.from(select) : undefined;
   checkFieldCount(fields ?? [], 'select');
   if (fields?.every(isFieldName)) return fields as string[];
+  const atFault = Array.isArray(select) ? fields?.find((name) => !isFieldName(name)) : select;
   throw new InvalidQueryError(
-    "'select' must be an array of non-empty field names that do not begin with '$' and are not reserved.",
+    `'select' must be an array of non-empty field names that do not begin with '$' and are not ` +
+      `reserved; received ${describeValueKind(atFault)}.`,
   );
 }
 
@@ -351,7 +387,7 @@ export function checkLimit(limit: unknown, smallest: 0 | 1): number {
     return limit as number;
   }
   throw new InvalidQueryError(
-    `'limit' must be a whole number of ${smallest} or more, or -1 for no limit.`,
+    `'limit' must be a whole number of ${smallest} or more, or -1 for no limit; received ${describeValueKind(limit)}.`,
   );
 }
 
@@ -381,7 +417,7 @@ export function checkEntityKey(id: EntityKey): EntityKey {
       );
     }
     if (isUnusable(id) || (typeof id === 'object' && isExpression(id))) {
-      refuseKeyValue();
+      refuseKeyValue(id);
     }
     return id;
   }
@@ -398,11 +434,13 @@ export function checkEntityKey(id: EntityKey): EntityKey {
  */
 export function checkKeyValue(value: unknown): void {
   if (value === undefined || isPlainValue(value)) return;
-  refuseKeyValue();
+  refuseKeyValue(value);
 }
 
-function refuseKeyValue(): never {
-  throw new InvalidQueryError(`A record key takes plain values only: ${VALUE_RULE}.`);
+function refuseKeyValue(value: unknown): never {
+  throw new InvalidQueryError(
+    `A record key takes plain values only: ${VALUE_RULE}; received ${describeValueKind(value)}.`,
+  );
 }
 
 /** The most fields one write may name. */

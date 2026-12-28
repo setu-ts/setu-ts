@@ -26,6 +26,7 @@ import { toBuffer } from '../utils/buffer.ts';
 import { storeAnswer } from '../utils/store-answer.ts';
 import { callStore } from '../utils/store-fault.ts';
 import { decodeBase32, encodeBase32 } from './base32.ts';
+import { requireText } from '../utils/options.ts';
 import {
   computeTotpCode,
   constantTimeEquals,
@@ -41,7 +42,7 @@ export interface TotpServiceOptions {
   readonly store: ITotpStore;
   /** Runtime services for random bytes, clock, and Web Crypto. */
   readonly runtime: IRuntimeServices;
-  /** The issuer name shown in the authenticator app. */
+  /** The issuer name shown in the authenticator app. Any text, the empty one included. */
   readonly issuer: string;
 }
 
@@ -127,11 +128,12 @@ export class TotpService {
    * authenticator app will display.
    *
    * @param options - The enrolment store, the runtime services, and the issuer
+   * @throws {TypeError} When `issuer` is not text, `undefined` and `null` included
    */
   constructor(options: TotpServiceOptions) {
     this.#store = options.store;
     this.#runtime = options.runtime;
-    this.#issuer = options.issuer;
+    this.#issuer = requireText(options.issuer, 'issuer', 'TotpService');
   }
 
   /**

@@ -611,6 +611,31 @@ describe('M139a credential restrictions', () => {
       ).toThrow(AuthPluginConfigurationError);
     },
   );
+  it("names the kind of a credentials value that is not 'any', 'cookie' or 'header'", () => {
+    expect(() =>
+      requireAuth({ credentials: Promise.resolve() } as unknown as Parameters<
+        typeof requireAuth
+      >[0]),
+    ).toThrow(
+      "auth-plugin: requireAuth credentials must be 'any', 'cookie' or 'header'; received a promise",
+    );
+  });
+  it('refuses a delegation value that cannot become text with the plugin error, naming its kind', () => {
+    const value: object = Object.create(null);
+    try {
+      requireAuth({ delegation: value } as unknown as Parameters<typeof requireAuth>[0]);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthPluginConfigurationError);
+      expect((error as Error).message).toBe(
+        "auth-plugin: requireAuth delegation must be 'allow', 'forbid' or 'require', got 'an object'",
+      );
+    }
+    // Text and numbers show as themselves; every other value shows its kind.
+    expect(() => requireAuth({ delegation: 'deny' as never })).toThrow(
+      "requireAuth delegation must be 'allow', 'forbid' or 'require', got 'deny'",
+    );
+  });
   it('checks credentials before delegation', async () => {
     const { ctx, response } = createContext({
       user: { id: 'u1', actor: { id: 'agent', claims: {} } },

@@ -144,12 +144,14 @@ describe('Scheduler observations e2e (M98k canary)', () => {
       // Positive control: ids were really delivered (one fire of `tick`, two
       // attempts of `flapper`), so the absence check below cannot pass empty.
       expect(deliveredJobIds.length).toBe(3);
-      // `scheduler:job:` prefixes every slot and overlap lock key.
+      // Each lock category uses its own key namespace.
       const canaries = [
         CANARY_NAME,
         CANARY_DATA,
         CANARY_ERROR,
-        'scheduler:job:',
+        'scheduler:run:',
+        'scheduler:slot:',
+        'scheduler:once:',
         ...deliveredJobIds,
       ];
       expect(frames.length).toBeGreaterThan(0);

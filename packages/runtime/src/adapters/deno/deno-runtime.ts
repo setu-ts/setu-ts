@@ -69,7 +69,7 @@ export interface DenoHost {
   /** Resolve a path to its canonical absolute form, following symlinks. */
   realPath(path: string): Promise<string>;
   /** Write bytes to a file. */
-  writeFile(path: string, data: Uint8Array): Promise<void>;
+  writeFile(path: string, data: Uint8Array, options?: { append?: boolean }): Promise<void>;
   /** Renames a file. @since 0.14.0 */
   rename?(from: string, to: string): Promise<void>;
   /** Get file/directory info. */
@@ -159,6 +159,7 @@ export function createDenoRuntimeServices(
     readFile: (path: string) => host.readFile(path),
     realPath: (path: string) => host.realPath(path),
     writeFile: (path: string, data: Uint8Array) => host.writeFile(path, data),
+    appendFile: (path: string, data: Uint8Array) => host.writeFile(path, data, { append: true }),
     writeStream: async (path: string, body: ReadableStream<Uint8Array>): Promise<void> => {
       let opened: Awaited<ReturnType<typeof host.open>>;
       try {

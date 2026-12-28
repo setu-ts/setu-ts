@@ -14,6 +14,7 @@ import type { VectorFieldType } from '@setu-ts/common';
 import { resolveCollections } from '../../src/services/collection-spec.ts';
 import { validateFilter } from '../../src/services/filter-validation.ts';
 import {
+  validateId,
   validateIds,
   validateRecords,
   validateScope,
@@ -119,6 +120,8 @@ describe('validateFilter', () => {
     [{ field: 'tag', op: 'in', value: 'a' }, '1 to 100 values'],
     [{ field: 'tag', op: 'in', value: Array.from({ length: 101 }, (_, i) => `v${i}`) }, '1 to 100'],
     [{ field: 'year', op: 'in', value: [1, Number.NaN] }, 'finite number'],
+    [{ field: 'year', op: 'in', value: [1, undefined] }, 'finite number; received undefined'],
+    [{ field: 'tag', op: 'in', value: [undefined] }, 'UTF-8 bytes; received undefined'],
     [{ field: 'tag', op: 'gt', value: 1 }, "'gt' needs a number field"],
     [{ and: [] }, 'at least one clause'],
     [{ and: { field: 'tag', op: 'eq', value: 'x' } }, 'at least one clause'],
@@ -309,6 +312,23 @@ describe('record validation', () => {
     expect(validateRecords([inherited], 3, FIELDS, 500, 'upsert')[0]!.metadata).toEqual({});
   });
 
+  it('refuses a promise as metadata with the object text', () => {
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], metadata: Promise.resolve() as never }],
+        3,
+        FIELDS,
+        500,
+        'upsert',
+      ),
+    ).toThrow('record metadata must be an object; received a promise');
+    // An explicit empty metadata object is not a promise and stays accepted.
+    expect(
+      validateRecords([{ id: 'r', vector: [1, 0, 0], metadata: {} }], 3, FIELDS, 500, 'upsert')[0]!
+        .metadata,
+    ).toEqual({});
+  });
+
   it.each([
     [[1, 0], 'exactly 3 components'],
     ['abc', 'exactly 3 components'],
@@ -346,5 +366,174 @@ describe('record validation', () => {
       'at most 1000',
     );
     expect(() => validateIds([''])).toThrow('record id');
+  });
+});
+
+describe('a refused value names its kind', () => {
+  /** Expects `attempt` to refuse the promise it is given, naming it. */
+  function expectRefused(attempt: (promise: never) => unknown, message: string): void {
+    expect(() => attempt(Promise.resolve() as never)).toThrow(message);
+  }
+
+  it('names the kind of a filter clause that is no object', () => {
+    // A promise is an object, so this refusal never fires for one; the kinds
+    // below are the values the clause check actually refuses.
+    expect(() => validateFilter(null, FIELDS)).toThrow(
+      'a filter clause must be an object; received null',
+    );
+    expect(() => validateFilter(['a'], FIELDS)).toThrow(
+      'a filter clause must be an object; received a list',
+    );
+    expect(() => validateFilter({ and: 7 } as never, FIELDS)).toThrow(
+      "an 'and' clause must hold at least one clause; received a number",
+    );
+  });
+
+  it("names the kind of an 'in' value that is no list", () => {
+    expectRefused(
+      (late) => validateFilter({ field: 'tag', op: 'in', value: late } as never, FIELDS),
+      "'in' takes 1 to 100 values; received a promise",
+    );
+    expectRefused(
+      (late) => validateFilter({ field: 'tag', op: 'in', value: ['a', late] } as never, FIELDS),
+      "'in' needs a non-empty string of at most 64 UTF-8 bytes; received a promise",
+    );
+  });
+
+  it('counts and copies the same entries of a list with its own iterator', () => {
+    class Listed extends Array<unknown> {
+      yielded: unknown[] = [];
+      override [Symbol.iterator](): ArrayIterator<unknown> {
+        return this.yielded[Symbol.iterator]();
+      }
+    }
+    const clause = { field: 'tag', op: 'eq', value: 'mine' };
+    const clauses = new Listed();
+    clauses.push(clause);
+    expect(validateFilter({ and: clauses }, FIELDS)).toEqual({ and: [clause] });
+
+    const ids = new Listed();
+    ids.push('a');
+    ids.yielded = Array.from({ length: 1001 }, () => 'b');
+    expect(validateIds(ids)).toEqual(['a']);
+
+    const row = { id: 'r', vector: [1, 0, 0] };
+    const records = new Listed();
+    records.push(row);
+    records.yielded = [row, { ...row, id: 's' }];
+    expect(validateRecords(records, 3, FIELDS, 1, 'upsert')).toHaveLength(1);
+
+    const vector = new Listed();
+    vector.push(1, 0, 0);
+    vector.yielded = [1, 0];
+    expect(validateVector(vector, 3)).toEqual([1, 0, 0]);
+  });
+
+  it('accepts a record that has a then method of its own', () => {
+    const record = { id: 'r', vector: [1, 0, 0], then: () => undefined };
+    expect(validateRecords([record], 3, FIELDS, 500, 'upsert')).toEqual([
+      { id: 'r', vector: [1, 0, 0], metadata: {} },
+    ]);
+  });
+
+  it('names the length of a list of the wrong length', () => {
+    expect(() => validateVector([1, 2], 3)).toThrow(
+      'a vector must have exactly 3 components; received a list of 2',
+    );
+    expect(() => validateFilter({ and: [] }, FIELDS)).toThrow('received a list of 0');
+  });
+
+  it('names the kind of a filter value of the wrong type', () => {
+    expectRefused(
+      (late) => validateFilter({ field: 'tag', op: 'eq', value: late } as never, FIELDS),
+      "'eq' needs a non-empty string of at most 64 UTF-8 bytes; received a promise",
+    );
+    expectRefused(
+      (late) => validateFilter({ field: 'year', op: 'eq', value: late } as never, FIELDS),
+      "'eq' needs a finite number; received a promise",
+    );
+    expectRefused(
+      (late) => validateFilter({ field: 'public', op: 'eq', value: late } as never, FIELDS),
+      "'eq' needs a boolean; received a promise",
+    );
+  });
+
+  it('names the kind of a scope or id that is no text', () => {
+    expectRefused(
+      (late) => validateScope(late),
+      'must be a non-empty, well-formed string of at most 64 UTF-8 bytes; received a promise',
+    );
+    expectRefused(
+      (late) => validateId(late, 'record id'),
+      'a record id must be a non-empty, well-formed string of at most 256 UTF-8 bytes; received a promise',
+    );
+  });
+
+  it('names the kind of a vector that is no list', () => {
+    expectRefused(
+      (late) => validateVector(late, 3),
+      'a vector must have exactly 3 components; received a promise',
+    );
+    expectRefused(
+      (late) => validateVector([1, late, 0] as never, 3),
+      'every vector component must be a finite number; received a promise',
+    );
+  });
+
+  it('names the kind of refused records, ids and content', () => {
+    expectRefused(
+      (late) => validateRecords(late, 3, FIELDS, 500, 'upsert'),
+      'an upsert takes at most 500 records; received a promise',
+    );
+    expectRefused(
+      (late) => validateRecords([late] as never, 3, FIELDS, 500, 'upsert'),
+      'each record must be an object; received a promise',
+    );
+    expectRefused(
+      (late) => validateIds(late),
+      'delete takes an array of at most 1000 ids; received a promise',
+    );
+    expectRefused(
+      (late) => validateIds(['a', late] as never),
+      'a record id must be a non-empty, well-formed string of at most 256 UTF-8 bytes; received a promise',
+    );
+    expectRefused(
+      (late) =>
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], content: late }] as never,
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+      'record content must be a well-formed string of at most 8192 UTF-8 bytes; received a promise',
+    );
+  });
+
+  it('names the kind of refused metadata', () => {
+    // A promise metadata object is an object with no own keys, so it is
+    // accepted as empty; the refused values below are the metadata VALUES.
+    expectRefused(
+      (late) =>
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], metadata: { tag: late } }] as never,
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+      "record metadata 'tag' must be a non-empty string of at most 64 UTF-8 bytes; received a promise",
+    );
+    expectRefused(
+      (late) =>
+        validateRecords(
+          [{ id: 'r', vector: [1, 0, 0], metadata: { year: late, tag: 7 } }] as never,
+          3,
+          FIELDS,
+          500,
+          'upsert',
+        ),
+      "record metadata 'year' must be a finite number; received a promise",
+    );
   });
 });

@@ -57,6 +57,21 @@ describe('encodeJobProgress', () => {
     expect(() => encodeJobProgress({ big: 'x'.repeat(5_000) })).toThrow(RangeError);
   });
 
+  it.each([
+    ['text', 'half'],
+    ['null', null],
+    ['a list', [1]],
+    ['a number out of range', 101],
+    ['nothing', undefined],
+  ])('refuses an object that its toJSON turns into %s', (_title, encoded) => {
+    expect(() => encodeJobProgress({ toJSON: () => encoded } as never)).toThrow(RangeError);
+  });
+
+  it('stores what toJSON gives when the record can hold it', () => {
+    expect(encodeJobProgress({ toJSON: () => 40 } as never)).toBe('40');
+    expect(encodeJobProgress({ toJSON: () => ({ step: 1 }) } as never)).toBe('{"step":1}');
+  });
+
   it('the bound counts BYTES, not UTF-16 code units', () => {
     // 'é' is 1 UTF-16 unit but 2 UTF-8 bytes: ~3000 of them sit under the
     // 4096-unit count while busting the 4096-byte bound.
@@ -145,6 +160,71 @@ describe('decodeJobRecord', () => {
     expect(
       decodeJobRecord({ id: 'j1', name: 'resize', state: 'waiting', attempts: 'x' }),
     ).toBeNull();
+  });
+
+  it.each([
+    ['progress', '{'],
+    ['progress', 'not-json'],
+    ['progress', 'null'],
+    ['progress', '"half"'],
+    ['progress', '[1]'],
+    ['progress', '101'],
+    ['progress', '-1'],
+    ['result', '{'],
+    ['attempts', 'abc'],
+    ['attempts', '-1'],
+    ['attempts', 'Infinity'],
+    ['attempts', ''],
+    ['attempts', ' '],
+    ['enqueuedAt', 'abc'],
+    ['enqueuedAt', ''],
+    ['enqueuedAt', '99999999999999999999'],
+    ['finishedAt', 'abc'],
+    ['finishedAt', '-1'],
+    ['finishedAt', '99999999999999999999'],
+    ['state', 'unknown'],
+  ])('answers null for a damaged %s of %s, and never throws', (field, value) => {
+    const fields: Record<string, string> = {
+      id: 'j1',
+      name: 'resize',
+      state: 'waiting',
+      attempts: '1',
+      enqueuedAt: '1000',
+      [field]: value,
+    };
+    expect(decodeJobRecord(fields)).toBeNull();
+  });
+
+  it.each(['0', '100', '{"done":1}'])('reads the progress %s as it was stored', (progress) => {
+    const record = decodeJobRecord({
+      id: 'j1',
+      name: 'resize',
+      state: 'active',
+      progress,
+    });
+    expect(record?.progress).toEqual(JSON.parse(progress));
+  });
+
+  it.each([
+    ['1e+300', 1_000_000],
+    ['1.5', 1],
+    ['3', 3],
+  ])('reads an attempt count of %s as %i', (attempts, expected) => {
+    expect(decodeJobRecord({ id: 'j1', name: 'resize', state: 'active', attempts })?.attempts).toBe(
+      expected,
+    );
+  });
+
+  it('keeps a stored result of JSON null', () => {
+    const record = decodeJobRecord({
+      id: 'j1',
+      name: 'resize',
+      state: 'completed',
+      attempts: '1',
+      result: 'null',
+      enqueuedAt: '1000',
+    });
+    expect(record?.result).toBeNull();
   });
 });
 

@@ -53,7 +53,14 @@ export interface ClientRequest<TBody = unknown> {
   /** Query values. Primitives are encoded once; arrays repeat the key. Nullish values are omitted. */
   readonly query?: Record<
     string,
-    string | number | boolean | (string | number | boolean)[] | null | undefined
+    | string
+    | number
+    | boolean
+    | bigint
+    | Date
+    | (string | number | boolean | bigint | Date)[]
+    | null
+    | undefined
   >;
 
   /** Additional headers merged on top of the client defaults. */
@@ -248,10 +255,12 @@ export interface ClientOptions {
    * within `timeout`) or the rate arm (`failureRateThreshold` percent of at
    * least `minimumCalls` calls within `timeout`). An invalid policy, or one
    * mixing both arms, throws a `RangeError` naming the field at construction.
+   * Omit the policy to disable it. JavaScript callers can also use null,
+   * false, zero, or an empty string.
    */
   readonly circuitBreaker?: CircuitBreakerPolicy;
 
-  /** Rate-limit policy. Non-positive `maxRequests` or `windowMs` throws. */
+  /** Rate-limit policy. Both fields are required positive whole numbers. */
   readonly rateLimit?: ClientRateLimitPolicy;
 
   /**

@@ -68,9 +68,11 @@ describe('TemplateEngine', () => {
     );
   });
 
-  it('accepts an explicit undefined value as present (in-operator semantics)', async () => {
+  it('refuses an explicit undefined value like an absent one', async () => {
     const engine = new TemplateEngine({ t: { text: 'v={{ value }}' } });
-    expect((await engine.render('t', { value: undefined })).text).toBe('v=undefined');
+    await expect(engine.render('t', { value: undefined })).rejects.toThrow(
+      'Unknown template variable "value" in template "t"',
+    );
   });
 });
 

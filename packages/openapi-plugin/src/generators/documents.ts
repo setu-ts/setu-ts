@@ -12,6 +12,7 @@
 import type { RouteInfo, SecurityRequirement } from '@setu-ts/common';
 import { isRouteExcluded } from './declared-operation-ids.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
+import { checkDocumentDefinition, checks } from './read-options.ts';
 import { validateHeaderParameter } from './security-header.ts';
 import type { OpenApiDocument } from './openapi-generator.ts';
 
@@ -198,12 +199,13 @@ export function validateOperationSecurity(
  * @param documents - The named documents to validate
  * @throws {OpenApiDocumentOptionsError} reason `document-name` for a bad name,
  *   reason `document-prefix` for a bad string prefix
+ * @throws {TypeError} When a definition or one of its members has the wrong type
  * @since 0.14.1
  */
 export function validateDocuments(
-  documents: Readonly<Record<string, OpenApiDocumentDefinition>>,
+  documents: Readonly<Record<string, OpenApiDocumentDefinition>> | undefined,
 ): void {
-  for (const [name, def] of Object.entries(documents)) {
+  for (const [name, def] of Object.entries(checks.object('documents', documents) ?? {})) {
     if (!/^[a-z][a-z0-9-]*$/.test(name) || name === 'default') {
       throw new OpenApiDocumentOptionsError(
         'document-name',
@@ -211,7 +213,8 @@ export function validateDocuments(
           `^[a-z][a-z0-9-]*$ and must not be 'default'.`,
       );
     }
-    for (const prefix of def.prefixes) {
+    checks.required.object(`documents.${name}`, def);
+    for (const prefix of Array.isArray(def.prefixes) ? def.prefixes : []) {
       if (typeof prefix === 'string' && (prefix.endsWith('/') || prefix.includes('*'))) {
         throw new OpenApiDocumentOptionsError(
           'document-prefix',
@@ -222,6 +225,7 @@ export function validateDocuments(
         );
       }
     }
+    checkDocumentDefinition(name, def);
   }
 }
 

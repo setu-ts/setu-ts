@@ -132,11 +132,12 @@ const CONSTRUCTIONS: readonly Row[] = [
   },
   {
     // Replays a file stream after reading its first chunk early.
-    file: 'packages/react-router-plugin/src/assets/static-assets.ts',
+    file: 'packages/common/src/static/file-route.ts',
     count: 1,
     cancelSettles: 'as-its-source',
     kind: 'forwards-cancel',
-    evidence: /cancel\(reason\) \{\s*return reader\.cancel\(reason\);/,
+    evidence:
+      /async cancel\(reason: unknown\) \{\s*try \{\s*await read\(\(\) => reader\.cancel\(reason\)\);/,
   },
   {
     file: 'packages/runtime/src/adapters/bun/bun-http-adapter.ts',

@@ -1,275 +1,296 @@
-/**
- * Fake AMQP 0-9-1 client for testing RabbitMqQueue.
- *
- * Records all method calls and simulates RabbitMQ behavior.
- * Faithfully mirrors the real amqplib shape including:
- * - Buffer.isBuffer(content) check on publish (throws otherwise)
- * - Returns false (not null) for empty queue on get()
- * - Routes delay queue publishes to ready queue for testing
- * - Publisher confirms (probed against amqplib 0.10.x and RabbitMQ 4): the
- *   connection HAS `createConfirmChannel()`, as every real one does, and on a
- *   confirm channel `publish`'s fifth argument is called with `null` once the
- *   broker accepts the message or with an error when it refuses it. Before
- *   0.9.0 this fake had no confirms and no test read the publish options —
- *   how transient job publishes into durable queues shipped green.
- */
-
+/** Fake AMQP channels sharing one broker's queues, exchanges and bindings. */
 import { Buffer } from 'node:buffer';
+import { EventEmitter } from 'node:events';
 import type { IAmqpQueueChannel, IAmqpQueueMessage } from '../../src/interfaces/index.ts';
 
-/**
- * Options for the fake AMQP client.
- */
 export interface FakeAmqpQueueOptions {
-  /** Whether to reject createChannel. */
   rejectCreateChannel?: boolean;
-  /** Whether to reject publish. */
   rejectPublish?: boolean;
-  /** Model a minimal injected facade with no `createConfirmChannel()`. */
   withoutConfirmChannel?: boolean;
-  /** On a confirm channel, refuse every publish with this error. */
   confirmError?: Error;
-  /** On a confirm channel, hold every confirm until `releaseConfirms()`. */
   withholdConfirms?: boolean;
 }
 
-/**
- * Fake AMQP channel for testing.
- */
-export class FakeAmqpQueueChannel implements IAmqpQueueChannel {
-  #options: FakeAmqpQueueOptions;
-  #calls: Array<{ method: string; args: unknown[] }>;
-  // Per-queue: buffers for ready queues
-  #readyBuffers: Map<string, Array<{ content: Buffer; options: unknown }>>;
-  // Per-queue: buffers for delay queues
-  #delayBuffers: Map<string, Array<{ content: Buffer; options: unknown }>>;
-  // Deterministic deliveryTag counter starting at 1
-  #nextDeliveryTag: number;
+interface IMessage {
+  content: Buffer;
+  options: unknown;
+  key: string;
+  redelivered?: boolean;
+}
+
+interface IBinding {
+  destination: string;
+  pattern: string;
+  toQueue: boolean;
+}
+
+function matches(pattern: string, key: string): boolean {
+  const words = key.split('.');
+  const filters = pattern.split('.');
+  const tail = filters.at(-1) === '#';
+  const required = tail ? filters.slice(0, -1) : filters;
+  return (
+    (tail ? words.length >= required.length : words.length === required.length) &&
+    required.every((word, index) => word === '*' || word === words[index])
+  );
+}
+
+export class FakeAmqpBroker {
+  readonly queues = new Map<string, IMessage[]>();
+  readonly queueOptions = new Map<string, Record<string, unknown>>();
+  readonly exchanges = new Map<string, { type: string; alternate?: string }>();
+  readonly bindings = new Map<string, IBinding[]>();
+
+  destinations(exchange: string, key: string): Set<string> {
+    if (exchange === '') return new Set(this.queues.has(key) ? [key] : []);
+    const source = this.exchanges.get(exchange);
+    const routes = new Set<string>();
+    for (const binding of this.bindings.get(exchange) ?? []) {
+      if (source?.type !== 'fanout' && !matches(binding.pattern, key)) continue;
+      if (binding.toQueue) {
+        if (this.queues.has(binding.destination)) routes.add(binding.destination);
+      } else {
+        for (const queue of this.destinations(binding.destination, key)) routes.add(queue);
+      }
+    }
+    if (routes.size === 0 && source?.alternate !== undefined) {
+      return this.destinations(source.alternate, key);
+    }
+    return routes;
+  }
+}
+
+export class FakeAmqpQueueChannel extends EventEmitter implements IAmqpQueueChannel {
+  readonly calls: Array<{ method: string; args: unknown[] }> = [];
+  readonly #held = new Map<unknown, { queue: string; message: IMessage }>();
+  #nextDeliveryTag = 1;
   #withheld: Array<() => void> = [];
-  /** Set when the channel was opened through `createConfirmChannel()`. */
+  #closed = false;
   confirmMode = false;
 
-  constructor(options: FakeAmqpQueueOptions = {}) {
-    this.#options = options;
-    this.#calls = [];
-    this.#readyBuffers = new Map();
-    this.#delayBuffers = new Map();
-    this.#nextDeliveryTag = 1;
+  constructor(
+    private readonly options: FakeAmqpQueueOptions = {},
+    private readonly broker = new FakeAmqpBroker(),
+  ) {
+    super();
   }
 
   #record(method: string, args: unknown[]): void {
-    this.#calls.push({ method, args: [...args] });
+    this.calls.push({ method, args });
   }
 
-  /** All recorded method calls. */
-  get calls(): Array<{ method: string; args: unknown[] }> {
-    return [...this.#calls];
-  }
-
-  /** Get all buffered messages for a ready queue. */
   getReadyBuffer(queue: string): Array<{ content: Buffer; options: unknown }> {
-    return this.#readyBuffers.get(queue) ?? [];
+    return this.broker.queues.get(queue) ?? [];
   }
 
-  /** Get all buffered messages for a delay queue. */
   getDelayBuffer(queue: string): Array<{ content: Buffer; options: unknown }> {
-    return this.#delayBuffers.get(queue) ?? [];
+    return this.getReadyBuffer(queue);
   }
 
-  /**
-   * Move messages from delay queue to ready queue, simulating TTL expiry.
-   * Tests call this deliberately to trigger delayed message delivery.
-   * Only moves messages that were in the delay buffer at call time,
-   * preserving any new messages added by subsequent requeue calls.
-   */
+  /** Advances the selected job name through every queued level as if each TTL elapsed. */
   expireDelayed(queue: string): void {
-    const delayQueue = queue.endsWith('.ready')
-      ? queue.replace('.ready', '.delay')
-      : queue + '.delay';
-    const delayBuffer = this.#delayBuffers.get(delayQueue);
-    if (!delayBuffer || delayBuffer.length === 0) {
-      return;
+    const readyBinding = [...this.broker.bindings.values()]
+      .flat()
+      .find(({ destination }) => destination === queue);
+    if (readyBinding === undefined) return;
+    const levels = [...this.broker.queueOptions.keys()]
+      .filter((name) => /\.delay\.\d+$/.test(name))
+      .sort((a, b) => Number(b.split('.').at(-1)) - Number(a.split('.').at(-1)));
+    for (const level of levels) {
+      const items = this.broker.queues.get(level)!;
+      const args = this.broker.queueOptions.get(level)?.['arguments'] as Record<string, string>;
+      for (const item of [...items]) {
+        if (!matches(readyBinding.pattern, item.key)) continue;
+        const destinations = this.broker.destinations(args['x-dead-letter-exchange']!, item.key);
+        if (destinations.size === 0) continue;
+        items.splice(items.indexOf(item), 1);
+        for (const target of destinations) this.broker.queues.get(target)!.push(item);
+      }
     }
-    // Initialize ready buffer if not exists
-    if (!this.#readyBuffers.has(queue)) {
-      this.#readyBuffers.set(queue, []);
-    }
-    // Move all messages from delay to ready
-    const messagesToMove = [...delayBuffer]; // Snapshot current messages
-    for (const msg of messagesToMove) {
-      this.#readyBuffers.get(queue)!.push({
-        content: Buffer.from(msg.content),
-        options: msg.options,
-      });
-    }
-    // Clear only the messages that were moved, preserving new arrivals
-    delayBuffer.splice(0, messagesToMove.length);
   }
 
   assertQueue(queue: string, options?: unknown): Promise<{ queue: string }> {
-    // Faithful to amqplib's codec: a queue name is an AMQP short string of at
-    // most 255 bytes, and an oversized one throws synchronously on encode.
     if (Buffer.byteLength(queue) > 255) {
       throw new TypeError("Field 'queue' is the wrong type; must be a string (up to 255 chars)");
     }
     this.#record('assertQueue', [queue, options]);
-    // Initialize buffer if not exists
-    if (!this.#readyBuffers.has(queue)) {
-      this.#readyBuffers.set(queue, []);
-    }
-    if (!this.#delayBuffers.has(queue)) {
-      this.#delayBuffers.set(queue, []);
-    }
+    if (!this.broker.queues.has(queue)) this.broker.queues.set(queue, []);
+    this.broker.queueOptions.set(queue, (options ?? {}) as Record<string, unknown>);
     return Promise.resolve({ queue });
   }
 
-  #listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  assertExchange(exchange: string, type: string, options?: unknown): Promise<unknown> {
+    this.#record('assertExchange', [exchange, type, options]);
+    const alternate = (options as { alternateExchange?: string } | undefined)?.alternateExchange;
+    this.broker.exchanges.set(exchange, {
+      type,
+      ...(alternate === undefined ? {} : { alternate }),
+    });
+    return Promise.resolve();
+  }
 
-  /** Registers an event listener (amqplib channels are `EventEmitter`s). */
-  on(event: string, listener: (...args: unknown[]) => void): this {
-    let set = this.#listeners.get(event);
-    if (set === undefined) {
-      set = new Set();
-      this.#listeners.set(event, set);
+  bindQueue(queue: string, source: string, pattern: string): Promise<unknown> {
+    this.#record('bindQueue', [queue, source, pattern]);
+    this.#bind(source, { destination: queue, pattern, toQueue: true });
+    return Promise.resolve();
+  }
+
+  bindExchange(destination: string, source: string, pattern: string): Promise<unknown> {
+    this.#record('bindExchange', [destination, source, pattern]);
+    this.#bind(source, { destination, pattern, toQueue: false });
+    return Promise.resolve();
+  }
+
+  #bind(source: string, binding: IBinding): void {
+    const bindings = this.broker.bindings.get(source) ?? [];
+    if (
+      !bindings.some(
+        ({ destination, pattern, toQueue }) =>
+          destination === binding.destination &&
+          pattern === binding.pattern &&
+          toQueue === binding.toQueue,
+      )
+    )
+      bindings.push(binding);
+    this.broker.bindings.set(source, bindings);
+  }
+
+  checkQueue(queue: string): Promise<{ messageCount: number }> {
+    this.#record('checkQueue', [queue]);
+    const entries = this.broker.queues.get(queue);
+    if (entries === undefined) {
+      const error = Object.assign(new Error('queue not found'), { code: 404, classId: 50 });
+      this.emit('error', error);
+      this.emitClose();
+      return Promise.reject(error);
     }
-    set.add(listener);
-    return this;
-  }
-
-  /** Removes an event listener. */
-  off(event: string, listener: (...args: unknown[]) => void): this {
-    this.#listeners.get(event)?.delete(listener);
-    return this;
-  }
-
-  /** Number of listeners currently registered for `event`. */
-  listenerCount(event: string): number {
-    return this.#listeners.get(event)?.size ?? 0;
+    return Promise.resolve({ messageCount: entries.length });
   }
 
   /**
-   * Emits `'close'` WITHOUT delivering any withheld confirm. This models
-   * amqplib 0.10.x, whose close-time drain of unconfirmed callbacks stops at
-   * the first slot an out-of-order confirm already settled, so a later
-   * publish callback is never called.
+   * Emits close without delivering withheld confirms, as a client may do
+   * with out-of-order publisher confirms still pending.
    */
   emitClose(): void {
-    for (const listener of [...(this.#listeners.get('close') ?? [])]) {
-      listener();
-    }
+    if (this.#closed) return;
+    this.#closed = true;
+    for (const [delivery, entry] of [...this.#held].reverse()) this.#return(delivery, entry);
+    this.emit('close');
   }
 
-  /** Delivers every withheld confirm (as accepted). */
   releaseConfirms(): void {
     const pending = this.#withheld;
     this.#withheld = [];
-    for (const deliver of pending) {
-      deliver();
-    }
+    for (const deliver of pending) deliver();
   }
 
   publish(
     exchange: string,
-    routingKey: string,
+    key: string,
     content: Buffer,
     options?: unknown,
     confirm?: (err: unknown) => void,
   ): boolean {
-    this.#record('publish', [exchange, routingKey, content, options]);
+    this.#record('publish', [exchange, key, content, options]);
+    if (this.#closed) throw new Error('channel closed');
+    if (this.options.rejectPublish) throw new Error('Publish failed');
+    if (!Buffer.isBuffer(content)) throw new TypeError('content is not a buffer');
 
-    if (this.#options.rejectPublish) {
-      throw new Error('Publish failed');
-    }
-
-    // CRITICAL: Assert Buffer.isBuffer(content) like real amqplib
-    if (!Buffer.isBuffer(content)) {
-      throw new TypeError('content is not a buffer');
-    }
-
-    // Route based on queue name - delay queues go to #delayBuffers, ready/dead go to #readyBuffers
-    if (routingKey.endsWith('.delay')) {
-      // Delay queue: store in #delayBuffers (NOT routed to ready automatically)
-      if (!this.#delayBuffers.has(routingKey)) {
-        this.#delayBuffers.set(routingKey, []);
+    const destinations = this.broker.destinations(exchange, key);
+    const error = this.confirmMode ? (this.options.confirmError ?? null) : null;
+    if (error === null) {
+      for (const queue of destinations) {
+        this.broker.queues.get(queue)!.push({ content: Buffer.from(content), options, key });
       }
-      this.#delayBuffers.get(routingKey)!.push({
-        content: Buffer.from(content),
-        options,
-      });
-    } else {
-      // Ready or dead queue
-      if (!this.#readyBuffers.has(routingKey)) {
-        this.#readyBuffers.set(routingKey, []);
-      }
-      this.#readyBuffers.get(routingKey)!.push({
-        content: Buffer.from(content),
-        options,
-      });
     }
-
+    if (destinations.size === 0 && (options as { mandatory?: boolean } | undefined)?.mandatory) {
+      queueMicrotask(() =>
+        this.emit('return', {
+          content,
+          fields: { exchange, routingKey: key },
+          properties: options,
+        }),
+      );
+    }
     if (this.confirmMode && confirm !== undefined) {
-      const error = this.#options.confirmError ?? null;
-      const deliver = (): void => confirm(error);
-      if (this.#options.withholdConfirms) {
-        this.#withheld.push(deliver);
-      } else {
-        queueMicrotask(deliver);
-      }
+      if (this.options.withholdConfirms) this.#withheld.push(() => confirm(error));
+      else queueMicrotask(() => confirm(error));
     }
     return true;
   }
 
   get(queue: string, options?: unknown): Promise<IAmqpQueueMessage | false> {
     this.#record('get', [queue, options]);
-
-    const buffer = this.#readyBuffers.get(queue);
-    if (!buffer || buffer.length === 0) {
-      // CRITICAL: Return false (BasicGetEmpty), NOT null
-      return Promise.resolve(false);
+    const buffer = this.broker.queues.get(queue) ?? [];
+    const priority = (entry: IMessage): number =>
+      (entry.options as { priority?: number } | undefined)?.priority ?? 0;
+    if (this.broker.queueOptions.get(queue)?.['maxPriority'] !== undefined) {
+      buffer.sort((left, right) => priority(right) - priority(left));
     }
-
-    const msg = buffer.shift()!;
-    const message: IAmqpQueueMessage = {
-      content: msg.content,
+    const message = buffer.shift();
+    if (message === undefined) return Promise.resolve(false);
+    const delivery = {
+      content: message.content,
       fields: {
-        // Deterministic deliveryTag counter starting at 1
         deliveryTag: this.#nextDeliveryTag++,
+        ...(message.redelivered ? { redelivered: true } : {}),
       },
-      properties: msg.options,
+      properties: message.options,
     };
-
-    return Promise.resolve(message);
+    this.#held.set(delivery, { queue, message });
+    return Promise.resolve(delivery);
   }
 
   ack(message: unknown): void {
     this.#record('ack', [message]);
-    // No-op: message already removed from buffer on get()
+    if (this.#closed) throw new Error('channel closed');
+    if (!this.#held.delete(message)) throw new Error('unknown delivery');
+  }
+
+  nack(message: unknown, allUpTo = false, requeue = true): void {
+    this.#record('nack', [message, allUpTo, requeue]);
+    if (this.#closed) throw new Error('channel closed');
+    const entry = this.#held.get(message);
+    if (entry === undefined) throw new Error('unknown delivery');
+    if (requeue) this.#return(message, entry);
+    else this.#held.delete(message);
+  }
+
+  #return(delivery: unknown, { queue, message }: { queue: string; message: IMessage }): void {
+    this.#held.delete(delivery);
+    this.broker.queues.get(queue)?.unshift({ ...message, redelivered: true });
   }
 
   close(): Promise<void> {
-    // The messages belong to the broker, so closing a channel keeps them.
     this.#record('close', []);
+    this.emitClose();
     return Promise.resolve();
   }
 }
 
-/**
- * Fake AMQP connection for testing.
- */
-export class FakeAmqpQueueConnection {
-  #options: FakeAmqpQueueOptions;
-  #channel: FakeAmqpQueueChannel | null = null;
+export class FakeAmqpQueueConnection extends EventEmitter {
+  readonly broker = new FakeAmqpBroker();
+  readonly channels: FakeAmqpQueueChannel[] = [];
 
-  constructor(options: FakeAmqpQueueOptions = {}) {
-    this.#options = options;
+  constructor(private readonly options: FakeAmqpQueueOptions = {}) {
+    super();
     if (options.withoutConfirmChannel) {
-      // An own `undefined` shadows the prototype method, so `typeof` reads it
-      // the way the adapter does — a facade that lacks the member.
       Object.defineProperty(this, 'createConfirmChannel', { value: undefined });
     }
   }
 
-  /** Opens the (single) channel in publisher-confirm mode. */
+  get consumer(): FakeAmqpQueueChannel {
+    return this.channels[0]!;
+  }
+
+  get publisher(): FakeAmqpQueueChannel {
+    return this.channels[1]!;
+  }
+
+  get calls(): FakeAmqpQueueChannel['calls'] {
+    return this.channels.flatMap(({ calls }) => calls);
+  }
+
   async createConfirmChannel(): Promise<FakeAmqpQueueChannel> {
     const channel = await this.createChannel();
     channel.confirmMode = true;
@@ -277,24 +298,17 @@ export class FakeAmqpQueueConnection {
   }
 
   createChannel(): Promise<FakeAmqpQueueChannel> {
-    if (this.#options.rejectCreateChannel) {
-      throw new Error('createChannel failed');
-    }
-    if (!this.#channel) {
-      this.#channel = new FakeAmqpQueueChannel(this.#options);
-    }
-    return Promise.resolve(this.#channel);
+    if (this.options.rejectCreateChannel) return Promise.reject(new Error('createChannel failed'));
+    const channel = new FakeAmqpQueueChannel(this.options, this.broker);
+    this.channels.push(channel);
+    return Promise.resolve(channel);
   }
 
-  close(): Promise<void> {
-    this.#channel = null;
-    return Promise.resolve();
+  async close(): Promise<void> {
+    await Promise.all(this.channels.map((channel) => channel.close()));
   }
 }
 
-/**
- * Create a fake AMQP connection with optional configuration.
- */
 export function createFakeAmqpConnection(
   options: FakeAmqpQueueOptions = {},
 ): FakeAmqpQueueConnection {

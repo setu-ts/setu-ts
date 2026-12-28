@@ -1,5 +1,7 @@
 /** Internal worker-budget option validation and resolution. @module */
-import type { WorkerPoolPluginOptions } from '../interfaces/index.ts';
+import type { NumberRange } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
+import type { TaskPoolOptions, WorkerPoolPluginOptions } from '../interfaces/index.ts';
 import { assertTaskLabel } from '../metrics/task-label.ts';
 
 /** Default `startupTimeoutMs`: how long a spawned worker may take to signal ready. */
@@ -12,9 +14,19 @@ export const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
  */
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
+const checks = optionChecks('worker-pool-plugin');
+
+/** A number of workers: a whole number of at least 1, or `Infinity` for no bound. */
+const POOL_SIZE_RANGE: NumberRange = { min: 1, integer: true, infinity: true };
+
+/** A number of pending tasks: a whole number of at least 0, or `Infinity` for no bound. */
+const QUEUE_RANGE: NumberRange = { min: 0, integer: true, infinity: true };
+
 /** One pool entry's overrides, each field read exactly once. */
 export interface PoolOverridesSnapshot {
+  /** A whole number of at least 1, `Infinity`, or `undefined`. */
   readonly size: number | undefined;
+  /** A whole number of at least 0, `Infinity`, or `undefined`. */
   readonly maxQueue: number | undefined;
   readonly taskTimeoutMs: number | undefined;
 }
@@ -29,16 +41,16 @@ export interface SizingSnapshot {
   readonly maxWorkers: number | undefined;
   /** The resolved startup deadline in milliseconds. */
   readonly startupTimeoutMs: number;
-  /** Plugin-wide `defaultPoolSize`, as configured. */
+  /** Plugin-wide `defaultPoolSize`: a whole number of at least 1, `Infinity`, or `undefined`. */
   readonly defaultPoolSize: number | undefined;
-  /** Plugin-wide `maxQueue`, as configured. */
+  /** Plugin-wide `maxQueue`: a whole number of at least 0, `Infinity`, or `undefined`. */
   readonly maxQueue: number | undefined;
   /** Plugin-wide `taskTimeoutMs`, validated. */
   readonly taskTimeoutMs: number | undefined;
   /**
-   * Per-module overrides from the OWN enumerable keys of `pools`. An entry
-   * inherited through a prototype is ignored, not half-applied: it would be
-   * invisible to validation and visible to a later property lookup.
+   * Per-module overrides from the OWN enumerable keys of `pools`, which is a
+   * plain object with text keys. A `null` or `undefined` entry is kept as
+   * "no overrides".
    */
   readonly pools: ReadonlyMap<string, PoolOverridesSnapshot>;
   /** Explicit `pools[specifier].label` values, validated and unique. */
@@ -52,12 +64,17 @@ export interface SizingSnapshot {
  *
  * @param options - The plugin options, if any
  * @returns The validated snapshot
+ * @throws {TypeError} When `options` or a pool entry is not an object, `pools`
+ *   is not a plain object with text keys, or `defaultPoolSize`, a `maxQueue` or a pool `size` is not a number
  * @throws {RangeError} When `maxWorkers` is neither `Infinity` nor a positive
- * safe integer, or `startupTimeoutMs` is not a positive integer no greater
- * than {@linkcode MAX_TIMER_DELAY_MS}, or a pool `label` is malformed or
- * shared by two pools
+ *   safe integer, `startupTimeoutMs` is not a positive integer no greater
+ *   than {@linkcode MAX_TIMER_DELAY_MS}, a task timeout is not `0` or such an
+ *   integer, a pool `label` is malformed or shared by two pools, or
+ *   `defaultPoolSize` or a pool `size` is not a whole number of at least 1 or
+ *   a `maxQueue` is not a whole number of at least 0
  */
 export function readSizingOptions(options?: WorkerPoolPluginOptions): SizingSnapshot {
+  options = checks.object('options', options);
   const maxWorkers: unknown = options?.maxWorkers;
   if (
     maxWorkers !== undefined &&
@@ -85,24 +102,32 @@ export function readSizingOptions(options?: WorkerPoolPluginOptions): SizingSnap
   }
   const taskTimeoutMs: unknown = options?.taskTimeoutMs;
   assertTaskTimeout(taskTimeoutMs, 'taskTimeoutMs');
+  const defaultPoolSize = checks.number(
+    'defaultPoolSize',
+    options?.defaultPoolSize,
+    POOL_SIZE_RANGE,
+  );
+  const maxQueue = checks.number('maxQueue', options?.maxQueue, QUEUE_RANGE);
+  const configured = checks.record<TaskPoolOptions>('pools', options?.pools);
   const pools = new Map<string, PoolOverridesSnapshot>();
   const labels = new Map<string, string>();
   const labelOwners = new Map<string, string>();
-  for (const [specifier, entry] of Object.entries(options?.pools ?? {})) {
+  for (const [specifier, entry] of Object.entries(configured ?? {})) {
+    const name = `pools[${JSON.stringify(specifier)}]`;
     // A `null`/`undefined` entry (easy to produce from JSON config) means "no
     // overrides", exactly as the pool lookup treated it before validation was
     // added; reading through it must not throw TypeError at construction.
-    const fields = entry as
-      Partial<Record<keyof PoolOverridesSnapshot, unknown>> | null | undefined;
+    const fields: Partial<Record<keyof PoolOverridesSnapshot | 'label', unknown>> | undefined =
+      entry === null ? undefined : checks.object(name, entry);
     const poolTimeout: unknown = fields?.taskTimeoutMs;
-    assertTaskTimeout(poolTimeout, `pools[${JSON.stringify(specifier)}].taskTimeoutMs`);
-    const label: unknown = (entry as { readonly label?: unknown } | null | undefined)?.label;
+    assertTaskTimeout(poolTimeout, `${name}.taskTimeoutMs`);
+    const label: unknown = fields?.label;
     if (label !== undefined) {
-      assertTaskLabel(label, `pools[${JSON.stringify(specifier)}].label`);
+      assertTaskLabel(label, `${name}.label`);
       const owner = labelOwners.get(label);
       if (owner !== undefined) {
         throw new RangeError(
-          `pools[${JSON.stringify(specifier)}].label ${JSON.stringify(label)} is already the ` +
+          `${name}.label ${JSON.stringify(label)} is already the ` +
             `label of pools[${JSON.stringify(owner)}]; each pool needs its own label.`,
         );
       }
@@ -110,16 +135,16 @@ export function readSizingOptions(options?: WorkerPoolPluginOptions): SizingSnap
       labels.set(specifier, label);
     }
     pools.set(specifier, {
-      size: fields?.size as number | undefined,
-      maxQueue: fields?.maxQueue as number | undefined,
+      size: checks.number(`${name}.size`, fields?.size, POOL_SIZE_RANGE),
+      maxQueue: checks.number(`${name}.maxQueue`, fields?.maxQueue, QUEUE_RANGE),
       taskTimeoutMs: poolTimeout as number | undefined,
     });
   }
   return {
     maxWorkers: maxWorkers as number | undefined,
     startupTimeoutMs: (startup as number | undefined) ?? DEFAULT_STARTUP_TIMEOUT_MS,
-    defaultPoolSize: options?.defaultPoolSize,
-    maxQueue: options?.maxQueue,
+    defaultPoolSize,
+    maxQueue,
     taskTimeoutMs: taskTimeoutMs as number | undefined,
     pools,
     labels,
@@ -173,10 +198,13 @@ export function assertAbortSignal(value: unknown): void {
  * when the plugin is constructed rather than at `start()`.
  *
  * @param options - The plugin options, if any
+ * @returns The validated snapshot, which `register()` reads in place of the
+ *   options object
  * @throws {RangeError} See {@linkcode readSizingOptions}
+ * @throws {TypeError} See {@linkcode readSizingOptions}
  */
-export function validateSizingOptions(options?: WorkerPoolPluginOptions): void {
-  readSizingOptions(options);
+export function validateSizingOptions(options?: WorkerPoolPluginOptions): SizingSnapshot {
+  return readSizingOptions(options);
 }
 
 /** Resolves the service-wide bound once, preserving explicitly sized pools. */
@@ -192,29 +220,26 @@ export function resolveMaxWorkers(snapshot: SizingSnapshot, parallelism: number)
 }
 
 /**
- * A legacy pool size contributes to the derived default only when it is a
- * finite positive number: `NaN` would poison the bound, and `Infinity` would
- * silently make the whole application's budget unbounded.
+ * An `Infinity` pool size adds nothing to the derived default; only
+ * `maxWorkers: Infinity` lifts the shared bound.
  */
 function budgetSize(size: number | undefined): number {
-  return size !== undefined && Number.isFinite(size) && size > 0 ? size : 0;
+  return size !== undefined && size !== Infinity ? size : 0;
 }
 
 /** Longest rendering of a refused value an error message carries. */
 const MAX_DESCRIBED_LENGTH = 64;
 
 /**
- * Renders a refused value for an error message: never throws (a template
- * literal throws for a Symbol, and a hostile `toString` can throw too), quotes
- * and escapes strings so control characters cannot forge log lines, and
- * truncates so a caller-supplied value cannot inflate the message.
+ * Renders a refused value for an error message: objects and functions are
+ * named by their kind (`describeValueKind`), strings are quoted and escaped so
+ * control characters cannot forge log lines, and long text is truncated so a
+ * caller-supplied value cannot inflate the message.
  */
 function describe(value: unknown): string {
-  let text: string;
-  try {
-    text = typeof value === 'string' ? JSON.stringify(value) : String(value);
-  } catch {
-    text = `[unprintable ${typeof value}]`;
+  if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+    return describeValueKind(value);
   }
+  const text = typeof value === 'string' ? JSON.stringify(value) : String(value);
   return text.length > MAX_DESCRIBED_LENGTH ? `${text.slice(0, MAX_DESCRIBED_LENGTH)}…` : text;
 }

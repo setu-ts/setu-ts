@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { checks, readAuditQuery, readAuditTable } from '../options.ts';
 import type {
   AuditQuery,
   IAuditDbClient,
@@ -39,8 +40,9 @@ export class DatabaseAuditStorage implements IAuditStorage {
     if (!options?.client) {
       throw new Error('DatabaseAuditStorage requires an injected IAuditDbClient');
     }
+    options = checks.required.object('options', options);
     this.client = options.client;
-    this.table = options.table ?? 'audit_logs';
+    this.table = readAuditTable(options.table) ?? 'audit_logs';
   }
 
   /** Appends one row via `client.insert`. */
@@ -55,6 +57,7 @@ export class DatabaseAuditStorage implements IAuditStorage {
 
   /** Selects rows via `client.select`, filters, maps to frozen entries. */
   async query(criteria?: AuditQuery): Promise<StoredAuditEntry[]> {
+    criteria = readAuditQuery(criteria);
     // Present means filtered, exactly as `AuditQuery` says and the memory and
     // file storages do: an empty string matches only an empty value, never
     // every row.

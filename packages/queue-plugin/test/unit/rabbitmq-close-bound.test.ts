@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IAmqpQueueConnection } from '../../src/interfaces/index.ts';
 import { RabbitMqQueue } from '../../src/adapters/rabbitmq-queue.ts';
-import { FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
+import { FakeAmqpBroker, FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 
 const factory = vi.hoisted(() => ({ connect: vi.fn<() => Promise<IAmqpQueueConnection>>() }));
@@ -14,6 +14,7 @@ const never = (): Promise<never> => new Promise(() => {});
 /** An amqplib connection; `silent` ones never answer a close, theirs or a channel's. */
 class Connection extends EventEmitter {
   readonly channels: FakeAmqpQueueChannel[] = [];
+  readonly broker = new FakeAmqpBroker();
   readonly destroyed: unknown[] = [];
   readonly connection = {
     stream: { destroy: (error: unknown): void => void this.destroyed.push(error) },
@@ -23,7 +24,7 @@ class Connection extends EventEmitter {
     super();
   }
   createChannel(): Promise<FakeAmqpQueueChannel> {
-    const channel = new FakeAmqpQueueChannel();
+    const channel = new FakeAmqpQueueChannel({}, this.broker);
     const close = channel.close.bind(channel);
     channel.close = () => (this.silent ? never() : close());
     this.channels.push(channel);
@@ -71,7 +72,30 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(connection.destroyed).toEqual([expect.any(Error)]);
     // What the abandoned pair reports later still has a listener.
     connection.emit('error', new Error('Heartbeat timeout'));
-    expect(connection.channels[0].listenerCount('error')).toBe(1);
+    expect(connection.channels[0].listenerCount('error')).toBe(2);
+  });
+
+  it('disconnects within ten seconds while it holds a job it cannot give back', async () => {
+    const connection = new Connection();
+    const confirmChannel = async () =>
+      Object.assign(await connection.createChannel(), { confirmMode: true });
+    Object.assign(connection, { createConfirmChannel: confirmChannel });
+    factory.connect.mockResolvedValueOnce(connection);
+    const queue = new RabbitMqQueue(runtime);
+    await queue.connect();
+    await queue.enqueue(job);
+    expect(await queue.reserve(job.name, 1, 0)).toHaveLength(1);
+    connection.silent = true;
+    const publishes = connection.channels.map((channel) =>
+      vi.spyOn(channel, 'publish').mockImplementation(() => true),
+    );
+    const disconnecting = queue.disconnect();
+    await runtime.advanceMs(4_900);
+    expect(publishes.reduce((sum, publish) => sum + publish.mock.calls.length, 0)).toBe(1);
+    expect(await settled(disconnecting)).toBe(false);
+    for (let i = 0; i < 6; i++) await runtime.advanceMs(900);
+    expect(await settled(disconnecting)).toBe(true);
+    expect(connection.destroyed).toHaveLength(1);
   });
 
   it('leaves no listener or timer behind when the closes are answered', async () => {
@@ -82,8 +106,8 @@ describe('RabbitMQ queue closes that are never answered', () => {
     const cleared = vi.spyOn(runtime, 'clearTimeout');
     const set = vi.spyOn(runtime, 'setTimeout');
     await queue.disconnect();
-    expect(set).toHaveBeenCalledTimes(2);
-    expect(cleared).toHaveBeenCalledTimes(2);
+    expect(set).toHaveBeenCalledTimes(3);
+    expect(cleared).toHaveBeenCalledTimes(3);
     expect(connection.destroyed).toEqual([]);
     expect(connection.listenerCount('error')).toBe(0);
     expect(connection.channels[0].listenerCount('error')).toBe(0);
@@ -129,7 +153,7 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(factory.connect).toHaveBeenCalledTimes(2);
     expect(await queue.isHealthy!()).toBe(true);
     await queue.enqueue(job);
-    expect(next.channels[0].calls.map((call) => call.method)).toContain('publish');
+    expect(next.channels[1].calls.map((call) => call.method)).toContain('publish');
     await queue.disconnect();
   });
 
@@ -171,14 +195,14 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(current.closes).toBe(1);
   });
 
-  it('opens one channel for overlapping connects', async () => {
+  it('shares one consumer, one publisher and one probe across overlapping connects', async () => {
     const connection = new Connection();
     // Injected: through the mocked import this passed without the shared attempt.
     const queue = new RabbitMqQueue(runtime, {
       client: connection as unknown as IAmqpQueueConnection,
     });
     await Promise.all([queue.connect(), queue.connect()]);
-    expect(connection.channels).toHaveLength(1);
+    expect(connection.channels).toHaveLength(3);
     await queue.disconnect();
   });
 
@@ -263,7 +287,7 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(channel.calls.map((call) => call.method)).toContain('close');
     expect(queue.isReady()).toBe(true);
     await queue.enqueue(job);
-    expect(next.channels[0].calls.map((call) => call.method)).toContain('publish');
+    expect(next.channels[1].calls.map((call) => call.method)).toContain('publish');
     expect(next.closes).toBe(0);
     await queue.disconnect();
   });

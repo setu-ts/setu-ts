@@ -18,6 +18,8 @@ import { getSession } from '../services/get-session.ts';
 import { readCsrfToken } from './token.ts';
 import { applyCsrfExemption } from './exclude.ts';
 
+const DEFAULT_CSRF_CONFIG = resolveCsrfConfig();
+
 /**
  * Verifies the request's CSRF token against the session's, throwing on any
  * mismatch.
@@ -49,10 +51,10 @@ import { applyCsrfExemption } from './exclude.ts';
  */
 export async function verifyCsrfToken(
   ctx: IRequestContext,
-  options: CsrfFormOptions = {},
+  options?: CsrfFormOptions,
 ): Promise<void> {
-  const config = resolveCsrfConfig(options);
-  if (applyCsrfExemption(ctx, config, options.exclude)) return;
+  const config = options === undefined ? DEFAULT_CSRF_CONFIG : resolveCsrfConfig(options);
+  if (applyCsrfExemption(ctx, config, config.exclude)) return;
   await verifyWithConfig(ctx, config);
 }
 

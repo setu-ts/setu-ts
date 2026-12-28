@@ -11,6 +11,7 @@
  * @internal
  */
 
+import { checks } from '../http/client-checks.ts';
 import type { ClientRetryPolicy, IClientTiming } from '../http/contracts.ts';
 
 // The one retry-delay schedule, shared with the resilience plugin's retry
@@ -39,6 +40,7 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
  * @internal
  */
 export function validateRetryPolicy(policy: ClientRetryPolicy): Readonly<ClientRetryPolicy> {
+  policy = checks.required.object('retry', policy);
   if (!Number.isSafeInteger(policy.limit) || policy.limit < 1) {
     throw new Error('retry.limit must be a positive safe integer');
   }

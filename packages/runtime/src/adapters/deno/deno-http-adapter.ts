@@ -24,6 +24,7 @@ import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
+import { readAdapterOptions, readListenArgs } from '../shared/adapter-options.ts';
 import type { HttpAdapterOptions, Http2TlsOptions } from '../shared/adapter-options.ts';
 import { refuseWebHost } from '../shared/host-header.ts';
 import { refuseRequest } from '../shared/refused-request.ts';
@@ -404,17 +405,18 @@ export class DenoHttpAdapter implements IHttpAdapter {
 
   constructor(host?: DenoServeHost, options?: HttpAdapterOptions) {
     this.#host = host ?? defaultDenoServeHost;
-    const http2 = options?.http2;
+    const read = readAdapterOptions(options);
+    const http2 = read.http2;
     this.#http2 = http2 !== undefined;
-    this.#reportError = options?.reportError;
+    this.#reportError = read.reportError;
     // `http2: true` changes nothing here: `Deno.serve` already answers h2c
     // and HTTP/1.1 on one port. TLS material is what it can use.
     this.#tls = http2 !== undefined && http2 !== true ? http2 : undefined;
     this.#handle = new DenoHttpServerHandle(
       this.#host,
-      options?.maxBodyBytes,
+      read.maxBodyBytes,
       this.#tls === undefined ? 'http' : 'https',
-      options?.reportError,
+      read.reportError,
     );
   }
 
@@ -436,10 +438,11 @@ export class DenoHttpAdapter implements IHttpAdapter {
 
   // eslint-disable-next-line require-await
   async listen(port: number, hostname?: string): Promise<ServerHandle> {
+    const { port: boundPort, hostname: bindHost } = readListenArgs(port, hostname);
     const fetchHandler = this.#handle.createFetchHandler();
     const server = this.#host.serve({
-      port,
-      ...(hostname !== undefined && { hostname }),
+      port: boundPort,
+      ...(bindHost === undefined ? {} : { hostname: bindHost }),
       ...(this.#tls !== undefined && { cert: this.#tls.cert, key: this.#tls.key }),
       fetch: fetchHandler,
       // A body stream's error reaches here once headers are sent; Deno would

@@ -199,11 +199,11 @@ throws `TypeError` when `formJson` is called. A route that parses the string by 
 
 ## Options
 
-| Option                 | Type                                               | Default     | Description                                                     |
-| ---------------------- | -------------------------------------------------- | ----------- | --------------------------------------------------------------- |
-| `errorFormat`          | `'default' \| 'rfc9457' \| 'nestjs'` or a function | `'default'` | Shape of the error response.                                    |
-| `whitelist`            | `boolean`                                          | `false`     | Strip properties the schema does not declare (`.strip()`).      |
-| `forbidNonWhitelisted` | `boolean`                                          | `false`     | Reject unknown properties (`.strict()`); wins over `whitelist`. |
+| Option                 | Type                                                            | Default     | Description                                                     |
+| ---------------------- | --------------------------------------------------------------- | ----------- | --------------------------------------------------------------- |
+| `errorFormat`          | `'default' \| 'rfc9457' \| 'rfc7807' \| 'nestjs'` or a function | `'default'` | Shape of the error response. A formatter may return a promise.  |
+| `whitelist`            | `boolean`                                                       | `false`     | Strip properties the schema does not declare (`.strip()`).      |
+| `forbidNonWhitelisted` | `boolean`                                                       | `false`     | Reject unknown properties (`.strict()`); wins over `whitelist`. |
 
 Whitelisting and strictness are applied **once per middleware at registration time**, not per
 request.
@@ -214,7 +214,9 @@ request.
 (carrying `detail`, never `message`); `nestjsFormatter` emits the `'nestjs'` shape
 (`{ statusCode, message: string[], error, errors }`, where `errors` lists each issue as
 `{ field, message, code? }`). The middleware helpers and the service both honour the plugin's
-configured `errorFormat` — there is one implementation behind both entry points.
+configured `errorFormat` — there is one implementation behind both entry points. A custom formatter
+may return a promise; the middleware awaits it. `BuiltInErrorFormatter` names a formatter that
+answers at once.
 
 A validation failure carries an `errors` extension member, so it is a distinct problem type with a
 concrete `type` URI rather than the `about:blank` that `@setu-ts/exceptions` emits for status-only
@@ -272,6 +274,7 @@ the shaper. For documentation alone use a branded JSON Schema or documentation m
 | `FormatValidationErrors`     | interface |
 | `SanitizationRules`          | interface |
 | `ValidationPluginOptions`    | interface |
+| `BuiltInErrorFormatter`      | type      |
 | `ErrorFormat`                | type      |
 | `ValidatedOutput`            | type      |
 | `ValidationErrorFormatter`   | type      |

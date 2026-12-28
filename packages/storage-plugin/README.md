@@ -107,7 +107,8 @@ The multipart parser is implemented in this package — no dependency.
 
 `StoragePluginOptions` is a union discriminated on `provider`, so each backend's `options` are
 checked against that backend's own shape and an unknown key is reported by name. `provider` is
-optional only on the memory arm, which is the default.
+optional only on the memory arm, which is the default. Provider options are checked when
+`StoragePlugin` is created; an unknown `provider` is refused there.
 
 | `provider` | `options`                     | Required fields                      |
 | ---------- | ----------------------------- | ------------------------------------ |
@@ -145,13 +146,13 @@ The `'local'` provider's `LocalStorageProviderOptions` has one optional field:
 
 ### Upload middleware options
 
-| Option             | Type       | Default   | Description                                                |
-| ------------------ | ---------- | --------- | ---------------------------------------------------------- |
-| `fieldname`        | `string`   | `'file'`  | Form field to extract. Parts with other names are dropped. |
-| `maxSize`          | `number`   | 10 MB     | Per-file limit. Exceeding it answers `413`.                |
-| `maxBodyBytes`     | `number`   | 50 MB     | Ceiling on the body that will be PARSED; see below.        |
-| `allowedMimeTypes` | `string[]` | —         | Allow-list. A disallowed type answers `415`.               |
-| `maxFiles`         | `number`   | unlimited | File-count cap. Exceeding it answers `400`.                |
+| Option             | Type       | Default   | Description                                                               |
+| ------------------ | ---------- | --------- | ------------------------------------------------------------------------- |
+| `fieldname`        | `string`   | `'file'`  | Form field to extract. Parts with other names are dropped.                |
+| `maxSize`          | `number`   | 10 MB     | Per-file limit. A whole number of at least 1. Exceeding it answers `413`. |
+| `maxBodyBytes`     | `number`   | 50 MB     | Ceiling on the body that will be PARSED; see below.                       |
+| `allowedMimeTypes` | `string[]` | —         | Allow-list. A disallowed type answers `415`.                              |
+| `maxFiles`         | `number`   | unlimited | File-count cap. A whole number of at least 1. Exceeding it answers `400`. |
 
 The effective parse bound is `min(maxSize * 2 + framing, maxBodyBytes)`. It bounds parsing and the
 per-part copies the parse makes, **not** the initial read. The body is read lazily by its first
@@ -179,7 +180,9 @@ rejects, and the memory provider's URL is synthetic, so nothing could read an at
 
 ## Signed URLs
 
-`getSignedUrl` semantics differ by provider, deliberately:
+`expiresIn` is a whole number of seconds, at least 1 and on S3 and B2 at most 604800 (seven days);
+anything else rejects with a `RangeError`. `getSignedUrl` semantics differ by provider,
+deliberately:
 
 | Provider      | Behaviour                     |
 | ------------- | ----------------------------- |
@@ -248,7 +251,8 @@ An outage is an error, never "not there". On every cloud arm:
 - A key with a `.` or `..` path segment is refused with a `400` by every `StorageService` call, and
   by the S3, B2, GCS and Azure providers used directly: on Azure the SDK resolves `..` in the blob
   URL, so such a key could reach another container. An empty key or one of only `/`, or one that is
-  not a string (a `String` object included), is refused the same way.
+  not a string (a `String` object included), is refused the same way. `assertStorageKey` and
+  `storageKeyRefusal` are exported by `@setu-ts/common` for a custom provider.
 - `local` `get` resolves `null` (`404`) only for an absent file; a permission or I/O failure
   rejects.
 - A refused connection, a lost connection, an expired `requestTimeoutMs`, or a `500`/`502`/`503`/

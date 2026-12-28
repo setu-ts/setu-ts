@@ -26,6 +26,7 @@ import type {
 } from '@setu-ts/common';
 import type { DiscoveryProvider } from '../interfaces/index.ts';
 import type { ResolvedDiscoveryOptions } from '../options.ts';
+import { STRATEGIES, checks } from '../option-checks.ts';
 import { createLoadBalancer, type LoadBalancer } from '../balancer/load-balancer.ts';
 import { RefreshBackoff } from './refresh-backoff.ts';
 import { EjectionTracker } from './ejection-tracker.ts';
@@ -134,7 +135,7 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
         const isHealthy = this.#provider.isHealthy;
         if (isHealthy === undefined) return true;
         try {
-          if (await isHealthy.call(this.#provider)) {
+          if ((await isHealthy.call(this.#provider)) === true) {
             reporter.recovered();
             return true;
           }
@@ -241,6 +242,7 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
   }
 
   async pick(serviceName: string, options?: PickOptions): Promise<ServiceInstance | null> {
+    checks.oneOf('strategy', options?.strategy, STRATEGIES);
     const instances = await this.resolve(serviceName);
     const usable = this.#ejection?.filter(serviceName, instances) ?? instances;
     return this.#balancer.pick(serviceName, usable, options?.strategy);

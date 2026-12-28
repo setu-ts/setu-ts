@@ -1,3 +1,4 @@
+import { optionChecks } from './checks.ts';
 import type { MiddlewareFunction, RouteDefinition } from './http.ts';
 
 /**
@@ -8,8 +9,13 @@ import type { MiddlewareFunction, RouteDefinition } from './http.ts';
  * @since 0.13.0
  */
 export function routeMiddlewareOf(definition: RouteDefinition): readonly MiddlewareFunction[] {
+  const checks = optionChecks('common');
+  const staticMiddleware = checks.functionList('middleware', definition.middleware) ?? [];
+  const groups = Object.values(definition.middlewareGroups?.groups ?? {});
   return [
-    ...(definition.middleware ?? []),
-    ...Object.values(definition.middlewareGroups?.groups ?? {}).flat(),
+    ...staticMiddleware,
+    ...groups.flatMap((group, index) =>
+      checks.required.functionList(`middlewareGroups.groups[${index}]`, group),
+    ),
   ];
 }

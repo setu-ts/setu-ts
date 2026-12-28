@@ -1,3 +1,4 @@
+import { batch, row } from '../fixtures/recurring.ts';
 import { EventEmitter } from 'node:events';
 import { RedisQueue } from '../../src/adapters/redis-queue.ts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +7,8 @@ import { QueueService } from '../../src/services/queue-service.ts';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 import type { QueueAdapter } from '../../src/adapters/queue-adapter.ts';
-import type { StoredJob, StoredRecurring } from '../../src/interfaces/index.ts';
+import type { IRecurringBatch } from '../../src/adapters/queue-adapter.ts';
+import type { StoredJob } from '../../src/interfaces/index.ts';
 
 /**
  * A MemoryQueue whose ack() always rejects, standing in for a transport that
@@ -593,9 +595,9 @@ describe('QueueService', () => {
       // The cron '* * * * *' means every minute, so at any time in the next minute,
       // the job should be due
       const futureTime = runtime.now() + 60000; // 1 minute in the future
-      const due = await adapter.fetchRecurringDue(futureTime);
+      const { due } = await adapter.fetchRecurringDue(futureTime);
       expect(due.length).toBe(1);
-      expect(due[0].name).toBe('test');
+      expect(await service.listRecurring()).toMatchObject([{ id: 'test', name: 'test' }]);
     });
 
     it('throws on invalid cron', async () => {
@@ -755,10 +757,10 @@ describe('QueueService drain (D8, D9)', () => {
     await service.disconnect();
   });
 
-  it('a job dispatched during the drain settles, with its ack recorded, before drain() resolves', async () => {
+  it('a reserve that answers during the drain gives its jobs back before drain() resolves', async () => {
     const runtime = new FakeRuntimeServices(0);
     const adapter = new MemoryQueue();
-    const ack = vi.spyOn(adapter, 'ack');
+    const requeue = vi.spyOn(adapter, 'requeue');
     const pending = Promise.withResolvers<readonly StoredJob[]>();
     vi.spyOn(adapter, 'reserve').mockImplementation(() => pending.promise);
     const processor = vi.fn();
@@ -775,17 +777,19 @@ describe('QueueService drain (D8, D9)', () => {
       { id: 'late', name: 'slow', data: {}, attempts: 0, maxAttempts: 3, availableAtMs: 0 },
     ]);
     await draining;
-    expect(processor).toHaveBeenCalledTimes(1);
-    expect(processor).toHaveBeenCalledWith(expect.objectContaining({ id: 'late', name: 'slow' }));
-    expect(ack).toHaveBeenCalledTimes(1);
+    // The job was taken but never started: it goes back with its own attempt
+    // number and no wait, and the handler never runs.
+    expect(processor).not.toHaveBeenCalled();
+    expect(requeue).toHaveBeenCalledTimes(1);
+    expect(requeue.mock.calls[0]).toEqual(['slow', 'late', expect.any(Number), 0, 'late', 0, true]);
     await service.disconnect();
   });
 
   it('a held fetchRecurringDue returns near the bound and enqueues nothing once released', async () => {
     const runtime = new FakeRuntimeServices(0);
     const adapter = new MemoryQueue();
-    const pending = Promise.withResolvers<readonly StoredRecurring[]>();
-    const enqueue = vi.spyOn(adapter, 'enqueue');
+    const pending = Promise.withResolvers<IRecurringBatch>();
+    const fire = vi.spyOn(adapter, 'fireRecurring');
     vi.spyOn(adapter, 'fetchRecurringDue').mockImplementation(() => pending.promise);
     const warn = vi.fn();
     const service = new QueueService(adapter, runtime, {
@@ -804,9 +808,9 @@ describe('QueueService drain (D8, D9)', () => {
       running: 0,
       drainTimeoutMs: 50,
     });
-    pending.resolve([{ id: 'r', name: 'recurring', data: {}, cron: '* * * * *', nextRunAtMs: 0 }]);
+    pending.resolve(batch(row('r', 'recurring')));
     await runtime.advanceMs(5);
-    expect(enqueue).not.toHaveBeenCalled();
+    expect(fire).not.toHaveBeenCalled();
     await service.disconnect();
   });
 
@@ -972,12 +976,12 @@ describe('QueueService drain (D8, D9)', () => {
     expect(disconnected).toHaveBeenCalledTimes(1);
   });
 
-  it('disconnect() waits for a reserve task that finishes during the drain, then disconnects', async () => {
+  it('disconnect() waits for a reserve that gives its jobs back during the drain, then disconnects', async () => {
     const runtime = new FakeRuntimeServices(0);
     const adapter = new MemoryQueue();
     const order: string[] = [];
-    vi.spyOn(adapter, 'ack').mockImplementation(() => {
-      order.push('ack');
+    vi.spyOn(adapter, 'requeue').mockImplementation(() => {
+      order.push('requeue');
       return Promise.resolve();
     });
     vi.spyOn(adapter, 'disconnect').mockImplementation(() => {
@@ -1000,8 +1004,9 @@ describe('QueueService drain (D8, D9)', () => {
       { id: 'late', name: 'slow', data: {}, attempts: 0, maxAttempts: 3, availableAtMs: 0 },
     ]);
     await stopped;
-    expect(processor).toHaveBeenCalledTimes(1);
-    expect(order).toEqual(['ack', 'disconnect']);
+    expect(processor).not.toHaveBeenCalled();
+    // The jobs are back before the store closes.
+    expect(order).toEqual(['requeue', 'disconnect']);
   });
 
   it('connect() after disconnect() drains again on the next stop', async () => {

@@ -14,7 +14,9 @@ export { ageSeconds, freshnessSeconds, initialAgeSeconds } from './freshness.ts'
 export { headerDifference, mergeStoredHeaders, SINGLE_RESPONSE_HEADERS } from './headers.ts';
 export type { StoredHeader } from './headers.ts';
 export { isResponseCacheKey, responseCacheKey, variantKey, varyNames } from './keys.ts';
-export type { ResponseCacheKeyInput } from './keys.ts';
+export type { ResponseCacheKeyInput, ResponseCacheVaryValue } from './keys.ts';
+export { checkCacheKey, responseCacheRules, varyValues } from './options.ts';
+export type { ResponseCacheOptions, ResponseCacheRules } from './options.ts';
 export { assessStorable, judgeResponse, servableTo } from './storable.ts';
 export type {
   ResponseJudgement,

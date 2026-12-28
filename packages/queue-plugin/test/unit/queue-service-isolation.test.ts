@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import { QueueService } from '../../src/services/queue-service.ts';
 import type { QueueLogger } from '../../src/services/queue-service.ts';
+import type { IRecurringOccurrence } from '../../src/adapters/queue-adapter.ts';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 import { RabbitMqQueue } from '../../src/adapters/rabbitmq-queue.ts';
 import type { StoredJob } from '../../src/interfaces/index.ts';
@@ -18,8 +19,6 @@ import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 
 /** A memory adapter that refuses every backend call for the name `bad`. */
 class RefusingQueue extends MemoryQueue {
-  readonly advanced: string[] = [];
-
   override reserve<T>(
     name: string,
     limit: number,
@@ -29,14 +28,13 @@ class RefusingQueue extends MemoryQueue {
     return super.reserve<T>(name, limit, nowMs);
   }
 
-  override enqueue<T>(job: StoredJob<T>): Promise<void> {
-    if (job.name === 'bad') return Promise.reject(new Error('backend refused bad'));
-    return super.enqueue(job);
-  }
-
-  override advanceRecurring(id: string, nextRunAtMs: number): Promise<void> {
-    this.advanced.push(id);
-    return super.advanceRecurring(id, nextRunAtMs);
+  override fireRecurring(
+    occurrence: IRecurringOccurrence,
+    next: { readonly job: StoredJob; readonly nextRunAtMs: number } | null,
+    active: () => boolean,
+  ): Promise<boolean> {
+    if (next?.job.name === 'bad') return Promise.reject(new Error('backend refused bad'));
+    return super.fireRecurring(occurrence, next, active);
   }
 }
 
@@ -49,7 +47,7 @@ function recordingLogger(): { logger: QueueLogger; logged: { message: string; na
 }
 
 describe('QueueService — refusing an unusable job name at registration', () => {
-  it('throws from process() and rejects addRecurring() when the adapter says so', async () => {
+  it('throws from process() and rejects addRecurring() when the adapter refuses a name', async () => {
     const adapter = new MemoryQueue() as MemoryQueue & {
       jobNameProblem(name: string): string | null;
     };
@@ -68,16 +66,31 @@ describe('QueueService — refusing an unusable job name at registration', () =>
       client: createFakeAmqpConnection(),
     });
     const service = new QueueService(adapter, new FakeRuntimeServices());
-    const name = 'n'.repeat(241);
-    let message = '';
-    try {
-      service.process(name, () => {});
-    } catch (error) {
-      message = (error as Error).message;
+    for (const [length, text] of [
+      [241, "its queue names exceed AMQP's 255 UTF-8 byte limit"],
+      [240, 'its encoded name exceeds 199 UTF-8 bytes'],
+      [200, 'its encoded name exceeds 199 UTF-8 bytes'],
+    ] as const) {
+      const name = 'n'.repeat(length);
+      let problem: unknown;
+      try {
+        service.process(name, () => {});
+      } catch (error) {
+        problem = error;
+      }
+      expect(problem).toBeInstanceOf(RangeError);
+      expect((problem as Error).message).toContain(text);
+      expect((problem as Error).message).not.toContain(name);
     }
-    expect(message).toContain("exceed AMQP's 255 UTF-8 byte limit");
-    expect(message).not.toContain(name);
-    expect(() => service.process('n'.repeat(240), () => {})).not.toThrow();
+    expect(() => service.process('n'.repeat(199), () => {})).not.toThrow();
+    const longPrefixService = new QueueService(
+      new RabbitMqQueue(new FakeRuntimeServices(), { prefix: 'p'.repeat(235) }),
+      new FakeRuntimeServices(),
+    );
+    expect(() => longPrefixService.process('n'.repeat(13), () => {})).not.toThrow();
+    expect(() => longPrefixService.process('n'.repeat(14), () => {})).toThrow(
+      "its queue names exceed AMQP's 255 UTF-8 byte limit",
+    );
   });
 });
 
@@ -116,6 +129,7 @@ describe('QueueService — one failing name never stops the others', () => {
     });
 
     await runtime.advanceMs(62_000);
+    const dueAtStop = await adapter.fetchRecurringDue(runtime.now());
     await service.disconnect();
 
     expect(handled.length).toBeGreaterThan(0);
@@ -123,6 +137,7 @@ describe('QueueService — one failing name never stops the others', () => {
       logged.some((l) => l.message === 'queue recurring enqueue failed' && l.name === 'bad'),
     ).toBe(true);
     // Only the good entry was advanced: the failed one stays due for a retry.
-    expect(adapter.advanced).toHaveLength(handled.length);
+    expect(dueAtStop.due.map(({ id }) => id)).toEqual(['bad']);
+    expect(handled).toEqual([{ n: 1 }]);
   });
 });

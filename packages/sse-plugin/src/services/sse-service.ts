@@ -20,6 +20,7 @@ import type {
   SseMessage,
 } from '@setu-ts/common';
 import { hasConnectionLinks } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
 import type { SsePluginOptions } from '../interfaces/index.ts';
 import { SseConnection } from '../connection/sse-connection.ts';
 import { ChannelRegistry } from '../channels/channel-registry.ts';
@@ -32,6 +33,38 @@ import {
 
 /** The least time between two warnings about messages the hub sent and this service refused. */
 const REFUSED_WARN_INTERVAL_MS = 60_000;
+
+const checks = optionChecks('sse-plugin');
+
+/** The plugin's options with every default applied. */
+export interface ResolvedOptions {
+  /** The heartbeat interval; `undefined` when the heartbeat is off. */
+  readonly heartbeatMs: number | undefined;
+  /** The reconnect delay the first frame advertises; `undefined` sends no `retry:` field. */
+  readonly retryMs: number | undefined;
+  /** Whether the notice about process-local channels is logged. */
+  readonly scalingNotice: boolean;
+}
+
+/**
+ * Applies the defaults and refuses an option that is not of its documented
+ * type. `heartbeatMs` and `retryMs` are whole numbers of milliseconds from 0
+ * to 2147483647, and left out means the default (30000 for the heartbeat, no
+ * `retry:` field for `retryMs`). The plugin and {@linkcode SseService} both
+ * read the options through here, so the two refuse the same values.
+ *
+ * @param options - The caller's options
+ * @returns The resolved options
+ * @throws {TypeError} When `scalingNotice` is not a boolean
+ * @throws {RangeError} When `heartbeatMs` or `retryMs` is outside its range
+ */
+export function resolveOptions(options: SsePluginOptions | undefined): ResolvedOptions {
+  options = checks.object('options', options);
+  const heartbeatMs = checks.timerMs('heartbeatMs', options?.heartbeatMs, { zero: true }) ?? 30_000;
+  const retryMs = checks.timerMs('retryMs', options?.retryMs, { zero: true });
+  const scalingNotice = checks.boolean('scalingNotice', options?.scalingNotice) ?? true;
+  return { heartbeatMs: heartbeatMs === 0 ? undefined : heartbeatMs, retryMs, scalingNotice };
+}
 
 /**
  * Implements {@linkcode IService}.
@@ -68,7 +101,10 @@ export class SseService implements IService {
    *   channel publish is also sent to it; when absent, channels stay purely
    *   in-process, which is the behavior before the backplane existed.
    * @param logger - Optional logger used to report a failed fan-out
-   * @throws {Error} If `heartbeatMs` or `retryMs` is not a whole number of milliseconds from 0 to 2^31-1 (both accept `0`; for `heartbeatMs` it disables the heartbeat); the plugin constructs this service when it registers
+   * @throws {TypeError} When `scalingNotice` is not a boolean
+   * @throws {RangeError} When `heartbeatMs` or `retryMs` is not a whole number
+   *   of milliseconds from 0 to 2147483647 (both accept `0`; for `heartbeatMs`
+   *   it disables the heartbeat)
    * @since 0.1.0
    */
   constructor(
@@ -77,24 +113,8 @@ export class SseService implements IService {
     backplane?: IRealtimeBackplane,
     logger?: ILogger,
   ) {
-    const heartbeatMs = options?.heartbeatMs ?? 30_000;
-    // A NaN, negative or over-2^31-1 interval would become a ~1 ms timer per
-    // connection (timers clamp an out-of-range delay to 1 ms).
-    if (!Number.isSafeInteger(heartbeatMs) || heartbeatMs < 0 || heartbeatMs > 2_147_483_647) {
-      throw new Error(
-        'SsePlugin: heartbeatMs must be a whole number of milliseconds up to 2147483647, 0 to disable.',
-      );
-    }
-    const retryMs = options?.retryMs;
-    if (
-      retryMs !== undefined &&
-      !(Number.isSafeInteger(retryMs) && retryMs >= 0 && retryMs <= 2_147_483_647)
-    ) {
-      throw new Error(
-        'SsePlugin: retryMs must be a whole number of milliseconds from 0 to 2147483647.',
-      );
-    }
-    this.#heartbeatMs = heartbeatMs === 0 ? undefined : heartbeatMs;
+    const { heartbeatMs, retryMs } = resolveOptions(options);
+    this.#heartbeatMs = heartbeatMs;
     this.#retryMs = retryMs;
     this.#runtime = runtime;
     this.#backplane = backplane;
@@ -265,6 +285,7 @@ export class SseService implements IService {
 
   /** Return a reusable named channel handle; membership is allocated on add. */
   channel(name: string): SseChannel {
+    // The registry refuses a name that is not a non-blank string.
     return this.#registry.get(name);
   }
 

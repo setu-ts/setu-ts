@@ -90,7 +90,13 @@ describe('createBackplane', () => {
   });
 
   it('returns a custom instance untouched, ignoring topic and origin', () => {
-    const instance = { origin: 'custom-origin' } as unknown as IRealtimeBackplane;
+    const instance: IRealtimeBackplane = {
+      origin: 'custom-origin',
+      connect: () => Promise.resolve(),
+      publish: () => Promise.resolve(),
+      subscribe: () => Promise.resolve(() => {}),
+      close: () => Promise.resolve(),
+    };
     const built = createBackplane({ transport: 'custom', instance }, EMPTY, 'generated');
     expect(built).toBe(instance);
     expect(built.origin).toBe('custom-origin');
@@ -103,7 +109,7 @@ describe('createBackplane', () => {
         EMPTY,
         'node-a',
       ),
-    ).toThrow(/unrecognized transport carrier-pigeon/);
+    ).toThrow("'transport' must be one of 'memory', 'messaging', 'redis', 'custom'");
   });
 });
 

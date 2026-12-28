@@ -339,3 +339,21 @@ describe('sendStaticFile', () => {
     }
   });
 });
+
+it.each(['etag', 'ranges', 'compressed'])('rejects when %s is not a boolean', async (key) => {
+  await expect(send('GET', {}, undefined, { [key]: 'false' })).rejects.toThrow(
+    new RegExp(`'${key}'.*boolean`),
+  );
+});
+
+it('serves a sidecar only when contains returns exactly true', async () => {
+  const br = new Uint8Array([9, 9, 9]);
+  const headers = { 'Accept-Encoding': 'br' };
+  const files = { [PATH]: BYTES, [`${PATH}.br`]: br };
+  const rejected = await send('GET', headers, files, {
+    contains: () => Promise.resolve('true' as unknown as boolean),
+  });
+  const accepted = await send('GET', headers, files, { contains: () => Promise.resolve(true) });
+  expect(rejected.body).toEqual(BYTES);
+  expect(accepted.body).toEqual(br);
+});

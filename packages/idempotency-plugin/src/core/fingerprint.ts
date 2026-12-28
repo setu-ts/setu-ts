@@ -11,6 +11,7 @@ import type {
   IngressIdempotencyFingerprintSource,
   IRequestContext,
 } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { MAX_CANONICAL_DEPTH } from '../constants.ts';
 import { deriveHash, lengthPrefixed, sha256Hex } from './hash.ts';
 
@@ -113,6 +114,14 @@ function typeNameOf(value: object): string {
   return typeof name === 'string' && name.length > 0 ? name : 'object';
 }
 
+/** A function source's answer. Blank text is text: an empty body is as valid as any other. */
+function answeredText(answer: unknown): string {
+  if (typeof answer === 'string') return answer;
+  throw new TypeError(
+    `idempotency-plugin: 'fingerprint' must return text; received ${describeValueKind(answer)}.`,
+  );
+}
+
 /**
  * Fingerprints an HTTP request.
  *
@@ -124,6 +133,7 @@ function typeNameOf(value: object): string {
  * @param ctx - The request context
  * @param source - The resolved fingerprint source
  * @returns 64 lower-case hex characters
+ * @throws {TypeError} When a function source answers with anything but text
  */
 export async function requestFingerprint(
   subtle: SubtleCrypto,
@@ -131,7 +141,7 @@ export async function requestFingerprint(
   source: IdempotencyFingerprintSource,
 ): Promise<string> {
   if (typeof source === 'function') {
-    return deriveHash(subtle, [await source(ctx)]);
+    return deriveHash(subtle, [answeredText(await source(ctx))]);
   }
   const body = await ctx.request.bytes();
   const contentType = (ctx.request.headers.get('content-type') ?? '').toLowerCase();
@@ -154,6 +164,7 @@ export async function requestFingerprint(
  * @param source - The resolved fingerprint source
  * @returns 64 lower-case hex characters
  * @throws {CanonicalJsonError} When `'payload'` cannot be canonicalised
+ * @throws {TypeError} When a function source answers with anything but text
  */
 export async function payloadFingerprint(
   subtle: SubtleCrypto,
@@ -161,7 +172,7 @@ export async function payloadFingerprint(
   source: IngressIdempotencyFingerprintSource,
 ): Promise<string> {
   if (typeof source === 'function') {
-    return deriveHash(subtle, [await source(ctx)]);
+    return deriveHash(subtle, [answeredText(await source(ctx))]);
   }
   const value = ctx.kind === 'queue' ? queueFields(ctx.payload) : ctx.payload;
   return deriveHash(subtle, [canonicalJson(value)]);

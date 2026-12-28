@@ -11,9 +11,31 @@ import type {
   SignedUploadUrlOptions,
   SignedUrlOptions,
 } from '@setu-ts/common';
-import { StorageObjectNotFoundError, StorageOperationUnsupportedError } from '@setu-ts/common';
+import {
+  assertStorageKey,
+  storageKeyRefusal,
+  optionChecks,
+  StorageObjectNotFoundError,
+  StorageOperationUnsupportedError,
+} from '@setu-ts/common';
 import type { IR2Bucket, R2PutOptions } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
+
+const r2Checks = optionChecks('cloudflare-plugin');
+
+/**
+ * Reads the prefix applied to R2 keys. An empty prefix is no prefix.
+ *
+ * @param prefix - The option as given
+ * @param name - The option's name, for the message
+ * @returns The prefix, or `undefined` for none
+ * @throws {TypeError} When it is not text
+ * @since 0.15.0
+ * @internal
+ */
+export function readR2Prefix(prefix: unknown, name = 'prefix'): string | undefined {
+  return prefix === '' ? undefined : r2Checks.text(name, prefix);
+}
 
 /**
  * Options for {@linkcode R2Storage}.
@@ -49,8 +71,9 @@ export class R2Storage implements IStorage {
    * @param options - Key prefix
    */
   constructor(bucket: IR2Bucket, options?: R2StorageOptions) {
+    const config = r2Checks.object('options', options);
     this.#bucket = bucket;
-    this.#prefix = options?.prefix;
+    this.#prefix = readR2Prefix(config?.prefix);
   }
 
   /**
@@ -123,18 +146,21 @@ export class R2Storage implements IStorage {
    */
   getSignedUrl(path: string, _options: SignedUrlOptions): Promise<string> {
     return Promise.reject(
-      new CloudflareUnsupportedError(
-        `R2 bindings cannot produce a presigned URL for '${path}'. The Workers R2 API ` +
-          'has no presign operation. Serve the object through a Worker route (using ' +
-          'getStream for a zero-copy download), or put a custom domain in front of the ' +
-          'bucket and authorize at the edge.',
-      ),
+      storageKeyRefusal(path) ??
+        new CloudflareUnsupportedError(
+          `R2 bindings cannot produce a presigned URL for '${path}'. The Workers R2 API ` +
+            'has no presign operation. Serve the object through a Worker route (using ' +
+            'getStream for a zero-copy download), or put a custom domain in front of the ' +
+            'bucket and authorize at the edge.',
+        ),
     );
   }
 
   /** R2 bindings have no presign operation. @since 0.14.0 */
-  getSignedUploadUrl(_path: string, _options: SignedUploadUrlOptions): Promise<SignedUpload> {
-    return Promise.reject(new StorageOperationUnsupportedError('r2', 'getSignedUploadUrl'));
+  getSignedUploadUrl(path: string, _options: SignedUploadUrlOptions): Promise<SignedUpload> {
+    return Promise.reject(
+      storageKeyRefusal(path) ?? new StorageOperationUnsupportedError('r2', 'getSignedUploadUrl'),
+    );
   }
 
   /**
@@ -149,6 +175,7 @@ export class R2Storage implements IStorage {
     body: ReadableStream<Uint8Array>,
     options?: PutObjectOptions,
   ): Promise<void> {
+    const key = this.#key(path);
     if (options === null) throw new TypeError('putStream options cannot be null');
     // The facade covers buffered puts. The Workers binding also accepts a
     // stream and is the only place that can see its internal length.
@@ -159,7 +186,7 @@ export class R2Storage implements IStorage {
         options: R2PutOptions,
       ) => ReturnType<IR2Bucket['put']>);
     try {
-      await put.call(this.#bucket, this.#key(path), body, r2PutOptions(options));
+      await put.call(this.#bucket, key, body, r2PutOptions(options));
     } catch (error) {
       if (
         error instanceof TypeError &&
@@ -171,8 +198,9 @@ export class R2Storage implements IStorage {
     }
   }
 
-  /** Applies the configured prefix. */
+  /** Checks the object path and applies the configured prefix. */
   #key(path: string): string {
+    assertStorageKey(path);
     return this.#prefix === undefined ? path : `${this.#prefix}${path}`;
   }
 }

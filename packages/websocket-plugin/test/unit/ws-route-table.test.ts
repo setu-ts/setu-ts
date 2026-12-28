@@ -85,7 +85,11 @@ describe('WsRouteTable', () => {
     // A plain record cannot spell the key, so the computed form is how a
     // caller would reach it — and what this refusal is for.
     expect(() => table.add('/ws/empty-event', { events: { ['']: () => undefined } })).toThrow(
-      'WebSocket route "/ws/empty-event" declares an event with an empty name',
+      new TypeError(
+        "websocket-plugin: 'handlers.events key' must be a non-empty string with clean edges; " +
+          'received an empty string. Supply text without white space, control or format ' +
+          'characters at either edge.',
+      ),
     );
   });
 

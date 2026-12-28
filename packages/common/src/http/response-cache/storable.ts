@@ -86,6 +86,8 @@ export type ResponseStoreRefusal =
   | 'set-cookie'
   /** A component marked the response as one visitor's. */
   | 'per-visitor'
+  /** The caller could not be checked, so the response may be an answer to that failure. */
+  | 'authentication-failed'
   /** `Vary: *`: no request can be known to match. */
   | 'vary-star'
   /** `Cache-Control` says `private` or `no-store`, or cannot be read. */
@@ -123,6 +125,11 @@ export interface StorableInput {
   readonly judgement: ResponseJudgement;
   /** Whether a component marked the response as one visitor's. */
   readonly perVisitor: boolean;
+  /**
+   * Whether the caller could not be checked (`AUTHENTICATION_FAILURE_STATE_KEY` is set).
+   * Such a response is stored for nobody.
+   */
+  readonly authenticationFailed: boolean;
   /** How long the response stays fresh, from `freshnessSeconds`. */
   readonly freshSeconds: number | undefined;
   /** What the request carries by now. */
@@ -150,6 +157,7 @@ export function assessStorable(input: StorableInput): readonly ResponseStoreRefu
     ['status', !input.cacheableStatuses.includes(input.status)],
     ['set-cookie', headers.has('set-cookie')],
     ['per-visitor', input.perVisitor],
+    ['authentication-failed', input.authenticationFailed],
     ['vary-star', varyNames(judgement.vary) === '*'],
     ['private', isPrivate(directives)],
     ['no-cache', directives?.includes('no-cache') === true],

@@ -1,5 +1,6 @@
 /** Weighted, reserve-then-settle quotas with epoch or UTC calendar windows. @module */
 import type { IRuntimeServices } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { storeAnswer } from '../utils/store-answer.ts';
 import { callStore } from '../utils/store-fault.ts';
 import { QuotaExceededError } from './refusal.ts';
@@ -111,7 +112,9 @@ function validateKey(key: string): void {
     !key.isWellFormed() ||
     encoder.encode(key).byteLength > 512
   )
-    throw new TypeError('Quota key must be well-formed, non-empty and at most 512 UTF-8 bytes');
+    throw new TypeError(
+      `Quota key must be well-formed, non-empty and at most 512 UTF-8 bytes; received ${describeValueKind(key)}`,
+    );
 }
 
 async function resolveLimit(
@@ -133,7 +136,7 @@ function isUnits(value: number): boolean {
 
 function validateAmount(value: number): void {
   if (!isUnits(value)) {
-    throw new TypeError(UNITS_MESSAGE);
+    throw new TypeError(`${UNITS_MESSAGE}; received ${describeValueKind(value)}`);
   }
 }
 
@@ -200,7 +203,11 @@ export function createQuota(options: QuotaOptions): IQuota {
 
   function settle(reservation: QuotaReservation, actual: number): Promise<void> {
     // Validated on every call, before anything else, and refused the way an async call refuses.
-    if (!isUnits(actual)) return Promise.reject(new TypeError(UNITS_MESSAGE));
+    if (!isUnits(actual)) {
+      return Promise.reject(
+        new TypeError(`${UNITS_MESSAGE}; received ${describeValueKind(actual)}`),
+      );
+    }
     const receipt = receipts.get(reservation);
     if (receipt === undefined) {
       return Promise.reject(new TypeError('Quota reservation was not issued by this quota'));

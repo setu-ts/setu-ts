@@ -5,6 +5,7 @@
  * proving that kernel ordering resolves LoggerPlugin before QueuePlugin when both
  * are registered, and that QueuePlugin works without any logger.
  */
+import { batch } from '../fixtures/recurring.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -183,7 +184,7 @@ describe('M139f X88-9: a loop outage through the plugin logs warn, then info', (
     await app.start();
     try {
       await runtime.advanceMs(100 * 20);
-      fetchDue.mockResolvedValue([]);
+      fetchDue.mockResolvedValue(batch());
       await runtime.advanceMs(100);
       const recurring = logger.entries.filter((entry) => entry.message.includes('recurring'));
       expect(recurring.map((entry) => [entry.level, entry.message])).toEqual([

@@ -1,8 +1,10 @@
+import { observeCallback } from '@setu-ts/common';
 import type { IApplication } from '@setu-ts/common';
 
 import type { OpenApiDocument, OpenApiGeneratorOptions } from '../generators/openapi-generator.ts';
 import { OpenApiGenerator } from '../generators/openapi-generator.ts';
 import { validateDocumentMetadata } from '../generators/document-metadata.ts';
+import { checkGeneratorOptions, checkObjects, checks } from '../generators/read-options.ts';
 import {
   assertOneVersionPerOperation,
   memberRoutes,
@@ -180,14 +182,17 @@ export class OpenApiService implements IOpenApiService {
    *
    * @param options - Service options
    * @throws {OpenApiDocumentOptionsError} If license keys conflict, tag names repeat, `errorSchema` is unknown, a named document is invalid, or a named document requires a security scheme it does not declare (`document-security`)
+   * @throws {TypeError} If an option has the wrong type
    */
   constructor(options: OpenApiServiceOptions) {
+    checkGeneratorOptions(options);
+    checks.required.object('app', options.app);
     validateDocumentMetadata(options);
     // Named documents are validated here too, not only in the plugin: the
     // service is exported and a direct user can construct it, so an invalid
     // name or a prefix that would match nothing is refused before any document
     // is published.
-    validateDocuments(options.documents ?? {});
+    validateDocuments(options.documents);
     // The undeclared-scheme rule the whole document is held to, applied to
     // each named document's effective (own or inherited) security.
     validateDocumentSecurity(options.documents ?? {}, options);
@@ -196,11 +201,9 @@ export class OpenApiService implements IOpenApiService {
 
     // Seed pre-registered schemas so they are present regardless of whether
     // addSchema() is called before getSpec().
-    if (options.schemas) {
-      for (const { name, schema } of options.schemas) {
-        this.#namedSchemas.set(name, schema);
-      }
-    }
+    checkObjects('schemas', options.schemas, (entry, { name, schema }) => {
+      this.#namedSchemas.set(checks.required.text(`${entry}.name`, name), schema);
+    });
   }
 
   /**
@@ -214,7 +217,11 @@ export class OpenApiService implements IOpenApiService {
   #warn(message: string): void {
     if (this.#warnedMessages.has(message)) return;
     this.#warnedMessages.add(message);
-    this.#onWarning?.(message);
+    // A failing callback cannot stop a document from being built or served.
+    observeCallback(
+      () => this.#onWarning?.(message),
+      () => undefined,
+    );
   }
 
   /**

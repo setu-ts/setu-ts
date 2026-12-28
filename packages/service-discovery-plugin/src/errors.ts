@@ -8,8 +8,10 @@
  * Discovery could not answer.
  *
  * Thrown when a backend read fails with nothing cached to fall back on, when
- * the DNS provider is configured on a runtime with no resolver, and when a
- * Kubernetes service exposes several ports and none was named.
+ * the DNS provider is configured on a runtime with no resolver, when a
+ * Kubernetes service exposes several ports and none was named, and when a
+ * Kubernetes `portName` is set but no slice has a port of that name while
+ * some slice declares a port.
  *
  * @since 0.2.0
  */

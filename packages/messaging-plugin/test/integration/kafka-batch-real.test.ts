@@ -15,6 +15,7 @@ import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { KafkaBroker } from '../../src/brokers/kafka-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { realFanOutEnabled, realFanOutPair, untilReal } from '../fixtures/real-fan-out.ts';
+import { createServedTopics } from '../fixtures/kafka-topics.ts';
 
 describe('Kafka batch consumption on a real backend', { skip: !realFanOutEnabled('kafka') }, () => {
   it('delivers a real batch across maxSize', { timeout: 120000 }, async () => {
@@ -66,10 +67,7 @@ describe('Kafka batch consumption on a real backend', { skip: !realFanOutEnabled
       let broker: KafkaBroker | undefined;
       try {
         await admin.connect();
-        await admin.createTopics({
-          topics: [{ topic, numPartitions: 1, replicationFactor: 1 }],
-          waitForLeaders: true,
-        });
+        await createServedTopics(admin, [{ topic, numPartitions: 1, replicationFactor: 1 }]);
         broker = new KafkaBroker(createNodeRuntimeServices(), new JsonSerializer(), {
           brokers: endpoints,
           defaultQueue: group,
@@ -153,10 +151,7 @@ describe('Kafka batch consumption on a real backend', { skip: !realFanOutEnabled
       let second: KafkaBroker | undefined;
       try {
         await admin.connect();
-        await admin.createTopics({
-          topics: [{ topic, numPartitions: 1, replicationFactor: 1 }],
-          waitForLeaders: true,
-        });
+        await createServedTopics(admin, [{ topic, numPartitions: 1, replicationFactor: 1 }]);
         first = new KafkaBroker(createNodeRuntimeServices(), new JsonSerializer(), {
           brokers: endpoints,
           defaultQueue: group,

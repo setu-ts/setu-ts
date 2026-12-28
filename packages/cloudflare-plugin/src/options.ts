@@ -29,7 +29,7 @@ export interface KvCacheOptions {
   readonly prefix?: string;
   /**
    * TTL in seconds applied when `set` omits one. Omitted means no expiry.
-   * Must be a finite number of seconds; refused at `register()` otherwise.
+   * Must be a finite number of seconds; refused when creating the plugin otherwise.
    */
   readonly defaultTtlSeconds?: number;
 }
@@ -74,41 +74,43 @@ export interface WorkersQueueArm {
   /**
    * Largest accepted `AddJobOptions.delayMs`, in **seconds**. Defaults to
    * 86400, the platform maximum; a larger delay throws rather than being
-   * silently truncated. Must be a number from 0 to 86400, refused at
-   * `register()` otherwise; as the cap on `retryDelaySeconds` it is floored.
+   * silently truncated. Must be a number from 0 to 86400, refused when creating
+   * the plugin otherwise; as the cap on `retryDelaySeconds` it is floored.
    */
   readonly maxDelaySeconds?: number;
   /**
    * The consumer's `max_retries` in `wrangler.toml`: a whole number from 1 to
    * 100, default 3 (the platform's default). The binding does not expose it,
-   * so the two must match; refused at `register()` otherwise. A job's budget
-   * is `min(maxAttempts, maxRetries)`, with a `maxAttempts` below 1 or not
-   * whole counted as `max(1, floor(maxAttempts))`: a larger one is capped with
+   * so the two must match; refused when creating the plugin otherwise. A job's budget
+   * is `min(maxAttempts, maxRetries)`: a larger `maxAttempts` is capped with
    * one warning per job name, and the platform's last delivery is kept in
-   * reserve for a dead-letter send that failed.
+   * reserve for a dead-letter send that failed. `add` refuses a `maxAttempts`
+   * that is not a whole number of at least 1; in another producer's message it
+   * counts as `max(1, floor(maxAttempts))`.
    * @since 0.14.0
    */
   readonly maxRetries?: number;
   /**
    * Where an exhausted job goes: the binding name of a Queues producer for the
-   * dead-letter queue (shape-checked at `register()`), or `false` to discard
+   * dead-letter queue (checked when the plugin is created), or `false` to discard
    * exhausted jobs with one warning each. Required for a Worker that consumes
    * the queue: `process()` refuses without it, because the platform deletes an
    * exhausted job unless `wrangler.toml` has a `dead_letter_queue`, which the
    * adapter cannot see. `onFailed` runs before either. Naming the queue's own
-   * binding fails `app.start()`: each exhausted job would be re-enqueued
+   * binding is refused when creating the plugin: each exhausted job would be re-enqueued
    * without end.
    * @since 0.14.0
    */
   readonly deadLetterQueue?: string | false;
   /**
    * Seconds before a failed job is redelivered: a number, or a function of the
-   * attempt that failed (1 on the first delivery). Bounded to 0 to
+   * attempt that failed (1 on the first delivery), which may answer with a
+   * promise. Bounded to 0 to
    * `maxDelaySeconds`; `0` redelivers at once, overriding the queue's
    * `retry_delay`. Omitted, the queue's own `retry_delay` applies.
    * @since 0.14.0
    */
-  readonly retryDelaySeconds?: number | ((attempts: number) => number);
+  readonly retryDelaySeconds?: number | ((attempts: number) => number | Promise<number>);
 }
 
 /**

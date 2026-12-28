@@ -473,3 +473,29 @@ it('uses the default host fetch and contains failed cancellation after a late re
     globalThis.fetch = original;
   }
 });
+
+it('delivers nothing after the client is closed during an awaited parse', async () => {
+  const parsing = Promise.withResolvers<void>();
+  const parsed = Promise.withResolvers<string>();
+  const seen: unknown[] = [];
+  const read: string[] = [];
+  const client = createSseClient({
+    url: 'https://example.test/events',
+    timing: immediateTiming,
+    fetch: () => Promise.resolve(new Response('data: one\n\ndata: two\n\n')),
+    parse: ({ data }) => {
+      read.push(data);
+      parsing.resolve();
+      return parsed.promise;
+    },
+    onEvent: (event) => {
+      seen.push(event);
+    },
+  });
+  await parsing.promise;
+  client.close();
+  parsed.resolve('late');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(seen).toEqual([]);
+  expect(read).toEqual(['one']);
+});

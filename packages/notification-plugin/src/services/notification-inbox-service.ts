@@ -11,8 +11,9 @@ import type {
   NotificationListOptions,
   NotificationPage,
 } from '@setu-ts/common';
+import { checks } from '../option-checks.ts';
 import { resolveListLimit } from '../stores/list-limit.ts';
-import { recipientRefusal } from '../stores/recipient.ts';
+import { checkedIds, recipientRefusal } from '../stores/recipient.ts';
 
 /**
  * The read side of the store channel's {@linkcode INotificationStore}: every
@@ -23,9 +24,10 @@ import { recipientRefusal } from '../stores/recipient.ts';
  * store ignores an id that belongs to another recipient.
  *
  * Every method refuses a `recipient` that is not a non-empty string with a
- * `TypeError`, and `list` refuses a `limit` that is not a whole number from 1
- * to 100 with a `RangeError`, before the store is called, whatever store is
- * configured.
+ * `TypeError`, `markRead` and `delete` refuse `ids` that are not a list of
+ * strings with a `TypeError`, and `list` refuses a `limit` that is not a
+ * whole number from 1 to 100 with a `RangeError`, before the store is
+ * called, whatever store is configured.
  *
  * @example
  * ```typescript
@@ -54,8 +56,8 @@ export class NotificationInboxService implements INotificationInbox {
    * @param options - `unreadOnly`, `limit` (1–100, default 20) and `cursor`;
    *   absent or `null` means none
    * @returns One page, with `nextCursor` when more follow
-   * @throws {TypeError} When `recipient` is not a non-empty string (the
-   *   promise rejects)
+   * @throws {TypeError} When `recipient` is not a non-empty string, or
+   *   `unreadOnly` is not a boolean (the promise rejects)
    * @throws {RangeError} When `limit` is out of range, or the store refuses
    *   the `cursor` (the promise rejects)
    * @since 0.14.0
@@ -68,6 +70,7 @@ export class NotificationInboxService implements INotificationInbox {
     if (refusal !== undefined) throw refusal;
     // A JavaScript caller's `null` means "no options"; the store gets `undefined`.
     const resolved = options ?? undefined;
+    checks.boolean('unreadOnly', resolved?.unreadOnly);
     resolveListLimit(resolved?.limit);
     return await this.#store.list(recipient, resolved);
   }
@@ -93,14 +96,16 @@ export class NotificationInboxService implements INotificationInbox {
    * @param recipient - Whose notifications
    * @param ids - The notification ids
    * @returns How many changed
-   * @throws {TypeError} When `recipient` is not a non-empty string (the
-   *   promise rejects)
+   * @throws {TypeError} When `recipient` is not a non-empty string, or `ids`
+   *   is not a list of strings (the promise rejects)
    * @since 0.14.0
    */
   markRead(recipient: string, ids: readonly string[]): Promise<number> {
     const refusal = recipientRefusal(recipient, 'NotificationInboxService.markRead');
     if (refusal !== undefined) return Promise.reject(refusal);
-    return this.#store.markRead(recipient, ids);
+    const checked = checkedIds(ids, 'NotificationInboxService.markRead');
+    if (checked instanceof TypeError) return Promise.reject(checked);
+    return this.#store.markRead(recipient, checked);
   }
 
   /**
@@ -124,13 +129,15 @@ export class NotificationInboxService implements INotificationInbox {
    * @param recipient - Whose notifications
    * @param ids - The notification ids
    * @returns How many were deleted
-   * @throws {TypeError} When `recipient` is not a non-empty string (the
-   *   promise rejects)
+   * @throws {TypeError} When `recipient` is not a non-empty string, or `ids`
+   *   is not a list of strings (the promise rejects)
    * @since 0.14.0
    */
   delete(recipient: string, ids: readonly string[]): Promise<number> {
     const refusal = recipientRefusal(recipient, 'NotificationInboxService.delete');
     if (refusal !== undefined) return Promise.reject(refusal);
-    return this.#store.delete(recipient, ids);
+    const checked = checkedIds(ids, 'NotificationInboxService.delete');
+    if (checked instanceof TypeError) return Promise.reject(checked);
+    return this.#store.delete(recipient, checked);
   }
 }

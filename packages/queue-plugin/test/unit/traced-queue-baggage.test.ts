@@ -82,6 +82,8 @@ function recordingQueue(): IQueue & {
       processors.set(name, processor as (job: IJob<unknown>) => void | Promise<void>);
     },
     addRecurring: () => Promise.resolve(),
+    removeRecurring: () => Promise.resolve(false),
+    listRecurring: () => Promise.resolve([]),
     getJob: () => Promise.resolve(null),
   } as unknown as IQueue & {
     added: Array<{ name: string; data: unknown; options?: { headers?: Record<string, string> } }>;

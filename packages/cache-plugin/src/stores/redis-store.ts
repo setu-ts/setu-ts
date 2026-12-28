@@ -20,6 +20,7 @@ import type { ConnectionErrorReporter } from '@setu-ts/common';
 import { CacheClosedError, CacheStoreUnavailableError } from '../errors.ts';
 import type { CacheStore } from './cache-store.ts';
 import type { IRedisClient } from '../interfaces/index.ts';
+import { checks, requiredText } from '../utils/option-checks.ts';
 import { classifyTtl } from '../utils/ttl.ts';
 
 /**
@@ -68,7 +69,7 @@ const MAX_REDIS_COMMAND_TIMEOUT_MS = 2_147_483_647;
  * @throws {RangeError} If the value is not a number from `0` to `2147483647`
  */
 export function resolveCommandTimeoutMs(value: number | undefined): number {
-  const resolved = value ?? DEFAULT_REDIS_COMMAND_TIMEOUT_MS;
+  const resolved = value === undefined ? DEFAULT_REDIS_COMMAND_TIMEOUT_MS : value;
   if (
     typeof resolved !== 'number' ||
     !Number.isFinite(resolved) ||
@@ -134,6 +135,37 @@ export function validateClient(client: unknown): client is IRedisClient {
 }
 
 /**
+ * Checks what a Redis store is built from, for the plugin and the store itself.
+ *
+ * @param options - The options as given
+ * @returns The command bound in milliseconds; `0` for none
+ * @throws {TypeError} When the options are no object, or `url` is blank or no text
+ * @throws {RangeError} When `commandTimeoutMs` is out of its range
+ * @throws {Error} When the client lacks a method the store calls
+ * @internal
+ */
+export function checkRedisOptions(
+  options:
+    | {
+        readonly url?: string | undefined;
+        readonly client?: IRedisClient | undefined;
+        readonly commandTimeoutMs?: number | undefined;
+      }
+    | undefined,
+): number {
+  checks.object('options', options);
+  const commandTimeoutMs = resolveCommandTimeoutMs(options?.commandTimeoutMs);
+  checks.text('options.url', options?.url);
+  if (options?.client !== undefined && !validateClient(options.client)) {
+    throw new Error(
+      'Injected Redis client does not match the required structural shape ' +
+        '(needs: get, set, del, exists, scan, quit, ping)',
+    );
+  }
+  return commandTimeoutMs;
+}
+
+/**
  * Resolve the Redis client: prefer injected `options.client`, then lazy-load
  * ioredis from npm.
  *
@@ -157,12 +189,6 @@ async function resolveClient(
   onWatch: (watch: ConnectionWatch) => void,
 ): Promise<IRedisClient> {
   if (injectedClient !== undefined) {
-    if (!validateClient(injectedClient)) {
-      throw new Error(
-        'Injected Redis client does not match the required structural shape ' +
-          '(needs: get, set, del, exists, scan, quit, ping)',
-      );
-    }
     // Detached on disconnect: an injected client outlives this plugin.
     onWatch(watchConnection(injectedClient, reporter));
     return injectedClient;
@@ -220,8 +246,8 @@ export class RedisStore implements CacheStore {
       commandTimeoutMs?: number | undefined;
     },
   ) {
-    this.#commandTimeoutMs = resolveCommandTimeoutMs(options?.commandTimeoutMs);
-    this.#prefix = prefix;
+    this.#commandTimeoutMs = checkRedisOptions(options);
+    this.#prefix = requiredText('prefix', prefix);
     this.#url = options?.url ?? 'redis://localhost:6379';
     this.#injectedClient = options?.client;
     this.#reporter = options?.connectionErrorReporter;

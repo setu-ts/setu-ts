@@ -111,3 +111,26 @@ describe('attachPoolErrorListener', () => {
     }
   });
 });
+
+it('requires a warning callback before attaching pool listeners', () => {
+  const pool = new EventEmitter();
+  expect(() => attachPoolErrorListener({ $client: pool }, null as unknown as () => void)).toThrow(
+    /'warn'.*function/,
+  );
+  expect(pool.listenerCount('error')).toBe(0);
+});
+
+it('observes rejected warnings from idle and checked-out clients', async () => {
+  const pool = new EventEmitter();
+  const client = new EventEmitter();
+  const messages: string[] = [];
+  attachPoolErrorListener({ $client: pool }, (message) => {
+    messages.push(message);
+    return Promise.reject(new Error('logger failed'));
+  });
+  pool.emit('error', new Error('idle'));
+  pool.emit('acquire', client);
+  client.emit('error', new Error('checked out'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(messages).toHaveLength(2);
+});

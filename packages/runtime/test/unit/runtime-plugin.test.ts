@@ -462,7 +462,7 @@ describe('runtime-plugin | maxBodyBytes option domain', () => {
   for (const bad of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
     it(`refuses maxBodyBytes: ${String(bad)} by name`, () => {
       expect(() => RuntimePlugin({ platform: 'deno', maxBodyBytes: bad })).toThrow(
-        /maxBodyBytes must be a non-negative integer/,
+        /runtime: 'maxBodyBytes' must be a whole number at least 0/,
       );
     });
   }

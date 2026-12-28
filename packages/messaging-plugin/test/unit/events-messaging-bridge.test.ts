@@ -507,17 +507,8 @@ describe('EventsMessagingBridge', () => {
     expect(eventBus.getSubscriberCount('user.created')).toBe(1);
   });
 
-  it('empty event types array works', () => {
-    const { ctx } = createFakeContext();
-    const eventBus = new FakeEventBus();
-    const broker = new FakeMessageBroker();
-    ctx.services.register(CAPABILITIES.EVENTS, eventBus);
-    ctx.services.register(CAPABILITIES.MESSAGING, broker);
-
-    const plugin = EventsMessagingBridge({ eventTypes: [] });
-
-    // Should not throw
-    expect(() => plugin.register(ctx)).not.toThrow();
+  it('refuses an empty list of event types, which would forward nothing', () => {
+    expect(() => EventsMessagingBridge({ eventTypes: [] })).toThrow(RangeError);
   });
 
   it('topic mapping receives correct event type', async () => {

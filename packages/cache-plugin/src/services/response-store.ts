@@ -60,7 +60,7 @@ export interface Placement {
   readonly headers: Headers;
   /** The rights to write; each must still be current. */
   readonly tickets: readonly WriteTicket[];
-  /** The transaction the handler began in; see {@linkcode ResponseStore.followTransaction}. */
+  /** The transaction the request came in; see {@linkcode followTransaction}. */
   readonly transaction: FollowedTransaction | undefined;
 }
 
@@ -75,6 +75,22 @@ export interface Placed {
 /** Failure state of stores that are no `CacheService`, which keeps its own. */
 const attemptsByStore = new WeakMap<object, WriteAttempts>();
 
+/**
+ * Follows the transaction a request came in, for {@linkcode Placement.transaction}. Called before
+ * the first wait, because the transaction may end while a callback, the lookup or the handler runs.
+ *
+ * @param ctx - The request
+ * @param token - The token the cache is registered under
+ * @returns The transaction, or `undefined` when none is open or the cache follows none
+ */
+export function followTransaction(
+  ctx: IRequestContext,
+  token: string,
+): FollowedTransaction | undefined {
+  if (!ctx.services.has(token)) return undefined;
+  return cacheServiceInternals(ctx.services.get<ICacheStore>(token))?.followTransaction();
+}
+
 /** The responses in one cache, for one request. */
 export class ResponseStore {
   readonly #store: ICacheStore;
@@ -86,7 +102,6 @@ export class ResponseStore {
   readonly #write: (key: string, value: unknown, ttlSeconds: number) => Promise<void>;
   readonly #attempt: (work: () => Promise<unknown>) => Promise<boolean>;
   readonly #afterCommit: CacheServiceInternals['afterCommit'] | undefined;
-  readonly #followTransaction: CacheServiceInternals['followTransaction'] | undefined;
 
   /**
    * @param ctx - The request
@@ -107,7 +122,6 @@ export class ResponseStore {
       this.#write = internals.write;
       this.#attempt = internals.attempt;
       this.#afterCommit = internals.afterCommit;
-      this.#followTransaction = internals.followTransaction;
       return;
     }
     const attempts = attemptsByStore.get(store) ?? new WriteAttempts();
@@ -157,7 +171,7 @@ export class ResponseStore {
   /**
    * The key of the variant a request belongs to.
    *
-   * @returns The key, or `undefined` when a header value is too long to depend on
+   * @returns The key, or `undefined` when a name is not a valid header name or a value is too long
    */
   variantAt(key: string, variants: Variants, headers: Headers): Promise<string | undefined> {
     return variantKey(key, variants.generation, variants.names, headers, this.#runtime.subtle);
@@ -166,14 +180,6 @@ export class ResponseStore {
   /** Shares a run of the handler between equal requests; see {@linkcode shareLoad}. */
   share<T>(at: string, work: (ticket: WriteTicket) => Promise<T>): Promise<LoadOutcome<T>> {
     return shareLoad(this.#identity, `${this.#prefix}${at}`, work, this.#waiting);
-  }
-
-  /**
-   * Follows the transaction a handler is about to run in, for {@linkcode Placement.transaction}: a
-   * handler may end after it.
-   */
-  followTransaction(): FollowedTransaction | undefined {
-    return this.#followTransaction?.();
   }
 
   /** Runs work with the right to write a key, which a `delete` of the key ends. */

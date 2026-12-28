@@ -8,7 +8,11 @@
  * @module
  */
 
+import { callbackAnswers, optionChecks } from '@setu-ts/common/checks';
+import { validateIdempotencyHeaderName } from '../http/idempotency-key.ts';
 import type { ClientRequestContext, ClientRequestInterceptor } from '../http/contracts.ts';
+
+const checks = optionChecks('sdk');
 
 /**
  * Create a request interceptor that sets `Authorization: Bearer <token>`.
@@ -22,11 +26,16 @@ import type { ClientRequestContext, ClientRequestInterceptor } from '../http/con
  * @since 0.1.0
  */
 export function createBearerAuthInterceptor(
-  token: string | (() => Promise<string>),
+  token: string | (() => string | Promise<string>),
 ): ClientRequestInterceptor {
+  const provider =
+    typeof token === 'string'
+      ? checks.required.text('token', token)
+      : checks.required.func('token', token);
+  const answers = callbackAnswers('sdk', 'token');
   return async (ctx: ClientRequestContext) => {
     if (ctx.headers.has('authorization')) return;
-    const value = typeof token === 'function' ? await token() : token;
+    const value = typeof provider === 'function' ? answers.text(await provider()) : provider;
     ctx.headers.set('Authorization', `Bearer ${value}`);
   };
 }
@@ -43,12 +52,19 @@ export function createBearerAuthInterceptor(
  * @since 0.1.0
  */
 export function createApiKeyAuthInterceptor(
-  key: string | (() => Promise<string>),
+  key: string | (() => string | Promise<string>),
   headerName = 'X-API-Key',
 ): ClientRequestInterceptor {
+  const provider =
+    typeof key === 'string' ? checks.required.text('key', key) : checks.required.func('key', key);
+  const header = checks.required.text('headerName', headerName);
+  if (!validateIdempotencyHeaderName(header)) {
+    throw new TypeError("sdk: 'headerName' must be an HTTP token.");
+  }
+  const answers = callbackAnswers('sdk', 'key');
   return async (ctx: ClientRequestContext) => {
-    if (ctx.headers.has(headerName)) return;
-    const value = typeof key === 'function' ? await key() : key;
-    ctx.headers.set(headerName, value);
+    if (ctx.headers.has(header)) return;
+    const value = typeof provider === 'function' ? answers.text(await provider()) : provider;
+    ctx.headers.set(header, value);
   };
 }

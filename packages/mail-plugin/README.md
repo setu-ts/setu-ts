@@ -49,6 +49,8 @@ await mailer.sendTemplate('welcome', { to: 'ada@example.com', subject: 'Welcome'
 });
 ```
 
+A message needs at least one address in `to`.
+
 ## Attachments
 
 `attachments` takes in-memory files. `content` is a `Uint8Array`, or a string sent as UTF-8 text. A
@@ -85,12 +87,13 @@ await mailer.send({
 An array-valued `to`, `cc`, `bcc` or `attachments` with a missing entry (a sparse array) is refused
 with `TypeError: Mail <field> must be a list without holes` before any attachment is checked or the
 provider runs. A `to` that is neither a string nor an array is refused with
-`TypeError: Mail to must be a string or a list`, and a `cc` or `bcc` that is present but not an
-array with `TypeError: Mail <field> must be a list`. An entry of `to`, `cc` or `bcc` that is not a
-string (a `String` object, a nested array, a number) is refused with
-`TypeError: Mail <field> entries must be strings`. A `from` that is not a string once the default
-sender is applied is refused with `TypeError: Mail from must be a string`, and a `subject` that is
-present but not a string with `TypeError: Mail subject must be a string`. No refusal echoes the
+`TypeError: Mail to must be a string or a list; received <kind>`, and a `cc` or `bcc` that is
+present but not an array with `TypeError: Mail <field> must be a list; received <kind>`. An entry of
+`to`, `cc` or `bcc` that is not a string (a `String` object, a nested array, a number) is refused
+with `TypeError: Mail <field> entries must be strings; received <kind>`. A `from` that is not a
+string once the default sender is applied is refused with
+`TypeError: Mail from must be a string; received <kind>`, and a `subject` that is present but not a
+string with `TypeError: Mail subject must be a string; received <kind>`. No refusal echoes the
 value. Each list is read once, after the interceptors run, into a frozen copy, each attachment's
 fields are read once too, and the `from` that was checked is the one sent. The provider message is
 built from those reads. The `sending`, `sent` and provider-failure `failed` events carry one
@@ -131,8 +134,8 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   usually answer `504`.
 
 - `ses` takes `options.endpoint` (a private endpoint, or a local stand-in); without it the SDK
-  addresses AWS. Its readiness probe is SES v2 `GetAccount` and reads reachable when SES answers
-  below `500`.
+  addresses AWS. `options.accessKeyId` and `options.secretAccessKey` are given together. Its
+  readiness probe is SES v2 `GetAccount` and reads reachable when SES answers below `500`.
 - A SendGrid refusal's message carries SendGrid's own first error text after the status, for the
   log. For a status the table above answers `503` or `504`, that error is the thrown error's
   `cause`; any other refusal is thrown as it is and answers a masked `500`.
@@ -201,8 +204,8 @@ A template is one of two arms, and the two never mix in one template (a template
 `view` and `html` is a compile error).
 
 **String templates** render named `{{ variable }}` placeholders. The `html` body is
-**HTML-escaped**; a missing variable or an unknown template **throws** rather than rendering an
-empty string.
+**HTML-escaped**; a variable that is absent, `undefined` or `null`, or an unknown template,
+**throws** rather than rendering an empty string.
 
 **Component templates** (`{ view, text? }`) render through the view engine registered under
 `CAPABILITIES.VIEW` — a JSX component, an `html` tagged template, or a plain `(props) => string`

@@ -26,7 +26,7 @@ import { validateIngressOptionShape } from '../core/options.ts';
 export function idempotentIngress(
   options: IdempotentIngressOptions,
 ): RegistryFactory<IIngressBehavior> {
-  validateIngressOptionShape(options);
+  const checked = validateIngressOptionShape(options);
   return (services: IServiceRegistry): IIngressBehavior =>
-    services.get<IIdempotencyService>(CAPABILITIES.IDEMPOTENCY).behavior(options);
+    services.get<IIdempotencyService>(CAPABILITIES.IDEMPOTENCY).behavior(checked);
 }

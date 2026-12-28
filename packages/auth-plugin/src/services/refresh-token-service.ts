@@ -5,6 +5,7 @@
  */
 
 import type { IJwtService, IPrincipal, IRuntimeServices } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import type { RefreshPrincipal, SessionStamp } from '../interfaces/index.ts';
 import { digestSessionStamp } from '../sign-in/session-stamp.ts';
 import { constantTimeEquals } from '../mfa/totp-codes.ts';
@@ -536,12 +537,16 @@ export class RefreshTokenService {
       (typeof accessTokenJti !== 'string' || accessTokenJti === '')
     ) {
       return Promise.reject(
-        new TypeError('RefreshTokenService: a stored accessTokenJti must be a non-empty string'),
+        new TypeError(
+          `RefreshTokenService: a stored accessTokenJti must be a non-empty string; received ${describeValueKind(accessTokenJti)}`,
+        ),
       );
     }
     if (accessTokenExpiresAt !== undefined && !Number.isFinite(accessTokenExpiresAt)) {
       return Promise.reject(
-        new TypeError('RefreshTokenService: a stored accessTokenExpiresAt must be a finite number'),
+        new TypeError(
+          `RefreshTokenService: a stored accessTokenExpiresAt must be a finite number; received ${describeValueKind(accessTokenExpiresAt)}`,
+        ),
       );
     }
     if (accessTokenJti === undefined || accessTokenExpiresAt === undefined) {

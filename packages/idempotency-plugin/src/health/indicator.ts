@@ -8,9 +8,10 @@ import type {
   HealthCheckResult,
   HealthIndicatorFn,
   IIdempotencyStore,
+  ILogger,
   IRuntimeServices,
 } from '@setu-ts/common';
-import { createCachedProbe, resolveProbeTiming } from '@setu-ts/common';
+import { callbackAnswers, createCachedProbe, resolveProbeTiming } from '@setu-ts/common';
 
 /** The plugin's lifecycle state. */
 export type IdempotencyLifecycleState = 'pending' | 'connected' | 'closed';
@@ -25,6 +26,7 @@ export type IdempotencyLifecycleState = 'pending' | 'connected' | 'closed';
  * @param store - The store
  * @param runtime - The runtime services (for the probe clock/timers)
  * @param lifecycle - A thunk returning the current lifecycle state
+ * @param logger - Call-time logger, warned when the store answers with something other than a boolean
  * @returns The health indicator function
  * @since 0.9.0
  */
@@ -32,13 +34,15 @@ export function createIdempotencyIndicator(
   store: IIdempotencyStore,
   runtime: IRuntimeServices,
   lifecycle: () => IdempotencyLifecycleState,
+  logger?: () => ILogger | undefined,
 ): HealthIndicatorFn {
   const isHealthy = store.isHealthy;
+  const answers = callbackAnswers('idempotency-plugin', 'isHealthy', logger);
   const probe =
     isHealthy === undefined
       ? undefined
       : createCachedProbe({
-          probe: () => isHealthy.call(store),
+          probe: async () => answers.yesNo(await isHealthy.call(store), false),
           ttlMs: 5_000,
           timeoutMs: 2_000,
           ...resolveProbeTiming(runtime),

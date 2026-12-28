@@ -14,14 +14,30 @@ import type {
   IPluginContext,
   RuntimePlatform,
 } from '@setu-ts/common';
-import { CAPABILITIES, isPromiseLike, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, isPromiseLike, optionChecks, PLUGIN_PRIORITY } from '@setu-ts/common';
 
 import { createLocalDiagnosticsListenerFactory } from '../diagnostics/local-diagnostics-listener.ts';
 
-import { detectRuntime } from '../detector/runtime-detector.ts';
-import type { HttpAdapterOptions, Http2TlsOptions } from '../adapters/shared/adapter-options.ts';
+import {
+  readHttpAdapterFactories,
+  readHttp2,
+  readMaxBodyBytes,
+} from '../adapters/shared/adapter-options.ts';
+import type {
+  HttpAdapterFactories,
+  HttpAdapterOptions,
+  Http2TlsOptions,
+} from '../adapters/shared/adapter-options.ts';
+import {
+  createRuntimeServices,
+  readRuntimeAdapterFactories,
+} from '../adapters/shared/runtime-services-factory.ts';
 import type { RuntimeAdapterFactories } from '../adapters/shared/runtime-services-factory.ts';
-import { createRuntimeServices } from '../adapters/shared/runtime-services-factory.ts';
+import {
+  readPlatform,
+  readWorkerEnv,
+  readWorkerWaitUntil,
+} from '../adapters/shared/worker-options.ts';
 import { DenoHttpAdapter } from '../adapters/deno/deno-http-adapter.ts';
 import { NodeHttpAdapter } from '../adapters/node/node-http-adapter.ts';
 import { BunHttpAdapter } from '../adapters/bun/bun-http-adapter.ts';
@@ -173,15 +189,7 @@ export interface RuntimeOptions {
   http2?: true | Http2TlsOptions;
 }
 
-/**
- * Map of platform → HTTP adapter factory. Used internally for dependency injection.
- */
-export interface HttpAdapterFactories {
-  deno?: (options?: HttpAdapterOptions) => IHttpAdapter;
-  node?: (options?: HttpAdapterOptions) => IHttpAdapter;
-  bun?: (options?: HttpAdapterOptions) => IHttpAdapter;
-  'cloudflare-workers'?: (options?: HttpAdapterOptions) => IHttpAdapter;
-}
+export type { HttpAdapterFactories };
 
 // Each factory takes the adapter options the plugin resolved. The parameter is
 // optional, so an injected zero-argument fake — which is what every test in
@@ -200,48 +208,32 @@ const defaultHttpAdapters: HttpAdapterFactories = {
  * priority so its services are available to all other plugins during
  * registration.
  *
+ * Every option is read when the plugin is created, before an application
+ * exists, and a wrong value refuses it there.
+ *
  * @param options - Optional configuration
  * @returns The runtime plugin
+ * @throws {TypeError} When an option has the wrong type
+ * @throws {RangeError} When `maxBodyBytes` is not a whole number of bytes from 0
  * @throws {Error} If no HTTP adapter is available for the platform
  */
 export function RuntimePlugin(options?: RuntimeOptions): IPlugin {
-  const platform: RuntimePlatform = options?.platform ?? detectRuntime();
-  const runtimeAdapters = options?.adapters;
-  const httpAdapters = options?.httpAdapters ?? defaultHttpAdapters;
-  const workerEnv = options?.env;
-  const workerWaitUntil = options?.waitUntil;
-  const maxBodyBytes = options?.maxBodyBytes;
-  const http2 = options?.http2;
-
-  // Validated at FACTORY time, before an application exists: an
-  // out-of-domain cap is a configuration mistake, and `NaN` in particular
+  // Each option is read here, at FACTORY time, before an application exists,
+  // and the values read here are the ones `register()` uses.
+  optionChecks('runtime').object('options', options);
+  const platform: RuntimePlatform = readPlatform(options?.platform);
+  const runtimeAdapters = readRuntimeAdapterFactories(options?.adapters);
+  const httpAdapters = readHttpAdapterFactories(options?.httpAdapters) ?? defaultHttpAdapters;
+  const workerEnv = readWorkerEnv(options?.env);
+  const workerWaitUntil = readWorkerWaitUntil(options?.waitUntil);
+  // An out-of-domain cap is a configuration mistake, and `NaN` in particular
   // fails OPEN — `total + n > NaN` is always `false`, so the bound would
   // silently never fire. `Number()` of an unset env var is exactly `NaN`,
   // which is the likeliest way this value is supplied in a deployment.
   // `Infinity` is rejected too: omitting the option already means unbounded,
   // so there is one way to say it rather than two.
-  if (maxBodyBytes !== undefined && (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0)) {
-    throw new Error(
-      `RuntimePlugin: maxBodyBytes must be a non-negative integer, received ` +
-        `${String(maxBodyBytes)}. Omit the option for an unbounded body read; ` +
-        `note that 0 refuses every request carrying a body.`,
-    );
-  }
-
-  if (
-    http2 !== undefined &&
-    http2 !== true &&
-    (typeof http2.key !== 'string' ||
-      http2.key === '' ||
-      typeof http2.cert !== 'string' ||
-      http2.cert === '')
-  ) {
-    // The key itself is never echoed: this message can reach a log.
-    throw new TypeError(
-      'RuntimePlugin: http2 TLS options need a non-empty PEM `key` and `cert`; pass `true` ' +
-        'for cleartext HTTP/2.',
-    );
-  }
+  const maxBodyBytes = readMaxBodyBytes(options?.maxBodyBytes);
+  const http2 = readHttp2(options?.http2);
 
   // Bun's own server speaks no HTTP/2; `node:http2` does on Bun, trailers and
   // full duplex included (probed), so the Node adapter serves Bun while

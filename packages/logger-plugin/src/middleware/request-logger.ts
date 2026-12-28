@@ -17,10 +17,13 @@ import {
   createPathMatcher,
   ERROR_RESPONDER_STATE_KEY,
   fallbackErrorStatus,
+  optionChecks,
   upgradeIntentOf,
 } from '@setu-ts/common';
 
 import { NoopLogger } from '../loggers/noop-logger.ts';
+
+const checks = optionChecks('logger-plugin');
 
 /**
  * Options for {@linkcode createRequestLoggerMiddleware}.
@@ -59,13 +62,20 @@ const CLIENT_CLOSED_REQUEST = 499;
  * ```
  * @param options - Configuration
  * @returns The middleware function
+ * @throws {TypeError} When an option is not of its documented kind
  * @since 0.1.0
  */
 export function createRequestLoggerMiddleware(options?: RequestLoggerOptions): MiddlewareFunction {
-  const threshold = options?.slowRequestThreshold ?? DEFAULT_SLOW_THRESHOLD;
+  const config = checks.object('options', options);
+  const threshold =
+    checks.number('slowRequestThreshold', config?.slowRequestThreshold, { min: 0 }) ??
+    DEFAULT_SLOW_THRESHOLD;
   // Partitioned once at registration. All-string lists keep the `Set.has`
   // lookup this middleware performed inline before M90a.
-  const isExcluded = createPathMatcher(options?.excludePaths ?? []);
+  const isExcluded = createPathMatcher(
+    checks.pathPatterns('excludePaths', config?.excludePaths) ?? [],
+    'excludePaths',
+  );
 
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     const path = ctx.request.path;

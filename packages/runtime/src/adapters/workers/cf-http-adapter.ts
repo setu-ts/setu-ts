@@ -24,6 +24,7 @@ import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
+import { readAdapterOptions, readListenArgs } from '../shared/adapter-options.ts';
 import type { HttpAdapterOptions } from '../shared/adapter-options.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
@@ -212,11 +213,8 @@ export class CloudflareWorkersHttpAdapter implements IHttpAdapter {
   #handle: CloudflareWorkersServerHandle;
 
   constructor(wsHost?: CloudflareWebSocketHost, options?: HttpAdapterOptions) {
-    this.#handle = new CloudflareWorkersServerHandle(
-      wsHost,
-      options?.maxBodyBytes,
-      options?.reportError,
-    );
+    const read = readAdapterOptions(options);
+    this.#handle = new CloudflareWorkersServerHandle(wsHost, read.maxBodyBytes, read.reportError);
   }
 
   setHandler(handler: (request: IRequest) => IResponse | Promise<IResponse>): void {
@@ -235,7 +233,8 @@ export class CloudflareWorkersHttpAdapter implements IHttpAdapter {
     return this.#handle.createFetchHandler()(request);
   }
 
-  listen(_port: number, _hostname?: string): Promise<ServerHandle> {
+  listen(port: number, hostname?: string): Promise<ServerHandle> {
+    readListenArgs(port, hostname);
     throw new Error(
       'Cloudflare Workers has no listen(port) model — export default { fetch: app.fetch } instead',
     );

@@ -13,12 +13,14 @@ import type {
   MetricConfig,
   MetricOptions,
 } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { Counter } from '../metrics/counter.ts';
 import { Gauge } from '../metrics/gauge.ts';
 import { Histogram } from '../metrics/histogram.ts';
 import { Summary } from '../metrics/summary.ts';
 import { MetricsRegistry } from '../registry/metrics-registry.ts';
 import type { MetricSnapshot, MetricValue } from '../interfaces/index.ts';
+import { BUCKET_RANGE, checks, QUANTILE_RANGE } from '../metrics/option-checks.ts';
 import { renderPrometheus } from '../renderers/prometheus-renderer.ts';
 import { renderOpenMetrics } from '../renderers/openmetrics-renderer.ts';
 import { ExemplarStore, type ExemplarLookup } from '../services/exemplar-store.ts';
@@ -55,9 +57,18 @@ export class MetricsService implements IMetricsService {
   /** The exemplar store, built when {@linkcode enableExemplars} runs. */
   #exemplarStore: ExemplarLookup | undefined;
 
+  /**
+   * @param options - Default histogram buckets and summary quantiles
+   * @throws {TypeError} When a list or one of its entries is of the wrong kind
+   * @throws {RangeError} When a bucket is negative, or a quantile is outside 0–1
+   */
   constructor(options?: MetricsServiceOptions) {
-    this.#defaultBuckets = options?.defaultBuckets ?? DEFAULT_BUCKETS;
-    this.#defaultQuantiles = options?.defaultQuantiles ?? DEFAULT_QUANTILES;
+    const config = checks.object('options', options);
+    this.#defaultBuckets =
+      checks.numberList('defaultBuckets', config?.defaultBuckets, BUCKET_RANGE) ?? DEFAULT_BUCKETS;
+    this.#defaultQuantiles =
+      checks.numberList('defaultQuantiles', config?.defaultQuantiles, QUANTILE_RANGE) ??
+      DEFAULT_QUANTILES;
   }
 
   /**
@@ -264,8 +275,15 @@ export class MetricsService implements IMetricsService {
         // takes the service-configured defaultQuantiles (matching summary()).
         metric = this.#attach(new Summary(name, config, this.#defaultQuantiles, undefined));
         break;
-      default:
-        throw new Error(`Unknown metric type: ${config.type}`);
+      default: {
+        // A wrong type shows its kind rather than its contents; a string or a
+        // number still shows as itself.
+        const shownType =
+          typeof config.type === 'string' || typeof config.type === 'number'
+            ? String(config.type)
+            : describeValueKind(config.type);
+        throw new Error(`Unknown metric type: ${shownType}`);
+      }
     }
 
     this.#registry.insert(name, config, metric);

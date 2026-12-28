@@ -2,8 +2,10 @@
  * JwtResolver tests.
  */
 import { describe, expect, it } from 'vitest';
+import type { IRequest } from '@setu-ts/common';
 import { assertSome } from '../fixtures/option.ts';
 import { JwtResolver } from '../../src/resolvers/jwt-resolver.ts';
+import { attachRecordingLogger, createRecordingFakeLogger } from '../fixtures/fake-logger.ts';
 import { createFakeRequest } from '../fixtures/fake-request.ts';
 
 describe('jwt resolver', () => {
@@ -78,5 +80,38 @@ describe('jwt resolver', () => {
       createFakeRequest({ headers: { authorization: 'some-token' } }),
     );
     expect(!result.present).toBeTruthy();
+  });
+
+  it.each([
+    ['text', 'text'],
+    ['', 'an empty string'],
+    [5, 'a number'],
+    [true, 'a boolean'],
+    [[{ tenant_id: 'acme' }], 'a list'],
+  ])('a payload of %j names no tenant and is logged once', async (payload, kind) => {
+    const recording = createRecordingFakeLogger();
+    const resolver = new JwtResolver(
+      { decode: () => payload as never },
+      attachRecordingLogger(recording),
+    );
+    const request = createFakeRequest({ headers: { authorization: 'Bearer x.y.z' } });
+    expect((await resolver.resolve(request)).present).toBe(false);
+    expect((await resolver.resolve(request)).present).toBe(false);
+    expect(recording.warnCalls).toHaveLength(1);
+    expect(recording.warnCalls[0]).toContain(`as the payload`);
+    expect(recording.warnCalls[0]).toContain(`received ${kind}.`);
+  });
+
+  it('an empty Bearer token is not decoded', async () => {
+    let decoded = 0;
+    const resolver = new JwtResolver({
+      decode: () => {
+        decoded++;
+        return { tenant_id: 'acme' };
+      },
+    });
+    const request = { headers: { get: () => 'Bearer ' } } as unknown as IRequest;
+    expect((await resolver.resolve(request)).present).toBe(false);
+    expect(decoded).toBe(0);
   });
 });

@@ -58,8 +58,9 @@ function isShapedHttpError(error: unknown): error is Error {
  * @returns A store with the same optional methods and classified failures
  */
 export function withStoreFaults(store: ISessionStore): ISessionStore {
-  const isHealthy = store.isHealthy;
-  const close = store.close;
+  // `null` reads as left out: a store written in JavaScript may set it.
+  const isHealthy = store.isHealthy ?? undefined;
+  const close = store.close ?? undefined;
   return {
     async read(id) {
       try {

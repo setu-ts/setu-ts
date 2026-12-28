@@ -83,6 +83,20 @@ describe('JobExecutor.run', () => {
     expect(receivedJob!.attempts).toBe(1);
   });
 
+  it('retries a failure that has no readable text', async () => {
+    const runtime = new FakeRuntime();
+    let attempts = 0;
+    const handler: SchedulerJobHandler = () => {
+      attempts++;
+      if (attempts < 2) throw Object.create(null);
+    };
+    const retry: RetryOptions = { limit: 3, delay: 100, backoff: 'fixed' };
+    const promise = run('id1', 'job1', handler, undefined, retry, { runtime });
+    runtime.advance(1000);
+    await expect(promise).resolves.toBe('succeeded');
+    expect(attempts).toBe(2);
+  });
+
   it('retries on failure and succeeds', async () => {
     const runtime = new FakeRuntime();
     let attempts = 0;

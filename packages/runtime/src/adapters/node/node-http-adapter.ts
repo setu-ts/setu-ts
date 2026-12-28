@@ -37,6 +37,7 @@ import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
+import { readAdapterOptions, readListenArgs } from '../shared/adapter-options.ts';
 import type { HttpAdapterOptions, Http2TlsOptions } from '../shared/adapter-options.ts';
 import type { PEER_ADDRESS } from './node-peer.ts';
 import { peerAddressOf } from './node-peer.ts';
@@ -1092,9 +1093,10 @@ export class NodeHttpAdapter implements IHttpAdapter {
 
   constructor(host?: NodeServeHost, wsModule?: WsModuleLike, options?: HttpAdapterOptions) {
     this.#host = host ?? defaultNodeServeHost;
-    this.#handle = new NodeHttpServerHandle(wsModule, options);
-    this.#http2 = options?.http2;
-    this.#reportError = options?.reportError;
+    const read = readAdapterOptions(options);
+    this.#handle = new NodeHttpServerHandle(wsModule, read);
+    this.#http2 = read.http2;
+    this.#reportError = read.reportError;
   }
 
   setHandler(handler: (request: IRequest) => IResponse | Promise<IResponse>): void {
@@ -1110,11 +1112,12 @@ export class NodeHttpAdapter implements IHttpAdapter {
   }
 
   async listen(port: number, hostname?: string): Promise<ServerHandle> {
+    const { port: boundPort, hostname: bindHost } = readListenArgs(port, hostname);
     const fetchHandler = this.#handle.createFetchHandler();
     const server = await this.#host.serve({
       fetch: fetchHandler,
-      port,
-      ...(hostname !== undefined && { hostname }),
+      port: boundPort,
+      ...(bindHost === undefined ? {} : { hostname: bindHost }),
       ...(this.#http2 !== undefined && { http2: this.#http2 }),
       refusalHandler: createRefusalHandler(this.#reportError),
     });

@@ -43,7 +43,7 @@ export interface RawSseEvent {
 
 /** Configuration for {@linkcode createSseClient}. */
 export interface SseClientOptions<TEvents extends SseEventMap = SseEventMap> {
-  /** Absolute SSE endpoint URL. */
+  /** Absolute SSE endpoint URL. A browser page may also use an address relative to the page. */
   readonly url: string;
   /** Headers cloned into every initial and reconnect request. */
   readonly headers?: HeadersInit;
@@ -59,15 +59,15 @@ export interface SseClientOptions<TEvents extends SseEventMap = SseEventMap> {
    * Parses one raw SSE event. Defaults to `JSON.parse` and is typed against
    * the event map so applications can refine payloads by event name.
    */
-  readonly parse?: (event: RawSseEvent) => TEvents[keyof TEvents];
+  readonly parse?: (event: RawSseEvent) => TEvents[keyof TEvents] | Promise<TEvents[keyof TEvents]>;
   /** Receives every parsed data-bearing event in stream order. */
   readonly onEvent: (
     event: SseEvent<keyof TEvents & string, TEvents[keyof TEvents]>,
   ) => void | Promise<void>;
-  /** Receives recoverable transport or parse errors before a reconnect attempt. */
-  readonly onError?: (error: unknown) => void;
+  /** Receives recoverable transport, `parse` and `onEvent` errors before a reconnect attempt. */
+  readonly onError?: (error: unknown) => unknown | Promise<unknown>;
   /** Receives each state transition. */
-  readonly onStateChange?: (state: SseClientState) => void;
+  readonly onStateChange?: (state: SseClientState) => unknown | Promise<unknown>;
 }
 
 /** A running SSE client returned by {@linkcode createSseClient}. */

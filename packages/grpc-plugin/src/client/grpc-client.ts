@@ -12,6 +12,7 @@
 import {
   UNPROCESSED_HEADER,
   UNPROCESSED_SHUTDOWN,
+  describeValueKind,
   retryHintOf,
   traceHeaders,
   withDeadline,
@@ -256,7 +257,9 @@ const USERINFO_REFUSAL =
  */
 export function targetBase(target: string): string | undefined {
   if (typeof target !== 'string' || target === '') {
-    throw new TypeError('grpc client: target must be a URL or a service name');
+    throw new TypeError(
+      `grpc client: target must be a URL or a service name; received ${describeValueKind(target)}`,
+    );
   }
   // Credentials have no place in a target: connect-node would drop them, and
   // every error that names the target would carry them. Refused unechoed.

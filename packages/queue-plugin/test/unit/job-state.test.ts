@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IJob } from '@setu-ts/common';
+import { JobStateUnavailableError } from '@setu-ts/common';
 
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 import { RedisQueue } from '../../src/adapters/redis-queue.ts';
@@ -59,12 +60,15 @@ describe('job state records (plan M149 D2)', () => {
   it('keeps only bounded, identifier-shaped failure names', async () => {
     const valid = `lib.$${'x'.repeat(59)}`;
     const names = [valid, `${valid}x`, 'Failure with details', '1Error', 'Error\n', ''];
+    // The thrown name is the case's own, so one processor serves every case.
+    let thrownName = '';
+    service.process('resize', () =>
+      Promise.reject(Object.assign(new Error('failed'), { name: thrownName })),
+    );
     await service.connect();
     try {
       for (const [index, name] of names.entries()) {
-        service.process('resize', () =>
-          Promise.reject(Object.assign(new Error('failed'), { name })),
-        );
+        thrownName = name;
         const id = await service.add('resize', {}, { maxAttempts: 1 });
         await runtime.advanceMs(200);
         expect(await service.getJob('resize', id)).toMatchObject({
@@ -120,6 +124,32 @@ describe('job state records (plan M149 D2)', () => {
     await service.disconnect();
   });
 
+  it('refuses to read records once the queue has stopped, saying so', async () => {
+    service.process('resize', () => Promise.resolve());
+    await service.connect();
+    const id = await service.add('resize', {});
+    await runtime.advanceMs(200);
+    expect((await service.getJob('resize', id))!.state).toBe('completed');
+    await service.disconnect();
+    await expect(service.getJob('resize', id)).rejects.toThrow(/the queue has stopped/);
+  });
+
+  it('reads records before the start: the adapter store answers', async () => {
+    // A queue that was never started has no stopped store: the read answers
+    // the adapter's own record store, which keeps nothing here.
+    expect(await service.getJob('resize', 'never')).toBeNull();
+  });
+
+  it('still names the missing records with results: false, after the stop too', async () => {
+    const stopped = new QueueService(new MemoryQueue({ now: () => runtime.now() }), runtime, {
+      results: false,
+    });
+    await expect(stopped.getJob('resize', 'never')).rejects.toThrow(JobStateUnavailableError);
+    await stopped.connect();
+    await stopped.disconnect();
+    await expect(stopped.getJob('resize', 'never')).rejects.toThrow(JobStateUnavailableError);
+  });
+
   it('answers null for an id that was never enqueued', async () => {
     await adapter.connect();
     expect(await adapter.getJobRecord('resize', 'nope')).toBeNull();
@@ -138,7 +168,8 @@ describe('job state records (plan M149 D2)', () => {
     const progress: unknown[] = [];
     const errors: unknown[] = [];
     service.process('resize', async (job: IJob) => {
-      for (const value of [-1, 101, Number.NaN, 'half', [1, 2], { big: 'x'.repeat(5_000) }]) {
+      const big = { big: 'x'.repeat(5_000) };
+      for (const value of [-1, 101, Number.NaN, 'half', true, null, undefined, [1, 2], big]) {
         try {
           await job.updateProgress(value as never);
         } catch (error) {
@@ -152,7 +183,7 @@ describe('job state records (plan M149 D2)', () => {
     await service.connect();
     await service.add('resize', {});
     await runtime.advanceMs(200);
-    expect(errors).toHaveLength(6);
+    expect(errors).toHaveLength(9);
     for (const error of errors) expect(error).toBeInstanceOf(RangeError);
     await service.disconnect();
   });
@@ -242,15 +273,14 @@ describe('job state records (plan M149 D2)', () => {
       tag = 'instance';
     }
     const values: unknown[] = [12_345n, new Date('2026-01-01'), new Unserializable(), () => 'fn'];
-    service.process('resize', () => Promise.resolve(values[0]));
-    // One job per value shape, via four separate names sharing one processor
-    // is not possible (last wins), so run them sequentially through one name.
     await service.connect();
-    for (const [index] of values.entries()) {
-      service.process('resize', () => Promise.resolve(values[index]));
-      const id = await service.add('resize', {});
+    // One name per value: a job name holds one processor.
+    const names = values.map((_value, index) => `unround-${index}`);
+    for (const [index, name] of names.entries()) {
+      service.process(name, () => Promise.resolve(values[index]));
+      const id = await service.add(name, {});
       await runtime.advanceMs(200);
-      const record = await service.getJob('resize', id);
+      const record = await service.getJob(name, id);
       expect(record!.state, `value ${index}`).toBe('completed');
       expect(record!.result, `value ${index}`).toBeUndefined();
       expect(record!.failure, `value ${index}`).toEqual({

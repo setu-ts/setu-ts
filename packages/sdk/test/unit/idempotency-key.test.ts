@@ -91,7 +91,7 @@ describe('resolveClientIdempotencyOptions (M109b §3.8, §3.13)', () => {
     expect(resolved.generateKey()).toMatch(/^[0-9a-f]{32}$/);
   });
 
-  it('upper-cases the methods and keeps a custom header and minter', () => {
+  it('upper-cases the methods and keeps a custom header and minter', async () => {
     const resolved = resolveClientIdempotencyOptions({
       methods: ['post', 'delete'],
       header: 'X-Request-Id',
@@ -99,7 +99,7 @@ describe('resolveClientIdempotencyOptions (M109b §3.8, §3.13)', () => {
     });
     expect([...resolved.methods]).toEqual(['POST', 'DELETE']);
     expect(resolved.header).toBe('X-Request-Id');
-    expect(resolved.generateKey()).toBe('fixed-key');
+    expect(await resolved.generateKey()).toBe('fixed-key');
   });
 
   it('refuses a malformed options object', () => {

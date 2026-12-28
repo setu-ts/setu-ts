@@ -60,7 +60,7 @@ describe('page policy route registration', () => {
         RuntimePlugin(),
         ReactRouterPlugin({
           serverBuild: {},
-          pagePolicies: { typo: { middleware: [] } },
+          pagePolicies: { typo: { middleware: [(_ctx, next) => next()] } },
           loadRequestHandler: () => Promise.resolve(runtime),
         }),
       ],
@@ -457,7 +457,7 @@ describe('react-router-plugin', () => {
       readFile: (p: string) =>
         p.endsWith('/robots.txt')
           ? Promise.resolve(new TextEncoder().encode('User-agent: *'))
-          : Promise.reject(new Error('ENOENT')),
+          : Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
       stat: (p: string) =>
         p.endsWith('/robots.txt')
           ? Promise.resolve({
@@ -466,7 +466,7 @@ describe('react-router-plugin', () => {
               size: 13,
               mtime: new Date('2026-11-01T00:00:00Z'),
             })
-          : Promise.reject(new Error('ENOENT')),
+          : Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
     } as never;
 
     const plugin = ReactRouterPlugin({

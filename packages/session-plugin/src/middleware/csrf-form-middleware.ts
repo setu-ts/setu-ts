@@ -88,7 +88,7 @@ export function csrfFormMiddleware(options: CsrfFormOptions = {}): MiddlewareFun
 
     if (
       config.ignoreMethods.has(ctx.request.method.toUpperCase()) ||
-      applyCsrfExemption(ctx, config, options.exclude)
+      applyCsrfExemption(ctx, config, config.exclude)
     ) {
       await next();
       return;

@@ -8,6 +8,8 @@
  * @since 0.3.0
  */
 
+import { callbackAnswers, observeCallback } from '@setu-ts/common/checks';
+import { websocketOptions } from '../../interfaces/option-checks.ts';
 import type {
   GraphqlConnectionInfo,
   GraphqlOperationContext,
@@ -48,6 +50,7 @@ interface ConnectionState {
   acknowledged: boolean;
   /** Whether `connection_init` was received and accepted. */
   initialized: boolean;
+  closed: boolean;
   /**
    * Operations in flight or streaming, keyed by id.
    *
@@ -119,9 +122,36 @@ export function createWsHandlers(
   wsOptions: GraphqlWsTransportOptions,
   runtime: IRuntimeServices,
   apqResolver: IApqResolver | null = null,
-  logger?: { error: (msg: string, err?: unknown) => void },
+  logger?: { error: (msg: string, err?: unknown) => void; warn?: (msg: string) => void },
 ): WebSocketHandlers {
-  const connectionInitWaitMs = wsOptions.connectionInitWaitMs ?? 3000;
+  const { connectionInitWaitMs = 3000, heartbeatMs = 0, onConnect } = websocketOptions(wsOptions);
+  // One warning per handler set; a client can repeat a refused connection.
+  const answers = callbackAnswers('graphql-plugin', 'onConnect', () => ({
+    warn: (message) => logger?.warn?.(message),
+    debug: () => {},
+  }));
+  let lastWarning = -Infinity;
+  let suppressed = 0;
+  const warnConnectFailure = (error: unknown): void => {
+    if (logger?.warn === undefined) return;
+    const now = runtime.hrtime();
+    if (now - lastWarning < 60_000) {
+      suppressed++;
+      return;
+    }
+    lastWarning = now;
+    const omitted = suppressed;
+    suppressed = 0;
+    observeCallback(
+      () => {
+        const message = error instanceof Error ? error.message : 'Callback failed';
+        logger.warn?.(
+          `GraphQL onConnect failed: ${message}${omitted === 0 ? '' : ` (${omitted} omitted)`}`,
+        );
+      },
+      () => {},
+    );
+  };
 
   // A server fault from the subscribe phase, or a failed source release, is
   // reported once, to the plugin's logger or, when there is none, to the
@@ -147,8 +177,6 @@ export function createWsHandlers(
   const reportReleaseFailure = (error: unknown): void => {
     report('GraphQL WebSocket subscription release failed', error);
   };
-  const heartbeatMs = wsOptions.heartbeatMs ?? 0;
-  const onConnect = wsOptions.onConnect;
 
   return {
     onOpen: (conn: IWebSocketConnection, context: WebSocketConnectionContext) => {
@@ -169,6 +197,7 @@ export function createWsHandlers(
       const state: ConnectionState = {
         acknowledged: false,
         initialized: false,
+        closed: false,
         subscriptions: new Map(),
         initTimer: null,
         heartbeatTimer: null,
@@ -179,9 +208,9 @@ export function createWsHandlers(
 
       // Start init timeout
       state.initTimer = runtime.setTimeout(() => {
-        if (!state.initialized) {
-          conn.close(CLOSE_INIT_TIMEOUT, 'Connection initialisation timeout');
-        }
+        if (state.closed || !conn.isOpen) return;
+        state.closed = true;
+        conn.close(CLOSE_INIT_TIMEOUT, 'Connection initialisation timeout');
       }, connectionInitWaitMs);
 
       // Start heartbeat if configured
@@ -200,7 +229,7 @@ export function createWsHandlers(
 
     onMessage: async (conn: IWebSocketConnection, raw: string | Uint8Array) => {
       const state = conn.data.get('__wsState') as ConnectionState | undefined;
-      if (!state) {
+      if (!state || state.closed) {
         return;
       }
 
@@ -215,34 +244,45 @@ export function createWsHandlers(
       switch (frame.type) {
         case GQL_CONNECTION_INIT: {
           if (state.initialized) {
+            state.closed = true;
             conn.close(CLOSE_TOO_MANY_INITS, 'Too many init requests');
             return;
           }
 
           state.initialized = true;
-          if (state.initTimer) {
-            runtime.clearTimeout(state.initTimer);
-            state.initTimer = null;
-          }
-
           // Build connection info with payload
           state.connectionInfo = {
             ...state.connectionInfo,
             ...(frame.payload ? { connectionParams: frame.payload } : {}),
           };
 
-          // Run onConnect hook
-          if (onConnect) {
+          // Without a hook nothing is awaited: a client may send its first
+          // subscribe right behind the init, so the ack is sent in this turn.
+          let accepted = true;
+          if (onConnect !== undefined) {
+            let answer: unknown;
+            let failure: { readonly error: unknown } | undefined;
             try {
-              const result = await onConnect(state.connectionInfo);
-              if (result === false) {
-                conn.close(CLOSE_FORBIDDEN, 'Forbidden');
-                return;
-              }
-            } catch (err) {
-              conn.close(CLOSE_FORBIDDEN, err instanceof Error ? err.message : 'Forbidden');
-              return;
+              answer = await onConnect(state.connectionInfo);
+            } catch (error) {
+              failure = { error };
             }
+            if (state.closed || !conn.isOpen) return;
+            if (failure === undefined) {
+              accepted = answers.yesNo(answer, false, true);
+            } else {
+              warnConnectFailure(failure.error);
+              accepted = false;
+            }
+          }
+          if (state.initTimer !== null) {
+            runtime.clearTimeout(state.initTimer);
+            state.initTimer = null;
+          }
+          if (!accepted) {
+            state.closed = true;
+            conn.close(CLOSE_FORBIDDEN, 'Forbidden');
+            return;
           }
 
           conn.send(encodeFrame({ type: GQL_CONNECTION_ACK }));
@@ -461,7 +501,8 @@ export function createWsHandlers(
       // resources (DB watch / timer / event listener) are freed.
       const state = conn.data.get('__wsState') as ConnectionState | undefined;
       if (state) {
-        if (state.initTimer) {
+        state.closed = true;
+        if (state.initTimer !== null) {
           runtime.clearTimeout(state.initTimer);
           state.initTimer = null;
         }

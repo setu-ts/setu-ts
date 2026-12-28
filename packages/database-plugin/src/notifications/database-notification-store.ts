@@ -57,6 +57,7 @@ import {
   CAPABILITIES,
   createCapabilityToken,
   decodeCursor,
+  describeValueKind,
   encodeCursor,
   keysetPredicate,
   SerializationConflictError,
@@ -165,7 +166,7 @@ function resolveListLimit(limit: number | undefined): number {
   if (limit === undefined) return DEFAULT_LIST_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) {
     throw new RangeError(
-      `Notification list limit must be a whole number from 1 to ${MAX_LIST_LIMIT}`,
+      `Notification list limit must be a whole number from 1 to ${MAX_LIST_LIMIT}; received ${describeValueKind(limit)}`,
     );
   }
   return limit;
@@ -187,7 +188,7 @@ function resolveListLimit(limit: number | undefined): number {
 function recipientRefusal(recipient: unknown, method: string): TypeError | undefined {
   if (typeof recipient !== 'string' || recipient === '') {
     return new TypeError(
-      `DatabaseNotificationStore.${method}: recipient must be a non-empty string`,
+      `DatabaseNotificationStore.${method}: recipient must be a non-empty string; received ${describeValueKind(recipient)}`,
     );
   }
   if (recipient.isWellFormed()) return undefined;

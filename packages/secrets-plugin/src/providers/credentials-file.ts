@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { checks } from './options.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { CredentialsFileError, ReadOnlySecretProviderError } from '../errors.ts';
 import type { CredentialsFileOptions, SecretProvider } from '../interfaces/index.ts';
@@ -29,27 +30,27 @@ export interface CredentialsFileDeps {
  */
 export function validateCredentialsFileOptions(
   options: CredentialsFileOptions | undefined,
-): asserts options is CredentialsFileOptions {
-  const has = (value: unknown): boolean => typeof value === 'string' && value !== '';
-  if (typeof options !== 'object' || options === null) {
+): CredentialsFileOptions {
+  const checked = checks.required.object('options.credentialsFile', options);
+  const path = checks.text('options.credentialsFile.path', checked.path);
+  // The file content can end with a newline.
+  const contents = checked.contents;
+  if (contents !== undefined && (typeof contents !== 'string' || !/\S/u.test(contents))) {
     throw new TypeError(
-      "SecretsPlugin: provider 'credentials-file' needs options.credentialsFile with a path or contents.",
+      'secrets-plugin: options.credentialsFile.contents must contain non-blank text.',
     );
   }
-  if (
-    has(options.path) === has(options.contents) ||
-    (options.path !== undefined && !has(options.path)) ||
-    (options.contents !== undefined && !has(options.contents))
-  ) {
+  if ((path === undefined) === (contents === undefined)) {
     throw new TypeError(
       'SecretsPlugin: options.credentialsFile takes exactly one of path and contents.',
     );
   }
-  if (options.keyName !== undefined && !has(options.keyName)) {
-    throw new TypeError(
-      'SecretsPlugin: options.credentialsFile.keyName must be a non-empty string.',
-    );
-  }
+  const keyName = checks.text('options.credentialsFile.keyName', checked.keyName);
+  return {
+    ...(path === undefined ? {} : { path }),
+    ...(contents === undefined ? {} : { contents }),
+    ...(keyName === undefined ? {} : { keyName }),
+  };
 }
 
 /**
@@ -69,8 +70,7 @@ export class CredentialsFileProvider implements SecretProvider {
    * @param deps - The environment, file system and Web Crypto
    */
   constructor(options: CredentialsFileOptions, deps: CredentialsFileDeps) {
-    validateCredentialsFileOptions(options);
-    this.#options = options;
+    this.#options = validateCredentialsFileOptions(options);
     this.#deps = deps;
   }
 
@@ -102,6 +102,7 @@ export class CredentialsFileProvider implements SecretProvider {
           error.reason,
           // A function, so a `$&` or `$'` in the file name is inserted literally.
           error.message.replace('credentials file:', () => `credentials file ${where}:`),
+          { cause: error },
         );
       }
       throw error;
@@ -131,13 +132,14 @@ export class CredentialsFileProvider implements SecretProvider {
 
   /**
    * @param name - The credential's name
-   * @returns Its value, or `null` when the file holds none (or before `connect`)
+   * @returns Its value, or `null` when the file holds none
+   * @throws {Error} If the file is not open
    */
   get(name: string): Promise<string | null> {
     const values = this.#values;
-    return Promise.resolve(
-      values !== undefined && Object.hasOwn(values, name) ? (values[name] as string) : null,
-    );
+    if (values === undefined)
+      return Promise.reject(new Error('CredentialsFileProvider requires an open file.'));
+    return Promise.resolve(Object.hasOwn(values, name) ? (values[name] as string) : null);
   }
 
   /**
@@ -164,6 +166,7 @@ export class CredentialsFileProvider implements SecretProvider {
       throw new CredentialsFileError(
         'file',
         `credentials file ${where}: it cannot be read (${error instanceof Error ? error.name : 'unknown error'}).`,
+        { cause: error },
       );
     }
   }

@@ -15,14 +15,13 @@ import type {
   RetryOptions,
   ScheduledJob,
   SchedulerJobHandler,
+  TimerHandle,
 } from '@setu-ts/common';
-import { composeBehaviorChain } from '@setu-ts/common';
+import { composeBehaviorChain, isAbortRejection, JobTimeoutError } from '@setu-ts/common';
+import { SchedulerShutdownError } from '../errors.ts';
 import { computeBackoffMs } from '../retry/retry-handler.ts';
 import { sleepUntil } from '../timers/bounded-timer.ts';
-import type {
-  SchedulerAttemptObserver,
-  SchedulerAttemptSettle,
-} from '../diagnostics/scheduler-observations.ts';
+import type { SchedulerAttemptObserver } from '../diagnostics/scheduler-observations.ts';
 
 /**
  * The handlers {@linkcode withIngressBehaviors} returned (M98k). Such a
@@ -41,7 +40,7 @@ const CHAIN_WRAPPED = new WeakSet<object>();
  * attempt. Only an observed dispatch registers one, so an unobserved
  * dispatch pays one `WeakMap.get` and no allocation.
  */
-const ATTEMPT_BEGINS = new WeakMap<object, () => SchedulerAttemptSettle>();
+const ATTEMPT_BEGINS = new WeakMap<object, () => (succeeded: boolean, error?: unknown) => void>();
 
 /**
  * How a call site adopts the handler's result when UNOBSERVED. The observed
@@ -132,13 +131,13 @@ function invokeHandler<T>(
       try {
         result = handler(job);
       } catch (error) {
-        settle(false);
+        settle(false, error);
         throw error;
       }
       try {
         await result;
       } catch (error) {
-        settle(false);
+        settle(false, error);
         throw error;
       }
       settle(true);
@@ -155,7 +154,7 @@ function invokeHandler<T>(
     // A synchronous throw from the handler OR from `Promise.resolve` (a
     // native promise whose `constructor` read throws) — thrown on, exactly
     // as the unobserved terminal step throws it.
-    settle(false);
+    settle(false, error);
     throw error;
   }
   return Reflect.apply(Promise.prototype.then, adopted, [
@@ -166,7 +165,7 @@ function invokeHandler<T>(
       return value;
     },
     (error: unknown) => {
-      settle(false);
+      settle(false, error);
       throw error;
     },
   ]) as Promise<void>;
@@ -178,6 +177,14 @@ function invokeHandler<T>(
 interface RunOptions {
   runtime: IRuntimeServices;
   logger?: ILogger | undefined;
+  /** Reads the current logger. @since 0.15.0 */
+  getLogger?: (() => ILogger | undefined) | undefined;
+  /** Maximum duration of one attempt. @since 0.15.0 */
+  timeoutMs?: number | undefined;
+  /** Tracks the controller of the current attempt, if any. @since 0.15.0 */
+  onAttempt?: (controller: AbortController | undefined) => void;
+  /** Called when the time limit aborts the attempt. @since 0.15.0 */
+  onTimeout?: () => void;
   /** Stops future attempts and cancels backoff; an in-flight handler may settle. */
   signal?: AbortSignal;
   /**
@@ -192,7 +199,7 @@ interface RunOptions {
  * Internal fire result; exhausted retries still reject and are classified by the caller.
  * `not-started` means the signal came before the handler's first call.
  */
-export type RunOutcome = 'succeeded' | 'failed' | 'cancelled' | 'not-started';
+export type RunOutcome = 'succeeded' | 'failed' | 'cancelled' | 'not-started' | 'shutdown';
 
 /**
  * Runs a handler with retry and backoff.
@@ -203,8 +210,8 @@ export type RunOutcome = 'succeeded' | 'failed' | 'cancelled' | 'not-started';
  * @param data - Optional payload
  * @param retry - Optional retry configuration
  * @param options - Runtime and optional logger
- * @returns `succeeded`; `cancelled` when stopped before a final outcome; `not-started` when stopped
- *   before the first attempt
+ * @returns `succeeded`; `cancelled` when stopped before a final outcome; `shutdown` when the handler
+ *   ended because the scheduler is stopping; `not-started` when stopped before the first attempt
  * @throws The handler's error when retries are exhausted (the `failed` outcome)
  */
 export async function run<T = unknown>(
@@ -215,61 +222,125 @@ export async function run<T = unknown>(
   retry: RetryOptions | undefined,
   options: RunOptions,
 ): Promise<RunOutcome> {
-  const { runtime, logger, attempts, signal } = options;
+  const { runtime, attempts, signal, timeoutMs, onAttempt, onTimeout } = options;
+  const logger = options.getLogger ?? (() => options.logger);
   const limit = retry?.limit ?? 1;
   let attempt = 0;
 
   while (!signal?.aborted) {
     attempt++;
-    // N6 FIX: Remove the `?? undefined as T` pattern that defeats type safety.
-    // The `data` parameter is `T | undefined`, so `T` is inferred as `unknown | undefined`
-    // from the call site, and `data` passes through correctly.
+    const controller = new AbortController();
     const job: ScheduledJob<T> = {
       id: jobId,
       name: jobName,
-      data: data as T,
+      data: copyJobData(jobName, data) as T,
       attempts: attempt,
+      signal: controller.signal,
     };
 
-    // M98k: an attempt is one INVOCATION of the application's handler,
-    // begun and settled around that invocation by `invokeHandler` — inside
-    // the behaviour chain when one is configured, so a declined dispatch
-    // records none and a late or repeated `next()` records its own. The
-    // observer measures through the collector's guarded clock; the executor
-    // reads no clock, so a throwing clock can never fail or retry a handler
-    // that succeeded.
+    // An observed attempt starts at the application's handler, inside any behavior chain.
     if (attempts !== undefined) {
       const isRetry = attempt > 1;
-      ATTEMPT_BEGINS.set(job, () => attempts.begin(isRetry));
+      ATTEMPT_BEGINS.set(job, () => {
+        const settle = attempts.begin(isRetry);
+        return (succeeded, error) => {
+          const reason: unknown = job.signal.reason;
+          settle(
+            reason instanceof JobTimeoutError
+              ? false
+              : reason instanceof SchedulerShutdownError && isAbortRejection(error, reason)
+                ? null
+                : succeeded,
+          );
+        };
+      });
     }
+
+    let timer: TimerHandle | undefined;
+    const clearDeadline = (): void => {
+      if (timer !== undefined) runtime.clearTimeout(timer);
+    };
+    let timedOut: JobTimeoutError | undefined;
+    if (timeoutMs !== undefined) {
+      controller.signal.addEventListener('abort', clearDeadline, { once: true });
+      timer = runtime.setTimeout(() => {
+        if (controller.signal.aborted) return;
+        timedOut = new JobTimeoutError(jobName, timeoutMs);
+        controller.abort(timedOut);
+        onTimeout?.();
+      }, timeoutMs);
+    }
+
+    let failure: { error: unknown } | undefined;
+    onAttempt?.(controller);
     try {
       await (attempts === undefined || CHAIN_WRAPPED.has(handler)
         ? handler(job)
         : invokeHandler(handler, job, 'await'));
-      return 'succeeded';
     } catch (error) {
-      if (attempt < limit) {
-        if (signal?.aborted) {
-          logger?.warn(`Job '${jobName}' attempt ${attempt} failed and is not retried`, {
-            error: error instanceof Error ? error.message : String(error),
-            reason: 'the job or the scheduler was stopped',
-          });
-          return 'cancelled';
-        }
-        const backoffMs = retry !== undefined ? computeBackoffMs(attempt, retry) : 1000;
-        logger?.warn(`Job '${jobName}' attempt ${attempt} failed, retrying in ${backoffMs}ms`, {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        await sleepUntil(runtime, runtime.now() + backoffMs, signal);
-      } else {
-        logger?.error(`Job '${jobName}' failed after ${attempt} attempt(s)`, {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        throw error;
+      failure = { error };
+    } finally {
+      clearDeadline();
+      controller.signal.removeEventListener('abort', clearDeadline);
+      onAttempt?.(undefined);
+    }
+
+    if (timedOut !== undefined) {
+      logger()?.warn(`Job '${jobName}': handler ended after its time limit`);
+      failure = { error: timedOut };
+    } else if (failure === undefined) {
+      return 'succeeded';
+    } else {
+      const reason: unknown = job.signal.reason;
+      if (reason instanceof SchedulerShutdownError && isAbortRejection(failure.error, reason)) {
+        return 'shutdown';
       }
     }
+
+    const message = messageOf(failure.error);
+    if (attempt === limit) {
+      logger()?.error(`Job '${jobName}' failed after ${attempt} attempt(s)`, { error: message });
+      throw failure.error;
+    }
+    if (signal?.aborted) {
+      logger()?.warn(`Job '${jobName}' attempt ${attempt} failed and is not retried`, {
+        error: message,
+        reason: 'the job or the scheduler was stopped',
+      });
+      return 'cancelled';
+    }
+    const backoffMs = retry === undefined ? 1000 : computeBackoffMs(attempt, retry);
+    logger()?.warn(`Job '${jobName}' attempt ${attempt} failed, retrying in ${backoffMs}ms`, {
+      error: message,
+    });
+    await sleepUntil(runtime, runtime.hrtime() + backoffMs, signal, () => runtime.hrtime());
   }
   return attempt === 0 ? 'not-started' : 'cancelled';
+}
+
+/** The text a log line carries for what was thrown. It never throws, so no retry depends on it. */
+export function messageOf(error: unknown): string {
+  try {
+    return error instanceof Error ? error.message : String(error);
+  } catch {
+    return 'The thrown value could not be described.';
+  }
+}
+
+/**
+ * Copies job data without exposing copy errors.
+ * @param name - Job name
+ * @param data - Payload to copy
+ * @returns A new copy of the payload
+ * @since 0.15.0
+ */
+export function copyJobData<T>(name: string, data: T): T {
+  if (data === undefined) return data;
+  try {
+    return structuredClone(data);
+  } catch {
+    throw new TypeError(`Job '${name}': data must be structured-cloneable`);
+  }
 }
 
 /**

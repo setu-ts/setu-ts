@@ -6,8 +6,8 @@
  * health indicator reads them. A wrapper always validates caller options and
  * forwards optional framework header members. It tracks connect-resolved /
  * disconnect-run for `isReady`, and derives `reachability` from the public
- * `isHealthy?()` port member when the instance provides one — `true`/`false`
- * from it, `undefined` (reported as `reachable: 'unknown'`) when it does not
+ * `isHealthy?()` port member when the instance provides one — `true` only when it
+ * answers `true`, `undefined` (reported as `reachable: 'unknown'`) when it does not
  * (M70c: an application's custom broker that cannot probe is not known down).
  *
  * @module
@@ -22,12 +22,14 @@ import type {
 import type { ICustomMessageBroker } from '../interfaces/index.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import {
+  callbackAnswers,
   checkMessageHandler,
   checkMessageTopic,
   parseBatchSubscribeOptions,
   resolveProbeTiming,
   withDeadline,
 } from '@setu-ts/common';
+import { checkSubscribeOptions, readRequestTimeout } from '../options.ts';
 import { describeError, describeLogText } from './describe-error.ts';
 import {
   PUBLISH_REQUIRE_ROUTE,
@@ -35,6 +37,10 @@ import {
   routedPublishAvailable,
   validatePublishOptions,
 } from './publish-options.ts';
+import { stoppingSubscriptionError } from './subscription-registry.ts';
+
+/** The longest wait for the `disconnect()` of a custom broker that is not connected. */
+const UNCONNECTED_CLOSE_MS = 5_000;
 
 /**
  * Converts a public {@linkcode IMessageBroker} into a
@@ -43,7 +49,8 @@ import {
  * @param instance - The custom broker instance
  * @param warn - Optional warning sink: a missing header channel (once), and a
  *   `drain` that fails or passes its bound
- * @param runtime - Timer source for the `drain` bound; without it `drain` has none
+ * @param runtime - Timer source for the bounds of `drain`, and of a `disconnect` without a
+ *   connection; without it neither has one
  * @returns A MessageBrokerAdapter wrapping the instance
  * @since 0.14.1
  */
@@ -58,6 +65,7 @@ export function asBrokerAdapter(
     drainHandlers?: unknown;
   };
   let connected = false;
+  let stopping = false;
   let warned = false;
   let drained = false;
   const report = (message: string): void => {
@@ -67,6 +75,13 @@ export function asBrokerAdapter(
       /* Reporting cannot change the shutdown. */
     }
   };
+  const answersOf = (member: string): ReturnType<typeof callbackAnswers> =>
+    callbackAnswers('messaging-plugin', `instance.${member}`, () => ({
+      warn: report,
+      debug: () => {},
+    }));
+  const ready = answersOf('isReady');
+  const healthy = answersOf('isHealthy');
   const warnOnce = (): void => {
     if (warned) return;
     warned = true;
@@ -89,7 +104,8 @@ export function asBrokerAdapter(
     if (typeof probe !== 'function') {
       return undefined;
     }
-    return await (probe as () => Promise<boolean>).call(instance);
+    const answer: unknown = await (probe as () => Promise<boolean>).call(instance);
+    return answer === undefined ? undefined : healthy.yesNo(answer, false);
   };
 
   // Captured once and checked BEFORE the adapter is built: the member is
@@ -99,11 +115,23 @@ export function asBrokerAdapter(
   const subscribeBatch = instance.subscribeBatch;
   const adapter: MessageBrokerAdapter = {
     connect: async () => {
+      stopping = false;
+      drained = false;
       await instance.connect();
       connected = true;
     },
     disconnect: async () => {
-      await instance.disconnect();
+      const close = async (): Promise<void> => await instance.disconnect();
+      // Without a connection there is nothing to wait for, and the start that
+      // failed is reported only after this.
+      if (connected) await close();
+      else {
+        await withDeadline(close, {
+          timeoutMs: UNCONNECTED_CLOSE_MS,
+          onTimeout: () => new Error('Custom message broker did not disconnect in time'),
+          ...(runtime !== undefined ? { timing: resolveProbeTiming(runtime) } : {}),
+        });
+      }
       connected = false;
     },
     publish: async (topic, message, options) => {
@@ -129,11 +157,14 @@ export function asBrokerAdapter(
     subscribe: async (topic, handler, options) => {
       checkMessageTopic(topic);
       checkMessageHandler(handler);
+      checkSubscribeOptions(options);
+      if (stopping) throw stoppingSubscriptionError();
       return await instance.subscribe(topic, handler, options);
     },
     subscribeWithHeaders: (topic, handler, options) => adapter.subscribe(topic, handler, options),
     requestWithHeaders: async (topic, message, headers, options) => {
       checkMessageTopic(topic);
+      readRequestTimeout(options);
       if (instance.requestWithHeaders !== undefined)
         return await instance.requestWithHeaders(topic, message, headers, options);
       if (Object.keys(headers).length > 0) warnOnce();
@@ -143,6 +174,8 @@ export function asBrokerAdapter(
     respond: async (topic, handler, options) => {
       checkMessageTopic(topic);
       checkMessageHandler(handler);
+      checkSubscribeOptions(options);
+      if (stopping) throw stoppingSubscriptionError();
       return await instance.respond(topic, handler, options);
     },
     // A built-in broker passed as `instance` waits in both phases. An
@@ -150,6 +183,7 @@ export function asBrokerAdapter(
     // reports no count, so a wait that fails or passes the bound is reported
     // here and never holds up the stop.
     drainHandlers: async (phase, timeoutMs) => {
+      stopping = true;
       if (typeof candidate.drainHandlers === 'function') {
         return await (candidate.drainHandlers as MessageBrokerAdapter['drainHandlers']).call(
           instance,
@@ -159,6 +193,8 @@ export function asBrokerAdapter(
       }
       if (instance.drain === undefined || drained) return 0;
       drained = true;
+      const failed = (error: unknown): void =>
+        report(describeLogText(`Custom message broker did not drain: ${describeError(error)}`));
       try {
         const waiting = withDeadline(async () => await instance.drain?.(timeoutMs), {
           timeoutMs,
@@ -166,9 +202,9 @@ export function asBrokerAdapter(
           ...(runtime !== undefined ? { timing: resolveProbeTiming(runtime) } : {}),
         });
         if (timeoutMs > 0) await waiting;
-        else waiting.catch(() => {});
+        else waiting.catch(failed);
       } catch (error) {
-        report(describeLogText(`Custom message broker did not drain: ${describeError(error)}`));
+        failed(error);
       }
       return 0;
     },
@@ -177,7 +213,7 @@ export function asBrokerAdapter(
       // back to the tracked connect/disconnected flag for instances that lack
       // `isReady` (the original public contract).
       if (typeof candidate.isReady === 'function') {
-        return (candidate.isReady as () => boolean).call(instance);
+        return ready.yesNo((candidate.isReady as () => unknown).call(instance), false);
       }
       return connected;
     },
@@ -208,12 +244,14 @@ export function asBrokerAdapter(
       // other bounds on a second read.
       checkMessageTopic(topic);
       checkMessageHandler(handler);
+      checkSubscribeOptions(options);
       const bounds = parseBatchSubscribeOptions(options);
       const validated = Object.freeze({
         ...options,
         maxSize: bounds.maxSize,
         maxWaitMs: bounds.maxWaitMs,
       });
+      if (stopping) throw stoppingSubscriptionError();
       const forward = subscribeBatch<T>;
       return await forward.call(instance, topic, handler, validated);
     };

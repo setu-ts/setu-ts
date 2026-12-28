@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { attachResolvers } from '../../src/schema/attach-resolvers.ts';
+import { attachResolvers, readResolvers } from '../../src/schema/attach-resolvers.ts';
 import type { GraphqlRuntime } from '../../src/interfaces/graphql-runtime.ts';
 
 /** Shape of a custom scalar type produced by the fake runtime's buildSchema. */
@@ -117,6 +117,52 @@ describe('attachResolvers — scalar', () => {
     expect(scalar).not.toBeNull();
     const result = (scalar as unknown as ScalarLike).serialize();
     expect(result).toBe('custom-serialized');
+  });
+
+  it('attaches the functions of a scalar given as a class instance', () => {
+    const runtime = createFakeRuntime();
+    const schema = runtime.buildSchema('type Query { now: DateTime } scalar DateTime');
+    class DateScalar {
+      readonly name = 'DateTime';
+      readonly #zone = 'UTC';
+      serialize = () => `own ${this.#zone}`;
+      parseValue(): string {
+        return `inherited ${this.#zone}`;
+      }
+    }
+
+    attachResolvers(schema, readResolvers({ DateTime: new DateScalar() as never })!);
+
+    const scalar = schema.getType('DateTime') as unknown as ScalarLike;
+    expect(scalar.serialize()).toBe('own UTC');
+    expect(scalar.parseValue()).toBe('inherited UTC');
+    expect(scalar.parseLiteral()).toBeNull();
+    class Fields {
+      hello = () => 'x';
+      serialize = () => 'y';
+    }
+    expect(() => attachResolvers(schema, readResolvers({ Query: new Fields() as never })!)).toThrow(
+      'Resolvers for "Query" must be a plain object',
+    );
+    // A union has no fields, and its `__resolveType` was not read either.
+    const union = { getType: () => ({ resolveType: undefined }) };
+    expect(() =>
+      attachResolvers(union as never, readResolvers({ Any: new Fields() as never })!),
+    ).toThrow('Resolvers for "Any" must be a plain object');
+    const wrong = Object.assign(new DateScalar(), { serialize: 'text' });
+    expect(() => readResolvers({ DateTime: wrong as never })).toThrow(
+      'resolvers.DateTime.serialize',
+    );
+    // `{ subscribe }` belongs to a subscription field, not to a scalar.
+    const serialize = { subscribe: () => 'x' };
+    for (const given of [Object.assign(new DateScalar(), { serialize }), { serialize }]) {
+      expect(() => attachResolvers(schema, readResolvers({ DateTime: given as never })!)).toThrow(
+        'Resolver for "DateTime.serialize" must be a function',
+      );
+    }
+    expect(() => readResolvers({ DateTime: new (class {})() as never })).toThrow(
+      'resolvers.DateTime',
+    );
   });
 
   it('attaches parseValue method to scalar type', () => {

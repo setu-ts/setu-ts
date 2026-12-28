@@ -17,6 +17,7 @@ import type {
   SseMessage,
   TimerHandle,
 } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
 import { encodeSseComment, encodeSseMessage } from '../utils/sse-frame.ts';
 import { SSE_HWM_BYTES, SSE_MAX_BACKLOG_BYTES } from '../channels/channel-registry.ts';
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
@@ -27,6 +28,8 @@ import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
  * category is the only thing that reaches the collector.
  */
 type CloseCause = 'normal' | 'backpressure' | 'error';
+
+const checks = optionChecks('sse-plugin');
 
 /**
  * Implements {@linkcode IConn}.
@@ -46,6 +49,17 @@ export class SseConnection implements IConn {
   /** The `HandlerResult` obtained from `ctx.response.stream()` — set in constructor. */
   declare readonly result: HandlerResult;
 
+  /**
+   * @param ctx - The request the stream is written to
+   * @param runtime - Runtime services, for the id and the heartbeat timer
+   * @param heartbeatMs - Heartbeat interval: a whole number of milliseconds from
+   *   0 to 2147483647; left out or `0` creates no timer
+   * @param retryMs - Reconnect delay: a whole number of milliseconds from 0 to
+   *   2147483647; left out sends no `retry:` field
+   * @param onClosed - Called once, when the connection closes
+   * @throws {RangeError} When `heartbeatMs` or `retryMs` is outside its range;
+   *   refused before the stream is created or a header is set
+   */
   constructor(
     ctx: IRequestContext,
     runtime: IRuntimeServices,
@@ -53,6 +67,10 @@ export class SseConnection implements IConn {
     retryMs: number | undefined,
     onClosed: () => void,
   ) {
+    // The plugin's own rule, so a connection built directly refuses the
+    // intervals the plugin refuses.
+    const beat = checks.timerMs('heartbeatMs', heartbeatMs, { zero: true });
+    const retry = checks.timerMs('retryMs', retryMs, { zero: true });
     this.id = runtime.uuid();
     this.lastEventId = ctx.request.headers.get('last-event-id') ?? null;
     this.#onClosed = onClosed;
@@ -94,18 +112,18 @@ export class SseConnection implements IConn {
     // Abort-driven cleanup (§3.3) — fires on client disconnect.
     ctx.signal.addEventListener('abort', () => this.#cleanup(), { once: true });
 
-    // Heartbeat via runtime.setInterval (§3.4).
-    if (heartbeatMs !== undefined) {
+    // Heartbeat via runtime.setInterval (§3.4). `0` turns it off.
+    if (beat !== undefined && beat > 0) {
       this.#heartBeatHandle = runtime.setInterval(() => {
         if (this.#isOpen) {
           this.comment('heartbeat');
         }
-      }, heartbeatMs);
+      }, beat);
     }
 
     // Initial retry frame: enqueue raw `retry: <ms>\n\n` as the very first bytes.
-    if (retryMs !== undefined) {
-      this.#enqueue(() => `retry: ${retryMs}\n\n`);
+    if (retry !== undefined) {
+      this.#enqueue(() => `retry: ${retry}\n\n`);
     }
   }
 

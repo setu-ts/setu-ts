@@ -11,16 +11,25 @@
  * @since 0.9.0
  */
 import type {
+  ILogger,
   IRequestContext,
   MiddlewareFunction,
   NextFunction,
   PathPattern,
 } from '@setu-ts/common';
-import { createPathMatcher, parseCookie, replaceLocale } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  createPathMatcher,
+  describeValueKind,
+  isPromiseLike,
+  parseCookie,
+  replaceLocale,
+} from '@setu-ts/common';
 
 import { validateSupportedLocales } from '../catalogue/validate.ts';
 import { negotiateLocale, parseAcceptLanguage } from '../format/negotiate.ts';
 import type { LocaleMiddlewareOptions } from '../interfaces/index.ts';
+import { checks, readMiddlewareSettings } from '../options.ts';
 
 /**
  * The operational paths skipped by default: a probe carries no language
@@ -60,7 +69,7 @@ const DEFAULT_COOKIE = 'setu_locale';
  *
  * @param options - The supported locales and the resolution sources
  * @returns The middleware
- * @throws {TypeError | RangeError} If `supportedLocales` is invalid
+ * @throws {TypeError | RangeError} If `supportedLocales` or another option is invalid
  * @example
  * ```typescript
  * app.middleware.add(localeMiddleware({ supportedLocales: ['en', 'de'] }), { priority: 45 });
@@ -68,16 +77,39 @@ const DEFAULT_COOKIE = 'setu_locale';
  * @since 0.9.0
  */
 export function localeMiddleware(options: LocaleMiddlewareOptions): MiddlewareFunction {
-  const supported = validateSupportedLocales(options.supportedLocales);
+  const checked = checks.required.object('options', options);
+  const supported = validateSupportedLocales(checked.supportedLocales);
   const supportedSet: ReadonlySet<string> = new Set(supported);
   const defaultTag = supported[0];
-  const queryName = options.query === undefined ? DEFAULT_QUERY : options.query;
-  const cookieName = options.cookie === undefined ? DEFAULT_COOKIE : options.cookie;
-  const tenantLocale = options.tenantLocale;
-  const isExcluded = createPathMatcher(options.exclude ?? DEFAULT_EXCLUDED_PATHS);
+  const settings = readMiddlewareSettings(checked, '');
+  const queryName = settings.query === undefined ? DEFAULT_QUERY : settings.query;
+  const cookieName = settings.cookie === undefined ? DEFAULT_COOKIE : settings.cookie;
+  const tenantLocale = checks.func('tenantLocale', checked.tenantLocale);
+  const isExcluded = createPathMatcher(settings.exclude ?? DEFAULT_EXCLUDED_PATHS);
   const vary = cookieName === false ? 'Accept-Language' : 'Accept-Language, Cookie';
+  let tenantLocaleWarned = false;
 
-  const resolve = (ctx: IRequestContext): string => {
+  /** Matches a `tenantLocale` answer, warning once for any answer that is not a tag or none. */
+  function tenantMatch(ctx: IRequestContext, answer: unknown): string | undefined {
+    if (answer === undefined || answer === null) {
+      return undefined;
+    }
+    if (typeof answer === 'string' && answer.trim() !== '') {
+      return negotiateLocale([answer], supported);
+    }
+    if (!tenantLocaleWarned && ctx.services.has(CAPABILITIES.LOGGER)) {
+      tenantLocaleWarned = true;
+      ctx.services
+        .get<ILogger>(CAPABILITIES.LOGGER)
+        .warn(
+          `localization-plugin: 'tenantLocale' must return a non-blank string; ` +
+            `received ${describeValueKind(answer)}. Using the default locale.`,
+        );
+    }
+    return undefined;
+  }
+
+  const resolve = (ctx: IRequestContext): string | Promise<string> => {
     if (queryName !== false) {
       const value = ctx.query[queryName];
       const matched = value === undefined ? undefined : negotiateLocale([value], supported);
@@ -99,11 +131,11 @@ export function localeMiddleware(options: LocaleMiddlewareOptions): MiddlewareFu
     }
     const tenant = ctx.request.tenant;
     if (tenantLocale !== undefined && tenant !== undefined) {
-      const value = tenantLocale(tenant);
-      const matched = value === undefined ? undefined : negotiateLocale([value], supported);
-      if (matched !== undefined) {
-        return matched;
+      const answer = tenantLocale(tenant);
+      if (isPromiseLike(answer)) {
+        return Promise.resolve(answer).then((settled) => tenantMatch(ctx, settled) ?? defaultTag);
       }
+      return tenantMatch(ctx, answer) ?? defaultTag;
     }
     return defaultTag;
   };
@@ -114,7 +146,8 @@ export function localeMiddleware(options: LocaleMiddlewareOptions): MiddlewareFu
       return;
     }
     ctx.response.appendHeader('Vary', vary);
-    replaceLocale(ctx.request, resolve(ctx));
+    const pending = resolve(ctx);
+    replaceLocale(ctx.request, isPromiseLike(pending) ? await pending : pending);
     await next();
     const final = ctx.request.locale;
     // Only a supported tag is written: an application can `replaceLocale` any

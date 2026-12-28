@@ -16,7 +16,7 @@ import { agentRunPostgres } from '../../../database-plugin/test/fixtures/agent-r
 import { defineAgentRun } from '../../src/index.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 import { loadAi } from '../../src/runtime/ai-runtime.ts';
-import { resolveOptions } from '../../src/plugin/agent-runs-plugin.ts';
+import { resolveOptions } from '../../src/option-checks.ts';
 
 const h = await agentRunPostgres(
   process.env['AGENT_RUNS_PG_URL']!,

@@ -86,6 +86,26 @@ describe('disconnected cloud providers reject, never throw synchronously', () =>
   }
 });
 
+describe('getSignedUrl checks expiresIn on every provider that signs', () => {
+  it.each([
+    ['memory', () => new MemoryProvider(), 'of at least 1 second'],
+    ['s3', () => new S3Provider({ bucket: 'b' }), 'from 1 to 604800 seconds'],
+    ['gcs', () => new GcsProvider({ bucket: 'b' }), 'of at least 1 second'],
+    ['azure', () => new AzureBlobProvider({ containerName: 'c' }), 'of at least 1 second'],
+  ] as const)('%s', async (name, make, rule) => {
+    const refusal = new RangeError(`expiresIn must be a whole number ${rule}`);
+    for (const expiresIn of [undefined, null, 0, 1.5, NaN, Infinity, '60']) {
+      await expect(make().getSignedUrl('k', { expiresIn: expiresIn as number })).rejects.toThrow(
+        refusal,
+      );
+    }
+    // Only SigV4 limits how long a link may last.
+    const long = make().getSignedUrl('k', { expiresIn: 604_801 });
+    if (name === 's3') await expect(long).rejects.toThrow(refusal);
+    else await long.catch((error: Error) => expect(error).not.toBeInstanceOf(RangeError));
+  });
+});
+
 /**
  * Every `IStorage.getSignedUrl` answers through a promise — a provider that
  * CAN presign, one that cannot, and one that fabricates a synthetic URL.

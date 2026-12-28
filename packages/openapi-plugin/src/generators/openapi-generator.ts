@@ -7,6 +7,7 @@ import type {
 import {
   idempotencyMetadataOf,
   jsonSchemaOf,
+  observeCallback,
   responseMetadataOf,
   securityMetadataOf,
   uploadMetadataOf,
@@ -14,6 +15,7 @@ import {
 } from '@setu-ts/common';
 
 import { constrains, isObjectSchema, objectFieldsOf } from './object-fields.ts';
+import { checkGeneratorOptions } from './read-options.ts';
 import type { ObjectFields } from './object-fields.ts';
 import type { OpenApiSchemaObject } from '../transformers/zod-to-openapi.ts';
 import { isStructuralShape, ZodToOpenApi } from '../transformers/zod-to-openapi.ts';
@@ -806,8 +808,10 @@ export class OpenApiGenerator {
    *
    * @param options - Generator options
    * @throws {OpenApiDocumentOptionsError} If license keys conflict, tag names repeat, `errorSchema` is unknown, or `deriveSecurity.headerParameter` names a scheme without an API-key header
+   * @throws {TypeError} If an option has the wrong type
    */
   constructor(options: OpenApiGeneratorOptions) {
+    checkGeneratorOptions(options);
     validateDocumentMetadata(options);
     validateHeaderParameter('The document', options.securitySchemes, options.deriveSecurity);
     this.#options = {
@@ -911,7 +915,11 @@ export class OpenApiGenerator {
   #warn(message: string): void {
     if (this.#warnedMessages.has(message)) return;
     this.#warnedMessages.add(message);
-    this.#options.onWarning?.(message);
+    // A failing callback cannot stop the document from being built.
+    observeCallback(
+      () => this.#options.onWarning?.(message),
+      () => undefined,
+    );
   }
 
   /**

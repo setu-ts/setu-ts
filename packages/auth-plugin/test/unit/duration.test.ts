@@ -98,5 +98,11 @@ describe('parseDuration', () => {
     it('throws on invalid unit', () => {
       expect(() => parseDuration('1x')).toThrow('Invalid duration format');
     });
+
+    it('names the kind of a value that is no text', () => {
+      expect(() => parseDuration(Promise.resolve() as unknown as string)).toThrow(
+        'A duration must be text such as "30s", "5m", "1h" or "7d"; received a promise',
+      );
+    });
   });
 });

@@ -21,6 +21,16 @@ describe('createTraceContextInterceptor', () => {
     expect(second.headers.get('traceparent')).toBe(`00-${TRACE_ID}-${spanId}-01`);
   });
 
+  it('takes a function that carries a member, and refuses one that carries none', async () => {
+    const source = Object.assign((): void => {}, {
+      activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),
+    });
+    const ctx = { url: new URL('https://example.test'), headers: new Headers() };
+    await createTraceContextInterceptor(source)(ctx);
+    expect(ctx.headers.get('traceparent')).toBe(`00-${TRACE_ID}-${SPAN_ID}-01`);
+    expect(() => createTraceContextInterceptor((() => {}) as never)).toThrow("'source'");
+  });
+
   it('preserves a caller header', async () => {
     const interceptor = createTraceContextInterceptor({
       activeSpanContext: () => ({ traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: '01' }),
@@ -107,4 +117,23 @@ describe('caller-owned traceparent suppresses baggage', () => {
     );
     expect(ctx.headers.has('baggage')).toBe(false);
   });
+});
+
+it('calls span and baggage providers on their original object', async () => {
+  const calls: string[] = [];
+  class Source {
+    readonly #calls = calls;
+    activeSpanContext() {
+      this.#calls.push('span');
+      return { traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: '01' };
+    }
+    activeBaggage() {
+      this.#calls.push('baggage');
+      return { tenant: 'example' };
+    }
+  }
+  const context = { url: new URL('https://example.test'), headers: new Headers() };
+  await createTraceContextInterceptor(new Source())(context);
+  expect(calls).toEqual(['span', 'baggage']);
+  expect(context.headers.get('baggage')).toBe('tenant=example');
 });

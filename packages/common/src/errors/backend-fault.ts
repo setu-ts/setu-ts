@@ -37,6 +37,10 @@
  * window where a "not sent" decision built on driver events was false (M131a),
  * so a lost connection or an expired bound is never claimed to be "not applied".
  *
+ * node-redis's `destroy()` fails every command that is queued or waits for its
+ * reply with "Disconnects client", and does not say which of them were sent, so
+ * that text answers 504 as well.
+ *
  * node-postgres's lost-connection and timeout messages, and undici's socket and
  * timeout codes under `fetch failed`, joined the table in M135 (security audit
  * F2): a pgvector or Qdrant outage otherwise answered its first request with a
@@ -197,7 +201,7 @@ const DENO_REQUEST_LOST =
  *
  * A command timeout (`Command timed out`) and a lost connection (`ECONNRESET`,
  * `EPIPE`, `ETIMEDOUT`, `MaxRetriesPerRequestError`, "Connection is closed.",
- * "Socket closed unexpectedly") are outcome-unknown: each can follow a command
+ * "Socket closed unexpectedly", "Disconnects client") are outcome-unknown: each can follow a command
  * already written, or one a driver will still write. A refusal before sending
  * (the other connection-fault codes, ioredis's disabled offline queue, or a
  * client that is closed / offline / never connected) is unavailable.
@@ -229,7 +233,9 @@ function classify(entry: Record<string, unknown>): BackendFaultKind | undefined 
   if (name === 'Error' && DENO_REQUEST_LOST.test(message)) return 'outcome-unknown';
   if (
     name === 'Error' &&
-    (message === 'Connection is closed.' || message === 'Socket closed unexpectedly')
+    (message === 'Connection is closed.' ||
+      message === 'Socket closed unexpectedly' ||
+      message === 'Disconnects client')
   ) {
     return 'outcome-unknown';
   }

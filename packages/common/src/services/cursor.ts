@@ -6,8 +6,11 @@
  *
  * @module
  */
+import { optionChecks } from '../checks.ts';
 import { InvalidCursorError } from '../errors/invalid-cursor.ts';
 import type { FilterComparison, FilterExpression, OrderDirection } from './database.ts';
+
+const checks = optionChecks('common').required;
 
 /**
  * A value a keyset cursor carries for one sort or key field.
@@ -191,8 +194,21 @@ export function resolveKeysetSort(
   orderBy: Readonly<Record<string, OrderDirection>>,
   keyColumns: ReadonlyArray<string>,
 ): Record<string, OrderDirection> {
-  const resolved: Record<string, OrderDirection> = { ...orderBy };
-  for (const column of keyColumns) {
+  const columns = checks.textList('keyColumns', keyColumns);
+  return resolveSort(orderBy, columns);
+}
+
+function resolveSort(
+  orderBy: Readonly<Record<string, OrderDirection>>,
+  columns: readonly string[],
+): Record<string, OrderDirection> {
+  const resolved: Record<string, OrderDirection> = Object.fromEntries(
+    Object.entries(orderBy).map(([field, direction]) => [
+      field,
+      checks.oneOf('orderBy direction', direction, ['asc', 'desc']),
+    ]),
+  );
+  for (const column of columns) {
     if (resolved[column] === undefined) {
       resolved[column] = 'asc';
     }
@@ -254,12 +270,13 @@ export function keysetPredicate(
       'The portable keyset predicate requires string, number or Date cursor values.',
     );
   }
-  const entries = Object.entries(orderBy);
+  const columns = checks.textList('keyColumns', keyColumns);
+  const entries = Object.keys(orderBy);
   // The resolved sort comes from `resolveKeysetSort`, which every adapter also
   // uses for its ORDER BY — one definition, so the comparison and the sort
   // cannot drift about what "the next row" is.
   const sort: ReadonlyArray<[string, OrderDirection]> = Object.entries(
-    resolveKeysetSort(orderBy, keyColumns),
+    resolveSort(orderBy, columns),
   );
 
   // An orderBy field's value sits at its orderBy position in `orderedValues`;
@@ -267,9 +284,9 @@ export function keysetPredicate(
   // in `keyValues` — never `orderedValues[0]`, which may belong to a non-key
   // field.
   const valueOf = (field: string): string | number | Date => {
-    const orderByIndex = entries.findIndex(([name]) => name === field);
+    const orderByIndex = entries.indexOf(field);
     if (orderByIndex !== -1) return orderedValues[orderByIndex];
-    return keyValues[keyColumns.indexOf(field)];
+    return keyValues[columns.indexOf(field)];
   };
 
   // One leg per sort position: every earlier field pinned to its cursor value
@@ -397,8 +414,9 @@ export function assertCursorKinds(
     readonly exactTime?: (field: string, text: string) => boolean;
   },
 ): void {
+  const columns = checks.textList('keyColumns', keyColumns);
   const check = (field: string, value: CursorValue): void => {
-    const key = keyColumns.includes(field);
+    const key = columns.includes(field);
     const nullable = !key && options.nullable(field);
     if (value === null) {
       if (nullable) return;
@@ -419,7 +437,7 @@ export function assertCursorKinds(
     throw new InvalidCursorError('Cursor value kind is incompatible with its sort or key field.');
   };
   Object.keys(orderBy).forEach((field, index) => check(field, payload.orderedValues[index]));
-  payload.keyValues.forEach((value, index) => check(keyColumns[index % keyColumns.length], value));
+  payload.keyValues.forEach((value, index) => check(columns[index % columns.length], value));
 }
 
 /**
@@ -446,7 +464,9 @@ export function sortFingerprint(
   const pairs = Object.entries(orderBy)
     .map(([field, direction]) => `${field}:${direction}`)
     .join(',');
-  return scope === undefined ? pairs : JSON.stringify([scope.entity, scope.keyColumns, pairs]);
+  if (scope === undefined) return pairs;
+  const columns = checks.textList('keyColumns', scope.keyColumns);
+  return JSON.stringify([scope.entity, columns, pairs]);
 }
 
 /**
@@ -495,11 +515,13 @@ export function mintNextCursor(
   hasMore: boolean,
   cursorValue?: (row: Readonly<Record<string, unknown>>, field: string) => unknown,
 ): string | null {
-  if (!hasMore || pageRows.length === 0) return null;
+  const more = checks.boolean('hasMore', hasMore);
+  const columns = checks.textList('keyColumns', keyColumns);
+  if (!more || pageRows.length === 0) return null;
   const lastRow = pageRows[pageRows.length - 1];
   const read = (field: string): CursorValue => {
     const value = cursorValue === undefined ? lastRow[field] : cursorValue(lastRow, field);
-    const isKey = keyColumns.includes(field);
+    const isKey = columns.includes(field);
     if (typeof value === 'string') return value;
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value === 'boolean' && !isKey) return value;
@@ -519,7 +541,7 @@ export function mintNextCursor(
     );
   };
   const orderedValues = Object.keys(orderBy).map(read);
-  const keyValues = keyColumns.map(read);
+  const keyValues = columns.map(read);
   return encodeCursor({ orderedValues, keyValues, sortFingerprint: fingerprint });
 }
 

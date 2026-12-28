@@ -8,9 +8,13 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 import type { ILogger, IRedactionService, LogLevel, LogMetadata } from '@setu-ts/common';
 
+import { LOG_LEVELS } from './levels.ts';
 import { normalizeMetadata, UNSERIALIZABLE_METADATA } from './normalize-metadata.ts';
+
+const checks = optionChecks('logger-plugin');
 
 /**
  * Minimal structural shape of a Pino logger that this wrapper depends on.
@@ -136,17 +140,20 @@ export class PinoLogger implements ILogger {
    *
    * @param options - Configuration
    * @returns A new PinoLogger instance
+   * @throws {TypeError} When an option is not of its documented kind
    * @throws {Error} If Pino cannot be loaded from `pino` and no
    *   `pinoFactory` was injected.
    */
   static async create(options: PinoLoggerOptions = {}): Promise<PinoLogger> {
-    const level = options.level ?? 'info';
-    let factory = options.pinoFactory;
-    if (factory === undefined) {
-      factory = await PinoLogger.#loadPino();
-    }
-    const pino = PinoLogger.#buildPino(level, factory, options);
-    return new PinoLogger(level, pino, options.redaction);
+    const config = checks.required.object('options', options);
+    const level = checks.oneOf('level', config.level, LOG_LEVELS) ?? 'info';
+    const redact = checks.textList('redact', config.redact);
+    const bindings = checks.record('bindings', config.bindings);
+    const factory =
+      checks.func('pinoFactory', config.pinoFactory)?.bind(config) ??
+      (await PinoLogger.#loadPino());
+    const pino = PinoLogger.#buildPino(level, factory, redact, bindings, config.redaction);
+    return new PinoLogger(level, pino, config.redaction);
   }
 
   /** @inheritdoc */
@@ -197,27 +204,31 @@ export class PinoLogger implements ILogger {
    *
    * @param level - Minimum log level
    * @param factory - The Pino factory function
-   * @param options - Redaction paths and base bindings
+   * @param redact - Redaction paths, delegated to Pino's own redaction
+   * @param bindings - Base bindings merged into every entry
+   * @param redaction - Service applied before Pino
    * @returns A Pino logger instance
    */
   static #buildPino(
     level: LogLevel,
     factory: PinoFactory,
-    options?: PinoLoggerOptions,
+    redact: readonly string[] | undefined,
+    bindings: LogMetadata | undefined,
+    redaction: IRedactionService | undefined,
   ): PinoLoggerLike {
     const pinoOptions: {
       level: LogLevel;
       redact?: readonly string[];
       base?: Record<string, unknown>;
     } = { level };
-    if (options?.redact !== undefined) {
-      pinoOptions.redact = options.redact;
+    if (redact !== undefined) {
+      pinoOptions.redact = redact;
     }
-    if (options?.bindings !== undefined) {
+    if (bindings !== undefined) {
       // Normalize the base bindings too, so an Error supplied as a base binding
       // is preserved in every emitted record rather than flattened to {} (X2-5,
       // M70f re-review finding 1).
-      pinoOptions.base = normalizeBindings(options.bindings, options.redaction);
+      pinoOptions.base = normalizeBindings(bindings, redaction);
     }
     return factory(pinoOptions);
   }

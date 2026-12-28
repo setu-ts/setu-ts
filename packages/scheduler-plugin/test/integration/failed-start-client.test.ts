@@ -10,6 +10,7 @@ import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 
 import { nodeRedisFake } from '../../../common/test/fixtures/node-redis-fake.ts';
+import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 import { SchedulerPlugin } from '../../src/index.ts';
 
 it('closes the lock client and stops the jobs when a declared job is refused', async () => {
@@ -20,7 +21,7 @@ it('closes the lock client and stops the jobs when a declared job is refused', a
     plugins: [
       RuntimePlugin(),
       SchedulerPlugin({
-        distributedLock: { enabled: true, storage: 'redis', client },
+        distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'test:', client },
         jobs: [
           { trigger: 'delay', name: 'first', delayMs: 30, handler },
           { trigger: 'cron', name: 'second', expression: 'not a cron', handler },
@@ -50,7 +51,7 @@ it('closes the client of its factory at once when stopped while it still connect
       RuntimePlugin(),
       SchedulerPlugin({
         drainTimeoutMs: 20,
-        distributedLock: { enabled: true, storage: 'redis', client },
+        distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'test:', client },
         jobs: [{ trigger: 'delay', name: 'job', delayMs: 1, handler: () => {} }],
       }),
     ],
@@ -61,4 +62,31 @@ it('closes the client of its factory at once when stopped while it still connect
 
   expect(client.status).toBe('end');
   expect(raw.isOpen).toBe(false);
+});
+
+it('a failed declared delay claim closes the owned client and clears timers', async () => {
+  const runtime = new FakeRuntime();
+  const raw = nodeRedisFake();
+  raw.sendCommand.mockImplementation((argv) =>
+    argv[0] === 'SET' ? Promise.reject(new Error('Redis could not answer')) : Promise.resolve(0),
+  );
+  const client = fromNodeRedis(() => raw);
+  const handler = vi.fn();
+  const app = createApplication({
+    plugins: [
+      RuntimePlugin({ platform: 'deno', adapters: { deno: () => runtime } }),
+      SchedulerPlugin({
+        distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'test:', client },
+        jobs: [
+          { trigger: 'every', name: 'periodic', intervalMs: 1000, handler },
+          { trigger: 'delay', name: 'delayed', delayMs: 30, handler },
+        ],
+      }),
+    ],
+  });
+  await expect(app.start()).rejects.toThrow('delayed');
+  expect(client.status).toBe('end');
+  expect(raw.isOpen).toBe(false);
+  expect(runtime.getPendingTimerCount()).toBe(0);
+  expect(handler).not.toHaveBeenCalled();
 });

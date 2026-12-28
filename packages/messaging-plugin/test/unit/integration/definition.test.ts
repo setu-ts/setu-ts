@@ -75,6 +75,13 @@ describe('defineIntegrationEvent', () => {
     expect(() => defineIntegrationEvent({ ...VALID, type: '' })).toThrow(/"type"/);
   });
 
+  it('names the kind of a type that is no text', () => {
+    const late = Promise.resolve('orders.placed');
+    expect(() => defineIntegrationEvent({ ...VALID, type: late } as never)).toThrow(
+      'defineIntegrationEvent: "type" must be a non-empty string; received a promise',
+    );
+  });
+
   it('refuses an empty topic, naming the field', () => {
     expect(() => defineIntegrationEvent({ ...VALID, topic: '' })).toThrow(TypeError);
     expect(() => defineIntegrationEvent({ ...VALID, topic: '' })).toThrow(/"topic"/);

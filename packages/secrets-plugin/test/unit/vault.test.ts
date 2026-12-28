@@ -51,6 +51,20 @@ describe('HashiCorpVaultProvider', () => {
     expect(headers['X-Vault-Token']).toBe('tok');
   });
 
+  it.each(['s3cret-not-json', '"s3cret"', 'null'])(
+    'names the shape, not the text, of the body %j',
+    async (text) => {
+      const provider = new HashiCorpVaultProvider({
+        ...base,
+        http: fakeHttp(new Response(text), []),
+      });
+      await provider.connect();
+      await expect(provider.get('database/password')).rejects.toThrow(
+        new TypeError('Vault read must return a JSON object.'),
+      );
+    },
+  );
+
   it('uses a custom mount', async () => {
     const calls: Call[] = [];
     const provider = new HashiCorpVaultProvider({
@@ -63,7 +77,7 @@ describe('HashiCorpVaultProvider', () => {
     expect(calls[0].url).toBe('https://vault.example.com/v1/kv/data/a');
   });
 
-  it('returns null on 404 and on a missing value field', async () => {
+  it('returns null on 404 and requires a string value on success', async () => {
     const provider404 = new HashiCorpVaultProvider({
       ...base,
       http: fakeHttp(new Response(null, { status: 404 }), []),
@@ -76,7 +90,7 @@ describe('HashiCorpVaultProvider', () => {
       http: fakeHttp(jsonResponse({ data: { data: {} } }), []),
     });
     await providerNoField.connect();
-    expect(await providerNoField.get('x')).toBeNull();
+    await expect(providerNoField.get('x')).rejects.toThrow('Vault read must return a string value');
   });
 
   it('throws on a non-404 read error', async () => {
@@ -584,14 +598,14 @@ describe('HashiCorpVaultProvider secret path and body size (M101a security audit
     expect(await provider.get('exact')).toBe(value);
   });
 
-  it('reads a bodiless 200 as an empty body (a plain JSON error)', async () => {
+  it('reads a bodiless 200 as an empty body (a plain error)', async () => {
     const provider = new HashiCorpVaultProvider({
       ...base,
       http: () => Promise.resolve(new Response(null, { status: 200 })),
     });
     await provider.connect();
     const error = await provider.get('a').catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(SyntaxError);
+    expect(error).toEqual(new TypeError('Vault read must return a JSON object.'));
   });
 
   it('escapes control characters in a name it quotes', async () => {

@@ -40,6 +40,7 @@ import {
 } from '@setu-ts/common';
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkPubSubOptions, checkTransport } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError } from './describe-error.ts';
@@ -884,6 +885,8 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
   readonly #abandoned = new Set<DrainPhase>();
   /** How many `disconnect()` calls are running. */
   #disconnecting = 0;
+  /** How often this broker was disconnected: a connection still opening then is not kept. */
+  #generation = 0;
   #transport: IPubSubTransport | null = null;
   #ready = false;
   #rr: RequestReplyCore;
@@ -891,6 +894,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
   #probe: (() => Promise<boolean | undefined>) | null = null;
 
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: PubSubOptions) {
+    checkPubSubOptions(options);
     this.#retry = resolvePubSubRetry(options);
     this.#deadLetterTopic = options?.deadLetterTopic;
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
@@ -998,10 +1002,13 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
 
   async connect(): Promise<void> {
     if (this.#ready) return;
+    this.#registry.reopen();
+    const generation = this.#generation;
 
     assertNotCloudflareWorkers(this.#runtime, 'GCP Pub/Sub', '@google-cloud/pubsub');
 
     if (this.#injectedClient !== undefined) {
+      checkTransport(this.#injectedClient, 'publish');
       this.#transport = this.#injectedClient;
     } else {
       if (this.#projectId === '') {
@@ -1011,6 +1018,9 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
         );
       }
       const mod = await loadPubSubModule();
+      if (generation !== this.#generation) {
+        throw new Error('GcpPubSubBroker was disconnected while it was connecting');
+      }
       this.#transport = adaptPubSubModule(mod, {
         projectId: this.#projectId,
         credentials: this.#credentials,
@@ -1048,6 +1058,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
   }
 
   async disconnect(): Promise<void> {
+    this.#generation++;
     this.#disconnecting++;
     try {
       await this.#disconnect();
@@ -1096,6 +1107,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
 
   /** Waits for running deliveries when the application stops. @internal */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
     for (const stream of this.#streams) {
       if (stream.phase === phase) stream.stop(timeoutMs);
     }
@@ -1143,7 +1155,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
    * @throws {BackendUnavailableError} When Pub/Sub could not be reached and nothing was sent
    * @throws {BackendOutcomeUnknownError} When Pub/Sub was unavailable or did not answer; the
    *   message may be stored
-   * @throws {TypeError} When the topic is not a non-empty string or the message cannot be serialized
+   * @throws {TypeError} When the topic is not non-blank text or the message cannot be serialized
    * @since 0.1.0
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
@@ -1196,6 +1208,11 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
     }
   }
 
+  /**
+   * Subscribes to a topic.
+   *
+   * @throws {Error} When the application is stopping
+   */
   async subscribe<T>(
     topic: string,
     handler: MessageHandler<T>,
@@ -1366,6 +1383,7 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
    * @returns The subscription handle
    * @throws {RangeError} When the batch bounds are out of range
    * @throws {TypeError} When the topic or the handler is not valid
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1523,6 +1541,11 @@ export class GcpPubSubBroker implements MessageBrokerAdapter {
     return this.#rr.request<TRes>(topic, message, options, headers);
   }
 
+  /**
+   * Registers a responder whose result is returned to the requesting caller.
+   *
+   * @throws {Error} When the application is stopping
+   */
   async respond<TReq, TRes>(
     topic: string,
     handler: RequestHandler<TReq, TRes>,

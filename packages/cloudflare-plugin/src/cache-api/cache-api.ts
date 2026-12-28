@@ -10,6 +10,7 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 
 /**
  * The subset of the platform's `Cache` this package calls.
@@ -49,6 +50,23 @@ export interface ICacheApi {
    * @returns `true` when an entry was removed
    */
   delete(request: Request | string): Promise<boolean>;
+}
+
+/**
+ * Checks a cache handle the application gave.
+ *
+ * @param cache - The `cache` option
+ * @returns The handle, or `undefined` when none was given
+ * @throws {TypeError} When it is no object, or lacks `match`, `put` or `delete`
+ * @internal
+ */
+export function givenCacheApi(cache: ICacheApi | undefined): ICacheApi | undefined {
+  const checks = optionChecks('cloudflare-plugin');
+  if (checks.object('cache', cache) === undefined) return undefined;
+  for (const method of ['match', 'put', 'delete'] as const) {
+    checks.required.func(`cache.${method}`, cache?.[method]);
+  }
+  return cache;
 }
 
 /** The shape of the global scope this resolver probes. */

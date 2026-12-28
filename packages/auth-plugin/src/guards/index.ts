@@ -20,6 +20,8 @@ import type { RequireAuthOptions } from '../interfaces/index.ts';
 import { RETURN_TO_QUERY_PARAM, safeReturnTo } from '../sign-in/return-to.ts';
 import { isScopeToken } from '../resource-server/claims.ts';
 import { REQUIRED_SCOPES_STATE_KEY } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
+import { shown } from '../utils/options.ts';
 
 /**
  * Brand for a guard that requires an authenticated principal. Shared and
@@ -311,7 +313,7 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
   const credentials = options?.credentials === undefined ? 'any' : options.credentials;
   if (credentials !== 'any' && credentials !== 'cookie' && credentials !== 'header') {
     throw new AuthPluginConfigurationError(
-      "auth-plugin: requireAuth credentials must be 'any', 'cookie' or 'header'",
+      `auth-plugin: requireAuth credentials must be 'any', 'cookie' or 'header'; received ${describeValueKind(credentials)}`,
     );
   }
   const matchesCredential = (ctx: IRequestContext): boolean =>
@@ -352,8 +354,10 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
   };
   const delegation = options?.delegation === undefined ? 'allow' : options.delegation;
   if (!DELEGATION_MODES.has(delegation)) {
+    // Shown through the kind reader, so a value that cannot become text (a
+    // null-prototype object) still gets the plugin's own error.
     throw new AuthPluginConfigurationError(
-      `auth-plugin: requireAuth delegation must be 'allow', 'forbid' or 'require', got '${String(
+      `auth-plugin: requireAuth delegation must be 'allow', 'forbid' or 'require', got '${shown(
         delegation,
       )}'`,
     );
@@ -461,7 +465,7 @@ export function requireScopes(first: string, ...rest: string[]): MiddlewareFunct
   for (const scope of [first, ...rest]) {
     if (typeof scope !== 'string' || !isScopeToken(scope)) {
       throw new AuthPluginConfigurationError(
-        `auth-plugin: requireScopes scope '${String(scope)}' is not an RFC 6749 scope token`,
+        `auth-plugin: requireScopes scope '${shown(scope)}' is not an RFC 6749 scope token`,
       );
     }
     if (seen.has(scope)) {

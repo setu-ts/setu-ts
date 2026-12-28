@@ -22,7 +22,7 @@
  *
  * @typeParam T - The item type
  * @param items - The items to process
- * @param limit - Maximum simultaneous calls; values below 1 are treated as 1
+ * @param limit - Maximum simultaneous calls; values that do not reach 1 are treated as 1
  * @param fn - Invoked per item
  * @returns Resolves once every item has settled
  * @throws The first error thrown by any call, after every item has run
@@ -33,7 +33,7 @@ export async function runBounded<T>(
   limit: number,
   fn: (item: T) => Promise<void>,
 ): Promise<void> {
-  const width = Math.max(1, Math.floor(limit));
+  const width = limit >= 1 ? Math.floor(limit) : 1;
 
   // A shared cursor rather than fixed slices: a slow item must not idle a lane
   // while another lane still has work queued behind it.

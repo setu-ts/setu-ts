@@ -25,7 +25,9 @@ export interface ISecretManager {
    *
    * @param name - Secret name (provider-specific path syntax)
    * @returns The secret value
-   * @throws {Error} If the secret does not exist or access is denied
+   * Callers may use a fallback only when the secret does not exist.
+   * @throws {SecretNotFoundError} If the secret does not exist
+   * @throws {Error} For any other failure, including denied access
    */
   get(name: string): Promise<string>;
   /**

@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { readGcpOptions } from './options.ts';
 import type { DeadlineOptions } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { IGcpSecretsClient, SecretProvider } from '../interfaces/index.ts';
@@ -151,11 +152,10 @@ export function adaptGcpModule(
             callOptions,
           ),
         );
-        const data = res.payload?.data;
-        if (data === null || data === undefined) {
-          return null;
-        }
-        return typeof data === 'string' ? data : new TextDecoder().decode(data);
+        const data = res?.payload?.data;
+        if (typeof data === 'string') return data;
+        if (data instanceof Uint8Array) return new TextDecoder().decode(data);
+        throw new TypeError('Secret Manager read must return a string or bytes.');
       } catch (error) {
         if (isGcpNotFound(error)) {
           return null;
@@ -262,7 +262,7 @@ export class GcpSecretManagerProvider implements SecretProvider {
    * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
   constructor(options?: GcpSecretManagerProviderOptions) {
-    this.#options = options ?? {};
+    this.#options = readGcpOptions(options);
     this.#deadline = resolveSecretsDeadline(this.#options.requestTimeoutMs, this.#options.timing);
   }
 

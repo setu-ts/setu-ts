@@ -3,6 +3,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { callbackAnswers } from '@setu-ts/common/checks';
 import { GraphQLError } from 'graphql';
 import { withHttpStatusHint } from '@setu-ts/common';
 import { toInternalError } from '../../src/execution/executor.ts';
@@ -13,6 +14,7 @@ import {
   isExposable,
   statusHintOf,
   maskErrors,
+  formatMaskedErrors,
 } from '../../src/security/mask-errors.ts';
 
 describe('mask-errors', () => {
@@ -301,7 +303,7 @@ describe('mask-errors', () => {
       expect(masked.errors?.[0].message).toBe('Parse error');
     });
 
-    it('applies formatError after masking (B7)', () => {
+    it('applies formatError after masking', async () => {
       const error = new Error('Internal') as Error & {
         message: string;
         originalError?: Error;
@@ -316,21 +318,16 @@ describe('mask-errors', () => {
       };
 
       const traceId = 'trace-123';
-      const masked = maskErrors(result, {
-        maskInternalErrors: true,
-        logger: { error: () => {} },
-        formatError: (e) => ({
-          ...(e as { message: string; extensions?: { code?: string } }),
-          traceId,
-        }),
-      });
-
-      // B7: formatError is applied after masking
+      const masked = await formatMaskedErrors(
+        maskErrors(result, { maskInternalErrors: true, logger: { error: () => {} } }),
+        (e) => ({ ...e, traceId }),
+        callbackAnswers('graphql-plugin', 'formatError'),
+      );
       expect(masked.errors?.[0].message).toBe('Internal server error');
       expect((masked.errors?.[0] as { traceId?: string }).traceId).toBe(traceId);
     });
 
-    it('applies formatError to exposed errors (B7)', () => {
+    it('applies formatError to exposed errors', async () => {
       const exposableError = new GraphQLError('Parse error');
 
       const result = {
@@ -338,15 +335,41 @@ describe('mask-errors', () => {
         errors: [exposableError],
       };
 
-      const masked = maskErrors(result, {
-        maskInternalErrors: true,
-        formatError: (e) => ({ ...(e as { message: string }), customField: 'custom' }),
-      });
-
-      // B7: formatError is applied to exposed errors too
+      const masked = await formatMaskedErrors(
+        maskErrors(result, { maskInternalErrors: true }),
+        (e) => ({ ...e, customField: 'custom' }),
+        callbackAnswers('graphql-plugin', 'formatError'),
+      );
       expect(masked.errors?.[0].message).toBe('Parse error');
       expect((masked.errors?.[0] as { customField?: string }).customField).toBe('custom');
     });
+
+    it.each([true, false])(
+      'answers a fixed error when formatError fails, maskInternalErrors %s',
+      async (maskInternalErrors) => {
+        const cause = Object.assign(new Error('card 4111'), { path: ['pay'] });
+        const logged: unknown[] = [];
+        for (const format of [
+          () => Promise.reject(new Error('formatter failed')),
+          () => 'not an object',
+        ]) {
+          const formatted = await formatMaskedErrors(
+            maskErrors({ data: null, errors: [cause] }, { maskInternalErrors }),
+            format,
+            callbackAnswers('graphql-plugin', 'formatError'),
+            { error: (_message: string, error?: unknown) => void logged.push(error) } as never,
+          );
+          expect(formatted.errors).toEqual([
+            {
+              message: 'Internal server error',
+              extensions: { code: 'INTERNAL_SERVER_ERROR' },
+              path: ['pay'],
+            },
+          ]);
+        }
+        expect(logged).toHaveLength(2);
+      },
+    );
 
     it('does not mask when disabled', () => {
       const error = new Error('Internal') as Error & {
@@ -523,17 +546,15 @@ describe('maskErrors — caller errors', () => {
     });
   });
 
-  it('hands the mapped error to formatError', () => {
+  it('hands the mapped error to formatError', async () => {
     const seen: unknown[] = [];
-    maskErrors(
-      { errors: [located(hinted(404, 'No such order'))] },
-      {
-        maskInternalErrors: true,
-        formatError: (e) => {
-          seen.push(e);
-          return e;
-        },
+    await formatMaskedErrors(
+      maskErrors({ errors: [located(hinted(404, 'No such order'))] }, { maskInternalErrors: true }),
+      (e) => {
+        seen.push(e);
+        return e;
       },
+      callbackAnswers('graphql-plugin', 'formatError'),
     );
     expect(seen).toEqual([
       expect.objectContaining({ message: 'No such order', extensions: { code: 'NOT_FOUND' } }),

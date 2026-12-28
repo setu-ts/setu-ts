@@ -26,6 +26,7 @@ import type {
   TimerHandle,
 } from '@setu-ts/common';
 import { checkMessageTopic } from '@setu-ts/common';
+import { readRequestTimeout } from '../options.ts';
 import type { OpenInbox, ReplyInbox } from './inbox.ts';
 import { RemoteHandlerError, RequestTimeoutError } from '../errors.ts';
 import { describeError, describeLogText } from './describe-error.ts';
@@ -229,7 +230,8 @@ export class RequestReplyCore {
    * @param message - The request payload
    * @param options - Reply timeout behavior
    * @returns The reply payload
-   * @throws {TypeError} When the topic is not a non-empty string
+   * @throws {TypeError} When the topic is not non-blank text or `timeoutMs` is no number
+   * @throws {RangeError} When `timeoutMs` is not a whole number from 1 to 2147483647
    * @throws {RequestTimeoutError} When no reply arrives within `timeoutMs` of
    *   this call, which covers opening the reply inbox and publishing
    * @throws {Error} When `close()` runs before the reply arrives
@@ -244,7 +246,7 @@ export class RequestReplyCore {
     headers?: Readonly<Record<string, string>>,
   ): Promise<TRes> {
     checkMessageTopic(topic);
-    const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const timeoutMs = readRequestTimeout(options) ?? DEFAULT_TIMEOUT_MS;
     const expiresAt = this.#deps.now() + timeoutMs;
     let correlationId: string | undefined = undefined;
 

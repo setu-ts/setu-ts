@@ -12,6 +12,17 @@
  * @module
  */
 
+import { describeValueKind, optionChecks } from './checks.ts';
+
+const checks = optionChecks('common');
+
+/** Shows refused text and numbers as themselves, and every other value as its kind. */
+function shown(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number'
+    ? String(value)
+    : describeValueKind(value);
+}
+
 /**
  * Attributes controlling how a browser stores and returns a cookie.
  *
@@ -91,7 +102,7 @@ export function parseCookie(header: string | null | undefined): Record<string, s
  * @param value - Cookie value; percent-encoded on the way out
  * @param attrs - Attributes to emit; omitted fields emit no attribute
  * @returns The `Set-Cookie` header value
- * @throws {TypeError} If `name` is not a valid cookie name, or `maxAge` is not an integer
+ * @throws {TypeError} If the cookie name or an attribute is invalid
  * @example
  * ```typescript
  * serializeCookie('sid', 'abc', { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 3600 });
@@ -102,38 +113,70 @@ export function parseCookie(header: string | null | undefined): Record<string, s
 export function serializeCookie(name: string, value: string, attrs: CookieAttributes = {}): string {
   if (!COOKIE_NAME.test(name)) {
     throw new TypeError(
-      `Invalid cookie name '${name}': must be a non-empty RFC 6265 token ` +
+      `Invalid cookie name '${shown(name)}': must be a non-empty RFC 6265 token ` +
         '(no whitespace, control characters, or any of ()<>@,;:\\"/[]?={})',
     );
   }
 
+  const secure = checks.boolean('secure', attrs.secure);
+  const httpOnly = checks.boolean('httpOnly', attrs.httpOnly);
+  const sameSite = checks.oneOf('sameSite', attrs.sameSite, ['strict', 'lax', 'none']);
+  const domain = checks.text('domain', attrs.domain);
+  const path = checks.path('path', attrs.path);
+  const expires = attrs.expires;
+  const maxAge = attrs.maxAge;
+
+  if (domain !== undefined && /[;,\p{Cc}]/u.test(domain)) {
+    throw new TypeError(
+      "common: 'domain' must be text without delimiters or control characters; received a string. Supply a cookie domain.",
+    );
+  }
+  if (path?.includes(';')) {
+    throw new TypeError(
+      "common: 'path' must be a path without semicolons; received a string. Supply a cookie path.",
+    );
+  }
   const parts: string[] = [`${name}=${encodeURIComponent(value)}`];
 
-  if (attrs.maxAge !== undefined) {
-    if (!Number.isInteger(attrs.maxAge)) {
-      throw new TypeError(`Invalid cookie maxAge '${attrs.maxAge}': must be an integer`);
+  if (maxAge !== undefined) {
+    if (!Number.isInteger(maxAge)) {
+      throw new TypeError(`Invalid cookie maxAge '${shown(maxAge)}': must be an integer`);
     }
-    parts.push(`Max-Age=${attrs.maxAge}`);
+    parts.push(`Max-Age=${maxAge}`);
   }
-  if (attrs.expires !== undefined) {
-    parts.push(`Expires=${attrs.expires.toUTCString()}`);
+  if (expires !== undefined) {
+    // The Date intrinsic also accepts dates from another realm.
+    let formatted: string;
+    try {
+      formatted = Date.prototype.toUTCString.call(expires);
+    } catch {
+      throw new TypeError(
+        `common: 'expires' must be a valid Date; received ${describeValueKind(expires)}. Supply a valid Date object.`,
+      );
+    }
+    if (formatted === 'Invalid Date') {
+      throw new TypeError(
+        "common: 'expires' must be a valid Date; received an invalid date. Supply a valid Date object.",
+      );
+    }
+    parts.push(`Expires=${formatted}`);
   }
-  if (attrs.domain !== undefined) {
-    parts.push(`Domain=${attrs.domain}`);
+  if (domain !== undefined) {
+    parts.push(`Domain=${domain}`);
   }
-  if (attrs.path !== undefined) {
-    parts.push(`Path=${attrs.path}`);
+  if (path !== undefined) {
+    parts.push(`Path=${path}`);
   }
-  if (attrs.httpOnly === true) {
+  if (httpOnly === true) {
     parts.push('HttpOnly');
   }
   // SameSite=None without Secure is rejected by every modern browser, so the
   // attribute is forced rather than emitting a cookie that silently vanishes.
-  if (attrs.secure === true || attrs.sameSite === 'none') {
+  if (secure === true || sameSite === 'none') {
     parts.push('Secure');
   }
-  if (attrs.sameSite !== undefined) {
-    parts.push(`SameSite=${SAME_SITE_LABEL[attrs.sameSite]}`);
+  if (sameSite !== undefined) {
+    parts.push(`SameSite=${SAME_SITE_LABEL[sameSite]}`);
   }
 
   return parts.join('; ');

@@ -358,7 +358,7 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
 
   const spanProcessors: unknown[] = [];
   const mysql2 = pluginOptions.instrumentations?.mysql2;
-  if (mysql2 !== undefined) {
+  if (mysql2 !== undefined && mysql2 !== false) {
     const options = mysql2 === true ? undefined : mysql2;
     const injected = options?.instrumentation as
       { getConfig?(): Readonly<Record<string, unknown>> } | undefined;

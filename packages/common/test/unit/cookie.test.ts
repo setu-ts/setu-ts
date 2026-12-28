@@ -116,6 +116,10 @@ describe('serializeCookie', () => {
     for (const bad of ['', 'has space', 'semi;colon', 'paren()', 'comma,name', 'eq=name']) {
       expect(() => serializeCookie(bad, 'x')).toThrow(TypeError);
     }
+    // A value that is no text at all is named by its kind.
+    expect(() => serializeCookie(Promise.resolve('sid') as never, 'x')).toThrow(
+      /Invalid cookie name 'a promise'/,
+    );
   });
 
   it('accepts the full RFC 6265 token charset', () => {
@@ -125,5 +129,38 @@ describe('serializeCookie', () => {
   it('rejects a non-integer maxAge', () => {
     expect(() => serializeCookie('sid', 'x', { maxAge: 1.5 })).toThrow(TypeError);
     expect(() => serializeCookie('sid', 'x', { maxAge: Number.NaN })).toThrow(TypeError);
+  });
+});
+
+describe('serializeCookie attribute checks', () => {
+  it.each([
+    ['secure', 'true'],
+    ['httpOnly', 1],
+    ['sameSite', 's3cret-marker'],
+    ['path', 'relative'],
+    ['path', '/s3cret-marker;attribute'],
+    ['path', '/s3cret-marker\u0080/path'],
+    ['domain', ''],
+    ['domain', 's3cret-marker,domain'],
+    ['domain', 's3cret-marker;domain'],
+    ['domain', 's3cret-marker\u0000domain'],
+    ['expires', { toUTCString: (): string => 's3cret-marker' }],
+    ['expires', new Date(NaN)],
+  ])('refuses an invalid %s attribute', (key, input) => {
+    const run = () => serializeCookie('sid', 'abc', { [key]: input });
+    expect(run).toThrow(TypeError);
+    expect(run).toThrow(new RegExp(`common: '${key}'`));
+  });
+
+  it('returns the checked attributes and permits commas in paths', () => {
+    expect(
+      serializeCookie('sid', 'abc', {
+        path: '/a,b',
+        domain: 'example.test',
+        secure: false,
+        httpOnly: false,
+        sameSite: 'strict',
+      }),
+    ).toBe('sid=abc; Domain=example.test; Path=/a,b; SameSite=Strict');
   });
 });

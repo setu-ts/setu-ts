@@ -156,7 +156,7 @@ export type IVaultHttp = (url: string, init?: RequestInit) => Promise<Response>;
  * @since 0.1.0
  */
 export interface SecretsProviderOptions {
-  /** Read-cache TTL in seconds. `0` disables caching. Default `300`. */
+  /** Finite read-cache TTL in seconds, at least zero. `0` disables caching. Default `300`. */
   cacheTtl?: number;
   /** (`env`) Prefix prepended to the derived environment key. */
   prefix?: string;

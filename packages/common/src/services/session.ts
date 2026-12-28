@@ -148,7 +148,8 @@ export interface ISession {
    */
   has(key: string): boolean;
   /**
-   * Removes a key and marks the session for commit.
+   * Removes a key and marks the session for commit. Never ends the session, not even when the last
+   * key goes.
    *
    * @param key - Session key
    * @returns `true` when a value was removed
@@ -157,7 +158,8 @@ export interface ISession {
   /**
    * Removes every key, keeping the session and its id.
    *
-   * Use {@linkcode ISession.destroy} to end the session instead.
+   * With a session store, a request that sets no key of its own after this ends the stored session,
+   * as a sign-out. Use {@linkcode ISession.destroy} to end a session with any strategy.
    */
   clear(): void;
   /**

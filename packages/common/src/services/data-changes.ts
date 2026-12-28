@@ -80,8 +80,8 @@ export interface IDataChangeSource {
    * @param options - The entities to watch and whether to carry `before`
    * @param listener - Called after each watched entity's write returned
    * @returns A function that unsubscribes; calling it twice is a no-op
-   * @throws {TypeError} When `entities` is empty or holds a non-string or
-   *   empty string — thrown before anything is registered
+   * @throws {TypeError} When `entities` is not an array, is empty, or holds a
+   *   non-string or empty string — thrown before anything is registered
    * @since 0.14.0
    */
   subscribe(

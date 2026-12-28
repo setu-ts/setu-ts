@@ -10,13 +10,18 @@ import type { RealtimeDiagnosticsOptions } from '@setu-ts/common';
 /**
  * Options for the SsePlugin.
  *
+ * Every member is optional, and left out means its default. A member that is
+ * present must be of its documented type: `null`, and a text spelling of a
+ * number (`'60'`), are refused when `SsePlugin()` is called.
+ *
  * @since 0.1.0
  */
 export interface SsePluginOptions {
   /**
    * Heartbeat interval in milliseconds, default 30 000. The plugin schedules a
    * repeating `: heartbeat\n\n` comment frame. Set `0` to disable (no timer created).
-   * A value that is not a whole number from 0 to 2^31-1 is refused when the plugin registers.
+   * A whole number of milliseconds from 0 to 2147483647; any other value is
+   * refused when `SsePlugin()` is called.
    *
    * @since 0.1.0
    */
@@ -24,16 +29,16 @@ export interface SsePluginOptions {
   /**
    * Reconnection time in milliseconds. When set, the first bytes on every new
    * stream are `retry: <ms>` advertising the reconnect delay. Omit to send no
-   * `retry:` field. Must be a whole number from 0 to 2147483647; anything
-   * else is refused at registration.
+   * `retry:` field. A whole number of milliseconds from 0 to 2147483647; any
+   * other value is refused when `SsePlugin()` is called.
    *
    * @since 0.1.0
    */
   readonly retryMs?: number;
   /**
-   * Whether to log one `info` line at registration when no realtime backplane
-   * is registered, stating that channels broadcast in-process only. Defaults to
-   * `true`.
+   * A boolean. Whether to log one `info` line at registration when no realtime
+   * backplane is registered, stating that channels broadcast in-process only.
+   * Defaults to `true`.
    *
    * Set `false` to silence it — appropriate when you have decided single-replica
    * fan-out is correct for this deployment and do not want the line on every

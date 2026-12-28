@@ -203,10 +203,10 @@ export interface FireObservation {
  * Settles the ONE handler invocation {@linkcode SchedulerAttemptObserver.begin}
  * started. Idempotent: a second call does nothing. Never throws.
  *
- * @param succeeded - Whether the handler fulfilled
+ * @param succeeded - Whether the attempt succeeded; `null` means shutdown stopped it
  * @internal
  */
-export type SchedulerAttemptSettle = (succeeded: boolean) => void;
+export type SchedulerAttemptSettle = (succeeded: boolean | null) => void;
 
 /**
  * Observes the application handler's invocations for one dispatched fire.
@@ -359,7 +359,7 @@ export class SchedulerObservationCollector {
    * @param observation - What {@linkcode fireBegin} returned; `null` skips
    * @param outcome - The skip-or-dispatch decision
    * @param dispatchSucceeded - Whether the dispatch settled fulfilled; only
-   * meaningful with `outcome: 'dispatched'`
+   * meaningful with `outcome: 'dispatched'`; `null` records a shutdown without a failure
    * @param dispatchDurationMs - Integer monotonic ms of the dispatch, or
    * `null` when it was not measured
    */
@@ -384,7 +384,7 @@ export class SchedulerObservationCollector {
         record.started = bump(record.started);
         if (dispatchSucceeded === true) {
           record.succeeded = bump(record.succeeded);
-        } else {
+        } else if (dispatchSucceeded === false) {
           record.failed = bump(record.failed);
         }
         if (dispatchDurationMs !== null) {
@@ -501,7 +501,7 @@ export class SchedulerObservationCollector {
   #settleAttempt(
     jobAlias: string,
     isRetry: boolean,
-    succeeded: boolean,
+    succeeded: boolean | null,
     startedAt: number,
     origin: MutableRecord | null,
   ): void {
@@ -520,7 +520,7 @@ export class SchedulerObservationCollector {
       record.count = bump(record.count);
       if (succeeded) {
         record.succeeded = bump(record.succeeded);
-      } else {
+      } else if (succeeded === false) {
         record.failed = bump(record.failed);
       }
       if (isRetry) {

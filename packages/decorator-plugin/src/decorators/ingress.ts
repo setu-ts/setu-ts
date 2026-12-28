@@ -20,11 +20,56 @@ import type {
   SubscribeOptions,
   WebSocketRouteOptions,
 } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
 
 import { classDecorator, methodDecorator } from '../metadata/context-bridge.ts';
 import type { SetuClassDecorator, SetuMethodDecorator } from '../metadata/context-bridge.ts';
 import { defer } from '../metadata/pending.ts';
 import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
+
+/** The checks for this package's own options. */
+const checks = optionChecks('decorator-plugin');
+
+/**
+ * Checks one entry of `@UseIngressBehaviors`: a factory entry is checked when
+ * it is called at registration; a declared behaviour must be an object with a
+ * `handle` method.
+ *
+ * @param behavior - The entry
+ * @param index - Its index in the declared list
+ * @returns Nothing
+ * @throws {TypeError} When the entry is neither a function nor an object
+ *   with a `handle` method
+ */
+function checkIngressBehaviorEntry(
+  behavior: IIngressBehavior | RegistryFactory<IIngressBehavior>,
+  index: number,
+): void {
+  if (typeof behavior === 'function') return;
+  checks.required.object(`@UseIngressBehaviors[${index}]`, behavior);
+  checks.required.func(`@UseIngressBehaviors[${index}].handle`, behavior.handle);
+}
+
+/**
+ * Checks one entry of `@UsePipelineBehaviors`. The decorator takes no
+ * factory: an entry is used as it is, so a function must itself carry a
+ * `handle` method to work, and one without it is refused.
+ *
+ * @param behavior - The entry
+ * @param index - Its index in the declared list
+ * @returns Nothing
+ * @throws {TypeError} When the entry has no `handle` method
+ */
+function checkPipelineBehaviorEntry(behavior: unknown, index: number): void {
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof behavior !== 'function') {
+    checks.required.object(`@UsePipelineBehaviors[${index}]`, behavior as IPipelineBehavior);
+  }
+  checks.required.func(
+    `@UsePipelineBehaviors[${index}].handle`,
+    (behavior as { readonly handle?: unknown }).handle as (() => unknown) | undefined,
+  );
+}
 
 /**
  * Registers a queue processor for a job name.
@@ -486,10 +531,15 @@ export function QueryHandler(type: string): SetuMethodDecorator {
  * @param behaviors - Behaviours (or behaviour factories) to run around the
  *   decorated handler
  * @returns A standard method decorator
+ * @throws {TypeError} When a declared entry is neither a function nor an
+ *   object with a `handle` method. The refusal happens when
+ *   `@UseIngressBehaviors(...)` is called. A factory's result without a
+ *   `handle` method is refused during `start()`.
  */
 export function UseIngressBehaviors(
   ...behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[]
 ): SetuMethodDecorator {
+  behaviors.forEach((behavior, index) => checkIngressBehaviorEntry(behavior, index));
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, { kind: 'ingress-behaviors', handler, behaviors });
   });
@@ -503,10 +553,13 @@ export function UseIngressBehaviors(
  *
  * @param behaviors - Behaviours to run around the decorated handler
  * @returns A standard method decorator
+ * @throws {TypeError} When a declared entry has no `handle` method. The
+ *   refusal happens when `@UsePipelineBehaviors(...)` is called.
  */
 export function UsePipelineBehaviors(
   ...behaviors: readonly IPipelineBehavior[]
 ): SetuMethodDecorator {
+  behaviors.forEach((behavior, index) => checkPipelineBehaviorEntry(behavior, index));
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, { kind: 'pipeline-behaviors', handler, behaviors });
   });

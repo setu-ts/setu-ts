@@ -116,5 +116,7 @@ describe('LogAuditStorage', () => {
     });
     expect(records.length).toBe(2);
     expect(records[1].level).toBe('error');
+
+    expect(() => storage.setLogLevel('debug' as 'info')).toThrow(TypeError);
   });
 });

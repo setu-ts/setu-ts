@@ -7,6 +7,7 @@
 import { withDeadline, resolveProbeTiming } from '@setu-ts/common';
 import type { IRuntimeServices, ServiceInstance, Unsubscribe } from '@setu-ts/common';
 import type { DiscoveryProvider, IDiscoveryHttp, SelfRegistration } from '../interfaces/index.ts';
+import { checks, readConsulOptions } from '../option-checks.ts';
 import { watchConsulService } from './consul-watch.ts';
 import { instanceUrl } from '../url/instance-url.ts';
 import { headerSafeToken } from '../http/header-token.ts';
@@ -59,10 +60,18 @@ export class ConsulProvider implements DiscoveryProvider {
    * @param runtime - Supplies timers
    */
   constructor(options: ConsulProviderOptions, http: IDiscoveryHttp, runtime: IRuntimeServices) {
-    this.#options = options;
+    const checked = readConsulOptions(options);
+    const waitSeconds = checks.required.number('waitSeconds', options.waitSeconds, { min: 1 });
+    this.#options = {
+      address: checked.address,
+      ...(checked.token === undefined ? {} : { token: checked.token }),
+      ...(checked.datacenter === undefined ? {} : { datacenter: checked.datacenter }),
+      waitSeconds,
+      ...(checked.secure === undefined ? {} : { secure: checked.secure }),
+    };
     this.#http = http;
     this.#runtime = runtime;
-    this.#base = options.address.replace(/\/+$/, '');
+    this.#base = checked.address.replace(/\/+$/, '');
   }
 
   /**

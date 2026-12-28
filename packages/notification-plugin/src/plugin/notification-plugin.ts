@@ -47,6 +47,7 @@ import { DeferredNotificationStore } from '../stores/deferred-notification-store
 import { TwilioProvider } from '../providers/twilio-provider.ts';
 import { FcmProvider } from '../providers/fcm-provider.ts';
 import { SlackProvider } from '../providers/slack-provider.ts';
+import { checks, readChannel, readStore } from '../option-checks.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name. */
@@ -85,12 +86,21 @@ const PLUGIN_NAME = 'notification-plugin';
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
+ * @throws {TypeError | RangeError} If `options`, `channels`, a channel entry,
+ *   its provider, or its options are malformed
  * @throws {Error} If more than one channel uses `provider: 'store'`; the
  *   message names both channels
  * @since 0.1.0
  */
 export function NotificationPlugin(options: NotificationPluginOptions): IPlugin {
-  const channels: ChannelsMap = options.channels;
+  const checked = checks.required.object<NotificationPluginOptions>('options', options);
+  const channels: ChannelsMap = checks.required.record<ChannelConfig>(
+    'channels',
+    checked.channels as Readonly<Record<string, ChannelConfig>> | null | undefined,
+  );
+  for (const [name, entry] of Object.entries(channels)) {
+    readChannel(name, entry);
+  }
   const storeChannel = findStoreChannel(channels);
   const factoryStore =
     storeChannel !== undefined && typeof storeChannel.config.store === 'function';
@@ -245,13 +255,13 @@ function registerInbox(
     return;
   }
   ctx.lifecycle.onInit(() => {
-    store.activate(
-      resolveRegistryEntry<INotificationStore>(
-        entry,
-        ctx.services,
-        `NotificationPlugin({ channels: { ${channel.name}: { store } } })`,
-      ),
+    const resolved = resolveRegistryEntry<INotificationStore>(
+      entry,
+      ctx.services,
+      `NotificationPlugin({ channels: { ${channel.name}: { store } } })`,
     );
+    readStore(resolved, `channels.${channel.name}.store`);
+    store.activate(resolved);
   });
 }
 
@@ -289,8 +299,13 @@ function buildChannelProbes(
       name,
       createCachedProbe<boolean | undefined>({
         // Bound call: a channel's `isHealthy` reads its own transport, so it
-        // must be invoked on its owner.
-        probe: () => isHealthy.call(channel),
+        // must be invoked on its owner. Only an exact `true` counts as
+        // reachable; `undefined` stays 'unknown', and anything else is
+        // unreachable.
+        probe: async () => {
+          const answer = await isHealthy.call(channel);
+          return answer === true ? true : answer === undefined ? undefined : false;
+        },
         // A probe that times out or rejects means the transport was reached
         // for and did not answer — `false`, not `undefined`. `undefined` is
         // reserved for "the question could not be asked at all", which the
@@ -428,7 +443,13 @@ export function createProvider(config: ChannelConfig, ctx?: IPluginContext): Not
           'Notification store channel: a RegistryFactory store needs the plugin context to resolve it',
         );
       }
-      return resolveRegistryEntry<INotificationStore>(entry, ctx.services, 'notification store');
+      const resolved = resolveRegistryEntry<INotificationStore>(
+        entry,
+        ctx.services,
+        'notification store',
+      );
+      readStore(resolved, 'store');
+      return resolved;
     }
     default:
       // Unreachable for a type-checked config; guards JS callers and bad casts.

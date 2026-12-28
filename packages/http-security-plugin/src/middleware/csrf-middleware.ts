@@ -9,6 +9,7 @@
 import type { IRequestContext, MiddlewareFunction, PathPattern } from '@setu-ts/common';
 import { createPathMatcher, respondWithError, requestOriginOf } from '@setu-ts/common';
 import { xForwardedOrigin } from './ip-security-middleware.ts';
+import { readCsrfOptions } from './option-values.ts';
 
 /** HTTP methods considered unsafe (mutable) for CSRF purposes. */
 const UNSAFE_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -37,7 +38,8 @@ export interface CsrfOptions {
   /**
    * When set, unsafe methods must carry this custom header or the request
    * is rejected with 403. Simple form submits cannot set custom headers
-   * without a preflight, making this a CSRF defense.
+   * without a preflight, making this a CSRF defense. The value is an HTTP
+   * header name.
    */
   readonly customHeader?: string;
   /**
@@ -82,30 +84,24 @@ export interface CsrfOptions {
  *
  * @param options - CSRF configuration
  * @returns A middleware function implementing CSRF protection
- * @throws {TypeError} When `acceptNullOriginSameOrigin` is not a boolean
+ * @throws {TypeError} When `acceptNullOriginSameOrigin` is not a boolean, or
+ *   another option is not of its documented form
  */
 export function csrfMiddleware(options: CsrfOptions = {}): MiddlewareFunction {
-  const enabled = options.enabled ?? true;
+  const settings = readCsrfOptions(options);
 
-  if (!enabled) {
+  if (!settings.enabled) {
     return (_ctx, next) => next();
   }
 
-  const trustedOrigins = options.trustedOrigins ?? [];
-  const customHeader = options.customHeader;
-  // Read once and refused when malformed: a string `'false'` would otherwise
-  // read as truthy and silently keep the acceptance the caller tried to turn off.
-  const acceptNullSameOrigin = options.acceptNullOriginSameOrigin;
-  if (acceptNullSameOrigin !== undefined && typeof acceptNullSameOrigin !== 'boolean') {
-    throw new TypeError('csrfMiddleware: acceptNullOriginSameOrigin must be a boolean.');
-  }
-  const acceptNull = acceptNullSameOrigin ?? true;
+  const { trustedOrigins, customHeader, acceptNullOriginSameOrigin } = settings;
+  const acceptNull = acceptNullOriginSameOrigin;
 
   // The exclusion list is PARTITIONED once at registration (M90a's
   // `createPathMatcher` owns the `lastIndex` reset a `g`/`y`-flagged pattern
   // needs). Checked FIRST, before the method test, so an excluded path is
   // never inspected (M101c, V8-9).
-  const isExcluded = createPathMatcher(options.exclude ?? []);
+  const isExcluded = createPathMatcher(settings.exclude, 'csrf.exclude');
 
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     // Excluded paths skip the CSRF check entirely — no method test, no

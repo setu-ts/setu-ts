@@ -154,7 +154,7 @@ rateLimitMiddleware({
 | `store`           | `RateLimitStore`                     | `MemoryRateLimitStore`                                | Counter backend.                                                                                                 |
 | `keyGenerator`    | `(ctx) => string \| Promise<string>` | principal → client IP → `IRequest.ip` → `'anonymous'` | Caller identity for the counter. Any answer but a non-empty string throws `TypeError` before the store is asked. |
 | `ipv6Prefix`      | `number`                             | `64`                                                  | Since 0.15.0. Length of the IPv6 network the default key counts, 32 to 128.                                      |
-| `message`         | `string`                             | `'Rate limit exceeded'`                               | 429 body message.                                                                                                |
+| `message`         | `string`                             | `'Rate limit exceeded'`                               | 429 body message; an empty string is allowed.                                                                    |
 | `standardHeaders` | `boolean`                            | `true`                                                | Emit the draft-11 `RateLimit` and `RateLimit-Policy` fields.                                                     |
 | `policyName`      | `string`                             | `'default'`                                           | Policy name in both fields and `violated-policies`; use distinct names.                                          |
 | `exclude`         | `readonly PathPattern[]`             | six operational paths                                 | Paths skipped entirely; strings match exactly and regexps test the path.                                         |
@@ -281,7 +281,7 @@ Use `new MemoryQuotaStore(runtime)` for one process, or `new RedisQuotaStore({ c
 for a shared budget. `IQuotaRedisClient` requires ioredis-style `eval(script, numkeys, ...args)` and
 `quit()`; node-redis can use common's `fromNodeRedis` adapter. The namespace must be non-empty and
 well-formed UTF-16. Redis passes caller data through KEYS/ARGV, uses atomic scripts and absolute
-expiry, and wraps failures with their original cause. `close()` quits the injected client, so
+expiry, and wraps failures with their original cause. `close()` ends the injected client, so
 dedicate that client to the store. The application owns the injected client's `'error'` listener;
 the store attaches none.
 
@@ -387,9 +387,10 @@ app.router.post('/chat', {
 With `signIn` configured, the plugin registers an `IAuthEventSource` under
 `CAPABILITIES.AUTH_EVENTS` and delivers one `AuthenticationEvent` for every sign-in completion,
 refusal and sign-out — with three exceptions: a `signOut` with no usable session record or no
-nameable method reports nothing, `verifyCredentials` reports a refusal only when auth-plugin's own
-`local.verify` is configured, and a sign-in held for a second factor is reported when that factor
-completes.
+nameable method reports nothing (also when its cookie named a session that a `regenerate()` had
+replaced, although the commit may still end the renewed one), `verifyCredentials` reports a refusal
+only when auth-plugin's own `local.verify` is configured, and a sign-in held for a second factor is
+reported when that factor completes.
 
 Delivery is detached from the response, so a listener that never settles cannot hang a sign-in. Each
 listener function has its own queue and gets one event at a time, so a slow listener delays only its

@@ -10,6 +10,8 @@
  * @module
  */
 
+import { describeValueKind } from './checks.ts';
+
 /**
  * A capability token: a lowercase kebab-case string that identifies a
  * capability, not a concrete type.
@@ -485,7 +487,11 @@ const TOKEN_PATTERN = new RegExp(`^${TOKEN_SEGMENT}(?:\\.${TOKEN_SEGMENT})*$`);
 export function createCapabilityToken(name: string): CapabilityToken {
   if (!TOKEN_PATTERN.test(name)) {
     throw new TypeError(
-      `Invalid capability token "${name}": tokens must be lowercase kebab-case, ` +
+      `Invalid capability token "${
+        typeof name === 'string' || typeof name === 'number'
+          ? String(name)
+          : describeValueKind(name)
+      }": tokens must be lowercase kebab-case, ` +
         `optionally namespaced with dots (e.g. "my-capability" or "vendor.my-capability").`,
     );
   }

@@ -209,7 +209,7 @@ describe('node-redis CLI', () => {
     ['cacheArgs', "{ store: 'redis', options: { client: nodeRedisClient(endpoint) } }"],
     [
       'schedulerArgs',
-      "{ distributedLock: { enabled: true, storage: 'redis', client: nodeRedisClient(endpoint) } }",
+      "{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'svc:', client: nodeRedisClient(endpoint) } }",
     ],
     [
       'backplaneArgs',
@@ -217,7 +217,7 @@ describe('node-redis CLI', () => {
     ],
   ] as const)('renders the node-redis %s literal', (arm, expected) => {
     const spec = brokerSpec('redis', 'node-redis');
-    expect(spec[arm]!('endpoint')).toBe(expected);
+    expect(spec[arm]!('endpoint', undefined, 'svc')).toBe(expected);
     expect(spec.messagingClients).toEqual(['redis']);
     expect(spec.queueClients).toEqual(['redis']);
   });

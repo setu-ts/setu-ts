@@ -115,7 +115,9 @@ publication and durable outbox coordination remain application responsibilities.
 | `errorHandler` | `(error: unknown, event: IDomainEvent) => void` | see below | Where handler failures go.                                               |
 
 `errorHandler` defaults to logging through the optional `logger` capability when one is registered,
-otherwise a no-op. **A failing handler never makes `publish` reject** in either dispatch mode.
+otherwise a no-op. `errorHandler` may be asynchronous. When it throws or rejects, that is logged
+when a logger is present, and the remaining subscribers still run. **A failing handler never makes
+`publish` reject** in either dispatch mode.
 
 ## Diagnostics
 

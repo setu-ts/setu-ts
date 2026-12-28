@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { Redis } from 'ioredis';
 import { createClient } from 'redis';
-import { fromNodeRedis } from '../../src/index.ts';
+import { BackendOutcomeUnknownError, fromNodeRedis, toBackendFault } from '../../src/index.ts';
 
 const url = process.env['REDIS_URL'];
 const commands = [
@@ -149,6 +149,24 @@ describe.each(['default RESP3', 'RESP2'] as const)('real node-redis %s', (protoc
       } finally {
         raw.destroy();
       }
+    },
+  );
+
+  it(
+    'a command still waiting when the client is destroyed may have been applied',
+    { skip: url === undefined },
+    async () => {
+      const raw =
+        protocol === 'RESP2' ? createClient({ url: url!, RESP: 2 }) : createClient({ url: url! });
+      await raw.connect();
+      const waiting = raw.blPop(`absent-${crypto.randomUUID()}`, 0).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      raw.destroy();
+      const error = await waiting;
+      expect(error).toBeInstanceOf(Error);
+      expect(toBackendFault(error, 'test')).toBeInstanceOf(BackendOutcomeUnknownError);
     },
   );
 });

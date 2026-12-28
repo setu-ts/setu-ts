@@ -79,7 +79,11 @@ compile error rather than a startup throw:
 | `'custom'`       | Any `FlagProvider` you supply.                                                |
 
 `DatabaseProvider` arms a single poll timer in `start()`. On a poll failure it retains the previous
-snapshot and reports the degradation rather than flipping every flag off.
+snapshot and reports the degradation rather than flipping every flag off. `refreshIntervalMs` is a
+whole number of milliseconds from 1 to 2147483647, default 30000.
+
+In a flag definition, `enabled` is `true` or `false`. A definition of another form is refused in the
+options, and in a database row it is off and logged once per load.
 
 ## Evaluation precedence
 

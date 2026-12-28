@@ -1,3 +1,4 @@
+import type { IFileSystem } from '../../../src/index.ts';
 import { describe, expect, it } from 'vitest';
 import {
   contentEncodingFor,
@@ -43,6 +44,10 @@ describe('isEncodingAcceptable', () => {
   it('should respect quality values', () => {
     expect(isEncodingAcceptable('gzip;q=0.5, br;q=1.0', 'br')).toBe(true);
     expect(isEncodingAcceptable('gzip;q=0.5, br;q=1.0', 'gz')).toBe(true);
+  });
+
+  it('ignores a parameter that is not a quality', () => {
+    expect(isEncodingAcceptable('br;level=0', 'br')).toBe(true);
   });
 
   it('should reject q=0 encoding', () => {
@@ -130,6 +135,22 @@ describe('findPrecompressedSidecar', () => {
       acceptEncoding: 'gzip, br',
     });
     expect(result).toBeNull();
+  });
+
+  it('reports a filesystem failure when asked to, but never a missing sidecar', async () => {
+    const find = (code: string, reportFailure: boolean) =>
+      findPrecompressedSidecar(
+        {
+          fs: { ...fs, stat: () => Promise.reject(Object.assign(new Error('stat'), { code })) },
+          originalPath: '/root/test.js',
+          originalStat: { isFile: true, isDirectory: false, size: 100 },
+          acceptEncoding: 'br',
+        },
+        reportFailure,
+      );
+    await expect(find('EACCES', true)).rejects.toMatchObject({ code: 'EACCES' });
+    expect(await find('EACCES', false)).toBeNull();
+    expect(await find('ENOENT', true)).toBeNull();
   });
 
   it('should return null when accept-encoding is absent', async () => {
@@ -227,6 +248,55 @@ describe('findPrecompressedSidecar', () => {
     });
     expect(result).not.toBeNull();
     expect(result!.stat.size).toBe(50);
+  });
+});
+
+describe('quality values', () => {
+  it.each([
+    ['1', 1],
+    ['0.5', 0.5],
+    ['.5', 0.5],
+    ['0', 0],
+    ['0.', 0],
+    // Not a number, so the entry keeps the default.
+    ['.', 1],
+    ['0.5.5', 1],
+    ['x', 1],
+  ])('reads q=%s as %d', (given, quality) => {
+    expect(parseAcceptEncoding(`br;q=${given}`)).toEqual([{ encoding: 'br', quality }]);
+  });
+
+  it('reads a long value in time that grows with its length', () => {
+    const started = performance.now();
+    expect(parseAcceptEncoding(`br;q=${'1'.repeat(200_000)}x`)).toEqual([
+      { encoding: 'br', quality: 1 },
+    ]);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe('sidecars the client does not accept', () => {
+  it('are not read, so their errors do not fail the request', async () => {
+    const read: string[] = [];
+    const fs = {
+      stat: (path: string) => {
+        read.push(path);
+        return path.endsWith('.br')
+          ? Promise.reject(new Error('EIO'))
+          : Promise.resolve({ isFile: true, isDirectory: false, size: 50 });
+      },
+    } as unknown as IFileSystem;
+    const options = {
+      fs,
+      originalPath: '/root/test.js',
+      originalStat: { isFile: true, isDirectory: false, size: 100 },
+    };
+    const found = await findPrecompressedSidecar({ ...options, acceptEncoding: 'gzip' }, true);
+    expect(found?.path).toBe('/root/test.js.gz');
+    expect(read).toEqual(['/root/test.js.gz']);
+    await expect(
+      findPrecompressedSidecar({ ...options, acceptEncoding: 'br, gzip' }, true),
+    ).rejects.toThrow('EIO');
   });
 });
 

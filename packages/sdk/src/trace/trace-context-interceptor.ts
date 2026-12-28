@@ -10,6 +10,7 @@
  * @module
  */
 
+import { callbackAnswers, optionChecks } from '@setu-ts/common/checks';
 import type { SpanContext } from '@setu-ts/common';
 import { traceHeaders, type TraceHeaderSource } from '@setu-ts/common/trace-headers';
 
@@ -38,14 +39,26 @@ export function createTraceContextInterceptor(source: {
    */
   readonly activeBaggage?: () => Readonly<Record<string, string>> | undefined;
 }): ClientRequestInterceptor {
+  const checks = optionChecks('sdk');
+  // Both members are optional, so a function counts only when it carries one of them.
+  if (
+    typeof source !== 'function' ||
+    !('activeSpanContext' in source || 'activeBaggage' in source)
+  ) {
+    checks.required.object('source', source);
+  }
+  const activeSpanContext = checks.func('activeSpanContext', source.activeSpanContext);
+  const activeBaggage = checks.func('activeBaggage', source.activeBaggage);
+  const spanAnswers = callbackAnswers('sdk', 'activeSpanContext');
+  const baggageAnswers = callbackAnswers('sdk', 'activeBaggage');
   return (ctx): void => {
     // A caller-supplied `traceparent` means the caller owns the propagation
     // context: adding our active baggage beside their trace would misattribute
     // the entries to a trace we know nothing about.
     if (ctx.headers.has('traceparent')) return;
-    const active = source.activeSpanContext?.();
+    const active = spanAnswers.sync(activeSpanContext?.call(source));
     if (active === undefined) return;
-    const baggage = source.activeBaggage?.();
+    const baggage = baggageAnswers.sync(activeBaggage?.call(source));
     const headers = traceHeaders(
       active as TraceHeaderSource,
       baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined,

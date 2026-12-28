@@ -10,9 +10,12 @@ import type {
   MiddlewareFunction,
   MiddlewareOptions,
 } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
 
 import { executeChain } from './execute-chain.ts';
 import type { ChainObserver } from './execute-chain.ts';
+
+const checks = optionChecks('kernel');
 
 interface MiddlewareEntry {
   fn: MiddlewareFunction;
@@ -51,14 +54,28 @@ export class MiddlewarePipeline implements IMiddlewareApi {
   /** Compiled stage descriptors, positionally matching the chain (diagnostics seam). */
   #compiledDescriptors: MiddlewareStageDescriptor[] | null = null;
 
+  /**
+   * Adds middleware to the global pipeline.
+   *
+   * @param middleware - The middleware function
+   * @param options - A finite `priority` (any sign, fractions allowed) and a
+   *   diagnostic `name`
+   * @throws {TypeError} When the middleware is not a function, or `priority`
+   *   or `name` has the wrong type
+   * @throws {RangeError} When `priority` is not a finite number
+   */
   add(middleware: MiddlewareFunction, options?: MiddlewareOptions): void {
     if (this.#compiled !== null) {
       throw new Error('Cannot add middleware after the pipeline has been compiled.');
     }
+    const fn = checks.required.func('middleware', middleware);
+    checks.object('options', options);
+    const priority = checks.number('priority', options?.priority) ?? DEFAULT_PRIORITY;
+    const name = checks.text('name', options?.name);
     this.#entries.push({
-      fn: middleware,
-      priority: options?.priority ?? DEFAULT_PRIORITY,
-      name: options?.name ?? `<anonymous-${this.#entries.length}>`,
+      fn,
+      priority,
+      name: name ?? `<anonymous-${this.#entries.length}>`,
       index: this.#entries.length,
     });
   }

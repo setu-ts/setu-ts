@@ -426,3 +426,39 @@ describe('redactRecord reads each property once', () => {
     }
   });
 });
+
+describe('redaction policy options', () => {
+  it('requires fields to be a plain record', () => {
+    expect(() =>
+      createRedactionService({
+        fields: [] as unknown as Parameters<typeof createRedactionService>[0]['fields'],
+      }),
+    ).toThrow(/'fields'.*plain object/);
+    expect(() => createRedactionService({ fields: { ' bad': 'pii' } })).toThrow(/'fields key'/);
+  });
+
+  it('requires caseSensitive to be a boolean when given', () => {
+    expect(() =>
+      createRedactionService({ fields: {} }, { caseSensitive: 'false' as unknown as boolean }),
+    ).toThrow(/'caseSensitive'.*boolean/);
+  });
+
+  it('requires defaultRedactor to be a function when given', () => {
+    expect(() =>
+      createRedactionService({ fields: {}, defaultRedactor: null as unknown as Redactor }),
+    ).toThrow(/'defaultRedactor'.*function/);
+  });
+
+  it('requires a plain redactors record and uses its checked copy', () => {
+    expect(() =>
+      createRedactionService({
+        fields: {},
+        redactors: new Map() as unknown as Record<string, Redactor>,
+      }),
+    ).toThrow(/'redactors'.*plain object/);
+    const redactors = { pii: () => 'initial' };
+    const service = createRedactionService({ fields: { email: 'pii' }, redactors });
+    redactors.pii = () => 'later';
+    expect(service.redactValue('email', 'secret')).toBe('initial');
+  });
+});

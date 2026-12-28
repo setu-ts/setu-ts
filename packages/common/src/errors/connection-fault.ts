@@ -46,7 +46,8 @@ const MAX_CAUSE_DEPTH = 5;
  * "connect ECONNREFUSED 127.0.0.1:63799" / code ECONNREFUSED, with no cause.
  * Measured with node-redis 6.3.1: never-connected/closed → "The client is
  * closed"; offline queue disabled → "The client is offline"; stopped server
- * → "Socket closed unexpectedly"; connect timeout → "Connection timeout";
+ * → "Socket closed unexpectedly"; a command `destroy()` drops →
+ * "Disconnects client"; connect timeout → "Connection timeout";
  * paused server with socketTimeout → "Socket timeout timeout. Expecting data,
  * but didn't receive any in 300ms." All have name "Error"; the timeout's
  * milliseconds vary with configuration. WRONGTYPE stays unclassified.
@@ -78,6 +79,7 @@ export function isConnectionFault(error: unknown): boolean {
             entry.message === 'The client is closed' ||
             entry.message === 'The client is offline' ||
             entry.message === 'Socket closed unexpectedly' ||
+            entry.message === 'Disconnects client' ||
             entry.message === 'Connection timeout' ||
             (typeof entry.message === 'string' &&
               /^Socket timeout timeout\. Expecting data, but didn't receive any in \d+ms\.$/.test(

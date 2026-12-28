@@ -60,16 +60,16 @@ const quote = await billingPolicy.execute((signal) => billing.quote({ items }, {
 
 ## Options
 
-| Option                  | Type                   | Description                                                                                                                                                                                                  |
-| ----------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` or `policy` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` at plugin registration; invalid explicit policies throw at `wrap()` or `policy()`. |
-| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                                            |
-| `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` or `policy` sets `bulkhead: true`.                                                                                                                                                    |
+| Option                  | Type                   | Description                                                                                                                                                                                                      |
+| ----------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` or `policy` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` when the plugin is created; invalid explicit policies throw at `wrap()` or `policy()`. |
+| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                                                |
+| `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` or `policy` sets `bulkhead: true`.                                                                                                                                                        |
 
 Setting a pattern to `true` with **no matching plugin default throws** — an unconfigured policy is a
 mistake, not a silent no-op. A retry `limit` must be a safe integer at least 1 and `delay` must be
-finite and non-negative. Invalid `defaultRetry` throws `RangeError` during plugin registration; an
-invalid policy selected by `wrap` or `policy` throws `RangeError` when it is built, before any
+finite and non-negative. Invalid `defaultRetry` throws `RangeError` when the plugin is created; an
+invalid policy selected by `wrap` or `policy` throws `RangeError` when it is selected, before any
 function runs. `limit: 1` is valid and executes one attempt. Delays are milliseconds.
 
 ## Errors
@@ -111,8 +111,8 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
 - The `timeout` of `wrap` and `policy` is finite, above 0 and at most 2147483647 ms.
   `BulkheadPolicy.maxConcurrent` is a safe integer of at least 1 and `maxQueue`, when set, a safe
   integer of at least 0 — `Infinity` still means "no limit" for both. Every violation is a
-  `RangeError`: at `wrap()` or `policy()` for the selected policies, and at plugin registration for
-  `defaultBulkhead`.
+  `RangeError`: at `wrap()` or `policy()` for the selected policies, and when the plugin is created
+  for `defaultBulkhead`.
 - **`timeout` cancels the attempt.** The wrapped function receives an `AbortSignal` that the timeout
   aborts when the deadline elapses, with the `TimeoutError` as its `reason`; the timer is cleared in
   a `finally`. Forward the signal to your I/O (`fetch(url, { signal })`) and the call is genuinely
@@ -135,11 +135,12 @@ its `retryable` says so, before any status field is read. Without a hint, the pr
 failures except 408, 425 and 429, retries a 5xx, and retries anything carrying no status at all; the
 `common` status hint gets the same 4xx rule. Set `retryOn: () => true` to restore retrying those
 failures. A throwing predicate ends the sequence with its own error. A caller abort ends retries.
-Invalid backoff, jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` or
-`policy` merges over `defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff
-then means fixed. Wire `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` from a gRPC call
-count as retryable but can arrive after the server ran the call, so wrap only idempotent calls in
-`retry`, or pass `retryOn` to narrow it.
+`retryOn` may be asynchronous: `(error: unknown) => boolean | Promise<boolean>`. Invalid backoff,
+jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` or `policy` merges over
+`defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff then means fixed.
+Wire `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` from a gRPC call count as retryable
+but can arrive after the server ran the call, so wrap only idempotent calls in `retry`, or pass
+`retryOn` to narrow it.
 
 ## Exports
 

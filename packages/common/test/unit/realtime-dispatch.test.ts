@@ -157,3 +157,46 @@ describe('realtime subscriber error reporter', () => {
     }
   });
 });
+
+it('requires onHandlerError to be a function when the reporter is created', () => {
+  expect(() =>
+    createRealtimeHandlerErrorReporter({
+      source: 'test',
+      logger: () => undefined,
+      onHandlerError: 'bad' as unknown as () => void,
+    }),
+  ).toThrow(/'onHandlerError'.*function/);
+});
+
+it('observes rejection of the onHandlerError callback', async () => {
+  const calls: unknown[][] = [];
+  const onHandlerError = (...args: unknown[]): Promise<never> => {
+    calls.push(args);
+    return Promise.reject(new Error('hook failed'));
+  };
+  const logger = vi.fn();
+  const reporter = createRealtimeHandlerErrorReporter({ source: 'test', logger, onHandlerError });
+  const error = new Error('callback failed');
+  reporter.failed(() => undefined, error, FRAME);
+  await setImmediate();
+  expect(calls).toEqual([[error, FRAME]]);
+  expect(logger).not.toHaveBeenCalled();
+});
+
+it('observes a rejecting realtime diagnostic logger', async () => {
+  let calls = 0;
+  const log = (): Promise<never> => {
+    calls++;
+    return Promise.reject(new Error('log failed'));
+  };
+  const reporter = createRealtimeHandlerErrorReporter({
+    source: 'test',
+    logger: () => ({ warn: log, debug: log, info: log }),
+  });
+  const handler = (): void => undefined;
+  reporter.failed(handler, new Error('first'), FRAME);
+  reporter.failed(handler, new Error('repeat'), FRAME);
+  reporter.succeeded(handler);
+  await setImmediate();
+  expect(calls).toBe(3);
+});

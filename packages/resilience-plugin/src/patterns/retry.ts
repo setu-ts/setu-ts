@@ -8,11 +8,11 @@
  *
  * @module
  */
-import type { BackoffStrategy, ResilientCall, RetryPolicy } from '@setu-ts/common';
-import { fallbackErrorHint, retryHintOf } from '@setu-ts/common';
+import type { CallbackAnswers, BackoffStrategy, ResilientCall, RetryPolicy } from '@setu-ts/common';
+import { callbackAnswers, fallbackErrorHint, retryHintOf } from '@setu-ts/common';
 import { retryDelayFor } from '@setu-ts/common/retry-delay';
 import type { ITimers } from '../interfaces/index.ts';
-import { abortReasonOf, throwIfAborted } from './abort.ts';
+import { abortReasonOf, throwIfAborted, untilAborted } from './abort.ts';
 
 /**
  * The longest delay a runtime timer honours (2^31 - 1 ms, about 24.8 days).
@@ -36,7 +36,7 @@ export type ResolvedRetryPolicy = Omit<RetryPolicy, 'backoff'> & {
 
 /**
  * Refuses retry policies that cannot execute a finite, positive attempt count.
- * @param policy - Policy selected at registration, `wrap` or `policy` time
+ * @param policy - A default policy, or the one selected by `wrap` or `policy`
  * @param label - Configuration location for the diagnostic
  * @returns Nothing
  * @throws {RangeError} For an unsafe/nonpositive integer limit, a delay that
@@ -192,21 +192,23 @@ function delayFor(ms: number, timers: ITimers, signal: AbortSignal | undefined):
   });
 }
 
+const defaultAnswers = callbackAnswers('resilience-plugin', 'retryOn');
+
 /**
  * Runs `fn`, retrying on rejection up to `policy.limit` total attempts with
  * the configured backoff between attempts.
  *
  * Before every retry the failure is offered to `policy.retryOn`, defaulting
  * to {@linkcode defaultRetryOn}, which answers from the error's retry hint
- * first when it carries one, and from its status fields otherwise: a `false`
- * answer ends the sequence and propagates the error without arming another
- * backoff. The wait itself comes
+ * first when it carries one, and from its status fields otherwise. The answer
+ * may be a promise. Only `true` permits another attempt; any other answer
+ * propagates the error without arming another backoff. The wait itself comes
  * from the shared {@linkcode retryDelayFor} schedule — cap, growth and jitter
  * included.
  *
  * Cancellation ends the sequence rather than merely failing one attempt: the
- * signal is checked before every attempt, the backoff sleep wakes early on
- * abort, and an aborted signal rejects with its own reason instead of the last
+ * signal is checked before every attempt, the backoff sleep and the wait for
+ * `retryOn` end early on abort, and an aborted signal rejects with its own reason instead of the last
  * attempt's error. A cancelled operation that kept sleeping and retrying would
  * not have been cancelled in any meaningful sense.
  *
@@ -215,6 +217,7 @@ function delayFor(ms: number, timers: ITimers, signal: AbortSignal | undefined):
  * @param policy - The retry policy (`limit` = maximum total attempts)
  * @param timers - Runtime timers driving the backoff delays
  * @param signal - Optional caller-owned signal cancelling the sequence
+ * @param answers - Answer reader for this policy
  * @returns The first successful result
  * @throws The abort reason when cancelled, otherwise the last attempt's error
  */
@@ -223,12 +226,13 @@ export async function runWithRetry<T>(
   policy: ResolvedRetryPolicy,
   timers: ITimers,
   signal?: AbortSignal,
+  answers: CallbackAnswers = defaultAnswers,
 ): Promise<T> {
   // Hoisted: an uncancellable stand-in built once per sequence rather than per
   // attempt, for the case where no caller signal was supplied. The predicate
   // is fixed for the whole sequence too — the policy does not change mid-run.
   const effective = signal ?? new AbortController().signal;
-  const shouldRetry = policy.retryOn ?? defaultRetryOn;
+  const shouldRetry = policy.retryOn;
   let lastError: unknown;
   for (let attempt = 1; attempt <= policy.limit; attempt++) {
     throwIfAborted(signal);
@@ -242,7 +246,10 @@ export async function runWithRetry<T>(
       if (attempt < policy.limit) {
         // A refused error ends the sequence where it stands: no backoff is
         // armed and the call is not repeated.
-        const retry = shouldRetry(error);
+        const retry =
+          shouldRetry === undefined
+            ? defaultRetryOn(error)
+            : answers.yesNo(await untilAborted(shouldRetry.call(policy, error), signal), false);
         throwIfAborted(signal);
         if (!retry) {
           throw error;

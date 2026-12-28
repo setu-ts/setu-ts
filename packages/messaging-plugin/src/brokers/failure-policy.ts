@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { describeValueKind } from '@setu-ts/common';
 import { IntegrationEventRejectedError } from '../errors.ts';
 import type { ResolvedConsumerRetry } from './consumer-retry.ts';
 import { describeError } from './describe-error.ts';
@@ -18,22 +19,27 @@ export class UnreadableMessageError extends Error {
   }
 }
 
+/** The policies whose `isRetryable` gave an answer that is no boolean; each is reported once. */
+const reported = new WeakSet<ResolvedConsumerRetry>();
+
 /**
  * Reports whether a failure ends the attempts of a delivery at once: a message
  * that cannot be read, an integration event refused by its contract, or an
- * error `isRetryable` returns `false` for.
+ * error `isRetryable` answers `false` for. The answer may be a promise. Any
+ * other answer than a boolean counts as retryable.
  *
  * @param error - What the delivery failed with
  * @param policy - The broker's retry policy
- * @param reportClassifier - Receives what `isRetryable` threw, described; the
- *   failure then counts as retryable
+ * @param reportClassifier - Receives what `isRetryable` threw, described, and
+ *   once per policy an answer that is no boolean; the failure then counts as
+ *   retryable
  * @returns `true` when no further attempt can help
  */
-export function isFinalFailure(
+export async function isFinalFailure(
   error: unknown,
   policy: ResolvedConsumerRetry,
   reportClassifier: (described: string) => void,
-): boolean {
+): Promise<boolean> {
   try {
     if (error instanceof UnreadableMessageError || error instanceof IntegrationEventRejectedError)
       return true;
@@ -42,11 +48,37 @@ export function isFinalFailure(
   }
   if (policy.isRetryable === undefined) return false;
   try {
-    return policy.isRetryable(error) === false;
+    const answer: unknown = await policy.isRetryable(error);
+    if (typeof answer === 'boolean') return !answer;
+    if (!reported.has(policy)) {
+      reported.add(policy);
+      reportClassifier(
+        `isRetryable must answer true or false; received ${describeValueKind(answer)}. The message is retried`,
+      );
+    }
+    return false;
   } catch (thrown) {
     reportClassifier(describeError(thrown));
     return false;
   }
+}
+
+/**
+ * Asks {@linkcode isFinalFailure} at most once for a failure that several
+ * messages of a batch share, so a slow `isRetryable` holds the batch once.
+ *
+ * @param error - What the handler failed with
+ * @param policy - The broker's retry policy
+ * @param reportClassifier - See {@linkcode isFinalFailure}
+ * @returns A function that gives the one answer, asking for it on the first call
+ */
+export function sharedVerdict(
+  error: unknown,
+  policy: ResolvedConsumerRetry,
+  reportClassifier: (described: string) => void,
+): () => Promise<boolean> {
+  let verdict: Promise<boolean> | undefined;
+  return () => (verdict ??= isFinalFailure(error, policy, reportClassifier));
 }
 
 /**

@@ -3,29 +3,32 @@ import {
   checkMessageHandler,
   checkMessageTopic,
   checkSerializedMessage,
+  describeValueKind,
   hasTopicWildcard,
   refuseTopicWildcard,
 } from '../../src/index.ts';
 
 describe('message argument checks', () => {
-  it.each([undefined, null, '', 0, 42, {}, [], ['orders'], Symbol('x')])(
+  it.each([undefined, null, '', ' ', '\t\n', 0, 42, {}, [], ['orders'], Symbol('x')])(
     'refuses the topic %o',
     (topic) => {
       expect(() => checkMessageTopic(topic)).toThrow(
-        new TypeError('A message topic must be a non-empty string'),
+        new TypeError(
+          `A message topic must be non-blank text; received ${describeValueKind(topic)}`,
+        ),
       );
     },
   );
 
   it('accepts any other string as a topic', () => {
-    for (const topic of ['orders', 'orders.created', ' ', '*']) {
+    for (const topic of ['orders', 'orders.created', ' orders ', '*']) {
       expect(() => checkMessageTopic(topic)).not.toThrow();
     }
   });
 
   it.each([undefined, null, 'handler', {}, 1])('refuses the handler %o', (handler) => {
     expect(() => checkMessageHandler(handler)).toThrow(
-      new TypeError('A message handler must be a function'),
+      new TypeError(`A message handler must be a function; received ${describeValueKind(handler)}`),
     );
   });
 

@@ -5,6 +5,7 @@ import {
   usablePrincipal,
   withHttpStatusHint,
 } from '@setu-ts/common';
+import type { CallbackAnswers } from '@setu-ts/common';
 import type {
   AgentRunApprovalRow,
   AgentRunEntryRow,
@@ -24,6 +25,7 @@ export async function prepareApprovals(
   definition: AgentRunDefinition,
   context: AgentRunContext,
   entry: AgentRunEntryRow,
+  answers: CallbackAnswers,
 ): Promise<readonly AgentRunApprovalRow[]> {
   let rows = await lease.store.approvals(lease.row.id);
   for (const call of calls(entry)) {
@@ -33,7 +35,8 @@ export async function prepareApprovals(
     const policy =
       policies && Object.hasOwn(policies, call.toolName) ? policies[call.toolName] : undefined;
     const needsApproval =
-      policy === true || (typeof policy === 'function' && (await policy(call.input, context)));
+      policy === true ||
+      (typeof policy === 'function' && answers.yesNo(await policy(call.input, context), true));
     const row: AgentRunApprovalRow = {
       id: `${entry.id}.${encodeURIComponent(call.toolCallId)}`,
       runId: lease.row.id,
@@ -96,15 +99,17 @@ export function principalIdOf(ctx: IRequestContext): string | null {
   return usable.id;
 }
 /** Whether the request's principal may decide this run's approvals. @internal */
-export function mayDecide(
+export async function mayDecide(
   definition: AgentRunDefinition,
   run: AgentRunRow,
   context: AgentRunContext,
   ctx: IRequestContext,
-): boolean {
-  return definition.approval?.canDecide
-    ? definition.approval.canDecide(ctx.request.user, context)
-    : run.principalId !== null && ctx.request.user?.id === run.principalId;
+  answers: CallbackAnswers,
+): Promise<boolean> {
+  if (!definition.approval?.canDecide)
+    return run.principalId !== null && ctx.request.user?.id === run.principalId;
+  const answer: unknown = await definition.approval.canDecide(ctx.request.user, context);
+  return answers.yesNo(answer, false);
 }
 /** Authorize using server identity, then single-use CAS. @internal */
 export async function decideApproval(
@@ -115,11 +120,15 @@ export async function decideApproval(
   ctx: IRequestContext,
   id: string,
   decision: { approved: boolean; reason?: string },
-  now: number,
+  clock: () => number,
+  answers: CallbackAnswers,
 ): Promise<AgentRunApprovalRow> {
   const decidedBy = principalIdOf(ctx);
-  if (!mayDecide(definition, run, context, ctx)) throw new AgentRunApprovalError(403);
+  if (!(await mayDecide(definition, run, context, ctx, answers)))
+    throw new AgentRunApprovalError(403);
   const row = (await store.approvals(run.id)).find((row) => row.id === id);
+  // Read after the policy and the store have answered: either may outlast the deadline.
+  const now = clock();
   if (
     !row ||
     row.status !== 'pending' ||

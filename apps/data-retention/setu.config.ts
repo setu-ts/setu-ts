@@ -81,7 +81,7 @@ export function createApp(
       }),
       // One replica runs this as written. With several, give the scheduler a
       // shared lock so only one of them purges each night:
-      //   SchedulerPlugin({ distributedLock: { enabled: true, storage: 'redis', url } })
+      //   SchedulerPlugin({ distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'data-retention:', url } })
       SchedulerPlugin(),
       // The generated plugins: the serializable check in src/plugins/ refuses to start unless the
       // database runs serializable transactions, which every hold change and

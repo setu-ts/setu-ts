@@ -9,7 +9,6 @@
 
 import type { ClientOptions, IHttpClient } from './http/contracts.ts';
 import { HttpClient } from './http/http-client.ts';
-import { createDefaultClientTiming } from './http/timing.ts';
 
 /**
  * Create a configured HTTP client.
@@ -24,7 +23,7 @@ import { createDefaultClientTiming } from './http/timing.ts';
  * - the largest exponential retry delay remains finite and timer-safe
  * - `circuitBreaker` is one arm of `CircuitBreakerPolicy` with valid fields
  *   (a `RangeError` naming the field otherwise)
- * - `rateLimit.maxRequests >= 1` and `rateLimit.windowMs > 0`
+ * - `rateLimit.maxRequests >= 1` and `rateLimit.windowMs >= 1`
  *
  * Defaults `timing` to `createDefaultClientTiming()` when omitted.
  *
@@ -33,18 +32,5 @@ import { createDefaultClientTiming } from './http/timing.ts';
  * @since 0.1.0
  */
 export function createClient(options: ClientOptions): IHttpClient {
-  // Default timing.
-  const timing = options.timing ?? createDefaultClientTiming();
-
-  // Validate rate limit policy.
-  if (options.rateLimit) {
-    if (options.rateLimit.maxRequests < 1) {
-      throw new Error('rateLimit.maxRequests must be >= 1');
-    }
-    if (options.rateLimit.windowMs <= 0) {
-      throw new Error('rateLimit.windowMs must be > 0');
-    }
-  }
-
-  return new HttpClient({ ...options, timing });
+  return new HttpClient(options);
 }

@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IdempotencyClaimRequest, IIdempotencyStore, ILogger } from '@setu-ts/common';
 import type { IRedisIdempotencyClient } from '../../src/interfaces/index.ts';
 import { createClockRuntime } from '../fixtures/clock-runtime.ts';
@@ -208,5 +208,33 @@ describe('RedisIdempotencyStore (M109a §3.5)', () => {
     await instance.disconnect?.();
     expect(connected).toBe(true);
     expect(quit).toBe(true);
+  });
+
+  it('ends a client it built that does not answer QUIT within 5 seconds', async () => {
+    vi.useFakeTimers();
+    try {
+      const disconnect = vi.fn();
+      const built = {
+        eval: () => Promise.resolve('settled'),
+        ping: () => Promise.resolve('PONG'),
+        quit: () => new Promise<never>(() => {}),
+        call: () => Promise.resolve([]),
+        connect: () => Promise.resolve(),
+        on: () => built,
+        disconnect,
+      };
+      const instance = new RedisIdempotencyStore(built, {
+        namespace: 'shop',
+        keyPrefix: 'setu:idempotency:',
+        logger: () => undefined,
+        ownsClient: true,
+      });
+      const outcome = expect(instance.disconnect()).rejects.toThrow('did not answer QUIT');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await outcome;
+      expect(disconnect).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

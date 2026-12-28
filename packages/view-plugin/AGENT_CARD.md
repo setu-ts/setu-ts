@@ -52,4 +52,6 @@ export function views(view: IViewEngine) {
 - `engine: 'hono-html'` selects template authoring in plain TypeScript; both built-in modes use one
   engine.
 - `engine: 'hono-jsx'` selects JSX authoring; configure the application's JSX runtime accordingly.
+- `engine` takes `'hono-jsx'`, `'hono-html'` or `'custom'`; `'custom'` needs `view.render` to be a
+  function.
 - Compose layouts as components receiving children; there is no plugin-level layout option.

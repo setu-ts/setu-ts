@@ -4,6 +4,7 @@
  * @module
  */
 import type { IMetric, MetricConfig, MetricType } from '@setu-ts/common';
+import { checks, readHelp } from './option-checks.ts';
 import type { ExemplarLookup } from '../services/exemplar-store.ts';
 
 interface ILabelKeyNode {
@@ -52,12 +53,13 @@ export abstract class MetricBase implements IMetric {
    * @param name - Metric name
    * @param config - The metric configuration (without name)
    * @param help - Help text (defaults to name if absent)
+   * @throws {TypeError} When the help is not a string or the labels are not a list of names
    */
   constructor(name: string, config: MetricConfig, help?: string) {
     this.#name = name;
     this.#type = config.type;
-    this.#help = help ?? config.help ?? name;
-    this.#labelNames = config.labels === undefined ? undefined : [...config.labels];
+    this.#help = readHelp(`${name}.help`, help ?? config.help) ?? name;
+    this.#labelNames = checks.textList(`${name}.labels`, config.labels);
     this.#shapeProvesValidity =
       this.#labelNames !== undefined &&
       this.#labelNames.length > 0 &&

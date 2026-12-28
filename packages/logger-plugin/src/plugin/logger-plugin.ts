@@ -18,19 +18,23 @@ import {
   CAPABILITIES,
   createRedactionService,
   DEFAULT_SECRET_FIELD_PATTERNS,
+  optionChecks,
   PLUGIN_PRIORITY,
 } from '@setu-ts/common';
 import type { RedactionPolicy } from '@setu-ts/common';
 
+import { LOG_LEVELS } from '../loggers/levels.ts';
 import { ConsoleLogger } from '../loggers/console-logger.ts';
 import { CustomLogger } from '../loggers/custom-logger.ts';
 import { NoopLogger } from '../loggers/noop-logger.ts';
 import { PinoLogger } from '../loggers/pino-logger.ts';
-import type { PinoFactory, PinoLoggerOptions } from '../loggers/pino-logger.ts';
+import type { PinoFactory } from '../loggers/pino-logger.ts';
 import { TraceEnrichedLogger } from '../loggers/trace-enriched-logger.ts';
 import { createRequestLoggerMiddleware } from '../middleware/request-logger.ts';
 import type { RequestLoggerOptions } from '../middleware/request-logger.ts';
 import { VERSION } from '../version.ts';
+
+const checks = optionChecks('logger-plugin');
 
 /**
  * Selects the underlying logger implementation.
@@ -87,6 +91,26 @@ const DEFAULT_LEVEL: LogLevel = 'info';
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'logger-plugin';
 
+/** Every transport the plugin can build. */
+const TRANSPORTS: readonly LoggerTransport[] = Object.freeze(['console', 'pino', 'noop', 'custom']);
+
+/**
+ * The options a logger is built from, after the plugin factory has checked
+ * them. The factory's own type; not exported.
+ *
+ * @since 0.15.0
+ */
+interface LoggerBuild {
+  readonly transport: LoggerTransport;
+  readonly level: LogLevel;
+  readonly pretty: boolean;
+  /** The configured `redact` paths; absent for the console transport's defaults. */
+  readonly redact: readonly string[] | undefined;
+  readonly pinoFactory: PinoFactory | undefined;
+  /** The application's logger; present only for `transport: 'custom'`. */
+  readonly inner: ILogger | undefined;
+}
+
 /**
  * Creates the LoggerPlugin.
  *
@@ -111,13 +135,16 @@ const PLUGIN_NAME = 'logger-plugin';
  * @param options - Plugin configuration
  * @returns The plugin instance
  * @throws {Error} `LoggerConfigurationError` when logger and transport do not agree
+ * @throws {TypeError} When an option is not of its documented kind
  * @since 0.1.0
  */
 export function LoggerPlugin(options?: LoggerPluginOptions): IPlugin {
-  const level = options?.level ?? DEFAULT_LEVEL;
-  const transport = options?.transport ?? 'console';
+  const config = checks.object('options', options);
+  const level = checks.oneOf('level', config?.level, LOG_LEVELS) ?? DEFAULT_LEVEL;
+  const transport = checks.oneOf('transport', config?.transport, TRANSPORTS) ?? 'console';
   // A null logger (from a JavaScript caller) counts as absent, as undefined does.
-  const hasLogger = options?.logger !== undefined && options.logger !== null;
+  const inner = config?.logger;
+  const hasLogger = inner !== undefined && inner !== null;
   if ((transport === 'custom') !== hasLogger) {
     const error = new Error(
       transport === 'custom'
@@ -127,13 +154,27 @@ export function LoggerPlugin(options?: LoggerPluginOptions): IPlugin {
     error.name = 'LoggerConfigurationError';
     throw error;
   }
-  const requestLogging = options?.requestLogging ?? false;
-  const redaction = resolveRedaction(options?.redaction);
+  const pretty = checks.boolean('pretty', config?.pretty) ?? false;
+  const requestLogging = checks.boolean('requestLogging', config?.requestLogging) ?? false;
+  const redact = checks.textList('redact', config?.redact);
+  const redaction = resolveRedaction(config?.redaction);
   const loggerRedaction = composeLoggerRedaction(
     redaction,
-    options?.redact ?? DEFAULT_SECRET_FIELD_PATTERNS,
-    options?.redact !== undefined,
+    redact ?? DEFAULT_SECRET_FIELD_PATTERNS,
+    redact !== undefined,
   );
+  const slowRequestThreshold = checks.number('slowRequestThreshold', config?.slowRequestThreshold, {
+    min: 0,
+  });
+  const excludePaths = checks.pathPatterns('excludePaths', config?.excludePaths);
+  const build: LoggerBuild = {
+    transport,
+    level,
+    pretty,
+    redact,
+    pinoFactory: checks.func('pinoFactory', config?.pinoFactory)?.bind(config),
+    inner: transport === 'custom' ? inner : undefined,
+  };
 
   return {
     name: PLUGIN_NAME,
@@ -144,7 +185,7 @@ export function LoggerPlugin(options?: LoggerPluginOptions): IPlugin {
 
     async register(ctx: IPluginContext): Promise<void> {
       const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
-      const logger = await createLogger(transport, level, runtime, options, loggerRedaction);
+      const logger = await createLogger(build, runtime, loggerRedaction);
 
       // X34-2: every record names the trace it was emitted in, so an operator
       // holding a trace id can find the log lines and vice versa.
@@ -169,7 +210,12 @@ export function LoggerPlugin(options?: LoggerPluginOptions): IPlugin {
       );
 
       if (requestLogging) {
-        const middlewareOptions: RequestLoggerOptions = buildRequestLoggerOptions(options);
+        // Built without assigning `undefined` to an optional property (required
+        // by `exactOptionalPropertyTypes`).
+        const middlewareOptions: RequestLoggerOptions = {
+          ...(slowRequestThreshold === undefined ? {} : { slowRequestThreshold }),
+          ...(excludePaths === undefined ? {} : { excludePaths }),
+        };
         ctx.middleware.add(createRequestLoggerMiddleware(middlewareOptions), {
           name: 'request-logger',
           priority: PLUGIN_PRIORITY.HIGH,
@@ -182,95 +228,40 @@ export function LoggerPlugin(options?: LoggerPluginOptions): IPlugin {
 /**
  * Instantiates the configured logger implementation.
  *
- * @param transport - Which implementation to build
- * @param level - Minimum log level
+ * @param build - The checked options: transport, level, redaction and bindings
  * @param runtime - Runtime services (required by ConsoleLogger)
- * @param options - Original plugin options for redact/pretty/bindings
+ * @param loggerRedaction - The combined redaction every record passes through
  * @returns A logger instance
  * @throws {Error} If `transport: 'pino'` and Pino cannot be imported
  */
 async function createLogger(
-  transport: LoggerTransport,
-  level: LogLevel,
+  build: LoggerBuild,
   runtime: IRuntimeServices,
-  options?: LoggerPluginOptions,
-  loggerRedaction?: IRedactionService,
+  loggerRedaction: IRedactionService,
 ): Promise<ILogger> {
-  switch (transport) {
+  switch (build.transport) {
     case 'custom':
       // Construction validates both values before the plugin can register.
-      return new CustomLogger(options!.logger!, level, loggerRedaction!);
+      return new CustomLogger(build.inner!, build.level, loggerRedaction);
     case 'noop':
-      return new NoopLogger({ level });
+      return new NoopLogger({ level: build.level });
     case 'pino':
-      return await PinoLogger.create(buildPinoLoggerOptions(level, options, loggerRedaction));
+      // Pino has no default paths of its own here: the combined service carries
+      // the default secret patterns when no `redact` list was given.
+      return await PinoLogger.create({
+        level: build.level,
+        ...(build.redact === undefined ? {} : { redact: build.redact }),
+        ...(build.pinoFactory === undefined ? {} : { pinoFactory: build.pinoFactory }),
+        redaction: loggerRedaction,
+      });
     case 'console':
-    default:
-      return new ConsoleLogger(runtime, buildConsoleOptions(level, options, loggerRedaction));
+      return new ConsoleLogger(runtime, {
+        level: build.level,
+        pretty: build.pretty,
+        redact: build.redact ?? DEFAULT_SECRET_FIELD_PATTERNS,
+        redaction: loggerRedaction,
+      });
   }
-}
-
-/**
- * Builds `PinoLoggerOptions` without ever assigning `undefined` to an optional
- * property (required by `exactOptionalPropertyTypes`).
- *
- * @param level - Minimum log level
- * @param options - Source plugin options
- * @returns Options for `PinoLogger`
- */
-function buildPinoLoggerOptions(
-  level: LogLevel,
-  options?: LoggerPluginOptions,
-  redaction?: IRedactionService,
-): PinoLoggerOptions {
-  const base: {
-    level: LogLevel;
-    redact?: readonly string[];
-    pinoFactory?: PinoFactory;
-    redaction?: IRedactionService;
-  } = { level };
-  if (options?.redact !== undefined) base.redact = options.redact;
-  if (options?.pinoFactory !== undefined) {
-    base.pinoFactory = options.pinoFactory;
-  }
-  if (redaction !== undefined) base.redaction = redaction;
-  return base as PinoLoggerOptions;
-}
-
-/**
- * Builds `ConsoleLoggerOptions` without ever assigning `undefined` to an
- * optional property (required by `exactOptionalPropertyTypes`).
- *
- * @param level - Minimum log level
- * @param options - Source plugin options
- * @returns Options for `ConsoleLogger`
- */
-function buildConsoleOptions(
-  level: LogLevel,
-  options?: LoggerPluginOptions,
-  redaction?: IRedactionService,
-): {
-  level: LogLevel;
-  pretty?: boolean;
-  redact?: readonly string[];
-  redaction?: IRedactionService;
-} {
-  const base: {
-    level: LogLevel;
-    pretty?: boolean;
-    redact?: readonly string[];
-    redaction?: IRedactionService;
-  } = {
-    level,
-    redact: options?.redact ?? DEFAULT_SECRET_FIELD_PATTERNS,
-  };
-  if (options?.pretty !== undefined) {
-    base.pretty = options.pretty;
-  }
-  if (redaction !== undefined) {
-    base.redaction = redaction;
-  }
-  return base;
 }
 
 /** Compiles a policy option or returns an already-compiled redaction service. */
@@ -313,25 +304,4 @@ export function composeLoggerRedaction(
       return legacy.redactRecord(policy?.redactRecord(record) ?? record);
     },
   };
-}
-
-/**
- * Builds `RequestLoggerOptions` without ever assigning `undefined` to an
- * optional property (required by `exactOptionalPropertyTypes`).
- *
- * @param options - Source plugin options
- * @returns Options for the request-logger middleware
- */
-function buildRequestLoggerOptions(options?: LoggerPluginOptions): RequestLoggerOptions {
-  const base: {
-    slowRequestThreshold?: number;
-    excludePaths?: readonly PathPattern[];
-  } = {};
-  if (options?.slowRequestThreshold !== undefined) {
-    base.slowRequestThreshold = options.slowRequestThreshold;
-  }
-  if (options?.excludePaths !== undefined) {
-    base.excludePaths = options.excludePaths;
-  }
-  return base;
 }

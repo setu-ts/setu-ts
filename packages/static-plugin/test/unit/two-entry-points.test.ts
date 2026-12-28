@@ -16,13 +16,13 @@ describe('two entry points', () => {
             mtime: new Date('2024-01-01T00:00:00.000Z'),
           });
         }
-        throw new Error('ENOENT');
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       },
       readFile: (path: string) => {
         if (path.endsWith('test.txt')) {
           return Promise.resolve(content);
         }
-        throw new Error('ENOENT');
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       },
       realPath: (path: string) => Promise.resolve(path),
       writeFile: () => Promise.resolve(),
@@ -126,13 +126,13 @@ describe('two entry points', () => {
             mtime: new Date('2024-01-01T00:00:00.000Z'),
           });
         }
-        throw new Error('ENOENT');
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       },
       readFile: (path: string) => {
         if (path.endsWith('test.txt')) {
           return Promise.resolve(content);
         }
-        throw new Error('ENOENT');
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       },
       realPath: (path: string) => Promise.resolve(path),
       writeFile: () => Promise.resolve(),

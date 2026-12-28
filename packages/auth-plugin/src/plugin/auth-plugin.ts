@@ -888,11 +888,17 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       const secret =
         options.jwt === undefined
           ? undefined
-          : resolveJwtSecret(options.jwt, ctx.services, runtime.env);
+          : resolveJwtSecret(options.jwt, ctx.services, runtime.env, ctx.logger);
       const withJwt = (resolved: string | Uint8Array | undefined): void | Promise<void> => {
         const signedValues = options.signedValues;
         if (signedValues === undefined) return registerServices(ctx, resolved);
-        const signing = resolveSigningSecrets(signedValues, ctx.services, runtime.env, resolved);
+        const signing = resolveSigningSecrets(
+          signedValues,
+          ctx.services,
+          runtime.env,
+          resolved,
+          ctx.logger,
+        );
         const withSigning = (secrets: readonly string[]): void | Promise<void> => {
           registerSigning(ctx, runtime, secrets);
           return registerServices(ctx, resolved);

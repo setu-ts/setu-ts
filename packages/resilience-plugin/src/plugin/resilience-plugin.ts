@@ -7,11 +7,9 @@
  * @module
  */
 import type { IPlugin, IResilienceService } from '@setu-ts/common';
-import { breakerPolicyRangeError } from '@setu-ts/common';
+import { CAPABILITIES } from '@setu-ts/common';
 import type { ResiliencePluginOptions } from '../interfaces/index.ts';
-import { ResilienceService } from '../services/resilience-service.ts';
-import { validateBulkheadPolicy } from '../patterns/bulkhead.ts';
-import { validateRetryPolicy } from '../patterns/retry.ts';
+import { readResilienceOptions, ResilienceService } from '../services/resilience-service.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -23,7 +21,7 @@ import { VERSION } from '../version.ts';
  * and each policy `policy` returns, and is garbage-collected with it.
  *
  * @param options - Default policies for `true`-valued `wrap` and `policy` fields
- * @throws {RangeError} During registration for an invalid defaultBulkhead, defaultRetry or defaultCircuitBreaker
+ * @throws {RangeError} At construction for an invalid defaultBulkhead, defaultRetry or defaultCircuitBreaker
  * @returns A plugin registering an `IResilienceService` under `'resilience'`
  *
  * @example
@@ -37,28 +35,16 @@ import { VERSION } from '../version.ts';
  * @since 0.1.0
  */
 export function ResiliencePlugin(options?: ResiliencePluginOptions): IPlugin {
+  const defaults = readResilienceOptions(options);
   return {
     name: 'resilience-plugin',
     version: VERSION,
-    provides: ['resilience'],
+    provides: [CAPABILITIES.RESILIENCE],
     priority: 500,
 
     register(ctx) {
-      if (options?.defaultCircuitBreaker !== undefined) {
-        const refusal = breakerPolicyRangeError(options.defaultCircuitBreaker);
-        if (refusal !== null) throw refusal;
-      }
-      if (options?.defaultRetry !== undefined) {
-        validateRetryPolicy(options.defaultRetry, 'ResiliencePlugin.defaultRetry');
-      }
-      if (options?.defaultBulkhead !== undefined) {
-        validateBulkheadPolicy(options.defaultBulkhead, 'ResiliencePlugin.defaultBulkhead');
-      }
-      const service =
-        options === undefined
-          ? new ResilienceService(ctx.runtime)
-          : new ResilienceService(ctx.runtime, options);
-      ctx.services.register<IResilienceService>('resilience', service);
+      const service = new ResilienceService(ctx.runtime, defaults, ctx.logger);
+      ctx.services.register<IResilienceService>(CAPABILITIES.RESILIENCE, service);
     },
   };
 }

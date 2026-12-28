@@ -37,8 +37,9 @@ export function registerDeployRoutes(router: IRouterApi): void {
 - `'memory'` is process-local, bus `default`. Supply Redis `client`/`subscriber` together, or omit
   both to build an `ioredis` pair. node-redis:
   `client: nodeRedisClient(url), subscriber: nodeRedisClient(url)`.
-- Close leaves the topic and QUITs a pair the plugin built (disconnect on failed QUIT). An injected
-  pair stays open: close it yourself, except `fromNodeRedis(() => ...)`, which the plugin closes.
+- Close leaves the topic and QUITs a pair the plugin built (disconnect when QUIT fails or the
+  connection is not ready). An injected pair stays open: close it yourself, except
+  `fromNodeRedis(() => ...)`, which the plugin closes.
 - After a failed/cancelled/timed-out open, own listeners/watches come off, and late subscriptions
   are undone unless a newer open uses the subscriber. Owned clients force-close on cancelled
   SUBSCRIBE.

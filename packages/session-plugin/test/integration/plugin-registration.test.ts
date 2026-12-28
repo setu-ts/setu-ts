@@ -177,12 +177,8 @@ describe('SessionPlugin registration', () => {
     await expect(app.start()).rejects.toThrow(SessionSecretMissingError);
   });
 
-  it('fails at startup when the secret is too short', async () => {
-    const app = createApplication({
-      plugins: [RuntimePlugin(), SessionPlugin({ secret: 'short' })],
-    });
-
-    await expect(app.start()).rejects.toThrow(SessionSecretMissingError);
+  it('requires a long enough secret when the plugin is constructed', () => {
+    expect(() => SessionPlugin({ secret: 'short' })).toThrow(SessionSecretMissingError);
   });
 
   it('rejects an invalid numeric option when the plugin is constructed', () => {
@@ -199,6 +195,7 @@ describe('SessionPlugin registration', () => {
       CAPABILITIES.SECRETS,
       CAPABILITIES.CONFIG,
       CAPABILITIES.CACHE,
+      CAPABILITIES.LOGGER,
     ]);
   });
 

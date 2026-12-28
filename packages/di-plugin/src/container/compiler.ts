@@ -32,7 +32,7 @@ export interface CompiledEntry {
 /** Unwraps only dependency markers, never identity tokens. */
 function dependency(entry: InjectEntry): { token: ContainerToken; optional: boolean } {
   return typeof entry === 'object' && 'optional' in entry
-    ? { token: entry.token, optional: true }
+    ? { token: entry.token, optional: entry.optional === true }
     : { token: entry, optional: false };
 }
 

@@ -33,6 +33,7 @@ import {
   ERROR_RESPONDER_STATE_KEY,
   httpStatusHintOf,
   maskUrlUserinfo,
+  optionChecks,
   resolveResponseStatus,
   ResponseSchemaError,
   serializeError,
@@ -55,8 +56,15 @@ import { rfc7807Formatter } from '../formatters/rfc7807-formatter.ts';
 import { maskUrlUserinfoDeep, stringifyMasked } from './mask-url-userinfo-deep.ts';
 import { withoutStacks } from './without-stacks.ts';
 
+const checks = optionChecks('exceptions');
+
 /**
  * Options for the {@linkcode errorHandler} middleware factory.
+ *
+ * Every member is optional, and left out means its default. A member that is
+ * present must be of its documented type: `null`, and a text spelling of a
+ * boolean (`'true'`), are refused when {@linkcode errorHandler} is called, by
+ * a `TypeError` that names the member.
  *
  * @since 0.1.0
  */
@@ -69,6 +77,7 @@ export interface ErrorHandlerOptions {
   readonly format?: ErrorFormat | ErrorHandlerFormatter;
   /**
    * When `true`, the error `stack` trace is included in the response body.
+   * A boolean; defaults to `false`.
    * **Never** enable this in production — pass a config-derived boolean (e.g.
    * `config.get('NODE_ENV') === 'development'`), never read `process.env`
    * directly (AI_GUIDELINES §4.1). Defaults to `false`.
@@ -87,7 +96,7 @@ export interface ErrorHandlerOptions {
    */
   readonly includeStackTrace?: boolean;
   /**
-   * When `true` (the default), a caught value that was **not** an
+   * A boolean. When `true` (the default), a caught value that was **not** an
    * {@linkcode HttpError} and resolves to a status `>= 500` is masked in the
    * response: its `detail`/`message` becomes the status title
    * (`'Internal Server Error'`) and the raw message — which for a failed
@@ -106,19 +115,20 @@ export interface ErrorHandlerOptions {
    */
   readonly maskInternalErrors?: boolean;
   /**
-   * When `true` (the default), logs once at `warn` below 500 and `error`
-   * otherwise. Without a logger, only 5xx reaches runtime.reportError. A
+   * A boolean. When `true` (the default), logs once at `warn` below 500 and
+   * `error` otherwise. Without a logger, only 5xx reaches runtime.reportError. A
    * `warn` line's serialized `cause` carries no `stack` at any depth; an
    * `error` line's keeps them.
    */
   readonly logErrors?: boolean;
   /**
-   * Lets the application write its own response for a caught error. The hook
-   * receives the normalized error after status hints, internal-error masking,
-   * and status resolution, so `error.statusCode` is safe to serve. Return a
-   * {@linkcode HandlerResult} produced by `ctx.response` to use that response;
-   * it may resolve that result asynchronously. Return or resolve to `undefined`
-   * to fall through to the configured formatter unchanged.
+   * A function. It lets the application write its own response for a caught
+   * error. The hook receives the normalized error after status hints,
+   * internal-error masking, and status resolution, so `error.statusCode` is
+   * safe to serve. Return a {@linkcode HandlerResult} produced by
+   * `ctx.response` to use that response; it may resolve that result
+   * asynchronously, and the answer is awaited. Return or resolve to
+   * `undefined` to fall through to the configured formatter unchanged.
    *
    * The hook owns its returned response's status, headers, and body; that
    * application-owned result is not masked. It is
@@ -174,15 +184,22 @@ const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ErrorHandlerFormatter> = new Set([
  *
  * @param options - Error handler configuration
  * @returns A middleware function
+ * @throws {TypeError} When `options` is not an object, `includeStackTrace`, `maskInternalErrors` or
+ *   `logErrors` is not a boolean, `respond` is not a function, or `format` is
+ *   neither a built-in format name nor a function
  * @since 0.1.0
  */
 export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction {
-  const format = options?.format ?? 'default';
-  const includeStackTrace = options?.includeStackTrace ?? false;
-  const maskInternalErrors = options?.maskInternalErrors ?? true;
-  const logErrors = options?.logErrors ?? true;
-  const respond = options?.respond;
-  const formatter = selectFormatter(format);
+  options = checks.object('options', options);
+  // `selectFormatter` refuses a format that is neither a built-in name nor a
+  // function, `null` included.
+  const formatter = selectFormatter(options?.format);
+  const includeStackTrace =
+    checks.boolean('includeStackTrace', options?.includeStackTrace) ?? false;
+  const maskInternalErrors =
+    checks.boolean('maskInternalErrors', options?.maskInternalErrors) ?? true;
+  const logErrors = checks.boolean('logErrors', options?.logErrors) ?? true;
+  const respond = checks.func('respond', options?.respond);
   const contentType = PROBLEM_DETAILS_FORMATTERS.has(formatter) ? PROBLEM_JSON : JSON_CONTENT_TYPE;
   // The responder is built ONCE at factory time from the formatter and content
   // type already resolved above, and published per request below: one

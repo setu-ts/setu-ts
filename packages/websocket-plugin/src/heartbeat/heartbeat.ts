@@ -10,11 +10,20 @@
  * @since 0.1.0
  */
 
+import { optionChecks } from '@setu-ts/common';
 import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import type { WebSocketConnection } from '../connection/websocket-connection.ts';
 
 /** Close code sent to a peer that went silent (RFC 6455 "going away"). */
 const CLOSE_GOING_AWAY = 1001;
+
+/**
+ * The largest delay a runtime timer honours: a larger one overflows the
+ * timer's signed 32-bit delay and fires almost at once.
+ */
+const MAX_TIMER_MS = 2_147_483_647;
+
+const checks = optionChecks('websocket-plugin');
 
 /**
  * Configuration for the sweeper.
@@ -28,6 +37,39 @@ export interface HeartbeatOptions {
   readonly heartbeatPayload: string;
   /** Inbound silence in milliseconds after which a connection is closed; `0` disables. */
   readonly idleTimeoutMs: number;
+}
+
+/** The same members, each of which a caller may leave out. */
+type HeartbeatInput = {
+  readonly [K in keyof HeartbeatOptions]?: HeartbeatOptions[K] | undefined;
+};
+
+/**
+ * The heartbeat rule the plugin and {@linkcode HeartbeatSweeper} share: each
+ * member checked, and the defaults applied to the ones left out.
+ *
+ * `heartbeatMs` is a number of milliseconds from 0 to 2147483647 (a fraction
+ * is accepted), left out `0` (off). `heartbeatPayload` is text with clean
+ * edges, or `''` to turn the heartbeat reply match off; left out `'ping'`.
+ * `idleTimeoutMs` is a number of milliseconds from 0 (a fraction is
+ * accepted), left out `0` (off).
+ *
+ * @param options - The heartbeat options as given
+ * @returns The checked options with every default applied
+ * @throws {TypeError} When a member is not of its documented type
+ * @throws {RangeError} When `heartbeatMs` is above 2147483647, or a duration
+ *   is negative or not finite
+ */
+export function resolveHeartbeatOptions(options: HeartbeatInput): HeartbeatOptions {
+  options = checks.required.object('options', options);
+  const heartbeatMs =
+    checks.number('heartbeatMs', options.heartbeatMs, { min: 0, max: MAX_TIMER_MS }) ?? 0;
+  const heartbeatPayload =
+    options.heartbeatPayload === ''
+      ? ''
+      : (checks.text('heartbeatPayload', options.heartbeatPayload) ?? 'ping');
+  const idleTimeoutMs = checks.number('idleTimeoutMs', options.idleTimeoutMs, { min: 0 }) ?? 0;
+  return { heartbeatMs, heartbeatPayload, idleTimeoutMs };
 }
 
 /**
@@ -45,8 +87,12 @@ export class HeartbeatSweeper {
    * Creates the sweeper.
    *
    * @param runtime - Runtime services, for timers and the monotonic clock
-   * @param options - Heartbeat configuration
+   * @param options - Heartbeat configuration; a member left out takes its
+   *   default, as {@linkcode resolveHeartbeatOptions} describes
    * @param connections - Supplies the current connections on each tick
+   * @throws {TypeError} When a member of `options` is not of its documented type
+   * @throws {RangeError} When `heartbeatMs` is above 2147483647, or a duration
+   *   is negative or not finite
    */
   constructor(
     runtime: IRuntimeServices,
@@ -54,7 +100,7 @@ export class HeartbeatSweeper {
     connections: () => Iterable<WebSocketConnection>,
   ) {
     this.#runtime = runtime;
-    this.#options = options;
+    this.#options = resolveHeartbeatOptions(options);
     this.#connections = connections;
   }
 
@@ -134,7 +180,7 @@ function sweepOne(conn: WebSocketConnection, now: number, options: HeartbeatOpti
  * as {@linkcode HeartbeatSweeper}.
  *
  * @param runtime - Runtime services, for the timer and the monotonic clock
- * @param options - Heartbeat configuration
+ * @param options - Heartbeat configuration, already checked
  * @param conn - The connection
  * @returns Stops the interval; a no-op when no interval was started
  * @since 0.14.1

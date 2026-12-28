@@ -278,8 +278,9 @@ export class OrdersModule {}
 The `GrpcPlugin` accepts optional configuration:
 
 - `basePath`: Base path under which gRPC services are served (defaults to `/` — the root, so a
-  client pointed at `http://host:3000` reaches its procedures without a path prefix). Detection is
-  still segment-aware: with the default, `/grpcfoo` and other prefix-adjacent routes stay yours.
+  client pointed at `http://host:3000` reaches its procedures without a path prefix). A missing
+  leading `/` is added. Detection is still segment-aware: with the default, `/grpcfoo` and other
+  prefix-adjacent routes stay yours.
 - `reflection`: Whether to enable server reflection (defaults to `true`)
 - `health`: Whether to enable gRPC Health v1 service (defaults to `true`)
 - `services`: Initial services to register at startup

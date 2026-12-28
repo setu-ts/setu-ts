@@ -21,6 +21,7 @@ import {
   REALTIME_FRAME_EXCEPT_IDS_LIMIT,
   toBackendFault,
 } from '@setu-ts/common';
+import { checks } from '../options.ts';
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
 import { createTransportHandlerReporter } from './handler-errors.ts';
 
@@ -133,6 +134,7 @@ export class MessagingBackplane implements IRealtimeBackplane {
    * @param orderingKey - Ordering key of every published frame, so a broker that
    *   honours one keeps this instance's frames in order. None by default
    * @returns The messaging transport
+   * @throws {TypeError} When `origin` or `topic` is blank or no text
    * @throws {RangeError} When maxFrameAgeMs is outside the finite timer range
    * @since 0.14.0
    */
@@ -146,8 +148,8 @@ export class MessagingBackplane implements IRealtimeBackplane {
     orderingKey?: string,
   ) {
     this.#broker = broker;
-    this.origin = origin;
-    this.#topic = topic;
+    this.origin = checks.required.text('origin', origin);
+    this.#topic = checks.required.text('topic', topic);
     this.#orderingKey = orderingKey;
     this.#handlerReporter = createTransportHandlerReporter(this.#handlerErrors, reporter);
     this.#frameAge = new FrameAge(maxFrameAgeMs, now, reporter?.warn?.bind(reporter));

@@ -170,7 +170,7 @@ describe('CredentialsFileProvider', () => {
       { env: { SETU_CREDENTIALS_KEY: key }, fs: fakeFs({ '/app/credentials.json': text }), subtle },
     );
     expect(provider.isReady()).toBe(false);
-    expect(await provider.get('A')).toBeNull();
+    await expect(provider.get('A')).rejects.toThrow('requires an open file');
     await provider.connect();
     expect(provider.isReady()).toBe(true);
     expect(await provider.isHealthy()).toBe(true);
@@ -208,7 +208,7 @@ describe('CredentialsFileProvider', () => {
     release();
     await connecting;
     expect(provider.isReady()).toBe(false);
-    expect(await provider.get('A')).toBeNull();
+    await expect(provider.get('A')).rejects.toThrow('requires an open file');
   });
 
   it('names a file whose name holds a replacement pattern literally', async () => {

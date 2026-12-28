@@ -3,6 +3,7 @@
  *
  * @module
  */
+import { checks } from '../option-values.ts';
 
 /**
  * Isolates tenants by stamping a tenant column on every row.
@@ -16,8 +17,12 @@ export class ColumnPerTenant {
 
   private readonly columnName: string;
 
+  /**
+   * @param columnName - The tenant column; refused unless it is clean text
+   * @throws {TypeError} When the column name is not clean text
+   */
   constructor(columnName?: string) {
-    this.columnName = columnName ?? 'tenant_id';
+    this.columnName = checks.text('columnName', columnName) ?? 'tenant_id';
   }
 
   /** Return the column name used to stamp tenant ids on rows. */

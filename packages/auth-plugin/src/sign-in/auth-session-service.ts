@@ -840,8 +840,9 @@ export class AuthSessionService implements IFederatedSignInOwner {
   signOut(ctx: IRequestContext): void {
     // The event names the sign-in being ended, so the record is read
     // BEFORE the session is destroyed. A session with no usable record signs
-    // out without an event — there is nothing to report, and claiming a
-    // sign-out that never happened would be a false claim. A record whose
+    // out without an event: no sign-in can be named. That includes a cookie
+    // whose session was replaced, although the commit may then end the renewed
+    // session, which this synchronous method cannot read. A record whose
     // factors cannot name a method reports nothing unless the completing
     // federation route STORED the event method at sign-in (`eventMethod` in
     // the record `signIn` owns, cleared with it): the record then says which

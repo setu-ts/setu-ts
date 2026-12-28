@@ -6,6 +6,8 @@
  * @module
  */
 
+import { optionChecks } from '../checks.ts';
+
 /**
  * The keys field-level encryption uses: AES-256-GCM keys by id, of which one
  * is current, and an optional HMAC-SHA-256 key for blind indexes. Every key is
@@ -81,15 +83,16 @@ export function assertFieldKeyIds(
   keyIds: readonly string[],
   option: string,
 ): void {
-  if (keyIds.length === 0) throw new RangeError(`${option}.keys names no key`);
-  for (const id of keyIds) {
+  const ids = optionChecks('common').required.textList(`${option}.keys`, keyIds);
+  if (ids.length === 0) throw new RangeError(`${option}.keys names no key`);
+  for (const id of ids) {
     if (!KEY_ID.test(id)) {
       throw new RangeError(
         `${option}.keys has the key id ${JSON.stringify(id)}; a key id matches ^[A-Za-z0-9_-]{1,32}$`,
       );
     }
   }
-  if (!keyIds.includes(current)) {
+  if (!ids.includes(current)) {
     throw new RangeError(`${option}.current '${current}' names no entry of ${option}.keys`);
   }
 }

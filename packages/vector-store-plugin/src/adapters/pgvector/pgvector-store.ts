@@ -41,6 +41,7 @@ import {
   upsertStatement,
 } from './pgvector-sql.ts';
 import type { SqlTag, Statement } from './pgvector-sql.ts';
+import { pgVectorChecks } from '../../option-checks.ts';
 import { MAX_RECORDS_PER_CALL } from '../../services/limits.ts';
 
 /** HNSW indexes `vector` columns of at most this many dimensions. */
@@ -146,7 +147,8 @@ export class PgVectorStore implements IVectorStoreAdapter {
   /**
    * @param options - The database, ensure mode and shutdown callback
    * @param load - Internal seam: how `drizzle-orm` is loaded
-   * @throws {TypeError} When `db` cannot execute statements and transactions
+   * @throws {TypeError} When `db` cannot execute statements and transactions,
+   *   `ensure` is not a listed word, or `onClose` is not a function
    */
   constructor(options: PgVectorStoreOptions, load: DrizzleLoader = loadDrizzleSql) {
     const db = (options as { db?: unknown } | undefined)?.db as Record<string, unknown> | undefined;
@@ -160,13 +162,9 @@ export class PgVectorStore implements IVectorStoreAdapter {
         'PgVectorStore: db must be a Drizzle PostgreSQL database with execute() and transaction() (node-postgres or postgres-js).',
       );
     }
-    const ensure = options.ensure ?? 'create';
-    if (ensure !== 'create' && ensure !== 'verify') {
-      throw new TypeError("PgVectorStore: ensure must be 'create' or 'verify'.");
-    }
     this.#db = options.db;
-    this.#ensure = ensure;
-    this.#onClose = options.onClose;
+    this.#ensure = pgVectorChecks.oneOf('ensure', options.ensure, ['create', 'verify']) ?? 'create';
+    this.#onClose = pgVectorChecks.func('onClose', options.onClose);
     this.#load = load;
   }
 

@@ -15,6 +15,7 @@ import type {
 } from '@setu-ts/common';
 import type { HealthObservationCollector } from '../diagnostics/health-observation-collector.ts';
 import type { HealthPluginOptions } from '../interfaces/index.ts';
+import { checks } from '../options.ts';
 import { normalizeIndicatorResult } from './health-status.ts';
 
 /**
@@ -192,7 +193,7 @@ export function resolveIndicatorTimeout(raw: number | undefined): number {
   if (raw === undefined) {
     return DEFAULT_INDICATOR_TIMEOUT_MS;
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0 || raw > 2_147_483_647) {
     throw new Error(
       `indicatorTimeoutMs must be a positive finite number of milliseconds, received ${String(
         raw,
@@ -258,14 +259,15 @@ export class HealthService implements IHealthService {
     runtime: IRuntimeServices,
     options?: { indicatorTimeoutMs?: number; readiness?: HealthPluginOptions['readiness'] },
   ) {
+    const supplied = checks.object('options', options);
     this.#runtime = runtime;
     // Validated HERE, not only in `HealthPlugin`: this class is barrel-
     // exported, so a caller can construct it directly and bypass the
     // plugin's check entirely.
-    this.#indicatorTimeoutMs = resolveIndicatorTimeout(options?.indicatorTimeoutMs);
+    this.#indicatorTimeoutMs = resolveIndicatorTimeout(supplied?.indicatorTimeoutMs);
     // Applied here rather than in `HealthPlugin`, so an indicator a plugin
     // registers directly through `IHealthService` honours the override too.
-    this.#readiness = compileReadiness(options?.readiness);
+    this.#readiness = compileReadiness(supplied?.readiness);
   }
 
   /**
@@ -278,13 +280,17 @@ export class HealthService implements IHealthService {
     indicator: HealthIndicatorFn,
     options?: HealthIndicatorOptions,
   ): void {
-    if (this.#indicators.has(name)) {
-      throw new Error(`Duplicate health indicator name: "${name}"`);
+    const checkedName = checks.required.text('name', name);
+    const checkedIndicator = checks.required.func('check', indicator);
+    const supplied = checks.object('options', options);
+    const checkedReadiness = checks.boolean('readiness', supplied?.readiness);
+    if (this.#indicators.has(checkedName)) {
+      throw new Error(`Duplicate health indicator name: "${checkedName}"`);
     }
     const readiness =
-      this.#readiness.include.has(name) ||
-      (!this.#readiness.exclude.has(name) && (options?.readiness ?? true));
-    this.#indicators.set(name, { name, check: indicator, readiness });
+      this.#readiness.include.has(checkedName) ||
+      (!this.#readiness.exclude.has(checkedName) && (checkedReadiness ?? true));
+    this.#indicators.set(checkedName, { name: checkedName, check: checkedIndicator, readiness });
   }
 
   /**

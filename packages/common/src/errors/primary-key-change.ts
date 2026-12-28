@@ -1,4 +1,6 @@
 /** Portable refusal of an update that changes row identity. @module */
+
+import { optionChecks } from '../checks.ts';
 import { withHttpStatusHint } from './status-hint.ts';
 
 /**
@@ -75,6 +77,7 @@ export function assertPrimaryKeyUnchanged(
   id: unknown,
   data: Readonly<Record<string, unknown>>,
 ): void {
+  const columns = optionChecks('common').required.textList('keyColumns', keyColumns);
   const record =
     typeof id === 'object' &&
     id !== null &&
@@ -85,11 +88,11 @@ export function assertPrimaryKeyUnchanged(
       : undefined;
   if (
     record === undefined &&
-    (keyColumns.length !== 1 || !(stringComparable(id) || id instanceof Date))
+    (columns.length !== 1 || !(stringComparable(id) || id instanceof Date))
   )
     return;
-  if (record !== undefined && !keyColumns.every((column) => Object.hasOwn(record, column))) return;
-  for (const column of keyColumns) {
+  if (record !== undefined && !columns.every((column) => Object.hasOwn(record, column))) return;
+  for (const column of columns) {
     if (!Object.hasOwn(data, column)) continue;
     const value = data[column];
     if (value === undefined) continue;

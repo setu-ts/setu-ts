@@ -5,6 +5,7 @@
  * @since 0.2.0
  */
 
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 
 import type { IDurableObjectNamespace } from '../bindings/facades.ts';
@@ -100,10 +101,13 @@ export class DurableObjectLock {
    * @param options - The runtime services, and optional key namespacing
    */
   constructor(namespace: IDurableObjectNamespace, options: DurableObjectLockOptions) {
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.required.object('options', options);
     this.#namespace = namespace;
-    this.#runtime = options.runtime;
-    this.#keyPrefix = options.keyPrefix ?? '';
-    this.#binding = options.binding ?? 'the durable object';
+    this.#runtime = config.runtime;
+    this.#keyPrefix =
+      config.keyPrefix === '' ? '' : (checks.text('keyPrefix', config.keyPrefix) ?? '');
+    this.#binding = checks.text('binding', config.binding) ?? 'the durable object';
   }
 
   /**
@@ -124,7 +128,9 @@ export class DurableObjectLock {
     if (!isValidLockTtl(ttlMs)) {
       throw new RangeError(
         `DurableObjectLock: ttlMs must be a whole number of milliseconds from 1 to ` +
-          `${MAX_LOCK_TTL_MS}, got ${String(ttlMs)}`,
+          `${MAX_LOCK_TTL_MS}, got ${
+            typeof ttlMs === 'number' ? String(ttlMs) : describeValueKind(ttlMs)
+          }`,
       );
     }
     const token = this.#runtime.uuid();

@@ -1,5 +1,3 @@
-import { tempDir } from '../../../../test/node-helpers.ts';
-import * as nodeFs from 'node:fs/promises';
 /**
  * REAL-filesystem tests for `IFileSystem.readStream`.
  *
@@ -14,7 +12,10 @@ import * as nodeFs from 'node:fs/promises';
  *
  * @module
  */
+import { tempDir } from '../../../../test/node-helpers.ts';
+import * as nodeFs from 'node:fs/promises';
 
+import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -244,5 +245,48 @@ describe(
         await nodeFs.rm(path);
       }
     });
+  },
+);
+
+for (const [name, filesystem] of [
+  ['Node', () => createNodeRuntimeServices().fs],
+  ['Deno', () => createDenoRuntimeServices().fs],
+] as const) {
+  it.skipIf((name === 'Deno' && typeof Deno === 'undefined') || process.platform === 'win32')(
+    `${name} appendFile creates files, adds bytes, keeps mode 600 and follows symlinks`,
+    async () => {
+      const path = `${await writeFixture()}.append`;
+      const fs = filesystem()!;
+      const encode = (text: string) => new TextEncoder().encode(text);
+      await fs.appendFile!(path, encode('first\n'));
+      expect(await nodeFs.readFile(path, 'utf8')).toBe('first\n');
+      await nodeFs.chmod(path, 0o600);
+      await fs.appendFile!(path, encode('second\n'));
+      const link = `${path}.link`;
+      await nodeFs.symlink(path, link);
+      await fs.appendFile!(link, encode('third\n'));
+      expect((await nodeFs.stat(path)).mode & 0o777).toBe(0o600);
+      expect((await nodeFs.lstat(link)).isSymbolicLink()).toBe(true);
+      expect(await nodeFs.readFile(path, 'utf8')).toBe('first\nsecond\nthird\n');
+    },
+  );
+}
+
+it.skipIf(!bunPresent || process.platform === 'win32')(
+  'Bun appendFile creates files, adds bytes, keeps mode 600 and follows symlinks',
+  async () => {
+    const path = `${await writeFixture()}.append`;
+    const result = spawnSync(
+      'bun',
+      [
+        `--tsconfig-override=${fileURLToPath(new URL('../../../../tsconfig.check.json', import.meta.url))}`,
+        fileURLToPath(new URL('../fixtures/bun-append-file.ts', import.meta.url)),
+        path,
+      ],
+      { encoding: 'utf8', timeout: 15_000 },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
   },
 );

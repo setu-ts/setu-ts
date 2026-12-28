@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { readAuditQuery } from '../options.ts';
 import type { AuditQuery, IAuditStorage, StoredAuditEntry } from '../interfaces/index.ts';
 import { matchAuditQuery, orderAndLimit } from './audit-record.ts';
 
@@ -27,8 +28,13 @@ export class MemoryAuditStorage implements IAuditStorage {
    * timestamp and applies `limit` (newest) via {@linkcode orderAndLimit}.
    */
   query(criteria?: AuditQuery): Promise<StoredAuditEntry[]> {
-    const matches = this.entries.filter((e) => !criteria || matchAuditQuery(e, criteria));
-    return Promise.resolve(orderAndLimit(matches, criteria?.limit));
+    try {
+      const checked = readAuditQuery(criteria);
+      const matches = this.entries.filter((e) => !checked || matchAuditQuery(e, checked));
+      return Promise.resolve(orderAndLimit(matches, checked?.limit));
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
 
   /** Always ready — in-memory storage has no external dependency. */

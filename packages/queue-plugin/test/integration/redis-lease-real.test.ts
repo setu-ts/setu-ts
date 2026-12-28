@@ -49,6 +49,21 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
   }
 
   describe('Redis delivery lease against real Redis', { skip: url === undefined }, () => {
+    it('drops at most 1000 ids without a payload in one reservation, whatever its limit', async () => {
+      await fixture(async (queue, _other, inspect, prefix) => {
+        const ready = `${prefix}email:ready`;
+        await inspect.zadd(
+          ready,
+          ...Array.from({ length: 1500 }, (_, i) => [0, `gone-${i}`]).flat(),
+        );
+        expect(await queue.reserve('email', 2000, 0)).toEqual([]);
+        expect(await inspect.zcard(ready)).toBe(500);
+        await queue.enqueue(job);
+        expect((await queue.reserve('email', 2000, 0)).map(({ id }) => id)).toEqual(['j']);
+        expect(await inspect.zcard(ready)).toBe(0);
+      });
+    });
+
     it('reclaims a dead worker using TIME despite a skewed client clock, preserves bytes and removes orphans', async () => {
       await fixture(async (queue, other, inspect, prefix) => {
         await queue.enqueue(job);
@@ -99,18 +114,24 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
       });
     });
 
-    it("selects due jobs by the reserving replica's clock, not Redis TIME (audit L2)", async () => {
-      // availableAtMs is written by the enqueuing replica's clock, so a replica
-      // whose clock is behind Redis must not run a delayed job early.
+    it('selects due jobs by Redis TIME, not the reserving clock', async () => {
+      // The carried availableAtMs is compared against the SERVER's clock, so
+      // a replica whose clock is behind Redis cannot run a delayed job
+      // early, and still runs one whose time has come.
       await fixture(async (queue, _other, inspect) => {
         const [seconds] = await inspect.time();
         const serverNow = Number(seconds) * 1000;
         const skewedNow = serverNow - 120_000;
-        await queue.enqueue({ ...job, availableAtMs: skewedNow + 60_000 });
-        expect(await queue.reserve('email', 1, skewedNow)).toEqual([]);
-        const [due] = await queue.reserve('email', 1, skewedNow + 60_000);
-        expect(due.id).toBe('j');
-        await queue.ack('email', 'j', due.claimToken);
+        // Not early: the carried time is a minute out on the server's clock,
+        // and the reserving replica's own clock cannot pull it in.
+        await queue.enqueue({ ...job, availableAtMs: serverNow + 60_000 });
+        expect(await queue.reserve('email', 1, serverNow + 120_000)).toEqual([]);
+        // Not late either: a job whose time has come runs although the
+        // reserving replica's clock is two minutes behind.
+        await queue.enqueue({ ...job, id: 'due', availableAtMs: serverNow - 1_000 });
+        const [due] = await queue.reserve('email', 1, skewedNow);
+        expect(due.id).toBe('due');
+        await queue.ack('email', 'due', due.claimToken);
       });
     });
 

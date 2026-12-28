@@ -1,4 +1,5 @@
 /** Validated MCP options and declarations. @module */
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import { McpPluginConfigurationError } from './errors.ts';
 import { VERSION } from './version.ts';
 
@@ -55,26 +56,64 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Checks `allowedOrigins` and answers the checked copy, which the resolved
+ * options freeze. Each entry is read once, stopping at the first one that is
+ * not a permitted origin.
+ *
+ * @param origins - The option as given
+ * @param fail - The refusal used by every other option check
+ * @returns The checked copy
+ */
+function checkedOrigins(origins: unknown, fail: (message: string) => never): readonly string[] {
+  const list: unknown = origins === undefined ? [] : origins;
+  if (!Array.isArray(list)) {
+    fail(`Invalid MCP allowedOrigins; received ${describeValueKind(list)}.`);
+  }
+  const checked: string[] = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const origin: unknown = Object.hasOwn(list, index) ? list[index] : undefined;
+    try {
+      const url = new URL(origin as string);
+      if (
+        typeof origin !== 'string' ||
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.origin !== origin
+      )
+        fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
+    } catch {
+      fail(`Invalid MCP origin; received ${describeValueKind(origin)}.`);
+    }
+    checked.push(origin);
+  }
+  return checked;
+}
+
 /** Refuses malformed options before any routes are registered. */
 export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
   const fail = (message: string): never => {
     throw new McpPluginConfigurationError(message);
   };
-  if (!isRecord(options)) fail('MCP options must be an object.');
+  optionChecks('mcp-plugin', {
+    error: (message) => new McpPluginConfigurationError(message),
+  }).required.object('options', options);
   const path = options.path === undefined ? '/mcp' : options.path;
   const validPath = (value: unknown): value is string =>
     typeof value === 'string' &&
     value.startsWith('/') &&
     !/[?#\s]/.test(value) &&
     !value.startsWith('//');
-  if (!validPath(path)) fail('MCP path must be an absolute route path.');
+  if (!validPath(path))
+    fail(`MCP path must be an absolute route path; received ${describeValueKind(path)}.`);
   // No trailing slash: the router lets `/x/` also reach a route registered as `/x`, so an endpoint
   // at `/mcp/` could share its request path with an application `POST /mcp`. The form-CSRF exemption
   // marker matches the endpoint's exact path; without a trailing slash that path can only reach this
   // plugin's own static route (a second static `POST` route there is a duplicate registration).
   if (path.length > 1 && path.endsWith('/')) fail('MCP path must not end with a slash.');
   const declarations = options.tools === undefined ? [] : options.tools;
-  if (!Array.isArray(declarations)) fail('MCP tools must be an array.');
+  if (!Array.isArray(declarations)) {
+    fail(`MCP tools must be an array; received ${describeValueKind(declarations)}.`);
+  }
   const names = new Set<string>();
   const tools = declarations.map((tool) => {
     const refuse = (message: string): never =>
@@ -87,22 +126,31 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
       !isRecord(tool) ||
       typeof tool.name !== 'string' ||
       !/^[A-Za-z0-9_.-]{1,64}$/.test(tool.name)
-    )
-      refuse('Invalid MCP tool name.');
-    if (typeof tool.description !== 'string' || tool.description.trim().length === 0)
-      refuse('MCP description must be non-empty.');
-    if (tool.title !== undefined && typeof tool.title !== 'string') refuse('Invalid MCP title.');
+    ) {
+      const kind = describeValueKind(tool);
+      refuse(
+        `Invalid MCP tool name; received ${kind === 'an object' ? describeValueKind(tool.name) : kind}.`,
+      );
+    }
+    const description: unknown = tool.description;
+    if (typeof description !== 'string' || description.trim().length === 0)
+      refuse(`MCP description must be non-empty; received ${describeValueKind(description)}.`);
+    const title: unknown = tool.title;
+    if (title !== undefined && typeof title !== 'string')
+      refuse(`Invalid MCP title; received ${describeValueKind(title)}.`);
     if (
       !isRecord(tool.route) ||
       !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(tool.route.method) ||
       !validPath(tool.route.path)
     )
-      refuse('Invalid MCP route.');
+      refuse(`Invalid MCP route; received ${describeValueKind(tool.route)}.`);
     if (names.has(tool.name)) refuse(`Duplicate MCP tool: ${tool.name}`);
     names.add(tool.name);
     if (tool.route.path === path) refuse('An MCP tool cannot bind to its own endpoint.');
     if (tool.repeatable !== undefined && tool.repeatable !== true)
-      refuse('MCP repeatable must be true when present.');
+      refuse(
+        `MCP repeatable must be true when present; received ${describeValueKind(tool.repeatable)}.`,
+      );
     return Object.freeze({ ...tool, route: Object.freeze({ ...tool.route }) });
   });
   const serverInfo =
@@ -112,11 +160,13 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
     typeof serverInfo.name !== 'string' ||
     typeof serverInfo.version !== 'string'
   )
-    fail('Invalid MCP serverInfo.');
+    fail(`Invalid MCP serverInfo; received ${describeValueKind(options.serverInfo)}.`);
   if (options.instructions !== undefined && typeof options.instructions !== 'string')
-    fail('Invalid MCP instructions.');
+    fail(`Invalid MCP instructions; received ${describeValueKind(options.instructions)}.`);
   const legacy = options.legacy === undefined ? 'stateless' : options.legacy;
-  if (legacy !== 'stateless' && legacy !== 'reject') fail('Invalid MCP legacy mode.');
+  if (legacy !== 'stateless' && legacy !== 'reject') {
+    fail(`Invalid MCP legacy mode; received ${describeValueKind(legacy)}.`);
+  }
   const maxResultBytes =
     options.maxResultBytes === undefined ? 1024 * 1024 : options.maxResultBytes;
   // Capped so a large value cannot quietly make the read unbounded (§8a.6).
@@ -125,25 +175,11 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
     maxResultBytes <= 0 ||
     maxResultBytes > MAX_RESULT_BYTES_LIMIT
   )
-    fail('Invalid MCP maxResultBytes.');
+    fail(`Invalid MCP maxResultBytes; received ${describeValueKind(maxResultBytes)}.`);
   const timeoutMs = options.timeoutMs === undefined ? 30000 : options.timeoutMs;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000)
-    fail('Invalid MCP timeoutMs.');
-  const allowedOrigins = options.allowedOrigins === undefined ? [] : options.allowedOrigins;
-  if (!Array.isArray(allowedOrigins)) fail('Invalid MCP allowedOrigins.');
-  for (const origin of allowedOrigins) {
-    try {
-      const url = new URL(origin);
-      if (
-        typeof origin !== 'string' ||
-        !['http:', 'https:'].includes(url.protocol) ||
-        url.origin !== origin
-      )
-        fail('Invalid MCP origin.');
-    } catch {
-      fail('Invalid MCP origin.');
-    }
-  }
+    fail(`Invalid MCP timeoutMs; received ${describeValueKind(timeoutMs)}.`);
+  const allowedOrigins = checkedOrigins(options.allowedOrigins, fail);
   return Object.freeze({
     tools: Object.freeze(tools),
     path,
@@ -151,7 +187,7 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
     legacy,
     maxResultBytes,
     timeoutMs,
-    allowedOrigins: Object.freeze([...allowedOrigins]),
+    allowedOrigins: Object.freeze(allowedOrigins),
     ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
   });
 }

@@ -347,39 +347,6 @@ describe('SqsQueue', () => {
     });
   });
 
-  describe('recurring (in-memory)', () => {
-    it('stores and fetches due recurring jobs', async () => {
-      const transport: ISqsTransport = {
-        send: () => Promise.resolve(),
-        receive: () => Promise.resolve([]),
-        delete: () => Promise.resolve(),
-        changeVisibility: () => Promise.resolve(),
-        close: () => Promise.resolve(),
-      };
-      const queue = new SqsQueue(createRuntime(), {
-        queues: { jobs: 'https://sqs.us-east-1.amazonaws.com/123456/jobs' },
-        deadLetterQueues: { jobs: 'https://sqs.local/dead' },
-        client: transport,
-      });
-      await queue.connect();
-
-      await queue.storeRecurring({
-        id: 'rec-1',
-        name: 'jobs',
-        data: {},
-        cron: '*/5 * * * *',
-        nextRunAtMs: 1000000,
-      });
-
-      const due = await queue.fetchRecurringDue(1000000);
-      expect(due).toHaveLength(1);
-
-      await queue.advanceRecurring('rec-1', 2000000);
-      const dueAfter = await queue.fetchRecurringDue(1000000);
-      expect(dueAfter).toHaveLength(0);
-    });
-  });
-
   describe('ack()', () => {
     it('deletes message via transport', async () => {
       let deletedReceipt = '';

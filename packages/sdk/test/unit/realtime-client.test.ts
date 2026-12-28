@@ -403,7 +403,8 @@ describe('createRealtimeClient', () => {
       socket.receive('ping');
       socket.receive('"next"');
       await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(received).toEqual([[1], failure, 'next']);
+      // The heartbeat does not wait for the binary frame before it.
+      expect(received).toEqual([failure, [1], 'next']);
     } finally {
       client.close();
     }
@@ -707,4 +708,138 @@ describe('createRealtimeClient', () => {
 
     expect(sleepRejected).toBe(true);
   });
+});
+
+it('awaits WebSocket parsing and continues after a message callback rejects', async () => {
+  const socket = new FakeSocket();
+  const seen: string[] = [];
+  const reported: unknown[] = [];
+  let parsed!: (value: string) => void;
+  let complete!: () => void;
+  const delivered = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  const client = createRealtimeClient({
+    url: 'wss://example.test/live',
+    webSocket: () => socket,
+    parse: (text) =>
+      text === 'first'
+        ? new Promise<string>((resolve) => {
+            parsed = resolve;
+          })
+        : text.toUpperCase(),
+    onMessage: ({ data }) => {
+      seen.push(data);
+      if (data === 'FIRST') return Promise.reject(new Error('message handler failed'));
+      complete();
+      return undefined;
+    },
+    onError: (error) => {
+      reported.push(error);
+      return Promise.reject(new Error('error handler failed'));
+    },
+  });
+  try {
+    socket.open();
+    socket.receive('first');
+    socket.receive('second');
+    expect(seen).toEqual([]);
+    parsed('FIRST');
+    await delivered;
+    expect(seen).toEqual(['FIRST', 'SECOND']);
+    expect(reported).toEqual([new Error('message handler failed')]);
+    expect(client.state).toBe('open');
+  } finally {
+    client.close();
+  }
+});
+
+it('requires valid close arguments before closing the socket', () => {
+  const socket = new FakeSocket();
+  const client = createRealtimeClient({
+    url: 'wss://example.test/live',
+    webSocket: () => socket,
+    onMessage: () => {},
+  });
+  socket.open();
+  expect(() => client.close(1001)).toThrow(/close\.code/);
+  expect(() => client.close(1000, 'x'.repeat(124))).toThrow(/close\.reason/);
+  expect(client.state).toBe('open');
+  client.close(1000, '');
+  expect(client.state).toBe('closed');
+});
+
+it('calls WebSocket callbacks on the supplied options', () => {
+  const socket = new FakeSocket();
+  const calls = new Set<string>();
+  class Options {
+    readonly url = 'wss://example.test/socket';
+    readonly #calls = calls;
+    webSocket(): IWebSocketTransport {
+      this.#calls.add('webSocket');
+      return socket;
+    }
+    parse(data: string): string {
+      this.#calls.add('parse');
+      return data;
+    }
+    onMessage(): void {
+      this.#calls.add('onMessage');
+    }
+    onBinary(): void {
+      this.#calls.add('onBinary');
+    }
+    onError(): void {
+      this.#calls.add('onError');
+    }
+    onStateChange(): void {
+      this.#calls.add('onStateChange');
+    }
+  }
+  const client = createRealtimeClient(new Options());
+  try {
+    socket.open();
+    socket.receive('text');
+    socket.receive(new ArrayBuffer(1));
+    socket.onerror?.(new Event('error'));
+    expect(calls).toEqual(
+      new Set(['webSocket', 'parse', 'onMessage', 'onBinary', 'onError', 'onStateChange']),
+    );
+  } finally {
+    client.close();
+  }
+});
+
+it('answers a reply and a heartbeat while an earlier message is still being parsed', async () => {
+  const socket = new FakeSocket();
+  const seen: unknown[] = [];
+  const parsed = Promise.withResolvers<string>();
+  const client = createRealtimeClient<string>({
+    url: 'wss://example.test/live',
+    webSocket: () => socket,
+    parse: (text) => (text === 'slow' ? parsed.promise : text),
+    onMessage: ({ data }) => seen.push(data),
+  });
+  try {
+    client.on('push', (data) => seen.push(data));
+    socket.open();
+    const reply = client.request('save');
+    const { id } = JSON.parse(socket.sent[0]!) as { id: string };
+    socket.receive('slow');
+    socket.receive('{"event":"push","data":"pushed"}');
+    socket.receive('{"id":"r2","data":"before the request"}');
+    socket.receive('ping');
+    socket.receive(JSON.stringify({ id, data: 'saved' }));
+    await expect(reply).resolves.toBe('saved');
+    const later = client.request('later');
+    expect(socket.sent).toContain('ping');
+    expect(seen).toEqual([]);
+    parsed.resolve('read');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(seen).toEqual(['read', 'pushed', '{"id":"r2","data":"before the request"}']);
+    socket.receive('{"id":"r2","data":"after the request"}');
+    await expect(later).resolves.toBe('after the request');
+  } finally {
+    client.close();
+  }
 });

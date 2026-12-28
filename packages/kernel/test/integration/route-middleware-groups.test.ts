@@ -230,3 +230,126 @@ describe('route middleware groups', () => {
     expect(rendered).toBe(false);
   });
 });
+
+describe('the stages of a registered route', () => {
+  const guard: MiddlewareFunction = (ctx) => {
+    ctx.response.status(403).json({});
+    return Promise.resolve();
+  };
+
+  async function statusAfter(definition: RouteDefinition, change: () => void): Promise<number> {
+    const app = createApplication({ plugins: [runtimePlugin()] });
+    app.router.get('/page', definition);
+    await app.start();
+    try {
+      change();
+      return (await app.inject({ method: 'GET', url: '/page' })).statusCode;
+    } finally {
+      await app.stop();
+    }
+  }
+
+  it('are the ones it was registered with, whatever happens to the lists', async () => {
+    const middleware = [guard];
+    expect(
+      await statusAfter({ middleware, handler: (ctx) => ctx.response.json({}) }, () => {
+        middleware.length = 0;
+      }),
+    ).toBe(403);
+    const groups = { admin: [guard] };
+    expect(
+      await statusAfter(
+        {
+          middlewareGroups: { groups, select: () => ['admin'] },
+          handler: (ctx) => ctx.response.json({}),
+        },
+        () => {
+          groups.admin = [];
+        },
+      ),
+    ).toBe(403);
+  });
+
+  it('are the ones the route list shows', () => {
+    const app = createApplication({ plugins: [runtimePlugin()] });
+    const middleware: MiddlewareFunction[] = [];
+    const groups: Record<string, MiddlewareFunction[]> = { admin: [] };
+    class Page {
+      readonly middleware = middleware;
+      readonly middlewareGroups = { groups, select: () => ['admin'] };
+      get name(): string {
+        return 'page';
+      }
+      get schema(): { summary: string } {
+        return { summary: 'Page' };
+      }
+      handler(): undefined {
+        return undefined;
+      }
+    }
+    app.router.get('/page', new Page() as unknown as RouteDefinition);
+    middleware.push(guard);
+    groups.admin?.push(guard);
+    const listed = app.router.listRoutes()[0]?.definition;
+    expect(listed?.middleware).toBeUndefined();
+    expect(listed?.middlewareGroups?.groups.admin).toEqual([]);
+    expect(listed).toMatchObject({ name: 'page', schema: { summary: 'Page' } });
+    expect(listed?.handler).toBe(Page.prototype.handler);
+  });
+
+  it('are the ones the route list shows when a member is added or removed later', () => {
+    const app = createApplication({ plugins: [runtimePlugin()] });
+    const handler = () => undefined;
+    const added = { handler } as unknown as Record<string, unknown>;
+    const removed = { handler, middleware: [guard] } as unknown as Record<string, unknown>;
+    app.router.get('/added', added as unknown as RouteDefinition);
+    app.router.get('/removed', removed as unknown as RouteDefinition);
+    added.middleware = [guard];
+    added.middlewareGroups = { groups: { admin: [guard] }, select: () => ['admin'] };
+    delete removed.middleware;
+    const [first, second] = app.router.listRoutes();
+    expect(first?.definition).toEqual({ handler });
+    expect(second?.definition.middleware).toEqual([guard]);
+  });
+
+  it('cannot be changed through the route list', () => {
+    const app = createApplication({ plugins: [runtimePlugin()] });
+    app.router.get('/page', {
+      middlewareGroups: { groups: { admin: [guard] }, select: () => ['admin'] },
+      handler: (ctx) => ctx.response.json({}),
+    });
+    const listed = app.router.listRoutes()[0]?.definition.middlewareGroups;
+    expect(Object.isFrozen(listed)).toBe(true);
+    expect(Object.isFrozen(listed?.groups)).toBe(true);
+    expect(Object.isFrozen(listed?.groups.admin)).toBe(true);
+  });
+
+  it('are read once from the definition', async () => {
+    let reads = 0;
+    const definition = {
+      get middleware() {
+        reads++;
+        return [guard];
+      },
+      handler: () => undefined,
+    } as unknown as RouteDefinition;
+    expect(await statusAfter(definition, () => (reads = 0))).toBe(403);
+    expect(reads).toBe(0);
+  });
+
+  it('call select on the object that declares it', async () => {
+    const middlewareGroups = {
+      chosen: 'admin',
+      groups: { admin: [guard] },
+      select() {
+        return [this.chosen];
+      },
+    };
+    expect(
+      await statusAfter(
+        { middlewareGroups, handler: (ctx) => ctx.response.json({}) },
+        () => undefined,
+      ),
+    ).toBe(403);
+  });
+});

@@ -61,7 +61,7 @@ export const AUTHENTICATION_RECORD_WARNING =
  * @since 0.14.0
  */
 export interface AuditAttributionCarrier {
-  /** The application's synchronous attribution hook. */
+  /** The application's attribution hook. */
   readonly attribute: AuditAttribution;
   /** The async context the middleware installed the request context into. */
   readonly context: IAsyncContext<IRequestContext>;
@@ -183,98 +183,26 @@ async function recordDataChange(
   if (resourceId !== undefined) entry.resourceId = resourceId;
   if (event.before != null) entry.before = event.before;
   if (event.after !== undefined) entry.after = event.after;
-  applyAttribution(entry, attribution);
+  await applyAttribution(entry, attribution);
   await logger.log(entry, { scope: event.scope });
 }
 
-/** Swallows a refused thenable's rejection; the write already fails with a TypeError. */
-function ignoreRejection(): void {
-  // Intentionally empty: see applyAttribution.
-}
-
 /**
- * Whether a hook result is a thenable; when it is, attaches
- * {@linkcode ignoreRejection} through its own `then`. A `then` getter or
- * call that throws (a hostile object, a revoked `Proxy`) is treated as a
- * thenable, so the caller still throws its own naming error.
+ * Applies a hook's attribution to an entry. Promises are awaited before the
+ * audit row is written in the caller's transaction.
  *
- * @param value - The hook's result, already known to be a non-null object
- *   or a function
- * @returns `true` when the result must be refused as a thenable
- */
-function isThenable(value: object | (() => unknown)): boolean {
-  let then: unknown;
-  try {
-    then = (value as { then?: unknown }).then;
-  } catch {
-    return true;
-  }
-  if (typeof then !== 'function') return false;
-  let returned: unknown;
-  try {
-    returned = Reflect.apply(then, value, [undefined, ignoreRejection]);
-  } catch {
-    // A `then` that throws when called: nothing left to detach.
-    return true;
-  }
-  // An `async then()` (or one returning a promise) hands back a promise
-  // this call never sees; ITS rejection must be detached too. Only a GENUINE
-  // promise is drained — calling an arbitrary returned value's `then` could
-  // CREATE a rejection (an `async then` that throws returns one), and a
-  // thenable nested deeper than this stays the caller's bug, not a leak of
-  // ours. `Promise.prototype.then` itself is the test: it throws a
-  // `TypeError` for any receiver without a promise's internal slot BEFORE
-  // running user code, and accepts a promise from another realm (`node:vm`,
-  // an iframe), which an `instanceof Promise` check would wrongly skip.
-  try {
-    Reflect.apply(Promise.prototype.then, returned, [undefined, ignoreRejection]);
-  } catch {
-    // Not a promise: nothing further to detach.
-  }
-  return true;
-}
-
-/**
- * Merges the attribution hook's result into one recorded entry: `userId`
- * when the result has a string one, `metadata` when it has a plain object.
- * The hook is called with the request context object the middleware
- * installed — `undefined` outside a request — and CANNOT set or override
- * `action`, `resource`, `resourceId`, `before`, `after` or `result`: keys
- * beside `userId` and `metadata` are ignored, and those two are read only.
- * A hook that throws propagates; a result that is not an object, a
- * `userId` that is not a string, or a `metadata` that is not a plain object
- * throws a `TypeError` whose message names the hook and the bad field,
- * never the value — each fails the write like a storage failure, so the
- * change rolls back with its audit row. A thenable result (an `async` hook
- * reached from JavaScript) fails the write the same way: a rejection handler
- * is attached through its `then`, and the `TypeError` names the hook.
- *
- * Internal seam rather than an inline closure, so every refusal arm can be
- * driven directly by tests (the real pipeline reaches them only through a
- * full kernel app and a rolled-back write).
- *
- * @param entry - The entry being built; mutated in place before the write
- * @param attribution - The attribution carrier when
- *   `record.dataChanges.attribute` is configured, else `undefined`
- * @throws {TypeError} When the hook returns a non-object, a thenable, a
- *   non-string `userId`, or a `metadata` that is not a plain object
+ * @param entry - The entry receiving userId and metadata
+ * @param attribution - The configured hook and request context carrier
+ * @returns A promise that settles after the attribution has been applied
+ * @throws {TypeError} When the answer is outside the attribution result shape
  * @since 0.14.0
  */
-export function applyAttribution(
+export async function applyAttribution(
   entry: { -readonly [Key in keyof AuditEntry]: AuditEntry[Key] },
   attribution: AuditAttributionCarrier | undefined,
-): void {
+): Promise<void> {
   if (attribution === undefined) return;
-  const attributed = attribution.attribute(attribution.context.get());
-  // A thenable is refused FIRST — including a FUNCTION with a callable
-  // `then`, whose rejection would go unhandled if the shape check named it
-  // a non-object instead. Only after the detach can a plain function be
-  // refused as the non-object it is.
-  if ((typeof attributed === 'object' && attributed !== null) || typeof attributed === 'function') {
-    if (isThenable(attributed)) {
-      throw new TypeError('audit record.dataChanges.attribute must return synchronously');
-    }
-  }
+  const attributed: unknown = await attribution.attribute(attribution.context.get());
   if (typeof attributed !== 'object' || attributed === null) {
     throw new TypeError('audit record.dataChanges.attribute must return an object');
   }
@@ -282,18 +210,17 @@ export function applyAttribution(
   // other wrong shape is the JavaScript caller's mistake, refused here. Each
   // field is read ONCE: a getter cannot pass the check and then hand the
   // entry a different value.
-  const userId: unknown = attributed.userId;
-  const metadata: unknown = attributed.metadata;
+  const { userId, metadata } = attributed as { userId?: unknown; metadata?: unknown };
   if (userId !== undefined) {
     if (typeof userId !== 'string') {
-      throw new TypeError('audit record.dataChanges.attribute returned a non-string userId');
+      throw new TypeError('audit record.dataChanges.attribute must return a string userId');
     }
     entry.userId = userId;
   }
   if (metadata !== undefined) {
     if (!isPlainObject(metadata)) {
       throw new TypeError(
-        'audit record.dataChanges.attribute returned a metadata that is not a plain object',
+        'audit record.dataChanges.attribute must return metadata as a plain object',
       );
     }
     entry.metadata = metadata;

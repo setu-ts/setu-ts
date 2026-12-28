@@ -14,7 +14,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, SecretNotFoundError } from '@setu-ts/common';
 import type {
   IApplication,
   IConfig,
@@ -218,9 +218,9 @@ describe('AuditPlugin integrity named keys — resolution order (real kernel app
     }
   });
 
-  it('falls through to CONFIG when SECRETS rejects, and CONFIG beats the environment', async () => {
+  it('uses CONFIG before the environment when SECRETS reports a missing key', async () => {
     process.env[KEY_NAME] = FROM_ENV;
-    const manager = new TestSecretManager(() => Promise.reject(new Error('provider down')));
+    const manager = new TestSecretManager(() => Promise.reject(new SecretNotFoundError(KEY_NAME)));
     const harness = await startHarness({
       integrity: NAMED,
       secrets: manager,
@@ -240,29 +240,27 @@ describe('AuditPlugin integrity named keys — resolution order (real kernel app
     }
   });
 
-  it('falls through to the environment when SECRETS holds none and CONFIG holds none', async () => {
-    const rows: ReadonlyArray<readonly [string, (name: string) => Promise<string>]> = [
-      ['an empty string', () => Promise.resolve('')],
-      ['a non-string', () => Promise.resolve(7 as unknown as string)],
-      ['a rejection', () => Promise.reject(new Error('no such secret'))],
-    ];
-    for (const [label, read] of rows) {
-      process.env[KEY_NAME] = FROM_ENV;
-      const manager = new TestSecretManager(read);
-      const harness = await startHarness({ integrity: NAMED, secrets: manager });
-      try {
-        await logOne(harness.app);
-        const [entry] = harness.records;
-        // The env value signed it: the manager's "none" fell through.
-        expect((await verifyAuditEntries([entry!], { '2026-12': FROM_ENV })).valid, label).toBe(
-          true,
-        );
-        const wrong = await verifyAuditEntries([entry!], { '2026-12': MANAGED });
-        expect(wrong.valid, label).toBe(false);
-      } finally {
-        await harness.stop();
-      }
+  it('uses the environment when SECRETS reports a missing key and CONFIG holds none', async () => {
+    process.env[KEY_NAME] = FROM_ENV;
+    const manager = new TestSecretManager(() => Promise.reject(new SecretNotFoundError(KEY_NAME)));
+    const harness = await startHarness({ integrity: NAMED, secrets: manager });
+    try {
+      await logOne(harness.app);
+      const [entry] = harness.records;
+      expect((await verifyAuditEntries([entry!], { '2026-12': FROM_ENV })).valid).toBe(true);
+      expect((await verifyAuditEntries([entry!], { '2026-12': MANAGED })).valid).toBe(false);
+    } finally {
+      await harness.stop();
     }
+  });
+
+  it.each(['', 7])('requires a managed audit secret to be a non-empty string', async (value) => {
+    process.env[KEY_NAME] = FROM_ENV;
+    const manager = new TestSecretManager(() => Promise.resolve(value as string));
+    await expect(startHarness({ integrity: NAMED, secrets: manager })).rejects.toMatchObject({
+      name: 'TypeError',
+      message: expect.stringContaining(KEY_NAME),
+    });
   });
 
   it('falls through to the environment when CONFIG holds a non-string', async () => {
@@ -289,7 +287,7 @@ describe('AuditPlugin integrity named keys — resolution order (real kernel app
       [
         'SECRETS holding none',
         undefined,
-        new TestSecretManager(() => Promise.reject(new Error('none'))),
+        new TestSecretManager(() => Promise.reject(new SecretNotFoundError(KEY_NAME))),
       ],
     ];
     for (const [label, envValue, secrets] of rows) {
@@ -369,31 +367,24 @@ describe('AuditPlugin integrity named keys — resolution order (real kernel app
     expect(message).not.toContain(SHORT_VALUE.slice(0, 16));
   });
 
-  it('falls through when a SECRETS get throws synchronously', async () => {
+  it('stops the start for a managed lookup that throws synchronously', async () => {
     process.env[KEY_NAME] = FROM_ENV;
     const manager = new TestSecretManager(() => {
       throw new Error('manager down');
     });
-    const harness = await startHarness({ integrity: NAMED, secrets: manager });
-    try {
-      await logOne(harness.app);
-      const [entry] = harness.records;
-      expect(manager.requested).toEqual([KEY_NAME]);
-      // The synchronous throw was "not found here": the env value signed it.
-      expect((await verifyAuditEntries([entry!], { '2026-12': FROM_ENV })).valid).toBe(true);
-    } finally {
-      await harness.stop();
-    }
+    const error = await startHarness({ integrity: NAMED, secrets: manager }).catch(
+      (refused: unknown) => refused,
+    );
+    expect(error).toMatchObject({ message: expect.stringContaining(KEY_NAME) });
+    expect(error).not.toHaveProperty('cause');
+    expect(manager.requested).toEqual([KEY_NAME]);
   });
 
   it('never copies a provider error into the refusal', async () => {
     const MARKER = 'MARKER_PROVIDER_ERROR';
     delete process.env[KEY_NAME];
-    const manager = new TestSecretManager(() =>
-      Promise.reject(
-        new Error(`provider down at /secure/path/${MARKER}: could not read ${KEY_NAME}`),
-      ),
-    );
+    const cause = new Error(`provider down at /secure/path/${MARKER}: could not read ${KEY_NAME}`);
+    const manager = new TestSecretManager(() => Promise.reject(cause));
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
@@ -411,11 +402,11 @@ describe('AuditPlugin integrity named keys — resolution order (real kernel app
     } catch (caught) {
       error = caught;
     }
-    expect(error).toBeInstanceOf(RangeError);
+    expect((error as Error).cause).toBeUndefined();
     // The refusal is the plugin's own named message: the provider's marker
     // and its path are nowhere in it.
     expect((error as Error).message).toBe(
-      `AuditPlugin integrity key '2026-12' names secret '${KEY_NAME}', which is not set`,
+      `The store did not answer audit secret '${KEY_NAME}' (Error). Pass 'secret' as a literal key or use the 'env' provider.`,
     );
     expect((error as Error).message).not.toContain(MARKER);
     expect((error as Error).message).not.toContain('/secure/path');

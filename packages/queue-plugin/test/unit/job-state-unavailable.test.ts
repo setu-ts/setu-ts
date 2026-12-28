@@ -40,6 +40,7 @@ describe('job state unavailable (plan M149 D2)', () => {
         send: async () => ({}),
         receive: async () => ({ messages: [] }),
         delete: async () => ({}),
+        changeVisibility: async () => ({}),
         close: async () => {},
       } as never,
     });

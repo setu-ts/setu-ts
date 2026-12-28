@@ -16,6 +16,7 @@ import type {
   Unsubscribe,
 } from '@setu-ts/common';
 import type { DiscoveryProvider } from '../interfaces/index.ts';
+import { checks, readDnsOptions } from '../option-checks.ts';
 
 /** Watch teardown is cancellation by the owner, not a DNS lookup failure. */
 const WATCH_STOPPED = Object.freeze({});
@@ -95,11 +96,27 @@ export class DnsProvider implements DiscoveryProvider {
    * @throws {RangeError} When resolveTimeoutMs is outside the runtime timer range
    */
   constructor(resolver: IDnsResolver, runtime: IRuntimeServices, options: DnsProviderOptions) {
-    const refusal = deadlineRangeError('resolveTimeoutMs', options.resolveTimeoutMs ?? 2000);
+    const checked = readDnsOptions(options);
+    const domainTemplate = checks.required.text('domainTemplate', checked.domainTemplate);
+    const watchIntervalMs = checks.required.timerMs('watchIntervalMs', options.watchIntervalMs, {
+      zero: false,
+    });
+    const resolveTimeoutMs =
+      options.resolveTimeoutMs === undefined ? 2000 : options.resolveTimeoutMs;
+    const refusal = deadlineRangeError('resolveTimeoutMs', resolveTimeoutMs);
     if (refusal !== null) throw refusal;
     this.#resolver = resolver;
     this.#runtime = runtime;
-    this.#options = options;
+    const common = {
+      domainTemplate,
+      ...(checked.secure === undefined ? {} : { secure: checked.secure }),
+      watchIntervalMs,
+      ...(options.resolveTimeoutMs === undefined ? {} : { resolveTimeoutMs }),
+    };
+    this.#options =
+      checked.mode === 'a'
+        ? { ...common, mode: 'a', port: checked.port }
+        : { ...common, mode: 'srv' };
   }
 
   /**

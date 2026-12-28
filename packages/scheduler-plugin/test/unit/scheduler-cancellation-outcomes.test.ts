@@ -68,7 +68,9 @@ describe('scheduler cancellation outcomes', () => {
         await expect(service.resume('job')).rejects.toThrow('No scheduled job');
         expect(handler).toHaveBeenCalledTimes(1);
         expect(runtime.getPendingTimerCount()).toBe(0);
-        expect(releases.mock.calls.filter(([key]) => key.endsWith(':once'))).toHaveLength(1);
+        expect(
+          releases.mock.calls.filter(([key]) => key.startsWith('scheduler:once:')),
+        ).toHaveLength(1);
         expect(settled).toHaveBeenCalledExactlyOnceWith(
           expect.anything(),
           'dispatched',
@@ -109,7 +111,9 @@ describe('scheduler cancellation outcomes', () => {
       gate.resolve();
       await runtime.advanceTo(now);
       expect(runtime.getPendingTimerCount()).toBe(0);
-      expect(releases.mock.calls.filter(([key]) => key.endsWith(':once'))).toHaveLength(1);
+      expect(releases.mock.calls.filter(([key]) => key.startsWith('scheduler:once:'))).toHaveLength(
+        1,
+      );
       const { service: b } = await setup(runtime, lock);
       const replacement = vi.fn();
       await b.delay('job', 0, replacement);
@@ -140,7 +144,9 @@ describe('scheduler cancellation outcomes', () => {
     expect(attempts).toEqual([1]);
     expect(runtime.getPendingTimerCount()).toBe(0);
     await expect(service.getNextRun('job')).rejects.toThrow('paused');
-    expect(releases.mock.calls.filter(([key]) => key.endsWith(':once'))).toHaveLength(0);
+    expect(releases.mock.calls.filter(([key]) => key.startsWith('scheduler:once:'))).toHaveLength(
+      0,
+    );
     expect(settled).toHaveBeenCalledExactlyOnceWith(
       expect.anything(),
       'dispatched',
@@ -174,7 +180,9 @@ describe('scheduler cancellation outcomes', () => {
     await runtime.advanceTo(now);
     expect(await service.getNextRun('job')).toBe(now + 100);
     expect(runtime.getPendingTimerCount()).toBe(1);
-    expect(releases.mock.calls.filter(([key]) => key.endsWith(':once'))).toHaveLength(1);
+    expect(releases.mock.calls.filter(([key]) => key.startsWith('scheduler:once:'))).toHaveLength(
+      1,
+    );
     await runtime.advanceTo(now + 100);
     expect(replacement).toHaveBeenCalledTimes(1);
     expect(runtime.getPendingTimerCount()).toBe(0);
@@ -216,7 +224,7 @@ describe('scheduler cancellation outcomes', () => {
       const gate = deferred();
       const acquire = lock.acquire.bind(lock);
       vi.spyOn(lock, 'acquire').mockImplementation(async (key, ttl) => {
-        const isMutex = key === 'scheduler:job:job';
+        const isMutex = key === 'scheduler:run:job';
         if (isMutex === (stage === 'mutex')) await gate.promise;
         return acquire(key, ttl);
       });

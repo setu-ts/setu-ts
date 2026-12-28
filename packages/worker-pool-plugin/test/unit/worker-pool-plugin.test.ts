@@ -64,6 +64,24 @@ describe('WorkerPoolPlugin — register', () => {
     expect(typeof pool.run).toBe('function');
   });
 
+  it('reports the host that the service uses', async () => {
+    const host = new FakeHost();
+    const runtime = createFakeRuntime(new FakeTimers(), host);
+    const fake = createFakeContext({ ...runtime, workers: undefined } as unknown as typeof runtime);
+    let reads = 0;
+    const plugin = WorkerPoolPlugin({
+      get host() {
+        reads += 1;
+        return host;
+      },
+    });
+    expect(reads).toBe(0);
+    plugin.register(fake.ctx);
+    expect(reads).toBe(1);
+    const result = await fake.healthIndicators.get('worker-pool')?.();
+    expect(result?.data?.available).toBe(true);
+  });
+
   it('should report an available, up health indicator with pool stats', async () => {
     const host = new FakeHost();
     const fake = createFakeContext(createFakeRuntime(new FakeTimers(), host));
