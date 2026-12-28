@@ -373,12 +373,18 @@ importing a barrel alone does not wire it. A use under an import alias counts:
 
 ### setu.E012
 
-Restore `setu.config.ts` to a regular, readable file under 1 MiB.
+Make the file the finding names a regular, readable file under 1 MiB that parses within 5 seconds.
 
 What `setu check` saw: `Cannot read setu.config.ts: <reason>, so its wiring cannot be checked.` with
 `Restore a regular, readable setu.config.ts under 1 MiB.` under it. The reason names the refusal: a
 directory, a special file, a committed link (which the check refuses without following), over 1 MiB,
 or no permission. A dangling link reads as absent, which is setu.W002 instead.
+
+`Cannot read <path>: took longer than 5 seconds to parse.` can name `setu.config.ts` or another file
+the check parses. Deeply nested type arguments or calls cause it; split the expression into named
+parts. Once such files have used 20 seconds, the rest are reported unread with
+`the command’s 20-second parse timeout budget was exhausted`: repair the first ones and run the
+check again.
 
 While the config cannot be read, no wiring finding is checked, so the findings a run reports beside
 it come from the scans that do not need the config.

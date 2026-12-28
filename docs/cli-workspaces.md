@@ -329,8 +329,9 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
   that line when you commit the file on purpose. Any other is left in place and the step to move it
   by hand is printed. So is one in a `.git`, `.setu-ts` or `node_modules` folder, or with such a
   name, and the run says so.
-- When `envFilePath` lists several files, or the CLI cannot read it, only `.env.test` and files
-  inside a folder that moves go with the project. The step for the rest is printed.
+- When `envFilePath` lists several files, or the CLI cannot read it, only a root `.env.test` and
+  files inside a folder that moves go with the project. The step for the rest is printed, a nested
+  `conf/.env.test` included.
 - With a plugin imported ready-made from another file, the CLI finds no `envFilePath`: the dotenv
   file stays at the root, and no step is printed.
 - Before either a dry run or a real run changes anything, `adopt` refuses a move/write overlap: a

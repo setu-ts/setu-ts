@@ -79,8 +79,8 @@
   {
     "id": "setu.E012",
     "severity": "error",
-    "trigger": "`setu.config.ts` exists but cannot be read: a directory, a special file, a committed link, over 1 MiB, or no permission (a dangling link reads as absent)",
-    "repair": "Restore `setu.config.ts` to a regular, readable file under 1 MiB.",
+    "trigger": "`setu.config.ts` exists but cannot be read: a directory, a special file, a committed link, over 1 MiB, or no permission (a dangling link reads as absent); or it, or another file the check parses, takes longer than 5 seconds to parse",
+    "repair": "Make the file the finding names a regular, readable file under 1 MiB that parses within 5 seconds.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue012"
   },
   {

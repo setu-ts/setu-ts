@@ -569,8 +569,8 @@ Drizzle or Prisma.
 Run `setu add database --type <type>` (again). It names a test database in `.env.test`, loads that
 file in the test scripts, and adds `test/support/migrate.ts` with the `db:migrate:test` command,
 which Deno prints instead. `test/support/server.ts` and `app.ts` then stop unless `DATABASE_URL` is
-the address in `.env.test`, written in full. It keeps edited files and prints what to add. Then run
-`db:migrate:test`, and again after each new migration.
+the address in `.env.test`, written in full and, for PostgreSQL, with its database name. It keeps
+edited files and prints what to add. Run `db:migrate:test` then, and after each migration.
 
 `setu g module` also adds the check to `test/support/server.ts`. In a project without
 `test/support/migrate.ts`, it acts once `.env.test` names a `DATABASE_URL`.
@@ -580,16 +580,17 @@ Tests that relied on development records now start with an empty database.
 ### When plugin commands and `setu commands` load no dotenv file
 
 **Who:** projects whose `setu.config.ts` takes `createApp`, its options, a plugin list or
-`ConfigPlugin`'s options from another file, even in part, builds them with code instead of writing
-them out, loads a module with `import()`, or has two calls that do not name the same dotenv file.
+`ConfigPlugin`'s options from another file, builds them with code, loads a module with `import()`,
+passes the application to a function from another file, or has two calls that name different dotenv
+files.
 
 Run `setu commands`. If it prints `Cannot read the envFilePath declaration`, plugin commands,
 `setu commands` and `setu client` load no dotenv file for this project.
 
 Write the application, its plugin list and all of `ConfigPlugin`'s options out in `setu.config.ts`,
 with the same plain `envFilePath` in every call, or export the variables in the shell. Import
-`ConfigPlugin` and the starters normally; with any other `import()`, writing `envFilePath` is
-enough.
+`ConfigPlugin` and the starters normally; for any other `import()` or function, writing
+`envFilePath` is enough.
 
 ### Keep a member's SQLite files out of its image with `deploy.dockerignore`
 

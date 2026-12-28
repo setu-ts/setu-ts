@@ -203,7 +203,9 @@ setu db:migrate -- --verbose --dry
   `.env.test`, which is committed. A new file is created owner-only (0600); an existing one keeps
   its mode. An empty `<key-name>=` row goes into the committed example beside it (`.env.example`,
   `.dev.vars.example`, or `config/secrets.env.example` for `envFilePath: 'config/secrets.env'`), and
-  the file is listed in `.gitignore` and, when present, `.dockerignore`.
+  the file is listed in `.gitignore` and, when present, `.dockerignore`. When a `.gitignore` in a
+  folder on its path brings the file back (`!app.env`), the key is printed instead, and the run
+  names that `.gitignore`.
 - In a workspace member whose configuration names a custom dotenv file, the path is recorded in
   `setu.workspace.json`, so the root `.dockerignore` lists `apps/<member>/<path>`. For a project at
   or under `apps/<name>`, an unreadable or invalid `setu.workspace.json` above it is refused.
@@ -221,8 +223,9 @@ setu db:migrate -- --verbose --dry
   project.
 - Only `setu.config.ts` is read. When `createApp`, its options or its plugin list come from another
   file, the CLI does not guess either. Nor does it when the file names no `envFilePath` and loads a
-  package from outside the framework with `import()`. One plugin imported ready-made from another
-  file goes unnoticed: the CLI finds no `envFilePath` and uses `.env` on Bun and Node.
+  package from outside the framework with `import()`, or passes the application to a function from
+  another file. Passing `app.router` or `app.services` is fine. One plugin imported ready-made from
+  another file goes unnoticed: the CLI finds no `envFilePath` and uses `.env` on Bun and Node.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
 - The editing script reads the key from your shell, so load it from the dotenv file first

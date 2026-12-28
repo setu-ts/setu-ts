@@ -146,10 +146,10 @@ workspace member, or the file `./test.db`) and adds `db:migrate:test`, which app
 to it. Run that before the first test run and after each new migration; it creates a missing
 PostgreSQL database. It reads the address from `.env.test` alone. A test that starts the application
 through `test/support/server.ts` or `test/support/app.ts` stops with an error when `DATABASE_URL` in
-the environment differs from the address in `.env.test`, when `.env.test` names none, or when that
-address refers to another variable, as `${DB_NAME}` does: write it in full. `add` leaves an edited
-file alone and prints what to add to it. To test against another database, such as one your CI
-starts, put its address in `.env.test`.
+the environment differs from the address in `.env.test`, when `.env.test` names none, when that
+address refers to another variable, as `${DB_NAME}` does, or when a PostgreSQL address has no
+database name: write it in full. `add` leaves an edited file alone and prints what to add to it. To
+test against another database, such as one your CI starts, put its address in `.env.test`.
 
 On Deno the commands are printed instead, ready to run or to add as `deno.json` tasks. Drizzle's
 name the permissions they use; the write one covers the config's `out` folder when `setu` can read
@@ -271,7 +271,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - The generated line ends in `# gitleaks:allow`. Another secret scanner needs its own rule for the
   file.
 - A secret's env file already in `.gitignore` gets a `git rm --cached` hint. A custom env path is
-  appended to an existing `.dockerignore`.
+  appended to an existing `.dockerignore`. When a `.gitignore` in a folder on that path brings the
+  file back (`!app.env`), the secret is not written: the run names that `.gitignore` and the
+  variable to set.
 - For a project at or under `apps/<name>`, a `setu.workspace.json` above it that cannot be read or
   is invalid refuses the command (exit 1, nothing written); a project elsewhere under that manifest
   keeps the standalone behaviour.
@@ -286,8 +288,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   the key to add. A starter's readable `auth` arm is told to add `signedValues: {}` inside it.
 - `--remember` takes a positive whole number of seconds (exit 2 otherwise), and is refused with exit
   1 before any write when shorter than the session's `maxAge` (from the call or the starter's
-  `session` arm), naming both numbers. A `maxAge` the CLI cannot read is not refused: the run prints
-  "Could not confirm maxAge", because SessionPlugin checks the pair at boot.
+  `session` arm), naming both numbers. A `maxAge` the CLI cannot read in a config it can parse is
+  not refused: the run prints "Could not confirm maxAge", because SessionPlugin checks the pair at
+  boot.
 - A `SessionPlugin` call that already sets `rememberMaxAge` keeps it; a different value is named and
   left. A starter `session` arm is told, inside the arm, to add `rememberMaxAge: <seconds>`; an arm
   written as `undefined`, `null` or `false` counts as not set. Every printed registration carries
@@ -328,11 +331,12 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so a CI job that only
   generates need not set it.
 - A SQLite database file is added to `.gitignore` and `.dockerignore`. So is one that `.env.test` or
-  a dotenv file in `envFilePath` names in `DATABASE_URL` by a relative `file:` path inside the
-  project. When the CLI cannot read `envFilePath`, add that file yourself. With Prisma, add every
-  SQLite file yourself.
-- The run asks you to add the file when its name has other characters than ASCII letters, digits and
-  `_./-`, or when it cannot tell which file the address names, such as one with `${…}`.
+  a dotenv file in `envFilePath` names in `DATABASE_URL` by a `file:` path inside the project,
+  relative or absolute. When the CLI cannot read `envFilePath`, add that file yourself. With Prisma,
+  add every SQLite file yourself.
+- The run asks you to add the file when its path in the project has other characters than ASCII
+  letters, digits and `_./-`, or when it cannot tell which file the address names, such as one with
+  `${…}`.
 - In a workspace member, those files are recorded under the member's `deploy.dockerignore` in
   `setu.workspace.json` and written to the root `.dockerignore`, the one its image build reads. Run
   `setu sync` at the workspace root after you add one there yourself.

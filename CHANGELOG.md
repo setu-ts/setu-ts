@@ -468,6 +468,21 @@ All notable changes to this project are documented here. The format follows
   configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
   `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
   the variable for you to set.
+- **cli** (#PENDING) — Commands find the dotenv file in more configurations: the path or the
+  application may come from a helper in `setu.config.ts`, and equal names in different functions are
+  told apart. Where the application is passed to a function in another file and no path is written,
+  they print the setting instead of using `.env`.
+- **cli** (#PENDING) — `setu add` and `setu credentials init` do not write a secret into a dotenv
+  file that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the
+  variable to set.
+- **cli** (#PENDING) — Generated tests stop when `DATABASE_URL` in `.env.test` is blank or is a
+  PostgreSQL address without a database name, which the driver would fill in from elsewhere.
+- **cli** (#PENDING) — `setu add database` lists a SQLite file in the ignore files when its address
+  is an absolute path inside the project or is written `FILE:`.
+- **cli** (#PENDING) — `setu adopt` names a nested `.env.test` that has to be moved by hand.
+- **cli** (#PENDING) — A project file that takes the parser longer than 5 seconds no longer holds a
+  command: `setu check` reports it as `setu.E012`, and a command that needs the file stops without
+  changing it.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in
