@@ -44,7 +44,7 @@ type PinoModuleFactory = (
 ) => PinoLoggerLike;
 
 /**
- * Writes Pino's lines through the console, as the `console` transport does.
+ * Writes Pino's lines through the console.
  *
  * On Node and Deno, Pino's default destination retries lines that nothing reads
  * any more without end while the process exits, so a stopping application never
