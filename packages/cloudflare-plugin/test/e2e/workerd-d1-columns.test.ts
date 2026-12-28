@@ -99,13 +99,13 @@ describe.skipIf(skip)('the configured-column check on workerd', () => {
   );
 
   it(
-    'a burst of requests on a cold table all answer, and later ones read no columns',
+    'requests that overlap on a cold table each read for themselves, and later ones read no columns',
     async () => {
       const path = '/notes?table=burst_notes';
       const replies = await Promise.all(Array.from({ length: 8 }, () => get(path)));
       expect(replies).toEqual(Array(8).fill(ROWS));
       const cold = Number((await get('/reads?table=burst_notes')).body);
-      expect(cold).toBeGreaterThan(0);
+      expect(cold).toBeGreaterThan(1);
       expect(cold).toBeLessThanOrEqual(8);
       expect(await get(path)).toEqual(ROWS);
       expect(Number((await get('/reads?table=burst_notes')).body)).toBe(cold);

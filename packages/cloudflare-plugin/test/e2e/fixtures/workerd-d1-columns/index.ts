@@ -1,7 +1,7 @@
 /**
  * A tenant store kept in module scope, as a cached Setu app keeps it, so one
  * adapter serves many requests. The first column read of `slow_notes` takes
- * 500 ms.
+ * 500 ms, and every one of `burst_notes` 200 ms.
  *
  * Routes:
  * - `GET /setup`: creates both tables with one row each.
@@ -24,7 +24,7 @@ const TABLES = ['slow_notes', 'burst_notes'];
 const reads = new Map<string, number>();
 let cached: DatabaseTenantDataStore | undefined;
 
-/** Counts column reads, and delays the first one of `slow_notes`. */
+/** Counts column reads and delays them, so that requests overlap. */
 function watched(db: ID1Database): ID1Database {
   return {
     prepare(sql) {
@@ -33,11 +33,11 @@ function watched(db: ID1Database): ID1Database {
       if (table === undefined) return statement;
       const count = (reads.get(table) ?? 0) + 1;
       reads.set(table, count);
-      if (table !== 'slow_notes' || count > 1) return statement;
+      if (table === 'slow_notes' && count > 1) return statement;
       const slow = {
         bind: () => slow,
         all: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await new Promise((resolve) => setTimeout(resolve, table === 'slow_notes' ? 500 : 200));
           return statement.all();
         },
       } as ID1PreparedStatement;

@@ -11,7 +11,7 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (PR pending) — A connection lost during a call answers `504`
   (`DatabaseTimeoutError`) instead of `503`
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
-- **BREAKING — database, cloudflare** (PR pending) — A configured tenant or blind-index column that
+- **BREAKING — database, cloudflare** (PR pending) — A `tenantColumn` or `blindIndex.column` that
   the table lacks is refused with a `500` on Drizzle, Prisma and D1
   ([upgrade step](docs/upgrading.md#correct-tenantcolumn-and-blindindexcolumn-names)).
 - **BREAKING — cloudflare-plugin** (PR pending) — A D1 write that names `rowid`, `oid` or `_rowid_`

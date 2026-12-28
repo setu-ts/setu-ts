@@ -166,10 +166,10 @@ between tenants). The tenant column comes from that strategy — `'tenant_id'` b
 key go through the repository's own `findById`, so an entity whose primary key is not `id` (a
 MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapter is configured;
 the tenant column is then checked on the row that comes back. A tenant column that a Drizzle, Prisma
-or D1 table lacks throws `TenantColumnUnresolvedError`, a masked `500`, on every call and before any
-statement; the log names the column, and its spelling in the table when only the capitals differ. D1
-reads the column names with a `PRAGMA` on a table's first call, and again after a miss, so a
-migration needs no restart.
+or D1 table lacks throws `TenantColumnUnresolvedError`, a masked `500`, before any statement; the
+log names the column, and its spelling in the table when only the capitals differ. D1 reads the
+column names with a `PRAGMA` on a table's first call, and again after a miss, so an added column
+needs no restart. Restart after you rename or drop the tenant column.
 
 On Prisma a relation in the data of a write, such as `items: { create: … }`, is refused with
 `UnknownPayloadFieldError` (400) in every arm. In this arm the tenant column in other capitals on D1

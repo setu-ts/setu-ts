@@ -760,7 +760,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     }
     const col = this.#column(entity);
     assertEqualityFilter(filter);
-    // Copied before the wait, so a later change to the filter has no effect.
+    // Copied before the wait: fields the caller sets or removes later have no effect.
     const where = { ...filter, [col]: tenantId };
     const columns = this.#checkConfiguredColumn(entity, col);
     if (columns !== undefined) await columns;
