@@ -527,6 +527,7 @@ describe('rateLimitMiddleware', () => {
       const spent = createContext(runtime, { ip: '3.3.3.3' });
       await silent(spent.ctx, () => Promise.resolve());
       expect(spent.captured.status).toBe(429);
+      expect(spent.captured.body).not.toMatchObject({ detail: 'Rate limit exceeded' });
     });
   });
 

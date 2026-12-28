@@ -171,6 +171,8 @@ export class D1Adapter implements IDatabaseAdapter {
    * would register cleanly, report `up` from the `database` health indicator,
    * and fail every query with a bare `TypeError` — the failure mode
    * {@linkcode isD1Database} exists to prevent.
+   * @throws {TypeError} When the options or a mapping is not of its documented
+   *   form, or a configured name is empty or has an unclean edge
    */
   constructor(db: ID1Database, options?: D1AdapterOptions) {
     const checks = optionChecks('cloudflare-plugin');

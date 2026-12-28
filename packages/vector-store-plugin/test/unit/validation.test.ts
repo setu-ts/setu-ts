@@ -319,8 +319,6 @@ describe('record validation', () => {
       setTimeout(() => reject(new Error('late')), 5);
     });
     try {
-      // A promise passes the object check and holds no own keys, so only an
-      // empty key list can hold one.
       expect(() =>
         validateRecords(
           [{ id: 'r', vector: [1, 0, 0], metadata: late as never }],

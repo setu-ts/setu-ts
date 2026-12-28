@@ -208,9 +208,8 @@ function validateQuery(query: VectorQuery, resolved: ResolvedCollection): Vector
  */
 function validateVersion(options: VectorReplaceOptions | undefined): number | undefined {
   if (options === undefined) return undefined;
-  // A promise is taken for an options object here, as for a `query` above: an
-  // object that carries a version is never one. Naming the kind reads the
-  // promise's later failure.
+  // A promise is an object too, so it is refused by its kind, which also reads
+  // its later failure. Options with a `version` are not checked for it.
   if (
     options === null ||
     typeof options !== 'object' ||

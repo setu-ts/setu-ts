@@ -190,6 +190,12 @@ export function serializeSfString(value: string): string {
  *   exclude: [...DEFAULT_RATE_LIMIT_EXCLUDED_PATHS, /^\/internal\//],
  * }));
  * ```
+ * @param options - The window, the budget and how requests are counted
+ * @returns The middleware
+ * @throws {RangeError} When `max`, `windowMs` or `ipv6Prefix` is out of range
+ * @throws {TypeError} When `policyName`, `keyGenerator`, `message` or
+ *   `standardHeaders` is not usable, or `ipv6Prefix` is set beside a
+ *   `keyGenerator`
  */
 export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFunction {
   const { windowMs, max } = options;
@@ -209,9 +215,8 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
   if (!/^[\x20-\x7E]+$/.test(policyName)) {
     throw new TypeError('rateLimitMiddleware: policyName must be non-empty printable ASCII');
   }
-  // Checked here, once, so a wrong option refuses when the middleware is
-  // built, not at the first request. Only `undefined` means an option was
-  // left out; `null` is refused.
+  // Checked here, once, so a wrong value refuses when the middleware is built,
+  // not at the first request. For these three only `undefined` means "left out".
   const checks = optionChecks('rateLimitMiddleware');
   const keyGeneratorOption = checks.func('keyGenerator', options.keyGenerator);
   const message =

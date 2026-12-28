@@ -28,11 +28,9 @@ export function recipientRefusal(recipient: unknown, method: string): TypeError 
 
 /**
  * Checks an `ids` value and answers either the checked copy or the
- * `TypeError` to reject with. The caller's list is read once, by index,
- * stopping at the first entry that is not a string; each entry read is the
- * entry checked and kept, so a list whose entries change between reads cannot
- * pass the check and hand another value to the store. An empty list is legal.
- * The refusal does not repeat the value.
+ * `TypeError` to reject with. Each entry is read once, stopping at the first
+ * one that is not a string. An empty list is legal. The refusal does not
+ * repeat the value.
  *
  * @param ids - The ids the caller passed
  * @param method - The refusing method, named in the message

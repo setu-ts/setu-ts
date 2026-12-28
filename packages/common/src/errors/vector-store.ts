@@ -91,7 +91,7 @@ export class VectorDimensionError extends Error {
 
 /**
  * A record or a call's arguments break a limit: an id, content or metadata
- * value, a batch size, `topK` or `minScore`.
+ * value, a batch size, `topK`, `minScore` or the `replaceSource` options.
  *
  * @since 0.12.0
  */

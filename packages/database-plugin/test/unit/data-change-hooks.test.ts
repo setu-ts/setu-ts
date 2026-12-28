@@ -1034,8 +1034,8 @@ describe('DataChangeHooks — the registry itself', () => {
     const hooks = new DataChangeHooks();
     hooks.subscribe({ entities }, () => Promise.resolve());
     expect(reads).toBe(1);
-    expect(hooks.watches('Widget', {})).toBe(true);
-    expect(hooks.watches('Other', {})).toBe(false);
+    expect(hooks.watches('Widget', identity)).toBe(true);
+    expect(hooks.watches('Other', identity)).toBe(false);
   });
 
   it('unsubscribing stops delivery and a second unsubscribe call is a no-op', async () => {

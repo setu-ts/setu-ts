@@ -251,10 +251,9 @@ function validateMetadata(
     );
   }
   const keys = Object.keys(metadata);
-  // A promise passes the object check above and holds no own keys, so only an
-  // empty key list can hold one. Naming its kind reads its later failure; an
-  // object that is not a promise stays accepted as today.
-  if (keys.length === 0) {
+  // A promise is an object too. One without own keys would read as empty
+  // metadata, so it is refused by its kind, which also reads its later failure.
+  if (keys.length === 0 && 'then' in metadata) {
     const kind = describeValueKind(metadata);
     if (kind === 'a promise') {
       throw new VectorRecordError(`record metadata must be an object; received ${kind}`);

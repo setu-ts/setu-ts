@@ -50,6 +50,7 @@ import {
   DatabaseTenantDataStore,
   deleteVersioned,
   MemoryAdapter,
+  NestedTransactionOptionsError,
   type DataSource,
 } from '@setu-ts/database-plugin';
 import { ConfigProvider } from '@setu-ts/feature-flags-plugin';
@@ -455,6 +456,12 @@ const rows: readonly Row[] = [
       databaseService().transaction(() => Promise.resolve(undefined), {
         isolation: value,
       } as never),
+  },
+  {
+    place: 'database-plugin: nested transaction isolation',
+    run: (value) => {
+      throw new NestedTransactionOptionsError(undefined, value as string);
+    },
   },
   // feature-flags-plugin
   {

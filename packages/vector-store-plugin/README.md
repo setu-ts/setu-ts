@@ -445,16 +445,16 @@ keep it out of readiness, exclude it in
 
 ## Errors
 
-| Error                             | Thrown when                                                                              | Status hint |
-| --------------------------------- | ---------------------------------------------------------------------------------------- | ----------- |
-| `VectorScopeRequiredError`        | Tenancy is `'required'` and the request has no tenant                                    | 400         |
-| `VectorScopeInvalidError`         | A scope is empty, ill-formed or over 64 bytes                                            | 400         |
-| `VectorFilterError`               | A filter clause names an undeclared field or breaks an operator rule                     | 400         |
-| `VectorDimensionError`            | A vector has the wrong length, a component that is not finite as a float32, or zero norm | 400         |
-| `VectorRecordError`               | A record, id, metadata value, batch, `topK` or `minScore` is invalid                     | 400         |
-| `VectorCollectionUnknownError`    | A call names a collection the plugin was not configured with                             | 500         |
-| `VectorCollectionMismatchError`   | An existing collection's dimensions, `source_version` column or index shape disagree     | —           |
-| `VectorOperationUnsupportedError` | The backend cannot perform the operation or support the declaration                      | 501         |
+| Error                             | Thrown when                                                                                  | Status hint |
+| --------------------------------- | -------------------------------------------------------------------------------------------- | ----------- |
+| `VectorScopeRequiredError`        | Tenancy is `'required'` and the request has no tenant                                        | 400         |
+| `VectorScopeInvalidError`         | A scope is empty, ill-formed or over 64 bytes                                                | 400         |
+| `VectorFilterError`               | A filter clause names an undeclared field or breaks an operator rule                         | 400         |
+| `VectorDimensionError`            | A vector has the wrong length, a component that is not finite as a float32, or zero norm     | 400         |
+| `VectorRecordError`               | A record, id, metadata value, batch, `topK`, `minScore` or `replaceSource` option is invalid | 400         |
+| `VectorCollectionUnknownError`    | A call names a collection the plugin was not configured with                                 | 500         |
+| `VectorCollectionMismatchError`   | An existing collection's dimensions, `source_version` column or index shape disagree         | —           |
+| `VectorOperationUnsupportedError` | The backend cannot perform the operation or support the declaration                          | 501         |
 
 `VectorCollectionMismatchError` and a refused declaration fail registration, so the application does
 not start. The pgvector and Qdrant adapters classify transport failures with `toBackendFault`: an

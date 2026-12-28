@@ -21018,12 +21018,12 @@ buffer and sends nothing. Three consequences, all deliberate:
 column names are validated against `[A-Za-z_][A-Za-z0-9_]*` and double-quoted; another name throws
 `CloudflareUnsupportedError` for a configured table or key column, and `UnknownPayloadFieldError`
 (400) for a name the caller gives. The `D1Adapter` constructor refuses a configured name that is
-empty, has white space at an edge or holds a control or format character earlier, with a
-`TypeError`. D1 binds at most **100 parameters per query**, and every builder whose parameter count
-varies with the caller's query — select, insert, update, count — refuses a statement that would
-exceed it rather than letting D1 fail with a message that points at the SQL instead of the caller's
-query. (Find-by-id and delete bind exactly one value and so cannot.) A read over the limit keeps the
-plain refusal.
+empty, or that starts or ends with white space, a control or a format character, with a `TypeError`.
+D1 binds at most **100 parameters per query**, and every builder whose parameter count varies with
+the caller's query — select, insert, update, count — refuses a statement that would exceed it rather
+than letting D1 fail with a message that points at the SQL instead of the caller's query.
+(Find-by-id and delete bind exactly one value and so cannot.) A read over the limit keeps the plain
+refusal.
 
 **The binding is validated where the adapter is built.** `new D1Adapter(env.DB)` throws
 `CloudflareBindingMissingError` when the binding is absent or not D1-shaped, naming what arrived and

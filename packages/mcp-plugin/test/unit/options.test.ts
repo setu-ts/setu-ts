@@ -66,8 +66,12 @@ describe('MCP options', () => {
     );
   });
 
-  it('refuses the options object itself when it is a promise', () => {
-    expect(() => resolveOptions(Promise.resolve({}) as unknown as McpPluginOptions)).toThrow(
+  it.each([
+    ['a promise', Promise.resolve({})],
+    ['a Map', new Map()],
+    ['a buffer view', new Uint8Array(1)],
+  ])('refuses %s as the options object', (_kind, options) => {
+    expect(() => resolveOptions(options as unknown as McpPluginOptions)).toThrow(
       McpPluginConfigurationError,
     );
   });
@@ -77,8 +81,7 @@ describe('MCP options', () => {
     const origins: unknown[] = ['https://a.test', 'https://b.test'];
     for (const index of [0, 1]) {
       Object.defineProperty(origins, index, {
-        // The value changes on a second read, so a second pass over the
-        // caller's list would check one origin and hand another to the result.
+        // The value changes on a second read, so this shows each is read once.
         get: () => {
           reads.push(index);
           if (index === 0 && reads.length > 1) return 'https://z.test';

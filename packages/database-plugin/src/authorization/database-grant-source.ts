@@ -137,7 +137,7 @@ function entityOf(value: unknown, factory: string): string {
  * the global clause) is refused: the evaluator only ever passes strings, but
  * a principal id from an application strategy is typed by contract only, and
  * Prisma reads an object value such as `{ not: 'x' }` as an operator that
- * would match other subjects' rows. The message names the field only.
+ * would match other subjects' rows. The message names the field and the kind of value, never the value.
  */
 function eq(fieldName: string, value: string | null): FilterExpression {
   if (value !== null && typeof value !== 'string') {

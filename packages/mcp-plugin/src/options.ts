@@ -58,10 +58,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Checks `allowedOrigins` and answers the checked copy, which the resolved
- * options freeze. The caller's list is read once, by index, stopping at the
- * first entry that is not a permitted origin; each entry read is the entry
- * checked and kept, so a list whose entries change between reads cannot pass
- * the check and hand another origin to the result.
+ * options freeze. Each entry is read once, stopping at the first one that is
+ * not a permitted origin.
  *
  * @param origins - The option as given
  * @param fail - The refusal used by every other option check

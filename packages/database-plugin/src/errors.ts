@@ -38,6 +38,14 @@
 import { describeValueKind, withHttpStatusHint, DATABASE_PROBLEM_TYPES } from '@setu-ts/common';
 import { renderDiagnosticName } from './errors/diagnostic-name.ts';
 
+/**
+ * An isolation level as a refusal shows it: text as given, any other value by
+ * its kind only, which also reads a refused promise's later failure.
+ */
+function shownLevel(level: unknown): string {
+  return typeof level === 'string' ? `'${level}'` : describeValueKind(level);
+}
+
 /** Portable refusal, shared with D1. @since 0.11.0 */
 export { UnknownPayloadFieldError } from '@setu-ts/common';
 
@@ -59,16 +67,12 @@ export class UnsupportedIsolationLevelError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
   override readonly name = 'UnsupportedIsolationLevelError';
 
-  /**
-   * Creates a named, caller-safe isolation refusal. The level is shown when it
-   * is text, as before; every other value shows only its kind, which also
-   * reads a refused promise's later failure.
-   */
+  /** Creates a named, caller-safe isolation refusal. */
   constructor(
     readonly adapter: string,
     readonly level: string,
   ) {
-    const shown: string = typeof level === 'string' ? `'${level}'` : describeValueKind(level);
+    const shown = shownLevel(level);
     super(`The '${adapter}' database adapter does not support ${shown} transaction isolation.`);
     withHttpStatusHint(this, {
       ...NOT_IMPLEMENTED,
@@ -149,7 +153,7 @@ export class NestedTransactionOptionsError extends Error {
     readonly inner: string,
   ) {
     super(
-      `A nested transaction() call asked for isolation '${inner}' inside an outer transaction running at '${outer ?? 'default'}'; a nested call joins the outer transaction and cannot change its isolation.`,
+      `A nested transaction() call asked for isolation ${shownLevel(inner)} inside an outer transaction running at '${outer ?? 'default'}'; a nested call joins the outer transaction and cannot change its isolation.`,
     );
   }
 }
