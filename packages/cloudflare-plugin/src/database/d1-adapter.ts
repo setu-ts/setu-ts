@@ -29,7 +29,10 @@ import {
   D1TransactionBuffer,
   d1CommitError,
   prepareStatement,
+  readTableColumns,
 } from './d1-data-source.ts';
+
+const TABLE_COLUMNS: unique symbol = Symbol.for('setu.database.table-columns');
 
 /** The primary-key column assumed for an entity with no explicit mapping. */
 const DEFAULT_PRIMARY_KEY = 'id';
@@ -208,6 +211,11 @@ export class D1Adapter implements IDatabaseAdapter {
       );
     }
     this.#db = db;
+    (
+      this as unknown as {
+        [TABLE_COLUMNS]: (entity: string) => Promise<readonly string[]>;
+      }
+    )[TABLE_COLUMNS] = (entity) => readTableColumns(this.#db, this.resolveTarget(entity).table);
   }
 
   /**

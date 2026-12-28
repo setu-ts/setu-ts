@@ -30,7 +30,8 @@ import {
   ForeignKeyViolationError,
   NotNullViolationError,
 } from '../../src/errors.ts';
-import { DuplicateKeyError } from '@setu-ts/common';
+import { refusalErrorOf } from '../../src/errors/refusal.ts';
+import { DuplicateKeyError, InvalidFieldValueError } from '@setu-ts/common';
 import type { DatabaseAdapterType } from '../../src/interfaces/index.ts';
 
 /** Every new signal has a nearby negative control; sites share this classifier. */
@@ -59,13 +60,13 @@ describe('driver condition signals', () => {
     [
       'smithy bound',
       { name: 'TimeoutError', code: 'ETIMEDOUT' },
-      { name: 'Error', code: 'ETIMEDOUT' },
+      { name: 'Error', code: 'ETIMEDOUT', syscall: 'connect' },
       'timeout',
     ],
     [
       'smithy socket',
       { name: 'TimeoutError', code: 'ECONNRESET' },
-      { name: 'Error', code: 'ECONNRESET' },
+      { name: 'Error', code: 'ECONNRESET', syscall: 'connect' },
       'timeout',
     ],
     ['bare timeout', { name: 'TimeoutError' }, { name: 'NotTimeoutError' }, 'timeout'],
@@ -133,7 +134,7 @@ describe('driver condition signals', () => {
     expect(classifyDriverError({ code: 4 }, 'mongodb')).toBeNull();
     for (const code of ['ECONNRESET', 'EPIPE']) {
       expect(isConnectionLostMidCall({ name: 'TimeoutError', code })).toBe(true);
-      expect(isConnectionLostMidCall({ code })).toBe(false);
+      expect(isConnectionLostMidCall({ code })).toBe(true);
     }
     expect(isConnectionLostMidCall({ code: 'P1017' })).toBe(true);
     expect(isConnectionLostMidCall(adapterCause('ConnectionClosed'))).toBe(true);
@@ -149,16 +150,16 @@ describe('driver condition signals', () => {
     };
     const pool = { address: 'localhost:27017' };
     const cleared = new PoolClearedOnNetworkError(pool);
-    expect(classifyDriverError(cleared, 'mongodb')).toBe('unavailable');
+    expect(classifyDriverError(cleared, 'mongodb')).toBe('timeout');
     expect(classifyDriverError(new MongoNetworkTimeoutError('socket'), 'mongodb')).toBe('timeout');
     expect(classifyDriverError(new MongoOperationTimeoutError('operation'), 'mongodb')).toBe(
       'timeout',
     );
-    expect(classifyDriverError({ name: 'PoolClearedOnNetworkError' }, 'mongodb')).toBeNull();
+    expect(classifyDriverError({ name: 'PoolClearedOnNetworkError' }, 'mongodb')).toBe('timeout');
   });
   it('bounds and guards prototype names', () => {
     const parent = { name: 'MongoNetworkError' };
-    expect(classifyDriverError(Object.create(parent) as object)).toBe('unavailable');
+    expect(classifyDriverError(Object.create(parent) as object)).toBe('timeout');
     const derived = Object.assign(Object.create(parent) as object, {
       name: 'MongoNetworkTimeoutError',
     });
@@ -367,7 +368,7 @@ describe('classifyDriverError — unavailable signals (503)', () => {
   });
 
   it('MongoDB MongoNetworkError by name', () => {
-    expect(classifyDriverError({ name: 'MongoNetworkError' })).toBe('unavailable');
+    expect(classifyDriverError({ name: 'MongoNetworkError' })).toBe('timeout');
   });
 
   it('MongoDB MongoServerSelectionError by name', () => {
@@ -1126,4 +1127,110 @@ describe('isStatementRefusal: the server answered with its own refusal', () => {
       expect(isStatementRefusal(error)).toBe(false);
     });
   }
+});
+
+describe('socket call stages', () => {
+  it.each(
+    [
+      'ECONNRESET',
+      'EPIPE',
+      'ETIMEDOUT',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      'ECONNREFUSED',
+      'ENOTFOUND',
+      'EAI_AGAIN',
+    ].flatMap((code) =>
+      [undefined, 'connect', 'getaddrinfo', 'read', 'write'].map((syscall) => ({
+        code,
+        syscall,
+        lost: ['ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(code)
+          ? syscall !== 'connect' && syscall !== 'getaddrinfo'
+          : ['EHOSTUNREACH', 'ENETUNREACH'].includes(code) &&
+            (syscall === 'read' || syscall === 'write'),
+      })),
+    ),
+  )('classifies $code at $syscall', ({ code, syscall, lost }) => {
+    const error = Object.assign(new Error('socket'), { code, syscall });
+    expect(classifyDriverError(error)).toBe(lost ? 'timeout' : 'unavailable');
+    expect(isConnectionLostMidCall(error)).toBe(lost);
+  });
+
+  it.each(['ECONNRESET', 'EPIPE', 'ETIMEDOUT'])(
+    'treats aggregate %s as a failed connect',
+    (code) => {
+      const error = Object.assign(new AggregateError([]), { code });
+      expect(classifyDriverError(error)).toBe('unavailable');
+      expect(isConnectionLostMidCall(error)).toBe(false);
+    },
+  );
+
+  it('reads a Mongo network loss and lets handshake and pool errors outrank the socket cause', async () => {
+    const { MongoNetworkError, MongoNetworkTimeoutError } = await import('mongodb');
+    const errorModule = 'mongodb/lib/cmap/errors.js';
+    const { PoolClearedError, PoolClearedOnNetworkError } = (await import(errorModule)) as {
+      PoolClearedError: new (pool: { address: string }) => Error;
+      PoolClearedOnNetworkError: new (pool: { address: string }) => Error;
+    };
+    const cause = Object.assign(new Error('socket'), { code: 'ECONNRESET', syscall: 'read' });
+    const error = new MongoNetworkError('lost', { cause });
+    expect(classifyDriverError(new MongoNetworkError('lost'))).toBe('timeout');
+    expect(isConnectionLostMidCall(error)).toBe(true);
+    error.addErrorLabel('HandshakeError');
+    expect(classifyDriverError(new Error('outer', { cause: error }))).toBe('unavailable');
+    expect(isConnectionLostMidCall(error)).toBe(false);
+    const refused = Object.assign(new PoolClearedError({ address: 'local' }), {
+      cause,
+    });
+    expect(classifyDriverError(refused)).toBe('unavailable');
+    expect(isConnectionLostMidCall(refused)).toBe(false);
+    const interrupted = new PoolClearedOnNetworkError({ address: 'local' });
+    expect(classifyDriverError(interrupted)).toBe('timeout');
+    expect(isConnectionLostMidCall(interrupted)).toBe(true);
+    // As the driver raises it: the monitor's timeout is the cause.
+    const monitored = Object.assign(new PoolClearedOnNetworkError({ address: 'local' }), {
+      cause: new MongoNetworkTimeoutError('monitor timed out'),
+    });
+    expect(classifyDriverError(monitored)).toBe('timeout');
+    expect(isConnectionLostMidCall(monitored)).toBe(true);
+  });
+
+  it('reads a socket closed before the TLS setup ended as a failed connect', () => {
+    const error = Object.assign(
+      new Error('Client network socket disconnected before secure TLS connection was established'),
+      { code: 'ECONNRESET' },
+    );
+    expect(classifyDriverError(error)).toBe('unavailable');
+    expect(isConnectionLostMidCall(error)).toBe(false);
+  });
+});
+
+describe('MySQL JSON depth refusals', () => {
+  it.each([
+    {
+      name: 'PrismaClientKnownRequestError',
+      code: 'P2039',
+      meta: {
+        driverAdapterError: {
+          cause: {
+            originalCode: '3157',
+            originalMessage: 'The JSON document exceeds the maximum depth.',
+            kind: 'mysql',
+            code: 3157,
+            state: '22032',
+          },
+        },
+      },
+    },
+    Object.assign(new Error('The JSON document exceeds the maximum depth.'), {
+      code: 'ER_JSON_DOCUMENT_TOO_DEEP',
+    }),
+  ])('reports a refused value for $code', (error) => {
+    expect(refusalErrorOf(error, 'Doc')).toBeInstanceOf(InvalidFieldValueError);
+    expect(isStatementRefusal(error)).toBe(true);
+  });
+
+  it('leaves a bare adapter number unclassified', () => {
+    expect(refusalErrorOf({ code: '3157' }, 'Doc')).toBeUndefined();
+  });
 });

@@ -17,6 +17,15 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — health-plugin** (PR pending) — `endpoints` keeps the default path of every member you
   leave out
   ([upgrade step](docs/upgrading.md#set-the-health-endpoints-you-do-not-want-to-undefined)).
+- **BREAKING — database-plugin** (PR pending) — A connection lost during a call answers `504`
+  (`DatabaseTimeoutError`) instead of `503`
+  ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
+- **BREAKING — database, cloudflare** (PR pending) — A `tenantColumn` or `blindIndex.column` that
+  the table lacks is refused with a `500` on Drizzle, Prisma and D1
+  ([upgrade step](docs/upgrading.md#correct-tenantcolumn-and-blindindexcolumn-names)).
+- **BREAKING — cloudflare-plugin** (PR pending) — A D1 write that names `rowid`, `oid` or `_rowid_`
+  is refused with a `400`
+  ([upgrade step](docs/upgrading.md#name-the-key-column-of-a-d1-table-not-rowid)).
 - **BREAKING — auth-plugin** (#667) — With `errorHandler`, a connection failure in your own
   refresh-token, passkey, quota or rate-limit store, `IAccessTokenRevocationStore.revoke`,
   `AccountDirectory`, or a callback the upgrade step lists answers `503` when it is known that
@@ -640,6 +649,15 @@ All notable changes to this project are documented here. The format follows
 - **common** (PR pending) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a
   command that node-redis drops in `destroy()`, and `isConnectionFault` recognises it, so the Redis
   cache and rate-limit stores answer `503`.
+- **common, database-plugin** (PR pending) — A `503` or `504` error keeps the `{ retryable: false }`
+  hint of the driver error it wraps.
+- **common** (PR pending) — `toBackendFault` answers `504` for `EHOSTUNREACH` and `ENETUNREACH` on a
+  read or a write.
+- **database-plugin** (PR pending) — Prisma receives the `toJSON()` answers that were checked, and
+  each `toJSON()` is called once for a write.
+- **database-plugin** (PR pending) — JSON nested deeper than MySQL's 100 levels answers `400`.
+- **database-plugin** (PR pending) — The memory adapter sorts class instances that convert to
+  numbers before those that convert to text, whatever order they were stored in.
 - **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
 - **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and

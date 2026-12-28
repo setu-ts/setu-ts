@@ -1,7 +1,14 @@
+import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { ErrorResponse } from '@azure/cosmos';
-import { httpStatusHintOf, withHttpStatusHint } from '@setu-ts/common';
+import {
+  httpStatusHintOf,
+  retryHintOf,
+  withHttpStatusHint,
+  withRetryHint,
+  toBackendFault,
+} from '@setu-ts/common';
 import type { IDatabaseAdapter, IDataSource } from '@setu-ts/common';
 import type { DatabaseAdapterType } from '../../src/interfaces/index.ts';
 import { DatabaseService } from '../../src/services/database-service.ts';
@@ -22,12 +29,16 @@ const source: IDataSource = {
   count: () => Promise.resolve(0),
 };
 
-function service(commitError?: unknown, backend: DatabaseAdapterType = 'custom'): DatabaseService {
+function service(
+  commitError?: unknown,
+  backend: DatabaseAdapterType = 'custom',
+  dataSource = source,
+): DatabaseService {
   const adapter: IDatabaseAdapter = {
     connect: () => Promise.resolve(),
     disconnect: () => Promise.resolve(),
     isReady: () => true,
-    createDataSource: () => source,
+    createDataSource: () => dataSource,
     rawQuery: () => Promise.resolve([]),
     beginTransaction: () =>
       Promise.resolve({
@@ -36,7 +47,7 @@ function service(commitError?: unknown, backend: DatabaseAdapterType = 'custom')
         rollback: () => Promise.resolve(),
       }),
   };
-  return new DatabaseService(adapter, () => source, backend);
+  return new DatabaseService(adapter, () => dataSource, backend);
 }
 
 const adapterCause = (kind: string, originalCode?: string) => ({
@@ -55,7 +66,7 @@ const IN: readonly (readonly [string, unknown, number])[] = [
     { name: 'MongoServerError', code: 112, errorLabels: ['TransientTransactionError'] },
     409,
   ],
-  ['Mongo name beside errno', { name: 'MongoNetworkError', code: 'ECONNRESET' }, 503],
+  ['Mongo name beside errno', { name: 'MongoNetworkError', code: 'ECONNRESET' }, 504],
   ['SQLSTATE beside generic timeout name', { name: 'TimeoutError', code: '40001' }, 409],
   ...['40001', '40P01', '55P03', 'P2034', 'ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].map(
     (code) => [code, { code }, 409] as const,
@@ -107,13 +118,10 @@ const IN: readonly (readonly [string, unknown, number])[] = [
   ['mariadb lock', adapterCause('mysql', '1205'), 409],
   ['Mongo label', { errorLabels: ['TransientTransactionError'] }, 409],
   ['Dynamo name', { name: 'TransactionConflictException' }, 409],
-  ...[
-    'MongoNetworkError',
-    'MongoPoolClearedError',
-    'MongoServerSelectionError',
-    'MongoWaitQueueTimeoutError',
-  ].map((name) => [name, { name }, 503] as const),
-  ...['MongoNetworkTimeoutError', 'MongoOperationTimeoutError'].map(
+  ...['MongoPoolClearedError', 'MongoServerSelectionError', 'MongoWaitQueueTimeoutError'].map(
+    (name) => [name, { name }, 503] as const,
+  ),
+  ...['MongoNetworkError', 'MongoNetworkTimeoutError', 'MongoOperationTimeoutError'].map(
     (name) => [name, { name }, 504] as const,
   ),
   ['pg pool', new Error('timeout exceeded when trying to connect'), 503],
@@ -191,7 +199,7 @@ describe('transaction work classification', () => {
     const result = await service(undefined, 'mongodb')
       .transaction(() => Promise.reject(error))
       .catch((value: unknown) => value);
-    expect(httpStatusHintOf(result)?.status).toBe(503);
+    expect(httpStatusHintOf(result)?.status).toBe(504);
     const conflict = Object.assign(new Error('driver', { cause: { code: '55P03' } }), {
       code: '40001',
     });
@@ -305,6 +313,20 @@ describe('transaction work classification', () => {
       'EAI_AGAIN',
       'EPIPE',
     ].map((code) => [code, { code }] as const),
+    ...[
+      'ECONNREFUSED',
+      'ECONNRESET',
+      'ETIMEDOUT',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      'ENOTFOUND',
+      'EAI_AGAIN',
+      'EPIPE',
+    ].flatMap((code) =>
+      ['connect', 'getaddrinfo', 'read', 'write'].map(
+        (syscall) => [`${code} at ${syscall}`, { code, syscall }] as const,
+      ),
+    ),
     ...['TimeoutError', 'NetworkingError'].map((name) => [name, { name }] as const),
     ['smithy code', { name: 'TimeoutError', code: 'ECONNRESET' }],
     ['Cosmos timeout', { code: 'TimeoutError', name: 'TimeoutError' }, 'cosmos'],
@@ -541,3 +563,81 @@ describe('a real Cosmos SDK error keeps its classification', () => {
     expect(httpStatusHintOf(thrown)?.status).toBe(409);
   });
 });
+
+it.each([
+  ['read', DatabaseTimeoutError, 'connection-lost'],
+  ['connect', DatabaseUnavailableError, 'unreachable'],
+] as const)(
+  'keeps the driver decision for a direct updateWhere reset at %s',
+  async (syscall, ErrorClass, reason) => {
+    const driver = withRetryHint(
+      Object.assign(new Error('socket'), {
+        code: 'ECONNRESET',
+        syscall,
+        status: 418,
+      }),
+      { retryable: false },
+    );
+    const outer = new Error('outer', { cause: driver });
+    const db = service(undefined, 'custom', {
+      ...source,
+      updateWhere: () => Promise.reject(outer),
+    });
+    const run = () =>
+      db.getRepository<Record<string, unknown>, number>('Note').updateWhere!(
+        1,
+        { name: 'old' },
+        { name: 'new' },
+      );
+    const error = await run().catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(ErrorClass);
+    expect(error).toHaveProperty('reason', reason);
+    expect(retryHintOf(error)).toEqual({ retryable: false });
+    expect(error).not.toHaveProperty('status');
+    expect(error).toHaveProperty('cause.cause.status', 418);
+    withRetryHint(outer, { retryable: true });
+    expect(retryHintOf(await run().catch((failure: unknown) => failure))).toBeUndefined();
+  },
+);
+
+it('keeps the socket stage on a scrubbed commit failure', async () => {
+  const driver = Object.assign(new Error('socket'), { code: 'ENETUNREACH', syscall: 'write' });
+  const outer = new DrizzleQueryError('UPDATE notes SET name = ?', ['new'], driver);
+  const failure = await service(outer)
+    .transaction(() => Promise.resolve())
+    .catch((error: unknown) => error);
+  expect(failure).toHaveProperty('cause.syscall', 'write');
+  expect(httpStatusHintOf(toBackendFault(failure, 'database'))?.status).toBe(504);
+});
+
+it('keeps a non-enumerable socket stage when a frozen commit error needs a new cause', async () => {
+  const query = new DrizzleQueryError('UPDATE notes SET name = ?', ['new']);
+  const original = Object.assign(new Error('socket', { cause: query }), { code: 'EHOSTUNREACH' });
+  Object.defineProperty(original, 'syscall', { value: 'read' });
+  Object.freeze(original);
+  const failure = await service(original)
+    .transaction(() => Promise.resolve())
+    .catch((error: unknown) => error);
+  expect(failure).not.toBe(original);
+  expect(failure).toHaveProperty('syscall', 'read');
+  expect(httpStatusHintOf(toBackendFault(failure, 'database'))?.status).toBe(504);
+});
+
+it.each([DatabaseUnavailableError, DatabaseTimeoutError])(
+  'scrubs the cause of a %o an adapter throws, and keeps its status and retry decision',
+  async (ErrorClass) => {
+    const query = new DrizzleQueryError('UPDATE notes SET name = ?', ['bound-value']);
+    const thrown = withRetryHint(new ErrorClass('adapter', { cause: query }), { retryable: false });
+    const db = service(undefined, 'custom', {
+      ...source,
+      findAll: () => Promise.reject(thrown),
+    });
+    const error = await db
+      .getRepository('Note')
+      .findAll()
+      .catch((failure: unknown) => failure);
+    expect(inspect(error, { depth: null })).not.toContain('bound-value');
+    expect(httpStatusHintOf(error)).toEqual(httpStatusHintOf(thrown));
+    expect(retryHintOf(error)).toEqual({ retryable: false });
+  },
+);

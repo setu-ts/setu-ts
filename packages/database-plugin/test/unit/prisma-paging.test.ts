@@ -517,7 +517,7 @@ describe('Prisma time keys', () => {
       { keys: ['other'] },
     );
     await expect(f.data.findPage!(query())).rejects.toThrow(
-      /Key column 'other' stores times finer/,
+      /Key column "other" stores times finer/,
     );
     expect(f.calls.filter(({ method }) => method === 'findFirst')).toHaveLength(3);
   });

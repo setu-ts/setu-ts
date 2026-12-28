@@ -41,10 +41,9 @@ writes the files first and the record second, so a record never points at a file
 written. Files whose record was not written are deleted, since no record will ever name them: after
 a failed file write, and after a record write refused for pool saturation
 (`DatabaseUnavailableError` with `reason: 'pool-saturated'`), which pg-pool raises before the write
-is sent. Any other failed record write may have been applied: a `DatabaseTimeoutError`, or an
-`'unreachable'` refusal from a connection reset after the write was sent, can leave a stored record
-behind. Those files are kept. That can leave a few unlisted files, never a record naming files that
-are gone.
+is sent. Any other failed record write may have been applied: a `DatabaseTimeoutError`, for example
+after a lost connection, can leave a stored record behind. Those files are kept. That can leave a
+few unlisted files, never a record naming files that are gone.
 
 `state` is `active`, `held` (a legal hold) or `purging` (the purge has claimed it). The routes show
 `legalHold: true` for `held` only. `version` counts hold changes; each hold entry on the audit trail

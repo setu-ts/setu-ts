@@ -788,11 +788,12 @@ export { SerializationConflictError } from '@setu-ts/common';
 
 /**
  * Thrown when the database, its connection pool, or its network is
- * temporarily unreachable (X35-2, M90f). In the usual case the operation did
- * **not** happen and **may be retried**; a connection reset on a call that
- * was already sent (a bare `ECONNRESET`, `EPIPE` or `MongoNetworkError`) can
- * also read as unavailable, so retry a write only when it is idempotent (see
- * `docs/problem-types.md`).
+ * temporarily unreachable. In the usual case the operation did **not** happen
+ * and **may be retried**. A connection lost during a call is
+ * `DatabaseTimeoutError` instead. When the driver repeats a call by itself
+ * (MongoDB's `retryWrites`, the AWS SDK), a failed repeat can read as
+ * unavailable after a first attempt was sent, so retry a write there only when
+ * it is idempotent (see `docs/problem-types.md`).
  *
  * The condition reaches the client as `503 Service Unavailable` — the
  * load-shedding status — instead of a masked `500`. **No `Retry-After` is
@@ -801,6 +802,9 @@ export { SerializationConflictError } from '@setu-ts/common';
  * pool's saturation has no published horizon. `503` is itself the retryable
  * signal (RFC 9110), and the rate limiter's `Retry-After` (which does know
  * its reset point) is the deliberate asymmetry, recorded in `PUBLIC_API.md`.
+ *
+ * Failed socket connects, MongoDB handshake failures, and cleared MongoDB pools
+ * are classified as unavailable.
  *
  * @example
  * ```typescript
@@ -866,8 +870,8 @@ const TIMEOUT_PROBLEMS = {
 } as const;
 
 /**
- * The database did not answer within the driver's call bound, or did not
- * confirm the call (`504`).
+ * The call bound elapsed, the socket failed after a statement may have been sent,
+ * or the database did not confirm the call (`504`).
  * The outcome of a write is **unknown**: the statement may have run.
  * Any retry must be idempotent. The scrubbed driver error is retained as cause.
  *
@@ -1065,11 +1069,18 @@ export class TenantColumnUnresolvedError extends Error {
   /**
    * @param entity - The entity name
    * @param column - The configured tenant column
-   * @param options - The refusal it answers, as `cause`
+   * @param options - The refusal as `cause` or the spelling reported by the table
    */
-  constructor(entity: string, column: string, options?: ErrorOptions) {
+  constructor(
+    entity: string,
+    column: string,
+    options?: ErrorOptions & { readonly actualColumn?: string },
+  ) {
     super(
-      `Entity '${entity}': tenant column ${renderDiagnosticName(column)} cannot be resolved; name the property on ColumnStrategy, or add the column to the table.`,
+      `Entity '${entity}': tenant column ${renderDiagnosticName(column)} cannot be resolved. Check tenantColumn or ColumnPerTenant.` +
+        (options?.actualColumn === undefined
+          ? ''
+          : ` The table uses ${renderDiagnosticName(options.actualColumn)}.`),
       options,
     );
   }

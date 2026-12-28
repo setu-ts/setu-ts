@@ -568,14 +568,18 @@ model Row {
     await expect(view.source.create(long)).rejects.toBeInstanceOf(InvalidFieldValueError);
   });
 
-  it('sends the own fields of a create, and JSON as it is', async () => {
+  it('sends the own fields of a create and copies raw JSON', async () => {
     const f = setup(['id'], fields);
     const js = { $type: 'x', at: new Date(0), bytes: new Uint8Array([1]), long: '9'.repeat(2_000) };
     await f.source.create(inherited({ js }, { n: '1e1001' }));
     await f.source.create({ js: { a: 1 }, i: new Digits('1.5') });
     expect(Object.keys(f.created[0] as object)).toEqual(['js']);
     expect('n' in (f.created[0] as object)).toBe(false);
-    expect((f.created[0] as { js: unknown }).js).toBe(js);
+    expect((f.created[0] as { js: unknown }).js).toEqual({
+      ...js,
+      at: js.at.toISOString(),
+      bytes: { 0: 1 },
+    });
     expect(Object.keys(f.created[1] as object)).toEqual(['js', 'i']);
   });
 });
@@ -740,12 +744,12 @@ describe('a time Prisma stores', () => {
     },
   );
 
-  it('sends a value with toJSON() for a field that is no time or decimal as it is', async () => {
+  it('sends the checked toJSON() answer for JSON and text fields', async () => {
     const f = setup(['id'], { ...DATE_TIME, js: { typeName: 'Json' }, t: { typeName: 'String' } });
     const value = { toJSON: () => 1 };
     await f.source.create({ js: value, t: value });
     const sent = f.created[0] as { js: unknown; t: unknown };
-    expect([sent.js === value, sent.t === value]).toEqual([true, true]);
+    expect([serializeValue(sent.js), serializeValue(sent.t)]).toEqual([{ name: 1 }, { name: 1 }]);
   });
 
   it('takes the column of the declaration, not of a comment, and reads the schema once', async () => {
@@ -980,10 +984,10 @@ describe.each(['with fields', 'without fields'] as const)(
         expect(f.client.row.update).not.toHaveBeenCalled();
       } else {
         for (const run of writeValue(f.source, value)) await run();
-        expect((f.created[0] as { name: unknown }).name).toBe(value);
+        expect((f.created[0] as { name: unknown }).name).toEqual({ ...value });
         expect(f.client.row.update.mock.calls.map(([args]) => args?.data?.name)).toEqual([
-          value,
-          value,
+          { ...value },
+          { ...value },
         ]);
         expect(() => serializeValue(value)).toThrow(
           'We could not serialize [object Function] value',
@@ -1138,7 +1142,9 @@ describe.each(['with fields', 'without fields'] as const)(
           if (types === undefined) return;
           const f = setup(['id'], types);
           for (const run of writeValue(f.source, new Settings())) await run();
-          expect(f.created).toEqual([{ name: expect.any(Settings) }]);
+          expect(serializeValue((f.created[0] as { name: unknown }).name)).toEqual({
+            name: 'ready',
+          });
         });
 
         it('sends the text returned by toJSON from a condition with the reserved name', async () => {

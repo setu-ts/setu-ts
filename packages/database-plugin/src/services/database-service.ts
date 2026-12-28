@@ -164,10 +164,16 @@ import {
   TENANT_WRITE_CHECK,
   type WriteDataCheck,
 } from '../query/field-names.ts';
-import { FIELD_FOR_COLUMN, ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/field-for-column.ts';
+import {
+  FIELD_FOR_COLUMN,
+  ENTITY_FIELD_RESOLVER,
+  type FieldForColumn,
+} from '../adapters/drizzle/field-for-column.ts';
 import {
   describeError,
   httpStatusHintOf,
+  retryHintOf,
+  withRetryHint,
   DuplicateKeyError,
   withHttpStatusHint,
 } from '@setu-ts/common';
@@ -180,6 +186,7 @@ import {
 import type { IDynamoAccessPathReportingDataSource } from '../adapters/dynamo/dynamo-data-source.ts';
 import {
   DatabaseTimeoutError,
+  TenantColumnUnresolvedError,
   DatabaseUnavailableError,
   SerializationConflictError,
   ForeignKeyViolationError,
@@ -194,6 +201,7 @@ import {
   UnsupportedRawQueryError,
 } from '../errors.ts';
 import {
+  causeChain,
   classifyDriverError,
   isConnectionLostMidCall,
   isLockTimeout,
@@ -277,6 +285,15 @@ function classifiedOrOriginal(
   const unconfirmed = kind === 'timeout' && isUnconfirmedCall(error, adapterType, site);
   const lock = kind === 'conflict' && isLockTimeout(error, adapterType, site);
   const saturated = kind === 'unavailable' && isPoolAcquireTimeout(error, site);
+  let hint: ReturnType<typeof retryHintOf>;
+  if (kind === 'timeout' || kind === 'unavailable') {
+    for (const member of causeChain(error)) {
+      hint = retryHintOf(member);
+      if (hint !== undefined) break;
+    }
+  }
+  const keepRetryRefusal = (fault: Error): Error =>
+    hint?.retryable === false ? withRetryHint(fault, { retryable: false }) : fault;
   error = scrubDriverError(error);
   if (kind === 'duplicate') return duplicateKeyError(error, entity);
   if (kind === 'foreign-key' || kind === 'not-null' || kind === 'check') {
@@ -293,22 +310,28 @@ function classifiedOrOriginal(
   }
   if (kind === 'timeout') {
     if (unconfirmed) {
-      return new DatabaseTimeoutError(
-        'The database did not confirm the call; the outcome is unknown.',
-        { cause: error, reason: 'unconfirmed' },
+      return keepRetryRefusal(
+        new DatabaseTimeoutError('The database did not confirm the call; the outcome is unknown.', {
+          cause: error,
+          reason: 'unconfirmed',
+        }),
       );
     }
     // M139f V12-50: a connection lost under a statement is also outcome-unknown
     // (504), but no bound fired, so the log must not say one did.
     if (lost) {
-      return new DatabaseTimeoutError(
-        'The database connection closed before the call completed; the outcome is unknown.',
-        { cause: error, reason: 'connection-lost' },
+      return keepRetryRefusal(
+        new DatabaseTimeoutError(
+          'The database connection closed before the call completed; the outcome is unknown.',
+          { cause: error, reason: 'connection-lost' },
+        ),
       );
     }
-    return new DatabaseTimeoutError('The database did not answer within the driver call bound.', {
-      cause: error,
-    });
+    return keepRetryRefusal(
+      new DatabaseTimeoutError('The database did not answer within the driver call bound.', {
+        cause: error,
+      }),
+    );
   }
   if (kind === 'conflict') {
     return new SerializationConflictError(
@@ -317,11 +340,13 @@ function classifiedOrOriginal(
     );
   }
   if (kind === 'unavailable') {
-    return new DatabaseUnavailableError(
-      saturated
-        ? 'The database connection pool had no free connection; nothing was sent.'
-        : 'The database is temporarily unavailable or could not be reached.',
-      { cause: error, reason: saturated ? 'pool-saturated' : 'unreachable' },
+    return keepRetryRefusal(
+      new DatabaseUnavailableError(
+        saturated
+          ? 'The database connection pool had no free connection; nothing was sent.'
+          : 'The database is temporarily unavailable or could not be reached.',
+        { cause: error, reason: saturated ? 'pool-saturated' : 'unreachable' },
+      ),
     );
   }
   return refused ?? error;
@@ -791,13 +816,22 @@ export class DatabaseService implements IDatabaseService {
     // unchanged.
     (
       this as unknown as {
-        [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string | undefined;
+        [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string;
       }
     )[ENTITY_FIELD_RESOLVER] = (entity, name) => {
       const source = this._createDataSource(entity) as DataSource & {
-        [FIELD_FOR_COLUMN]?: (name: string) => string | undefined;
+        [FIELD_FOR_COLUMN]?: FieldForColumn;
       };
-      return source[FIELD_FOR_COLUMN] === undefined ? name : source[FIELD_FOR_COLUMN](name);
+      const resolve = source[FIELD_FOR_COLUMN];
+      if (resolve === undefined) return name;
+      const field = resolve.call(source, name);
+      if (field !== undefined) return field;
+      const actualColumn = resolve.call(source, name, { ignoreCase: true });
+      throw new TenantColumnUnresolvedError(
+        entity,
+        name,
+        actualColumn === undefined ? undefined : { actualColumn },
+      );
     };
     (
       this as unknown as {
@@ -1037,6 +1071,7 @@ export class DatabaseService implements IDatabaseService {
         state.done = true;
         ended = true;
         markUnitOfWorkEnded(uow);
+        UNIT_OF_WORK_SERVICES.delete(uow);
       }
     } catch (error) {
       // The primary operation error determines the client response. A lost
@@ -1308,7 +1343,10 @@ export class DatabaseService implements IDatabaseService {
     const ds =
       plan === undefined || encryption === undefined
         ? raw
-        : encryptingDataSource(plan, raw, encryption.cipher, fieldKeyOf(this._adapter));
+        : encryptingDataSource(plan, raw, encryption.cipher, fieldKeyOf(this._adapter), {
+            adapter: this._adapter,
+            entity,
+          });
     const enabled = this._options?.logQueries === true && this._logger !== undefined;
     const logger = this._logger;
     const now = this._now;
