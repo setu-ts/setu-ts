@@ -28,7 +28,7 @@ const endpoints = {
   tenant: 'tenants',
 } as const;
 const kinds = ['keys', 'discovery', 'grants', 'probe', 'token', 'tenant'] as const;
-const modes = ['reset', 'early'] as const;
+const modes = ['first', 'second'] as const;
 /** Whole Worker entries, each with a startup that calls the provider. */
 const entries = ['generated', 'example'] as const;
 const root = join(here, '..', '..', '..', '..');
@@ -38,6 +38,8 @@ interface ProviderCase {
   readonly endpoint: string;
   readonly reply: object;
   hits: number;
+  /** When set, the first reply is sent once this settles instead of never. */
+  readonly release?: Promise<void>;
 }
 
 const cases = new Map<string, ProviderCase>();
@@ -64,6 +66,7 @@ const provider = createServer((request, response) => {
   if (++current.hits === 1) {
     current.firstHit.resolve();
     // Hold the first provider reply open.
+    void current.release?.then(() => response.writeHead(200).end('{}'));
     return;
   }
   response
@@ -141,7 +144,9 @@ async function writeEntry(name: (typeof entries)[number], folder: string): Promi
     if (entry === undefined) throw new Error('the template has no Worker entry');
     await writeFile(join(folder, 'src', 'index.ts'), entry.contents);
   } else {
-    await cp(join(root, 'apps', 'cloudflare', 'worker.ts'), join(folder, 'index.ts'));
+    const example = join(root, 'apps', 'cloudflare');
+    await cp(join(example, 'worker.ts'), join(folder, 'index.ts'));
+    await cp(join(example, 'src', 'worker-handler.ts'), join(folder, 'src', 'worker-handler.ts'));
   }
   await writeFile(
     join(folder, 'setu.config.ts'),
@@ -172,7 +177,7 @@ compatibility_flags = ["nodejs_compat"]
   );
 }
 
-async function resetFirstRequest(
+async function openingRequest(
   path: string,
   authorization: string,
   firstHit: Promise<void>,
@@ -284,7 +289,7 @@ const config :Workerd.Config = (
 
   describe.each(kinds)('%s', (kind) => {
     it.each(modes)(
-      'serves a later request after a request ended early (%s)',
+      'serves a later request in case %s',
       async (mode) => {
         const path = `/${kind}/${mode}`;
         const issuer = providerUrl + path;
@@ -309,12 +314,12 @@ const config :Workerd.Config = (
             headers: { authorization: bearer },
             signal: AbortSignal.timeout(2500),
           });
-        if (mode === 'reset') {
-          await resetFirstRequest(path, bearer, current.firstHit.promise);
+        if (mode === 'first') {
+          await openingRequest(path, bearer, current.firstHit.promise);
         } else {
-          const early = await request('?early');
-          expect(early.status).toBe(202);
-          expect(await early.text()).toBe('ended early');
+          const answered = await request('?answer');
+          expect(answered.status).toBe(202);
+          expect(await answered.text()).toBe('answered');
         }
         expect(current.hits).toBe(1);
 
@@ -328,28 +333,29 @@ const config :Workerd.Config = (
   });
 
   it.each(entries)(
-    'starts the application again after a startup ended with its request (%s entry)',
+    'serves requests from the startup an earlier request began (%s entry)',
     async (name) => {
+      const release = Promise.withResolvers<void>();
       const current: ProviderCase = {
         endpoint: 'boot',
         reply: {},
         hits: 0,
         firstHit: Promise.withResolvers<void>(),
+        release: release.promise,
       };
       cases.set(`/${name}/startup`, current);
       const target = entryPorts.get(name)!;
       const request = () =>
         fetch(`http://${host}:${target}/`, { signal: AbortSignal.timeout(2500) });
-      await resetFirstRequest('/', '', current.firstHit.promise, target);
+      await openingRequest('/', '', current.firstHit.promise, target);
 
-      // This request cannot wait for the lost startup; the next one starts again.
-      expect((await request()).status, output).toBeGreaterThanOrEqual(500);
-      expect(current.hits).toBe(1);
-      const recovered = await request();
-      expect(recovered.status, output).toBe(200);
-      expect(await recovered.text()).toBe('ok');
+      const waiting = request();
+      release.resolve();
+      const served = await waiting;
+      expect(served.status, output).toBe(200);
+      expect(await served.text()).toBe('ok');
       expect((await request()).status).toBe(200);
-      expect(current.hits).toBe(2);
+      expect(current.hits).toBe(1);
     },
     8000,
   );

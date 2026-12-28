@@ -11,12 +11,10 @@ import type {
   IQueueMessageBatch,
   IScheduledController,
 } from '@setu-ts/cloudflare-plugin';
-import type { IKernelApplication } from '@setu-ts/kernel';
+import { waitUntil } from 'cloudflare:workers';
 import { createApp } from './setu.config.ts';
-
-interface WorkerEnvironment extends CloudflareWorkerEnv {
-  readonly EXAMPLE_KV: { put(key: string, value: string): Promise<void> };
-}
+import { createWorkerHandler } from './src/worker-handler.ts';
+import type { WorkerEnvironment } from './src/worker-handler.ts';
 
 let scheduledRuns = 0;
 const cron = new WorkersCron().on('*/5 * * * *', () => {
@@ -24,58 +22,7 @@ const cron = new WorkersCron().on('*/5 * * * *', () => {
   return Promise.resolve();
 });
 
-/** The Worker's `fetch` path, plus the started application its other exports reuse. */
-export interface WorkerHandler {
-  fetch(request: Request, env: WorkerEnvironment): Promise<Response>;
-  /**
-   * The application `fetch` started.
-   *
-   * The `queue` export must dispatch into this same application: a second one
-   * would hold its own broker, and the subscriptions registered on one would be
-   * invisible to the other.
-   */
-  application(env: WorkerEnvironment): Promise<IKernelApplication>;
-}
-
-/**
- * Starts the application once per isolate and shares it between invocations.
- *
- * Concurrent callers share one start. A start a caller could not wait for is
- * forgotten, so the next request starts again instead of the isolate failing for
- * its whole life. If that start finishes anyway, its application is stopped.
- */
-export function createWorkerHandler(
-  build: (env: WorkerEnvironment) => IKernelApplication = createApp,
-): WorkerHandler {
-  let started: Promise<IKernelApplication> | undefined;
-
-  const start = async (env: WorkerEnvironment): Promise<IKernelApplication> => {
-    const app = build(env);
-    await app.start();
-    return app;
-  };
-
-  const application = (env: WorkerEnvironment): Promise<IKernelApplication> => {
-    let attempt = started;
-    if (attempt === undefined) {
-      const created = start(env);
-      started = attempt = created;
-      // Forgotten while it was starting: no later request can reach it.
-      created.then((app) => (started === created ? undefined : app.stop())).catch(() => {});
-    }
-    return attempt.catch((error: unknown) => {
-      if (started === attempt) started = undefined;
-      throw error;
-    });
-  };
-
-  return {
-    fetch: (request, env) => application(env).then((app) => app.fetch(request)),
-    application,
-  };
-}
-
-const workerHandler = createWorkerHandler();
+const workerHandler = createWorkerHandler(createApp, waitUntil);
 
 /**
  * The Durable Object that holds request/reply inboxes.

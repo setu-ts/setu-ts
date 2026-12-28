@@ -2,6 +2,7 @@ import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { IPlugin, IPluginContext } from '@setu-ts/common';
 import type { CloudflareWorkerEnv } from '@setu-ts/cloudflare-plugin';
 import { CloudflareWorkersHttpAdapter, createCloudflareRuntimeServices } from '@setu-ts/runtime';
+import { waitUntil } from 'cloudflare:workers';
 import { WORKER_ENV } from '../bindings.ts';
 
 /**
@@ -16,7 +17,10 @@ export function CloudflareRuntimePlugin(): IPlugin {
     priority: PLUGIN_PRIORITY.HIGHEST,
     register(ctx: IPluginContext): void {
       const env = ctx.services.get<CloudflareWorkerEnv>(WORKER_ENV);
-      ctx.services.register(CAPABILITIES.RUNTIME, createCloudflareRuntimeServices({ env }));
+      ctx.services.register(
+        CAPABILITIES.RUNTIME,
+        createCloudflareRuntimeServices({ env, waitUntil }),
+      );
       ctx.services.register(CAPABILITIES.HTTP_ADAPTER, new CloudflareWorkersHttpAdapter());
     },
   };

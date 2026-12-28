@@ -1,7 +1,7 @@
 /** Behavioral tests for the actual production Worker startup seam. @module */
 import { describe, expect, it, vi } from 'vitest';
 import type { IKernelApplication } from '@setu-ts/kernel';
-import { createWorkerHandler } from '../apps/cloudflare/worker.ts';
+import { createWorkerHandler } from '../apps/cloudflare/src/worker-handler.ts';
 
 const env = { EXAMPLE_KV: { put: () => Promise.resolve() } };
 
@@ -37,12 +37,19 @@ function fakeApp(start: () => Promise<void>, onFetch: () => void): IKernelApplic
   };
 }
 
+/** The handler under test, with what it asked the platform to keep alive. */
+const kept: Promise<unknown>[] = [];
+function workerHandler(build: () => IKernelApplication) {
+  kept.length = 0;
+  return createWorkerHandler(build, (promise) => kept.push(promise));
+}
+
 describe('production Worker startup behavior', () => {
   it('blocks fetch and shares one startup across concurrent cold requests', async () => {
     const gate = deferred();
     let starts = 0;
     let fetches = 0;
-    const handler = createWorkerHandler(() =>
+    const handler = workerHandler(() =>
       fakeApp(
         () => {
           starts += 1;
@@ -57,6 +64,7 @@ describe('production Worker startup behavior', () => {
     await Promise.resolve();
     expect(starts).toBe(1);
     expect(fetches).toBe(0);
+    expect(kept).toHaveLength(1);
 
     gate.resolve();
     expect((await first).status).toBe(200);
@@ -69,7 +77,7 @@ describe('production Worker startup behavior', () => {
     const failure = new Error('startup failed');
     let starts = 0;
     let fetches = 0;
-    const handler = createWorkerHandler(() =>
+    const handler = workerHandler(() =>
       fakeApp(
         () => {
           starts += 1;
@@ -94,7 +102,7 @@ describe('production Worker startup behavior', () => {
     // it answering errors for its whole life (M70l X9-8).
     let starts = 0;
     let fetches = 0;
-    const handler = createWorkerHandler(() =>
+    const handler = workerHandler(() =>
       fakeApp(
         () => {
           starts += 1;
@@ -116,44 +124,31 @@ describe('production Worker startup behavior', () => {
     expect(fetches).toBe(2);
   });
 
-  it('forgets a startup a request could not wait for, and stops it if it finishes', async () => {
-    const gate = deferred();
+  it('forgets a startup a request could not wait for', async () => {
     let starts = 0;
-    const stopped: number[] = [];
-    const handler = createWorkerHandler(() => {
-      const id = (starts += 1);
-      return {
-        ...fakeApp(
-          () => (id === 1 ? gate.promise : Promise.resolve()),
-          () => {},
-        ),
-        stop: () => {
-          stopped.push(id);
-          return Promise.resolve();
+    const handler = workerHandler(() =>
+      fakeApp(
+        () => {
+          starts += 1;
+          return starts === 1 ? new Promise(() => {}) : Promise.resolve();
         },
-      };
-    });
+        () => {},
+      ),
+    );
+    // The first call keeps the startup alive; the second is the request's wait.
     const original = Promise.prototype.catch;
-    // The second `catch` is the request's wait; the startup itself goes on.
-    let calls = 0;
-    const spy = vi.spyOn(Promise.prototype, 'catch').mockImplementation(function (
-      this: Promise<unknown>,
-      onRejected,
-    ) {
-      calls += 1;
-      return calls === 2
-        ? Promise.reject(new Error('lost')).then(undefined, onRejected)
-        : original.call(this, onRejected);
-    });
+    const spy = vi
+      .spyOn(Promise.prototype, 'catch')
+      .mockImplementationOnce(function (this: Promise<unknown>, onRejected) {
+        return original.call(this, onRejected);
+      })
+      .mockImplementationOnce((onRejected) =>
+        Promise.reject(new Error('lost')).then(undefined, onRejected),
+      );
     const first = handler.fetch(new Request('https://example.test/1'), env);
     spy.mockRestore();
     await expect(first).rejects.toThrow('lost');
-
     expect((await handler.fetch(new Request('https://example.test/2'), env)).status).toBe(200);
-    expect(starts).toBe(2);
-    expect(stopped).toEqual([]);
-    gate.resolve();
-    await vi.waitFor(() => expect(stopped).toEqual([1]));
     expect((await handler.fetch(new Request('https://example.test/3'), env)).status).toBe(200);
     expect(starts).toBe(2);
   });

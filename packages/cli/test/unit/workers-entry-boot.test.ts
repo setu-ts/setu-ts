@@ -374,42 +374,53 @@ describe('generated Workers entry keeps one app per binding environment', () => 
 });
 
 describe('a startup the request cannot wait for', () => {
-  /** Makes the next wait for a startup fail while the startup itself goes on. */
-  function loseNextWait(): void {
-    vi.spyOn(Promise.prototype, 'catch').mockImplementationOnce(function (
+  /** Lets a test fail one request's wait while the startup itself goes on. */
+  function loseWaits(count: number): ((error: Error) => void)[] {
+    const lose: ((error: Error) => void)[] = [];
+    const original = Promise.prototype.catch;
+    let kept = false;
+    vi.spyOn(Promise.prototype, 'catch').mockImplementation(function (
       this: Promise<unknown>,
       onRejected,
     ) {
-      return Promise.reject(new Error('lost')).then(undefined, onRejected);
+      // The first call is the entry keeping the startup alive, not a request's wait.
+      if (!kept || lose.length === count) {
+        kept = true;
+        return original.call(this, onRejected);
+      }
+      return new Promise((_, reject) => lose.push(reject)).then(undefined, onRejected);
     });
+    return lose;
   }
   afterEach(() => vi.restoreAllMocks());
 
-  it('is forgotten, so the next request starts again, and is stopped if it finishes', async () => {
+  it('is forgotten, so the next request starts again', async () => {
     expectedFailedBoots = 1;
     const { worker, log } = await loadEntry();
     const env: Record<string, unknown> = { NAME: 'x', SLOW: true };
-    loseNextWait();
-    expect((await worker.fetch(request(), env)).status).toBe(503);
-    expect(log.stopped).toEqual([]);
+    const lose = loseWaits(1);
+    const first = worker.fetch(request(), env);
+    lose[0](new Error('lost'));
+    expect((await first).status).toBe(503);
+    expect(await body(worker, env)).toBe('x');
     expect(await body(worker, env)).toBe('x');
     expect(log.built).toEqual(['x', 'x']);
-    await settle();
-    // Only the forgotten one: the application now serving keeps running.
-    expect(log.stopped).toEqual(['x']);
-    expect(await body(worker, env)).toBe('x');
-    expect(log.built).toEqual(['x', 'x']);
-    expect(log.stopped).toEqual(['x']);
   });
 
-  it('does not forget an application that a later request already replaced', async () => {
-    expectedFailedBoots = 1;
+  it('leaves the application that replaced it in place', async () => {
+    expectedFailedBoots = 2;
     const { worker, log } = await loadEntry();
     const env: Record<string, unknown> = { NAME: 'x', SLOW: true };
-    loseNextWait();
-    expect((await worker.fetch(request(), env)).status).toBe(503);
-    const next = [body(worker, env), body(worker, env)];
-    expect(await Promise.all(next)).toEqual(['x', 'x']);
+    const lose = loseWaits(2);
+    const first = worker.fetch(request(), env);
+    const second = worker.fetch(request(), env);
+    lose[0](new Error('lost'));
+    expect((await first).status).toBe(503);
+    expect(await body(worker, env)).toBe('x'); // the replacement
+    // The second wait on the forgotten startup fails only now.
+    lose[1](new Error('lost'));
+    expect((await second).status).toBe(503);
+    expect(await body(worker, env)).toBe('x');
     expect(log.built).toEqual(['x', 'x']);
   });
 });

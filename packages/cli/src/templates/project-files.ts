@@ -1042,13 +1042,10 @@ function acquire(env: Record<string, unknown>): BootedApp {
       lastUse: 0,
       retired: false,
     };
+    // The startup may outlive the request that began it.
+    waitUntil(created.app.catch(() => undefined));
     created.app.then(
       () => {
-        // Forgotten while it was starting: no later request can reach it.
-        if (apps.get(env) !== created && !created.retired) {
-          stopQuietly(created);
-          return;
-        }
         created.started = true;
         retireStale(created);
       },

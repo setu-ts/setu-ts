@@ -30,8 +30,13 @@ status, or that is not recognised as an outage, is unchanged.
 
 **Who:** Cloudflare Workers projects generated before this release (`@setu-ts/cli`).
 
-`src/index.ts` is your file, so make two changes there. In `withApplication`, replace
-`const app = await booted.app;` with:
+In `src/index.ts`, add this line in `acquire`, above `created.app.then(`:
+
+```ts
+waitUntil(created.app.catch(() => undefined));
+```
+
+In `withApplication`, replace `const app = await booted.app;` with:
 
 ```ts
 const app = await booted.app.catch((error: unknown) => {
@@ -40,16 +45,7 @@ const app = await booted.app.catch((error: unknown) => {
 });
 ```
 
-In `acquire`, begin the first callback of `created.app.then(` with:
-
-```ts
-if (apps.get(env) !== created && !created.retired) {
-  stopQuietly(created);
-  return;
-}
-```
-
-When a request cannot wait for the startup, the next one now starts the application again.
+A startup can now finish after the request that began it, and one that fails is started again.
 
 ### Close the Redis clients you pass as `client`
 

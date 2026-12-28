@@ -16437,8 +16437,9 @@ served from cache and refreshed in the background.
 The discovery service caches reachability for 5 s, coalesces concurrent reads (except on Workers),
 and bounds each probe at 2 s; a hung or rejecting probe reports `false`. Consul and Kubernetes probe
 requests carry an `AbortSignal` aborted after 2 s by runtime timers, cleared on completion. Health
-reads now issue at most one backend probe request per 5 s window per service instance. Before M113b,
-the detached provider call threw before I/O and issued none.
+reads issue at most one backend probe request per 5 s window per service instance; on Workers, reads
+that overlap before the first answer each issue one. Before M113b, the detached provider call threw
+before I/O and issued none.
 
 Turns a logical service name into a reachable address, balances across the instances behind it, and
 takes them out of rotation when callers report failures. Registers an `IServiceDiscovery` under

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { IssuerKeySet, MAX_KEYS, MAX_RESPONSE_BYTES } from '../../src/issuers/key-set-cache.ts';
 import { compileIssuers, discoveryUrlFor } from '../../src/issuers/trusted-issuer.ts';
 import type { IAuthHttp, TrustedIssuer } from '../../src/interfaces/index.ts';
@@ -656,6 +656,20 @@ describe.each(['jwksUri', 'discovery'] as const)('issuer reads through %s', (pat
     await expect(kept[0]).resolves.toBeUndefined();
   });
 
+  it('reports nothing when a read fails beside one that answered', async () => {
+    const t = controlledIssuer(path, 'cloudflare-workers');
+    const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
+    const answered = read();
+    const failed = read();
+    t.finish(0);
+    const held = await answered;
+    expect(held).not.toBeNull();
+    t.requests[1].resolve(FAILED_RESPONSE);
+    expect(await failed).toEqual(held);
+    expect(t.failures).toEqual([]);
+    expect(t.keySet.lastDiscoveryFailure()).toBeNull();
+  });
+
   it('keeps the newer answer when an older read finishes last', async () => {
     const t = controlledIssuer(path, 'cloudflare-workers');
     const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
@@ -769,4 +783,40 @@ it('records one request-bound discovery failure across key and sign-in reads', a
   expect(await signIn).toBeNull();
   expect(t.keySet.lastDiscoveryFailure()).toBe('http-status');
   expect(t.failures).toEqual(['http-status']);
+});
+
+it('orders request-bound key sets by when their own read started, not the discovery read', async () => {
+  const runtime = {
+    ...createFakeRuntime(),
+    platform: () => 'cloudflare-workers' as const,
+    setTimeout: () => 1,
+  };
+  const discoveries: Array<ReturnType<typeof Promise.withResolvers<typeof KEY_RESPONSE>>> = [];
+  const keyReads: Array<ReturnType<typeof Promise.withResolvers<typeof KEY_RESPONSE>>> = [];
+  const keySet = new IssuerKeySet(
+    issuer({ keys: { discovery: true } }),
+    runtime,
+    getOnly((url) => {
+      const pending = Promise.withResolvers<typeof KEY_RESPONSE>();
+      (url === DISCOVERY ? discoveries : keyReads).push(pending);
+      return pending.promise;
+    }),
+    { weakKeys: () => {}, failed: () => {}, recovered: () => {} },
+  );
+  const first = keySet.keys();
+  runtime.setHrtime(100);
+  const second = keySet.keys();
+
+  runtime.setHrtime(200);
+  discoveries[1].resolve(DOCUMENT_RESPONSE);
+  await vi.waitFor(() => expect(keyReads).toHaveLength(1));
+  runtime.setHrtime(400);
+  discoveries[0].resolve(DOCUMENT_RESPONSE);
+  await vi.waitFor(() => expect(keyReads).toHaveLength(2));
+
+  keyReads[0].resolve({ status: 200, body: JSON.stringify({ keys: [] }) });
+  expect(await second).toEqual([]);
+  keyReads[1].resolve(KEY_RESPONSE);
+  expect(await first).toEqual([KEY]);
+  expect(await keySet.keys()).toEqual([KEY]);
 });

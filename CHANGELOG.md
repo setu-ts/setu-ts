@@ -488,8 +488,8 @@ All notable changes to this project are documented here. The format follows
   request started.
 - **auth-plugin** (#PENDING) — On Cloudflare Workers, issuer key and discovery refreshes are handed
   to the runtime's `waitUntil`.
-- **cli** (#PENDING) — A generated Worker starts its application again on the next request when a
-  request could not wait for the startup
+- **cli** (#PENDING) — A generated Worker's startup can finish after the request that began it, and
+  the next request starts the application again when that startup fails
   ([upgrade step](docs/upgrading.md#let-a-worker-start-its-application-again)).
 - **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.

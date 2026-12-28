@@ -466,10 +466,11 @@ import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';
+import { waitUntil } from 'cloudflare:workers';
 
 async function boot(env: Record<string, unknown>): Promise<IKernelApplication> {
   const app = createApplication({
-    plugins: [RuntimePlugin({ env }), CloudflarePlugin({ env })],
+    plugins: [RuntimePlugin({ env, waitUntil }), CloudflarePlugin({ env })],
   });
   app.router.get('/', (ctx) => ctx.response.json({ message: 'Hello from Workers!' }));
   await app.start();
@@ -478,9 +479,9 @@ async function boot(env: Record<string, unknown>): Promise<IKernelApplication> {
 
 // Start once, on the first request, and share that start across concurrent
 // requests. Two cases rebuild instead of reusing:
-// - A FAILED start is forgotten rather than cached, so a transient problem at
-//   cold start is retried on the next request instead of breaking the isolate
-//   for its whole life.
+// - A start that failed, or that a request could not wait for, is forgotten, so
+//   the next request retries it instead of the isolate failing for its whole
+//   life.
 // - A NEW `env` object means the bindings changed. Cloudflare may keep running
 //   an isolate across a bindings-only deploy, and an application built from the
 //   old `env` would keep using the old bindings. While bindings are unchanged,
@@ -491,17 +492,19 @@ let bootedEnv: Record<string, unknown> | undefined;
 function ensureBooted(env: Record<string, unknown>): Promise<IKernelApplication> {
   if (booted === undefined || bootedEnv !== env) {
     const previous = booted;
-    const attempt = boot(env).catch((error: unknown) => {
-      if (booted === attempt) booted = undefined;
-      throw error;
-    });
-    booted = attempt;
+    booted = boot(env);
     bootedEnv = env;
+    // The start may outlive the request that began it.
+    waitUntil(booted.catch(() => undefined));
     // Release the superseded application's resources; a failure here must not
     // affect the new one.
     void previous?.then((app) => app.stop()).catch(() => {});
   }
-  return booted;
+  const attempt = booted;
+  return attempt.catch((error: unknown) => {
+    if (booted === attempt) booted = undefined;
+    throw error;
+  });
 }
 
 export default {

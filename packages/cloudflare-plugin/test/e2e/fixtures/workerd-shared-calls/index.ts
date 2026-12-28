@@ -167,12 +167,12 @@ export default {
       handlers.set(url.pathname, handler);
     }
     const running = handler(request);
-    if (!url.searchParams.has('early')) return running;
+    if (!url.searchParams.has('answer')) return running;
 
     // Answers once the provider holds the handler's own call.
-    const early = fetch(`${env.PROVIDER}${url.pathname}/reached`).then(
-      () => new Response('ended early', { status: 202 }),
+    const answered = fetch(`${env.PROVIDER}${url.pathname}/reached`).then(
+      () => new Response('answered', { status: 202 }),
     );
-    return Promise.race([running, early]);
+    return Promise.race([running, answered]);
   },
 };

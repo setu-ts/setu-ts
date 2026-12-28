@@ -112,12 +112,12 @@ bindings record so deployed secrets and local development bindings reach `EnvPro
 a secret alone does not pass that record to the runtime:
 
 ```typescript
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { SecretsPlugin } from '@setu-ts/secrets-plugin';
 
-const app = createApplication({ plugins: [RuntimePlugin({ env }), SecretsPlugin()] });
+const app = createApplication({ plugins: [RuntimePlugin({ env, waitUntil }), SecretsPlugin()] });
 await app.start();
 export default { fetch: (request: Request): Promise<Response> => app.fetch(request) };
 ```

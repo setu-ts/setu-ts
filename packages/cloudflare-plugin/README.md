@@ -32,7 +32,7 @@ import type { ICloudflareBindings } from '@setu-ts/cloudflare-plugin';
 const app = createApplication({
   plugins: [
     // Populates runtime.env with the Worker's string variables and secrets.
-    RuntimePlugin({ env }),
+    RuntimePlugin({ env, waitUntil }),
     CloudflarePlugin({
       env,
       waitUntil,

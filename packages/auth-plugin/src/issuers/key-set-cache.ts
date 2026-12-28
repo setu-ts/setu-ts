@@ -254,6 +254,7 @@ export class IssuerKeySet {
     this.#lastAttemptAt = attemptAt;
     try {
       const jwksUri = this.#issuer.jwksUri ?? (await this.#discover());
+      const readAt = this.#runtime.hrtime();
       const document = await this.#fetchJson(jwksUri);
       const keys = document.keys;
       if (!Array.isArray(keys)) {
@@ -269,7 +270,7 @@ export class IssuerKeySet {
       this.#everFetched = true;
       this.#failures = 0;
       this.#report.recovered(this.#issuer.name);
-      const confirmedAt = this.#ageFrom(startedAt);
+      const confirmedAt = this.#ageFrom(readAt);
       if (confirmedAt < this.#confirmedAt) return;
       this.#keys = readable.filter((key) => !isWeakRsaJwk(key));
       this.#confirmedAt = confirmedAt;
@@ -283,15 +284,13 @@ export class IssuerKeySet {
         if (this.#lastAttemptAt === attemptAt) this.#lastAttemptAt = previousAttemptAt;
         return;
       }
-      // A read that started later has already answered.
-      if (this.#requestBound && startedAt < this.#confirmedAt) return;
-      this.#report.failed(this.#issuer.name, reason);
       // Overlapping reads that fail together are one failure.
       if (this.#lastAttemptAt !== attemptAt) return;
       this.#failures++;
       // The wait follows the failure: a provider that hangs until the timeout
       // would otherwise be asked again at once.
       this.#lastAttemptAt = this.#runtime.hrtime();
+      this.#report.failed(this.#issuer.name, reason);
     }
   }
 
@@ -385,12 +384,16 @@ export class IssuerKeySet {
     try {
       await read;
     } catch (error) {
-      // A read that started later has already answered: use its document.
-      if (this.#requestBound && now < this.#discoveryAt) return;
       // Overlapping reads that fail together are one failure.
-      if (this.#discoveryAttemptAt === attemptAt) {
-        this.#discoveryFailures++;
-        this.#discoveryAttemptAt = this.#runtime.hrtime();
+      if (this.#discoveryAttemptAt !== attemptAt) {
+        if (this.#discoveryUsable(this.#runtime.hrtime())) return;
+        throw new RefreshError(DISCOVERY_COOLDOWN);
+      }
+      this.#discoveryFailures++;
+      this.#discoveryAttemptAt = this.#runtime.hrtime();
+      if (this.#requestBound) {
+        this.#discoveryFailure =
+          error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
       }
       throw error;
     } finally {
