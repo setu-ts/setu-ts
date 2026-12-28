@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (PR pending) — A connection lost during a call answers `504`
   (`DatabaseTimeoutError`) instead of `503`
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
+- **BREAKING — database-plugin** (PR pending) — A write that MongoDB or PostgreSQL can't confirm
+  answers `504` `database-unconfirmed` instead of `503` or `500`
+  ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
 - **BREAKING — database, cloudflare** (PR pending) — A `tenantColumn` or `blindIndex.column` that
   the table lacks is refused with a `500` on Drizzle, Prisma and D1
   ([upgrade step](docs/upgrading.md#correct-tenantcolumn-and-blindindexcolumn-names)).
