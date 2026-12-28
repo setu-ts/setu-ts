@@ -632,7 +632,7 @@ describe.each(['jwksUri', 'discovery'] as const)('issuer reads through %s', (pat
       const kept: Promise<unknown>[] = [];
       Object.assign(t.runtime, { waitUntil: (work: Promise<unknown>) => void kept.push(work) });
       const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
-      void read(); // the request that started it leaves
+      void read();
       expect(kept).toHaveLength(platform === 'node' ? 0 : 1);
       t.finish(0);
       await Promise.all(kept);
