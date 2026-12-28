@@ -155,6 +155,11 @@ describe('the values of the Workers response cache', () => {
     ] as const) {
       await expect(purgeCacheApi(target as never, { cache })).rejects.toThrow(`'${option}'`);
     }
+    await expect(
+      purgeCacheApi({ url, locales: 'private-value' } as never, { cache }),
+    ).rejects.toThrow(
+      "'target.locales' must be a list; received a string. For one entry, use [value].",
+    );
     expect(deleted).toHaveLength(2);
   });
 

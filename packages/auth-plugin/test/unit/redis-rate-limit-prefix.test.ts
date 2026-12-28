@@ -46,6 +46,30 @@ describe('RedisRateLimitStore key prefix (X32-5)', () => {
     ]);
   });
 
+  it('refuses a url or prefix that is not text when it is built, and names only its kind', () => {
+    const build = (options: object) =>
+      new RedisRateLimitStore({ runtime: createFakeRuntime(), ...options });
+    for (const [option, value, kind] of [
+      ['url', 42, 'a number'],
+      ['url', null, 'null'],
+      ['keyPrefix', 42, 'a number'],
+      ['keyPrefix', null, 'null'],
+      ['keyPrefix', {}, 'an object'],
+    ] as const) {
+      expect(() => build({ [option]: value }), `${option}: ${kind}`).toThrow(TypeError);
+      expect(() => build({ [option]: value })).toThrow(new RegExp(`'${option}'.*received ${kind}`));
+    }
+    expect(() => build({ url: undefined, keyPrefix: undefined })).not.toThrow();
+  });
+
+  it('keeps keys as they are with an empty prefix', async () => {
+    const client = new FakeIoredisClient();
+    await new RedisRateLimitStore({ runtime: createFakeRuntime(), client, keyPrefix: '' }).reset(
+      'k',
+    );
+    expect(keysTouched(client)).toEqual(['k']);
+  });
+
   it('applies the prefix on reset', async () => {
     const client = new FakeIoredisClient();
     const store = new RedisRateLimitStore({ runtime: createFakeRuntime(), client });

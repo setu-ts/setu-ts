@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { CAPABILITIES, SecretNotFoundError } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind, SecretNotFoundError } from '@setu-ts/common';
 import type { IPlugin, TimerHandle } from '@setu-ts/common';
 import { resolveSessionConfig } from '../../src/options.ts';
 import type { ResolvedSessionConfig } from '../../src/options.ts';
@@ -179,6 +179,26 @@ cases<SessionServiceDeps>(
   (key, value) => new SessionService(serviceConfig, ring, { ...serviceDeps, [key]: value }),
 );
 
+it.each([null, 42, 'memory'])('refuses %j as the store of a service', (store) => {
+  expect(() => new SessionService(serviceConfig, ring, serviceDeps, store as never)).toThrow(
+    `session-plugin: 'store' must be an object; received ${describeValueKind(store)}`,
+  );
+});
+
+it('accepts a store that is another object with the three methods', () => {
+  const store = Object.assign(new Map(), memoryRows());
+  expect(() => new SessionService(serviceConfig, ring, serviceDeps, store as never)).not.toThrow();
+});
+
+it('starts and stops with a store whose close and isHealthy are null', async () => {
+  const store = { ...memoryRows(), close: null, isHealthy: null };
+  const app = createApplication({
+    plugins: [RuntimePlugin(), SessionPlugin({ secret, store: store as never })],
+  });
+  await app.start();
+  await expect(app.stop()).resolves.toBeUndefined();
+});
+
 it('requires positive durations and whole cookie budgets', () => {
   for (const key of ['maxAge', 'rememberMaxAge', 'idleTimeoutMs', 'maxCookieBytes']) {
     for (const value of [0, -1]) expect(() => SessionPlugin({ [key]: value })).toThrow(key);
@@ -204,6 +224,16 @@ it('requires a boolean tenantBinding for standalone middleware', () => {
   expect(() => sessionMiddleware(service, 'false' as never)).toThrow('tenantBinding');
   expect(() => sessionMiddleware(service, false)).not.toThrow();
 });
+
+/** The three methods every store needs, over a map. */
+function memoryRows() {
+  const rows = new Map<string, unknown>();
+  return {
+    read: (id: string) => Promise.resolve(rows.get(id) ?? null),
+    write: (id: string, data: unknown) => Promise.resolve(void rows.set(id, data)),
+    destroy: (id: string) => Promise.resolve(rows.delete(id)),
+  };
+}
 
 function setup(get: () => Promise<string>, explicit = false) {
   const warn = vi.fn();

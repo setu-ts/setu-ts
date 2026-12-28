@@ -146,6 +146,12 @@ function failingStore(
 }
 
 describe('withStoreFaults', () => {
+  it('reads a null close or isHealthy as left out', () => {
+    const wrapped = withStoreFaults({ ...mapStore(), close: null, isHealthy: null } as never);
+    expect('close' in wrapped).toBe(false);
+    expect('isHealthy' in wrapped).toBe(false);
+  });
+
   it('delegates read, write and destroy and keeps their answers', async () => {
     const wrapped = withStoreFaults(mapStore());
     await wrapped.write('s-1', { userId: 'u-1' }, 60_000);

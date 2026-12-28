@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import { checkResolvedSessionConfig } from '../options.ts';
 import type {
   ILogger,
@@ -205,6 +205,15 @@ export class SessionService implements ISessionService {
       now: checks.func('now', source.now).bind(source),
       uuid: checks.func('uuid', source.uuid).bind(source),
     };
+    // Any object may be a store, so only a value that cannot hold methods is refused.
+    if (
+      store === null ||
+      (typeof store !== 'object' && typeof store !== 'function' && store !== undefined)
+    ) {
+      throw new TypeError(
+        `session-plugin: 'store' must be an object; received ${describeValueKind(store)}`,
+      );
+    }
     this.#store = store === undefined ? undefined : withStoreFaults(store);
   }
 

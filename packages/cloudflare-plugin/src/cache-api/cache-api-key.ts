@@ -214,7 +214,7 @@ export async function purgeCacheApi(
   const given: readonly string[] = target.locales === undefined ? [] : target.locales;
   if (!Array.isArray(given)) {
     throw new TypeError(
-      "cloudflare-plugin: 'target.locales' must be a list. For one entry, use [value].",
+      `cloudflare-plugin: 'target.locales' must be a list; received ${describeValueKind(target.locales)}. For one entry, use [value].`,
     );
   }
   for (const [index, locale] of given.entries()) {

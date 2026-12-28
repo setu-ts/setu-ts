@@ -4,6 +4,7 @@
  * @module
  */
 import type { IRequestContext } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import type { ResponseCacheRules, ResponseScope } from '@setu-ts/common/response-cache';
 import { checkCacheKey, responseCacheKey, varyValues } from '@setu-ts/common/response-cache';
 import { anyText, checks } from './option-checks.ts';
@@ -43,7 +44,9 @@ export function cachedResponseKey(key: string, options: CachedResponseKeyOptions
   checks.required.object('options', options);
   const { vary } = options;
   if (vary !== undefined && !Array.isArray(vary)) {
-    throw new TypeError("cache-plugin: 'vary' must be a list. For one entry, use [value].");
+    throw new TypeError(
+      `cache-plugin: 'vary' must be a list; received ${describeValueKind(vary)}. For one entry, use [value].`,
+    );
   }
   return responseCacheKey({
     base: key,

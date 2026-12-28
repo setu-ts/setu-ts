@@ -5383,8 +5383,9 @@ itself. Quota refusals (`createQuota`) are raised in handler code and are declar
 
 `RedisRateLimitStore` namespaces keys under `keyPrefix` (default `'setu:ratelimit:'`) so two
 applications sharing one Redis deployment do not count against each other. Pass `''` to use the
-pre-namespacing keys. It re-arms a key it finds without an expiry, so a lost `PEXPIRE` cannot leave
-a counter that answers 429 for ever.
+pre-namespacing keys. A `url` or `keyPrefix` that is not text, `null` included, throws a `TypeError`
+when the store is built (since 0.15.0). It re-arms a key it finds without an expiry, so a lost
+`PEXPIRE` cannot leave a counter that answers 429 for ever.
 
 The application constructs `RedisRateLimitStore`, so no plugin supplies its connection-error
 reporter. Pass `connectionErrorReporter` — built with `createConnectionErrorReporter` from

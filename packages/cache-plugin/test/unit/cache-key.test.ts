@@ -67,6 +67,20 @@ describe('cachedResponseKey', () => {
     expect(cachedResponseKey(url, { vary: [] })).toBe(cachedResponseKey(url));
   });
 
+  it('names the kind of a vary that is no list', () => {
+    for (const [vary, kind] of [
+      ['private-value', 'a string'],
+      [null, 'null'],
+      [Promise.resolve([]), 'a promise'],
+    ] as const) {
+      expect(() => cachedResponseKey(url, { vary } as never)).toThrow(
+        new TypeError(
+          `cache-plugin: 'vary' must be a list; received ${kind}. For one entry, use [value].`,
+        ),
+      );
+    }
+  });
+
   it('gives a key of its own to every combination of values', () => {
     const between = cachedResponseKey('a', { tenantId: 'a', locale: 'a', vary: ['a'] }).split('a');
     const texts = [
