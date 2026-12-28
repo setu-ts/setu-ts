@@ -26,6 +26,7 @@
  * @module
  * @since 0.14.0
  */
+import { describeValueKind, observeRefusedInput } from '@setu-ts/common';
 import type { DataChangeEvent, DataChangeSubscription, IDataChangeSource } from '@setu-ts/common';
 
 /**
@@ -90,19 +91,30 @@ export class DataChangeHooks implements IDataChangeSource {
     // the name as a list of its CHARACTERS ('Widget' subscribing to 'W',
     // 'i', 'd', …) — a JavaScript caller's mistake that would otherwise
     // register silently.
-    if (!Array.isArray(options.entities)) {
-      throw new TypeError('subscribe: entities must be an array of entity names');
+    const entities: readonly unknown[] = options.entities;
+    if (!Array.isArray(entities)) {
+      throw new TypeError(
+        `subscribe: entities must be an array of entity names; received ${describeValueKind(entities)}`,
+      );
     }
-    if (options.entities.length === 0) {
+    if (entities.length === 0) {
       throw new TypeError('DataChangeHooks.subscribe: entities must list at least one entity.');
     }
-    for (const entity of options.entities) {
+    // Each entry is read once, and the list registered is the one checked.
+    const names: string[] = [];
+    for (let index = 0; index < entities.length; index += 1) {
+      const entity: unknown = Object.hasOwn(entities, index) ? entities[index] : undefined;
       if (typeof entity !== 'string' || entity === '') {
-        throw new TypeError('DataChangeHooks.subscribe: every entity must be a non-empty string.');
+        // One entry is named; the promises among all of them are observed.
+        observeRefusedInput(entities);
+        throw new TypeError(
+          `DataChangeHooks.subscribe: every entity must be a non-empty string; received ${describeValueKind(entity)}.`,
+        );
       }
+      names.push(entity);
     }
     const subscription: Subscription = {
-      entities: [...options.entities],
+      entities: names,
       before: options.before === true,
       listener,
       keyed: new WeakMap(),

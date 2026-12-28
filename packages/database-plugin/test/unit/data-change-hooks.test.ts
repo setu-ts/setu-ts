@@ -992,6 +992,52 @@ describe('DataChangeHooks — the registry itself', () => {
     expect(hooks.watches('W', identity)).toBe(false);
   });
 
+  it('subscribe names the kind of a refused entities and reads a refused promise in it', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    const late = new Promise<never>((_resolve, reject) => {
+      setTimeout(() => reject(new Error('late')), 5);
+    });
+    try {
+      // `entities` itself refused: the kind is named, and the promise's later
+      // failure is read.
+      expect(() =>
+        // @ts-expect-error — a JavaScript caller can pass a promise.
+        new DataChangeHooks().subscribe({ entities: late }, () => Promise.resolve()),
+      ).toThrow('subscribe: entities must be an array of entity names; received a promise');
+      // One entry refused: the whole list is observed first, so a promise
+      // behind the first bad entry is read too, then the entry's kind is named.
+      const later = new Promise<never>((_resolve, reject) => {
+        setTimeout(() => reject(new Error('late later')), 5);
+      });
+      const entries = [42, later];
+      expect(() =>
+        // @ts-expect-error — the list holds a number and a promise, not names.
+        new DataChangeHooks().subscribe({ entities: entries }, () => Promise.resolve()),
+      ).toThrow('every entity must be a non-empty string; received a number');
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it('subscribe reads each entity once and registers the names it checked', () => {
+    let reads = 0;
+    const entities = ['Widget'];
+    Object.defineProperty(entities, 0, {
+      get: () => (++reads === 1 ? 'Widget' : 'Other'),
+      enumerable: true,
+    });
+    const hooks = new DataChangeHooks();
+    hooks.subscribe({ entities }, () => Promise.resolve());
+    expect(reads).toBe(1);
+    expect(hooks.watches('Widget', {})).toBe(true);
+    expect(hooks.watches('Other', {})).toBe(false);
+  });
+
   it('unsubscribing stops delivery and a second unsubscribe call is a no-op', async () => {
     const { service, hooks } = await buildMemoryService();
     const seen: DataChangeEvent[] = [];

@@ -35,7 +35,7 @@
  *
  * @module
  */
-import { withHttpStatusHint, DATABASE_PROBLEM_TYPES } from '@setu-ts/common';
+import { describeValueKind, withHttpStatusHint, DATABASE_PROBLEM_TYPES } from '@setu-ts/common';
 import { renderDiagnosticName } from './errors/diagnostic-name.ts';
 
 /** Portable refusal, shared with D1. @since 0.11.0 */
@@ -59,15 +59,20 @@ export class UnsupportedIsolationLevelError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
   override readonly name = 'UnsupportedIsolationLevelError';
 
-  /** Creates a named, caller-safe isolation refusal. */
+  /**
+   * Creates a named, caller-safe isolation refusal. The level is shown when it
+   * is text, as before; every other value shows only its kind, which also
+   * reads a refused promise's later failure.
+   */
   constructor(
     readonly adapter: string,
     readonly level: string,
   ) {
-    super(`The '${adapter}' database adapter does not support '${level}' transaction isolation.`);
+    const shown: string = typeof level === 'string' ? `'${level}'` : describeValueKind(level);
+    super(`The '${adapter}' database adapter does not support ${shown} transaction isolation.`);
     withHttpStatusHint(this, {
       ...NOT_IMPLEMENTED,
-      detail: `Transaction isolation '${level}' is not supported by the '${adapter}' database adapter.`,
+      detail: `Transaction isolation ${shown} is not supported by the '${adapter}' database adapter.`,
     });
   }
 }

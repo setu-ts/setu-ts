@@ -23,7 +23,7 @@
  *
  * @module
  */
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind } from '@setu-ts/common';
 import type {
   FilterExpression,
   GrantQuery,
@@ -141,7 +141,9 @@ function entityOf(value: unknown, factory: string): string {
  */
 function eq(fieldName: string, value: string | null): FilterExpression {
   if (value !== null && typeof value !== 'string') {
-    throw new TypeError(`scoped RBAC source: ${fieldName} must be compared with a string`);
+    throw new TypeError(
+      `scoped RBAC source: ${fieldName} must be compared with a string; received ${describeValueKind(value)}`,
+    );
   }
   return { type: 'comparison', field: fieldName, operator: 'eq', value };
 }
@@ -252,11 +254,15 @@ export function createDatabaseGrantSource(
       ): Promise<readonly ScopedGrant[]> => {
         assertLive(signal);
         // The subject is never the global clause's `null`: a `null` id would
-        // compare as `IS NULL` and read every subject-less row.
-        if (typeof principal.id !== 'string' || principal.id.length === 0) {
-          throw new TypeError(`${factory}: a principal id must be a non-empty string`);
+        // compare as `IS NULL` and read every subject-less row. Read once, so
+        // the id checked is the id compared.
+        const principalId: unknown = principal.id;
+        if (typeof principalId !== 'string' || principalId.length === 0) {
+          throw new TypeError(
+            `${factory}: a principal id must be a non-empty string; received ${describeValueKind(principalId)}`,
+          );
         }
-        const bySubject = eq(subject, principal.id);
+        const bySubject = eq(subject, principalId);
         const filter: FilterExpression =
           query.kind === 'all'
             ? bySubject
