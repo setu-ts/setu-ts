@@ -39,15 +39,16 @@ export async function loader({ context }: { context: RouterLoadContext }) {
 
 - The build loads at startup; `serverBuildPath` must be absolute or a file URL.
 - Without `assetsDir` no asset route is mounted; `assetUrlPrefix` defaults to `/assets/`.
-- `dotfiles` (default false): names starting with a dot are missing, except a top `.well-known`.
+- `dotfiles` (default false): files under a name starting with a dot are not served, except a top
+  `.well-known`.
 - `publicFiles` defaults to true: root files revalidate (`{ cacheControl }` overrides) and answer
   HEAD.
-- `basename` must match the frontend config; kernel routes beat the SSR catch-all.
+- `basename` must match the frontend config; specific kernel routes beat the SSR catch-all.
 - Every SSR request sets `servicesContext`, `userContext` and `serviceResolverContext`; anonymous is
   null. `getService` throws `ServiceResolverUnavailableError` outside a request.
 - In a loader, `serviceCall(request, work)` throws a Problem Details Response for a hinted 4xx. In
   an action, `pageAction(intent, work)` returns an error result with the hint status.
-- `prerender` is not supported: the start refuses that build.
+- `prerender` builds are refused.
 - Reading `cspNonceContext` marks the page private; if no one read it by the response, null.
 
 ## Other options

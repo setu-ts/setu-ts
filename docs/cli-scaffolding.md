@@ -106,8 +106,7 @@ with `--example`. `--dir`, `--agents` and `--dry-run` still apply.
 | `cloudflare-workers` | `src/index.ts` `fetch` export | `package.json` + `tsconfig.json` + ESLint + Prettier + `wrangler.toml` + `.npmrc` | `npm run dev`          |
 
 - `--runtime` picks the packaging, not the code: `setu.config.ts` and `src/` hold the same
-  statements on every runtime (Node, Deno, Bun). `main.ts` differs in how it starts and stops the
-  process.
+  statements on Node, Deno and Bun alike. `main.ts` differs in how it starts and stops the process.
 - On Deno, run `deno install` before a `setu` command that loads the project; the CLI reads the
   project's packages from `node_modules` (`"nodeModulesDir": "auto"`).
 - The Node `start` script runs the build in `dist/`. Run the generated `build` script first; without

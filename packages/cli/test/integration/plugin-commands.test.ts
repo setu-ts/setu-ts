@@ -225,7 +225,7 @@ describe('plugin commands against a real kernel application', () => {
     const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
     await mkdir(`${workspace}.tmp`, { recursive: true });
     const dir = await mkdtemp(`${workspace}.tmp/plugin-commands-symlink-`);
-    await writeFile(`${dir}/real-config.ts`, 'export function createApp() {\n  return null;\n}\n');
+    await writeFile(`${dir}/real-config.ts`, BARE_CONFIG);
     await symlink('real-config.ts', `${dir}/setu.config.ts`);
     const out = createRecorder();
     const err = createRecorder();

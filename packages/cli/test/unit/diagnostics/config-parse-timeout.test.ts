@@ -25,6 +25,8 @@ import { CLASS_BASED_TEMPLATE } from '../../../src/templates/class-based.ts';
 import { MICROSERVICE_TEMPLATE } from '../../../src/templates/microservice.ts';
 import { REST_TEMPLATE } from '../../../src/templates/rest.ts';
 import { readPluginReach } from '../../../src/workspace/config-graph.ts';
+import { readWorkspaceManifest } from '../../../src/workspace/manifest.ts';
+import { findUnwiredMember } from '../../../src/workspace/member-wiring.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
 const { heldSource, holdParse, clockShift, parseControl } = vi.hoisted(() => ({
@@ -343,6 +345,19 @@ describe('config parser timeout', () => {
       parseControl.canHold = () => true;
     }
     expect(timedOut).toBeGreaterThan(1);
+  });
+
+  it('refuses to judge a member whose config times out in the wiring check', async () => {
+    const p = project({});
+    expect(await p.run(['adopt'])).toBe(0);
+    const member = `${DIR}/apps/svc`;
+    await p.fs.writeFile(`${member}/setu.config.ts`, new TextEncoder().encode(heldSource));
+    const read = await readWorkspaceManifest(p.fs, DIR);
+    if (!read.ok) throw new Error('the manifest is unreadable');
+    const entry = read.manifest.members.find(({ name }) => name === 'svc');
+    await expect(findUnwiredMember(p.fs, member, DIR, read.manifest, entry!)).rejects.toMatchObject(
+      { name: 'ConfigParseTimeoutError', path: 'setu.config.ts' },
+    );
   });
 
   it('prints the credentials key when it cannot read the dotenv destination in time', async () => {
