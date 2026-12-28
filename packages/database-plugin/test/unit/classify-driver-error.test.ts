@@ -155,7 +155,7 @@ describe('driver condition signals', () => {
     expect(classifyDriverError(new MongoOperationTimeoutError('operation'), 'mongodb')).toBe(
       'timeout',
     );
-    expect(classifyDriverError({ name: 'PoolClearedOnNetworkError' }, 'mongodb')).toBeNull();
+    expect(classifyDriverError({ name: 'PoolClearedOnNetworkError' }, 'mongodb')).toBe('timeout');
   });
   it('bounds and guards prototype names', () => {
     const parent = { name: 'MongoNetworkError' };

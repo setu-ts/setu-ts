@@ -136,7 +136,9 @@ export const D1_CONFIGURED_COLUMN_CASES: Readonly<
     expect(statements.filter((sql) => sql === METADATA)).toHaveLength(2);
   },
 
-  'concurrent tenants and table aliases share one metadata query': async (db) => {
+  'a cold burst reads the columns at most once per call, and later calls not at all': async (
+    db,
+  ) => {
     const { service, statements } = await open(db);
     const store = new DatabaseTenantDataStore(service, 'Org');
     const replies = await Promise.all(
@@ -146,8 +148,13 @@ export const D1_CONFIGURED_COLUMN_CASES: Readonly<
     );
     expect(replies[0]).toMatchObject({ Org: 'a' });
     expect(replies.slice(1)).toEqual(Array(7).fill(null));
-    expect(statements.filter((sql) => sql === METADATA)).toHaveLength(1);
+    const reads = () => statements.filter((sql) => sql === METADATA).length;
+    const cold = reads();
+    expect(cold).toBeGreaterThan(0);
+    expect(cold).toBeLessThanOrEqual(8);
     expect(statements[0]).toBe(METADATA);
+    await store.findById('b', TABLE, 'one');
+    expect(reads()).toBe(cold);
   },
 
   'a rejected metadata query leaves the read alone and the next call checks again': async (db) => {

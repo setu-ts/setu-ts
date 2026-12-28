@@ -93,7 +93,7 @@ function encrypt(
 }
 
 describe('checking configured columns through the adapter', () => {
-  it('uses the shared symbol and one pending read for all tenants and entity aliases', async () => {
+  it('reads once per call in a cold burst, then remembers the list for tenants and aliases', async () => {
     const { promise, resolve } = Promise.withResolvers<readonly string[]>();
     const read = vi.fn<(entity: string) => Promise<readonly string[]>>(() => promise);
     const ctx = harness(read);
@@ -102,14 +102,29 @@ describe('checking configured columns through the adapter', () => {
       store.findById(i === 0 ? 'a' : String(i), i % 2 === 0 ? 'Note' : 'NOTE', 'id'),
     );
     await Promise.resolve();
-    expect(read).toHaveBeenCalledExactlyOnceWith('Note');
+    expect(read).toHaveBeenCalledTimes(12);
     expect(ctx.findById).not.toHaveBeenCalled();
     resolve(['id', 'tenantId']);
     const result = await Promise.all(calls);
     expect(result[0]).toBe(row);
     expect(result.slice(1)).toEqual(Array(11).fill(null));
     await store.findAll('b', 'NOTE');
+    expect(read).toHaveBeenCalledTimes(12);
+  });
+
+  it('a read that never ends holds up only the call that started it', async () => {
+    const read = vi
+      .fn<() => Promise<readonly string[]>>()
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValue(['id', 'tenantId', 'secretIndex']);
+    const ctx = harness(read);
+    encrypt(ctx, 'tenantId', 'secretIndex');
+    const store = new DatabaseTenantDataStore(ctx.db, 'tenantId');
+    void store.findById('a', 'Note', 'id');
+    await Promise.resolve();
     expect(read).toHaveBeenCalledTimes(1);
+    expect(await store.findById('a', 'Note', 'id')).toEqual(row);
+    expect(await ctx.db.getRepository('Note').findById('id')).toMatchObject({ id: 'id' });
   });
 
   it.each(['reject', 'empty'] as const)(
@@ -143,7 +158,7 @@ describe('checking configured columns through the adapter', () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it('refreshes a remembered list missing the configured spelling and sees a migration', async () => {
+  it('reads again when the remembered list lacks the configured spelling, and sees a migration', async () => {
     const read = vi
       .fn<() => Promise<readonly string[]>>()
       .mockResolvedValueOnce(['id', 'tenantId'])
