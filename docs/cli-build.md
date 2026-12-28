@@ -227,15 +227,17 @@ setu db:migrate -- --verbose --dry
   package from outside the framework with `import()`, or passes the application to a function from
   another file. Passing `app.router` or `app.services` is fine. Nor does it guess when it cannot
   follow what `createApp` returns to a `createApplication` or starter call in this file, as with
-  `return apps[0]` or a class method, or when the path is named only in code that neither
-  `createApp` nor the file's top level runs, such as an uncalled function. Return the application
-  directly, or from a plain function in the same file. One plugin imported ready-made from another
-  file goes unnoticed: the CLI finds no `envFilePath` and uses `.env` on Bun and Node.
+  `return apps[0]` or a class method, or when the path is named only in code that `createApp` does
+  not use, unless that is a top-level statement or a variable holding the `loadConfig` result.
+  Return the application directly, or from a plain function in the same file. Without a written
+  `envFilePath`, a plugin list that is filtered or added to after it is written
+  (`[…].filter(Boolean)`, `plugins.push(…)`) is not followed either. One plugin imported ready-made
+  from another file goes unnoticed: the CLI finds no `envFilePath` and uses `.env` on Bun and Node.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
-- The editing script reads the key from your shell, so load it from the dotenv file first
-  (`node --env-file=.env script.ts` on Node 22.18 or newer; add `--experimental-strip-types` on
-  22.15 to 22.17; `--env-file=.dev.vars` on Workers).
+- The editing script reads the key from your shell, so export a printed key or load the dotenv file
+  first (`node --env-file=.env script.ts` on Node 22.18 or newer; add `--experimental-strip-types`
+  on 22.15 to 22.17; `--env-file=.dev.vars` on Workers).
 - If the key is lost, the values cannot be recovered: delete the sealed file, remove the old key
   line from the dotenv file (commenting it out is refused too), and run `setu credentials init`
   again with the same `--file`, `--dir` and `--key-name`.

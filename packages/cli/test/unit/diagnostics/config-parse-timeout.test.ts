@@ -13,6 +13,7 @@ import {
   type ConfigParser,
 } from '../../../src/diagnostics/config-ast.ts';
 import { detectMessagingHost } from '../../../src/diagnostics/messaging-host.ts';
+import { moduleDeclarationFindings } from '../../../src/diagnostics/modules.ts';
 import { compareManagedFiles } from '../../../src/diagnostics/managed-files.ts';
 import { registrationFacts } from '../../../src/diagnostics/hand-registration.ts';
 import { parsesCleanly } from '../../../src/utils/esbuild-guard.ts';
@@ -330,6 +331,36 @@ describe('config parser timeout', () => {
     expect(p.fs.projectWrites.some((path) => path.includes('credentials'))).toBe(true);
   });
 
+  it('keeps the findings of a module whose other files parse in time', async () => {
+    const folder = `${DIR}/src/modules/users`;
+    const service = (name: string): string =>
+      `import { Injectable } from '@setu-ts/decorator-plugin'; @Injectable() export class ${name} {}`;
+    const fs = createFakeFs({
+      [`${folder}/users.module.ts`]:
+        "import { Module } from '@setu-ts/decorator-plugin'; @Module({ providers: [] }) export class UsersModule {}",
+      [`${folder}/a.service.ts`]: service('First'),
+      [`${folder}/b.service.ts`]: `${heldSource}\n${service('Second')}`,
+      [`${folder}/c.service.ts`]: service('Third'),
+    });
+    const timedOut: (string | undefined)[] = [];
+    const findings = await moduleDeclarationFindings(
+      fs,
+      DIR,
+      'users',
+      undefined,
+      undefined,
+      (cause) => void timedOut.push(cause.path),
+    );
+    expect(findings.map((finding) => 'className' in finding && finding.className)).toEqual([
+      'First',
+      'Third',
+    ]);
+    expect(timedOut).toEqual(['src/modules/users/b.service.ts']);
+    await expect(moduleDeclarationFindings(fs, DIR, 'users')).rejects.toBeInstanceOf(
+      ConfigParseTimeoutError,
+    );
+  });
+
   it('uses the Workers dotenv file without parsing the config for credentials', async () => {
     const p = project({ 'setu.config.ts': heldSource }, REST_TEMPLATE, 'cloudflare-workers');
     expect(await p.run(['credentials', 'init'])).toBe(0);
@@ -374,7 +405,22 @@ describe('config parser timeout', () => {
     const output = p.output.join('\n');
     expect(output).toContain('Set SIGNING_SECRET in the environment');
     expect(output).not.toContain('Set SIGNING_SECRET in conf/app.env');
+    expect(output).toContain('add signedValues: {} to AuthPlugin yourself');
     expect(p.fs.read(`${DIR}/conf/app.env`)).toBe(settings);
+  });
+
+  it('says what is wrong with a signing secret that is assigned twice in a visible file', async () => {
+    const settings =
+      `JWT_SECRET=${'already-configured-secret-'.repeat(2)}\n` +
+      `SIGNING_SECRET=${'one'.repeat(12)}\nSIGNING_SECRET=${'two'.repeat(12)}\n`;
+    const p = project({ 'conf/.gitignore': '!app.env\n', 'conf/app.env': settings });
+    const configPath = `${DIR}/setu.config.ts`;
+    const config = p.fs
+      .read(configPath)
+      .replace("envFilePath: '.env'", "envFilePath: 'conf/app.env'");
+    await p.fs.writeFile(configPath, new TextEncoder().encode(config));
+    expect(await p.run(['add', 'auth', '--signed-values', '--yes'])).toBe(0);
+    expect(p.output.join('\n')).toContain('SIGNING_SECRET is assigned more than once');
   });
 
   it('records a kept member secret and creates independent test and operator values', async () => {

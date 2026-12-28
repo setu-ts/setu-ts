@@ -260,6 +260,33 @@ describe('setu add database and the test database', () => {
     ['called as a default value', 'export function raw(app = build()) { return app; }', false],
     ['bypassed by the builder itself', 'export const raw = once(createApp);', false],
     ['bypassed by exporting the builder', 'export { createApp };', false],
+    ['exported with the whole configuration', "export * from '../setu.config.ts';", false],
+    ['exported in a namespace', "export * as config from '../setu.config.ts';", false],
+    [
+      'held through the whole configuration',
+      "import * as config from '../setu.config.ts'; export const raw = () => boot(config);",
+      false,
+    ],
+    [
+      'imported as the default export',
+      "import app from '../setu.config.ts'; export const raw = () => app();",
+      false,
+    ],
+    [
+      'given another name while destructured',
+      "export async function raw() { const { createApp: make } = await import('../setu.config.ts'); return make(); }",
+      false,
+    ],
+    [
+      'reached through an optional member',
+      "import * as config from '../setu.config.ts'; export const raw = () => config?.createApp();",
+      false,
+    ],
+    [
+      'reads another member of the configuration',
+      "import * as config from '../setu.config.ts'; export const name = config.APP_NAME; export * from './other.ts';",
+      true,
+    ],
     ['named only in a type', 'export type App = Awaited<ReturnType<typeof build>>;', true],
     [
       'handed on after the check',
@@ -276,6 +303,18 @@ describe('setu add database and the test database', () => {
       expect(p.out.join('\n').includes(`${APP_SUPPORT_PATH} was edited`)).toBe(!found);
     },
   );
+
+  it('accepts a builder destructured at the top level and used after the check', async () => {
+    const p = await project();
+    await p.write('.env.test', 'OTHER=1\n');
+    await p.write(
+      APP_SUPPORT_PATH,
+      "const { createApp } = await import('../setu.config.ts'); " +
+        'export async function start() { assertTestDatabase(); return await createApp(); }',
+    );
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.out.join('\n')).not.toContain(`${APP_SUPPORT_PATH} was edited`);
+  });
 
   it('counts a default import held under the name createApp', async () => {
     const p = await project();

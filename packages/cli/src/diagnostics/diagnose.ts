@@ -564,9 +564,14 @@ export async function diagnoseProject(
     // One push per finding: a crafted module can declare more unlisted classes
     // than one call's argument list can carry.
     if (mode === 'class-based')
-      for (const finding of await moduleDeclarationFindings(fs, dir, module, parseBudget).catch(
+      for (const finding of await moduleDeclarationFindings(
+        fs,
+        dir,
+        module,
+        parseBudget,
+        undefined,
         recordTimeout,
-      ))
+      ).catch(recordTimeout))
         findings.push(finding);
     const internal = await guarded(() =>
       scanModuleArtifacts(scanFs, dir, module, mode, moduleScanOptions),

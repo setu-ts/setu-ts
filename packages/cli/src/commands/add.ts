@@ -5616,12 +5616,18 @@ async function addOne(
                 ? `SIGNING_SECRET entry ${shortEntry} in ${escapeName(envFile)} is shorter than 32 bytes: every entry of the rotation must be at least 32 bytes, so signedValues was not added. Change it, then run this again.`
                 : `SIGNING_SECRET entry ${equalEntry} in ${escapeName(envFile)} equals ${variableName}: a signing secret must differ from it, so signedValues was not added. Change one of them, then run this again.`;
           else if (!signingUsable) {
-            deps.log(
-              blockedBy === undefined
-                ? secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes)
-                : secretEnvIgnoreNotice(signingName, blockedBy),
-            );
-            signedValuesProblem = `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
+            if (blockedBy !== undefined) deps.log(secretEnvIgnoreNotice(signingName, blockedBy));
+            // Git can see an exposed file, so only what is wrong with a value already in it is said.
+            if (
+              blockedBy === undefined ||
+              !(signingSecret.kind === 'absent' || signingSecret.kind === 'value')
+            )
+              deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
+            signedValuesProblem =
+              `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.` +
+              (blockedBy === undefined
+                ? ''
+                : ` Once it is set, add signedValues: {} to ${refuses} yourself.`);
           } else if (start?.blocked === true)
             signedValuesProblem = `The start task in ${start.file} cannot read ${escapeName(envFile)}, so signedValues was not added.`;
           else if (!secretUsable)
@@ -7651,6 +7657,59 @@ function namedFunction(fn: AstNode, scope: ReturnType<typeof indexConfigBindings
   );
 }
 
+/** The member a static access reads, as in `config.createApp` or `config?.['createApp']`. */
+function accessedMember(node: AstNode): string | undefined {
+  if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression')
+    return undefined;
+  return node.computed === true ? stringValue(node.property) : identifierName(node.property);
+}
+
+/** Whether the project's configuration module is the source of an import or export. */
+function namesConfigModule(specifier: string | undefined): boolean {
+  return /(?:^|\/)setu\.config(?:\.[cm]?[jt]s)?$/.test(specifier ?? '');
+}
+
+/**
+ * Whether the node hands on a builder: its name, a member of that name, a
+ * destructured property given another name, or the configuration module's default
+ * or whole export.
+ * A destructured `createApp` that keeps its name only declares it.
+ */
+function handsOnBuilder(node: AstNode, scope: ReturnType<typeof indexConfigBindings>): boolean {
+  if (
+    node.type === 'ExportAllDeclaration' ||
+    nodeList(node.specifiers).some((specifier) => specifier.type === 'ExportNamespaceSpecifier')
+  )
+    return namesConfigModule(stringValue(node.source));
+  const position = scope.positions.get(node);
+  const parent = position?.parent;
+  const pattern = (owner: AstNode | undefined): boolean =>
+    owner !== undefined && scope.positions.get(owner)?.parent.type === 'ObjectPattern';
+  if (node.type === 'ObjectProperty' && pattern(node)) {
+    const target =
+      isNode(node.value) && node.value.type === 'AssignmentPattern' ? node.value.left : node.value;
+    const key = node.computed === true ? stringValue(node.key) : identifierName(node.key);
+    return TEST_APP_BUILDERS.has(key) && identifierName(target) !== key;
+  }
+  const declares =
+    position?.key === 'params' ||
+    (parent?.type === 'ObjectProperty' && position?.key === 'value' && pattern(parent)) ||
+    (parent?.type === 'AssignmentPattern' && position?.key === 'left');
+  if (declares) return false;
+  const imported = scope.bindings.get(node)?.imported;
+  const ofConfig = namesConfigModule(imported?.specifier);
+  if (ofConfig && imported?.imported === 'default') return true;
+  if (ofConfig && imported?.imported === undefined)
+    return !(
+      parent !== undefined &&
+      ((position?.key === 'object' && accessedMember(parent) !== undefined) ||
+        (position?.key === 'init' && isNode(parent.id) && parent.id.type === 'ObjectPattern'))
+    );
+  return [accessedMember(node), identifierName(node), imported?.imported].some((name) =>
+    TEST_APP_BUILDERS.has(name),
+  );
+}
+
 /** Whether the child only declares or spells a name, and so reads no value. */
 function namesOnly(node: AstNode, key: string): boolean {
   return (
@@ -7727,14 +7786,9 @@ function testSupportBody(
         continue;
       }
       if (node.type === 'ReturnStatement') canReturn = true;
-      const binding = scope.bindings.get(node);
-      const local = localFunction(binding);
+      const local = localFunction(scope.bindings.get(node));
       if (local !== undefined) call(local);
-      const name =
-        node.type === 'MemberExpression' && node.computed === true
-          ? stringValue(node.property)
-          : identifierName(node.type === 'MemberExpression' ? node.property : node);
-      if (TEST_APP_BUILDERS.has(name) || TEST_APP_BUILDERS.has(binding?.imported?.imported)) {
+      if (handsOnBuilder(node, scope)) {
         builds = true;
         if (!guarded) unguarded = true;
       }

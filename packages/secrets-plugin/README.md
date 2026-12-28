@@ -283,14 +283,14 @@ Create the key once with `generateCredentialsKey` and keep it in your secret sto
 project's dotenv file — `.dev.vars` on Cloudflare Workers, otherwise `.env`, or the `envFilePath`
 the configuration declares, never the committed `.env.test` — a new file created owner-only. On
 Cloudflare Workers the key is never printed. Elsewhere it is printed only when the project loads no
-other dotenv file, the CLI finds it cannot read `envFilePath`, or a nested `.gitignore` brings that
-file back into Git. Outside Cloudflare Workers, plugin commands (`setu commands` and any command a
-plugin registers) and `setu client` load that dotenv file before booting the application, so they
-read the key from it too; a key already set in the shell wins over the file. To create or edit the
-file, run a script with the helpers that reads the key from your shell; after
-`setu credentials init` the key is in that dotenv file, so load it into the environment first
-(`node --env-file=.env script.ts` on Node 22.18 or newer; add `--experimental-strip-types` on 22.15
-to 22.17; `--env-file=.dev.vars` on Workers); never write the key into the repository:
+dotenv file but `.env.test`, the CLI finds it cannot read `envFilePath`, or a nested `.gitignore`
+brings that file back into Git. Outside Cloudflare Workers, plugin commands (`setu commands` and any
+command a plugin registers) and `setu client` load that dotenv file before booting the application,
+so they read the key from it too; a key already set in the shell wins over the file. To create or
+edit the file, run a script with the helpers that reads the key from your shell; export a printed
+key there, or load the dotenv file that holds it first (`node --env-file=.env script.ts` on Node
+22.18 or newer; add `--experimental-strip-types` on 22.15 to 22.17; `--env-file=.dev.vars` on
+Workers); never write the key into the repository:
 
 ```typescript
 import { readFile, writeFile } from 'node:fs/promises';

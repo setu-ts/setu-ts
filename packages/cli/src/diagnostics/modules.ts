@@ -6,6 +6,7 @@ import type { Finding } from './diagnose.ts';
 import { MODULES_EXPORT } from '../schematics/module-barrel.ts';
 import { registerModuleSymbol } from '../seams/modules.ts';
 import {
+  ConfigParseTimeoutError,
   createConfigParseBudget,
   loadConfigParser,
   parseFile,
@@ -525,6 +526,8 @@ function decoratedClasses(
  * @param module - The admitted module's kebab name
  * @param parseBudget - The diagnosis's shared parse budget; a fresh one when absent
  * @param loader - Internal test seam for the parser
+ * @param onTimeout - Told of each artifact that takes too long to parse, so the
+ *   rest are still read; without it the timeout is thrown
  * @returns One finding per unlisted decorated class, in file order
  */
 export async function moduleDeclarationFindings(
@@ -533,6 +536,7 @@ export async function moduleDeclarationFindings(
   module: string,
   parseBudget?: ConfigParseBudget,
   loader?: ConfigParserLoader,
+  onTimeout?: (cause: ConfigParseTimeoutError) => void,
 ): Promise<readonly Finding[]> {
   const moduleFile = `src/modules/${module}/${module}.module.ts`;
   const declaration = await readBarrel(fs, dir, joinPath(dir, moduleFile));
@@ -572,7 +576,13 @@ export async function moduleDeclarationFindings(
     const path = `${moduleDir}/${entry}`;
     const read = await readBarrel(fs, dir, joinPath(dir, path));
     if (read.kind !== 'source' || !reserveConfigParseBytes(budget, read.source)) continue;
-    const parsed = parseFile(parser, read.source, false, path);
+    let parsed: ReturnType<typeof parseFile>;
+    try {
+      parsed = parseFile(parser, read.source, false, path);
+    } catch (cause) {
+      if (onTimeout === undefined || !(cause instanceof ConfigParseTimeoutError)) throw cause;
+      onTimeout(cause);
+    }
     if (parsed === undefined) continue;
     const artifact = decoratedClasses(parsed.program, service ? 'Injectable' : 'Controller');
     for (const artifactClass of artifact) {

@@ -590,7 +590,7 @@ If `setu commands` prints `Cannot read the envFilePath declaration`, it, plugin 
 Write the application, its plugin list and all of `ConfigPlugin`'s options out in `setu.config.ts`,
 with the same plain `envFilePath` in every call, or export the variables. Import `ConfigPlugin` and
 the starters normally, and return the application directly. For another `import()`, or a function
-given the application, its `envFilePath` is enough.
+given the application, a plain `envFilePath` is enough.
 
 ### Keep a member's SQLite files out of its image with `deploy.dockerignore`
 
