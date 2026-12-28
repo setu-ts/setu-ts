@@ -359,7 +359,9 @@ describe('the known-column list of the diagnostic', () => {
 
   it('lists twenty names, then how many it left out', () => {
     const message = knownColumnsOf(21);
-    const sorted = Array.from({ length: 20 }, (_, i) => `c${i}`).sort();
+    const sorted = Array.from({ length: 21 }, (_, i) => `c${i}`)
+      .sort()
+      .slice(0, 20);
     expect(message).toContain(
       `Known columns: ${sorted.map((name) => `"${name}"`).join(', ')} and 1 more.`,
     );

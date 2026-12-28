@@ -361,7 +361,7 @@ describe('byte views in the sort order', () => {
 
   it('orders [9] before [10], byte by byte as unsigned numbers', () => {
     // Text order would give "10" before "9"; byte order must not.
-    const rows = [rowOf('ten', new Uint8Array([1, 0])), rowOf('nine', new Uint8Array([9]))];
+    const rows = [rowOf('ten', new Uint8Array([10])), rowOf('nine', new Uint8Array([9]))];
     expect(idsOf(applyOrderBy(rows, { blob: 'asc' }))).toEqual(['nine', 'ten']);
   });
 

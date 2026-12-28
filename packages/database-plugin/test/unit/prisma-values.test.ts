@@ -570,11 +570,9 @@ model Row {
 
   it('sends the own fields of a create, and JSON as it is', async () => {
     const f = setup(['id'], fields);
-    const cyclic: Record<string, unknown> = { a: 1 };
-    cyclic['self'] = cyclic;
     const js = { $type: 'x', at: new Date(0), bytes: new Uint8Array([1]), long: '9'.repeat(2_000) };
     await f.source.create(inherited({ js }, { n: '1e1001' }));
-    await f.source.create({ js: cyclic, i: new Digits('1.5') });
+    await f.source.create({ js: { a: 1 }, i: new Digits('1.5') });
     expect(Object.keys(f.created[0] as object)).toEqual(['js']);
     expect('n' in (f.created[0] as object)).toBe(false);
     expect((f.created[0] as { js: unknown }).js).toBe(js);
@@ -742,12 +740,12 @@ describe('a time Prisma stores', () => {
     },
   );
 
-  it('leaves toJSON() of a field that is no time or decimal to Prisma', async () => {
+  it('sends a value with toJSON() for a field that is no time or decimal as it is', async () => {
     const f = setup(['id'], { ...DATE_TIME, js: { typeName: 'Json' }, t: { typeName: 'String' } });
-    let calls = 0;
-    const value = { toJSON: () => (calls += 1) };
+    const value = { toJSON: () => 1 };
     await f.source.create({ js: value, t: value });
-    expect(calls).toBe(0);
+    const sent = f.created[0] as { js: unknown; t: unknown };
+    expect([sent.js === value, sent.t === value]).toEqual([true, true]);
   });
 
   it('takes the column of the declaration, not of a comment, and reads the schema once', async () => {

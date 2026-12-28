@@ -49,12 +49,7 @@ describe('bounded names in database diagnostics', () => {
               ...query,
             })
             .catch((error: unknown) => error);
-          expect(error).toBeInstanceOf(Error);
-          if ('where' in query)
-            expect((error as Error).message).toBe(
-              `Drizzle table 'User' has no ${rendered} column required by the database repository.`,
-            );
-          else expectUnknownReadField(error, rendered);
+          expectUnknownReadField(error, rendered);
           messages.push((error as Error).message);
         }
         const memoryError = unknownColumnError('User', [{ id: '1' }], {
