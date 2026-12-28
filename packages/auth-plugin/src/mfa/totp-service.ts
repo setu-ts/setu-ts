@@ -26,7 +26,7 @@ import { toBuffer } from '../utils/buffer.ts';
 import { storeAnswer } from '../utils/store-answer.ts';
 import { callStore } from '../utils/store-fault.ts';
 import { decodeBase32, encodeBase32 } from './base32.ts';
-import { requireText } from '../utils/options.ts';
+import { requireMethods, requireText } from '../utils/options.ts';
 import {
   computeTotpCode,
   constantTimeEquals,
@@ -87,6 +87,19 @@ export type TotpCompleteSignInResult =
 const LOCKOUT_LIMIT = 5;
 const LOCKOUT_WINDOW_MS = 900_000;
 
+/** The store methods this service calls. */
+const STORE_METHODS: readonly (keyof ITotpStore)[] = [
+  'getEnrolment',
+  'stageSecret',
+  'confirmSecret',
+  'deleteEnrolment',
+  'claimStep',
+  'reserveAttempt',
+  'clearAttempts',
+  'saveRecoveryCodes',
+  'consumeRecoveryCode',
+];
+
 /** Number of recovery codes generated per set. */
 const RECOVERY_CODE_COUNT = 10;
 
@@ -128,10 +141,11 @@ export class TotpService {
    * authenticator app will display.
    *
    * @param options - The enrolment store, the runtime services, and the issuer
-   * @throws {TypeError} When `issuer` is not text, `undefined` and `null` included
+   * @throws {TypeError} When `issuer` is not text, `undefined` and `null`
+   *   included, or the store lacks a method this service calls
    */
   constructor(options: TotpServiceOptions) {
-    this.#store = options.store;
+    this.#store = requireMethods('TotpService', 'store', options.store, STORE_METHODS);
     this.#runtime = options.runtime;
     this.#issuer = requireText(options.issuer, 'issuer', 'TotpService');
   }

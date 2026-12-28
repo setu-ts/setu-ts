@@ -19,7 +19,11 @@ import type { IAuthSessionService, IRequestContext } from '@setu-ts/common';
 import { CAPABILITIES, describeValueKind } from '@setu-ts/common';
 import { TotpService } from '../../src/mfa/totp-service.ts';
 import { MemoryTotpStore } from '../../src/stores/totp-store.ts';
-import type { ITotpStore } from '../../src/stores/totp-store.ts';
+import type {
+  ITotpStore,
+  ReserveAttemptResult,
+  TotpEnrolment,
+} from '../../src/stores/totp-store.ts';
 import { AuthSessionService } from '../../src/sign-in/auth-session-service.ts';
 import { decodeBase32 } from '../../src/mfa/base32.ts';
 import { computeTotpCode, TOTP_PERIOD_SECONDS, totpCounter } from '../../src/mfa/totp-codes.ts';
@@ -85,7 +89,14 @@ describe('TotpService', () => {
   it.each([undefined, null, 429, {}, ['App'], Promise.resolve('App')])(
     'refuses an issuer that is no text (%j), naming its kind',
     (issuer) => {
-      expect(() => new TotpService({ store: {}, runtime: {}, issuer } as never)).toThrow(
+      expect(
+        () =>
+          new TotpService({
+            store: new MemoryTotpStore(),
+            runtime: createFakeRuntime(),
+            issuer,
+          } as never),
+      ).toThrow(
         new TypeError(
           `TotpService: 'issuer' must be a string; received ${describeValueKind(issuer)}`,
         ),
@@ -94,7 +105,163 @@ describe('TotpService', () => {
   );
 
   it('accepts an empty issuer', () => {
-    expect(() => new TotpService({ store: {}, runtime: {}, issuer: '' } as never)).not.toThrow();
+    expect(
+      () =>
+        new TotpService({
+          store: new MemoryTotpStore(),
+          runtime: createFakeRuntime(),
+          issuer: '',
+        } as never),
+    ).not.toThrow();
+  });
+
+  describe('store method checks', () => {
+    /** Every method the service calls, each answering through a memory store. */
+    const completeStore = (): Record<string, unknown> => {
+      const memory = new MemoryTotpStore();
+      return {
+        getEnrolment: (principalId: string) => memory.getEnrolment(principalId),
+        stageSecret: (principalId: string, secret: string, label: string) =>
+          memory.stageSecret(principalId, secret, label),
+        confirmSecret: (principalId: string, secret: string, minStep: number) =>
+          memory.confirmSecret(principalId, secret, minStep),
+        deleteEnrolment: (principalId: string) => memory.deleteEnrolment(principalId),
+        claimStep: (principalId: string, step: number) => memory.claimStep(principalId, step),
+        reserveAttempt: (
+          principalId: string,
+          now: number,
+          options: { readonly limit: number; readonly windowMs: number },
+        ) => memory.reserveAttempt(principalId, now, options),
+        clearAttempts: (principalId: string) => memory.clearAttempts(principalId),
+        saveRecoveryCodes: (principalId: string, digests: readonly string[]) =>
+          memory.saveRecoveryCodes(principalId, digests),
+        consumeRecoveryCode: (principalId: string, digest: string) =>
+          memory.consumeRecoveryCode(principalId, digest),
+      };
+    };
+
+    const STORE_METHODS: readonly string[] = Object.keys(completeStore());
+
+    it.each(STORE_METHODS)(
+      'refuses a store whose %s is missing, when the service is built',
+      (method) => {
+        const store = completeStore();
+        delete store[method];
+        let caught: unknown;
+        try {
+          new TotpService({
+            store: store as unknown as ITotpStore,
+            runtime: createFakeRuntime(),
+            issuer: 'App',
+          });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, method).toBeInstanceOf(TypeError);
+        expect((caught as Error).message, method).toBe(
+          `TotpService: 'store.${method}' must be a function; received undefined. Supply a callback.`,
+        );
+      },
+    );
+
+    it.each([
+      ['null', null],
+      ['a list', [(): Promise<null> => Promise.resolve(null)]],
+      ['text', 'memory'],
+      ['a promise', Promise.resolve(completeStore())],
+    ])('refuses a store that is %s', (_label, store) => {
+      let caught: unknown;
+      try {
+        new TotpService({ store, runtime: createFakeRuntime(), issuer: 'App' } as never);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, _label).toBeInstanceOf(TypeError);
+      expect((caught as Error).message, _label).toMatch(/'store(\.\w+)?' must be/);
+    });
+
+    it('refuses an empty store by naming the first method it lacks', () => {
+      let caught: unknown;
+      try {
+        new TotpService({ store: {}, runtime: createFakeRuntime(), issuer: 'App' } as never);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toMatch(
+        /'store\.[A-Za-z]+' must be a function; received undefined/,
+      );
+    });
+
+    it('accepts any object that carries the methods', () => {
+      const store = Object.assign(new Map(), completeStore());
+      expect(
+        () => new TotpService({ store, runtime: createFakeRuntime(), issuer: 'App' } as never),
+      ).not.toThrow();
+    });
+
+    it('drives an enrolment through a class instance whose methods sit on the prototype and use this', async () => {
+      const runtime = createFakeRuntime(59_000);
+      const memory = new MemoryTotpStore();
+
+      class PrototypeStore implements ITotpStore {
+        staged: { principalId: string; secret: string; label: string } | undefined;
+
+        getEnrolment(principalId: string): Promise<TotpEnrolment | null> {
+          return memory.getEnrolment(principalId);
+        }
+
+        stageSecret(principalId: string, secret: string, label: string): Promise<void> {
+          // Written through `this`, so a copied or bound stand-in would lose it.
+          this.staged = { principalId, secret, label };
+          return memory.stageSecret(principalId, secret, label);
+        }
+
+        confirmSecret(principalId: string, secret: string, minStep: number): Promise<boolean> {
+          return memory.confirmSecret(principalId, secret, minStep);
+        }
+
+        deleteEnrolment(principalId: string): Promise<void> {
+          return memory.deleteEnrolment(principalId);
+        }
+
+        claimStep(principalId: string, step: number): Promise<boolean> {
+          return memory.claimStep(principalId, step);
+        }
+
+        reserveAttempt(
+          principalId: string,
+          now: number,
+          options: { readonly limit: number; readonly windowMs: number },
+        ): Promise<ReserveAttemptResult> {
+          return memory.reserveAttempt(principalId, now, options);
+        }
+
+        clearAttempts(principalId: string): Promise<void> {
+          return memory.clearAttempts(principalId);
+        }
+
+        saveRecoveryCodes(principalId: string, digests: readonly string[]): Promise<void> {
+          return memory.saveRecoveryCodes(principalId, digests);
+        }
+
+        consumeRecoveryCode(principalId: string, digest: string): Promise<boolean> {
+          return memory.consumeRecoveryCode(principalId, digest);
+        }
+      }
+
+      const store = new PrototypeStore();
+      const service = new TotpService({ store, runtime, issuer: 'TestApp' });
+      const { secret, uri } = await service.beginEnrolment('user1', 'alice');
+      // The method ran on the instance itself: the state `this` holds recorded it.
+      expect(store.staged).toEqual({ principalId: 'user1', secret, label: 'alice' });
+      expect(uri).toContain(`secret=${secret}`);
+      // The enrolment also completes through the same instance.
+      const code = (
+        await computeTotpCode(runtime.subtle, decodeBase32(secret), totpCounter(runtime.now()))
+      ).slice(-6);
+      expect((await service.confirmEnrolment('user1', code)).status).toBe('ok');
+    });
   });
 
   it('beginEnrolment produces a valid otpauth:// URI', async () => {

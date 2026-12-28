@@ -32,7 +32,8 @@ The factory validates its options once and throws before any request: `max` must
 0 to 999999999999999 (`RangeError`), `windowMs` a positive integer number of milliseconds
 (`RangeError`), `policyName` a non-empty printable-ASCII string (`TypeError`), and `ipv6Prefix` an
 integer from 32 to 128 (`RangeError`). `ipv6Prefix` beside a `keyGenerator` is refused with
-`TypeError`, because only the default key reads it.
+`TypeError`, because only the default key reads it. Since 0.15.0 `null` as `policyName` or `exclude`
+and a `store` without `increment` throw `TypeError` too.
 
 A store result whose `count` is not a non-negative whole number, or whose `resetTime` is not finite,
 answers 429 for a full window (fail closed): the limiter refuses rather than serves when it cannot
@@ -239,7 +240,8 @@ Since 0.13.0, optional `message` sets the 429 Problem `detail`, defaulting to
 `The quota for this request is spent.` Empty or non-string values throw `TypeError` at creation and
 in `new QuotaExceededError(policyName, retryAfterSeconds, message?)`. The error keeps `detail` and
 uses it for its message, HTTP hint and `respondQuotaExceeded` alike. Choose non-negative safe
-integer units (tokens or micro-dollars).
+integer units (tokens or micro-dollars). Since 0.15.0 a `store` or `runtime` that lacks a method the
+quota calls throws `TypeError` at creation.
 
 `reserve(key, amount)` atomically admits only within the limit and returns a frozen
 `QuotaReservation`; `settle(receipt, actual)` refunds or adds the difference to the original window,

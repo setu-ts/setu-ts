@@ -30,7 +30,7 @@ import type { RateLimitStore } from '../stores/rate-limit-store.ts';
 import { MemoryRateLimitStore } from '../stores/rate-limit-store.ts';
 import { quotaProblemInit } from '../quota/refusal.ts';
 import { assertIpv6Prefix, clientNetwork, DEFAULT_IPV6_PREFIX } from '../utils/client-network.ts';
-import { textOption } from '../utils/options.ts';
+import { requireMethods, textOption } from '../utils/options.ts';
 import { callStore } from '../utils/store-fault.ts';
 
 /**
@@ -43,6 +43,8 @@ export interface RateLimitOptions {
   readonly max: number;
   /**
    * Custom store implementation. If omitted, a MemoryRateLimitStore is built lazily.
+   * `null`, or a store without `increment`, throws a `TypeError` when the
+   * middleware is built (since 0.15.0).
    *
    * Several limiters may share one store: each counter key is
    * `p:<length>:<policyName>|w:<windowMs>|<keyGenerator(ctx)>`, so limiters
@@ -98,6 +100,9 @@ export interface RateLimitOptions {
    * list field, so a shared name makes the two budgets indistinguishable to a
    * client.
    *
+   * Any other value than non-empty printable ASCII text, `null` included,
+   * throws a `TypeError` when the middleware is built.
+   *
    * @since 0.12.0
    */
   readonly policyName?: string;
@@ -113,6 +118,10 @@ export interface RateLimitOptions {
    * restarts a container whose only fault is that it is under load.
    *
    * Pass `[]` to exempt nothing, which is the pre-0.5.0 behaviour.
+   *
+   * Any other value than a list of paths that start with `/` or regular
+   * expressions, `null` included, throws a `TypeError` when the middleware is
+   * built.
    *
    * @since 0.5.0
    */
@@ -193,7 +202,7 @@ export function serializeSfString(value: string): string {
  * @param options - The window, the budget and how requests are counted
  * @returns The middleware
  * @throws {RangeError} When `max`, `windowMs` or `ipv6Prefix` is out of range
- * @throws {TypeError} When `policyName`, `keyGenerator`, `message`,
+ * @throws {TypeError} When `store`, `policyName`, `keyGenerator`, `message`,
  *   `standardHeaders` or `exclude` is not usable, or `ipv6Prefix` is set beside
  *   a `keyGenerator`
  */
@@ -211,17 +220,25 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
       `rateLimitMiddleware: windowMs must be a positive integer number of milliseconds; received ${describeValueKind(windowMs)}`,
     );
   }
-  const policyName = options.policyName ?? 'default';
-  if (!/^[\x20-\x7E]+$/.test(policyName)) {
-    throw new TypeError('rateLimitMiddleware: policyName must be non-empty printable ASCII');
+  const policyNameOption = options.policyName;
+  if (
+    policyNameOption !== undefined &&
+    (typeof policyNameOption !== 'string' || !/^[\x20-\x7E]+$/.test(policyNameOption))
+  ) {
+    throw new TypeError(
+      'rateLimitMiddleware: policyName must be non-empty printable ASCII; received ' +
+        describeValueKind(policyNameOption),
+    );
   }
+  const policyName = policyNameOption ?? 'default';
   // Checked here, once, so a wrong value refuses when the middleware is built,
-  // not at the first request. For these three only `undefined` means "left out".
+  // not at the first request. For the options below only `undefined` means "left out".
   const checks = optionChecks('rateLimitMiddleware');
   const keyGeneratorOption = checks.func('keyGenerator', options.keyGenerator);
   const message =
     textOption(options.message, 'message', 'rateLimitMiddleware') ?? 'Rate limit exceeded';
   const standardHeaders = checks.boolean('standardHeaders', options.standardHeaders) ?? true;
+  const exclude = checks.pathPatterns('exclude', options.exclude);
   // Checked here, once, so a wrong length refuses when the middleware is built, not at the
   // first request.
   const ipv6Prefix =
@@ -250,10 +267,14 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
   const policyItem = serializeSfString(policyName);
   const policyHeader = `${policyItem};q=${max};w=${windowSeconds}`;
   // Partitioned once at registration, never per request.
-  const isExcluded = createPathMatcher(options.exclude ?? DEFAULT_RATE_LIMIT_EXCLUDED_PATHS);
+  const isExcluded = createPathMatcher(exclude ?? DEFAULT_RATE_LIMIT_EXCLUDED_PATHS);
 
-  // Lazily-built store (memoized per middleware instance, not per request)
-  let store: RateLimitStore | undefined = options.store;
+  const givenStore = options.store;
+  let store: RateLimitStore | undefined =
+    givenStore === undefined
+      ? undefined
+      : requireMethods('rateLimitMiddleware', 'store', givenStore, ['increment']);
+  // The memory store is built at the first request, once, because it needs its runtime.
 
   // Branded so a documentation generator can list the 429 and the headers
   // this limiter actually sends (M137b §3.4).
