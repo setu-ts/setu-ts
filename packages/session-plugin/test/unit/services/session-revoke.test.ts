@@ -391,10 +391,8 @@ describe('revocation markers', () => {
       `destroy:${id}`,
       `write:${s.id}`,
       `read:successor:${id}`,
-      `read:revoked:${s.id}`,
       `read:revoked:${id}`,
       `read:${id}`,
-      `read:superseded:${s.id}`,
     ]);
   });
 
@@ -407,22 +405,24 @@ describe('revocation markers', () => {
     const link = (next: string) => ({ __setu_marker: 'successor', next });
     store.rows.delete(id);
     store.rows.set(`successor:${id}`, link('second'));
-    // A link back to an id already seen ends the walk.
     store.rows.set('successor:second', link('third'));
-    store.rows.set('successor:third', link('second'));
     store.rows.set('revoked:third', { __setu_marker: 'revoked' });
     store.calls.length = 0;
     s.regenerate();
     expect(await service.commit(c.ctx, s)).toBe('refused');
     expect(store.calls).not.toContain(`write:${s.id}`);
+  });
 
-    store.rows.delete('revoked:third');
-    const again = await signedIn(service);
-    const late = makeContext({ headers: { cookie: again.cookie } });
-    const lateSession = await service.load(late.ctx);
-    store.rows.set(`successor:${again.id}`, link('second'));
-    lateSession.regenerate();
-    expect(await service.commit(late.ctx, lateSession)).toBe('written');
+  it('a regenerating commit is refused when the links form a loop', async () => {
+    const store = new ScriptedStore();
+    const { service } = await makeService(store);
+    const { cookie, id } = await signedIn(service);
+    const c = makeContext({ headers: { cookie } });
+    const s = await service.load(c.ctx);
+    store.rows.set(`successor:${id}`, { __setu_marker: 'successor', next: 'second' });
+    store.rows.set('successor:second', { __setu_marker: 'successor', next: 'second' });
+    s.regenerate();
+    expect(await service.commit(c.ctx, s)).toBe('refused');
   });
 
   it('revokeSuperseded writes a superseded marker for a store-held source only', async () => {

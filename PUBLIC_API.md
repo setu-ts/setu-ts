@@ -7004,11 +7004,11 @@ instead of `maxAge`. `auth-plugin`'s `signIn({ remember })` calls it.
   markers afterwards refuses (one that committed during the stall keeps its new id), without
   following its successor links; a stalled regeneration deletes only its new row). A regeneration
   that stays in the store also writes a link, `successor:<old id>`, before its marker check, naming
-  the new id, and a sign-out of the old id revokes the whole chain of linked ids, also when the old
-  id was replaced before the request arrived, if that request commits its session or throws after
-  `clear()` and `regenerate()` (a failed regeneration's cleanup never touches a link); when two
-  requests regenerate one id at once, their new ids are linked to each other too, so a sign-out
-  reaches both (the session README names the limits).
+  the new id, and a sign-out of the old id revokes up to 16 linked ids, also when the old id was
+  replaced before the request arrived, if that request commits its session or throws after `clear()`
+  and `regenerate()` (a failed regeneration's cleanup never touches a link). Two requests that
+  regenerate one id at once each keep their own session, and a sign-out ends one of them;
+  `signIn.sessionStamp` ends all of a user's sessions.
 - **Cache marking (0.14.0).** The middleware writes `Cache-Control: private, no-store` and
   `Vary: Cookie` on a response for a restored session holding application data (before the handler),
   at the first application write, and at a `getCsrfToken` read; an anonymous response that read the

@@ -136,6 +136,16 @@ describe.each(['changes', 'snapshot'] as const)('a replaced cookie, %s commits',
 });
 
 describe('a replaced cookie', () => {
+  it.each([
+    [16, null],
+    [17, 'u1'],
+  ])('signed out %i renewals later leaves user %s', async (renewals, left) => {
+    const { go, user, signedIn } = await serve();
+    const cookies = await signedIn(renewals);
+    await go('/out/destroy', cookies[0]);
+    expect(await user(cookies.at(-1)!)).toBe(left);
+  });
+
   it('signs out also when the request then throws', async () => {
     const { go, user, signedIn } = await serve();
     const cookies = await signedIn(1);

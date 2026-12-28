@@ -458,13 +458,10 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **session-plugin** (PR pending) — A sign-out whose cookie names an id already replaced also ends
-  the session it was replaced with, when the request commits its session, or throws after `clear()`
-  and `regenerate()`.
+  the session it was replaced with, up to 16 `regenerate()` calls later, when the request commits
+  its session, or throws after `clear()` and `regenerate()`.
 - **session-plugin** (PR pending) — A sign-out, or a `regenerate()` whose delete of the old session
   fails, still attempts its remaining steps, then throws the first error.
-- **session-plugin** (PR pending) — When two overlapping `regenerate()` calls renew one session, a
-  sign-out reaches both renewed sessions. At most 16 stay linked; a further one ends another (the
-  README names the limits).
 - **session-plugin** (PR pending) — `regenerate()` is refused when the session was signed out after
   another `regenerate()` had renewed it.
 - **cache-plugin, cloudflare-plugin** (PR pending) — `cacheMiddleware` and `cacheApiMiddleware`

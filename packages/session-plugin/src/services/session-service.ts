@@ -58,11 +58,10 @@ function signsOut(session: Session): boolean {
 /**
  * The two revocation marker kinds. `revoked` is written for a sign-out (`destroy()`, or a commit
  * that moves a stored session back into the cookie) and for a commit that kept its id and reached
- * its fence past every marker; `superseded` for the old id of a `regenerate()`, for a linked session
- * ended over {@linkcode MAX_LINKED_SESSIONS}, and, in the row itself when its delete fails, for the
- * id a commit wrote when its check failed, it stalled, or it was over the limit. A marker lives under its own id,
- * `<kind>:<session id>`, so a racing commit to the session id cannot overwrite it. Session ids are
- * UUIDs and never contain `:`.
+ * its fence past every marker; `superseded` for the old id of a `regenerate()`, and, in the row
+ * itself when its delete fails, for the id a commit wrote when its check failed or it stalled. A
+ * marker lives under its own id, `<kind>:<session id>`, so a racing commit to the session id cannot
+ * overwrite it. Session ids are UUIDs and never contain `:`.
  */
 type MarkerKind = 'revoked' | 'superseded';
 
@@ -87,11 +86,11 @@ const SUCCESSOR_FIELD = 'next';
  */
 const MARKER_TTL_MARGIN_MS = 1000;
 
-/** How many ids a walk along the links may pass before the links are pointed past the ended ones. */
-const MAX_LINK_PATH = 8;
-
-/** How many live sessions that came from overlapping regenerations stay linked to each other. */
-const MAX_LINKED_SESSIONS = 16;
+/**
+ * How many regenerations a sign-out or a late regeneration follows from the id its request loaded.
+ * A sign-out leaves later ones alone; a regeneration that far behind is refused.
+ */
+const MAX_FOLLOWED_RENEWALS = 16;
 
 /**
  * The marker a failed delete overwrote a session row with. It is the row's only key, so a session
@@ -524,9 +523,6 @@ export class SessionService implements ISessionService {
         await this.revokeSuperseded(session);
         return this.#refused(ctx);
       }
-      // Before this commit's own link replaces the one naming that session, which would otherwise
-      // be out of a sign-out's reach until the fence, or for good when this commit fails.
-      if (renewed !== undefined) await this.#link(snapshot.id, renewed);
     }
 
     if (store !== undefined) {
@@ -665,10 +661,9 @@ export class SessionService implements ISessionService {
    * other — the regeneration refuses, or the sign-out ends the new session. A
    * failed regeneration's cleanup writes only the `superseded` marker, never
    * the link. The link names one successor: when two requests regenerate the
-   * same id, the later link overwrites the earlier. The `superseded` marker
-   * names the new id too, and is read between the link write and its own: at
-   * least one of two regenerations then learns the other's id, from the marker
-   * here or from the link at its fence.
+   * same id, the later link overwrites the earlier, and a sign-out ends only the session it names.
+   * The `superseded` marker names the new id too, and is read between the link write and its own, so
+   * a late regeneration still learns of an earlier one whose link it has just overwritten.
    *
    * @returns The id another regeneration of `id` had moved the session to
    */
@@ -681,10 +676,9 @@ export class SessionService implements ISessionService {
   ): Promise<string | undefined> {
     const store = this.#store!;
     const ttlMs = this.#config.longestLifetimeMs + MARKER_TTL_MARGIN_MS;
-    const outermost = visited.size === 0;
     visited.add(id);
-    let fault: { readonly error: unknown } | undefined;
     let replaced: string | undefined;
+    let fault: { readonly error: unknown } | undefined;
     if (successor !== undefined) {
       // Before the marker, so the link exists whenever a sign-out can see the regeneration at all.
       // A failed link write still marks and deletes the old id below: the commit then throws
@@ -713,10 +707,9 @@ export class SessionService implements ISessionService {
     } catch (error) {
       fault ??= { error };
     }
-    if (kind === 'revoked' && followChain) {
-      // The whole chain, also after a fault here: a later id may still be within reach.
-      // Overlapping regenerations link to each other in a ring, so the visited set is what ends the
-      // walk.
+    if (kind === 'revoked' && followChain && visited.size <= MAX_FOLLOWED_RENEWALS) {
+      // Also after a fault here: a later id may still be within reach. The visited set stops a
+      // cycle a hostile or corrupt store could form.
       try {
         const next = await this.#successorOf(id);
         if (next !== undefined && !visited.has(next)) {
@@ -727,17 +720,6 @@ export class SessionService implements ISessionService {
       }
     }
     if (fault !== undefined) throw fault.error;
-    if (outermost && visited.size > MAX_LINK_PATH) {
-      // Every id is revoked now: a repeated sign-out needs to reach only the last one. The sign-out
-      // is complete, so a fault here does not fail it.
-      const last = [...visited].at(-1)!;
-      visited.delete(last);
-      try {
-        for (const ended of visited) await this.#link(ended, last);
-      } catch {
-        // The links that stay unchanged still name the next id.
-      }
-    }
     return replaced;
   }
 
@@ -799,73 +781,6 @@ export class SessionService implements ISessionService {
     );
   }
 
-  /**
-   * Links the regenerations of one id in a ring, so a sign-out of any of them ends all
-   * (two that write links at once can still leave one out: the README names the limits). Each
-   * sibling's own links stay, as they name the ids that session moved to since; the last id of its
-   * chain gets the next link.
-   */
-  async #linkAll(written: string, siblings: ReadonlySet<string>): Promise<void> {
-    const seen = new Set([written]);
-    const path: string[] = [];
-    let tail = written;
-    for (const sibling of siblings) {
-      if (seen.has(sibling)) continue;
-      await this.#link(tail, sibling);
-      let current: string | undefined = sibling;
-      while (current !== undefined && !seen.has(current)) {
-        seen.add(current);
-        path.push(current);
-        tail = current;
-        current = await this.#successorOf(current);
-      }
-    }
-    if (tail !== written) await this.#link(tail, written);
-    if (path.length > MAX_LINK_PATH) {
-      // The ring is complete already, so a fault here only leaves it long until the next renewal.
-      await this.#shorten(written, path, siblings).catch(() => undefined);
-    }
-  }
-
-  /**
-   * Keeps the ring of linked sessions short: ends live ones over {@linkcode MAX_LINKED_SESSIONS},
-   * but never `written` or the session a sibling lives on as, and points the links past ended ids.
-   */
-  async #shorten(
-    written: string,
-    path: readonly string[],
-    siblings: ReadonlySet<string>,
-  ): Promise<void> {
-    const rows = await Promise.all(path.map((id) => this.#store!.read(id)));
-    const live = new Set(path.filter((_, index) => !isGone(rows[index]!)));
-    const kept = new Set(
-      [...siblings].map((id) => path.slice(path.indexOf(id)).find((next) => live.has(next))),
-    );
-    for (const id of [...live].filter((each) => !kept.has(each))) {
-      // `written` is live too.
-      if (live.size < MAX_LINKED_SESSIONS) break;
-      await this.#revoke(id, 'superseded');
-      live.delete(id);
-    }
-    // An id counts as ended once its row is gone, its marker is there and its link still names the id
-    // the walk saw, read in that order: a renewal writes its link and marker before it deletes the
-    // row, so one that ran since then shows here. Any other id stays in the ring.
-    const ended = await Promise.all(
-      path.map(
-        async (id, index) =>
-          !live.has(id) &&
-          (await this.#hasMarker(id, MARKER_KINDS)) &&
-          (await this.#successorOf(id)) === (path[index + 1] ?? written),
-      ),
-    );
-    // The first of each run of ended ids is what a walk reaches; the others drop out of the ring.
-    for (const [index, id] of path.entries()) {
-      if (!ended[index] || ended[index - 1]) continue;
-      const next = path.find((_, later) => later > index && !ended[later]) ?? written;
-      if (next !== path[index + 1]) await this.#link(id, next);
-    }
-  }
-
   /** The id a regeneration of `id` moved the session to, from its link or its `superseded` marker. */
   async #successorOf(
     id: string,
@@ -878,13 +793,15 @@ export class SessionService implements ISessionService {
       : undefined;
   }
 
-  /** Whether the session was signed out under `id` or under an id a later regeneration gave it. */
+  /**
+   * Whether the session was signed out under `id` or under an id a later regeneration gave it. More
+   * regenerations than {@linkcode MAX_FOLLOWED_RENEWALS} count as signed out.
+   */
   async #endedSince(id: string | undefined): Promise<boolean> {
-    const visited = new Set<string>();
     let current = id;
-    while (current !== undefined && !visited.has(current)) {
-      visited.add(current);
-      const [next, revoked] = await Promise.all([
+    for (let followed = 0; current !== undefined; followed++) {
+      if (followed === MAX_FOLLOWED_RENEWALS) return true;
+      const [next, revoked]: [string | undefined, boolean] = await Promise.all([
         this.#successorOf(current),
         this.#signedOut(current),
       ]);
@@ -913,12 +830,9 @@ export class SessionService implements ISessionService {
   /**
    * The write-then-verify fence, run after a commit's row write: a write to
    * the restored id checks both markers of that id, and a regenerating write
-   * checks that its source, its own new id and the sessions other
-   * regenerations of the source moved to (`others`, and the link read again)
-   * were not signed out meanwhile, and that no overlapping one ended its new id over the limit.
-   * It links itself with those sessions first.
-   * When the check fails, or the check itself throws, the commit deletes its
-   * own write.
+   * checks that neither its source nor an id another regeneration of the source moved to (`others`,
+   * and the link read again) was signed out meanwhile. When the check fails, or the check itself
+   * throws, the commit deletes its own write.
    */
   async #fenced(
     session: Session,
@@ -934,26 +848,16 @@ export class SessionService implements ISessionService {
     let marked: boolean;
     try {
       if (session.wasRegenerated) {
-        const known = [...others, await this.#successorOf(source)];
-        const siblings = new Set(
-          known.filter((id): id is string => id !== undefined && id !== written),
-        );
-        // Before the checks, so that a sign-out of either session sees the link or is seen here.
-        await this.#linkAll(written, siblings);
-        const [signedOut, ...ended] = await Promise.all([
-          this.#hasMarker(written, kinds),
+        const linked = await this.#successorOf(source);
+        // An overlapping regeneration overwrote the link: written again, so that its own check,
+        // which reads the link after this, sees a sign-out of this session.
+        if (linked !== written) await this.#link(source, written);
+        const moved = new Set([...others, linked].filter((id) => id !== written));
+        const ended = await Promise.all([
           this.#signedOut(source),
-          ...[...siblings].map((id) => this.#endedSince(id)),
+          ...[...moved].map((id) => this.#endedSince(id)),
         ]);
-        // A sign-out that reached the new id may have read its link before the siblings were in it.
-        if (signedOut) await this.#revoke(written, 'revoked');
-        marked = signedOut || ended.includes(true);
-        // Last, so that whichever overlapping commit answers last still has its session: one that
-        // ended this session over the limit after this read is itself still running.
-        if (!marked && (await this.#hasMarker(written, ['superseded']))) {
-          await this.#removeRow(written, 'superseded');
-          return true;
-        }
+        marked = ended.includes(true);
       } else {
         marked = await this.#hasMarker(source, kinds);
       }
@@ -967,7 +871,7 @@ export class SessionService implements ISessionService {
     const now = this.#deps.now();
     const stale = now - (this.#loadedAt.get(session) ?? now) >= this.#config.longestLifetimeMs;
     if (marked || (stale && session.wasRegenerated)) {
-      // A commit that only stalled is no sign-out: a sibling that reads the row must not take it so.
+      // A commit that only stalled is no sign-out: a regeneration that reads the row must not take it so.
       await this.#removeRow(written, marked ? 'revoked' : 'superseded');
     } else if (stale) {
       // The row is this session's own, shared by every request on it, and no marker can now say

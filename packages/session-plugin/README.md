@@ -64,51 +64,35 @@ ends all of that user's sessions on the cookie strategy too. See the auth plugin
 
 ### Revocation under concurrency
 
-On the store strategy, `destroy()` and `regenerate()` stay in force whatever request on that session
-was already in flight. A `clear()`, `regenerate()` or `setPersistence()` that leaves no key of your
-own in a stored session counts as a sign-out too. A sign-out writes a marker, `revoked:<id>`, before
-it deletes the row; a regeneration writes `superseded:<old id>` (`revoked:<old id>` when it counts
-as a sign-out, so an in-flight regeneration on the old cookie is refused too). Every commit to a
-restored session writes its row and then reads the markers, and deletes its own write when one is
-present, so an in-flight request cannot put a signed-out session back. A refused commit sends no
-cookie. A regeneration whose source was signed out while it ran (a sign-in or step-up on another
-tab) is refused too, so it cannot carry the old session's data to a fresh id. So is one whose
-session another regeneration had already renewed, when that renewed session was signed out. A
-regeneration that stays in the store also writes a link, `successor:<old id>`, naming the new id,
-before its marker check (a regeneration refused there leaves a link to an id it deleted, which a
-sign-out revokes harmlessly), and a sign-out of the old id also revokes the id it names, along the
-whole chain: a sign-out that lands after a regeneration's marker check therefore still ends the
-regenerated session. So does a sign-out (`destroy()`, or a `clear()` that leaves no key of your own,
-with or without `regenerate()`) whose cookie names an id that was replaced before the request
-arrived, until that cookie's own expiry. Such a cookie restores no session, so it reads nothing, and
-the sign-out counts only when the request commits its session (one that form CSRF refuses with
-`403`, or that its bearer rule or `CSRF_EXEMPT_STATE_KEY` exempts, does not), or throws after
-`clear()` and `regenerate()`. Markers are written only for an id that had a row, so anonymous
-`POST /logout` traffic writes nothing; they expire one second after `maxAge` (for stores that round
-a TTL down), and a commit whose request loaded the session `maxAge` or more ago is refused, since no
-marker could still fence it (a regeneration or a `clear()` sign-out refused that way still revokes
-the old id). A commit that reaches its marker check that late, having passed the first check, cannot
-tell whether its session was signed out, so it ends the session (deleting its row under a `revoked`
-marker, which every commit and regeneration that checks its markers afterwards refuses (one that
-committed during the stall keeps its new id), without following its successor links; a stalled
-regeneration deletes only its new row). A failed regeneration's cleanup never touches the link. A
-link names one successor. When two regenerations of one id both commit (a double-submitted sign-in,
-say), the later link replaces the earlier, so the two also link their new ids to each other: a
-sign-out from either, or with the old id, ends both. A browser that sent both keeps whichever cookie
-reached it last; the sign-out's cleared cookie wins only if its response arrives after both.
+On the store strategy, a sign-out holds against every request that was already in flight.
 
-At most 16 live sessions stay linked: a further overlapping regeneration ends another linked one.
-When two overlap, both new sessions stay; of three or more, one that has already answered can be
-ended. A regeneration ended that way before it answered is refused. The links skip ended sessions,
-so repeating a sign-out, or a regeneration, makes a limited number of store calls. The first
-sign-out with an old cookie makes about four for each renewal since that cookie, and a regeneration
-that others overtook about five for each of them.
+**What signs out.** `destroy()`, and a `clear()`, `regenerate()` or `setPersistence()` that leaves
+no key of your own in a stored session.
 
-Two limits remain. The links do not cover every case of more than two overlapping regenerations (two
-that overlap on a session already linked to another count), or of a store failure during one. A
-session a sign-out did not reach stays valid until its row expires (under `rolling`, its own commits
-keep extending it). An application that must end every session of a user for certain sets
-`signIn.sessionStamp` (below).
+**How it holds.** A sign-out writes a marker, `revoked:<id>`, and deletes the row. A regeneration
+writes `superseded:<old id>` and a link, `successor:<old id>`, that names the new id.
+
+- A commit writes its row, then reads the markers. When it finds one it deletes its own write and
+  sends no cookie.
+- A regeneration that finishes after a sign-out is refused too, also when the sign-out happened
+  under the id another regeneration had given the session.
+- A sign-out follows the link, so it also ends a session that was regenerated while it ran.
+- A sign-out by `destroy()` or `clear()` with a cookie that a regeneration has already replaced ends
+  the renewed session, until that cookie expires. The request must commit its session, or throw
+  after `clear()` and `regenerate()`: one that form CSRF refuses or exempts does not.
+- Links are followed for at most 16 regenerations. An older cookie does not end the current session,
+  and a request that more than 16 regenerations overtook is refused when it regenerates.
+
+Markers and links expire one second after `maxAge`. A commit whose request loaded the session
+`maxAge` or more ago is refused; one that passes that limit while it writes ends the session, or for
+a regeneration only its new one. A sign-out without a stored session writes nothing.
+
+**Parallel copies are not ended.** When two requests regenerate one session at once (a
+double-clicked sign-in), each gets its own session. A sign-out ends one of them. The other stays
+valid until it expires, and its cookie can reach the browser after the sign-out. With
+`rolling: true`, a session in use can also outlive the link from its old id. To end all of a user's
+sessions, set `signIn.sessionStamp` in `@setu-ts/auth-plugin` and change the stamp on the user
+record.
 
 **When the store fails during a sign-out.** The sign-out throws and sends no cookie, so the browser
 keeps its own and the user can try again. Its remaining steps are still attempted:
@@ -121,31 +105,17 @@ keeps its own and the user can try again. Its remaining steps are still attempte
 
 A regeneration whose delete fails throws too, and ends only the old id, when the store accepts the
 overwrite. When a read fails before the renewal starts, the old session stays valid, unless the
-request is a sign-out.
-
-A request whose session cannot be loaded fails before its handler runs, so its session stays valid.
-The steps above run one after another: when the store stops answering after the load, a sign-out
-waits for its timeout several times.
-
-**Another limit.** A link lives one second past `maxAge` from the regeneration and is never renewed.
-Without `rolling` that is always enough: a regeneration keeps the session's expiry and only
-`rolling` moves it, so the regenerated session expires before its link. With `rolling: true`,
-rolling commits can keep the regenerated session alive past its link, so a single sign-out request
-that loaded the old id and runs longer than `maxAge` may no longer find the link and leave the
-regenerated session signed in; that request still clears its own browser's cookie. An application
-that must end every session of a user for certain sets `signIn.sessionStamp` in
-`@setu-ts/auth-plugin`: the stamp is read on every request, a session whose recorded stamp no longer
-matches is anonymous, and bumping the stamp on the user record is one write.
+request is a sign-out. A request whose session cannot be loaded fails before its handler runs, so
+its session stays valid. The steps run one after another: when the store stops answering after the
+load, a sign-out waits for its timeout several times.
 
 **The one window.** A request that _starts_ during a racing commit, between that commit's write and
 its marker check, can restore the row for one store round trip. Set `restoreRevocationCheck: true`
 to close it: every store-held restore then reads both markers beside the row (two extra keys per
 restore, twice for a request authenticated by `auth-plugin`'s session strategy). Use it where no
 request after a sign-out may be served signed in (a bank, an admin console). It also covers a
-session write the store applies only after a sign-out has finished. It closes nothing else: the
-limits above (overlapping regenerations or a store failure a sign-out can miss, a sign-out outliving
-`maxAge` under `rolling`) still apply, so such an application also sets `signIn.sessionStamp` in
-`@setu-ts/auth-plugin` to end every session of a user for certain.
+session write the store applies only after a sign-out has finished. It does not end parallel copies:
+set `signIn.sessionStamp` for those.
 
 **Where the guarantee holds.** The store must be linearizable (a read sees every write that finished
 before it) and must not evict a live key:

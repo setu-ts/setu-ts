@@ -186,24 +186,6 @@ describe('a store that fails during a sign-out', () => {
     await again.commit();
     expect(await f.user(renewed.cookie)).toBeUndefined();
   });
-
-  it('visits each of two overlapping regenerations once and ends both', async () => {
-    const f = await setUp();
-    const requests = [await f.open(f.cookie), await f.open(f.cookie)];
-    for (const { session } of requests) session.regenerate();
-    expect(await Promise.all(requests.map((r) => r.commit()))).toEqual(['written', 'written']);
-    const cookies = requests.map((r) => r.cookie());
-    expect(await Promise.all(cookies.map(f.user))).toEqual(['u1', 'u1']);
-    const out = await f.open(cookies[0]);
-    out.session.destroy();
-    f.store.calls.length = 0;
-    f.store.fails = (step) => step === 'destroy';
-    await expect(out.commit()).rejects.toThrow('destroy failed');
-    f.store.fails = () => false;
-    const deletes = f.store.calls.filter((call) => call.startsWith('destroy '));
-    expect(new Set(deletes).size).toBe(deletes.length);
-    expect(await Promise.all(cookies.map(f.user))).toEqual([undefined, undefined]);
-  });
 });
 
 describe('a row that a failed delete overwrote', () => {
