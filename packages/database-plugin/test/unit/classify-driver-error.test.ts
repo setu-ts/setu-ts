@@ -150,7 +150,7 @@ describe('driver condition signals', () => {
     };
     const pool = { address: 'localhost:27017' };
     const cleared = new PoolClearedOnNetworkError(pool);
-    expect(classifyDriverError(cleared, 'mongodb')).toBe('unavailable');
+    expect(classifyDriverError(cleared, 'mongodb')).toBe('timeout');
     expect(classifyDriverError(new MongoNetworkTimeoutError('socket'), 'mongodb')).toBe('timeout');
     expect(classifyDriverError(new MongoOperationTimeoutError('operation'), 'mongodb')).toBe(
       'timeout',
@@ -1168,7 +1168,8 @@ describe('socket call stages', () => {
   it('reads a Mongo network loss and lets handshake and pool errors outrank the socket cause', async () => {
     const { MongoNetworkError } = await import('mongodb');
     const errorModule = 'mongodb/lib/cmap/errors.js';
-    const { PoolClearedOnNetworkError } = (await import(errorModule)) as {
+    const { PoolClearedError, PoolClearedOnNetworkError } = (await import(errorModule)) as {
+      PoolClearedError: new (pool: { address: string }) => Error;
       PoolClearedOnNetworkError: new (pool: { address: string }) => Error;
     };
     const cause = Object.assign(new Error('socket'), { code: 'ECONNRESET', syscall: 'read' });
@@ -1178,9 +1179,23 @@ describe('socket call stages', () => {
     error.addErrorLabel('HandshakeError');
     expect(classifyDriverError(new Error('outer', { cause: error }))).toBe('unavailable');
     expect(isConnectionLostMidCall(error)).toBe(false);
-    const cleared = Object.assign(new PoolClearedOnNetworkError({ address: 'local' }), { cause });
-    expect(classifyDriverError(cleared)).toBe('unavailable');
-    expect(isConnectionLostMidCall(cleared)).toBe(false);
+    const refused = Object.assign(new PoolClearedError({ address: 'local' }), {
+      cause,
+    });
+    expect(classifyDriverError(refused)).toBe('unavailable');
+    expect(isConnectionLostMidCall(refused)).toBe(false);
+    const interrupted = new PoolClearedOnNetworkError({ address: 'local' });
+    expect(classifyDriverError(interrupted)).toBe('timeout');
+    expect(isConnectionLostMidCall(interrupted)).toBe(true);
+  });
+
+  it('reads a socket closed before the TLS setup ended as a failed connect', () => {
+    const error = Object.assign(
+      new Error('Client network socket disconnected before secure TLS connection was established'),
+      { code: 'ECONNRESET' },
+    );
+    expect(classifyDriverError(error)).toBe('unavailable');
+    expect(isConnectionLostMidCall(error)).toBe(false);
   });
 });
 

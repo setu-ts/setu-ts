@@ -816,7 +816,7 @@ export class DatabaseService implements IDatabaseService {
     // unchanged.
     (
       this as unknown as {
-        [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string | undefined;
+        [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string;
       }
     )[ENTITY_FIELD_RESOLVER] = (entity, name) => {
       const source = this._createDataSource(entity) as DataSource & {

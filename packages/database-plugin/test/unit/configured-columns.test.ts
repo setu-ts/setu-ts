@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createFieldKeyring, httpStatusHintOf, UnknownPayloadFieldError } from '@setu-ts/common';
-import type { IDatabaseAdapter, IDataSource } from '@setu-ts/common';
+import type { IDatabaseAdapter, IDataSource, NormalizedQuery } from '@setu-ts/common';
 import { eq } from 'drizzle-orm';
 import { pgTable, text } from 'drizzle-orm/pg-core';
 import { createDrizzleDataSource } from '../../src/adapters/drizzle/drizzle-adapter.ts';
@@ -159,6 +159,43 @@ describe('checking configured columns through the adapter', () => {
     );
     await expect(two.findById('a', 'Note', 'id')).resolves.toBeNull();
     expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses the filter and the key as they were when the call was made', async () => {
+    const ctx = harness(() => Promise.resolve(['id', 'part', 'tenantId']));
+    const calls = vi.fn((..._args: unknown[]) => Promise.resolve(row));
+    const source = ctx.source as unknown as Record<string, unknown>;
+    const list = vi.fn((_query: NormalizedQuery) => Promise.resolve([row]));
+    source['findAll'] = list;
+    for (const method of ['findById', 'update', 'updateWhere', 'deleteWhere']) {
+      source[method] = calls;
+    }
+    const store = (): DatabaseTenantDataStore =>
+      new DatabaseTenantDataStore(
+        new DatabaseService({ ...ctx.adapter }, () => ctx.source, 'custom'),
+        'tenantId',
+      );
+    const filter = { status: 'open' };
+    const found = store().find('a', 'Note', filter);
+    filter.status = 'closed';
+    await found;
+    expect(list.mock.calls[0]![0].where).toEqual({ status: 'open', tenantId: 'a' });
+    const byKey: ((s: DatabaseTenantDataStore, id: object) => Promise<unknown>)[] = [
+      (s, id) => s.findById('a', 'Note', id),
+      (s, id) => s.update('a', 'Note', id, { title: 'x' }),
+      (s, id) => s.delete('a', 'Note', id),
+      (s, id) => s.updateWhere!('a', 'Note', id, { version: 1 }, { title: 'x' }),
+      (s, id) => s.deleteWhere!('a', 'Note', id, { version: 1 }),
+    ];
+    for (const run of byKey) {
+      calls.mockClear();
+      const id = { id: 'id', part: '1' };
+      const pending = run(store(), id);
+      id.part = '2';
+      await pending;
+      expect(calls.mock.calls.length).toBeGreaterThan(0);
+      for (const [asked] of calls.mock.calls) expect(asked).toEqual({ id: 'id', part: '1' });
+    }
   });
 
   it('does not read metadata from an ended unit of work view', async () => {

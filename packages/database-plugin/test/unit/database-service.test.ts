@@ -544,7 +544,7 @@ it('M119e resolves the internal entity field member without widening the portabl
       'memory',
     );
     const member = service as unknown as {
-      [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string | undefined;
+      [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string;
     };
     expect(member[ENTITY_FIELD_RESOLVER]('User', 'tenant_id')).toBe(
       resolve === undefined ? 'tenant_id' : 'tenantId',

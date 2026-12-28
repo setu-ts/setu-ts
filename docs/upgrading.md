@@ -24,7 +24,7 @@ cutting a release renames that heading to the version and is a rename, not a rec
 **Who:** apps that see `TenantColumnUnresolvedError` or `FieldEncryptionConfigError` in the log.
 
 - Write the name exactly as in the table; the log names it.
-- For encryption on Drizzle, write the property name.
+- On Prisma, and for encryption on Drizzle, write the model's property name.
 
 ### Name the key column of a D1 table, not `rowid`
 

@@ -2260,6 +2260,17 @@ function isJsonHolder(value: unknown): value is object {
   return (typeof value === 'object' && value !== null) || typeof value === 'function';
 }
 
+/** `JSON.stringify` also calls a `toJSON` that the application added to `BigInt.prototype`. */
+function bigintAnswer(value: bigint, name: string): unknown {
+  const { toJSON } = value as { readonly toJSON?: unknown };
+  return typeof toJSON === 'function' ? (toJSON.call(value, name) as unknown) : value;
+}
+
+/** Whether `JSON.stringify` writes `value` as it is; a copy of it would lose that. */
+function isRawJson(value: unknown): boolean {
+  return (JSON as { readonly isRawJSON?: (value: unknown) => boolean }).isRawJSON?.(value) === true;
+}
+
 function jsonScalar(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return value;
   if (value instanceof Number) return Number(value);
@@ -2327,6 +2338,8 @@ function checkDataShape(
       if (mode === 'answer') checkAnswer(one);
       else if (isJsonHolder(one)) assertUnreserved(entity, one);
       if (isJsonHolder(one)) one = snapshot.answer(one, name);
+      else if (typeof one === 'bigint') one = bigintAnswer(one, name);
+      if (isRawJson(one)) return wrap ? { toJSON: () => one } : one;
       if (mode === 'answer') checkAnswer(one);
       else if (isJsonHolder(one)) assertUnreserved(entity, one);
       one = jsonScalar(one);

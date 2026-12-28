@@ -21,7 +21,7 @@ case get two keys and only the listed one is encrypted: declare each table once.
 spelling is refused with `UnknownPayloadFieldError` (400). A configured `tenantColumn` or
 `blindIndex.column` that the table lacks is refused with `FieldEncryptionConfigError`: on Drizzle
 and Prisma when the repository is built, on D1 at its first call. On Drizzle, name the property, not
-the SQL column. A keyring and one encrypted entity:
+the SQL column; on Prisma, the model's field. A keyring and one encrypted entity:
 
 ```typescript
 import { createFieldKeyring } from '@setu-ts/common';
@@ -169,7 +169,7 @@ the tenant column is then checked on the row that comes back. A tenant column th
 or D1 table lacks throws `TenantColumnUnresolvedError`, a masked `500`, on every call and before any
 statement; the log names the column, and its spelling in the table when only the capitals differ. D1
 reads the column names once per table with a `PRAGMA`, and again after a miss, so a migration needs
-no restart. When that read fails, the call runs without the check.
+no restart.
 
 On Prisma a relation in the data of a write, such as `items: { create: … }`, is refused with
 `UnknownPayloadFieldError` (400) in every arm. In this arm the tenant column in other capitals on D1

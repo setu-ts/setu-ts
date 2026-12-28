@@ -242,6 +242,24 @@ describe('the checked Prisma write copy', () => {
     expect(calls()).toBe(0);
   });
 
+  it('stores a bigint that has a toJSON(), and raw JSON, as JSON.stringify writes them', async () => {
+    const { source, written } = await database();
+    const raw = (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON(
+      '12345678901234567890',
+    );
+    const prototype = BigInt.prototype as { toJSON?: () => string };
+    prototype.toJSON = function (this: bigint) {
+      return this.toString();
+    };
+    try {
+      await source.create({ id: 1, js: { toJSON: () => ({ total: 10n, raw, list: [2n] }) } });
+      const sent = written[0]!.data['js'];
+      expect(JSON.stringify(sent)).toBe('{"total":"10","raw":12345678901234567890,"list":["2"]}');
+    } finally {
+      delete prototype.toJSON;
+    }
+  });
+
   it('takes a bounded snapshot of shared plain data', async () => {
     const { source, written } = await database();
     let reads = 0;

@@ -303,6 +303,15 @@ function ownedRows(
   return rows.filter((row) => row[column] === tenantId);
 }
 
+/** A record key read once, before a call waits; any other key as it is. */
+function keySnapshot<Id>(id: Id): Id {
+  if (typeof id !== 'object' || id === null) return id;
+  const prototype: unknown = Object.getPrototypeOf(id);
+  return prototype === Object.prototype || prototype === null
+    ? (Object.fromEntries(Object.entries(id)) as Id)
+    : id;
+}
+
 /**
  * A plain update that answers `null` for a row that does not exist, as
  * `ITenantDataStore.update` says. The second read keeps an identical error
@@ -447,11 +456,10 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     const column = this.#configuredTenantColumn();
     const resolver = (
       this.#service as IDatabaseService & {
-        [ENTITY_FIELD_RESOLVER]?: (entity: string, name: string) => string | undefined;
+        [ENTITY_FIELD_RESOLVER]?: (entity: string, name: string) => string;
       }
     )[ENTITY_FIELD_RESOLVER];
     const field = resolver === undefined ? column : resolver(entity, column);
-    if (field === undefined) throw new TenantColumnUnresolvedError(entity, column);
     this.#fields.set(entity, field);
     return field;
   }
@@ -728,6 +736,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       );
     }
     const col = this.#column(entity);
+    id = keySnapshot(id);
     const columns = this.#checkConfiguredColumn(entity, col);
     if (columns !== undefined) await columns;
     const row = await this.#ownedRow(tenantId, entity, id as EntityKey);
@@ -751,12 +760,12 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     }
     const col = this.#column(entity);
     assertEqualityFilter(filter);
+    // Read before the wait: what was checked is what is asked.
+    const where = { ...filter, [col]: tenantId };
     const columns = this.#checkConfiguredColumn(entity, col);
     if (columns !== undefined) await columns;
     // The tenant column is spread LAST so a caller's filter cannot override it.
-    const rows = await this.#scoped(entity, col, () =>
-      this.#repo(entity).findAll({ where: { ...filter, [col]: tenantId } }),
-    );
+    const rows = await this.#scoped(entity, col, () => this.#repo(entity).findAll({ where }));
     return ownedRows(rows, col, tenantId) as unknown as readonly E[];
   }
 
@@ -807,6 +816,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     const col = this.#column(entity);
     // Read once: what is checked is what is written.
     data = { ...data };
+    id = keySnapshot(id);
     const columns = this.#checkConfiguredColumn(entity, col);
     if (columns !== undefined) await columns;
     this.#checkColumns(entity, data);
@@ -855,6 +865,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       return this.#isolatedRun(tenantId, entity, isolation, (repo) => repo.delete(id as EntityKey));
     }
     const col = this.#column(entity);
+    id = keySnapshot(id);
     const columns = this.#checkConfiguredColumn(entity, col);
     if (columns !== undefined) await columns;
     const repo = this.#repo(entity);
@@ -929,6 +940,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     }
     const { col, where: checked } = this.#precondition(entity, where);
     data = { ...data };
+    id = keySnapshot(id);
     const columns = this.#checkConfiguredColumn(entity, col);
     if (columns !== undefined) await columns;
     this.#checkColumns(entity, data);
@@ -976,6 +988,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       });
     }
     const { col, where: checked } = this.#precondition(entity, where);
+    id = keySnapshot(id);
     const columns = this.#checkConfiguredColumn(entity, col);
     if (columns !== undefined) await columns;
     const repo = this.#repo(entity);

@@ -2108,14 +2108,13 @@ requested.
 `TenantColumnUnresolvedError(entity: string, column: string, options?: ErrorOptions & { actualColumn?: string })`
 names a tenant column that resolves to no property or multiple properties, or that the table lacks,
 and the table's own spelling when only the capitals differ. It is thrown before the statement on
-Drizzle, Prisma and D1. When D1 cannot read its columns, the call runs, and a refusal of the column
-is the error's `cause`. Both configuration errors carry no HTTP hint (masked 500). The tenant bridge
-resolves its own configured column to the Drizzle property once per entity; caller payload keys are
-never translated.
+Drizzle, Prisma and D1. When D1 refuses the statement itself, that refusal is the error's `cause`.
+Both configuration errors carry no HTTP hint (masked 500). The tenant bridge resolves its own
+configured column to the Drizzle property once per entity; caller payload keys are never translated.
 
 The database driver's existing unavailable-errno classification uses the shared
 `isConnectionFaultCode(code)` predicate from `@setu-ts/common`. The eight-code set is
-module-private; status classification is unchanged.
+module-private; since 0.15.0 the stage of the failure decides between 503 and 504 (see below).
 
 <!-- version:history -->
 
@@ -2134,16 +2133,16 @@ each table once. On an adapter with `fieldKey`, such as D1, a name that reaches 
 blind-index or tenant column in another spelling is refused with `UnknownPayloadFieldError` (400). A
 configured `tenantColumn` or `blindIndex.column` that the table lacks is refused with
 `FieldEncryptionConfigError`: on Drizzle and Prisma when the repository is built, on D1 at its first
-call. On Drizzle the names are properties, not SQL columns.
+call. On Drizzle the names are properties, on Prisma model fields, not SQL columns.
 
-| Symbol                       | Kind      | Shape and behaviour                                                                                                                                                                                                                                                                                                                                                       |
-| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DatabaseEncryptionOptions`  | interface | `{ entities: Record<entity, EncryptedEntityOptions>; keyring?: IFieldKeyring; plaintextReads?: 'refuse' \| 'allow' }`. Without `keyring` the plugin adds `field-keyring` to `dependencies` and resolves it at `register`. `plaintextReads: 'allow'` is for migration only: an unprefixed stored value is returned as it is                                                |
-| `EncryptedEntityOptions`     | interface | `{ fields: Record<field, true \| EncryptedFieldOptions>; tenantColumn?; keyFields? }`. `tenantColumn`'s value is bound into each ciphertext and blind index. `keyFields` is needed only on a custom adapter whose data source does not report its key                                                                                                                     |
-| `EncryptedFieldOptions`      | interface | `{ blindIndex: { column; normalize?(value): string } }`. The default `normalize` accepts a string, a finite number, a boolean or a `Date` (ISO string) and refuses anything else                                                                                                                                                                                          |
-| `FieldEncryptionConfigError` | class     | `entity` field. A malformed field map (at construction), two `entities` entries whose names the adapter keys alike (at start, before the adapter connects), an encrypted key column (at the entity's first repository), a data source that reports no key without `keyFields`, a blind index with no blind-index key, a value the default `normalize` or JSON cannot take |
-| `EncryptedFieldQueryError`   | class     | `entity`, `field`, `operation` (`EncryptedFieldOperation`: `filter`, `where`, `precondition`, `order`, `select`, `write`, `key`, `tenant`). A query or write that cannot be answered over ciphertext, refused instead of matching nothing                                                                                                                                 |
-| `FieldDecryptionError`       | class     | `entity`, `field`, `reason` (`FieldDecryptionFailure`: `malformed`, `unknown-key`, `tampered`, `plaintext`); since 0.15.0 `key`, the row's primary-key values by column, also named in the message, or `undefined`. The message never names the stored value                                                                                                              |
+| Symbol                       | Kind      | Shape and behaviour                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DatabaseEncryptionOptions`  | interface | `{ entities: Record<entity, EncryptedEntityOptions>; keyring?: IFieldKeyring; plaintextReads?: 'refuse' \| 'allow' }`. Without `keyring` the plugin adds `field-keyring` to `dependencies` and resolves it at `register`. `plaintextReads: 'allow'` is for migration only: an unprefixed stored value is returned as it is                                                                                                           |
+| `EncryptedEntityOptions`     | interface | `{ fields: Record<field, true \| EncryptedFieldOptions>; tenantColumn?; keyFields? }`. `tenantColumn`'s value is bound into each ciphertext and blind index. `keyFields` is needed only on a custom adapter whose data source does not report its key                                                                                                                                                                                |
+| `EncryptedFieldOptions`      | interface | `{ blindIndex: { column; normalize?(value): string } }`. The default `normalize` accepts a string, a finite number, a boolean or a `Date` (ISO string) and refuses anything else                                                                                                                                                                                                                                                     |
+| `FieldEncryptionConfigError` | class     | `entity` field. A malformed field map (at construction), two `entities` entries whose names the adapter keys alike (at start, before the adapter connects), an encrypted key column (at the entity's first repository), a configured tenant or blind-index column the table lacks, a data source that reports no key without `keyFields`, a blind index with no blind-index key, a value the default `normalize` or JSON cannot take |
+| `EncryptedFieldQueryError`   | class     | `entity`, `field`, `operation` (`EncryptedFieldOperation`: `filter`, `where`, `precondition`, `order`, `select`, `write`, `key`, `tenant`). A query or write that cannot be answered over ciphertext, refused instead of matching nothing                                                                                                                                                                                            |
+| `FieldDecryptionError`       | class     | `entity`, `field`, `reason` (`FieldDecryptionFailure`: `malformed`, `unknown-key`, `tampered`, `plaintext`); since 0.15.0 `key`, the row's primary-key values by column, also named in the message, or `undefined`. The message never names the stored value                                                                                                                                                                         |
 
 Stored value: `sfe1:<keyId>:<iv>:<ciphertext>` (base64url), AES-256-GCM with a 12-byte random IV and
 a 128-bit tag over `JSON.stringify(value)`; reads return `JSON.parse` of it (a `Date` as its ISO
@@ -4047,7 +4046,8 @@ and the SQLite/D1 unique anchors.
 pg-pool's exact acquire-timeout message, mysql2's `POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT` pool refusals
 and the per-tenant pool's bounded `acquireTimeoutMs` wait select `pool-saturated`; mariadb `45028`
 remains `unreachable`. `P1001`, `P2028`, kind `DatabaseNotReachable`, server/closed-connection
-refusals and MongoDB pool-cleared subclasses remain 503.
+refusals and MongoDB's `MongoPoolClearedError` remain 503; `PoolClearedOnNetworkError`, which
+interrupts a running call, maps to 504.
 
 `TimeoutError` maps to 504, unless its own code and `syscall` name a failed connect. Structured
 database signals are checked before a generic name: an outer bare TimeoutError over `40001` stays a
@@ -4062,9 +4062,10 @@ idempotently.
 
 Since 0.15.0 `ECONNRESET`, `EPIPE`, `ETIMEDOUT` and `MongoNetworkError` map to 504, unless the
 connection was never made (`syscall` `connect` or `getaddrinfo`, an `AggregateError`, or MongoDB's
-`HandshakeError` label), which maps to 503. `EHOSTUNREACH` and `ENETUNREACH` map to 504 only with
-`syscall` `read` or `write`. A `{ retryable: false }` hint on the driver's error is copied to the
-503 or 504 error; the driver's own `status` stays on `cause`.
+`HandshakeError` label), which maps to 503, as does a connection closed before its TLS setup ended.
+`EHOSTUNREACH` and `ENETUNREACH` map to 504 only with `syscall` `read` or `write`. A
+`{ retryable: false }` hint on the driver's error is copied to the 503 or 504 error; the driver's
+own `status` stays on `cause`.
 
 **Transaction work.** Native errors from `getDrizzleTransaction` are classified from the thrown
 error's own database-specific signals, or the cause of a Drizzle query wrapper. Generic errno,
@@ -4088,11 +4089,11 @@ primitive rejected the write.
 `22008`, `22021` (a character the encoding cannot hold), mysql2
 `ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`ER_TRUNCATED_WRONG_VALUE`/`ER_WRONG_VALUE`/`WARN_DATA_TRUNCATED`,
 mariadb `1265`/`1366`/`1292`/`1525`/`3157` read only from Prisma's `kind: 'mysql'` adapter cause,
-kinds `LengthMismatch`/`ValueOutOfRange`, Prisma client validation and known-request
-`P2000`/`P2007`/`P2020`, and a DynamoDB, Cosmos DB or Bigtable key of the wrong type (since 0.15.0),
-to `InvalidFieldValueError`. The mapping requires an entity, so raw `query()` and native transaction
-work do not apply it. Unknown payload fields remain `UnknownPayloadFieldError`, a separate 400
-refusal.
+mysql2 `ER_JSON_DOCUMENT_TOO_DEEP`, kinds `LengthMismatch`/`ValueOutOfRange`, Prisma client
+validation and known-request `P2000`/`P2007`/`P2020`, and a DynamoDB, Cosmos DB or Bigtable key of
+the wrong type (since 0.15.0), to `InvalidFieldValueError`. The mapping requires an entity, so raw
+`query()` and native transaction work do not apply it. Unknown payload fields remain
+`UnknownPayloadFieldError`, a separate 400 refusal.
 
 **A Drizzle connection lost inside a transaction no longer exits the process (M128, X94-1).**
 pg-pool removes its idle `'error'` listener from a client it hands out, and a Drizzle transaction

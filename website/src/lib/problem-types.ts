@@ -110,7 +110,7 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     slug: 'database-unavailable',
     title: 'Database Unavailable',
     status: 503,
-    meaning: 'The service could not reach its database, or lost the connection to it.',
+    meaning: 'The service could not reach its database.',
     action:
       'Try again later. A write may have been saved, so check it before you repeat one, unless the service says a repeat is safe.',
   },

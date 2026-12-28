@@ -459,7 +459,7 @@ export function isConnectionLostMidCall(
  * Whether a readiness probe's failure means the service was not reached: it was
  * unavailable, or the connection was lost under the probe. A driver's own
  * `TimeoutError` says only that no answer came, so it is not that, whatever
- * socket code it carries.
+ * socket code it carries, unless that code names a failed connect.
  *
  * Internal.
  *
@@ -810,17 +810,25 @@ type DriverErrorMembers = {
   kind?: unknown;
 };
 
+/** Node's message for a socket that closed before the TLS setup ended; it carries no `syscall`. */
+const TLS_NOT_ESTABLISHED =
+  'Client network socket disconnected before secure TLS connection was established';
+
 function socketOutcome({
   code,
   syscall,
   aggregate,
+  message,
 }: DriverErrorMembers): 'timeout' | 'unavailable' | null {
   if (!isConnectionFaultCode(code)) return null;
   if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
     return syscall === 'read' || syscall === 'write' ? 'timeout' : 'unavailable';
   }
   if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ETIMEDOUT') {
-    return aggregate || syscall === 'connect' || syscall === 'getaddrinfo'
+    return aggregate ||
+      syscall === 'connect' ||
+      syscall === 'getaddrinfo' ||
+      message === TLS_NOT_ESTABLISHED
       ? 'unavailable'
       : 'timeout';
   }
@@ -830,6 +838,9 @@ function socketOutcome({
 function mongoNetworkOutcome(
   candidates: readonly DriverErrorMembers[],
 ): 'timeout' | 'unavailable' | undefined {
+  // The driver raises this subclass on connections in use, so a call may have run.
+  if (candidates.some(({ names }) => names?.includes('PoolClearedOnNetworkError')))
+    return 'timeout';
   if (candidates.some(({ names }) => names?.includes('MongoPoolClearedError')))
     return 'unavailable';
   if (!candidates.some(({ names }) => names?.includes('MongoNetworkError'))) return undefined;
