@@ -19,12 +19,13 @@ import type {
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
-import { isPromiseLike, upgradeIntentOf } from '@setu-ts/common';
+import { isPromiseLike, optionChecks, upgradeIntentOf } from '@setu-ts/common';
 import {
   bodyReceived,
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
+import { readAdapterOptions, readListenArgs } from '../shared/adapter-options.ts';
 import type { HttpAdapterOptions } from '../shared/adapter-options.ts';
 import { closesWithResponse, hasArrived } from '../shared/drain-connection.ts';
 import type { DrainedBody } from '../shared/drain-connection.ts';
@@ -35,6 +36,8 @@ import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { BunSocketData, BunWebSocketHandlers } from './bun-ws-upgrader.ts';
 import { createBunWebSocketHandlers } from './bun-ws-upgrader.ts';
 import { BUN_WS_MAX_MESSAGE_BYTES, WebSocketCeilingReport } from '../shared/websocket-ceiling.ts';
+
+const checks = optionChecks('runtime');
 
 // ---------------------------------------------------------------------------
 // Host seam (existing)
@@ -433,7 +436,8 @@ export class BunHttpAdapter implements IHttpAdapter {
 
   constructor(host?: BunServeHost, options?: HttpAdapterOptions) {
     this.#host = host ?? defaultBunServeHost;
-    this.#handle = new BunHttpServerHandle(options?.maxBodyBytes, options?.reportError);
+    const read = readAdapterOptions(options);
+    this.#handle = new BunHttpServerHandle(read.maxBodyBytes, read.reportError);
   }
 
   setHandler(handler: (request: IRequest) => IResponse | Promise<IResponse>): void {
@@ -444,7 +448,14 @@ export class BunHttpAdapter implements IHttpAdapter {
     router: WebSocketUpgradeRouter,
     options?: { readonly maxMessageBytes?: number },
   ): void {
-    this.#handle.setUpgradeRouter(router, options);
+    const maxMessageBytes = checks.number('maxMessageBytes', options?.maxMessageBytes, {
+      min: 0,
+      integer: true,
+    });
+    this.#handle.setUpgradeRouter(
+      router,
+      maxMessageBytes === undefined ? undefined : { maxMessageBytes },
+    );
   }
 
   setRpcHandler(handler: RpcFetchHandler): void {
@@ -457,9 +468,10 @@ export class BunHttpAdapter implements IHttpAdapter {
 
   // eslint-disable-next-line require-await
   async listen(port: number, hostname?: string): Promise<ServerHandle> {
+    const { port: boundPort, hostname: bindHost } = readListenArgs(port, hostname);
     const server = this.#host.serve({
-      port,
-      ...(hostname !== undefined ? { hostname } : {}),
+      port: boundPort,
+      ...(bindHost === undefined ? {} : { hostname: bindHost }),
       fetch: this.#handle.createServeCallback(),
       websocket: this.#handle.webSocketHandlers(),
     });

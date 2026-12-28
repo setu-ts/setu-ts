@@ -7,9 +7,22 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 import type { ISessionStore } from '@setu-ts/common';
 
 import type { SessionMode } from './codec/crypto.ts';
+
+const checks = optionChecks('session-plugin', { error: (message) => new TypeError(message) });
+
+const csrfExemptBearer = optionChecks('session-plugin', {
+  error: () => new TypeError("SessionPlugin option 'csrf.exemptBearer' must be a boolean."),
+});
+const storeCommitChecks = optionChecks('session-plugin', {
+  error: () => new TypeError("SessionPlugin option 'storeCommit' must be 'changes' or 'snapshot'."),
+});
+const restoreRevocationChecks = optionChecks('session-plugin', {
+  error: () => new TypeError("SessionPlugin option 'restoreRevocationCheck' must be a boolean."),
+});
 
 /** Default session cookie name. */
 const DEFAULT_COOKIE_NAME = 'setu_session';
@@ -125,7 +138,8 @@ export interface SessionPluginOptions {
    * so rotating a secret does not log everybody out.
    *
    * When omitted, the secret is resolved from `CAPABILITIES.SECRETS`, then
-   * `CAPABILITIES.CONFIG`, then the environment. Each secret must be at least 32 characters.
+   * `CAPABILITIES.CONFIG`, then the environment. The manager must report a missing
+   * secret to use a fallback. Each secret must be at least 32 characters.
    */
   readonly secret?: string | readonly string[];
   /**
@@ -203,7 +217,8 @@ export interface SessionPluginOptions {
    * How a store commit writes a session restored from the store. `'changes'` (default) reads the
    * current row and writes it with this request's changes applied, so a concurrent request's keys
    * survive and a key it deleted stays deleted; a missing row refuses the commit. `'snapshot'`
-   * writes this request's whole payload, for an application whose keys must change together.
+   * writes this request's whole payload, for an application whose keys must change together; since
+   * 0.15.0 a missing row refuses that commit too.
    *
    * Neither mode is a transaction: concurrent changes to ONE key keep the last writer's, and two
    * commits that interleave between one's read and its write can still lose a key.
@@ -258,79 +273,118 @@ export interface ResolvedSessionConfig {
  * @since 0.2.0
  */
 export function resolveSessionConfig(options: SessionPluginOptions = {}): ResolvedSessionConfig {
-  const maxAgeSeconds = options.maxAge ?? DEFAULT_MAX_AGE_SECONDS;
-  requirePositive(maxAgeSeconds, 'maxAge');
-
-  const maxCookieBytes = options.maxCookieBytes ?? DEFAULT_MAX_COOKIE_BYTES;
-  requirePositive(maxCookieBytes, 'maxCookieBytes');
-
-  if (options.idleTimeoutMs !== undefined) {
-    requirePositive(options.idleTimeoutMs, 'idleTimeoutMs');
-  }
-  if (options.rememberMaxAge !== undefined) {
-    requirePositive(options.rememberMaxAge, 'rememberMaxAge');
-    if (options.rememberMaxAge < maxAgeSeconds) {
-      throw new TypeError(
-        "SessionPlugin option 'rememberMaxAge' must be at least 'maxAge' (both in seconds).",
-      );
+  options = checks.required.object('options', options);
+  const maxAgeSeconds = options.maxAge;
+  if (maxAgeSeconds !== undefined) requirePositive(maxAgeSeconds, 'maxAge');
+  const maxAge = maxAgeSeconds ?? DEFAULT_MAX_AGE_SECONDS;
+  const maxCookieBytes = checks.number('maxCookieBytes', options.maxCookieBytes, {
+    min: 1,
+    integer: true,
+  });
+  const idleTimeoutMs = options.idleTimeoutMs;
+  if (idleTimeoutMs !== undefined) requirePositive(idleTimeoutMs, 'idleTimeoutMs');
+  const rememberMaxAge = options.rememberMaxAge;
+  if (rememberMaxAge !== undefined) {
+    requirePositive(rememberMaxAge, 'rememberMaxAge');
+    if (rememberMaxAge < maxAge) {
+      throw new TypeError("session-plugin: 'rememberMaxAge' must be at least 'maxAge'.");
     }
   }
 
-  const cookie = options.cookie ?? {};
-  if (
-    cookie.secure !== undefined &&
-    typeof cookie.secure !== 'boolean' &&
-    cookie.secure !== 'auto'
-  ) {
-    throw new TypeError("SessionPlugin option 'cookie.secure' must be a boolean or 'auto'.");
-  }
-  if (cookie.secure === 'auto' && cookie.sameSite === 'none') {
+  const cookie = checks.object('cookie', options.cookie) ?? {};
+  const cookieSecure = resolveCookieSecure(cookie.secure);
+  const cookieSameSite =
+    checks.oneOf('cookie.sameSite', cookie.sameSite, ['strict', 'lax', 'none']) ?? 'lax';
+  if (cookieSecure === 'auto' && cookieSameSite === 'none') {
     throw new TypeError(
       "SessionPlugin options 'cookie.secure' and 'cookie.sameSite' conflict: 'auto' cannot use 'none'.",
     );
   }
 
-  if (options.storeCommit !== undefined) {
-    requireStore(options, 'storeCommit');
-    if (options.storeCommit !== 'changes' && options.storeCommit !== 'snapshot') {
-      throw new TypeError("SessionPlugin option 'storeCommit' must be 'changes' or 'snapshot'.");
-    }
-  }
-  if (options.restoreRevocationCheck !== undefined) {
-    requireStore(options, 'restoreRevocationCheck');
-    if (typeof options.restoreRevocationCheck !== 'boolean') {
-      throw new TypeError("SessionPlugin option 'restoreRevocationCheck' must be a boolean.");
-    }
-  }
-
-  // Built in two steps because exactOptionalPropertyTypes forbids assigning
-  // `undefined` to an optional property — the optional keys are spread in only
-  // when they have a value.
-  const base = {
-    mode: options.mode ?? 'encrypt',
-    cookieName: cookie.name ?? DEFAULT_COOKIE_NAME,
-    cookiePath: cookie.path ?? '/',
-    cookieSameSite: cookie.sameSite ?? 'lax',
-    cookieSecure: cookie.secure ?? true,
-    cookieHttpOnly: cookie.httpOnly ?? true,
-    maxAgeSeconds,
-    maxAgeMs: maxAgeSeconds * 1000,
-    longestLifetimeMs: (options.rememberMaxAge ?? maxAgeSeconds) * 1000,
-    rolling: options.rolling ?? false,
-    maxCookieBytes,
-    tenantBinding: options.tenantBinding ?? true,
-    storeCommit: options.storeCommit ?? 'changes',
-    restoreRevocationCheck: options.restoreRevocationCheck ?? false,
-  } as const;
+  const storeCommit = storeCommitChecks.oneOf('storeCommit', options.storeCommit, [
+    'changes',
+    'snapshot',
+  ]);
+  const restoreRevocationCheck = restoreRevocationChecks.boolean(
+    'restoreRevocationCheck',
+    options.restoreRevocationCheck,
+  );
+  if (storeCommit !== undefined) requireStore(options, 'storeCommit');
+  if (restoreRevocationCheck !== undefined) requireStore(options, 'restoreRevocationCheck');
+  const cookieDomain = checks.text('cookie.domain', cookie.domain);
 
   return {
-    ...base,
-    ...(cookie.domain === undefined ? {} : { cookieDomain: cookie.domain }),
-    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
-    ...(options.rememberMaxAge === undefined
-      ? {}
-      : { rememberMaxAgeMs: options.rememberMaxAge * 1000 }),
+    mode: checks.oneOf('mode', options.mode, ['encrypt', 'sign']) ?? 'encrypt',
+    cookieName: checks.text('cookie.name', cookie.name) ?? DEFAULT_COOKIE_NAME,
+    cookiePath: checks.path('cookie.path', cookie.path) ?? '/',
+    cookieSameSite,
+    cookieSecure,
+    cookieHttpOnly: checks.boolean('cookie.httpOnly', cookie.httpOnly) ?? true,
+    maxAgeSeconds: maxAge,
+    maxAgeMs: maxAge * 1000,
+    longestLifetimeMs: (rememberMaxAge ?? maxAge) * 1000,
+    rolling: checks.boolean('rolling', options.rolling) ?? false,
+    maxCookieBytes: maxCookieBytes ?? DEFAULT_MAX_COOKIE_BYTES,
+    tenantBinding: checks.boolean('tenantBinding', options.tenantBinding) ?? true,
+    storeCommit: storeCommit ?? 'changes',
+    restoreRevocationCheck: restoreRevocationCheck ?? false,
+    ...(cookieDomain === undefined ? {} : { cookieDomain }),
+    ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
+    ...(rememberMaxAge === undefined ? {} : { rememberMaxAgeMs: rememberMaxAge * 1000 }),
   };
+}
+
+/** Reads configuration supplied directly to SessionService. @since 0.15.0 */
+export function checkResolvedSessionConfig(config: ResolvedSessionConfig): ResolvedSessionConfig {
+  const read = checks.required;
+  const checked = read.object('config', config);
+  const cookieSecure = resolveCookieSecure(checked.cookieSecure, 'cookieSecure');
+  const cookieSameSite = read.oneOf('cookieSameSite', checked.cookieSameSite, [
+    'strict',
+    'lax',
+    'none',
+  ]);
+  if (cookieSecure === 'auto' && cookieSameSite === 'none') {
+    throw new TypeError(
+      "session-plugin: 'cookieSecure' can be 'auto' with 'cookieSameSite' set to 'strict' or 'lax'.",
+    );
+  }
+  const cookieDomain = checks.text('cookieDomain', checked.cookieDomain);
+  const idleTimeoutMs = checks.number('idleTimeoutMs', checked.idleTimeoutMs, {
+    min: Number.MIN_VALUE,
+  });
+  const rememberMaxAgeMs = checks.number('rememberMaxAgeMs', checked.rememberMaxAgeMs, {
+    min: Number.MIN_VALUE,
+  });
+  const positive = { min: Number.MIN_VALUE };
+  return {
+    mode: read.oneOf('mode', checked.mode, ['encrypt', 'sign']),
+    cookieName: read.text('cookieName', checked.cookieName),
+    cookiePath: read.path('cookiePath', checked.cookiePath),
+    cookieSameSite,
+    cookieSecure,
+    cookieHttpOnly: read.boolean('cookieHttpOnly', checked.cookieHttpOnly),
+    maxAgeSeconds: read.number('maxAgeSeconds', checked.maxAgeSeconds, positive),
+    maxAgeMs: read.number('maxAgeMs', checked.maxAgeMs, positive),
+    longestLifetimeMs: read.number('longestLifetimeMs', checked.longestLifetimeMs, positive),
+    rolling: read.boolean('rolling', checked.rolling),
+    maxCookieBytes: read.number('maxCookieBytes', checked.maxCookieBytes, {
+      min: 1,
+      integer: true,
+    }),
+    tenantBinding: read.boolean('tenantBinding', checked.tenantBinding),
+    storeCommit: read.oneOf('storeCommit', checked.storeCommit, ['changes', 'snapshot']),
+    restoreRevocationCheck: read.boolean('restoreRevocationCheck', checked.restoreRevocationCheck),
+    ...(cookieDomain === undefined ? {} : { cookieDomain }),
+    ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
+    ...(rememberMaxAgeMs === undefined ? {} : { rememberMaxAgeMs }),
+  };
+}
+
+function resolveCookieSecure(value: unknown, name = 'cookie.secure'): boolean | 'auto' {
+  if (value === 'auto') return value;
+  if (value === undefined || typeof value === 'boolean') return value ?? true;
+  throw new TypeError(`SessionPlugin option '${name}' must be a boolean or 'auto'.`);
 }
 
 /** Fully-defaulted form-CSRF configuration. */
@@ -339,6 +393,8 @@ export interface ResolvedCsrfConfig {
   readonly headerName: string;
   readonly ignoreMethods: ReadonlySet<string>;
   readonly exemptBearer: boolean;
+  /** Paths exempt from verification. @since 0.15.0 */
+  readonly exclude?: CsrfFormOptions['exclude'];
 }
 
 /**
@@ -349,25 +405,17 @@ export interface ResolvedCsrfConfig {
  * @since 0.2.0
  */
 export function resolveCsrfConfig(options: CsrfFormOptions = {}): ResolvedCsrfConfig {
-  const methods = options.ignoreMethods ?? DEFAULT_IGNORE_METHODS;
+  const checked = checks.required.object('csrf', options);
+  const methods =
+    checks.textList('csrf.ignoreMethods', checked.ignoreMethods) ?? DEFAULT_IGNORE_METHODS;
+  const exclude = checks.pathPatterns('csrf.exclude', checked.exclude);
   return {
-    fieldName: options.fieldName ?? DEFAULT_CSRF_FIELD,
-    headerName: options.headerName ?? DEFAULT_CSRF_HEADER,
+    fieldName: checks.text('csrf.fieldName', checked.fieldName) ?? DEFAULT_CSRF_FIELD,
+    headerName: checks.text('csrf.headerName', checked.headerName) ?? DEFAULT_CSRF_HEADER,
     ignoreMethods: new Set(methods.map((m) => m.toUpperCase())),
-    exemptBearer: resolveExemptBearer(options.exemptBearer),
+    exemptBearer: csrfExemptBearer.boolean('csrf.exemptBearer', checked.exemptBearer) ?? true,
+    ...(exclude === undefined ? {} : { exclude }),
   };
-}
-
-/**
- * Resolves `csrf.exemptBearer`, refusing a non-boolean so a value such as
- * `'false'` from an untyped config cannot silently leave the exemption on.
- */
-function resolveExemptBearer(value: unknown): boolean {
-  if (value === undefined) return true;
-  if (typeof value !== 'boolean') {
-    throw new TypeError("SessionPlugin option 'csrf.exemptBearer' must be a boolean.");
-  }
-  return value;
 }
 
 /** Rejects a store-strategy option set without a store. */
@@ -382,6 +430,6 @@ function requireStore(options: SessionPluginOptions, name: string): void {
 /** Rejects a non-positive or non-finite numeric option at configuration time. */
 function requirePositive(value: number, name: string): void {
   if (!Number.isFinite(value) || value <= 0) {
-    throw new TypeError(`SessionPlugin option '${name}' must be a positive number, got ${value}.`);
+    throw new TypeError(`SessionPlugin option '${name}' must be a positive finite number.`);
   }
 }

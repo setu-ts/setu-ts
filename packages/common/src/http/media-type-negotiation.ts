@@ -9,9 +9,12 @@
  *
  * @module
  */
+import { optionChecks } from '../checks.ts';
 import type { HandlerResult, IRequestContext, IResponse, RouteHandler } from '../http.ts';
 import { ERROR_TYPE_BASE } from '../errors/problem-types.ts';
 import { withHttpStatusHint } from '../errors/status-hint.ts';
+
+const checks = optionChecks('common');
 
 /**
  * One parsed entry of an `Accept` header.
@@ -179,7 +182,7 @@ export function negotiateMediaType(
   const ranges = parseAcceptHeader(accept);
   let chosen: string | undefined;
   let chosenQ = 0;
-  for (const candidate of offered) {
+  for (const candidate of checks.required.textList('offered', offered)) {
     const parts = splitMediaType(candidate);
     if (parts === undefined) continue;
     const q = qualityOf(ranges, parts.type, parts.subtype);
@@ -231,10 +234,11 @@ export function acceptsMediaType(
   type: string,
   options: AcceptsMediaTypeOptions = {},
 ): boolean {
+  const explicit = checks.boolean('explicit', options.explicit);
   const offered = splitMediaType(type);
   if (offered === undefined) return false;
   const ranges = parseAcceptHeader(accept);
-  if (options.explicit === true) {
+  if (explicit === true) {
     return ranges.some(
       (range) => range.q > 0 && range.type === offered.type && range.subtype === offered.subtype,
     );
@@ -349,6 +353,10 @@ export function respondByAccept(
   handlers: Readonly<Record<string, RouteHandler>>,
   options: RespondByAcceptOptions = {},
 ): HandlerResult | Promise<HandlerResult> {
+  const onUnacceptable = checks.oneOf('onUnacceptable', options.onUnacceptable, [
+    'first',
+    'refuse',
+  ]);
   const offered = Object.keys(handlers);
   if (offered.length === 0) {
     throw new TypeError('respondByAccept requires at least one offered media type.');
@@ -358,7 +366,7 @@ export function respondByAccept(
   if (chosen !== undefined) {
     return handlers[chosen]!(ctx);
   }
-  if (options.onUnacceptable === 'refuse') {
+  if (onUnacceptable === 'refuse') {
     throw new NotAcceptableError(offered);
   }
   return handlers[offered[0]!]!(ctx);

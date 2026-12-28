@@ -12,6 +12,57 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Pass options of the documented type, not `process.env` text or `null`
+
+**Who:** apps that pass environment text or `null` as an option, or a CORS `origin` that holds `*`
+or `,`.
+
+- Convert environment text to a number or a boolean.
+- Leave out an option you don't use instead of passing `null`.
+- With `config-plugin`, use `z.coerce.number()` and `z.stringbool()` in the schema.
+- For CORS, list each origin in full, or pass a matcher function.
+
+```typescript
+// Before
+const smtp = { port: process.env.SMTP_PORT, secure: process.env.SMTP_SECURE };
+// After
+const smtp = {
+  port: Number(process.env.SMTP_PORT ?? 587),
+  secure: process.env.SMTP_SECURE === 'true',
+};
+```
+
+### Give a route its complete `middleware` list when you register it
+
+**Who:** applications that add to a route's `middleware` list, or to a list of its
+`middlewareGroups`, after registering the route.
+
+The router copies the lists at registration, so a function added later does not run. Build the list
+first, then register the route.
+
+### Set the health `endpoints` you do not want to `undefined`
+
+**Who:** applications whose `HealthPlugin({ endpoints })` leaves out any of `health`, `live` and
+`ready`, `endpoints: {}` included.
+
+The paths you leave out are now served at their defaults. To serve only `/live`, write
+`endpoints: { health: undefined, live: '/live', ready: undefined }`. Set all three to `undefined` to
+serve none.
+
+### Read an auth or session store error from `cause`
+
+**Who:** applications with their own session, TOTP, refresh-token, passkey, quota or rate-limit
+store, `IAccessTokenRevocationStore.revoke`, `AccountDirectory`, `local.verify`, quota `limit`,
+`rateLimitMiddleware`'s `keyGenerator`, passkey `userName`, or `resolvePrincipal` and session-stamp
+reader in `RefreshTokenService` and the account flows; and alerts on a masked `500` or the driver's
+error class.
+
+With `errorHandler`, expect `503` when it is known that nothing was sent, such as a refused
+connection, and `504` for any other lost connection or timeout, because the call may have been
+applied. The driver's `code` and `name` are on `error.cause`; in the `errorHandler` log line the
+driver's class moves from `cause.name` to `cause.cause.name`. An error that carries its own HTTP
+status, or that is not recognised as an outage, is unchanged.
+
 ### Close the Redis clients you pass as `client`
 
 **Who:** applications that pass their own Redis client to `QueuePlugin`, the scheduler's
@@ -62,11 +113,19 @@ connection you pass in: when it is lost, restart the application.
 ### Give every subscription its own `queue`
 
 **Who:** applications that subscribe two topics with one `queue`, subscribe one topic twice without
-`queue` and `fanOut`, or pass an empty `queue`.
+`queue` and `fanOut`, or pass a blank `queue`.
 
 These are now refused, with `QueueTopicConflictError`, `SharedDefaultQueueError` and `TypeError`.
 Use one queue per topic, and leave `queue` out for the default. For two subscribers of one topic,
 give each its own `queue`, or pass `fanOut: true` to give each every message.
+
+### Call `subscribe` while the application starts
+
+**Who:** applications that call `subscribe`, `subscribeBatch` or `respond` while they stop, such as
+from an `onStopping` hook.
+
+These calls now reject on every broker of `MessagingPlugin`. Subscribe while the application starts.
+A running handler's `request` still gets its reply.
 
 ### Subscribe with `messaging-plugin` before you publish to a new group
 
@@ -86,6 +145,30 @@ Create the topic `<topic>.dead.<group>` for each Kafka subscription, or add the 
 [brokers guide](./messaging-brokers.md#kafka-failures) gives the exact names. Without them, a
 message whose attempts are used up holds its Kafka partition, or is retried on NATS.
 `consumerRetry: false` keeps no copy.
+
+### Read the renamed Redis dead-letter streams (`._64ead.`)
+
+**Who:** applications on Redis Streams whose `queue` or `defaultQueue` has `dead` or `_64ead`
+between dots, or at the start before a dot, such as `a.dead.b` or `dead.b`.
+
+Failed messages now go to `<topic>.dead.a._64ead.b` instead of `<topic>.dead.a.dead.b`. Read the new
+stream, and handle what the old one still holds. A part `_64ead` in the same place gets one more
+`_`. Every other name keeps its stream, also one that ends in `.dead`.
+
+### Begin NATS topics on a `work-queue` stream with a fixed part
+
+**Who:** applications that subscribe to a topic such as `*.eu` or `>` on a stream with work-queue
+retention.
+
+Such a subscription is now refused with a `TypeError`. Begin the topic with a fixed part, as in
+`orders.*.eu`, or use a stream with limits retention.
+
+### Use well-formed text for `queue` and `defaultQueue`
+
+**Who:** applications that build these names from cut or random text.
+
+A name with half of a surrogate pair is now refused with a `TypeError`. Use another name, or call
+`toWellFormed()` on it.
 
 ### Set `concurrency` to 1 for handlers that need order
 
@@ -146,6 +229,25 @@ TTL until you delete them. `prefix: ''` keeps the old keys, but `clear()` then r
   a response of `cacheMiddleware`, only after the commit. A cache class of your own in front of it
   must pass on `setNow`.
 - Without a TTL an entry never expires. Set `defaultTtl` to change that.
+
+### Sign out with `destroy()` or `clear()`
+
+**Who:** applications with `SessionPlugin({ store })` that sign out with `session.delete('user')`.
+
+Deleting the last key keeps the session in the store, empty, and is no sign-out. To sign out, call
+`destroy()`, or `clear()` without setting a key after it. `@setu-ts/auth-plugin` already does.
+
+### Keep `regenerate()` sessions in a store that does not evict them
+
+**Who:** applications with `SessionPlugin({ store })` that set `storeCommit: 'snapshot'`, or call
+`regenerate()` or `setPersistence()`, directly or through `@setu-ts/auth-plugin` sign-in.
+
+A request no longer writes back a session whose row is gone; the visitor is signed out. The
+exception is a request that calls `regenerate()` or `setPersistence()` itself after another one has
+already moved the session to a new id, when no sign-out there is seen. If another request called
+`regenerate()` and its handler then threw, a second `regenerate()` is refused too, and the visitor
+signs in again. Use Redis with `noeviction`, or a dedicated instance, so that no row disappears
+early.
 
 ### `where` values are plain values
 
@@ -386,6 +488,24 @@ field of a client extension, is refused with `UnknownPayloadFieldError` (400), u
 models show no `fields`. Read related rows through their own repository, or with your Prisma client.
 Leave `select` out to get the computed fields.
 
+### Name only columns of the table on D1 and in the memory adapter's `findPage`
+
+**Who:** applications that pass field names from a request, or misspelled ones, to a repository.
+
+A name that is no column is refused with `UnknownPayloadFieldError` (400): on D1 in `select`,
+`orderBy`, `where`, `filter` and a write condition, and in the memory adapter's `findPage` in
+`select` and `orderBy`. Correct the name, or check it against your own list first.
+
+### Keep JSON for Prisma within 1,000 levels, and `$type` out of `toJSON()` answers
+
+**Who:** applications that write JSON or class instances through Prisma.
+
+A field that nests more than 1,000 objects and lists is refused with `InvalidFieldValueError` (400),
+and so are an answer of `toJSON()` that holds an object with text in a `$type` key, a plain object
+whose `$type` is empty text, and an object with a `toStringTag` of `[object Decimal]` that holds no
+finite decimal. Store deeper data as text, and pass a plain object in place of the `toJSON()`: its
+`$type` key is stored as it is.
+
 ### Query options of `IRepository` are checked against the entity type
 
 **Who:** applications that call `getRepository` with an entity type and query by a field that type
@@ -442,7 +562,7 @@ getRepository<Entity, Id extends EntityKey = string, Create = Partial<Entity>>(
 **Who:** code that reads a `CursorValue` from `decodeCursor` and handles only `string`, `number` and
 `Date`.
 
-`CursorValue` also covers `null`, `CursorExactTime` (`{ t: 'X', v }`) and `CursorMissing`
+`CursorValue` also covers `boolean`, `null`, `CursorExactTime` (`{ t: 'X', v }`) and `CursorMissing`
 (`{ t: 'U' }`). Handle them with `keysetAfter`, or refuse them by name: `keysetPredicate` refuses
 them with `InvalidCursorError`.
 
@@ -459,7 +579,7 @@ function render(value: CursorValue): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number') return String(value);
   if (value instanceof Date) return value.toISOString();
-  if (value === null) return 'null';
+  if (value === null || typeof value === 'boolean') return String(value);
   return value.t === 'X' ? value.v : '';
 }
 ```
@@ -1168,6 +1288,126 @@ command exits with an error or cannot start. It also stops every service when it
 even under `nohup`: to keep a run going without a terminal, use a terminal multiplexer such as
 `tmux`. In watch mode a command can outlive a crash and wait for an edit, as `tsx watch` does; the
 runner does not see that crash.
+
+### Add `keyPrefix` to the scheduler's distributed lock
+
+**Who:** applications that set `distributedLock` with `storage: 'redis'` (`scheduler-plugin`).
+
+- Add `keyPrefix`, one per application and the same on all its replicas. `SchedulerPlugin(...)`
+  refuses the options without it, `enabled: false` included.
+- The lock keys moved under it (`<keyPrefix>scheduler:run:<job>` and friends). Widen a Redis user
+  limited to `scheduler:*`; during a rolling update old and new keys do not meet, so a firing can
+  run twice. Stop the old replicas first when that hurts.
+
+### Handle the `delay()`, `resume()` and `getNextRun` rejections
+
+**Who:** callers of `getNextRun`, and callers of `delay()` or `resume()` with the shared lock
+(`scheduler-plugin`).
+
+- `delay()` and `resume()` reject with `SchedulerLockUnavailableError` while the lock does not
+  answer; a `delay` declared in `jobs` or with `@Delay` stops the start. Catch the rejection and
+  call again.
+- `getNextRun` rejects while a `delay` job runs; for a running `every` or `cron` job it answers the
+  run after the present one.
+
+### Pass plain `data` to scheduled jobs
+
+**Who:** scheduler users who keep state in `job.data`, or pass class instances or functions as
+`data` (`scheduler-plugin`).
+
+- Each attempt receives a copy of `data`; keep mutable state outside it.
+- `data` must survive `structuredClone`: class instances lose their methods, and a function in it
+  rejects the registration.
+
+### Give each recurring schedule its own `id`
+
+**Who:** applications that call `addRecurring` more than once for one job name, or call it on
+RabbitMQ or SQS (`queue-plugin`).
+
+- On RabbitMQ and SQS `addRecurring` rejects with `RecurringNotSupportedError`; schedule with the
+  scheduler plugin and `queue.add()` instead.
+- One schedule is stored per `id`, which defaults to the job name. In one process a second call
+  without `id` and with other cron or data is refused; across processes the later call replaces the
+  first. Give concurrent schedules their own `id`.
+
+### Register `addRecurring` schedules again and delete the old Redis keys
+
+**Who:** applications with recurring jobs on the `redis` queue adapter (`queue-plugin`).
+
+- Schedules stored by earlier versions are not read: call `addRecurring` for each at startup, and
+  add again the ones your code created at run time. Until every replica is upgraded, an occurrence
+  can run twice.
+- One warning at the start names the old keys: `<prefix>recurring:due` can be deleted;
+  `<prefix>recurring:jobs` only when no job is named `recurring`.
+
+### Register one processor per job name (`DuplicateProcessorError`)
+
+**Who:** applications that register two processors for one queue job name — two `process()` calls,
+two `processors` entries or two `@Processor` methods — on the queue or Cloudflare Queues, and test
+doubles of the queue (`queue-plugin`).
+
+The second registration throws `DuplicateProcessorError` and the first stands; two declared
+processors for one name stop the start. Keep one registration per name.
+
+### Set `keyPrefix` or `prefix` on a named queue
+
+**Who:** applications that register `QueuePlugin({ name })` without `keyPrefix` (Redis) or `prefix`
+(RabbitMQ) (`queue-plugin`).
+
+A named queue now derives its own place: `queue@<name>:` in Redis, `he.queue@<name>:` on RabbitMQ.
+Waiting jobs stay behind, a producer and a worker that name the queue differently no longer meet,
+and RabbitMQ permissions tied to the old names no longer fit. To keep the old place, set
+`keyPrefix: 'queue:'` or `prefix: 'he.queue'`; otherwise drain the old queue first.
+
+### Keep `maxAttempts` within 1,000,000
+
+**Who:** applications that pass a very large `maxAttempts` or `defaultMaxAttempts` (`queue-plugin`).
+
+A whole number from 1 to 1000000 is accepted; more is refused with a `RangeError` at the call. Lower
+the number.
+
+### Expect attempts to be spent (`QueueShutdownError` and lost RabbitMQ deliveries)
+
+**Who:** code that threw `QueueShutdownError` itself to requeue a job, and RabbitMQ applications
+that lose a worker or its connection (`queue-plugin`).
+
+- A self-thrown `QueueShutdownError` now spends an attempt; throw a normal error and set
+  `maxAttempts` instead.
+- A lost RabbitMQ delivery spends an attempt too: with `maxAttempts: 1` the job is dead-lettered
+  with `onFailed` and does not run again. Raise `maxAttempts` where a second run is safe; `onFailed`
+  can run twice after a refused dead letter and reconnect.
+
+### Prepare RabbitMQ for the shared `QueuePlugin` delay queues
+
+**Who:** applications that delay or retry jobs on RabbitMQ (`queue-plugin`).
+
+- Every worker declares the `<prefix>.delay.*` exchanges and queues before its first poll, also when
+  nothing is delayed: give the user configure, write and read rights on `<prefix>.*`, and write on
+  `amq.default`. RabbitMQ must be 3.10 or later, with its `stream_queue` feature flag enabled.
+- Delays move in 100 ms steps; more than about 310 days refuses `add()` with a `RangeError`. A job
+  name keeps at most 199 bytes, with `%`, `.`, `*` and `#` counting three.
+- Delete the old `<prefix>.<name>.delay` queues once they are empty.
+
+### Read queue state through `getJob`
+
+**Who:** code and dashboards that read the queue's Redis keys directly, or `getJob().attempts`
+between two attempts (`queue-plugin`, `scheduler-plugin`).
+
+- The keys have other names: `<name>:dead:jobs` is `<name>:dead-jobs`, `recurring:*` is
+  `schedules*`, and the scheduler lock's keys moved under `keyPrefix`. Read jobs with `getJob` and
+  schedules with `listRecurring` instead of the keys.
+- Between two attempts `getJob()` reports the attempts started, one less than before; adjust
+  comparisons.
+
+### Add `removeRecurring`, `listRecurring` and `signal` to your own implementations
+
+**Who:** own `IQueue` classes and test doubles, tests that build a `ScheduledJob` by hand, and own
+RabbitMQ connection wrappers (`queue-plugin`, `common`).
+
+- `IQueue` requires `removeRecurring(id)` and `listRecurring()`; implement both.
+- `ScheduledJob` requires `signal`, the attempt's `AbortSignal`.
+- The channels of an injected RabbitMQ connection must also provide `assertExchange`, `bindQueue`,
+  `bindExchange`, `checkQueue`, `nack` and `on`; a missing one is refused when the adapter connects.
 
 ## 0.14.1
 
@@ -2585,8 +2825,9 @@ below 10 (or 125) if it must run first.
 
 **Who:** applications on the session store strategy (`@setu-ts/session-plugin`).
 
-- A commit writes this request's changes onto the current row, and a commit whose row is gone is
-  refused; set `storeCommit: 'snapshot'` to keep writing the whole payload.
+- A commit writes this request's changes onto the current row; set `storeCommit: 'snapshot'` to keep
+  writing the whole payload. A commit whose row is gone is refused (with `'snapshot'`, and for
+  `regenerate()`, [since 0.15.0](#keep-regenerate-sessions-in-a-store-that-does-not-evict-them)).
 - A sign-out or regeneration writes a `revoked:<id>` or `superseded:<id>` marker beside the session
   rows, so a custom `ISessionStore` sees those ids; a commit finding its session revoked is refused
   and sends no cookie.

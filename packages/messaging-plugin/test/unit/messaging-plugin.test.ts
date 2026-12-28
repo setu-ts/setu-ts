@@ -424,13 +424,9 @@ describe('MessagingPlugin', () => {
     expect(typeof broker.disconnect).toBe('function');
   });
 
-  it('unknown broker type throws error', async () => {
-    const { ctx } = createFakeContext();
-    const plugin = MessagingPlugin({
-      broker: 'unknown-broker-type' as unknown as 'memory' | 'redis-streams',
-    });
-
-    await expect(plugin.register(ctx)).rejects.toThrow('Unknown broker type: unknown-broker-type');
+  it('an unknown broker type is refused at once', () => {
+    const broker = 'unknown-broker-type' as unknown as 'memory' | 'redis-streams';
+    expect(() => MessagingPlugin({ broker })).toThrow("'broker' must be one of 'memory'");
   });
 
   it('health indicator registered for default instance', async () => {
@@ -978,17 +974,6 @@ describe('MessagingPlugin', () => {
   });
 
   // P7: unknown broker type throws error
-  it('unknown broker type throws error', async () => {
-    const { ctx } = createFakeContext();
-
-    const plugin = MessagingPlugin({
-      broker: 'unknown-broker' as unknown as
-        'memory' | 'redis-streams' | 'rabbitmq' | 'nats' | 'kafka',
-    });
-
-    await expect(plugin.register(ctx)).rejects.toThrow('Unknown broker type: unknown-broker');
-  });
-
   // P8: nats broker with all options and logger
   it('nats broker with all options and logger', async () => {
     const fakeClient = new FakeNatsConnection();

@@ -8,6 +8,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — common, kernel, runtime, sdk and most plugins** (#669) — An option of the wrong type,
+  such as `process.env` text, or out of range is refused with an error that names it
+  ([upgrade step](docs/upgrading.md#pass-options-of-the-documented-type-not-processenv-text-or-null)).
+- **BREAKING — kernel** (#669) — A route keeps the `middleware` and `middlewareGroups` lists it was
+  registered with
+  ([upgrade step](docs/upgrading.md#give-a-route-its-complete-middleware-list-when-you-register-it)).
+- **BREAKING — health-plugin** (#669) — `endpoints` keeps the default path of every member you leave
+  out ([upgrade step](docs/upgrading.md#set-the-health-endpoints-you-do-not-want-to-undefined)).
+- **BREAKING — auth-plugin** (#667) — With `errorHandler`, a connection failure in your own
+  refresh-token, passkey, quota or rate-limit store, `IAccessTokenRevocationStore.revoke`,
+  `AccountDirectory`, or a callback the upgrade step lists answers `503` when it is known that
+  nothing was sent and `504` when the call may have been applied, instead of `500`
+  ([upgrade step](docs/upgrading.md#read-an-auth-or-session-store-error-from-cause)).
+- **BREAKING — auth, session** (#667) — With `errorHandler`, a connection failure in your own
+  `ISessionStore` or `ITotpStore` answers `503` when it is known that nothing was sent and `504`
+  when the call may have been applied, instead of `500`. This covers every request with a stored
+  session ([upgrade step](docs/upgrading.md#read-an-auth-or-session-store-error-from-cause)).
 - **BREAKING — queue, scheduler, realtime-backplane, cache, messaging** (#663) — A Redis client you
   pass in stays open when the application stops; the plugins close only the clients they create
   ([upgrade step](docs/upgrading.md#close-the-redis-clients-you-pass-as-client)).
@@ -23,7 +40,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#pass-the-unit-of-work-to-outboxwrite-and-auditlog)).
 - **BREAKING — messaging-plugin** (#663) — One `queue` serves one topic (`QueueTopicConflictError`),
   one `subscribe` per topic may leave out both `queue` and `fanOut` (`SharedDefaultQueueError`), and
-  an empty `queue` is refused, on every broker
+  a blank `queue` is refused, on every broker
   ([upgrade step](docs/upgrading.md#give-every-subscription-its-own-queue)).
 - **BREAKING — messaging-plugin** (#663) — A new consumer group starts at the messages published
   after it, on Redis Streams and NATS (except a work-queue stream) as on Kafka
@@ -62,6 +79,52 @@ All notable changes to this project are documented here. The format follows
   waited for it, unless the first caller was cancelled, `get` no longer returns an entry past its
   TTL, and what a database transaction stores is written after the commit
   ([upgrade step](docs/upgrading.md#check-code-that-relies-on-getorset-and-transactions)).
+- **BREAKING — scheduler-plugin** (#669) — `distributedLock` with `storage: 'redis'` requires
+  `keyPrefix`, and the lock keys moved under it, so during a rolling update a firing can run twice;
+  a Redis user limited to `scheduler:*` is refused
+  ([upgrade step](docs/upgrading.md#add-keyprefix-to-the-schedulers-distributed-lock)).
+- **BREAKING — scheduler-plugin** (#669) — With the shared lock, `delay()` and `resume()` reject
+  with `SchedulerLockUnavailableError` when the lock does not answer, and a declared `delay` job
+  then stops the start; `getNextRun` rejects while a `delay` job runs
+  ([upgrade step](docs/upgrading.md#handle-the-delay-resume-and-getnextrun-rejections)).
+- **BREAKING — scheduler-plugin** (#669) — `data` is copied for each attempt: a handler cannot keep
+  state in `job.data`, class instances lose their methods, and data with a function is refused at
+  registration ([upgrade step](docs/upgrading.md#pass-plain-data-to-scheduled-jobs)).
+- **BREAKING — queue-plugin** (#669) — `addRecurring` on RabbitMQ and SQS rejects with
+  `RecurringNotSupportedError`; schedule with the scheduler plugin and `queue.add()`
+  ([upgrade step](docs/upgrading.md#give-each-recurring-schedule-its-own-id)).
+- **BREAKING — queue-plugin** (#669) — `addRecurring` stores one schedule per `id`, which defaults
+  to the job name. In one process a second call without `id` and with other cron or data is refused;
+  across processes the later call replaces the first
+  ([upgrade step](docs/upgrading.md#give-each-recurring-schedule-its-own-id)).
+- **BREAKING — queue-plugin** (#669) — Redis recurring schedules live under new keys, so schedules
+  stored by earlier versions are not read and an occurrence can run twice during a rolling update
+  ([upgrade step](docs/upgrading.md#register-addrecurring-schedules-again-and-delete-the-old-redis-keys)).
+- **BREAKING — queue-plugin, cloudflare-plugin** (#669) — One job name holds one processor: a second
+  `process()` throws `DuplicateProcessorError`, and two declared processors stop the start
+  ([upgrade step](docs/upgrading.md#register-one-processor-per-job-name-duplicateprocessorerror)).
+- **BREAKING — queue-plugin** (#669) — A queue registered with a `name`, without `keyPrefix` (Redis)
+  or `prefix` (RabbitMQ), uses its own keys or queue names (`queue@<name>:`, `he.queue@<name>:`), so
+  waiting jobs stay behind
+  ([upgrade step](docs/upgrading.md#set-keyprefix-or-prefix-on-a-named-queue)).
+- **BREAKING — queue-plugin** (#669) — `maxAttempts` and `defaultMaxAttempts` above 1000000 are
+  refused with a `RangeError` ([upgrade step](docs/upgrading.md#keep-maxattempts-within-1000000)).
+- **BREAKING — queue-plugin** (#669) — A `QueueShutdownError` a processor throws itself is a normal
+  failure and spends an attempt; so does a lost RabbitMQ delivery, which with `maxAttempts: 1`
+  dead-letters the job with `onFailed`
+  ([upgrade step](docs/upgrading.md#expect-attempts-to-be-spent-queueshutdownerror-and-lost-rabbitmq-deliveries)).
+- **BREAKING — queue-plugin** (#669) — RabbitMQ delays wait in shared `<prefix>.delay.*` exchanges,
+  which workers must be allowed to create; delays move in 100 ms steps, over about 310 days is a
+  `RangeError`, and a job name keeps at most 199 bytes
+  ([upgrade step](docs/upgrading.md#prepare-rabbitmq-for-the-shared-queueplugin-delay-queues)).
+- **BREAKING — queue-plugin, scheduler-plugin** (#669) — The queue's and lock's Redis keys have
+  other names (`dead:jobs` is `dead-jobs`, `recurring:*` is `schedules*`); read jobs with `getJob`
+  and schedules with `listRecurring`, and expect one less `attempts` between attempts
+  ([upgrade step](docs/upgrading.md#read-queue-state-through-getjob)).
+- **BREAKING — queue-plugin, common, scheduler-plugin** (#669) — `IQueue` requires `removeRecurring`
+  and `listRecurring`, `ScheduledJob` requires `signal`, and an injected RabbitMQ connection must
+  provide the new channel methods
+  ([upgrade step](docs/upgrading.md#add-removerecurring-listrecurring-and-signal-to-your-own-implementations)).
 - **BREAKING — database-plugin** (#661) — `where` refuses `undefined`, `NaN`, infinite numbers,
   invalid dates, arrays, plain objects, Maps, Sets, promises and instances with a field that begins
   with `$`, with `InvalidQueryError` (400); Prisma also refuses an instance it cannot send as one
@@ -128,6 +191,17 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — common** (#661) — `CursorValue` also covers `null`, an exact time and a missing
   field; `keysetPredicate` refuses those with `InvalidCursorError`
   ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
+- **BREAKING — common** (#667) — `CursorValue` also covers `boolean`, for sort fields only;
+  `keysetPredicate` refuses it with `InvalidCursorError`
+  ([upgrade step](docs/upgrading.md#read-the-new-members-of-cursorvalue)).
+- **BREAKING — cloudflare-plugin, database-plugin** (#667) — A field name that is no column answers
+  `UnknownPayloadFieldError` (400) in D1 reads and write conditions and in the memory adapter's
+  `findPage`
+  ([upgrade step](docs/upgrading.md#name-only-columns-of-the-table-on-d1-and-in-the-memory-adapters-findpage)).
+- **BREAKING — database-plugin** (#667) — A Prisma write refuses data nested more than 1,000 levels,
+  a `$type` key in an answer of `toJSON()` or with empty text, and an object tagged as a decimal
+  that holds none, with `InvalidFieldValueError` (400)
+  ([upgrade step](docs/upgrading.md#keep-json-for-prisma-within-1000-levels-and-type-out-of-tojson-answers)).
 - **BREAKING — react-router-plugin** (#660) — The default `loadRequestHandler` refuses a
   `serverBuild` object or a `serverBuildPath` whose build lacks `routes`, `entry.module` or `assets`
   at start, naming the server file to use, instead of failing every request
@@ -144,6 +218,27 @@ All notable changes to this project are documented here. The format follows
   Router's `prerender` option in `react-router.config.ts`, given to the default loader or, in
   production, returned as `pageRoutes`
   ([upgrade step](docs/upgrading.md#remove-prerender-from-react-routerconfigts)).
+- **BREAKING — session-plugin** (#669) — A commit whose session row is gone is refused also with
+  `storeCommit: 'snapshot'`, and for `regenerate()`. A `regenerate()` still commits when another one
+  has already moved the session to a new id and no sign-out there is seen
+  ([upgrade step](docs/upgrading.md#keep-regenerate-sessions-in-a-store-that-does-not-evict-them)).
+- **BREAKING — session-plugin** (#669) — Deleting the last key of a stored session no longer ends
+  it; `destroy()` does, and a `clear()`, `regenerate()` or `setPersistence()` that leaves no
+  application key ([upgrade step](docs/upgrading.md#sign-out-with-destroy-or-clear)).
+
+- **BREAKING — messaging-plugin** (#669) — On Redis Streams, a group with `dead` as a whole part
+  before another part, such as `a.dead.b`, keeps its failed messages in a stream of its own,
+  `<topic>.dead.a._64ead.b`
+  ([upgrade step](docs/upgrading.md#read-the-renamed-redis-dead-letter-streams-_64ead)).
+- **BREAKING — messaging-plugin** (#669) — NATS refuses a topic that begins with a wildcard on a
+  stream with work-queue retention
+  ([upgrade step](docs/upgrading.md#begin-nats-topics-on-a-work-queue-stream-with-a-fixed-part)).
+- **BREAKING — messaging-plugin** (#669) — A `queue`, or the `defaultQueue` of an external broker,
+  that is not well-formed Unicode text is refused
+  ([upgrade step](docs/upgrading.md#use-well-formed-text-for-queue-and-defaultqueue)).
+- **BREAKING — messaging-plugin** (#669) — Once the broker begins to stop, `subscribe`,
+  `subscribeBatch` and `respond` reject on every broker of `MessagingPlugin`
+  ([upgrade step](docs/upgrading.md#call-subscribe-while-the-application-starts)).
 
 ### Added
 
@@ -176,6 +271,11 @@ All notable changes to this project are documented here. The format follows
   `responseCacheKey` (`ResponseCacheKeyInput`), `isResponseCacheKey`, `variantKey`, `varyNames`,
   `headerDifference`, `mergeStoredHeaders`, `StoredHeader`, `SINGLE_RESPONSE_HEADERS`,
   `freshnessSeconds`, `initialAgeSeconds` and `ageSeconds`.
+- **common** (#669) — `responseCacheRules` (`ResponseCacheOptions`, `ResponseCacheRules`,
+  `ResponseCacheVaryValue`), `checkCacheKey` and `varyValues` check the options, keys and answers of
+  a response cache.
+- **messaging, cache, cloudflare** (#669) — `isRetryable` of `consumerRetry` and the `key`, `vary`
+  and `bypass` callbacks of the response caches may be asynchronous.
 - **common** (#663) — `accessWasDecided` reads what `markAccessDecided` set; `parseCacheControl`
   (`CacheControlDirective`) reads a `Cache-Control` value with its arguments, and
   `ifNoneMatchMatches` compares entity tags.
@@ -327,9 +427,40 @@ All notable changes to this project are documented here. The format follows
   for a deleted working directory, which `setu` and `npm create @setu-ts` print instead of a stack
   trace.
 - **website** (M152d) — `llms.txt` lists the example walkthroughs.
+- **common** (#669) — `optionChecks(owner)` and `callbackAnswers(…)`, with `observeCallback`,
+  `describeValueKind` and the types `OptionChecks`, `CallbackAnswers` and `NumberRange`, read option
+  values and callback answers the same way in every package. `@setu-ts/common/checks` exports them
+  too.
+- **common** (#669) — `SecretNotFoundError` and `isSecretNotFound`: how a secrets manager says that
+  a secret does not exist.
+- **common** (#669) — `isMissingFileError`, `isUnreachablePathError`, `assertStorageKey` and
+  `storageKeyRefusal` help custom file systems and storage providers follow the framework's rules.
+- **common** (#669) — `createStaticFileRoute(options: StaticFileRouteOptions)` serves one public
+  folder, as `static-plugin` and `react-router-plugin` do.
+- **common, runtime** (#669) — `IFileSystem.appendFile`, optional: on Node, Deno and Bun it adds
+  bytes at the end of a file.
+- **telemetry-plugin** (#669) — `InstrumentationSwitch`: an instrumentation may be `false`, which
+  leaves it off.
+- **agent-runs-plugin** (#669) — A definition's `model` and `toolsContext` may be asynchronous.
+- **idempotency-plugin, common** (#669) — The `key` and `scope` functions of `idempotentIngress()`
+  may be asynchronous.
+- **validation-plugin** (#669) — `errorFormat` takes an asynchronous formatter;
+  `BuiltInErrorFormatter` types the built-in ones.
+- **queue-plugin, scheduler-plugin** (#669) — A cron list may contain ranges and steps: `1-5,10`.
+- **queue-plugin, common** (#669) — `removeRecurring(id)` and `listRecurring()` read and remove
+  recurring schedules (`RecurringSchedule`); `RecurringNotSupportedError` names an adapter without
+  them.
+- **common** (#669) — `DuplicateProcessorError` names a second processor for one job name, and
+  `isAbortRejection` reports whether a rejection answers an abort.
+- **scheduler-plugin** (#669) — `SchedulerLockUnavailableError` names a `delay` claim that failed;
+  `SchedulerShutdownError` is the abort reason at a stop. A job takes `timeoutMs`, its handler gets
+  `job.signal`, and the health data gains `overdue`.
 
 ### Changed
 
+- **database-plugin** (#667) — A field the entity does not have answers `UnknownPayloadFieldError`
+  (400), not a 500: in `select`, `orderBy`, `where` and `filter` on Drizzle, and in `select` and
+  `orderBy` in the memory adapter's `findAll` and `findOne`.
 - **messaging-plugin** (#663) — A broker outage no longer uses up an outbox row's attempts: the
   sweep ends with `endedBy: 'broker-unavailable'` and the row stays pending. Each row that becomes
   `failed` logs one `error`.
@@ -369,9 +500,21 @@ All notable changes to this project are documented here. The format follows
 - **idempotency-plugin** (#663) — The Redis store closes a client made by `fromNodeRedis(() => ...)`
   when the application stops; it kept the process running.
 - **auth-plugin** (#662) — Stricter validation of identity values, options, keys, and provider and
-  store answers; `503` while a sign-in store is down.
+  store answers; `503` when a sign-in check cannot answer.
 - **cli** (#665) — In a new full-stack project, the sign-in guard and the README say how to answer
   `503` or `500` for a sign-in that could not be checked.
+- **queue-plugin** (#669) — RabbitMQ delays wait in shared delay queues, so a long delay no longer
+  holds up a short one, and Redis waits and due jobs follow the Redis server's clock.
+- **scheduler-plugin** (#669) — `every` and `delay` measure elapsed time; `cron` follows the wall
+  clock of its zone.
+- **queue-plugin** (#669) — A stop can take up to 1 s longer than `drainTimeoutMs` while a reserve
+  is open; the jobs it claimed go back without spending an attempt.
+- **queue-plugin** (#669) — `updateProgress` refuses `null` with a `RangeError`, and `getJob`
+  rejects once the queue has stopped.
+- **queue-plugin** (#669) — On RabbitMQ, `add()` rejects a job that is too large with a `RangeError`
+  whose `code` is `MESSAGE_TOO_LARGE`.
+- **cli** (#669) — `setu add scheduler --lock redis` works in a workspace member and writes
+  `keyPrefix`.
 - **database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`, MySQL `3024`)
   answers 504 `database-timeout` with reason `bound` instead of a masked 500
   ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
@@ -460,6 +603,47 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **common, static-plugin, react-router-plugin** (#669) — An `Accept-Encoding` quality of `0.`
+  refuses that encoding, as `0` does.
+- **kernel** (#669) — An empty path in a group with an empty prefix is listed as `/`.
+- **sdk** (#669) — A realtime client answers a heartbeat, and takes the reply to a `request`, while
+  an earlier frame is still being read.
+- **messaging-plugin** (#669) — On Redis Streams a message is not delivered again before its
+  `consumerRetry` delay when another process handled it meanwhile, nor twice when its group is
+  created again while it waits for its batch.
+- **messaging-plugin** (#669) — A Redis consumer group that is created again reads from its old
+  place, also when the first try fails, and no longer counts as unreachable when only the expiry of
+  a reply inbox could not be set.
+- **messaging-plugin** (#669) — A built-in broker closes a connection it made that opens after the
+  stop, and rejects a `subscribe` that is still opening when its kind of subscription stops.
+- **messaging-plugin** (#669) — A NATS handler that waits for a reply while the broker disconnects
+  still receives it.
+- **messaging-plugin** (#669) — A RabbitMQ connection attempt that is not complete after 10 seconds
+  fails, and a connection that opens after the limit is closed at once.
+- **messaging-plugin** (#669) — On Redis Streams, NATS, Pub/Sub and Service Bus, a `connect()` that
+  a `disconnect()` overtakes closes the connection it made and rejects. On Redis Streams, a
+  handler's first request during a `disconnect()` still gets its reply.
+- **messaging-plugin** (#669) — A NATS `subscribe` or `respond` whose consumer is deleted creates it
+  again. Long handlers then follow the `ack_wait` of the consumer that exists. Kafka compresses a
+  dead-letter copy first when its key or headers are large.
+- **messaging-plugin** (#669) — A custom broker whose `drain()` fails is logged also with
+  `drainTimeoutMs: 0`.
+- **messaging-plugin** (#669) — A stop no longer waits without a limit when Redis or RabbitMQ does
+  not answer a reply inbox that is still opening.
+- **messaging-plugin** (#669) — A custom broker that is connected again is drained at each stop.
+- **common** (#669) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a command that
+  node-redis drops in `destroy()`, and `isConnectionFault` recognises it, so the Redis cache and
+  rate-limit stores answer `503`.
+- **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
+  true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
+- **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and
+  a transaction treats list keys as it treats plain-object keys.
+- **database-plugin** (#667) — The memory adapter sorts bytes by their bytes, and the error for an
+  unknown field lists at most 20 known columns.
+- **database-plugin** (#667) — On D1, `findAll`, `find` and `create` of the tenant store answer a
+  tenant column the table lacks with `TenantColumnUnresolvedError`, as on Drizzle.
+- **database-plugin** (#667) — The Prisma adapter takes an object as a decimal only when it has the
+  shape Prisma 7 checks for.
 - **cli** (#666) — `setu add database` for SQLite in a workspace member records the database files
   in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. A file that
   a loaded dotenv file names is listed too, in a member and in a single project
@@ -495,10 +679,36 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
 - **cli** (#PENDING) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.
+- **session-plugin** (#669) — A sign-out whose cookie names an id already replaced also ends the
+  session it was replaced with, up to 16 `regenerate()` calls later, when the request commits its
+  session, or throws after `clear()` and `regenerate()`.
+- **session-plugin** (#669) — A sign-out, or a `regenerate()` whose delete of the old session fails,
+  still attempts its remaining steps, then throws the first error.
+- **session-plugin** (#669) — `regenerate()` is refused when the session was signed out after
+  another `regenerate()` had renewed it.
+- **cache-plugin, cloudflare-plugin** (#669) — `cacheMiddleware` and `cacheApiMiddleware` store no
+  response to a request whose authentication could not be checked.
+- **common, cache, queue, scheduler, idempotency, auth, realtime-backplane** (#669) — Closing a
+  Redis client waits at most 5 seconds for the answer to QUIT and then disconnects it, so a stop no
+  longer hangs on a server that does not answer. The backplane also waits at most 5 seconds for
+  UNSUBSCRIBE. `closeOwnedRedisClient` takes another `timeoutMs` and `timing`.
+- **queue-plugin** (#669) — A Redis queue built from a `url` no longer counts as connected after a
+  close that failed, so it can connect again.
+- **auth-plugin** (#669) — `RedisRateLimitStore.disconnect()` also closes a client whose first
+  connection is still being opened.
 - **multi-tenancy-plugin** (#663) — A response names the header its tenant was read from in `Vary`,
   so a shared cache can keep tenants apart.
 - **secrets-plugin** (#663) — A read that overlaps a rotation no longer puts the old secret back in
   the cache.
+- **queue-plugin** (#669) — Each due time of a recurring job adds one job across replicas, a stored
+  job that cannot be read is moved to the dead set and the other jobs run, and delays are whole
+  milliseconds.
+- **queue-plugin, common** (#669) — `getJob` reads `waiting` for a delayed job whose time has come.
+- **scheduler-plugin** (#669) — A delayed job is not claimed twice by one scheduler process.
+- **queue-plugin** (#669) — A RabbitMQ connection attempt that reaches its 10-second limit closes
+  its socket.
+- **queue-plugin** (#669) — A refused RabbitMQ retry or dead letter is tried again and never runs
+  past `maxAttempts`.
 - **database-plugin** (#661) — On Prisma, `gt`, `gte`, `lt` and `lte` on a JSON field take text or a
   number; `null` and a boolean are refused with `InvalidFieldValueError` (400).
 - **database-plugin** (#661) — On Prisma, `findById` refuses a `String`, `Int` or `BigInt` key of

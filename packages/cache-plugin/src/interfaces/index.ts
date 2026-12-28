@@ -231,19 +231,25 @@ export interface CacheMiddlewareOptions {
   ttlSeconds?: number;
   /**
    * Names the response; the complete request URL when omitted. The method, tenant, locale and
-   * `vary` values are added to it, so a custom key need not hold them.
+   * `vary` values are added to it, so a custom key need not hold them. `undefined` keeps the URL
+   * for that request; a blank answer or one that is no text fails the request. May be async.
    */
-  key?: (ctx: IRequestContext) => string;
+  key?: (ctx: IRequestContext) => string | undefined | Promise<string | undefined>;
   /**
    * Values that tell responses with the same URL apart, for something the response's `Vary` header
-   * does not name. Two requests that differ in any value never share an entry.
+   * does not name. Two requests that differ in any value never share an entry. May be async.
    */
-  vary?: (ctx: IRequestContext) => readonly string[];
+  vary?: (
+    ctx: IRequestContext,
+  ) =>
+    | readonly (string | number | boolean | undefined)[]
+    | Promise<readonly (string | number | boolean | undefined)[]>;
   /**
    * Bypass function — when `true`, skip caching entirely for this
-   * request and pass through to the handler.
+   * request and pass through to the handler. May be async. An answer that is
+   * no boolean skips the cache too, and is logged once.
    */
-  bypass?: (ctx: IRequestContext) => boolean;
+  bypass?: (ctx: IRequestContext) => boolean | Promise<boolean>;
   /**
    * Capability token for the cache store to use. Defaults to
    * `CAPABILITIES.CACHE`. A route naming a token nobody registered fails `start()` when a
@@ -251,9 +257,9 @@ export interface CacheMiddlewareOptions {
    */
   store?: string;
   /**
-   * HTTP status codes eligible for caching. Defaults to `[200]`.
+   * HTTP status codes eligible for caching, whole numbers from 100 to 599. Defaults to `[200]`.
    */
-  cacheableStatuses?: number[];
+  cacheableStatuses?: readonly number[];
   /**
    * The cookies that make a request credentialed. Omitted, ANY cookie does: the middleware cannot
    * know which one identifies a visitor. An application whose visitors all carry an unrelated

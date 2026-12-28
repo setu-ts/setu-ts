@@ -34,13 +34,21 @@ async function connected(
 ): Promise<{
   queue: RabbitMqQueue;
   channel: FakeAmqpQueueChannel;
+  consumer: FakeAmqpQueueChannel;
+  connection: FakeAmqpQueueConnection;
   runtime: FakeRuntimeServices;
 }> {
   const runtime = new FakeRuntimeServices();
   const connection = new FakeAmqpQueueConnection(fake);
   const queue = new RabbitMqQueue(runtime, { ...options, client: connection });
   await queue.connect();
-  return { queue, channel: await connection.createChannel(), runtime };
+  return {
+    queue,
+    channel: connection.publisher,
+    consumer: connection.consumer,
+    connection,
+    runtime,
+  };
 }
 
 function job(runtime: FakeRuntimeServices, id: string, delayMs = 0): StoredJob<unknown> {
@@ -57,7 +65,7 @@ function job(runtime: FakeRuntimeServices, id: string, delayMs = 0): StoredJob<u
 function publishes(channel: FakeAmqpQueueChannel): { queue: string; options: unknown }[] {
   return channel.calls
     .filter((call) => call.method === 'publish')
-    .map((call) => ({ queue: call.args[1] as string, options: call.args[3] }));
+    .map((call) => ({ queue: (call.args[0] || call.args[1]) as string, options: call.args[3] }));
 }
 
 function acks(channel: FakeAmqpQueueChannel): number {
@@ -65,7 +73,7 @@ function acks(channel: FakeAmqpQueueChannel): number {
 }
 
 /** Lets queued microtasks (a delivered confirm) settle. */
-const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 /**
  * Settles `call` as a string after first proving it is STILL PENDING once all
@@ -110,8 +118,8 @@ describe('RabbitMqQueue durability', () => {
     const sent = publishes(channel);
     expect(sent.map((p) => p.queue)).toEqual([
       'he.queue.emails.ready',
-      'he.queue.emails.delay',
-      'he.queue.emails.delay',
+      'he.queue.delay.5',
+      'he.queue.delay.3',
       'he.queue.emails.ready',
       'he.queue.emails.dead',
     ]);
@@ -119,18 +127,18 @@ describe('RabbitMqQueue durability', () => {
       expect((publish.options as { persistent?: unknown }).persistent).toBe(true);
     }
     // The site-specific options survive beside `persistent`.
-    expect((sent[1]!.options as { expiration?: number }).expiration).toBe(5_000);
+    expect(sent[1]!.options).not.toHaveProperty('expiration');
     expect((sent[4]!.options as { timestamp?: number }).timestamp).toBe(runtime.now());
     await queue.disconnect();
   });
 
-  it('persistentMessages: false publishes exactly the pre-0.9.0 options', async () => {
+  it('persistentMessages false omits persistence for immediate and delayed publishes', async () => {
     const { queue, channel, runtime } = await connected({}, { persistentMessages: false });
     await queue.enqueue(job(runtime, 'ready'));
     await queue.enqueue(job(runtime, 'delayed', 5_000));
     const sent = publishes(channel);
-    expect(sent[0]!.options).toEqual({});
-    expect(sent[1]!.options).toEqual({ expiration: 5_000 });
+    expect(sent[0]!.options).toEqual({ mandatory: true, messageId: expect.any(String) });
+    expect(sent[1]!.options).toEqual({ mandatory: true, messageId: expect.any(String) });
     await queue.disconnect();
   });
 
@@ -178,43 +186,40 @@ describe('RabbitMqQueue durability', () => {
     await queue.disconnect();
   });
 
-  it('a refused retry leaves the reserved job UNACKED, so RabbitMQ can redeliver it', async () => {
-    const { queue, channel, runtime } = await connected();
+  it('a refused retry gives back only its delivery when a replacement can be published', async () => {
+    const { queue, channel, consumer, runtime } = await connected();
     await queue.enqueue(job(runtime, 'a'));
-    const [reserved] = await queue.reserve('emails', 1, runtime.now());
-    // From here on, the broker refuses every publish.
-    const original = channel.publish.bind(channel);
-    channel.publish = (exchange, key, content, options, confirm) => {
-      const accepted = original(exchange, key, content, options);
-      queueMicrotask(() => confirm?.(new Error('refused')));
-      return accepted;
-    };
-    const before = acks(channel);
+    await queue.enqueue(job(runtime, 'b'));
+    const [first, second] = await queue.reserve('emails', 2, runtime.now());
+    const publish = channel.publish.bind(channel);
+    vi.spyOn(channel, 'publish').mockImplementationOnce(
+      (_exchange, _key, _body, _options, confirm) => {
+        queueMicrotask(() => confirm?.(new Error('refused')));
+        return true;
+      },
+    );
     await expect(
-      queue.requeue('emails', reserved!.id, runtime.now() + 10, 1, reserved!.claimToken),
+      queue.requeue('emails', first!.id, runtime.now() + 10, 1, first!.claimToken),
     ).rejects.toMatchObject({
       name: 'BackendUnavailableError',
       cause: {
-        message: expect.stringContaining('he.queue.emails.'),
+        message: expect.stringContaining('he.queue.delay.0'),
         cause: { message: 'refused' },
       },
     });
-    expect(acks(channel)).toBe(before);
-    await expect(
-      queue.deadLetter('emails', reserved!.id, runtime.now(), reserved!.claimToken),
-    ).rejects.toMatchObject({
-      name: 'BackendUnavailableError',
-      cause: {
-        message: expect.stringContaining('he.queue.emails.'),
-        cause: { message: 'refused' },
-      },
-    });
-    expect(acks(channel)).toBe(before);
+    expect(acks(consumer)).toBe(1);
+    const [again] = await queue.reserve('emails', 1, runtime.now());
+    expect(again).toMatchObject({ id: first!.id, attempts: 1 });
+    await queue.ack('emails', again!.id, again!.claimToken);
+    await queue.ack('emails', second!.id, second!.claimToken);
+    expect(acks(consumer)).toBe(3);
+    expect(channel.publish).toHaveBeenCalledTimes(2);
+    channel.publish = publish;
     await queue.disconnect();
   });
 
   it('acks a retry and a dead-letter only AFTER the replacement is accepted', async () => {
-    const { queue, channel, runtime } = await connected({ withholdConfirms: true });
+    const { queue, channel, consumer, runtime } = await connected({ withholdConfirms: true });
     const enqueueing = queue.enqueue(job(runtime, 'a'));
     await settle();
     channel.releaseConfirms();
@@ -229,15 +234,15 @@ describe('RabbitMqQueue durability', () => {
       reserved!.claimToken,
     );
     await settle();
-    expect(acks(channel)).toBe(0);
+    expect(acks(consumer)).toBe(0);
     channel.releaseConfirms();
     await retrying;
-    expect(acks(channel)).toBe(1);
+    expect(acks(consumer)).toBe(1);
     await queue.disconnect();
   });
 
-  it('a disconnect during the confirm wait still acks on the reserving channel', async () => {
-    const { queue, channel, runtime } = await connected({ withholdConfirms: true });
+  it('shutdown lets a pending confirmation settle on the reserving channel', async () => {
+    const { queue, channel, consumer, runtime } = await connected({ withholdConfirms: true });
     const enqueueing = queue.enqueue(job(runtime, 'a'));
     await settle();
     channel.releaseConfirms();
@@ -245,10 +250,11 @@ describe('RabbitMqQueue durability', () => {
     const [reserved] = await queue.reserve('emails', 1, runtime.now());
     const dying = queue.deadLetter('emails', reserved!.id, runtime.now(), reserved!.claimToken);
     await settle();
-    await queue.disconnect();
+    const closing = queue.disconnect();
     channel.releaseConfirms();
     await dying;
-    expect(acks(channel)).toBe(1);
+    await closing;
+    expect(acks(consumer)).toBe(1);
   });
 
   it('rejects a pending enqueue when the channel closes, even with publishTimeoutMs: 0', async () => {
@@ -268,14 +274,14 @@ describe('RabbitMqQueue durability', () => {
       name: 'BackendOutcomeUnknownError',
       cause: { message: expect.stringContaining('channel closed before the confirm') },
     });
-    expect(channel.listenerCount('close')).toBe(baseline);
+    expect(channel.listenerCount('close')).toBe(0);
     // A confirm arriving after the close cannot settle the publish a second time.
     channel.releaseConfirms();
     await queue.disconnect();
   });
 
-  it('a channel close during a retry rejects it and leaves the reserved job UNACKED', async () => {
-    const { queue, channel, runtime } = await connected(
+  it('a publisher close rejects a retry and requeues its original without publishing again', async () => {
+    const { queue, channel, consumer, connection, runtime } = await connected(
       { withholdConfirms: true },
       { publishTimeoutMs: 0 },
     );
@@ -292,9 +298,13 @@ describe('RabbitMqQueue durability', () => {
       reserved!.claimToken,
     );
     await settle();
+    const rejected = expect(retrying).rejects.toMatchObject({ name: 'BackendOutcomeUnknownError' });
     channel.emitClose();
+    await rejected;
     await expect(retrying).rejects.toMatchObject({ name: 'BackendOutcomeUnknownError' });
-    expect(acks(channel)).toBe(0);
+    expect(acks(consumer)).toBe(0);
+    expect(consumer.calls.filter(({ method }) => method === 'nack')).toHaveLength(1);
+    expect(connection.calls.filter(({ method }) => method === 'publish')).toHaveLength(2);
     channel.releaseConfirms();
     await queue.disconnect();
   });
@@ -333,8 +343,13 @@ describe('RabbitMqQueue durability', () => {
   });
 
   it('bounds the queue declarations as well — a paused broker never answers them', async () => {
-    const { queue, channel, runtime } = await connected({}, { publishTimeoutMs: 20 });
-    channel.assertQueue = () => new Promise<{ queue: string }>(() => {});
+    const { queue, channel, connection, runtime } = await connected({}, { publishTimeoutMs: 20 });
+    const open = connection.createChannel.bind(connection);
+    connection.createChannel = async () => {
+      const declaration = await open();
+      declaration.assertQueue = () => new Promise<{ queue: string }>(() => {});
+      return declaration;
+    };
     const outcome = await outcomeAfterBound(runtime, queue.enqueue(job(runtime, 'a')), 25);
     expect(outcome).toContain('within 20 ms (publishTimeoutMs)');
     expect(publishes(channel).length).toBe(0);
@@ -364,7 +379,7 @@ describe('RabbitMqQueue durability', () => {
     await queue.connect();
     await queue.disconnect();
     await queue.connect();
-    const channel = await connection.createChannel();
+    const channel = connection.channels.at(-2)!;
     expect(channel.confirmMode).toBe(false);
     await queue.enqueue(job(runtime, 'a'));
     expect((publishes(channel)[0]!.options as { persistent?: boolean }).persistent).toBe(true);
@@ -433,9 +448,9 @@ describe('QueuePlugin RabbitMQ durability options', () => {
       name: 'BackendUnavailableError',
       cause: { message: expect.stringContaining('he.queue.emails.'), cause: { message: 'nacked' } },
     });
-    const channel = await connection.createChannel();
+    const channel = connection.publisher;
     const [sent] = publishes(channel);
-    expect(sent!.options).toEqual({});
+    expect(sent!.options).toEqual({ mandatory: true, messageId: expect.any(String) });
     await app.stop();
   });
 
@@ -456,7 +471,7 @@ describe('QueuePlugin RabbitMQ durability options', () => {
     const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
     const outcome = await outcomeAfterBound(runtime, queue.add('emails', {}), 35);
     expect(outcome).toContain('within 30 ms (publishTimeoutMs)');
-    (await connection.createChannel()).releaseConfirms();
+    connection.publisher.releaseConfirms();
     await app.stop();
   });
 

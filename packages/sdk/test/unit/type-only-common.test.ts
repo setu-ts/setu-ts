@@ -1,9 +1,8 @@
-import { denoBinary, run as runProcess } from '../../../../test/node-helpers.ts';
-import * as nodeFs from 'node:fs/promises';
 /**
- * The SDK's `common` imports stay type-only (M98n §3.3, audit row O10), with
- * three allowed exceptions: value imports from the dependency-free leaf modules
+ * The SDK's `common` imports stay type-only, with
+ * four allowed exceptions: value imports from the dependency-free leaf modules
  * `@setu-ts/common/breaker-window` (the circuit-breaker trip rule),
+ * `@setu-ts/common/checks` (the shared option and callback checks),
  * `@setu-ts/common/retry-delay` (the shared retry-delay schedule) and
  * `@setu-ts/common/trace-headers` (the W3C trace/baggage header codec), whose
  * `traceHeaders` replaced the interceptor's local W3C mirror. The
@@ -14,11 +13,15 @@ import * as nodeFs from 'node:fs/promises';
  *
  * @module
  */
+
+import { denoBinary, run as runProcess } from '../../../../test/node-helpers.ts';
+import * as nodeFs from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 const SRC = new URL('../../src/', import.meta.url);
 /** The `common` subpaths the SDK may import values from, and their leaf source files. */
 const ALLOWED_VALUE_SPECIFIERS: Readonly<Record<string, string>> = {
+  '@setu-ts/common/checks': 'packages/common/src/checks.ts',
   '@setu-ts/common/breaker-window': 'packages/common/src/services/breaker-window.ts',
   '@setu-ts/common/retry-delay': 'packages/common/src/services/retry-delay.ts',
   '@setu-ts/common/trace-headers': 'packages/common/src/trace-headers.ts',

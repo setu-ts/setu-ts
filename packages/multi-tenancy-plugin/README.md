@@ -75,7 +75,9 @@ multi-label host is the tenant id, and a single-label host such as `localhost` r
 **`jwt` reads an UNVERIFIED claim** — the tenant id comes from a token whose signature nobody has
 checked, so a client can mint a token naming any tenant. Use it only alongside authentication
 middleware which separately verifies the token (e.g. `AuthPlugin`). A `register()` warning fires
-whenever the resolved chain contains a `JwtResolver`.
+whenever the resolved chain contains a `JwtResolver`. A claim that is a non-empty string names the
+tenant as given; a safe whole number of at least `0`, other than `-0`, becomes its decimal text. Any
+other claim value names no tenant. `jwt.decode` may return a promise; it is awaited.
 
 ## Tenant from the signed-in principal
 
@@ -551,7 +553,7 @@ only: a listed tenant served from the cache still answers faster than an unknown
 | `dataStore`           | `ITenantDataStore \| RegistryFactory<ITenantDataStore>`                                 | `MemoryTenantDataStore`                                     | Backing store for tenant records. A factory (for example `createDatabaseTenantDataStore()`) is resolved once at `onInit`, so it may read a capability such as `CAPABILITIES.DATABASE`. |
 | `cache`               | `TenantCacheOptions`                                                                    | —                                                           | Cache-prefix behaviour.                                                                                                                                                                |
 | `required`            | `boolean`                                                                               | `false`                                                     | Short-circuit when no tenant resolves.                                                                                                                                                 |
-| `rejectionStatus`     | `number`                                                                                | `400`                                                       | Status used when short-circuiting.                                                                                                                                                     |
+| `rejectionStatus`     | `number`                                                                                | `400`                                                       | Status used when short-circuiting: a whole number from 400 to 499.                                                                                                                     |
 | `middlewarePriority`  | `number`                                                                                | `40`                                                        | Priority passed to `ctx.middleware.add`.                                                                                                                                               |
 | `exclude`             | `readonly PathPattern[]`                                                                | six operational paths                                       | Paths skipped entirely; a match goes straight to `next()`. `[]` exempts nothing.                                                                                                       |
 | `tenants`             | `readonly (string \| ITenant)[] \| ITenantRegistry \| RegistryFactory<ITenantRegistry>` | —                                                           | Which tenants exist; see above. A list is validated at `register()`.                                                                                                                   |

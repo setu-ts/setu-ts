@@ -51,7 +51,8 @@ deploys.publish({ data: JSON.stringify({ build: 412, status: 'live' }) });
 `channel(name)` returns a reusable handle. Membership is allocated when a connection joins and
 reclaimed when the last member leaves. A held handle keeps working after reclamation: publishing
 resolves current members by name, including connections that joined through a later handle.
-Disconnect cleanup visits only the channels the connection joined.
+Disconnect cleanup visits only the channels the connection joined. A channel name must be a
+non-blank string.
 
 `channelCount`, reported as `channels` by the health indicator, counts channels with members.
 `peek(name)` returns `undefined` for an empty channel and allocates nothing. Use it for presence
@@ -141,15 +142,15 @@ That suppresses the message only. Channel delivery is identical either way.
 
 ## Options
 
-| Option          | Type                         | Default  | Description                                                                                                                                                      |
-| --------------- | ---------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `heartbeatMs`   | `number`                     | `30_000` | Sends a heartbeat comment every 30 seconds by default; `0` disables the timer.                                                                                   |
-| `retryMs`       | `number`                     | disabled | Emits a leading `retry: <ms>` advertising the reconnect delay. Must be a whole number from 0 to 2147483647 — anything else is refused when the plugin registers. |
-| `scalingNotice` | `boolean`                    | `true`   | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                   |
-| `diagnostics`   | `RealtimeDiagnosticsOptions` | omitted  | Opt-in realtime observations (M98l); see below.                                                                                                                  |
+| Option          | Type                         | Default  | Description                                                                                                                                                         |
+| --------------- | ---------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heartbeatMs`   | `number`                     | `30_000` | Sends a heartbeat comment every 30 seconds by default; `0` disables the timer.                                                                                      |
+| `retryMs`       | `number`                     | disabled | Emits a leading `retry: <ms>` advertising the reconnect delay. Must be a whole number from 0 to 2147483647 — anything else is refused when `SsePlugin()` is called. |
+| `scalingNotice` | `boolean`                    | `true`   | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                      |
+| `diagnostics`   | `RealtimeDiagnosticsOptions` | omitted  | Opt-in realtime observations (M98l); see below.                                                                                                                     |
 
 `heartbeatMs` must be a whole number from 0 to 2147483647; a NaN, negative, fractional or larger
-value is refused when the plugin registers.
+value is refused when `SsePlugin()` is called.
 
 ## Diagnostics (M98l)
 

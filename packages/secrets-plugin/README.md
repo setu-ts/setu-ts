@@ -74,7 +74,7 @@ capability, reads silently use the environment only.
 Config values retain ConfigPlugin's loading rules:
 
 - A validation schema must declare the secret key (or pass unknown keys through); an undeclared key
-  stripped by a schema is unavailable and `secrets.get()` throws "Secret not found".
+  stripped by a schema is unavailable and `secrets.get()` throws `SecretNotFoundError`.
 - `${NAME}` references in `.env`-only secrets are expanded by default. For literal references in
   secrets containing `$`, use `ConfigPlugin({ expandVariables: false })` or supply the secret in the
   real environment. The environment path always returns its string unchanged.
@@ -233,7 +233,7 @@ cloud-provider outages; 4xx handling is unchanged (404 reads return null).
 | `provider`                                           | —                                  | `'env'` (default), `'aws-kms'`, `'gcp'`, `'azure'`, `'vault'`, `'credentials-file'`.                                                                          |
 | `options.cacheTtl`                                   | all                                | Read-cache TTL in seconds; `0` disables. Default `300`.                                                                                                       |
 | `options.prefix`                                     | `env`                              | Prefix prepended to the derived env key.                                                                                                                      |
-| `options.region` / `accessKeyId` / `secretAccessKey` | `aws-kms`                          | AWS client config (ignored when `client` injected).                                                                                                           |
+| `options.region` / `accessKeyId` / `secretAccessKey` | `aws-kms`                          | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are set together or neither.                                          |
 | `options.endpoint`                                   | `aws-kms`                          | LocalStack / emulator / private endpoint for the lazy client (ignored when `client` injected).                                                                |
 | `options.projectId`                                  | `gcp`                              | GCP project id for resource paths.                                                                                                                            |
 | `options.endpoint`                                   | `gcp`                              | Private/regional endpoint for the lazy client as `host` or `host:port`, no scheme; TLS only (ignored when `client` injected).                                 |
@@ -352,7 +352,8 @@ export const secrets = SecretsPlugin({
 ## API
 
 - `SecretsPlugin(options?)` — plugin factory.
-- `SecretsService` — the `ISecretManager` implementation (provider + read cache).
+- `SecretsService` — the `ISecretManager` implementation (provider + read cache). Its `get` throws
+  `SecretNotFoundError` from `@setu-ts/common` when a secret does not exist.
 - `EnvProvider`, `AwsKmsProvider`, `GcpSecretManagerProvider`, `AzureKeyVaultProvider`,
   `HashiCorpVaultProvider` — provider classes.
 - `ReadOnlySecretProviderError` — the read-only refusal, answered `501`.

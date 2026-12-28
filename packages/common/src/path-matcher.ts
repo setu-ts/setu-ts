@@ -17,6 +17,8 @@
  * @module
  */
 
+import { optionChecks } from './checks.ts';
+
 /**
  * One exclusion entry: an exact path, or a pattern tested against the path.
  *
@@ -44,7 +46,8 @@ export type PathPattern = string | RegExp;
  * advances `lastIndex` and resumes from it on the next call, so a shared
  * pattern would match the first request, miss the second, match the third.
  *
- * @param patterns - The exclusion entries. An empty list matches nothing.
+ * @param patterns - The list of paths starting with / or regular expressions. An empty list matches nothing.
+ * @param name - Option name used in validation errors
  * @returns A predicate answering whether the path is excluded.
  * @example
  * ```typescript
@@ -55,11 +58,15 @@ export type PathPattern = string | RegExp;
  * ```
  * @since 0.5.0
  */
-export function createPathMatcher(patterns: readonly PathPattern[]): (path: string) => boolean {
+export function createPathMatcher(
+  patterns: readonly PathPattern[],
+  name = 'patterns',
+): (path: string) => boolean {
+  const checked = optionChecks('common').required.pathPatterns(name, patterns);
   const literals = new Set<string>();
   const expressions: RegExp[] = [];
 
-  for (const entry of patterns) {
+  for (const entry of checked) {
     if (typeof entry === 'string') {
       literals.add(entry);
     } else {

@@ -98,10 +98,12 @@ export interface IRedisStreamsClient {
   /** The groups of a stream, as alternating field/value arrays. */
   xinfo(command: 'GROUPS', name: string): Promise<unknown>;
   /**
-   * Optional ioredis command surface, used to remove idle consumers, to trim
-   * handled messages and to expire reply streams. Without it none of the three
-   * happens: a snapshot followed by a deletion could drop work delivered in
-   * between.
+   * Optional ioredis command surface. Without it idle consumers are not
+   * removed, handled messages are not trimmed, reply streams neither expire nor
+   * are deleted, and a group that another process created again is not moved
+   * back to an older position. A subscription that stops gives no message back:
+   * it is claimed again after its `consumerRetry` delay, and that attempt counts,
+   * so one on its last attempt is dead-lettered.
    */
   call?(command: string, ...args: string[]): Promise<unknown>;
   /** Acknowledge processed messages. */
@@ -361,10 +363,9 @@ export interface MessagingCommonOptions {
    * behaviour, for an application that would rather hang than fail. The value
    * must be a finite, non-negative number no greater than `2_147_483_647`:
    * `NaN`, a negative value, `Infinity`, or a larger value throws a `RangeError`
-   * naming this option at registration,
-   * when a behaviour factory arms the gate (`Infinity` does NOT mean
-   * wait-forever — `0` does). Ignored entirely when no behaviour factory is
-   * configured, because the gate is then never armed. Declared on this shared
+   * naming this option at registration (`Infinity` does NOT mean
+   * wait-forever — `0` does). A valid value has no effect when no behaviour
+   * factory is configured, because the gate is then never armed. Declared on this shared
    * base — never per-arm — since the gate exists for every broker.
    *
    * @since 0.4.0
@@ -524,9 +525,11 @@ export interface ConsumerRetryOptions {
   /**
    * False dead-letters immediately; a throwing classifier is logged and retries. Pub/Sub refuses
    * `isRetryable` without `deadLetterTopic` (a not-retryable message is forwarded there).
+   * May return a promise since 0.15.0; the message stays unsettled until it answers. Asked
+   * once for a failed batch. Any other answer than a boolean is logged once and retries.
    * @since 0.9.0
    */
-  readonly isRetryable?: (error: unknown) => boolean;
+  readonly isRetryable?: (error: unknown) => boolean | Promise<boolean>;
 }
 
 /**
@@ -1024,7 +1027,15 @@ export interface CustomMessagingOptions extends MessagingCommonOptions {
   instance: ICustomMessageBroker;
 }
 
-/** A custom broker with an optional framework trace-header channel. @since 0.14.1 */
+/**
+ * A custom broker with an optional framework trace-header channel.
+ *
+ * `disconnect()` is also called when `connect()` failed, and when the
+ * application stops while `connect()` still runs; if that connects after all,
+ * it is called once more.
+ *
+ * @since 0.14.1
+ */
 export interface ICustomMessageBroker extends IMessageBroker {
   /**
    * Carries framework headers to MessageMetadata.headers on delivery.
@@ -1304,8 +1315,8 @@ export interface KafkaOptions {
   /** Default consumer group name. */
   defaultQueue?: string;
   /**
-   * Retry budget (M101b). Forwarded verbatim to `new Kafka({ retry })`, where
-   * kafkajs uses it for its own retries; and read by the broker to retry a
+   * Retry budget (M101b). The fields that are set go to `new Kafka({ retry })`,
+   * where kafkajs uses them for its own retries; and the broker reads them to retry a
    * subscription whose topic the Kafka broker reports unknown.
    *
    * kafkajs does not retry `UNKNOWN_TOPIC_OR_PARTITION` (its metadata retrier

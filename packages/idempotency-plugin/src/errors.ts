@@ -81,7 +81,7 @@ export class IdempotencyConfigurationError extends Error {
    * Creates a configuration refusal naming the failing option.
    *
    * @param option - The option path that failed
-   * @param message - A message that names the field, never its value
+   * @param message - A message that names the field; it may hold a refused number, never text
    */
   constructor(option: string, message: string) {
     super(message);

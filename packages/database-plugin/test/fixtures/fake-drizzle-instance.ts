@@ -35,6 +35,7 @@ export function createFakeDrizzleTable(name: string): Record<string, unknown> {
     name: column('name'),
     email: column('email'),
     role: column('role'),
+    active: { ...column('active'), dataType: 'boolean' },
     deletedAt: column('deletedAt'),
     title: column('title'),
     version: column('version'),

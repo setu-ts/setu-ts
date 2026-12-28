@@ -266,16 +266,20 @@ that throws or takes longer than five seconds answers `503` on public routes too
 above.
 
 `SessionPlugin` reads the session store before authentication runs. While that store is down, a
-request with a stored session therefore fails on every route, public ones included, with the store's
-own error.
+request with a stored session therefore fails on every route, public ones included: with
+`errorHandler`, `503` or `504` for a recognised connection failure, otherwise the store's own error.
 
 A strategy of your own that throws ends the chain, is logged, and leaves a guarded route at `401`.
 To report an outage it throws `AuthenticationUnavailableError`, which answers `503` on public routes
 too, like a failed API-key validator. WebSocket guards and GraphQL resolvers see a request without a
 user and refuse it in their own way.
 
-The five seconds do not cover a strategy of your own or `local.verify`. Give a slow lookup there its
-own limit.
+`RefreshTokenService`, the account flows, `local.verify`, passkey `userName`, the rate limiter's
+`keyGenerator`, quota `limit`, and the passkey, TOTP, quota and rate-limit stores call your code
+outside these checks. When it cannot be reached, the call answers `503` or `504` with
+`errorHandler`; see [Refresh Tokens](https://setu-ts.dev/docs/auth-tokens/#refresh-tokens) for which
+(`requestPasswordReset` has already answered and only logs it). The five seconds do not cover these
+calls or a strategy of your own. Give a slow lookup there its own limit.
 
 Middleware that writes its own `401` asks `authenticationFailureInit` first:
 
@@ -702,7 +706,8 @@ applications that added a global copy should remove it; two copies remain correc
 strategy chain twice.
 
 When `jwt` is supplied without RS256 keys, registration resolves JWT_SECRET from the configured
-sources. A missing or under-32-byte HS256 key throws `AuthPluginConfigurationError` at registration.
+sources. An HS256 key that is missing, under 32 bytes, or neither text nor a `Uint8Array` throws
+`AuthPluginConfigurationError` at registration.
 
 ## Guides
 

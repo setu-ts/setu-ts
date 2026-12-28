@@ -40,7 +40,8 @@ export function orderRoutes(router: IRouterApi): void {
   be lowercase. A second tenant in one transaction throws `TenantSchemaConflictError`. Per-tenant
   pools use `databases`, `maxOpen` and `acquireTimeoutMs` (503 on expiry). A refused ID gives
   `TenantIdRefusedError` (404).
-- The JWT resolver reads an unverified claim; bind verified tokens with auth's `tenantClaim`.
+- The JWT resolver reads an unverified claim; bind verified tokens with auth's `tenantClaim`. A text
+  claim names the tenant; a whole number of at least 0 becomes text; others name none.
 - `getRepositoryFor` trusts its explicit id; HTTP routes use the context.
 - A third `getRepository`/`getRepositoryFor` argument, `db.transaction`'s unit of work, joins it
   (database store; its database arm and memory store refuse).

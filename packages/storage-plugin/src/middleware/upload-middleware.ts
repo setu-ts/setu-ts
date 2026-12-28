@@ -16,6 +16,7 @@ import {
   CAPABILITIES,
   formEncodingOf,
   httpStatusHintOf,
+  optionChecks,
   parseFormBody,
   respondWithError,
   withUploadMetadata,
@@ -41,6 +42,8 @@ const DEFAULT_FIELDNAME = 'file';
  * handler unchecked (X8-3).
  */
 const DEFAULT_MAX_BODY_BYTES = 50 * 1024 * 1024;
+
+const checks = optionChecks('storage-plugin', { error: (message) => new RangeError(message) });
 
 /**
  * Slack added to `maxSize` for multipart framing — the boundary delimiters,
@@ -69,61 +72,9 @@ const MULTIPART_FRAMING_ALLOWANCE = 8 * 1024;
  * @throws {RangeError} If either value is not a finite, non-negative number
  */
 export function resolveMaxBodyBytes(maxSize: number, maxBodyBytes?: number): number {
-  assertByteLimit('maxSize', maxSize);
-  if (maxBodyBytes !== undefined) {
-    assertByteLimit('maxBodyBytes', maxBodyBytes);
-  }
-  const ceiling = maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  return Math.min(maxSize * 2 + MULTIPART_FRAMING_ALLOWANCE, ceiling);
-}
-
-/**
- * Refuses a byte limit that cannot bound anything.
- *
- * @param option - The option's name, so the message names what to fix
- * @param value - The configured value
- * @throws {RangeError} If the value is not a finite, non-negative number
- */
-function assertByteLimit(option: string, value: number): void {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError(
-      `createUploadMiddleware: ${option} must be a finite, non-negative number (received ${value})`,
-    );
-  }
-}
-
-/**
- * Refuses options the upload brand cannot describe, each with its own message,
- * so a documentation generator never silently loses the route's body. The
- * rules are the ones `uploadMetadataOf` reads back by.
- *
- * @throws {RangeError} Naming the option that breaks its rule
- */
-function assertUploadOptions(
-  fieldname: unknown,
-  maxSize: number,
-  maxFiles: number | undefined,
-  allowedMimeTypes: unknown,
-): void {
-  const refuse = (rule: string): never => {
-    throw new RangeError(`createUploadMiddleware: ${rule}`);
-  };
-  if (typeof fieldname !== 'string' || fieldname === '') {
-    refuse('fieldname must be a non-empty string');
-  }
-  if (!Number.isSafeInteger(maxSize) || maxSize < 1) {
-    refuse(`maxSize must be a whole number of bytes of at least 1 (received ${maxSize})`);
-  }
-  if (maxFiles !== undefined && (!Number.isSafeInteger(maxFiles) || maxFiles < 1)) {
-    refuse(`maxFiles must be a whole number of at least 1 (received ${maxFiles})`);
-  }
-  if (
-    allowedMimeTypes !== undefined &&
-    (!Array.isArray(allowedMimeTypes) ||
-      !allowedMimeTypes.every((type: unknown) => typeof type === 'string'))
-  ) {
-    refuse('allowedMimeTypes must be an array of strings');
-  }
+  const size = checks.required.number('maxSize', maxSize, { min: 0 });
+  const ceiling = checks.number('maxBodyBytes', maxBodyBytes, { min: 0 }) ?? DEFAULT_MAX_BODY_BYTES;
+  return Math.min(size * 2 + MULTIPART_FRAMING_ALLOWANCE, ceiling);
 }
 
 /**
@@ -159,12 +110,13 @@ function assertUploadOptions(
  * @returns A middleware function
  */
 export function createUploadMiddleware(options?: UploadMiddlewareOptions): MiddlewareFunction {
-  const fieldname = options?.fieldname ?? DEFAULT_FIELDNAME;
-  const maxSize = options?.maxSize ?? DEFAULT_MAX_SIZE;
-  const allowedMimeTypes = options?.allowedMimeTypes;
-  const maxFiles = options?.maxFiles;
-  const maxBodyBytes = resolveMaxBodyBytes(maxSize, options?.maxBodyBytes);
-  assertUploadOptions(fieldname, maxSize, maxFiles, allowedMimeTypes);
+  const config = checks.object('options', options);
+  const fieldname = checks.text('fieldname', config?.fieldname) ?? DEFAULT_FIELDNAME;
+  const countRange = { min: 1, max: Number.MAX_SAFE_INTEGER, integer: true };
+  const maxSize = checks.number('maxSize', config?.maxSize, countRange) ?? DEFAULT_MAX_SIZE;
+  const allowedMimeTypes = checks.textList('allowedMimeTypes', config?.allowedMimeTypes);
+  const maxFiles = checks.number('maxFiles', config?.maxFiles, countRange);
+  const maxBodyBytes = resolveMaxBodyBytes(maxSize, config?.maxBodyBytes);
 
   const middleware: MiddlewareFunction = async (ctx, next) => {
     const ct = ctx.request.headers.get('content-type') ?? '';

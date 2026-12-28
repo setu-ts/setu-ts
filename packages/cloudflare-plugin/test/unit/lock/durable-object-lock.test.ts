@@ -159,6 +159,16 @@ describe('DurableObjectLock TTL refusal (V13-204)', () => {
     },
   );
 
+  it('names the kind of a ttlMs that is no number', async () => {
+    const lock = new DurableObjectLock(new FakeDurableObjectNamespace('lock'), {
+      runtime: fakeRuntime(),
+    });
+    const late = Promise.resolve(1);
+    await expect(lock.acquire('k', late as never)).rejects.toThrow(
+      'DurableObjectLock: ttlMs must be a whole number of milliseconds from 1 to 2147483647, got a promise',
+    );
+  });
+
   it.each([1, 2_147_483_647])('accepts %s', async (ttlMs) => {
     const lock = new DurableObjectLock(new FakeDurableObjectNamespace('lock'), {
       runtime: fakeRuntime(),

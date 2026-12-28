@@ -122,7 +122,7 @@ describe('D1Adapter — entity mapping', () => {
 
     expect(await source.findById('u1')).toMatchObject({ name: 'ada' });
     expect(db.executed[0].sql).toContain('INSERT INTO "users"');
-    expect(db.executed[1].sql).toContain('WHERE "user_id" = ?1');
+    expect(db.executed[1].sql).toContain('WHERE "users"."user_id" = ?1');
   });
 
   it('falls back to the entity name and "id" when the entity is unmapped', async () => {
@@ -143,7 +143,7 @@ describe('D1Adapter — entity mapping', () => {
     await adapter.connect();
 
     await adapter.createDataSource('Person').findById('p1');
-    expect(db.executed[0].sql).toBe('SELECT * FROM "people" WHERE "id" = ?1 LIMIT 1');
+    expect(db.executed[0].sql).toBe('SELECT * FROM "people" WHERE "people"."id" = ?1 LIMIT 1');
   });
 
   it('works with no options at all', async () => {

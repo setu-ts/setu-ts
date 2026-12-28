@@ -68,6 +68,7 @@ const TABLE: ReadonlyArray<readonly [label: string, shape: unknown, expected: Ou
   ],
   ['ioredis: connection closed', err('Error', 'Connection is closed.'), O],
   ['node-redis: socket closed unexpectedly', err('Error', 'Socket closed unexpectedly'), O],
+  ['node-redis: destroyed with commands outstanding', err('Error', 'Disconnects client'), O],
   ['a reset', err('Error', 'read ECONNRESET', { code: 'ECONNRESET' }), O],
   ['a broken pipe', err('Error', 'write EPIPE', { code: 'EPIPE' }), O],
   ['a socket timeout', err('Error', 'read ETIMEDOUT', { code: 'ETIMEDOUT' }), O],

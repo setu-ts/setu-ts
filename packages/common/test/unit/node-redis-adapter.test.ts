@@ -583,3 +583,38 @@ describe('fromNodeRedis duplicate()', () => {
     expect(fromNodeRedis(nodeRedisFake()).duplicate).toBeUndefined();
   });
 });
+
+it('requires a function for onError before attaching any client listeners', () => {
+  const raw = nodeRedisFake();
+  expect(() => fromNodeRedis(raw, { onError: 'false' as unknown as () => void })).toThrow(
+    /'onError'.*function/,
+  );
+  expect(raw.on).not.toHaveBeenCalled();
+});
+
+it('observes a rejected onError callback', async () => {
+  const raw = nodeRedisFake();
+  const calls: unknown[] = [];
+  const onError = (error: unknown): Promise<never> => {
+    calls.push(error);
+    return Promise.reject(new Error('handler failed'));
+  };
+  fromNodeRedis(raw, { onError });
+  const listener = raw.on.mock.calls[0][1] as (error: unknown) => void;
+  const error = new Error('event');
+  listener(error);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(calls).toEqual([error]);
+});
+
+it('observes rejecting message listeners and delivers to later listeners', async () => {
+  const raw = nodeRedisFake();
+  const adapter = fromNodeRedis(raw);
+  const later = vi.fn();
+  adapter.on('message', () => Promise.reject(new Error('listener failed')));
+  adapter.on('message', later);
+  await adapter.subscribe('ch');
+  raw.subscribe.mock.calls[0][1]('items', 'ch');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(later).toHaveBeenCalledExactlyOnceWith('ch', 'items');
+});

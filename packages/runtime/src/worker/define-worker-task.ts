@@ -10,7 +10,11 @@
  * @module
  */
 
+import { optionChecks } from '@setu-ts/common';
+
 import { resolveTaskPort, wireWorkerTask } from './task-port.ts';
+
+const checks = optionChecks('runtime');
 
 export { transferable } from './transferable.ts';
 export type { TransferableResult } from './transferable.ts';
@@ -33,11 +37,12 @@ export type { TransferableResult } from './transferable.ts';
  * functions or class instances.
  *
  * @param fn - The task handler; may be async
+ * @throws {TypeError} When `fn` is not a function
  * @throws {Error} When called outside a worker
  * @since 0.1.0
  */
 export function defineWorkerTask<TInput, TOutput>(
   fn: (input: TInput) => TOutput | Promise<TOutput>,
 ): void {
-  wireWorkerTask(fn, resolveTaskPort());
+  wireWorkerTask(checks.required.func('fn', fn), resolveTaskPort());
 }

@@ -251,7 +251,11 @@ describe('queue diagnostics — observation adds no backend work', () => {
         for (let index = 0; index < 25; index++) {
           source.read(0);
         }
-        return { calls: client.calls, addedByReads: client.calls.length - before };
+        // The recurring loop counts schedules under an old key once; no observation asks for that.
+        const calls = client.calls.filter(
+          (call) => call.method !== 'zcard' || call.args[0] !== 'queue:recurring:due',
+        );
+        return { calls, addedByReads: client.calls.length - before };
       } finally {
         await app.stop();
       }

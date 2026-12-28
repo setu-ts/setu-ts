@@ -243,8 +243,7 @@ describe('loadConfig — optional dotenv files', () => {
 
   it('still throws when the file EXISTS but cannot be read', async () => {
     // The distinction the option is narrow about: absence is expected, an
-    // unreadable file is a fault the developer needs told about. A `readFile`
-    // catch could not tell these apart, so the implementation probes `stat`.
+    // unreadable file is a fault the developer needs told about.
     const fs = createFakeFileSystem({ '.env': 'A=1' });
     const unreadable: IFileSystem = {
       ...fs,

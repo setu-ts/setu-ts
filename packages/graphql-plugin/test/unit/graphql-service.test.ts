@@ -1087,7 +1087,7 @@ describe('GraphqlService', () => {
         ['fails', true],
         ['delivers a value', false],
       ] as const)(
-        'releases the source when masking throws after the source %s',
+        'returns a masked error when formatting throws after the source %s',
         async (_how, sourceFails) => {
           const logged: Array<{ msg: string; err: unknown }> = [];
           let releases = 0;
@@ -1124,13 +1124,52 @@ describe('GraphqlService', () => {
           if (outcome.kind !== 'stream') throw new Error('expected a stream');
           const stream = outcome.stream[Symbol.asyncIterator]();
 
-          await expect(stream.next()).rejects.toThrow('formatError threw');
-          expect(releases).toBe(1);
+          await expect(stream.next()).resolves.toMatchObject({
+            done: false,
+            value: { errors: [{ message: 'Internal server error' }] },
+          });
+          expect(releases).toBe(sourceFails ? 1 : 0);
+          expect(logged.filter((entry) => entry.msg === 'Internal GraphQL error')).toHaveLength(1);
           expect(
-            logged.filter((l) => l.msg === 'GraphQL subscription payload could not be formatted'),
+            logged.filter((entry) => entry.msg === 'GraphQL error could not be formatted'),
           ).toHaveLength(1);
+          await stream.return?.();
+          expect(releases).toBe(1);
         },
       );
+
+      it('ends at a consumer return() that arrives while a payload is formatted', async () => {
+        const formatting = Promise.withResolvers<void>();
+        const formatted = Promise.withResolvers<{ message: string }>();
+        const runtime = createSubscribeRuntime({ operation: 'subscription' });
+        (runtime as unknown as { subscribe: () => Promise<unknown> }).subscribe = () =>
+          Promise.resolve({
+            [Symbol.asyncIterator]: () => ({
+              next: () => Promise.resolve({ done: false, value: { errors: [new Error('field')] } }),
+              return: () => Promise.resolve({ done: true as const, value: undefined }),
+            }),
+          });
+        const service = new GraphqlService(runtime, createFakeSchema(), {
+          serviceRegistry: mockServiceRegistry,
+          endpoint: '/graphql',
+          documentCacheSize: 100,
+          maxDepth: 10,
+          introspection: true,
+          maskInternalErrors: true,
+          formatError: () => {
+            formatting.resolve();
+            return formatted.promise;
+          },
+        });
+        const outcome = await service.subscribe({ query: 'subscription { tick }' });
+        if (outcome.kind !== 'stream') throw new Error('expected a stream');
+        const stream = outcome.stream[Symbol.asyncIterator]();
+        const pending = stream.next();
+        await formatting.promise;
+        await stream.return?.();
+        formatted.resolve({ message: 'late' });
+        await expect(pending).resolves.toEqual({ done: true, value: undefined });
+      });
 
       it('ends at a consumer return() that arrives while the failed source is releasing', async () => {
         let finishRelease: (() => void) | undefined;

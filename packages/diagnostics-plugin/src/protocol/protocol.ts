@@ -881,8 +881,8 @@ function isNodeLabel(value: unknown): boolean {
  * A field the DTO types as a plain, unranged `number` that the kernel records
  * as the application set it (a middleware priority, a response status): any
  * finite number. Ranging it further would refuse honest output the kernel can
- * produce and stall every read; the kernel omits a non-finite value rather
- * than letting it serialize to `null`, so `null` is refused.
+ * produce and stall every read. The kernel refuses a non-finite priority when
+ * the middleware is registered and omits a non-finite status, so `null` is refused.
  */
 function isRecordedNumber(value: unknown): boolean {
   return typeof value === 'number' && Number.isFinite(value);

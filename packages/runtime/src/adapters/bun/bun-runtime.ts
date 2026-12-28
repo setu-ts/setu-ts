@@ -39,6 +39,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { appendFile } from 'node:fs/promises';
 import { hostname as osHostname } from 'node:os';
 import process from 'node:process';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
@@ -87,6 +88,8 @@ export interface BunHost {
   writeStream?: NonNullable<IFileSystem['writeStream']>;
   /** Renames a file. @since 0.14.0 */
   rename?: NonNullable<IFileSystem['rename']>;
+  /** Appends bytes to a file. @since 0.15.0 */
+  appendFile?: NonNullable<IFileSystem['appendFile']>;
   /** Get file/directory info. */
   stat: (path: string) => BunFileInfo | null;
   /** List directory entries. */
@@ -155,6 +158,7 @@ export function createBunRuntimeServices(
       Promise.resolve().then(() => host.writeFile(path, data)),
     ...(host.writeStream && { writeStream: host.writeStream.bind(host) }),
     ...(host.rename && { rename: host.rename.bind(host) }),
+    ...(host.appendFile && { appendFile: host.appendFile.bind(host) }),
     stat: (path: string) =>
       Promise.resolve().then(() => {
         const info = host.stat(path);
@@ -234,6 +238,8 @@ export interface BunModules {
     writeFileSync(path: string, data: Uint8Array): void;
     /** Renames a file. @since 0.14.0 */
     renameSync?(from: string, to: string): void;
+    /** Appends bytes to a file. @since 0.15.0 */
+    appendFile?: NonNullable<IFileSystem['appendFile']>;
     statSync(path: string): {
       isFile(): boolean;
       isDirectory(): boolean;
@@ -289,6 +295,7 @@ export function buildBunHost(
       readFileSync,
       realpathSync,
       renameSync,
+      appendFile,
       writeFileSync,
       statSync,
       readdirSync,
@@ -311,6 +318,7 @@ export function buildBunHost(
     onSignal: (signal: RuntimeSignal, handler: () => void) => mods.proc.on(signal, handler),
     ...processFatalErrors(mods.proc, createBunFatalErrorObserver),
     readFile: (path: string) => mods.fs.readFileSync(path),
+    ...(mods.fs.appendFile && { appendFile: mods.fs.appendFile.bind(mods.fs) }),
     realPath: (path: string) => mods.fs.realpathSync(path),
     writeFile: (path: string, data: Uint8Array) => {
       mods.fs.writeFileSync(path, data);

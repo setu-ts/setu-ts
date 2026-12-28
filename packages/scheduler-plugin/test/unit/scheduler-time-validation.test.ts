@@ -58,7 +58,7 @@ describe('scheduler time validation', () => {
 
   for (const kind of ['delay', 'every'] as const) {
     const option = kind === 'delay' ? 'delayMs' : 'intervalMs';
-    for (const value of [-1, NaN, Infinity, -Infinity, ...(kind === 'every' ? [0] : [])]) {
+    for (const value of [-1, NaN, Infinity, -Infinity, ...(kind === 'every' ? [0, 0.5] : [])]) {
       it(`${kind} rejects ${String(value)} asynchronously, naming the job and ${option}`, async () => {
         let pending: Promise<void> | undefined;
         expect(() => {
@@ -106,7 +106,7 @@ describe('scheduler time validation', () => {
       await expect(register('delay', value)).resolves.toBeUndefined();
     });
   }
-  for (const value of [0.5, 2_147_483_648, Number.MAX_VALUE]) {
+  for (const value of [1, 1.5, 2_147_483_648, Number.MAX_VALUE]) {
     it(`accepts intervalMs ${value} without an upper cap`, async () => {
       await expect(register('every', value)).resolves.toBeUndefined();
     });

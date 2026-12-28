@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Component, IViewEngine } from '@setu-ts/common';
 
 import { MailService } from '../../src/services/mail-service.ts';
+import type { MailServiceOptions } from '../../src/services/mail-service.ts';
 import { TemplateEngine } from '../../src/templates/template-engine.ts';
 import type { MailProvider, OutgoingMail } from '../../src/interfaces/index.ts';
 
@@ -98,11 +99,11 @@ describe('MailService.send', () => {
       defaultFrom: 'nondefault@x.com',
     });
     const cases: [unknown, string][] = [
-      [{ filename: 'f', content: 'x' }, 'Mail attachments must be an array'],
-      ['not-a-list', 'Mail attachments must be an array'],
-      [[null], 'Mail attachment 0: invalid attachment'],
-      [['file'], 'Mail attachment 0: invalid attachment'],
-      [[['f', 'x']], 'Mail attachment 0: invalid attachment'],
+      [{ filename: 'f', content: 'x' }, 'Mail attachments must be an array; received an object'],
+      ['not-a-list', 'Mail attachments must be an array; received a string'],
+      [[null], 'Mail attachment 0: invalid attachment; received null'],
+      [['file'], 'Mail attachment 0: invalid attachment; received a string'],
+      [[['f', 'x']], 'Mail attachment 0: invalid attachment; received a list'],
     ];
     for (const [attachments, refusal] of cases) {
       const message = {
@@ -244,5 +245,89 @@ describe('MailService.sendTemplate — component arm (M102)', () => {
       svc.sendTemplate('welcome', { to: 'u@x.com', subject: 'W' }, { name: 'Ada' }),
     ).rejects.toThrow('render failed');
     expect(provider.sent).toHaveLength(0);
+  });
+});
+
+/** Asserts the constructor refuses with a message naming `expected`. */
+function refusedAtConstruction(build: () => unknown, expected: string): void {
+  expect(build).toThrow(expected);
+}
+
+describe('MailService constructor — interceptors and event sink', () => {
+  const engine = (): TemplateEngine => new TemplateEngine({ file: { text: 'body' } });
+
+  it.each([
+    { label: '{}', make: () => ({}) },
+    { label: 'text', make: () => 'nope' },
+    { label: 'a number', make: () => 42 },
+    { label: 'null', make: () => null },
+    { label: 'a promise', make: () => Promise.resolve() },
+  ])('refuses interceptors that are $label, naming the option', ({ make }) => {
+    const value = make();
+    refusedAtConstruction(
+      () =>
+        new MailService(new RecordingProvider(), engine(), {
+          interceptors: [value] as never,
+        }),
+      'interceptors[0]',
+    );
+  });
+
+  it.each([
+    { label: '{}', make: () => ({}) },
+    { label: 'text', make: () => 'nope' },
+    { label: 'a number', make: () => 42 },
+    { label: 'null', make: () => null },
+    { label: 'a promise', make: () => Promise.resolve() },
+  ])('refuses an event sink that is $label, naming the option', ({ make }) => {
+    const value = make();
+    refusedAtConstruction(
+      () =>
+        new MailService(new RecordingProvider(), engine(), {
+          onEvent: value as never,
+        }),
+      'onEvent',
+    );
+  });
+
+  it('refuses an interceptors value that is no list, naming the option', () => {
+    refusedAtConstruction(
+      () =>
+        new MailService(new RecordingProvider(), engine(), {
+          interceptors: 'nope' as never,
+        }),
+      "'interceptors' must be a list of functions",
+    );
+  });
+
+  it('keeps interceptors left out, undefined, empty, and a working sink and interceptor, working', async () => {
+    const provider = new RecordingProvider();
+    const events: string[] = [];
+    const svc = new MailService(provider, engine(), {
+      interceptors: [(message) => ({ ...message, subject: `Interceptor — ${message.subject}` })],
+      onEvent: (event) => {
+        events.push(event.type);
+        return Promise.resolve();
+      },
+    });
+    await svc.send({ from: 'a@x.com', to: 'b@x.com', subject: 'Hello', text: 'body' });
+    // The interceptor ran, in order, before the provider saw the message.
+    expect(provider.sent).toHaveLength(1);
+    expect(provider.sent[0]?.subject).toBe('Interceptor — Hello');
+    // The sink received the lifecycle events of the send.
+    expect(events).toEqual(['sending', 'sent']);
+
+    // Left out, undefined and empty all keep sending without any of them.
+    const without: readonly MailServiceOptions[] = [
+      {},
+      { interceptors: undefined, onEvent: undefined } as unknown as MailServiceOptions,
+      { interceptors: [] },
+    ];
+    for (const options of without) {
+      const plain = new MailService(new RecordingProvider(), engine(), options);
+      await expect(
+        plain.send({ from: 'a@x.com', to: 'b@x.com', subject: 'Hello', text: 'body' }),
+      ).resolves.toBeUndefined();
+    }
   });
 });

@@ -4,6 +4,7 @@
  * @module
  */
 import type { IRequestContext, ITenant, ITenantRepository, Option } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import type { IMultiTenancyService, ITenantDataStore, ITenantUnitOfWork } from '@setu-ts/common';
 import {
   TenantDataStoreNotReadyError,
@@ -12,6 +13,7 @@ import {
 } from '../errors.ts';
 import { TenantCheck } from '../registry/tenant-check.ts';
 import { TenantRepository } from '../repositories/tenant-repository.ts';
+import { readSeparator } from '../option-values.ts';
 
 /**
  * Default cache-key separator.
@@ -38,13 +40,15 @@ export class MultiTenancyService implements IMultiTenancyService {
 
   /**
    * @param options.store - The data store, unless a factory binds it later
-   * @param options.separator - The cache-key separator (default `':'`)
+   * @param options.separator - The cache-key separator: clean text that does
+   *   not start with a digit (default `':'`)
    * @param options.check - The tenant check shared with the middleware;
    * omitted admits every id (no `tenants` registry)
+   * @throws {TypeError} When the separator is not clean text or starts with a digit
    */
   constructor(options: { store?: ITenantDataStore; separator?: string; check?: TenantCheck }) {
     this.store = options.store ?? null;
-    this.separator = options.separator ?? DEFAULT_SEPARATOR;
+    this.separator = readSeparator(options.separator) ?? DEFAULT_SEPARATOR;
     this.tenantCheck = options.check ?? new TenantCheck({ configured: false });
   }
 
@@ -108,13 +112,25 @@ export class MultiTenancyService implements IMultiTenancyService {
    * ctx-free entry point for non-HTTP work (an ingress behaviour, a queue
    * processor, a scheduled job). The id is trusted input; on the HTTP path
    * use `getRepository`, which reads the middleware-resolved tenant.
-   * @param unitOfWork - Optional transaction scope; requires store support (since 0.13.0)
+   *
+   * @param tenantId - The tenant id: a non-blank string
+   * @param entity - Entity name for scoping
+   * @param unitOfWork - Optional transaction scope (since 0.13.0); requires store support
+   * @returns A tenant-scoped repository
+   * @throws {TypeError} When the tenant id is not a non-blank string
    */
   getRepositoryFor<Entity, Id = string>(
     tenantId: string,
     entity: string,
     unitOfWork?: ITenantUnitOfWork,
   ): ITenantRepository<Entity, Id> {
+    // Refused before the store is reached or anything is stored.
+    if (typeof tenantId !== 'string' || tenantId.trim() === '') {
+      throw new TypeError(
+        `multi-tenancy-plugin: 'tenantId' must be a non-blank string; received ` +
+          `${typeof tenantId === 'string' ? 'a blank string' : describeValueKind(tenantId)}.`,
+      );
+    }
     return new TenantRepository<Entity, Id>(this.requireStore(unitOfWork), tenantId, entity);
   }
 

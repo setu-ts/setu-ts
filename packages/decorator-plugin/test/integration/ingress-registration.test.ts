@@ -1,6 +1,11 @@
 import { denoBinary, run as runProcess } from '../../../../test/node-helpers.ts';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { BatchConsumptionUnsupportedError, CAPABILITIES } from '@setu-ts/common';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BatchConsumptionUnsupportedError,
+  CAPABILITIES,
+  DuplicateProcessorError,
+  fromNodeRedis,
+} from '@setu-ts/common';
 import type {
   ICommandBus,
   IEventBus,
@@ -16,7 +21,7 @@ import { createApplication } from '@setu-ts/kernel';
 import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
+import { SchedulerPlugin, SchedulerLockUnavailableError } from '@setu-ts/scheduler-plugin';
 
 import {
   CommandHandler,
@@ -39,6 +44,8 @@ import {
 import type { SetuClassDecorator } from '../../src/index.ts';
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
+import { nodeRedisFake } from '../../../common/test/fixtures/node-redis-fake.ts';
+import { FakeRuntime } from '../../../scheduler-plugin/test/fixtures/fake-runtime.ts';
 
 async function until(predicate: () => boolean, description: string): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -718,6 +725,54 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  it('two @Processor methods for one job name stop the start', async () => {
+    class Jobs {
+      @Processor('email')
+      first(): void {}
+      @Processor('email')
+      second(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ ingress: [Jobs] }),
+      ],
+    });
+    await expect(app.start()).rejects.toBeInstanceOf(DuplicateProcessorError);
+  });
+
+  it('a failed @Delay claim rejects start, closes the owned client and clears timers', async () => {
+    const runtime = new FakeRuntime();
+    const raw = nodeRedisFake();
+    raw.sendCommand.mockImplementation((argv) =>
+      argv[0] === 'SET' ? Promise.reject(new Error('Redis could not answer')) : Promise.resolve(0),
+    );
+    const client = fromNodeRedis(() => raw);
+    const handler = vi.fn();
+    class Jobs {
+      @Delay(30, { timeoutMs: 10 })
+      delayed(): void {
+        handler();
+      }
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin({ platform: 'deno', adapters: { deno: () => runtime } }),
+        SchedulerPlugin({
+          distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'test:', client },
+          jobs: [{ trigger: 'every', name: 'periodic', intervalMs: 1000, handler }],
+        }),
+        DecoratorPlugin({ ingress: [Jobs] }),
+      ],
+    });
+    await expect(app.start()).rejects.toBeInstanceOf(SchedulerLockUnavailableError);
+    expect(client.status).toBe('end');
+    expect(raw.isOpen).toBe(false);
+    expect(runtime.getPendingTimerCount()).toBe(0);
+    expect(handler).not.toHaveBeenCalled();
   });
 
   it('rejects start() when a @Cron time zone is not an IANA name', async () => {

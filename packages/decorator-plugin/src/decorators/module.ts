@@ -9,10 +9,41 @@
  */
 import '../metadata/symbol-metadata.ts';
 
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { Constructor, ModuleFactoryProvider } from '@setu-ts/common';
 
+import { readClasses } from '../class-list.ts';
 import { classDecorator } from '../metadata/context-bridge.ts';
 import type { SetuClassDecorator } from '../metadata/context-bridge.ts';
+
+const checks = optionChecks('decorator-plugin');
+
+/** Reads the provider list: each entry is a class, or a factory entry with its own token. */
+function readProviders(
+  value: readonly (Constructor | ModuleFactoryProvider)[] | undefined,
+): readonly (Constructor | ModuleFactoryProvider)[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new TypeError(
+      `decorator-plugin: 'providers' must be a list of classes and factory entries; received ` +
+        `${describeValueKind(value)}. For one entry, use [value].`,
+    );
+  }
+  const providers = Array.from(value as readonly (Constructor | ModuleFactoryProvider)[]);
+  providers.forEach((provider, index) => {
+    if (typeof provider === 'function') return;
+    const name = `providers[${index}]`;
+    const entry = checks.required.object(name, provider);
+    // A token is text, or an object from createToken().
+    if (typeof entry.provide === 'object' && entry.provide !== null) {
+      checks.required.object(`${name}.provide`, entry.provide);
+    } else {
+      checks.required.text(`${name}.provide`, entry.provide);
+    }
+    checks.required.func(`${name}.useFactory`, entry.useFactory);
+  });
+  return providers;
+}
 
 /**
  * What a `@Module` declares.
@@ -57,11 +88,11 @@ export interface ModuleOptions {
  * @since 0.2.0
  */
 export function Module(options: ModuleOptions): SetuClassDecorator {
+  checks.required.object('options', options);
+  const controllers = readClasses('controllers', options.controllers) ?? [];
+  const providers = readProviders(options.providers);
+  const imports = readClasses('imports', options.imports) ?? [];
   return classDecorator((store, target) => {
-    store.mergeModule(target, {
-      controllers: options.controllers ?? [],
-      providers: options.providers ?? [],
-      imports: options.imports ?? [],
-    });
+    store.mergeModule(target, { controllers, providers, imports });
   });
 }

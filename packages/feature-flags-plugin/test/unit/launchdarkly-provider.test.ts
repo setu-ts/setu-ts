@@ -146,12 +146,13 @@ describe('LaunchDarklyProvider', () => {
     await expect(provider.start()).rejects.toThrow('requires options.sdkKey');
   });
 
-  it('throws when the sdkKey is empty', async () => {
-    const provider = new LaunchDarklyProvider({
-      sdkKey: '',
-      module: new FakeLaunchDarklyModule(new FakeLaunchDarklyClient()),
-    });
-    await expect(provider.start()).rejects.toThrow('requires options.sdkKey');
+  it('refuses an empty sdkKey at construction', () => {
+    // An empty key is not clean text; it is refused before a client is built.
+    const module = new FakeLaunchDarklyModule(new FakeLaunchDarklyClient());
+    expect(() => new LaunchDarklyProvider({ sdkKey: '', module })).toThrow(TypeError);
+    expect(() => new LaunchDarklyProvider({ sdkKey: '', module })).toThrow(
+      "'options.sdkKey' must be a non-empty string with clean edges",
+    );
   });
 
   it('surfaces a module adaptation failure', async () => {

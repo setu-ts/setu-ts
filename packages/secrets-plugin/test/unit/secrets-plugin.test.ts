@@ -251,7 +251,7 @@ describe('createProvider', () => {
 
   it('throws for an unknown provider id', () => {
     expect(() => createProvider('bogus' as SecretsProviderType, {}, {})).toThrow(
-      'Unsupported secrets provider: bogus',
+      'Unsupported secrets provider.',
     );
   });
 });

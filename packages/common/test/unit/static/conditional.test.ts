@@ -184,6 +184,16 @@ describe('formatHttpDate', () => {
   });
 });
 
+it('requires a boolean etag switch', () => {
+  expect(() =>
+    shouldReturn304({
+      etag: 'false' as unknown as boolean,
+      stat: { size: 1, isFile: true, isDirectory: false },
+      ifNoneMatch: '*',
+    }),
+  ).toThrow(/'etag'.*boolean/);
+});
+
 describe('ifNoneMatchMatches', () => {
   it.each([
     ['"a"', '"a"', true],

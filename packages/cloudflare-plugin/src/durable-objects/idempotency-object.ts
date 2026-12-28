@@ -12,6 +12,7 @@
  * @module
  * @since 0.9.0
  */
+import { optionChecks } from '@setu-ts/common';
 
 /**
  * The storage surface {@linkcode IdempotencyObjectCore} needs.
@@ -125,8 +126,10 @@ export class IdempotencyObjectCore {
    * @param options - Optional seams; the defaults are the deployment path
    */
   constructor(state: IIdempotencyObjectState, options: IdempotencyObjectCoreOptions = {}) {
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.required.object('options', options);
     this.#state = state;
-    this.#now = options.now ?? Date.now;
+    this.#now = checks.func('now', config.now)?.bind(config) ?? Date.now;
   }
 
   /**

@@ -95,7 +95,7 @@ plugin then registers `NotificationInboxService` under `CAPABILITIES.NOTIFICATIO
 side: `list`, `countUnread`, `markRead`, `markAllRead` and `delete`, every call scoped to its
 recipient, and an id belonging to someone else ignored, never read, changed or deleted. A recipient
 that is not a non-empty string is refused with `TypeError` before the store is called, and both
-shipped stores refuse it too.
+shipped stores refuse it too. `markRead` and `delete` take `ids` as a list of strings.
 
 `store` is an `INotificationStore` instance — `MemoryNotificationStore`, shipped for development and
 tests — or a `RegistryFactory` the plugin resolves in `onInit`, so it may sit over a database
@@ -182,6 +182,8 @@ answer differently, or to retry only the channels that failed, use `sendSettled`
 
 - **`send` fans out with `Promise.allSettled`** — one failing channel never aborts the others.
   Failures surface together as an `AggregateError` whose `errors` are coerced to `Error`.
+- `channels` is a list of strings. `sendSettled` rejects when `channels` is not a list of strings; a
+  failed channel is reported in its result.
 - **`ChannelConfig` is a union discriminated on `provider`**, so a missing credential is a **compile
   error**, not a startup throw.
 - Configuring `email` without a `mail` capability registered **throws during `register`** — fail
@@ -253,7 +255,8 @@ check; it sends nothing.
 
 To source tokens elsewhere — a GCP metadata server, or a broker that holds the key outside the
 application — supply a `tokenSource` implementing `FcmTokenSource`; the credential fields are then
-unused and the runtime requirement does not apply.
+unused, though a `clientEmail` you pass must still be non-empty text, and the runtime requirement
+does not apply.
 
 ## Exports
 

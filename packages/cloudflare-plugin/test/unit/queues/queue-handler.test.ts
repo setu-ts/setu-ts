@@ -144,6 +144,8 @@ describe('createQueueHandler', () => {
       add: () => Promise.resolve('x'),
       process: () => {},
       addRecurring: () => Promise.resolve(),
+      removeRecurring: () => Promise.resolve(false),
+      listRecurring: () => Promise.resolve([]),
       getJob: () => Promise.resolve(null),
     };
     const app = await appWith(CAPABILITIES.QUEUE, foreign);

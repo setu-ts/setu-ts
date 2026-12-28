@@ -63,7 +63,7 @@ describe('NotificationInboxService', () => {
     const limit = 'private-input' as unknown as number;
     await expect(inbox.list('recipient', { limit })).rejects.toMatchObject({
       name: 'RangeError',
-      message: 'Notification list limit must be a whole number from 1 to 100',
+      message: 'Notification list limit must be a whole number from 1 to 100; received a string',
     });
   });
 
@@ -176,6 +176,61 @@ describe('NotificationInboxService', () => {
       const { inbox } = await seeded();
       const page = await inbox.list('alice', { limit: 1 });
       await expect(inbox.list('bob', { cursor: page.nextCursor! })).rejects.toThrow(RangeError);
+    });
+  });
+
+  describe('ids are read once and the checked copy is used', () => {
+    /** A list of two ids whose entries change on a second read, with the reads counted. */
+    function shiftingIds(first: readonly string[]): { ids: string[]; reads: number[] } {
+      const reads: number[] = [];
+      const ids: string[] = [first[0]!, first[1]!];
+      for (const index of [0, 1]) {
+        Object.defineProperty(ids, index, {
+          get: () => {
+            reads.push(index);
+            if (index === 0 && reads.length > 1) return 'changed-on-second-read';
+            return first[index]!;
+          },
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      return { ids, reads };
+    }
+
+    it('the service reads each index once and marks the checked ids read', async () => {
+      const { inbox, store, mine } = await seeded();
+      const { ids, reads } = shiftingIds(mine);
+      expect(await inbox.markRead('alice', ids)).toBe(2);
+      expect(reads).toEqual([0, 1]);
+      // The value used is the value checked: both checked ids are marked.
+      const page = await store.list('alice');
+      expect(page.items.every((item) => item.readAt !== undefined)).toBe(true);
+    });
+
+    it('the service reads each index once and deletes the checked ids', async () => {
+      const { inbox, mine } = await seeded();
+      const { ids, reads } = shiftingIds(mine);
+      expect(await inbox.delete('alice', ids)).toBe(2);
+      expect(reads).toEqual([0, 1]);
+      expect((await inbox.list('alice')).items).toEqual([]);
+    });
+
+    it('the memory store reads each index once when it marks read', async () => {
+      const { store, mine } = await seeded();
+      const { ids, reads } = shiftingIds(mine);
+      expect(await store.markRead('alice', ids)).toBe(2);
+      expect(reads).toEqual([0, 1]);
+      const page = await store.list('alice');
+      expect(page.items.every((item) => item.readAt !== undefined)).toBe(true);
+    });
+
+    it('the memory store reads each index once when it deletes', async () => {
+      const { store, mine } = await seeded();
+      const { ids, reads } = shiftingIds(mine);
+      expect(await store.delete('alice', ids)).toBe(2);
+      expect(reads).toEqual([0, 1]);
+      expect((await store.list('alice')).items).toEqual([]);
     });
   });
 });

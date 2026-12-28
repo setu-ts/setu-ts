@@ -5,6 +5,7 @@
  */
 import type { MetricConfig } from '@setu-ts/common';
 import { MetricBase } from './base-metric.ts';
+import { BUCKET_RANGE, checks, readAmount } from './option-checks.ts';
 
 /**
  * Default histogram buckets for durations in seconds.
@@ -43,26 +44,20 @@ export class Histogram extends MetricBase {
    *
    * @param name - Metric name
    * @param config - The metric configuration
-   * @param buckets - Bucket boundaries (uses default if absent)
+   * @param buckets - Bucket boundaries (uses default if absent): finite
+   *   numbers of at least 0, or Infinity
+   * @throws {TypeError} When a boundary is not a number
+   * @throws {RangeError} When a boundary is negative, or is `NaN`
    */
   constructor(name: string, config: MetricConfig, buckets?: readonly number[]) {
     super(name, config);
-    const rawBuckets = buckets ?? config.buckets ?? DEFAULT_BUCKETS;
-    // A NaN boundary sorts unpredictably and compares false with every value,
-    // which corrupted the cumulative counts of the buckets around it.
-    if (rawBuckets.some((bound) => Number.isNaN(bound))) {
-      throw new Error(`Histogram "${this.name}" cannot have a NaN bucket boundary`);
-    }
+    const checked = checks.required.numberList(
+      `${name}.buckets`,
+      buckets ?? config.buckets ?? DEFAULT_BUCKETS,
+      BUCKET_RANGE,
+    );
     // Ensure buckets are sorted
-    if (rawBuckets.length > 0) {
-      const sorted = [...rawBuckets].sort((a, b) => a - b);
-      if (sorted[0] < 0) {
-        throw new Error(`Histogram "${this.name}" cannot have negative bucket boundaries`);
-      }
-      this.#buckets = sorted;
-    } else {
-      this.#buckets = rawBuckets;
-    }
+    this.#buckets = checked.length === 0 ? checked : [...checked].sort((a, b) => a - b);
     this.#bounds = [...new Set(this.#buckets)].filter(
       (bound) => bound !== Number.POSITIVE_INFINITY,
     );
@@ -78,10 +73,12 @@ export class Histogram extends MetricBase {
   /**
    * Records an observation.
    *
-   * @param value - The observed value
+   * @param value - The observed value: a finite number
    * @param labels - Label values keyed by label name
+   * @throws {TypeError | RangeError} When the value is not a finite number
    */
   observe(value: number, labels?: Readonly<Record<string, string>>): void {
+    const sample = readAmount(this.name, 'observe', value);
     const snapshot = this.snapshotLabels(labels);
     const key = this.seriesKey(snapshot);
 
@@ -94,16 +91,15 @@ export class Histogram extends MetricBase {
       this.#bucketCounts.set(key, data);
     }
 
-    data.sum += value;
+    data.sum += sample;
     data.count++;
 
-    // Cumulative: every bucket whose boundary is >= value, i.e. the run from
-    // the first such boundary to the end. `!(value <= bound)` rather than
-    // `value > bound`, so a NaN reaches no finite bucket, as before.
+    // Cumulative: every bucket whose boundary is >= the sample, i.e. the run
+    // from the first such boundary to the end.
     const bounds = this.#bounds;
     const counts = data.counts;
     let index = 0;
-    while (index < bounds.length && !(value <= bounds[index]!)) index++;
+    while (index < bounds.length && !(sample <= bounds[index]!)) index++;
     // The exemplar belongs to the bucket the observation LANDED in — the
     // first boundary >= the value, or +Inf when it reached none of them — read
     // before the cumulative run below mutates the cursor.
@@ -111,7 +107,7 @@ export class Histogram extends MetricBase {
     for (; index < bounds.length; index++) counts[index]!++;
     // +Inf always counts the observation.
     counts[bounds.length]!++;
-    this.exemplars?.histogram(this.name, key, landed, value);
+    this.exemplars?.histogram(this.name, key, landed, sample);
   }
 
   /**

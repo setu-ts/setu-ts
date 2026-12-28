@@ -44,6 +44,47 @@ function thrown(run: () => unknown): unknown {
 }
 
 describe('query input', () => {
+  it.each([
+    [['address', undefined], 'undefined'],
+    [['address', null], 'null'],
+    [['$a', 'b'], 'a string'],
+    [[], 'a list'],
+    [5, 'a number'],
+  ])('names the kind of the filter field entry at fault in %j', (field, kind) => {
+    const refusal = thrown(() =>
+      checkFilter({ type: 'comparison', field, operator: 'eq', value: 1 }),
+    );
+    expect(refusal).toBeInstanceOf(InvalidQueryError);
+    expect((refusal as Error).message).toMatch(new RegExp(`; received ${kind}\\.$`));
+  });
+
+  it('refuses a filter node whose prototype cannot be read with its own error', () => {
+    const node = new Proxy(
+      { type: 'other' },
+      {
+        getPrototypeOf: () => {
+          throw new Error('unreadable');
+        },
+      },
+    );
+    expect(thrown(() => checkFilter(node))).toBeInstanceOf(InvalidQueryError);
+  });
+
+  it('reads the path of a refused filter field once', () => {
+    let reads = 0;
+    const field = ['address'];
+    Object.defineProperty(field, 1, {
+      enumerable: true,
+      get: () => {
+        reads += 1;
+        return 5;
+      },
+    });
+    const filter = { type: 'comparison', field, operator: 'eq', value: 1 };
+    expect(thrown(() => checkFilter(filter))).toBeInstanceOf(InvalidQueryError);
+    expect(reads).toBe(1);
+  });
+
   it.each(ACCEPTED_VALUES)('accepts %s as a value, unchanged', (_label, value) => {
     expect(checkWhere({ name: value }).name).toBe(value);
     for (const operator of ['eq', 'gt', 'gte', 'lt', 'lte']) {
@@ -359,6 +400,8 @@ describe('an object whose prototype was replaced', () => {
     const decimal = Object.assign(Object.create({ toFixed: () => '1.5' }) as object, {
       constructor: Money,
       s: 1,
+      e: 0,
+      d: [1],
     });
     for (const value of [decimal, new Money(1), new (class extends Money {})(2), new Date(0)])
       expect(checkWhere({ name: value }).name).toBe(value);

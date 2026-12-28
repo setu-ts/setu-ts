@@ -216,14 +216,13 @@ describe('M131b 3.12 retry validation', () => {
     { limit: 1, delay: 2_147_483_648 },
     { limit: 1, delay: 1e308 },
   ]) {
-    it(`refuses invalid policies at wrap: ${JSON.stringify(policy)}`, async () => {
+    it(`refuses an invalid policy at wrap and as a default: ${JSON.stringify(policy)}`, async () => {
       const { ResilienceService } = await import('../../src/services/resilience-service.ts');
       const runtime = new FakeRuntime();
       const service = new ResilienceService(runtime);
       const retry = { ...policy, backoff: 'fixed' as const };
       expect(() => service.wrap(() => Promise.resolve(1), { retry })).toThrow(RangeError);
-      const defaults = new ResilienceService(runtime, { defaultRetry: retry });
-      expect(() => defaults.wrap(() => Promise.resolve(1), { retry: true })).toThrow(RangeError);
+      expect(() => new ResilienceService(runtime, { defaultRetry: retry })).toThrow(RangeError);
     });
   }
 });

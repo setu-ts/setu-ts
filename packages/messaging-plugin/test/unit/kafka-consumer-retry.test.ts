@@ -56,6 +56,27 @@ it('refuses a subscription made while the broker disconnects, and opens no consu
   expect(cluster.consumers).toHaveLength(1);
 });
 
+it('releases the consumer when a stop lands during its first join', async () => {
+  await start();
+  const admin = cluster.admin() as Record<string, unknown>;
+  const read =
+    Promise.withResolvers<
+      Array<{ topic: string; partitions: Array<{ partition: number; offset: string }> }>
+    >();
+  vi.spyOn(cluster, 'admin').mockReturnValue({ ...admin, fetchOffsets: () => read.promise });
+  const handler = vi.fn();
+  const opening = broker.subscribe('orders', handler, queue);
+  await settle();
+  // The stop does not wait for the read; the consumer is released when it ends.
+  await clock.finish(broker.disconnect());
+  read.resolve([{ topic: 'orders', partitions: [{ partition: 0, offset: '-1' }] }]);
+  await expect(opening).rejects.toThrow('KafkaBroker was disconnected while subscribing');
+  expect(handler).not.toHaveBeenCalled();
+  const [consumer] = cluster.consumers;
+  expect(consumer!.disconnected).toBe(1);
+  expect(consumer!.running).toBe(false);
+});
+
 it('closes the group admin again after a read that outlived the stop', async () => {
   await start();
   const read = Promise.withResolvers<never>();
@@ -220,7 +241,7 @@ describe('a failing message', () => {
 
   it('is dead-lettered at once when no attempt can help', async () => {
     const refused = new Error('refused');
-    await start({ consumerRetry: { isRetryable: (error) => error !== refused } });
+    await start({ consumerRetry: { isRetryable: (error) => Promise.resolve(error !== refused) } });
     const rejected = new IntegrationEventRejectedError({
       topic: 'orders',
       expectedType: 'order',

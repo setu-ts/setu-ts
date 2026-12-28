@@ -3,6 +3,7 @@ import {
   cspNonceOf,
   CSRF_EXEMPT_STATE_KEY,
   CSRF_TOKEN_ACCESS_STATE_KEY,
+  observeCallback,
   OptionalDependencyUnavailableError,
   PLUGIN_PRIORITY,
 } from '@setu-ts/common';
@@ -19,6 +20,7 @@ import {
   isRouteExcluded,
 } from '../generators/declared-operation-ids.ts';
 import { validateDocumentSecurity, validateDocuments } from '../generators/documents.ts';
+import { checkGeneratorOptions, checks } from '../generators/read-options.ts';
 import type { OpenApiDocumentDefinition } from '../generators/documents.ts';
 import { OpenApiDocumentOptionsError } from '../errors.ts';
 
@@ -95,7 +97,7 @@ export interface OpenApiPluginOptions extends OpenApiGeneratorOptions {
  *
  * @param options - Plugin options
  * @returns An `IPlugin` instance
- * @throws {TypeError} If Swagger asset options are invalid
+ * @throws {TypeError} If an option has the wrong type, or Swagger asset options are invalid
  * @throws {OptionalDependencyUnavailableError} At registration if self-hosting cannot load swagger-ui-dist
  * @throws {OperationIdError} At bootstrap if an included declared operation id is blank or duplicated
  *
@@ -117,6 +119,7 @@ export interface OpenApiPluginOptions extends OpenApiGeneratorOptions {
  * @since 0.1.0
  */
 export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
+  checkGeneratorOptions(options);
   const {
     title,
     version,
@@ -142,16 +145,20 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
     specEndpoint = '/openapi.json',
     documents,
   } = options;
+  checks.path('endpoint', endpoint);
+  if (specEndpoint !== false) checks.path('specEndpoint', specEndpoint);
   const assets = resolveSwaggerAssets(swagger);
   const assetBase = endpoint.replace(/\/+$/, '');
   const csrfTokenRoute = `${assetBase}/csrf-token`;
   // The swagger options object, or `undefined` when swagger is a boolean.
   const swaggerOpts = typeof swagger === 'object' ? swagger : undefined;
+  checks.text('swagger.primary', swaggerOpts?.primary);
+  checks.boolean('swagger.persistAuthorization', swaggerOpts?.persistAuthorization);
 
   // Named documents are validated at construction: a bad name or a string
   // prefix that would match nothing is refused before the plugin registers,
   // so it cannot ship a broken or silently-empty document.
-  validateDocuments(documents ?? {});
+  validateDocuments(documents);
   // A named document whose effective security names an undeclared scheme is
   // refused here too, with the whole document's rule (the service repeats the
   // check for a direct user).
@@ -270,6 +277,7 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
         ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
         : undefined;
+      let reported = false;
       // Create the OpenAPI service
       const openApiService = new OpenApiService({
         app: ctx.app,
@@ -291,7 +299,18 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
         ...(deriveErrorResponses !== undefined ? { deriveErrorResponses } : {}),
         ...(errorSchema !== undefined ? { errorSchema } : {}),
         ...(onWarning !== undefined
-          ? { onWarning }
+          ? {
+              onWarning: (message: string): void =>
+                observeCallback(
+                  () => onWarning(message),
+                  () => {
+                    // Reported once: it fails for every warning alike.
+                    if (reported) return;
+                    reported = true;
+                    logger?.warn("openapi-plugin: the 'onWarning' callback failed.");
+                  },
+                ),
+            }
           : logger !== undefined
             ? { onWarning: (message: string): void => logger.warn(message) }
             : {}),

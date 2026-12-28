@@ -56,4 +56,4 @@ export function registerSearchRoutes(router: IRouterApi): void {
 - From `@setu-ts/validation-plugin/zod`, use `formFile` for files and `formJson` for JSON parts.
 - Other targets: `validateParams`, `validateHeaders`, `validateCookies`.
 - `errorFormat` also accepts `"nestjs"` or a custom formatter; `ValidatedOutput` names inferred
-  output.
+  output. A custom formatter may return a promise.

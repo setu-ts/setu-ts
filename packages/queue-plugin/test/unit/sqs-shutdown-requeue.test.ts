@@ -280,6 +280,7 @@ describe('a queue shutdown on SQS', () => {
   it('returns a one-attempt job unspent when its processor stops 50 ms after its signal', async () => {
     const h = await harness({ visibilityTimeoutSeconds: 60 });
     const onFailed = vi.fn();
+    const running = vi.fn();
     const service = new QueueService(h.queue, h.runtime, {
       pollIntervalMs: 100,
       drainTimeoutMs: 5000,
@@ -289,6 +290,7 @@ describe('a queue shutdown on SQS', () => {
       'build',
       (job) =>
         new Promise((_, reject) => {
+          running();
           job.signal.addEventListener('abort', () => {
             h.runtime.setTimeout(() => reject(job.signal.reason), 50);
           });
@@ -296,7 +298,10 @@ describe('a queue shutdown on SQS', () => {
       { onFailed },
     );
     await h.transport.send('source', envelope(1));
-    await h.runtime.advanceMs(200);
+    await vi.waitFor(async () => {
+      await h.runtime.advanceMs(100);
+      expect(running).toHaveBeenCalledTimes(1);
+    });
 
     const stopping = service.disconnect();
     await h.runtime.advanceMs(3900);
@@ -304,6 +309,33 @@ describe('a queue shutdown on SQS', () => {
     await h.runtime.advanceMs(200);
     await stopping;
 
+    expect(h.transport.sent.at(-1)?.attributes).toEqual(spentOf('0'));
+    expect(h.transport.sent.filter((s) => s.queueUrl === 'dead')).toEqual([]);
+    expect(h.transport.depth('source')).toBe(1);
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(h.runtime.timerCount).toBe(0);
+  });
+  it('gives a one-attempt job back unspent when its reserve answers during the stop', async () => {
+    const h = await harness({ visibilityTimeoutSeconds: 60 });
+    const onFailed = vi.fn();
+    const service = new QueueService(h.queue, h.runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 5000,
+    });
+    await service.connect();
+    const processor = vi.fn();
+    service.process('build', processor, { onFailed });
+    await h.transport.send('source', envelope(1));
+    await h.runtime.advanceMs(200);
+    // The first reserve is still in flight when the stop starts; its answer
+    // arrives after intake has stopped, so the job goes back before the store
+    // closes, with the receive count it had and no attempt spent.
+    const stopping = service.disconnect();
+    await h.runtime.advanceMs(3900);
+    await stopping;
+
+    expect(processor).not.toHaveBeenCalled();
+    expect(h.transport.sent).toHaveLength(2);
     expect(h.transport.sent.at(-1)?.attributes).toEqual(spentOf('0'));
     expect(h.transport.sent.filter((s) => s.queueUrl === 'dead')).toEqual([]);
     expect(h.transport.depth('source')).toBe(1);

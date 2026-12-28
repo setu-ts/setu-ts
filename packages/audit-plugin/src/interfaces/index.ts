@@ -74,7 +74,7 @@ export interface AuditQuery {
   from?: number;
   /** Upper time bound, inclusive (epoch ms). */
   to?: number;
-  /** Cap on returned count, applied after filtering and ordering. */
+  /** Whole count of at least one, applied after filtering and ordering. */
   limit?: number;
 }
 
@@ -169,7 +169,8 @@ export interface AuditPluginOptions {
    * HMAC-SHA-256 over its canonical JSON, and `verifyAuditEntries` checks the
    * trail against the keys. An entry is either literal bytes or an
    * {@linkcode AuditSecretKey} naming a secret read at start — the secrets
-   * manager, then configuration, then the runtime environment. Refused with a
+   * manager, then configuration and the runtime environment when the manager
+   * reports a missing secret. Refused with a
    * `RangeError` when the factory is called if `keys` is empty, an entry has
    * a malformed form, a literal key is shorter than 32 bytes, or `current`
    * names no key. A named key that is not set, or resolves shorter than 32
@@ -217,7 +218,8 @@ export interface AuditIntegrityOptions {
  * the runtime environment — and must be a string of at least 32 UTF-8 bytes.
  * The name itself is an identifier the operator chose, never a secret: no
  * message, log line or error ever contains the value it names, nor a
- * provider's own error text.
+ * provider's own error text. A startup message names the class of the
+ * provider's error, which is not kept as a `cause`.
  *
  * The value is read once, at start; rotating a named secret needs a restart.
  *
@@ -287,7 +289,7 @@ export interface AuditRecordOptions {
      * The framework itself records no actor: no `userId`, no IP, no user
      * agent, no principal — the hook decides every attributed field, so
      * whether personal data enters the trail is the application's choice.
-     * It is called synchronously ONCE per recorded row, with the request
+     * It is called once per recorded row, with the request
      * context object while the write happens inside a request (a principal
      * that authentication middleware sets later is still visible: the hook
      * receives the context object, not a snapshot). The request context
@@ -308,7 +310,7 @@ export interface AuditRecordOptions {
      * it cannot set or override `action`, `resource`,
      * `resourceId`, `before`, `after` or `result`, which the framework
      * derives from the write itself. A hook that throws — or returns a
-     * non-object, a thenable (an `async` hook), a non-string `userId`, or a
+     * non-object, a non-string `userId`, or a
      * non-plain-object `metadata` — fails the write exactly like a storage
      * failure: the rejection propagates and the data change rolls back with
      * its audit row.
@@ -356,7 +358,7 @@ export interface AuditAttributionResult {
 }
 
 /**
- * The synchronous attribution hook `record.dataChanges.attribute`
+ * The attribution hook `record.dataChanges.attribute`
  * configures. It is called once per recorded row — with the request context
  * object while the write happens inside a request, and with `undefined` for
  * work not started from a request (a job armed at startup, a script). Work a
@@ -364,19 +366,19 @@ export interface AuditAttributionResult {
  * promise — still carries that request's context and is attributed to its
  * actor.
  *
- * Synchronous only: it runs inside the write's own transaction, so a hook
- * that throws fails the write exactly like a storage failure — the rejection
- * propagates and the data change rolls back with its audit row.
+ * The write awaits the hook inside its transaction. A throw or rejection
+ * rolls back the data change and its audit row.
  *
  * @param request - The framework request context the write happened in, or
  *   `undefined` outside a request. The authenticated principal, when one was
  *   set, is at `request.request.user`.
- * @returns What the recorded entry carries: `userId` when the result has a
+ * @returns What the recorded entry carries, or a promise of it: `userId` when the result has a
  *   string one and `metadata` when it has a plain object. A result that is
- *   not an object, a thenable (an `async` hook), a `userId` that is not a
- *   string, or a `metadata` that is not a plain object fails the write with
- *   a `TypeError` whose message
- *   names the hook and the bad field, never the value
+ *   not an object, a `userId` that is not a string, or a `metadata` that is
+ *   not a plain object fails the write with a `TypeError` whose message names
+ *   the hook and the bad field, never the value
  * @since 0.14.0
  */
-export type AuditAttribution = (request: IRequestContext | undefined) => AuditAttributionResult;
+export type AuditAttribution = (
+  request: IRequestContext | undefined,
+) => AuditAttributionResult | Promise<AuditAttributionResult>;

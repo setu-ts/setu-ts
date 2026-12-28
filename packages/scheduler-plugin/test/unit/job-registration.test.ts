@@ -369,6 +369,22 @@ describe('SchedulerPlugin({ behaviors }) registration arms', () => {
 
     expect(order).toEqual(['factory', 'instance']);
   });
+
+  it('runs a function with a handle method that a factory returned, and refuses one without', async () => {
+    const order: string[] = [];
+    const recording = recorder(order, 'callable');
+    const callable = Object.assign((): void => {}, {
+      handle: (ctx: IngressContext, next: () => Promise<void>) => recording.handle(ctx, next),
+    });
+    const { harness, scheduler, runtime } = await boot({ behaviors: [() => callable] });
+    await scheduler.every('echo', TICK_MS, () => {});
+    await runInitHooks(harness);
+    await runtime.advance(ONE_FIRE_MS);
+    expect(order).toEqual(['callable']);
+
+    const refused = await boot({ behaviors: [() => (() => undefined) as never] });
+    await expect(runInitHooks(refused.harness)).rejects.toThrow("'behaviors[0].handle'");
+  });
 });
 
 describe('SchedulerPlugin Workers refusal precedes any entry read (M86 §4.1)', () => {
@@ -487,7 +503,7 @@ describe('a declared job that cannot be scheduled names the entry (X23-1)', () =
   /**
    * The refusal itself is correct — an invalid cron expression must stop the
    * boot. What was missing is WHICH entry produced it: the underlying error
-   * says `Invalid cron expression: not a cron` and nothing else, so an
+   * names the required cron fields, so an
    * application declaring several jobs is told an expression is bad and left
    * to find it. The plugin holds both the declared index and the job's own
    * `name`.
@@ -507,7 +523,7 @@ describe('a declared job that cannot be scheduled names the entry (X23-1)', () =
     const harness = createHarness();
     await expect(SchedulerPlugin({ jobs: [badCron] }).register(harness.ctx)).rejects.toThrow(
       "Failed to schedule SchedulerPlugin({ jobs })[0] (name 'bad-expr'): " +
-        'Invalid cron expression: not a cron',
+        'Cron expression must have five fields: minute, hour, day of month, month, day of week.',
     );
   });
 
@@ -536,7 +552,9 @@ describe('a declared job that cannot be scheduled names the entry (X23-1)', () =
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).cause).toBeInstanceOf(Error);
-    expect(((error as Error).cause as Error).message).toBe('Invalid cron expression: not a cron');
+    expect(((error as Error).cause as Error).message).toBe(
+      'Cron expression must have five fields: minute, hour, day of month, month, day of week.',
+    );
   });
 
   it('labels a factory-supplied definition the same way', async () => {

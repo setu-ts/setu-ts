@@ -3,7 +3,12 @@
  *
  * @module
  */
-import { parseEnv, type IFileSystem, type IRuntimeServices } from '@setu-ts/common';
+import {
+  isMissingFileError,
+  parseEnv,
+  type IFileSystem,
+  type IRuntimeServices,
+} from '@setu-ts/common';
 
 import type { EnvSourceObservation } from '../diagnostics/provenance.ts';
 import { MAX_OVERRIDDEN_ALIASES } from '../diagnostics/provenance.ts';
@@ -165,8 +170,8 @@ async function loadFiles(
   // observed as the merge step wins.
   for (let index = paths.length - 1; index >= 0; index--) {
     const path = paths[index];
-    if (optional && !(await exists(fileSystem, path))) continue;
-    const content = await readFile(fileSystem, path);
+    const content = await readFile(fileSystem, path, optional);
+    if (content === undefined) continue;
     const parsed = parseEnv(content);
     if (diagnostics !== undefined) {
       const sourceAlias = diagnostics.aliasByPath.get(path);
@@ -186,30 +191,27 @@ async function loadFiles(
 }
 
 /**
- * Reports whether a path is there at all.
+ * Reads one dotenv file.
  *
- * Deliberately a `stat` probe rather than a `readFile` catch: absence and
- * unreadability are different faults, and only the first is tolerable. Every
- * runtime spells its not-found error differently, so probing is also the only
- * portable way to tell them apart.
+ * Absence and unreadability are different faults, and an optional file
+ * tolerates only the first: a file that cannot be read for any other reason
+ * still stops the load.
  *
  * @param fileSystem - The runtime's filesystem
- * @param path - The dotenv path to probe
- * @returns Whether the path can be stat'd
+ * @param path - The dotenv path to read
+ * @param optional - Whether a file that is not there is skipped
+ * @returns The file's text, or `undefined` for a skipped file
+ * @throws {Error} When the file cannot be read
  */
-async function exists(fileSystem: IFileSystem, path: string): Promise<boolean> {
-  try {
-    await fileSystem.stat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function readFile(fileSystem: IFileSystem, path: string): Promise<string> {
+async function readFile(
+  fileSystem: IFileSystem,
+  path: string,
+  optional: boolean,
+): Promise<string | undefined> {
   try {
     return new TextDecoder().decode(await fileSystem.readFile(path));
   } catch (error) {
+    if (optional && isMissingFileError(error)) return undefined;
     const detail = error instanceof Error ? `: ${error.message}` : '';
     throw new Error(`ConfigPlugin: unable to read env file '${path}'${detail}.`, {
       cause: error,

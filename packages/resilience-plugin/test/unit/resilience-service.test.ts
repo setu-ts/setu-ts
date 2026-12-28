@@ -224,27 +224,25 @@ describe('ResilienceService.wrap', () => {
     expect(calls).toBe(0);
   });
 
-  it('refuses bulkhead: true when the defaultBulkhead is mutated after registration', () => {
+  it('keeps the defaultBulkhead it was created with when the object changes later', async () => {
     const defaultBulkhead = { maxConcurrent: 2, maxQueue: 1 };
     const { ctx, registeredServices } = createFakeContext();
     ResiliencePlugin({ defaultBulkhead }).register(ctx);
     const service = registeredServices.get('resilience') as IResilienceService;
 
-    // Mutate after registration: the refusal must happen at wrap time, not
-    // only at registration.
     defaultBulkhead.maxConcurrent = 0;
+    defaultBulkhead.maxQueue = 0;
 
-    let calls = 0;
-    expect(() =>
-      service.wrap(
-        () => {
-          calls++;
-          return Promise.resolve('ok');
-        },
-        { bulkhead: true },
-      ),
-    ).toThrow('bulkhead: maxConcurrent must be a safe integer of at least 1, or Infinity');
-    expect(calls).toBe(0);
+    let release: (value: string) => void = () => undefined;
+    const held = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    const call = service.wrap(() => held, { bulkhead: true });
+    // Two run and one waits, as configured; the fourth finds the queue full.
+    const accepted = [call(), call(), call()];
+    await expect(call()).rejects.toThrow(BulkheadFullError);
+    release('ok');
+    await expect(Promise.all(accepted)).resolves.toEqual(['ok', 'ok', 'ok']);
   });
 
   it('runs three concurrent calls end to end with Infinity bulkhead limits', async () => {

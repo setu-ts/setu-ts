@@ -16,10 +16,11 @@
  */
 
 import type { CapabilityToken } from '@setu-ts/common';
-import { createCapabilityToken } from '@setu-ts/common';
+import { createCapabilityToken, optionChecks } from '@setu-ts/common';
 
 /** The instance name that claims a bare capability token. */
 const DEFAULT_INSTANCE = 'default';
+const checks = optionChecks('cloudflare-plugin');
 
 /**
  * Derives the capability token an instance registers under.
@@ -30,6 +31,7 @@ const DEFAULT_INSTANCE = 'default';
  *
  * @param base - The bare capability token, e.g. `CAPABILITIES.QUEUE`
  * @param name - The configured instance name, when the caller set one
+ * @param option - The option's name, for the message
  * @returns The bare token, or the dot-namespaced instance token
  * @throws {Error} When `name` makes the derived token violate the token grammar
  * (`createCapabilityToken` rejects uppercase, colons, and empty segments)
@@ -41,7 +43,11 @@ const DEFAULT_INSTANCE = 'default';
  * ```
  * @internal
  */
-export function instanceToken(base: CapabilityToken, name: string | undefined): CapabilityToken {
-  const instance = name ?? DEFAULT_INSTANCE;
+export function instanceToken(
+  base: CapabilityToken,
+  name: string | undefined,
+  option = 'name',
+): CapabilityToken {
+  const instance = checks.text(option, name) ?? DEFAULT_INSTANCE;
   return instance === DEFAULT_INSTANCE ? base : createCapabilityToken(`${base}.${instance}`);
 }

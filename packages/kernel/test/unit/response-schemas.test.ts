@@ -31,6 +31,7 @@ function entry(pattern: string, method: HttpMethod, definition: RouteDefinition)
     pattern,
     method,
     definition,
+    middleware: [],
     index: 0,
     statics: 1,
     wildcards: 0,

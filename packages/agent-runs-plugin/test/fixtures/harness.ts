@@ -21,7 +21,7 @@ import { createTestContext } from '@setu-ts/testing';
 import { defineAgentRun } from '../../src/index.ts';
 import type { AgentRunDefinition } from '../../src/index.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
-import { resolveOptions } from '../../src/plugin/agent-runs-plugin.ts';
+import { resolveOptions } from '../../src/option-checks.ts';
 import { loadAi } from '../../src/runtime/ai-runtime.ts';
 import type { AiRuntime } from '../../src/runtime/ai-runtime.ts';
 

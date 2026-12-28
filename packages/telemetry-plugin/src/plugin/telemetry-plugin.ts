@@ -21,13 +21,17 @@ import type {
   TraceSamplerDescription,
 } from '@setu-ts/common';
 import {
+  callbackAnswers,
   CAPABILITIES,
   createRedactionService,
   OptionalDependencyUnavailableError,
+  optionChecks,
 } from '@setu-ts/common';
 import type { TracerProvider } from '@opentelemetry/api';
 import type { RedactionPolicy } from '@setu-ts/common';
 import type {
+  InstrumentationConfig,
+  InstrumentationsConfig,
   SamplingConfig,
   BaggageConfig,
   TelemetryPluginOptions,
@@ -78,30 +82,107 @@ const TRACE_INSTRUMENTATION_ORDER: readonly TraceInstrumentationKind[] = [
   'mongodb',
 ];
 
+const checks = optionChecks('telemetry-plugin');
+
+/** Every exporter the built-in provider can load. */
+const EXPORTER_KINDS = ['otlp', 'console'] as const;
+
+/** Every span processor the built-in provider can run. */
+const SPAN_PROCESSOR_KINDS = ['simple', 'batch'] as const;
+
+/** The one sampler the plugin configures. */
+const SAMPLING_TYPES = ['traceidratio'] as const;
+
+/** What a span's address keeps of its query. */
+const QUERY_PARAMETER_MODES = ['omit', 'redact'] as const;
+
 /**
  * Resolves the sampler description the trace source reports (M98g), matching
- * what the built-in provider constructs from the same configuration. A
- * non-`'traceidratio'` configuration is the provider's always-on sampler. A
- * ratio is reported projected onto the sampler's documented `[0, 1]` domain
- * — the value the provider actually bounds with; a non-finite ratio cannot
- * be described and is reported as `unknown` rather than improvised.
+ * what the built-in provider constructs from the same configuration. No
+ * configuration is the provider's always-on sampler; a configured ratio is
+ * the one the option check already bounded to `[0, 1]`.
  *
- * @param sampling - The configured sampling options
+ * @param sampling - The checked sampling options
  * @returns The sampler description
  * @internal
  */
 function resolveTraceSampler(sampling: SamplingConfig | undefined): TraceSamplerDescription {
-  if (sampling?.type !== 'traceidratio') {
+  if (sampling === undefined) {
     return { kind: 'always-on' };
   }
-  const configured = sampling.ratio ?? 1.0;
-  if (typeof configured !== 'number' || !Number.isFinite(configured)) {
-    return { kind: 'unknown' };
-  }
+  return { kind: 'traceidratio', ratio: sampling.ratio ?? 1 };
+}
+
+/**
+ * Reads the `sampling` option: a given object must name its type, and its
+ * ratio and parent rule are optional.
+ *
+ * @param value - The option as supplied
+ * @returns The checked sampling options, or `undefined` when none are given
+ * @throws {TypeError} When the type is missing or unknown, or a member is of
+ *   the wrong kind
+ * @throws {RangeError} When the ratio is outside `0`–`1`
+ * @since 0.15.0
+ */
+function readSampling(value: SamplingConfig | undefined): SamplingConfig | undefined {
+  const sampling = checks.object('sampling', value);
+  if (sampling === undefined) return undefined;
+  const type = checks.required.oneOf('sampling.type', sampling.type, SAMPLING_TYPES);
+  const ratio = checks.number('sampling.ratio', sampling.ratio, { min: 0, max: 1 });
+  const parentBased = checks.boolean('sampling.parentBased', sampling.parentBased);
   return {
-    kind: 'traceidratio',
-    ratio: Math.min(Math.max(configured, 0), 1),
+    type,
+    ...(ratio === undefined ? {} : { ratio }),
+    ...(parentBased === undefined ? {} : { parentBased }),
   };
+}
+
+/** An instrumentation switched on: with the library's defaults, or with settings. */
+type EnabledInstrumentation = true | InstrumentationConfig;
+
+/**
+ * Reads the `instrumentations` option. Only the known names may appear;
+ * `false` leaves one off, `true` or an `InstrumentationConfig` switches it on.
+ *
+ * Internal test seam; not re-exported from the package barrel.
+ *
+ * @param value - The option as supplied
+ * @returns The instrumentations that are on, or `undefined` when none are
+ * @throws {TypeError} For a name that is no instrumentation, or a value that
+ *   is neither `true`, `false` nor an `InstrumentationConfig`
+ * @since 0.15.0
+ */
+export function readInstrumentations(
+  value: InstrumentationsConfig | undefined,
+): InstrumentationsConfig | undefined {
+  const given = checks.object('instrumentations', value);
+  if (given === undefined) return undefined;
+  const enabled: Record<string, EnabledInstrumentation> = {};
+  for (const kind of TRACE_INSTRUMENTATION_ORDER) {
+    const entry: unknown = given[kind];
+    if (entry === undefined || entry === false) continue;
+    if (entry === true) {
+      enabled[kind] = true;
+      continue;
+    }
+    const { instrumentation, config: settings }: InstrumentationConfig = checks.required.object(
+      `instrumentations.${kind}`,
+      entry,
+    );
+    const config = checks.record(`instrumentations.${kind}.config`, settings);
+    enabled[kind] = {
+      ...(instrumentation === undefined ? {} : { instrumentation }),
+      ...(config === undefined ? {} : { config }),
+    };
+  }
+  for (const key of Object.keys(given)) {
+    if (!(TRACE_INSTRUMENTATION_ORDER as readonly string[]).includes(key)) {
+      throw new TypeError(
+        `telemetry-plugin: 'instrumentations' takes only the names ${TRACE_INSTRUMENTATION_ORDER.map((kind) => `'${kind}'`).join(', ')}; a name that is none of these was given. Remove it or use a listed name.`,
+      );
+    }
+  }
+  return enabled;
 }
 
 /**
@@ -195,16 +276,50 @@ function createActivationReporter(ctx: { logger?: ILogger }): ContextActivationR
  * @since 0.2.0
  */
 export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
-  const middlewareEnabled = options.middleware !== false;
-  const queryParameters = options.queryParameters ?? 'omit';
+  // Every option is read once here. The functions the application gave are
+  // called on the object that holds them, so a method using `this` keeps working.
+  options = checks.required.object('options', options);
+  // An empty name is no name, as an unset environment variable is.
+  const serviceName =
+    options.serviceName === '' ? undefined : checks.text('serviceName', options.serviceName);
+  const serviceVersion = checks.text('serviceVersion', options.serviceVersion);
+  const exporter = checks.oneOf('exporter', options.exporter, EXPORTER_KINDS);
+  const endpoint = checks.text('endpoint', options.endpoint);
+  const headers = checks.record('headers', options.headers);
+  const sampling = readSampling(options.sampling);
+  const tracerProviderFactory = checks
+    .func('tracerProviderFactory', options.tracerProviderFactory)
+    ?.bind(options);
+  const middlewareEnabled = checks.boolean('middleware', options.middleware) ?? true;
+  const contextPropagation =
+    checks.boolean('contextPropagation', options.contextPropagation) ?? true;
+  const registerGlobal = checks.boolean('registerGlobal', options.registerGlobal) ?? false;
+  const contextManagerFactory = checks
+    .func('contextManagerFactory', options.contextManagerFactory)
+    ?.bind(options);
+  const spanProcessor = checks.oneOf('spanProcessor', options.spanProcessor, SPAN_PROCESSOR_KINDS);
+  const instrumentations = readInstrumentations(options.instrumentations);
+  const queryParameters = checks.oneOf(
+    'queryParameters',
+    options.queryParameters,
+    QUERY_PARAMETER_MODES,
+  );
   const redaction = resolveRedaction(options.redaction);
-  const batch = resolveBatchConfig(options);
+  const givenBatch = checks.object('batch', options.batch);
+  const batch = resolveBatchConfig({
+    ...(givenBatch === undefined ? {} : { batch: givenBatch }),
+    ...(spanProcessor === undefined ? {} : { spanProcessor }),
+    ...(tracerProviderFactory === undefined ? {} : { tracerProviderFactory }),
+  });
+  // The logger is read through this accessor at call time, so an answer the
+  // plugin cannot use is reported once the application has a logger.
+  let logger: () => ILogger | undefined = () => undefined;
   // The baggage allowlist is compiled ONCE at construction, so a broken
   // option refuses before any application exists. The SAME compiled filter
   // goes to the HTTP middleware and to the telemetry service, so inbound and
   // every consumer hop read one gate. Absent is the default and means no
   // baggage processing at all.
-  const baggage = compileBaggageConfig(options.baggage);
+  const baggage = compileBaggageConfig(options.baggage, () => logger());
   // M98g — the trace-observation policy is compiled ONCE at construction, so
   // an invalid option refuses before any application exists.
   const tracePolicy =
@@ -214,9 +329,9 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
   // builds none; otherwise every completed SAMPLED span of the built-in
   // provider reaches the diagnostic processor.
   const traceCoverage: TraceCoverage =
-    options.tracerProviderFactory !== undefined
+    tracerProviderFactory !== undefined
       ? 'custom-provider'
-      : options.exporter === undefined
+      : exporter === undefined
         ? 'noop-no-provider'
         : 'completed-sampled-spans';
   // The sampler description answers only where the plugin builds the
@@ -224,8 +339,24 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
   // so both report `unknown` rather than a configuration that never applied.
   const traceSampler: TraceSamplerDescription =
     traceCoverage === 'completed-sampled-spans'
-      ? resolveTraceSampler(options.sampling)
+      ? resolveTraceSampler(sampling)
       : { kind: 'unknown' };
+  // The options every later reader sees, built from the checked values.
+  const checked: TelemetryPluginOptions = {
+    ...(serviceName === undefined ? {} : { serviceName }),
+    ...(serviceVersion === undefined ? {} : { serviceVersion }),
+    ...(exporter === undefined ? {} : { exporter }),
+    ...(endpoint === undefined ? {} : { endpoint }),
+    ...(headers === undefined ? {} : { headers }),
+    ...(sampling === undefined ? {} : { sampling }),
+    ...(contextManagerFactory === undefined ? {} : { contextManagerFactory }),
+    ...(contextPropagation ? {} : { contextPropagation }),
+    ...(registerGlobal ? { registerGlobal } : {}),
+    ...(spanProcessor === undefined ? {} : { spanProcessor }),
+    ...(batch === undefined ? {} : { batch }),
+    ...(instrumentations === undefined ? {} : { instrumentations }),
+    ...(queryParameters === undefined ? {} : { queryParameters }),
+  };
 
   return {
     name: 'telemetry-plugin',
@@ -242,9 +373,10 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       let service: ITelemetryService;
       let tracerHost: TracerHost | undefined;
       let instrumentationHandle: { shutdown(): Promise<void> } | null = null;
-      // An empty string names nothing, as an unset variable does.
-      const serviceName =
-        options.serviceName || ctx.runtime.env.OTEL_SERVICE_NAME || UNKNOWN_SERVICE_NAME;
+      logger = () => ctx.logger;
+      // An empty environment value names nothing, as an unset variable does.
+      const resolvedName =
+        (serviceName ?? ctx.runtime.env.OTEL_SERVICE_NAME) || UNKNOWN_SERVICE_NAME;
       // M98g — which Node-only instrumentations actually enabled is learned
       // from the registry outcomes and read through this set at READ time
       // (the M52b capture-too-early lesson), never guessed at construction.
@@ -257,10 +389,11 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       };
       let traceCollector: SpanObservationCollector | null = null;
 
-      if (options.exporter) {
-        // Real OTel mode
-        if (options.tracerProviderFactory) {
-          tracerHost = await options.tracerProviderFactory();
+      // Real mode: an exporter the plugin loads, or the application's own
+      // provider, which brings its own exporter.
+      if (exporter !== undefined || tracerProviderFactory !== undefined) {
+        if (tracerProviderFactory !== undefined) {
+          tracerHost = await tracerProviderFactory();
         } else {
           // The active collector exists only on the built-in provider with
           // the diagnostics option; the tracer appends its processor after
@@ -269,7 +402,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
             traceCollector = new SpanObservationCollector(traceAvailability, ctx.runtime);
           }
           tracerHost = await loadOtelTracerProvider(
-            { ...options, serviceName, ...(batch === undefined ? {} : { batch }) },
+            { ...checked, serviceName: resolvedName },
             createActivationReporter(ctx),
             tracePolicy !== null && traceCollector !== null
               ? { policy: tracePolicy, collector: traceCollector }
@@ -285,12 +418,10 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         service = new TelemetryService(
           tracerHost,
           baggage?.allowlist,
-          options.tracerProviderFactory === undefined
-            ? serviceName
-            : options.serviceName || undefined,
+          tracerProviderFactory === undefined ? resolvedName : serviceName,
         );
 
-        if (options.registerGlobal && tracerHost.otelProvider) {
+        if (registerGlobal && tracerHost.otelProvider) {
           let api: typeof import('@opentelemetry/api');
           try {
             api = await import('@opentelemetry/api');
@@ -312,10 +443,10 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         // real mode (exporter set), and host exposes otelProvider.
         // Awaiting ensures all lazy loads complete BEFORE onShutdown is registered,
         // eliminating the shutdown-ordering race for the lazy path.
-        if (options.instrumentations && tracerHost.otelProvider) {
+        if (instrumentations !== undefined && tracerHost.otelProvider) {
           const baseReporter = createInstrumentationReporter(ctx);
           instrumentationHandle = await buildInstrumentationRegistry(
-            options.instrumentations,
+            instrumentations,
             ctx.runtime,
             tracerHost.otelProvider,
             (outcome) => {
@@ -341,7 +472,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         });
       } else {
         // Noop mode — instrumentations are a no-op (no exporter = no provider).
-        service = new NoopTelemetryService(serviceName);
+        service = new NoopTelemetryService(resolvedName);
       }
 
       // Register the service
@@ -380,7 +511,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         const middleware: MiddlewareFunction = telemetryMiddleware(
           service,
           host,
-          queryParameters,
+          queryParameters ?? 'omit',
           redaction,
           baggage?.allowlist,
           copyBaggageToSpans && redaction !== undefined,
@@ -415,29 +546,42 @@ interface CompiledBaggage {
 /**
  * Compiles the baggage option. `keys` accepts a string list or a
  * predicate; a list compiles to a set-membership check and an empty list
- * allows nothing — the default stays closed.
+ * allows nothing — the default stays closed. A predicate is asked per key and
+ * counts a key only when it answers exactly `true`.
  *
  * @param config - The configured baggage options, or `undefined` (default)
+ * @param logger - Reads the application's logger at call time
  * @returns The compiled configuration, or `undefined` when baggage is off
  * @throws {Error} When the option names no allowlist
+ * @throws {TypeError} When the allowlist or `copyToSpans` is of the wrong kind
  * @internal
  */
-function compileBaggageConfig(config: BaggageConfig | undefined): CompiledBaggage | undefined {
-  if (config === undefined) return undefined;
-  const keys = config.keys;
+function compileBaggageConfig(
+  config: BaggageConfig | undefined,
+  logger: () => ILogger | undefined,
+): CompiledBaggage | undefined {
+  const baggage = checks.object('baggage', config);
+  if (baggage === undefined) return undefined;
+  const keys = baggage.keys;
   // A JavaScript caller can omit the required `keys`: refused here rather
   // than silently allowing nothing.
   if (typeof keys !== 'function' && !Array.isArray(keys)) {
     throw new Error("TelemetryPlugin: 'baggage.keys' must be a string list or a predicate");
   }
-  const allowlist =
+  const answers = callbackAnswers('telemetry-plugin', 'baggage.keys', logger);
+  const allowlist: (key: string) => boolean =
     typeof keys === 'function'
-      ? keys
-      : (() => {
-          const allowed = new Set(keys);
-          return (key: string): boolean => allowed.has(key);
-        })();
-  return { allowlist, copyToSpans: config.copyToSpans === true };
+      ? (key) => answers.yesNo(Reflect.apply(keys, baggage, [key]), false)
+      : memberOf(new Set(checks.textList('baggage.keys', keys) ?? []));
+  return {
+    allowlist,
+    copyToSpans: checks.boolean('baggage.copyToSpans', baggage.copyToSpans) ?? false,
+  };
+}
+
+/** The set-membership check a baggage allowlist list compiles to. @internal */
+function memberOf(allowed: ReadonlySet<string>): (key: string) => boolean {
+  return (key) => allowed.has(key);
 }
 
 /**

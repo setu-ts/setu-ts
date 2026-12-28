@@ -76,6 +76,11 @@ export interface IRedisQueueClient {
    * @since 0.9.0
    */
   eval?(script: string, numKeys: number, ...keysAndArgs: (string | number)[]): Promise<unknown>;
+  /**
+   * Sends a raw command. Clients without scripts use this for recurring schedules.
+   * @since 0.15.0
+   */
+  call?(command: string, ...args: (string | number)[]): Promise<unknown>;
   /** Connect to Redis (optional). */
   connect?(): Promise<void>;
   /**
@@ -138,6 +143,20 @@ export interface IAmqpQueueConnection {
 export interface IAmqpQueueChannel {
   /** Assert a queue. */
   assertQueue(queue: string, options?: unknown): Promise<{ queue: string }>;
+  /** Assert an exchange. @since 0.15.0 */
+  assertExchange(exchange: string, type: string, options?: unknown): Promise<unknown>;
+  /** Bind a queue to an exchange. @since 0.15.0 */
+  bindQueue(queue: string, source: string, pattern: string): Promise<unknown>;
+  /** Bind an exchange to an exchange. @since 0.15.0 */
+  bindExchange(destination: string, source: string, pattern: string): Promise<unknown>;
+  /** Read a queue's message count without declaring it. @since 0.15.0 */
+  checkQueue(queue: string): Promise<{ messageCount: number }>;
+  /** Reject one delivery and optionally return it to the queue. @since 0.15.0 */
+  nack(message: unknown, allUpTo?: boolean, requeue?: boolean): void;
+  /** Observe a channel event, including a returned mandatory publish. @since 0.15.0 */
+  on(event: 'return' | 'error' | 'close', listener: (value: unknown) => void): unknown;
+  /** Remove a channel event listener. @since 0.15.0 */
+  off?(event: 'return' | 'error' | 'close', listener: (value: unknown) => void): unknown;
   /**
    * Publish a message. On a confirm channel `confirm` is called once the
    * broker has accepted (`null`) or refused (an error) the message.
@@ -229,7 +248,7 @@ export interface StoredJob<T = unknown> {
 }
 
 /**
- * A recurring job stored in the queue adapter.
+ * The body of a recurring schedule stored in the queue adapter.
  *
  * Intentionally not barrel-exported.
  */
@@ -242,8 +261,6 @@ export interface StoredRecurring {
   data: unknown;
   /** Cron expression. */
   cron: string;
-  /** Next run timestamp (ms since epoch). */
-  nextRunAtMs: number;
 }
 
 /**
@@ -287,8 +304,13 @@ export interface QueuePluginOptions {
     /** Probe bound in integer ms, 1–2147483647, default 2000. @since 0.14.0 */
     probeTimeoutMs?: number;
   };
-  /** Redis key namespace, default `queue:`. Non-empty, at most 128 characters,
-   * without control characters. Does not read the RabbitMQ `prefix` option.
+  /**
+   * Redis key namespace. Default `queue:`, or `queue@<name>:` when the plugin
+   * has a `name` and no prefix is given. A given prefix is used as written,
+   * also `queue:` itself beside a name. Non-empty, at most 128 characters,
+   * without control characters — a name whose derived prefix breaks that is
+   * refused when `QueuePlugin(...)` is called. Does not read the RabbitMQ
+   * `prefix` option.
    * @since 0.10.0
    */
   keyPrefix?: string;
@@ -300,13 +322,17 @@ export interface QueuePluginOptions {
   visibilityTimeoutMs?: number;
   /** The adapter type to use (default 'memory'). */
   adapter?: QueueAdapterType;
-  /** Instance name for multi-instance support. */
+  /**
+   * Instance name for multi-instance support. On Redis and RabbitMQ it also
+   * namespaces this instance's keys or queue names when no prefix is given:
+   * `queue@<name>:` and `he.queue@<name>:`.
+   */
   name?: string;
   /** Connection URL (used when adapter is 'redis' or 'rabbitmq'). */
   url?: string;
   /** Injected client (bypasses lazy import). */
   client?: IRedisQueueClient | IAmqpQueueConnection;
-  /** Default max attempts for jobs (default 3). */
+  /** Default max attempts for jobs: a whole number from 1 to 1000000 (default 3). */
   defaultMaxAttempts?: number;
   /** Poll interval for worker loop (default 1000ms). */
   pollIntervalMs?: number;
@@ -317,10 +343,14 @@ export interface QueuePluginOptions {
    */
   drainTimeoutMs?: number;
   /**
-   * Queue name prefix for RabbitMQ adapter (default 'he.queue'). Queue names are
-   * `<prefix>.<name>.ready|.delay|.dead`, each at most 255 UTF-8 bytes; a prefix
-   * over 247 bytes is refused at construction, and a job name that does not fit
-   * is refused before the channel is touched.
+   * Queue name prefix for RabbitMQ adapter. Default `he.queue`, or
+   * `he.queue@<name>:` when the plugin has a `name` and no prefix is given; a
+   * given prefix is used as written. Each job name has the queues
+   * `<prefix>.<name>.ready` and `<prefix>.<name>.dead`; all names share the
+   * delay exchanges and queues `<prefix>.delay.*`. A name is at most 255 UTF-8
+   * bytes: a prefix over 235 bytes is refused when `QueuePlugin(...)` is
+   * called, also when it was derived from the plugin's `name`, and a job name
+   * that does not fit is refused before anything is sent.
    */
   prefix?: string;
   /**
@@ -338,6 +368,9 @@ export interface QueuePluginOptions {
   /**
    * Bound on one job publish, in milliseconds — adapter `'rabbitmq'` only.
    * Default `15000`; `0` waits without a bound.
+   *
+   * A consumer's queue declarations before its first poll have the same bound;
+   * those of the shared delay queues may take several, while they make progress.
    *
    * It covers every broker round trip the publish makes — the job's queue
    * declarations and, on a confirm channel (a real amqplib connection always
@@ -364,7 +397,7 @@ export interface QueuePluginOptions {
    * dead-letter time — and deletes every entry older than this, so a queue that
    * keeps failing still drops its oldest payloads. Setting it also relocates a
    * dead job's payload from `queue:<name>:jobs`, which holds every queued job's
-   * payload for that name, into `queue:<name>:dead:jobs`.
+   * payload for that name, into `queue:<name>:dead-jobs`.
    *
    * The retention it delivers is a bound rather than a deadline: AT LEAST this
    * long, and AT MOST this long past the LAST dead-letter on the queue — so a
@@ -409,21 +442,20 @@ export interface QueuePluginOptions {
    * of after the application has started.
    *
    * Instance entries register during the plugin's `register()` phase,
-   * identical to the imperative timing.
-   * The one exception is an array that also carries a FACTORY: the whole
-   * array then registers in `onInit`, in DECLARED order, because
-   * `process()` is last-wins on a job name and registering instances first
-   * would let a leading factory beat a trailing instance. Factory entries are resolved in the
+   * identical to the imperative timing. When the array also carries a
+   * FACTORY, the whole array registers in `onInit`, in DECLARED order, so a
+   * factory entry is never overtaken by a later-declared instance. Factory
+   * entries are resolved in the
    * `onInit` phase — the first at which the registry holds every capability —
    * so a factory can build its processor from a resolved capability. A
    * factory that throws rejects `start()` with an error naming
    * `QueuePlugin({ processors })` and the entry's index in THIS declared
    * array, not its position among the factories.
    *
-   * Registering two entries under one job name keeps the service's existing
-   * last-wins behaviour: exactly what two imperative `process()` calls with
-   * the same name do — decided by DECLARED order, so a trailing entry beats a
-   * leading one whichever arm each uses.
+   * Two entries under one job name refuse the start with a
+   * `DuplicateProcessorError`, exactly what two imperative `process()` calls
+   * with the same name do: the first registration stands, the second stops
+   * the start.
    *
    * @since 0.3.0
    */

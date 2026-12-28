@@ -24,6 +24,8 @@ export interface ScheduledJob<T = unknown> {
   readonly data: T;
   /** Current attempt number (1-based). */
   readonly attempts: number;
+  /** Aborted when this attempt reaches its time limit or the scheduler is stopping. @since 0.15.0 */
+  readonly signal: AbortSignal;
 }
 
 /**
@@ -67,6 +69,8 @@ export interface ScheduleOptions<T = unknown> {
   readonly data?: T;
   /** Retry configuration. When absent the job runs once. */
   readonly retry?: RetryOptions;
+  /** Maximum duration of one attempt, in milliseconds. @since 0.15.0 */
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -138,7 +142,7 @@ export interface IScheduler {
    * Schedule a recurring job that fires every `intervalMs` milliseconds.
    *
    * @param name - Unique job name
-   * @param intervalMs - Interval in milliseconds
+   * @param intervalMs - Interval in milliseconds, at least 1
    * @param handler - Callback to invoke on each fire
    * @param options - Optional payload and retry config
    * @throws {Error} If a job with `name` is already scheduled
@@ -211,7 +215,7 @@ export interface IScheduler {
    *
    * @param name - The job name
    * @returns Next fire time in epoch ms
-   * @throws {Error} If no job with `name` exists or the job is paused
+   * @throws {Error} If the job is missing or paused, or a one-shot job is already running
    */
   getNextRun(name: string): Promise<number>;
 }

@@ -95,7 +95,13 @@ import {
   TenantSchemaConflictError,
   UnsupportedQueryFeatureError,
 } from '../errors.ts';
-import { CAPABILITIES, checkWritePrecondition, EntityNotFoundError } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  checkWritePrecondition,
+  describeValueKind,
+  EntityNotFoundError,
+  UnknownPayloadFieldError,
+} from '@setu-ts/common';
 import { conditionalDelete, conditionalUpdate } from '../repositories/conditional-write.ts';
 import { checkWriteData } from '../query/query-input.ts';
 import { runTransactionStatement } from '../query/transaction-statement.ts';
@@ -251,7 +257,8 @@ async function bindTenantSchema(unitOfWork: object, schema: string): Promise<voi
  * but the filter reaches the backend's `where`, and MongoDB reads a `$`-prefixed
  * key (`$where`, `$or`) or an object value (`{ $ne: … }`) as a QUERY OPERATOR —
  * server-side JavaScript in the `$where` case. Neither the key nor the value is
- * echoed: a filter is often request-derived.
+ * echoed: a filter is often request-derived, so the refusal names the value's
+ * kind only.
  */
 function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
   for (const [key, value] of Object.entries(filter)) {
@@ -266,7 +273,7 @@ function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
       ['string', 'number', 'boolean', 'bigint'].includes(typeof value);
     if (!scalar) {
       throw new TypeError(
-        'DatabaseTenantDataStore.find: filter values must be scalars (equality only)',
+        `DatabaseTenantDataStore.find: filter values must be scalars (equality only); received ${describeValueKind(value)}`,
       );
     }
   }
@@ -448,6 +455,30 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     if (field === undefined) throw new TenantColumnUnresolvedError(entity, column);
     this.#fields.set(entity, field);
     return field;
+  }
+
+  /**
+   * Runs a repository call that names the tenant column. An adapter that knows no
+   * columns before the call, such as D1, refuses a missing one there as an unknown
+   * field; the store added that name, so the fault is the configuration's.
+   *
+   * @throws {TenantColumnUnresolvedError} When the table lacks the tenant column
+   *   and the name has at most 64 characters
+   */
+  async #scoped<T>(entity: string, col: string, call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (error) {
+      if (
+        error instanceof UnknownPayloadFieldError &&
+        // The error names its field only in its message, which cuts a longer name.
+        col.length <= 64 &&
+        error.message === new UnknownPayloadFieldError(entity, col).message
+      ) {
+        throw new TenantColumnUnresolvedError(entity, col, { cause: error });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -648,7 +679,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       );
     }
     const col = this.#column(entity);
-    const rows = await this.#repo(entity).findAll({ where: { [col]: tenantId } });
+    const rows = await this.#scoped(entity, col, () =>
+      this.#repo(entity).findAll({ where: { [col]: tenantId } }),
+    );
     return ownedRows(rows, col, tenantId) as unknown as readonly E[];
   }
 
@@ -701,7 +734,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     const col = this.#column(entity);
     assertEqualityFilter(filter);
     // The tenant column is spread LAST so a caller's filter cannot override it.
-    const rows = await this.#repo(entity).findAll({ where: { ...filter, [col]: tenantId } });
+    const rows = await this.#scoped(entity, col, () =>
+      this.#repo(entity).findAll({ where: { ...filter, [col]: tenantId } }),
+    );
     return ownedRows(rows, col, tenantId) as unknown as readonly E[];
   }
 
@@ -725,7 +760,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     data = { ...data };
     this.#checkColumns(entity, data);
     // The tenant column is stamped LAST so a caller's payload cannot override it.
-    const created = await this.#repo(entity).create({ ...data, [col]: tenantId });
+    const created = await this.#scoped(entity, col, () =>
+      this.#repo(entity).create({ ...data, [col]: tenantId }),
+    );
     return created as unknown as E;
   }
 
@@ -763,11 +800,8 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     }
     const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
     if (tenant === null) return null;
-    const result = await conditionalUpdate(
-      repo,
-      id as EntityKey,
-      { [col]: tenant.value },
-      stripped,
+    const result = await this.#scoped(entity, col, () =>
+      conditionalUpdate(repo, id as EntityKey, { [col]: tenant.value }, stripped),
     );
     if (result.outcome === 'not-matched') return null;
     let updated: Record<string, unknown> | null;
@@ -799,9 +833,10 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     const repo = this.#repo(entity);
     const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
     if (tenant === null) return false;
-    const result = await conditionalDelete(repo, id as EntityKey, {
-      [this.#column(entity)]: tenant.value,
-    });
+    const col = this.#column(entity);
+    const result = await this.#scoped(entity, col, () =>
+      conditionalDelete(repo, id as EntityKey, { [col]: tenant.value }),
+    );
     if (result.outcome !== 'unsupported') return result.outcome === 'applied';
     if (!tenant.read && (await this.#ownedRow(tenantId, entity, id as EntityKey)) === null) {
       return false;
@@ -876,13 +911,12 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
       Object.entries(data).filter(([key]) => key !== col),
     );
     const repo = this.#repo(entity);
-    if (repo.updateWhere === undefined) throw conditionalWriteRefusal('updateWhere');
+    const { updateWhere } = repo;
+    if (updateWhere === undefined) throw conditionalWriteRefusal('updateWhere');
     const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
     if (tenant === null) return null;
-    const updated = await repo.updateWhere(
-      id as EntityKey,
-      { ...checked, [col]: tenant.value },
-      stripped,
+    const updated = await this.#scoped(entity, col, () =>
+      updateWhere.call(repo, id as EntityKey, { ...checked, [col]: tenant.value }, stripped),
     );
     if (updated === null) return null;
     if (updated[col] !== tenantId) {
@@ -915,10 +949,13 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     }
     const { col, where: checked } = this.#precondition(entity, where);
     const repo = this.#repo(entity);
-    if (repo.deleteWhere === undefined) throw conditionalWriteRefusal('deleteWhere');
+    const { deleteWhere } = repo;
+    if (deleteWhere === undefined) throw conditionalWriteRefusal('deleteWhere');
     const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
     if (tenant === null) return false;
-    return await repo.deleteWhere(id as EntityKey, { ...checked, [col]: tenant.value });
+    return await this.#scoped(entity, col, () =>
+      deleteWhere.call(repo, id as EntityKey, { ...checked, [col]: tenant.value }),
+    );
   }
 
   /**

@@ -109,25 +109,28 @@ export interface HealthDiagnosticsOptions {
  */
 export interface EndpointsOptions {
   /**
-   * Path for the overall health endpoint.
+   * Path for the overall health endpoint. Must be a path starting with `/`.
    *
-   * Defaults to `'/health'`. Set to `undefined` to skip registration.
+   * Omit it to use the default `'/health'`. Set it to `undefined` to skip
+   * registration.
    */
-  readonly health?: string;
+  readonly health?: string | undefined;
 
   /**
-   * Path for the liveness endpoint.
+   * Path for the liveness endpoint. Must be a path starting with `/`.
    *
-   * Defaults to `'/live'`. Set to `undefined` to skip registration.
+   * Omit it to use the default `'/live'`. Set it to `undefined` to skip
+   * registration.
    */
-  readonly live?: string;
+  readonly live?: string | undefined;
 
   /**
-   * Path for the readiness endpoint.
+   * Path for the readiness endpoint. Must be a path starting with `/`.
    *
-   * Defaults to `'/ready'`. Set to `undefined` to skip registration.
+   * Omit it to use the default `'/ready'`. Set it to `undefined` to skip
+   * registration.
    */
-  readonly ready?: string;
+  readonly ready?: string | undefined;
 }
 
 /**
@@ -177,6 +180,8 @@ export interface HealthPluginOptions {
    * Endpoint path configuration.
    *
    * Defaults to `{ health: '/health', live: '/live', ready: '/ready' }`.
+   * Omit `endpoints` or a member to use its default. Set a member to
+   * `undefined` to register no route for it.
    */
   readonly endpoints?: EndpointsOptions;
 

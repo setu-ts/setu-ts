@@ -7,6 +7,7 @@
 import type { NotificationDeadline } from '../http/bounded-http.ts';
 import { boundedExchange, resolveNotificationDeadline } from '../http/bounded-http.ts';
 import { createDefaultNotificationHttp } from '../http/default-http.ts';
+import { readTwilioOptions } from '../option-checks.ts';
 import type {
   INotificationHttp,
   SmsMessage,
@@ -32,7 +33,7 @@ export class TwilioProvider implements SmsTransport {
    * @param options - Provider configuration
    * @param timing - The runtime timer surface for the bound (ambient timers when absent)
    * @throws {Error} If `accountSid`, `authToken`, or `from` is missing
-   * @throws {RangeError} When `requestTimeoutMs` is out of range
+   * @throws {TypeError | RangeError} If an option is malformed
    */
   constructor(options: TwilioProviderOptions, timing?: NotificationDeadline['timing']) {
     if (!options.accountSid) {
@@ -44,6 +45,7 @@ export class TwilioProvider implements SmsTransport {
     if (!options.from) {
       throw new Error('TwilioProvider requires "from"');
     }
+    readTwilioOptions(options, '');
     this.accountSid = options.accountSid;
     this.authToken = options.authToken;
     this.from = options.from;

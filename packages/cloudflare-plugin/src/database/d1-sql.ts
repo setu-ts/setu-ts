@@ -210,10 +210,11 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
  *
  * @param value - The raw identifier
  * @param position - Where it came from, for the error message
- * @param payloadEntity - The addressed table for a payload-field refusal
+ * @param payloadEntity - The entity, when the caller named the column
  * @returns The double-quoted identifier
  * @throws {CloudflareUnsupportedError} When the identifier is not a bare
  * `[A-Za-z_][A-Za-z0-9_]*` name
+ * @throws {UnknownPayloadFieldError} Instead, when `payloadEntity` is given
  */
 export function quoteIdentifier(value: string, position: string, payloadEntity?: string): string {
   if (!IDENTIFIER.test(value)) {
@@ -225,6 +226,19 @@ export function quoteIdentifier(value: string, position: string, payloadEntity?:
     );
   }
   return `"${value}"`;
+}
+
+/**
+ * Quote a column as `"table"."column"`, which SQLite always reads as a column.
+ * `SET` and the columns of an `INSERT` take only the bare name.
+ *
+ * @throws {UnknownPayloadFieldError} For a name no column can have, but a key column
+ */
+function qualifiedColumn(target: D1Target, column: string, position: string): string {
+  // A key column comes from the configuration, any other from the caller.
+  const named = target.primaryKey.includes(column) ? undefined : target.entity;
+  const name = quoteIdentifier(column, position, named);
+  return `${quoteIdentifier(target.table, 'table name')}.${name}`;
 }
 
 /**
@@ -260,12 +274,14 @@ function assertParamBudget(params: readonly unknown[], kind: string, callerWrite
  * against `NULL` is never true — a `where: { deletedAt: null }` filter would
  * silently match nothing otherwise.
  *
+ * @param target - The table the columns belong to
  * @param where - The equality conditions
  * @param filter - Optional portable filter expression
  * @param params - The parameter accumulator, appended to in place
  * @returns The fragment including its leading space, or an empty string
  */
 function buildWhere(
+  target: D1Target,
   where: Record<string, unknown>,
   filter: FilterExpression | undefined,
   params: unknown[],
@@ -273,28 +289,32 @@ function buildWhere(
 ): string {
   const entries = Object.entries(where);
   const clauses = entries.map(([column, value]) => {
-    const quoted = quoteIdentifier(column, 'filter column');
+    const quoted = qualifiedColumn(target, column, 'filter column');
     if (value === null) return `${quoted} IS NULL`;
     params.push(value);
     return `${quoted} = ?${params.length}`;
   });
   if (filter !== undefined) {
-    clauses.push(buildFilter(filter, params));
+    clauses.push(buildFilter(target, filter, params));
   }
-  if (keyset !== undefined) clauses.push(buildKeyset(keyset, params));
+  if (keyset !== undefined) clauses.push(buildKeyset(target, keyset, params));
   if (clauses.length === 0) return '';
   return ` WHERE ${clauses.join(' AND ')}`;
 }
 
 /** Compile an internal keyset independently of the portable filter. */
-function buildKeyset(legs: readonly (readonly KeysetClause[])[], params: unknown[]): string {
+function buildKeyset(
+  target: D1Target,
+  legs: readonly (readonly KeysetClause[])[],
+  params: unknown[],
+): string {
   if (legs.length === 0) return '0 = 1';
   return `(${legs
     .map(
       (leg) =>
         `(${leg
           .map((clause) => {
-            const field = quoteIdentifier(clause.field, 'cursor column');
+            const field = qualifiedColumn(target, clause.field, 'cursor column');
             switch (clause.op) {
               case 'is-null':
                 return `${field} IS NULL`;
@@ -315,11 +335,11 @@ function buildKeyset(legs: readonly (readonly KeysetClause[])[], params: unknown
 }
 
 /** Translate the portable filter AST to a parenthesized SQLite predicate. */
-function buildFilter(filter: FilterExpression, params: unknown[]): string {
+function buildFilter(target: D1Target, filter: FilterExpression, params: unknown[]): string {
   if (filter.type === 'and' || filter.type === 'or') {
     if (filter.filters.length === 0) return filter.type === 'and' ? '1 = 1' : '0 = 1';
     const joiner = filter.type === 'and' ? ' AND ' : ' OR ';
-    return `(${filter.filters.map((item) => buildFilter(item, params)).join(joiner)})`;
+    return `(${filter.filters.map((item) => buildFilter(target, item, params)).join(joiner)})`;
   }
 
   if (filter.type !== 'comparison') {
@@ -347,7 +367,7 @@ function buildFilter(filter: FilterExpression, params: unknown[]): string {
     );
   }
 
-  const column = quoteIdentifier(filter.field as string, 'filter column');
+  const column = qualifiedColumn(target, filter.field as string, 'filter column');
   if (filter.operator === 'eq') {
     if (filter.value === null) return `${column} IS NULL`;
     params.push(filter.value);
@@ -380,21 +400,36 @@ function buildFilter(filter: FilterExpression, params: unknown[]): string {
 }
 
 /**
- * Build the `ORDER BY` fragment.
+ * Refuse a sort direction other than `'asc'` and `'desc'`. A page calls it
+ * before it resolves the sort, so a list and a page answer the same `400`.
  *
  * @param orderBy - Field-to-direction map
- * @returns The fragment including its leading space, or an empty string
+ * @throws {CloudflareUnsupportedError} On another direction
  */
-function buildOrderBy(orderBy: Record<string, string>): string {
-  const entries = Object.entries(orderBy);
-  if (entries.length === 0) return '';
-
-  const clauses = entries.map(([column, direction]) => {
+export function assertD1Directions(orderBy: Readonly<Record<string, unknown>>): void {
+  for (const direction of Object.values(orderBy)) {
     if (direction !== 'asc' && direction !== 'desc') {
       throw queryRefusal("an 'orderBy' direction must be 'asc' or 'desc'.");
     }
-    return `${quoteIdentifier(column, 'order column')} ${direction === 'desc' ? 'DESC' : 'ASC'}`;
-  });
+  }
+}
+
+/**
+ * Build the `ORDER BY` fragment.
+ *
+ * @param target - The table the columns belong to
+ * @param orderBy - Field-to-direction map
+ * @returns The fragment including its leading space, or an empty string
+ */
+function buildOrderBy(target: D1Target, orderBy: Record<string, string>): string {
+  const entries = Object.entries(orderBy);
+  if (entries.length === 0) return '';
+  assertD1Directions(orderBy);
+
+  const clauses = entries.map(
+    ([column, direction]) =>
+      `${qualifiedColumn(target, column, 'order column')} ${direction === 'desc' ? 'DESC' : 'ASC'}`,
+  );
   return ` ORDER BY ${clauses.join(', ')}`;
 }
 
@@ -408,7 +443,8 @@ function buildOrderBy(orderBy: Record<string, string>): string {
  * @param query - The normalized query
  * @param keyset - Optional internal continuation predicate
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier or a parameter overflow
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, or a parameter overflow
+ * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildSelect(
   target: D1Target,
@@ -420,11 +456,11 @@ export function buildSelect(
   const columns =
     query.select.length === 0
       ? '*'
-      : query.select.map((c) => quoteIdentifier(c, 'selected column')).join(', ');
+      : query.select.map((c) => qualifiedColumn(target, c, 'selected column')).join(', ');
 
   let sql = `SELECT ${columns} FROM ${quoteIdentifier(target.table, 'table name')}`;
-  sql += buildWhere(query.where, query.filter, params, keyset);
-  sql += buildOrderBy(query.orderBy);
+  sql += buildWhere(target, query.where, query.filter, params, keyset);
+  sql += buildOrderBy(target, query.orderBy);
 
   if (query.limit >= 0) {
     params.push(query.limit);
@@ -452,7 +488,7 @@ export function buildSelect(
  * @param params - The parameter accumulator, appended to in place
  * @returns The predicate fragment including its leading space; the caller
  *   checks the parameter budget, under its own statement kind
- * @throws {CloudflareUnsupportedError} On an invalid identifier or a key missing a column
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, or a key missing a column
  */
 function buildCompositeKeyPredicate(target: D1Target, id: EntityKey, params: unknown[]): string {
   const parts: string[] = [];
@@ -467,11 +503,11 @@ function buildCompositeKeyPredicate(target: D1Target, id: EntityKey, params: unk
         );
       }
       nextIndex += 1;
-      parts.push(`${quoteIdentifier(column, 'primary key')} = ?${nextIndex}`);
+      parts.push(`${qualifiedColumn(target, column, 'primary key')} = ?${nextIndex}`);
       params.push(value);
     } else {
       nextIndex += 1;
-      parts.push(`${quoteIdentifier(column, 'primary key')} = ?${nextIndex}`);
+      parts.push(`${qualifiedColumn(target, column, 'primary key')} = ?${nextIndex}`);
       params.push(id);
     }
   }
@@ -484,7 +520,7 @@ function buildCompositeKeyPredicate(target: D1Target, id: EntityKey, params: unk
  * @param target - The table being queried
  * @param id - The primary-key value
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  *   overflow or a key missing a column
  */
 export function buildSelectById(target: D1Target, id: EntityKey): D1Statement {
@@ -506,9 +542,10 @@ export function buildSelectById(target: D1Target, id: EntityKey): D1Statement {
  * @param target - The table being written
  * @param data - Column values to insert
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  *   overflow, or an empty row; the overflow and the empty row are branded with
  *   a `400` status hint and a caller-safe `detail`
+ * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildInsert(target: D1Target, data: Partial<Record<string, unknown>>): D1Statement {
   const entries = Object.entries(data);
@@ -546,8 +583,9 @@ export function buildInsert(target: D1Target, data: Partial<Record<string, unkno
  * @param id - The primary-key value
  * @param data - Columns to merge into the row
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  * overflow, an empty patch, or a key missing a column
+ * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildUpdate(
   target: D1Target,
@@ -587,13 +625,15 @@ export function buildUpdate(
  * @param target - The table being written
  * @param id - The primary-key value
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
  *   overflow or a key missing a column
  */
 export function buildDelete(target: D1Target, id: EntityKey): D1Statement {
   const params: unknown[] = [];
   const keyPred = buildCompositeKeyPredicate(target, id, params);
-  const returningCols = target.primaryKey.map((c) => quoteIdentifier(c, 'primary key')).join(', ');
+  const returningCols = target.primaryKey
+    .map((c) => qualifiedColumn(target, c, 'primary key'))
+    .join(', ');
   const sql =
     `DELETE FROM ${quoteIdentifier(target.table, 'table name')}` +
     `${keyPred} RETURNING ${returningCols}`;
@@ -603,28 +643,27 @@ export function buildDelete(target: D1Target, id: EntityKey): D1Statement {
 
 /** One equality per precondition field, appending each bound value to `params`. */
 function preconditionPredicate(
+  target: D1Target,
   where: WritePrecondition,
   params: unknown[],
   collation: '' | ' COLLATE BINARY' = '',
 ): string {
   return Object.entries(where)
     .map(([field, value]) => {
-      // Checked before quoting so the refusal names no caller-supplied field.
-      if (!IDENTIFIER.test(field)) {
-        throw new CloudflareUnsupportedError(
-          'D1: a write precondition field is not a valid SQL identifier.',
-        );
-      }
       params.push(value);
-      return `${quoteIdentifier(field, 'write precondition column')} = ?${params.length}${collation}`;
+      return `${qualifiedColumn(target, field, 'write precondition column')} = ?${params.length}${collation}`;
     })
     .join(' AND ');
 }
 
 /** Conjoins a validated predicate without replacing any key condition. */
-function withPrecondition(statement: D1Statement, where: WritePrecondition): D1Statement {
+function withPrecondition(
+  target: D1Target,
+  statement: D1Statement,
+  where: WritePrecondition,
+): D1Statement {
   const params = [...statement.params];
-  const predicate = preconditionPredicate(where, params);
+  const predicate = preconditionPredicate(target, where, params);
   assertParamBudget(params, 'conditional write', true);
   return { sql: statement.sql.replace(' RETURNING ', ` AND ${predicate} RETURNING `), params };
 }
@@ -640,7 +679,7 @@ export function buildUpdateWhere(
   where: WritePrecondition,
   data: Partial<Record<string, unknown>>,
 ): D1Statement {
-  return withPrecondition(buildUpdate(target, id, data), where);
+  return withPrecondition(target, buildUpdate(target, id, data), where);
 }
 
 /**
@@ -653,7 +692,7 @@ export function buildDeleteWhere(
   id: EntityKey,
   where: WritePrecondition,
 ): D1Statement {
-  return withPrecondition(buildDelete(target, id), where);
+  return withPrecondition(target, buildDelete(target, id), where);
 }
 
 /**
@@ -669,7 +708,7 @@ export function buildSelectWhere(
 ): D1Statement {
   const params: unknown[] = [];
   const key = buildCompositeKeyPredicate(target, id, params);
-  const predicate = preconditionPredicate(where, params);
+  const predicate = preconditionPredicate(target, where, params);
   assertParamBudget(params, 'conditional write', true);
   return {
     sql: `SELECT * FROM ${quoteIdentifier(target.table, 'table name')}${key} AND ${predicate} LIMIT 1`,
@@ -710,7 +749,7 @@ export function buildStoredRowCheck(
 ): D1Statement {
   const params: unknown[] = [];
   const key = buildCompositeKeyPredicate(target, id, params);
-  const predicate = preconditionPredicate(stored, params, ' COLLATE BINARY');
+  const predicate = preconditionPredicate(target, stored, params, ' COLLATE BINARY');
   assertParamBudget(params, 'conditional write', true);
   return {
     sql:
@@ -740,7 +779,7 @@ export function buildOwnWriteCheck(
 ): D1Statement {
   const params: unknown[] = [];
   const key = buildCompositeKeyPredicate(target, id, params);
-  const predicate = preconditionPredicate(where, params);
+  const predicate = preconditionPredicate(target, where, params);
   assertParamBudget(params, 'conditional write', true);
   return {
     sql:
@@ -759,7 +798,8 @@ export const D1_COUNT_ALIAS = 'count';
  * @param target - The table being counted
  * @param where - Equality filter; empty counts every row
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier or a parameter overflow
+ * @throws {CloudflareUnsupportedError} On an invalid table or key column, or a parameter overflow
+ * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildCount(
   target: D1Target,
@@ -770,7 +810,7 @@ export function buildCount(
   let sql =
     `SELECT COUNT(*) AS "${D1_COUNT_ALIAS}" FROM ` +
     `${quoteIdentifier(target.table, 'table name')}`;
-  sql += buildWhere(where, filter, params);
+  sql += buildWhere(target, where, filter, params);
 
   assertParamBudget(params, 'count');
   return { sql, params };

@@ -3,20 +3,24 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { IAmqpQueueConnection } from '../../src/interfaces/index.ts';
 import { RabbitMqQueue } from '../../src/adapters/rabbitmq-queue.ts';
 import { StaleClaimError } from '../../src/errors.ts';
-import { FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
+import { FakeAmqpBroker, FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 
-const factory = vi.hoisted(() => ({ connect: vi.fn<() => Promise<IAmqpQueueConnection>>() }));
+const factory = vi.hoisted(() => ({
+  connect:
+    vi.fn<(url: string, options: { signal: AbortSignal }) => Promise<IAmqpQueueConnection>>(),
+}));
 vi.mock('amqplib', () => ({ connect: factory.connect }));
 
 class Connection extends EventEmitter {
   channels: FakeAmqpQueueChannel[] = [];
+  broker = new FakeAmqpBroker();
   closes = 0;
   fail = false;
   pending: Promise<FakeAmqpQueueChannel> | undefined;
   createChannel(): Promise<FakeAmqpQueueChannel> {
     if (this.fail) return Promise.reject(new Error('not ready'));
-    const channel = new FakeAmqpQueueChannel();
+    const channel = new FakeAmqpQueueChannel({}, this.broker);
     this.channels.push(channel);
     return this.pending ?? Promise.resolve(channel);
   }
@@ -40,8 +44,6 @@ describe('RabbitMQ queue reconnect', () => {
         const [before] = await queue.reserve('email', 1, 0);
         connection.emit('close');
         await runtime.advanceMs(1000);
-        // The fake has no broker; reproduce its redelivery of identical bytes.
-        await queue.enqueue(job);
         const [after] = await queue.reserve('email', 1, 0);
         expect(after.id).toBe(before.id);
         expect(after.claimToken).not.toBe(before.claimToken);
@@ -51,17 +53,22 @@ describe('RabbitMQ queue reconnect', () => {
             : settlement === 'requeue'
               ? queue.requeue('email', job.id, 1000, 2, token)
               : queue.deadLetter('email', job.id, 0, token);
+        const channel = connection.channels.findLast(({ calls }) =>
+          calls.some(({ method }) => method === 'get'),
+        )!;
+        const acks = () => channel.calls.filter((call) => call.method === 'ack').length;
+        const publishes = () => channel.calls.filter((call) => call.method === 'publish').length;
+        expect(acks()).toBe(1); // The redelivered original was replaced.
+        expect(publishes()).toBe(1);
         const lateError: unknown = await settle(before.claimToken).then(
           () => undefined,
           (error: unknown) => error,
         );
-        // The last channel declared the queues; the one before it is the processing channel.
-        const channel = connection.channels.at(-2)!;
-        expect(channel.calls.filter((call) => call.method === 'ack')).toHaveLength(0);
+        expect(acks()).toBe(1);
         expect(lateError).toBeInstanceOf(StaleClaimError);
-        expect(channel.calls.filter((call) => call.method === 'publish')).toHaveLength(1);
+        expect(publishes()).toBe(1);
         await settle(after.claimToken);
-        expect(channel.calls.filter((call) => call.method === 'ack')).toHaveLength(1);
+        expect(acks()).toBe(2);
       } finally {
         await queue.disconnect();
       }
@@ -81,7 +88,7 @@ describe('RabbitMQ queue reconnect', () => {
     // Each attempt carries amqplib's socket timeout, so a broker that accepts
     // TCP and never answers fails the attempt instead of hanging it (audit L1).
     for (const call of factory.connect.mock.calls as unknown[][])
-      expect(call[1]).toEqual({ timeout: 10_000, noDelay: true });
+      expect(call[1]).toEqual({ timeout: 10_000, noDelay: true, signal: expect.any(AbortSignal) });
     await queue.disconnect();
     const late = new Connection();
     opening.resolve(late);
@@ -99,10 +106,10 @@ describe('RabbitMQ queue reconnect', () => {
     await queue.enqueue(job);
     expect(await queue.reserve('email', 1, 0)).toHaveLength(1);
     // The second channel declared the queues, and is closed.
-    expect(connection.channels).toHaveLength(2);
-    expect(connection.channels[1].calls.map((call) => call.method)).toEqual([
+    expect(connection.channels).toHaveLength(5);
+    expect(connection.channels[4].calls.map((call) => call.method)).toEqual([
       'assertQueue',
-      'assertQueue',
+      'bindQueue',
       'assertQueue',
       'close',
     ]);
@@ -114,15 +121,15 @@ describe('RabbitMQ queue reconnect', () => {
       expect(await queue.isHealthy!()).toBe(false);
       await runtime.advanceMs(1000);
       expect(await queue.isHealthy!()).toBe(true);
-      processing = connection.channels.at(-2)!;
+      processing = connection.channels.at(-3)!;
       expect(old.listenerCount('error')).toBe(0);
       expect(connection.listenerCount('error')).toBe(1);
       expect(connection.listenerCount('close')).toBe(1);
     }
-    // The first two channels, then a reopened processing channel and one
-    // throwaway health channel per flap. Every health channel is released.
-    expect(connection.channels).toHaveLength(42);
-    for (let index = 3; index < connection.channels.length; index += 2) {
+    // Each recovery opens both channels on the injected connection. The
+    // health probe uses and releases one throwaway channel.
+    expect(connection.channels).toHaveLength(65);
+    for (let index = 7; index < connection.channels.length; index += 3) {
       expect(
         connection.channels[index].calls.filter((call) => call.method === 'close'),
       ).toHaveLength(1);
@@ -134,18 +141,18 @@ describe('RabbitMQ queue reconnect', () => {
     const channel = processing;
     expect(channel.calls.filter((call) => call.method === 'ack')).toEqual([]);
     await queue.enqueue({ ...job, id: 'new' });
-    expect(connection.channels).toHaveLength(43);
+    expect(connection.channels).toHaveLength(66);
     expect(
-      connection.channels[42].calls.filter((call) => call.method === 'assertQueue'),
-    ).toHaveLength(3);
-    const [reserved] = await queue.reserve('email', 1, 0);
-    expect(reserved.id).toBe('new');
-    await queue.ack('email', 'new', reserved.claimToken);
+      connection.channels[65].calls.filter((call) => call.method === 'assertQueue'),
+    ).toHaveLength(2);
+    const reserved = await queue.reserve('email', 2, 0);
+    expect(reserved.map(({ id }) => id).sort()).toEqual(['new', 'old']);
+    for (const delivery of reserved) await queue.ack('email', delivery.id, delivery.claimToken);
     await queue.disconnect();
     expect(connection.listenerCount('error')).toBe(0);
     expect(channel.listenerCount('error')).toBe(0);
     await runtime.advanceMs(60_000);
-    expect(connection.channels).toHaveLength(43);
+    expect(connection.channels).toHaveLength(66);
   });
 
   it('retries failed channel creation and cancels pending retries on disconnect', async () => {
@@ -188,6 +195,7 @@ describe('RabbitMQ queue reconnect', () => {
     await queue.connect();
     try {
       const channel = connection.channels[0];
+      await queue.prepareConsumer('email');
       const bad = [
         '"string"',
         'not json',
@@ -272,6 +280,28 @@ describe('RabbitMQ queue reconnect', () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(late.closes).toBe(1);
     expect(late.channels).toHaveLength(0);
+  });
+
+  it('never ends the socket of a connection that opened within the limit', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const opening = Promise.withResolvers<IAmqpQueueConnection>();
+    factory.connect.mockReset();
+    factory.connect.mockImplementationOnce(() => opening.promise);
+    const queue = new RabbitMqQueue(runtime);
+    const connecting = queue.connect();
+    while (factory.connect.mock.calls.length === 0)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const { signal } = factory.connect.mock.calls[0][1];
+    await runtime.advanceMs(9_999);
+    const connection = new Connection();
+    opening.resolve(connection);
+    await connecting;
+    await runtime.advanceMs(60_000);
+    expect(signal.aborted).toBe(false);
+    expect(connection.closes).toBe(0);
+    await queue.disconnect();
+    expect(signal.aborted).toBe(false);
+    expect(connection.closes).toBe(1);
   });
 
   it('closes a channel that finishes opening after disconnect', async () => {

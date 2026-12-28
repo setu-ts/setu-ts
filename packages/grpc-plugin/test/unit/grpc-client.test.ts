@@ -585,7 +585,9 @@ describe('targetBase and instanceOrigin', () => {
 
   it('refuses an empty target and a URL that is not http', () => {
     expect(() => targetBase('')).toThrow(
-      new TypeError('grpc client: target must be a URL or a service name'),
+      new TypeError(
+        'grpc client: target must be a URL or a service name; received an empty string',
+      ),
     );
     expect(() => targetBase('ftp://billing')).toThrow(
       new TypeError('grpc client: target URL must be http or https, received ftp:'),

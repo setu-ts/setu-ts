@@ -162,7 +162,10 @@ export interface AddJobOptions {
    * queue refuses a value that is not a finite number with a `RangeError`.
    */
   readonly delayMs?: number;
-  /** Maximum attempts before the job is dead-lettered. */
+  /**
+   * Maximum attempts before the job is dead-lettered: a whole number from 1
+   * to 1000000.
+   */
   readonly maxAttempts?: number;
   /**
    * Time limit for each attempt of this job, in milliseconds; overrides
@@ -200,7 +203,7 @@ export interface AddJobOptions {
  * @since 0.1.0
  */
 export interface ProcessOptions {
-  /** Jobs processed concurrently by this worker (default 1). */
+  /** Jobs processed concurrently by this worker: a whole number of at least 1 (default 1). */
   readonly concurrency?: number;
   /**
    * Default time limit for each attempt of this name's jobs, in milliseconds;
@@ -209,8 +212,10 @@ export interface ProcessOptions {
    *
    * At the deadline the queue aborts {@linkcode IJob.signal} and settles the
    * attempt as failed with a `JobTimeoutError` (retried, or dead-lettered on
-   * the last attempt). The concurrency slot stays held until the processor
-   * returns, so a processor that ignores the signal cannot multiply.
+   * the last attempt). The concurrency slot of an attempt whose processor
+   * ignored the signal stays taken in this process until that processor
+   * ends; its retry does not wait for it, and starts on a free slot here or
+   * on another replica.
    *
    * @since 0.14.0
    */
@@ -245,9 +250,10 @@ export interface ProcessOptions {
    */
   readonly onProgress?: (job: IJob, progress: JobProgress) => void | Promise<void>;
   /**
-   * Invoked once when a job has exhausted its attempts, immediately before it
-   * is dead-lettered — the only programmatic notice that work was permanently
-   * abandoned. It does NOT fire on an attempt that will be retried.
+   * Invoked when a job has exhausted its attempts, immediately before it is
+   * dead-lettered — the only programmatic notice that work was permanently
+   * abandoned. It can run more than once for one job, so keep it safe to
+   * repeat. It does NOT fire on an attempt that will be retried.
    *
    * Without it a dead-lettered job is reachable only through
    * {@linkcode IQueue.getJob}, which reads it on the adapters that keep job
@@ -273,6 +279,20 @@ export interface ProcessOptions {
 export interface RecurringOptions {
   /** Cron expression controlling the schedule. */
   readonly cron: string;
+  /** Schedule identifier within the queue. Defaults to the job name. @since 0.15.0 */
+  readonly id?: string;
+}
+
+/** A recurring schedule and its next due time. @since 0.15.0 */
+export interface RecurringSchedule {
+  /** Schedule identifier within the queue. @since 0.15.0 */
+  readonly id: string;
+  /** Name of the job added on each occurrence. @since 0.15.0 */
+  readonly name: string;
+  /** Cron expression controlling the schedule. @since 0.15.0 */
+  readonly cron: string;
+  /** Next due time. @since 0.15.0 */
+  readonly nextRunAt: Date;
 }
 
 /**
@@ -293,30 +313,54 @@ export interface IQueue {
    * Enqueues a job.
    *
    * @typeParam T - The payload type
-   * @param name - Job name
-   * @param data - Job payload
+   * @param name - Job name: non-blank text without control characters
+   * @param data - Job payload, a value JSON can write; `null` for a job without data
    * @param options - Delay and retry behavior
    * @returns The queue-assigned job ID
    */
   add<T>(name: string, data: T, options?: AddJobOptions): Promise<string>;
   /**
-   * Registers a processor for a job name.
+   * Registers a processor for a job name. One job name holds one processor:
+   * a second registration under a name that has one throws, and the first
+   * registration stands.
    *
    * @typeParam T - The payload type
    * @param name - Job name
    * @param processor - Invoked per job
    * @param options - Concurrency
+   * @throws {DuplicateProcessorError} When a processor is already registered
+   *   under this name
+   * @since 0.1.0
    */
   process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void;
   /**
-   * Schedules a recurring job.
+   * Creates or replaces a schedule. An unchanged cron keeps its next run time
+   * when the schedule is still due to run. Without an explicit id, remove the
+   * schedule before registering different cron or data under the same name.
    *
    * @typeParam T - The payload type
    * @param name - Job name
-   * @param data - Payload delivered on each occurrence
-   * @param options - Cron schedule
+   * @param data - Payload delivered on each occurrence; `null` for none
+   * @param options - Cron expression and optional id
+   * @throws {Error} If the backend does not support recurring schedules, or an
+   *   implicit id would replace a different registration
    */
   addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void>;
+  /**
+   * Removes a schedule. Jobs it has already added stay in the queue.
+   * @param id - Schedule identifier
+   * @returns Whether the schedule existed
+   * @throws {Error} If the backend does not support recurring schedules
+   * @since 0.15.0
+   */
+  removeRecurring(id: string): Promise<boolean>;
+  /**
+   * Lists active schedules by id.
+   * @returns Schedule metadata, sorted by id
+   * @throws {Error} If the backend does not support recurring schedules
+   * @since 0.15.0
+   */
+  listRecurring(): Promise<readonly RecurringSchedule[]>;
   /**
    * Reads a job's stored record. Completed records are kept 24 hours and
    * failed ones 7 days unless the queue is configured otherwise.
@@ -328,6 +372,8 @@ export interface IQueue {
    * @throws {JobStateUnavailableError} On an adapter that keeps no job records
    *   (RabbitMQ, SQS, Cloudflare Queues), with `results: false`, or on a Redis
    *   client without `eval`
+   * @throws {Error} After the queue stopped; records are read while the
+   *   queue is running
    * @since 0.14.0
    */
   getJob(name: string, id: string): Promise<JobStateRecord | null>;

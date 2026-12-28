@@ -7,6 +7,7 @@
 import type { FlagContext } from '@setu-ts/common';
 import type { FlagDefinition, FlagProvider } from '../interfaces/index.ts';
 import { evaluateFlag } from '../evaluation/flag-evaluator.ts';
+import { readFlagMap, readFlagRow } from '../evaluation/flag-rows.ts';
 
 /**
  * Mutable in-memory flag provider.
@@ -30,12 +31,23 @@ export class MemoryProvider implements FlagProvider {
 
   private readonly _flags: Map<string, FlagDefinition>;
 
+  /**
+   * @param initialFlags - The initial flag map; a map that is not a plain
+   *   object, or a definition that is not of its documented form, is refused here
+   * @throws {TypeError} When the map is not a plain object or a definition is malformed
+   * @throws {RangeError} When a `percentage` is not a finite number
+   */
   constructor(initialFlags?: Readonly<Record<string, FlagDefinition>>) {
     this._flags = new Map();
-    if (initialFlags) {
-      for (const [key, def] of Object.entries(initialFlags)) {
-        this._flags.set(key, def);
-      }
+    if (initialFlags !== undefined) {
+      this.addAll(readFlagMap('options.flags', initialFlags));
+    }
+  }
+
+  /** Copies every checked definition into the store. */
+  private addAll(flags: Readonly<Record<string, FlagDefinition>>): void {
+    for (const [key, def] of Object.entries(flags)) {
+      this._flags.set(key, def);
     }
   }
 
@@ -55,10 +67,13 @@ export class MemoryProvider implements FlagProvider {
    * Sets or updates a flag definition.
    *
    * @param name - Flag name.
-   * @param def - Flag definition.
+   * @param def - Flag definition; refused before it is stored.
+   * @throws {TypeError} When the definition is not of its documented form
+   * @throws {RangeError} When its `percentage` is not a finite number
    */
   setFlag(name: string, def: FlagDefinition): void {
-    this._flags.set(name, def);
+    const row = readFlagRow(`flags[${JSON.stringify(name)}]`, def);
+    this._flags.set(name, row);
   }
 
   /**
@@ -73,13 +88,15 @@ export class MemoryProvider implements FlagProvider {
   /**
    * Replaces all flags with a new set.
    *
-   * @param flags - New flag map.
+   * @param flags - The new flag map; every definition is checked before any
+   *   flag of the store changes.
+   * @throws {TypeError} When the map is not a plain object or a definition is malformed
+   * @throws {RangeError} When a `percentage` is not a finite number
    */
   replaceFlags(flags: Readonly<Record<string, FlagDefinition>>): void {
+    const checked = readFlagMap('flags', flags);
     this._flags.clear();
-    for (const [key, def] of Object.entries(flags)) {
-      this._flags.set(key, def);
-    }
+    this.addAll(checked);
   }
 
   /** No-op — in-memory store needs no startup. */

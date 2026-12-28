@@ -6,7 +6,9 @@
  *
  * @module
  */
+import { describeError, observeCallback } from '@setu-ts/common';
 import type { ILogger, MailProvider, OutgoingMail } from '../interfaces/index.ts';
+import { readLogOptions } from '../option-checks.ts';
 
 /**
  * Options for {@linkcode LogProvider}.
@@ -35,6 +37,7 @@ export class LogProvider implements MailProvider {
    * @param options - Logger and read-back sink
    */
   constructor(options?: LogProviderOptions) {
+    if (options !== undefined) readLogOptions(options);
     this.#logger = options?.logger;
     this.#sink = options?.sink;
   }
@@ -87,7 +90,15 @@ export class LogProvider implements MailProvider {
     if (this.#messages.length > 1_000) {
       this.#messages.shift();
     }
-    this.#sink?.(message);
+    if (this.#sink !== undefined) {
+      const sink = this.#sink;
+      observeCallback(
+        () => sink(message),
+        (error) => {
+          this.#logger?.warn('mail sink failed', { error: describeError(error) });
+        },
+      );
+    }
     this.#logger?.info('mail sent (log provider)', {
       from: message.from,
       to: Array.isArray(message.to) ? message.to.join(', ') : message.to,

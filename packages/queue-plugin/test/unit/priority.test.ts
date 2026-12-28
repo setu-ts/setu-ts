@@ -97,6 +97,12 @@ describe('RabbitMQ priority (plan M149 D4, F3)', () => {
   ): IAmqpQueueConnection {
     let delivered = false;
     const channel: IAmqpQueueChannel = {
+      assertExchange: () => Promise.resolve(),
+      bindQueue: () => Promise.resolve(),
+      bindExchange: () => Promise.resolve(),
+      checkQueue: () => Promise.resolve({ messageCount: 0 }),
+      nack: () => {},
+      on: () => {},
       assertQueue: async (queue, options) => {
         calls.push({ method: 'assertQueue', args: [queue, options] });
         return { queue };
@@ -175,12 +181,22 @@ describe('RabbitMQ priority (plan M149 D4, F3)', () => {
       priority: 3,
     });
     const publishes = calls.filter((c) => c.method === 'publish');
-    expect(publishes[0]?.args[3]).toEqual({ priority: 7, persistent: true });
-    expect(publishes[1]?.args[3]).toEqual({ expiration: 8000, priority: 3, persistent: true });
+    expect(publishes[0]?.args[3]).toEqual({
+      priority: 7,
+      persistent: true,
+      mandatory: true,
+      messageId: expect.any(String),
+    });
+    expect(publishes[1]?.args[3]).toEqual({
+      priority: 3,
+      persistent: true,
+      mandatory: true,
+      messageId: expect.any(String),
+    });
     await queue.disconnect();
   });
 
-  it('a job without a priority publishes exactly as before', async () => {
+  it('leaves priority and persistence off when neither is requested', async () => {
     const calls: Array<{ method: string; args: unknown[] }> = [];
     const queue = new RabbitMqQueue(new FakeRuntimeServices(1_000), {
       client: channelWith(calls),
@@ -197,11 +213,11 @@ describe('RabbitMQ priority (plan M149 D4, F3)', () => {
       availableAtMs: 1000,
     });
     const publishes = calls.filter((c) => c.method === 'publish');
-    expect(publishes[0]?.args[3]).toEqual({});
+    expect(publishes[0]?.args[3]).toEqual({ mandatory: true, messageId: expect.any(String) });
     await queue.disconnect();
   });
 
-  it('the requeue re-sets the message priority (F3)', async () => {
+  it('requeue keeps the message priority', async () => {
     const calls: Array<{ method: string; args: unknown[] }> = [];
     const job = {
       id: 'j1',
@@ -224,7 +240,12 @@ describe('RabbitMQ priority (plan M149 D4, F3)', () => {
     const publish = calls.filter((c) => c.method === 'publish').at(-1);
     // The replacement publish carries the job's priority again, so the
     // dead-letter exchange delivers the retried job at its level.
-    expect(publish?.args[3]).toMatchObject({ expiration: expect.any(Number), priority: 6 });
+    expect(publish?.args[3]).toEqual({
+      priority: 6,
+      persistent: true,
+      mandatory: true,
+      messageId: expect.any(String),
+    });
     await queue.disconnect();
   });
 });
@@ -237,6 +258,7 @@ describe('the SQS priority refusal (plan M149 D4)', () => {
         send: async () => ({}),
         receive: async () => ({ messages: [] }),
         delete: async () => ({}),
+        changeVisibility: async () => ({}),
         close: async () => {},
       } as never,
     });
@@ -272,6 +294,7 @@ describe('the SQS priority refusal (plan M149 D4)', () => {
         send: async () => ({}),
         receive: async () => ({ messages: [] }),
         delete: async () => ({}),
+        changeVisibility: async () => ({}),
         close: async () => {},
       } as never,
     });

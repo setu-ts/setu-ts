@@ -4,6 +4,7 @@
  * @module
  */
 
+import { isUnreachablePathError } from '../errors/missing-file.ts';
 import type { IFileSystem } from '../runtime.ts';
 
 /**
@@ -59,13 +60,25 @@ export function isLexicallyContained(relativePath: string): boolean {
  * @param root - The root directory (must be an absolute path)
  * @param target - The target path to check (must be an absolute path)
  * @returns True if the target is contained within the root; false when it is
- *   outside it or either path cannot be resolved (it never throws)
+ *   outside it or either path cannot be resolved (it never throws).
  * @since 0.1.0
  */
 export async function assertRealPathContained(
   fs: Pick<IFileSystem, 'realPath' | 'stat'>,
   root: string,
   target: string,
+): Promise<boolean> {
+  return await checkRealPathContained(fs, root, target, false);
+}
+
+/** Checks canonical containment with the caller's filesystem error policy.
+ * @since 0.15.0
+ */
+export async function checkRealPathContained(
+  fs: Pick<IFileSystem, 'realPath' | 'stat'>,
+  root: string,
+  target: string,
+  reportFailure: boolean,
 ): Promise<boolean> {
   // If realPath is not available, fall back to lexical check
   if (!fs.realPath) {
@@ -91,7 +104,8 @@ export async function assertRealPathContained(
     // Check if target is a child of root
     const prefix = realRoot.endsWith('/') ? realRoot : realRoot + '/';
     return realTarget.startsWith(prefix);
-  } catch {
+  } catch (error) {
+    if (reportFailure && !isUnreachablePathError(error)) throw error;
     // If we can't resolve the path, it's not contained
     return false;
   }

@@ -199,6 +199,9 @@ export interface IVectorStore {
    * @param records - The source's complete new set (at most 5,000)
    * @param options - The version to write under
    * @returns Once both steps finish
+   * @throws {VectorRecordError} When the source id, a record, the batch size,
+   *   the options or the version is invalid
+   * @throws {VectorDimensionError} When a record's vector is invalid
    * @throws {VectorVersionConflictError} When a newer version is stored
    * @throws {VectorOperationUnsupportedError} When a version is given and the
    *   adapter cannot write conditionally

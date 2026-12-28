@@ -5,10 +5,14 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 import type { ContainerToken, Provider, ProviderOptions, ServiceScope } from '@setu-ts/common';
 
 import type { ExternalResolver } from './container.ts';
 import { DiContainer } from './container.ts';
+import { checkRegistration, readExternalResolver, readRequiredScope } from './registration.ts';
+
+const checks = optionChecks('di-plugin');
 
 /**
  * A pending provider registration collected by the builder.
@@ -50,9 +54,10 @@ export class ContainerBuilder {
    *
    * @param scope - The default scope
    * @returns This builder for chaining
+   * @throws {TypeError} When the scope is not one of the three
    */
   setDefaultScope(scope: ServiceScope): this {
-    this.#defaultScope = scope;
+    this.#defaultScope = readRequiredScope('defaultScope', scope);
     return this;
   }
 
@@ -61,9 +66,10 @@ export class ContainerBuilder {
    *
    * @param enabled - `true` to enable fallback (defaults to `false`)
    * @returns This builder for chaining
+   * @throws {TypeError} When the value is not a boolean
    */
   setAutoRegister(enabled: boolean): this {
-    this.#autoRegister = enabled;
+    this.#autoRegister = checks.required.boolean('autoRegister', enabled);
     return this;
   }
 
@@ -72,9 +78,10 @@ export class ContainerBuilder {
    *
    * @param resolver - The external resolver (e.g. the service registry)
    * @returns This builder for chaining
+   * @throws {TypeError} When it is not an object with `has` and `resolve`
    */
   setExternalResolver(resolver: ExternalResolver): this {
-    this.#externalResolver = resolver;
+    this.#externalResolver = readExternalResolver(resolver);
     return this;
   }
 
@@ -90,10 +97,12 @@ export class ContainerBuilder {
    * @param options - Lifecycle scope
    *
    * @returns This builder for chaining
+   * @throws {TypeError} When the token, the provider or an option has the wrong type
    *
    * @since 0.11.0
    */
   register<T>(token: ContainerToken<T>, provider: Provider<T>, options?: ProviderOptions<T>): this {
+    checkRegistration(token, provider, options);
     this.#entries.push({
       token,
       provider: provider as Provider<unknown>,
@@ -138,6 +147,7 @@ export class ContainerBuilder {
  * @param config - Optional configuration
  *
  * @returns A new {@linkcode DiContainer}
+ * @throws {TypeError} When a member of `config` has the wrong type
  *
  * @since 0.1.0
  */
@@ -146,9 +156,10 @@ export function createContainer(config?: {
   readonly autoRegister?: boolean;
   readonly externalResolver?: ExternalResolver;
 }): DiContainer {
-  const builder = new ContainerBuilder()
-    .setDefaultScope(config?.defaultScope ?? 'singleton')
-    .setAutoRegister(config?.autoRegister ?? false);
+  checks.object('config', config);
+  const builder = new ContainerBuilder();
+  if (config?.defaultScope !== undefined) builder.setDefaultScope(config.defaultScope);
+  if (config?.autoRegister !== undefined) builder.setAutoRegister(config.autoRegister);
   if (config?.externalResolver !== undefined) {
     builder.setExternalResolver(config.externalResolver);
   }

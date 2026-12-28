@@ -46,7 +46,7 @@ describe('LocalizationPlugin — construction refusals', () => {
   });
 
   it('refuses a non-integer middleware priority', () => {
-    for (const priority of [45.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const priority of [45.5, Number.NaN, Number.POSITIVE_INFINITY, null as never]) {
       expect(() => LocalizationPlugin({ ...BASE, middleware: { priority } })).toThrow(
         'must be an integer',
       );

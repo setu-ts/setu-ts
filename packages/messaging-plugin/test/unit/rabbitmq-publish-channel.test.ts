@@ -108,6 +108,7 @@ describe('the channel of publishes', () => {
   });
 
   it('forgets a size limit learned while a stop waits for a handler', async () => {
+    let second: unknown;
     await broker.subscribe(
       't',
       async () => {
@@ -115,7 +116,10 @@ describe('the channel of publishes', () => {
         await flushCloud();
         refuse(client.channels.at(-1)!, TOO_LARGE);
         await publish.catch(() => {});
-        await expect(broker.publish('t', 'x'.repeat(200))).rejects.toThrow(RangeError);
+        second = await broker.publish('t', 'x'.repeat(200)).then(
+          () => 'sent',
+          (error: unknown) => error,
+        );
       },
       { queue: 'q' },
     );
@@ -124,6 +128,8 @@ describe('the channel of publishes', () => {
     void channel.deliver('1', {}, 'q', { exchange: 'messaging', routingKey: 't' });
     const closing = broker.disconnect();
     await clock.finish(closing);
+    // Recorded in the handler, so its outcome cannot be swallowed with it.
+    expect(second).toBeInstanceOf(RangeError);
     client.withholdConfirms = false;
     await broker.connect();
     await broker.publish('t', 'x'.repeat(200));

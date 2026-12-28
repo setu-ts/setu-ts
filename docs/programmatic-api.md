@@ -39,7 +39,8 @@ app.register(RuntimePlugin());
 #### `register(plugin)`
 
 Register a plugin with the application. Plugins register before `start()`; registering one after the
-application has started throws.
+application has started throws. A plugin without a `register` function is refused with a
+`TypeError`, here and in `createApplication({ plugins })`.
 
 ```typescript
 import { RuntimePlugin } from '@setu-ts/runtime';

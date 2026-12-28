@@ -60,6 +60,26 @@ export interface KafkaEachBatchPage {
 /** The largest body sent uncompressed first: Kafka's default message limit. */
 const COMPRESS_FIRST_BYTES = 1_048_576;
 
+/** One header value as kafkajs delivers it. */
+type HeaderValue = NonNullable<KafkaBatchRecord['headers']>[string];
+
+/** The UTF-8 bytes of one header value; `null` and `undefined` count none. */
+function valueBytes(value: HeaderValue): number {
+  if (value === null || value === undefined) return 0;
+  if (typeof value === 'string') return new TextEncoder().encode(value).length;
+  if (value instanceof Uint8Array) return value.length;
+  return value.reduce((total, part) => total + valueBytes(part), 0);
+}
+
+/** The bytes a record fills in a request: its key, its value and every header, name included. */
+function recordBytes(record: KafkaBatchRecord): number {
+  let total = (record.key?.length ?? 0) + (record.value?.length ?? 0);
+  for (const [name, value] of Object.entries(record.headers ?? {})) {
+    total += new TextEncoder().encode(name).length + valueBytes(value);
+  }
+  return total;
+}
+
 /**
  * How often a page heartbeats while something in it takes long. kafkajs
  * heartbeats only from its runner, never while `eachBatch` is pending, so a
@@ -378,9 +398,9 @@ export class KafkaDelivery {
     const { error } = failure;
     const spent =
       policy.retry &&
-      (isFinalFailure(error, policy, (described) =>
+      ((await isFinalFailure(error, policy, (described) =>
         logger?.error(`Kafka retry classifier failed for topic ${this.#topic}: ${described}`),
-      ) ||
+      )) ||
         held.attempts >= policy.maxAttempts);
     if (spent) {
       held.copies = chunk.map((record) => ({ record, error: unreadable.get(record) ?? error }));
@@ -408,10 +428,11 @@ export class KafkaDelivery {
       let remark: string;
       try {
         const about = deadLetterHeaders(this.#options.topic, held.attempts, error);
-        // The limit counts the compressed size, and the original may have been
-        // compressed. A large body is compressed first: Kafka ends the
+        // The limit counts the compressed size of a request, and the original
+        // may have been compressed. The whole record — key, value and every
+        // header — decides whether it is compressed first: Kafka ends the
         // connection of a request over 100 MB instead of refusing it.
-        const isLarge = (record.value?.length ?? 0) > COMPRESS_FIRST_BYTES;
+        const isLarge = recordBytes(record) > COMPRESS_FIRST_BYTES;
         const send =
           (from: KafkaBatchRecord, headers: Readonly<Record<string, string>>, gzip: boolean) =>
           (): Promise<unknown> =>

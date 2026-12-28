@@ -33,16 +33,17 @@ import {
   withDeadline,
 } from '@setu-ts/common';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkRabbitMqOptions } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError, describeLogText } from './describe-error.ts';
 import {
   deadLetterReason,
   isFailureHeader,
-  isFinalFailure,
   isTooLarge,
   storeDeadLetter,
   UnreadableMessageError,
+  sharedVerdict,
 } from './failure-policy.ts';
 import { PublishTimeoutError } from '../errors.ts';
 import {
@@ -128,7 +129,7 @@ interface ConsumerOptions {
   readonly retry: boolean;
   readonly maxAttempts: number;
   readonly delaysMs: readonly number[];
-  readonly isRetryable: ((error: unknown) => boolean) | undefined;
+  readonly isRetryable: ((error: unknown) => boolean | Promise<boolean>) | undefined;
   readonly deadLetterMaxLength: number;
   readonly prefetch: number;
 }
@@ -145,8 +146,7 @@ export function resolveConsumerOptions(options: RabbitMqOptions = {}): ConsumerO
     'RabbitMqBroker',
     { defaults: [5000, 30000, 120000, 600000] },
   );
-  const deadLetterMaxLength = options.deadLetterMaxLength ?? 10000;
-  const prefetch = options.prefetch ?? 32;
+  const { deadLetterMaxLength = 10000, prefetch = 32 } = options;
   const positive = (name: string, value: number, max = Number.MAX_SAFE_INTEGER): void => {
     if (!Number.isSafeInteger(value) || value < 1 || value > max) {
       throw new RangeError(`RabbitMqBroker ${name} must be a positive integer within its bound`);
@@ -497,17 +497,22 @@ function isCloseableChannel(value: unknown): value is { close(): Promise<void> }
   );
 }
 
+/** Bound on one whole RabbitMQ connection attempt, TCP and AMQP handshake together, in ms. */
+const CONNECT_TIMEOUT_MS = 10_000;
+
 /**
  * Resolve the AMQP connection: prefer injected client, then lazy-load amqplib.
  *
  * @param url - RabbitMQ connection URL
  * @param injectedClient - Optionally injected AMQP connection
+ * @param runtime - Timer source for the connection bound and a late connection's close
  * @returns The resolved connection
  * @throws {Error} If no client injected and amqplib cannot be loaded
  */
 async function resolveClient(
   url: string,
-  injectedClient?: IAmqpConnection,
+  injectedClient: IAmqpConnection | undefined,
+  runtime: IRuntimeServices,
 ): Promise<IAmqpConnection> {
   if (injectedClient !== undefined) {
     if (!validateClient(injectedClient)) {
@@ -519,10 +524,44 @@ async function resolveClient(
     return injectedClient;
   }
   const amqplib = await loadAmqplib();
-  // Without `noDelay` the socket holds a small frame back until the previous one
-  // is acknowledged, up to 40 ms, and a publish is several small frames.
-  const connection = await amqplib.connect(url, { noDelay: true });
-  return connection as unknown as IAmqpConnection;
+  // amqplib's socket `timeout` is an IDLE timeout, armed until the AMQP open
+  // handshake ends: it fails a silent peer but not one that keeps sending. The
+  // deadline bounds the whole attempt and ends its socket; where the runtime
+  // ignores `signal`, a connection that still opens is closed at once. Without `noDelay` the socket
+  // holds a small frame back until the previous one is acknowledged, up to
+  // 40 ms, and a publish is several small frames.
+  const ending = new AbortController();
+  const socketOptions = {
+    timeout: CONNECT_TIMEOUT_MS,
+    noDelay: true,
+    signal: ending.signal,
+  };
+  const attempt = amqplib.connect(url, socketOptions) as unknown as Promise<IAmqpConnection>;
+  let expired = false;
+  try {
+    return await withDeadline(() => attempt, {
+      timeoutMs: CONNECT_TIMEOUT_MS,
+      onTimeout: () => {
+        expired = true;
+        ending.abort();
+        return new Error(
+          `RabbitMQ did not complete the connection within ${CONNECT_TIMEOUT_MS} ms`,
+        );
+      },
+      timing: {
+        setTimer: (fn, ms) => runtime.setTimeout(fn, ms),
+        clearTimer: (handle) => runtime.clearTimeout(handle),
+      },
+    });
+  } catch (error) {
+    if (expired) {
+      attempt.then(
+        (late) => closeLateConnection(runtime, late),
+        () => undefined,
+      );
+    }
+    throw error;
+  }
 }
 
 /** How long a stop waits for the server to answer a cancel or a close. */
@@ -548,6 +587,33 @@ function endSocket(connection: object): void {
   } catch {
     // Best effort; the heartbeat ends it later.
   }
+}
+
+/**
+ * Closes a connection that completed after its attempt had already failed.
+ * Never rejects: no caller is left to handle the outcome.
+ */
+async function closeLateConnection(
+  runtime: IRuntimeServices,
+  connection: IAmqpConnection,
+): Promise<void> {
+  const listenAgain = ignoreErrors(connection);
+  let expired = false;
+  try {
+    await withDeadline(() => connection.close(), {
+      timeoutMs: CLOSE_TIMEOUT_MS,
+      onTimeout: () => {
+        expired = true;
+        return new Error(`RabbitMQ did not answer the close within ${CLOSE_TIMEOUT_MS} ms`);
+      },
+      timing: resolveProbeTiming(runtime),
+    });
+  } catch {
+    // Closed already, or not answered: there is nothing else to wait for.
+  }
+  // An unanswered connection keeps its listener: its error can still come.
+  if (expired) endSocket(connection);
+  else listenAgain();
 }
 
 /** What an open consumer holds on the server. */
@@ -623,6 +689,8 @@ interface DeliveryDisposition {
   readonly failure?: unknown;
   /** Whether no further attempt may follow, whatever the failure is. */
   readonly final?: boolean;
+  /** The answer the messages of one failed batch share. */
+  readonly verdict?: () => Promise<boolean>;
   /** Whether the failure has been logged already, for a whole batch or binding. */
   readonly reported?: boolean;
 }
@@ -754,8 +822,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param runtime - Runtime services for uuid, timestamps, and timers
    * @param serializer - Serializer for message payloads
    * @param options - RabbitMQ connection and configuration options
+   * @throws {TypeError} If an option has the wrong type, or `defaultQueue` is not
+   *   well-formed Unicode
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: RabbitMqOptions) {
+    checkRabbitMqOptions(options);
     this.#runtime = runtime;
     this.#serializer = serializer;
     this.#url = options?.url ?? 'amqp://localhost:5672';
@@ -823,6 +894,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     if (this.#ready) {
       return;
     }
+    this.#registry.reopen();
     const stops = this.#stops;
     // Another server may have another limit.
     this.#maxMessageSize = Number.POSITIVE_INFINITY;
@@ -920,7 +992,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         'RabbitMQ stopped waiting for a message handler that is still running; its message is delivered again',
       );
     }
-    await this.#rr.close();
+    // An inbox may still be opening, and the server may no longer answer it.
+    await this.#rr.close({ retireBoundMs: CLOSE_TIMEOUT_MS });
     const consumers = [...this.#activeConsumers.values()];
     this.#activeConsumers.clear();
     // A batch subscription's DEDICATED channel is closed: with an injected
@@ -976,7 +1049,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @throws {Error} When the broker was disconnected since; the connection is closed again
    */
   async #openConnection(stops: number): Promise<void> {
-    const connection = await resolveClient(this.#url, this.#injectedClient);
+    const connection = await resolveClient(this.#url, this.#injectedClient, this.#runtime);
     if (this.#injectedClient === undefined) ignoreErrors(connection);
     if (stops !== this.#stops) await this.#closeOwnConnection(connection);
     this.#refuseStopped(stops);
@@ -1064,6 +1137,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @returns How many deliveries still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
+    // Each of these is refused once it is open.
+    for (const consumer of this.#opening) {
+      if (consumer.phase === phase) consumer.stopped = true;
+    }
     await Promise.all(
       [...this.#activeConsumers.values()]
         .filter((consumer) => consumer.phase === phase)
@@ -1183,7 +1261,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param message - The message payload
    * @param options - Caller headers, ordering key and de-duplication id
    * @returns Resolves when published
-   * @throws {TypeError} When the topic is not a non-empty string, or the message is not serializable
+   * @throws {TypeError} When the topic is not non-blank text, or the message is not serializable
    * @throws {RangeError} When the topic exceeds 255 bytes, the headers exceed 64 KiB or the
    *   connection's frame size, or the message exceeds the `max_message_size` the server has reported
    * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible (504)
@@ -1205,7 +1283,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param headers - Framework-owned transport headers
    * @param options - Caller headers, ordering key and de-duplication id
    * @returns Resolves when the transport acknowledges the publish
-   * @throws {TypeError} When the topic is not a non-empty string, or the message is not serializable
+   * @throws {TypeError} When the topic is not non-blank text, or the message is not serializable
    * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible (504)
    * @throws {BackendUnavailableError} When nothing was sent — the broker had closed the channel or
    *   the connection, or the subscriptions are not open again after the exchange was deleted — so a
@@ -1434,7 +1512,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param handler - The handler to invoke for each message
    * @param options - Optional subscription options (queue for consumer group)
    * @returns The subscription handle
-   * @throws {TypeError} When the topic is not a non-empty string or has a `>`
+   * @throws {TypeError} When the topic is not non-blank text or has a `>`
    *   segment, or the handler is not a function
    * @throws {RangeError} When the topic or the queue name does not fit AMQP
    * @throws {Error} When the broker is not connected, or `disconnect()` began meanwhile
@@ -1443,6 +1521,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    *   without `queue` and `fanOut`
    * @throws {BackendUnavailableError} When the channel had closed, or the exchange was deleted:
    *   subscribe again once the broker is reachable
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -1630,6 +1709,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @throws {QueueTopicConflictError} As {@linkcode subscribe}
    * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
    * @throws {BackendUnavailableError} As {@linkcode subscribe}
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1679,6 +1759,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param handler - Invoked per request; its result is returned to the caller
    * @param options - Consumer group behavior
    * @returns The active subscription
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async respond<TReq, TRes>(
@@ -1983,6 +2064,13 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     await this.#disposeDelivery(channel, consumer, message, disposition);
   }
 
+  /** Whether a failure is final; `isRetryable` is asked once. */
+  #verdictOn(failure: unknown): () => Promise<boolean> {
+    return sharedVerdict(failure, this.#consumerOptions, (described) =>
+      this.#reportFailure(`RabbitMQ retry classifier failed: ${described}`),
+    );
+  }
+
   /** Reads one delivery. @throws {UnreadableMessageError} When the serializer cannot */
   #read(consumer: ActiveConsumer, message: DeliveredMessage): BatchMessage<unknown> {
     let payload: unknown;
@@ -2056,7 +2144,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     message: DeliveredMessage,
     disposition: DeliveryDisposition,
   ): Promise<void> {
-    const { failed, failure, final, reported } = disposition;
+    const { failed, failure, final, reported, verdict } = disposition;
     const queueName = consumer.queue;
     const properties = message.properties ?? {};
     const policy = this.#consumerOptions;
@@ -2085,9 +2173,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       let dead =
         final === true ||
         !validAttempt ||
-        isFinalFailure(failure, policy, (described) =>
-          this.#reportFailure(`RabbitMQ retry classifier failed: ${described}`),
-        ) ||
+        (await (verdict ?? this.#verdictOn(failure))()) ||
         attempt >= policy.maxAttempts;
       const delay = policy.delaysMs[Math.min(attempt - 1, policy.delaysMs.length - 1)]!;
       // Every failure is reported where it happened, as the Redis Streams and
@@ -2224,7 +2310,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     try {
       await handler(batch);
     } catch (failure) {
-      disposition = { failed: true, failure, reported: true };
+      const verdict = this.#verdictOn(failure);
+      disposition = { failed: true, failure, reported: true, verdict };
       // Reported ONCE, with the message count: a failed batch of 100 must not
       // write 100 identical lines. The dead-letter line stays per message,
       // where each message's own attempt is known.

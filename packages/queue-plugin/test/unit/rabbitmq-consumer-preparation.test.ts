@@ -3,7 +3,7 @@ import { BackendUnavailableError } from '@setu-ts/common';
 import { RabbitMqQueue } from '../../src/adapters/rabbitmq-queue.ts';
 import { RabbitMqQueueRefusedError } from '../../src/errors.ts';
 import { QueueService } from '../../src/services/queue-service.ts';
-import { FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
+import { FakeAmqpBroker, FakeAmqpQueueChannel } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 
 const job = (name: string) => ({
@@ -23,8 +23,9 @@ const refusal = (code: number, classId = 50) =>
 async function connected(answer: (queue: string) => Promise<void>, publishTimeoutMs = 1000) {
   const runtime = new FakeRuntimeServices(0);
   const channels: FakeAmqpQueueChannel[] = [];
+  const broker = new FakeAmqpBroker();
   const open = () => {
-    const channel = new FakeAmqpQueueChannel();
+    const channel = new FakeAmqpQueueChannel({}, broker);
     const assertQueue = channel.assertQueue.bind(channel);
     channel.assertQueue = async (queue, options) => {
       const declared = await assertQueue(queue, options);
@@ -55,7 +56,6 @@ describe('declaring the RabbitMQ queues of a job name', () => {
       'ready',
       /"he\.queue\.old\.ready" \(406\).*x-max-priority 9.*delete it once it is empty.*make classic the default/,
     ],
-    [406, 'delay', /"he\.queue\.old\.delay" \(406\).*dead-lettering to "he\.queue\.old\.ready"/],
     [403, 'dead', /"he\.queue\.old\.dead" \(403\).*permission/],
   ])('names the queue of a %i on .%s', async (code, suffix, message) => {
     const cause = refusal(code);
@@ -70,7 +70,7 @@ describe('declaring the RabbitMQ queues of a job name', () => {
     }
     // The publishing channel took no part, so another name still works.
     await queue.enqueue(job('new'));
-    expect(channels[0].calls.map(({ method }) => method)).toEqual(['publish']);
+    expect(channels[1].calls.map(({ method }) => method)).toEqual(['publish']);
   });
 
   it.each([
@@ -124,7 +124,8 @@ describe('declaring the RabbitMQ queues of a job name', () => {
     fail = false;
     await Promise.all([queue.enqueue(job('email')), queue.prepareConsumer('email')]);
     await queue.enqueue(job('email'));
-    expect(declared()).toHaveLength(4);
+    expect(declared().filter((queue) => !String(queue).match(/\.delay\.\d+$/))).toHaveLength(4);
+    expect(declared().filter((queue) => String(queue).match(/\.delay\.\d+$/))).toHaveLength(28);
   });
 
   it('needs a connection', async () => {
@@ -149,7 +150,100 @@ describe('a processor registered while the application runs', () => {
     expect(logger.error).toHaveBeenCalledTimes(1);
     down = false;
     await queue.enqueue(job('email'));
-    await runtime.advanceMs(3000);
-    expect(ran).toHaveBeenCalledTimes(1);
+    await vi.waitFor(async () => {
+      await runtime.advanceMs(3000);
+      expect(ran).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('preparing RabbitMQ delay levels', () => {
+  it.each([403, 406])(
+    'refuses to prepare a processor when a delay level answers %i',
+    async (code) => {
+      const cause = refusal(code);
+      const level = 'he.queue.delay.0';
+      const { queue, declared } = await connected((name) =>
+        name === level ? Promise.reject(cause) : Promise.resolve(),
+      );
+      await queue.enqueue(job('producer'));
+      expect(declared()).not.toContain(level);
+      await expect(queue.prepareConsumer('worker')).rejects.toMatchObject({
+        name: 'RabbitMqQueueRefusedError',
+        queue: level,
+        code,
+        cause,
+      });
+    },
+  );
+
+  it('gives a refused retry its requested attempt when the shared level cannot be declared', async () => {
+    const cause = refusal(406);
+    const level = 'he.queue.delay.0';
+    const { queue } = await connected((name) =>
+      name === level ? Promise.reject(cause) : Promise.resolve(),
+    );
+    await queue.enqueue(job('worker'));
+    const [first] = await queue.reserve('worker', 1, 0);
+    await expect(
+      queue.requeue('worker', first.id, 100, 2, first.claimToken, 100),
+    ).rejects.toMatchObject({
+      name: 'RabbitMqQueueRefusedError',
+      queue: level,
+      code: 406,
+      cause,
+    });
+    const [retry] = await queue.reserve('worker', 1, 0);
+    expect(retry).toMatchObject({ id: first.id, attempts: 2 });
+    await queue.ack('worker', retry.id, retry.claimToken);
+  });
+
+  it('goes on from the last level when one bound is too short for all of them', async () => {
+    const { queue, runtime, declared } = await connected(
+      (name) =>
+        new Promise((resolve) =>
+          /\.delay\.\d+$/.test(name) ? void runtime.setTimeout(resolve, 100) : resolve(),
+        ),
+      1000,
+    );
+    let ready = false;
+    const preparing = queue.prepareConsumer('worker').then(() => (ready = true));
+    for (let i = 0; i < 100 && !ready; i++) {
+      await runtime.advanceMs(100);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(ready).toBe(true);
+    await preparing;
+    const levels = declared().filter((name) => /\.delay\.\d+$/.test(String(name)));
+    expect(new Set(levels).size).toBe(28);
+    // More than one bound went by, and each try repeated at most one level.
+    expect(runtime.hrtime()).toBeGreaterThan(2000);
+    expect(levels.length).toBeLessThan(35);
+  });
+
+  it('fails when a whole bound passes without another level', async () => {
+    const { queue, runtime } = await connected(
+      (name) => (name === 'he.queue.delay.3' ? new Promise(() => {}) : Promise.resolve()),
+      1000,
+    );
+    const failed = queue.prepareConsumer('worker').catch((error: unknown) => error);
+    let error: unknown;
+    void failed.then((reason) => (error = reason));
+    await vi.waitFor(async () => {
+      await runtime.advanceMs(1000);
+      expect(error).toMatchObject({
+        name: 'BackendUnavailableError',
+        cause: { message: 'RabbitMQ did not answer within 1000 ms (publishTimeoutMs)' },
+      });
+    });
+  });
+
+  it('shares all delay levels across concurrent preparations and a delayed add', async () => {
+    const { queue, declared } = await connected(() => Promise.resolve());
+    await Promise.all([queue.prepareConsumer('first'), queue.prepareConsumer('second')]);
+    const levels = () => declared().filter((name) => /\.delay\.\d+$/.test(String(name)));
+    expect(levels()).toHaveLength(28);
+    await queue.enqueue(job('third'), 500);
+    expect(levels()).toHaveLength(28);
   });
 });

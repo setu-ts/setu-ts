@@ -458,7 +458,7 @@ describe('corsMiddleware', () => {
       expect(response.headers.get('vary')).toBe('Origin');
     });
 
-    it.each([true, '*', 'https://good.test', ['https://good.test'], []])(
+    it.each([true, 'https://good.test', ['https://good.test'], []])(
       'sets Vary: Origin on a request without an Origin, for origin %j',
       async (origin) => {
         const { ctx, nextCalled, response } = createFakeContext({ request: { method: 'GET' } });

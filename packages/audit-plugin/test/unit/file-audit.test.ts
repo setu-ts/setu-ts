@@ -9,7 +9,9 @@ describe('FileAuditStorage', () => {
   function makeFakeFs(files: Record<string, string>): IFileSystem {
     return {
       readFile: (path: string) => {
-        const content = files[path] ?? '';
+        const content = files[path];
+        if (content === undefined)
+          return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
         return Promise.resolve(new TextEncoder().encode(content));
       },
       writeFile: (path: string, data: Uint8Array) => {
@@ -260,7 +262,12 @@ describe('FileAuditStorage', () => {
     mkdirCalls: Array<{ path: string; recursive: boolean }>,
   ): IFileSystem {
     return {
-      readFile: (path: string) => Promise.resolve(new TextEncoder().encode(files[path] ?? '')),
+      readFile: (path: string) => {
+        const content = files[path];
+        return content === undefined
+          ? Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+          : Promise.resolve(new TextEncoder().encode(content));
+      },
       writeFile: (path: string, data: Uint8Array) => {
         files[path] = new TextDecoder().decode(data);
         return Promise.resolve();
@@ -356,7 +363,7 @@ describe('FileAuditStorage', () => {
   it('append writes entry even when readFile throws ENOENT', async () => {
     const files: Record<string, string> = {};
     const fs = {
-      readFile: () => Promise.reject(new Error('ENOENT')),
+      readFile: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
       writeFile: (_path: string, data: Uint8Array) => {
         files[_path] = new TextDecoder().decode(data);
         return Promise.resolve();
@@ -407,7 +414,9 @@ describe('FileAuditStorage', () => {
     let callCount = 0;
     const fs: IFileSystem = {
       readFile: (path: string) => {
-        const content = files[path] ?? '';
+        const content = files[path];
+        if (content === undefined)
+          return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
         return Promise.resolve(new TextEncoder().encode(content));
       },
       writeFile: (_path: string, data: Uint8Array) => {

@@ -130,6 +130,8 @@ function synchronousQueuePlugin(): IPlugin {
         },
         process: (): void => undefined,
         addRecurring: (): Promise<void> => Promise.resolve(),
+        removeRecurring: () => Promise.resolve(false),
+        listRecurring: () => Promise.resolve([]),
         getJob: (): Promise<null> => Promise.resolve(null),
       });
     },

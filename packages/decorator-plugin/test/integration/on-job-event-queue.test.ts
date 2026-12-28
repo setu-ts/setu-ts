@@ -30,6 +30,8 @@ function recordingQueue(): IQueue & {
   const queue: IQueue = {
     add: () => Promise.resolve('job-id'),
     addRecurring: async () => {},
+    removeRecurring: () => Promise.resolve(false),
+    listRecurring: () => Promise.resolve([]),
     getJob: () => Promise.resolve(null),
     process(name: string, processor: JobProcessor<never>, options?: ProcessOptions): void {
       registrations.push({

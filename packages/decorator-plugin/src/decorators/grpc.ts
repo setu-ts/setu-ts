@@ -19,10 +19,13 @@
  */
 import '../metadata/symbol-metadata.ts';
 
+import { optionChecks } from '@setu-ts/common';
 import type { GrpcServiceDefinition } from '@setu-ts/common';
 
 import { classDecorator, methodDecorator } from '../metadata/context-bridge.ts';
 import type { SetuClassDecorator, SetuMethodDecorator } from '../metadata/context-bridge.ts';
+
+const checks = optionChecks('decorator-plugin');
 
 /**
  * Declares the class an implementation of one gRPC service.
@@ -50,6 +53,7 @@ import type { SetuClassDecorator, SetuMethodDecorator } from '../metadata/contex
  * @since 0.14.1
  */
 export function GrpcService(definition: GrpcServiceDefinition): SetuClassDecorator {
+  checks.required.object('definition', definition);
   return classDecorator((store, target) => {
     store.addIngress(target, { kind: 'grpc-service', definition });
   });
@@ -92,6 +96,7 @@ export function GrpcService(definition: GrpcServiceDefinition): SetuClassDecorat
  * @since 0.14.1
  */
 export function GrpcMethod(localName?: string): SetuMethodDecorator {
+  checks.text('localName', localName);
   return methodDecorator((store, target, handler) => {
     store.addIngress(target, {
       kind: 'grpc-method',

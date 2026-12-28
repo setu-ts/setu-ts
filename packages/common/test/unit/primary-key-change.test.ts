@@ -91,3 +91,9 @@ describe('primary key immutability', () => {
     ).toThrow(error.message);
   });
 });
+
+it('requires the key column names to be a list', () => {
+  expect(() =>
+    assertPrimaryKeyUnchanged('Item', 'id' as unknown as readonly string[], 1, {}),
+  ).toThrow(/'keyColumns'.*list/);
+});

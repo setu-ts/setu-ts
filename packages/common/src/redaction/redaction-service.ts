@@ -1,5 +1,6 @@
 /** The common synchronous redaction service implementation. */
 
+import { optionChecks } from '../checks.ts';
 import { serializeError } from '../errors/serialize-error.ts';
 import { createFieldMatcher } from './field-matcher.ts';
 import type { RedactionPolicy } from './policy.ts';
@@ -180,8 +181,10 @@ export function createRedactionService(
   policy: RedactionPolicy,
   options?: { readonly caseSensitive?: boolean },
 ): IRedactionService {
-  const match = createFieldMatcher(policy.fields, options?.caseSensitive ?? false);
-  const defaultRedactor = policy.defaultRedactor ?? eraseRedactor;
+  const checks = optionChecks('common');
+  const match = createFieldMatcher(policy.fields, options?.caseSensitive);
+  const defaultRedactor = checks.func('defaultRedactor', policy.defaultRedactor) ?? eraseRedactor;
+  const redactors = checks.record('redactors', policy.redactors);
   const redactValue = (path: string, value: unknown): unknown => {
     const matched = match(path);
     if (matched === undefined) return typeof value === 'string' ? maskUrlUserinfo(value) : value;
@@ -194,8 +197,8 @@ export function createRedactionService(
     const fieldRedactor = Object.hasOwn(matched, 'redactor') ? matched.redactor : undefined;
     const redactor: Redactor =
       fieldRedactor ??
-      (policy.redactors !== undefined && Object.hasOwn(policy.redactors, classification)
-        ? policy.redactors[classification]!
+      (redactors !== undefined && Object.hasOwn(redactors, classification)
+        ? redactors[classification]!
         : defaultRedactor);
     return redactor(value, context);
   };

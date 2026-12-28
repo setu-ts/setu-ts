@@ -19,6 +19,7 @@ import {
   isAcceptableFetchUrl,
 } from '../issuers/trusted-issuer.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
+import { shown } from '../utils/options.ts';
 import type {
   AuthEventOptions,
   MfaOptions,
@@ -32,6 +33,7 @@ import type {
   TokenEndpointAuth,
 } from '../interfaces/index.ts';
 import type { IPrincipal } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { DEFAULT_AUTH_EVENT_OPTIONS } from '../events/auth-events.ts';
 import { safeReturnTo } from './return-to.ts';
 import { compileSamlProvider } from '../saml/config.ts';
@@ -361,10 +363,15 @@ function compileOAuth2(
  */
 export function compileSignIn(config: SignInConfig): CompiledSignIn {
   const configured = config.basePath ?? DEFAULT_SIGN_IN_BASE_PATH;
-  if (configured !== '/' && !(BASE_PATH.test(configured) && !configured.endsWith('/'))) {
+  // Text is checked first: `RegExp.test` converts any other value to text, and
+  // an object without a prototype has no conversion.
+  if (
+    configured !== '/' &&
+    !(typeof configured === 'string' && BASE_PATH.test(configured) && !configured.endsWith('/'))
+  ) {
     throw new AuthPluginConfigurationError(
-      `auth-plugin: signIn.basePath must be / or kebab-case segments without a trailing slash, got '${String(
-        config.basePath,
+      `auth-plugin: signIn.basePath must be / or kebab-case segments without a trailing slash, got '${shown(
+        configured,
       )}'`,
     );
   }
@@ -375,7 +382,7 @@ export function compileSignIn(config: SignInConfig): CompiledSignIn {
   // the per-request refreshPrincipal and sessionStamp checks (M124 §3.1).
   if (!Array.isArray(config.providers)) {
     throw new AuthPluginConfigurationError(
-      'auth-plugin: signIn.providers must be an array; pass [] for a password-only sign-in',
+      `auth-plugin: signIn.providers must be an array; pass [] for a password-only sign-in; received ${describeValueKind(config.providers)}`,
     );
   }
 
@@ -424,13 +431,18 @@ export function compileSignIn(config: SignInConfig): CompiledSignIn {
 
   // A non-function `refreshPrincipal` would otherwise fail per request, on the
   // path that is hardest to notice: every signed-in request answering anonymous.
-  if (config.refreshPrincipal !== undefined && !isFunction(config.refreshPrincipal)) {
+  // Each option is read once and the checked value is the one described.
+  const refreshPrincipal = config.refreshPrincipal;
+  if (refreshPrincipal !== undefined && !isFunction(refreshPrincipal)) {
     throw new AuthPluginConfigurationError(
-      'auth-plugin: signIn.refreshPrincipal must be a function',
+      `auth-plugin: signIn.refreshPrincipal must be a function; received ${describeValueKind(refreshPrincipal)}`,
     );
   }
-  if (config.sessionStamp !== undefined && !isFunction(config.sessionStamp)) {
-    throw new AuthPluginConfigurationError('auth-plugin: signIn.sessionStamp must be a function');
+  const sessionStamp = config.sessionStamp;
+  if (sessionStamp !== undefined && !isFunction(sessionStamp)) {
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: signIn.sessionStamp must be a function; received ${describeValueKind(sessionStamp)}`,
+    );
   }
 
   return {
@@ -439,8 +451,8 @@ export function compileSignIn(config: SignInConfig): CompiledSignIn {
     samlProviders,
     logoutPath: `${basePath}/logout`,
     rpLogoutProvider: rpLogoutProviders[0] ?? null,
-    refreshPrincipal: config.refreshPrincipal ?? null,
-    sessionStamp: config.sessionStamp ?? null,
+    refreshPrincipal: refreshPrincipal ?? null,
+    sessionStamp: sessionStamp ?? null,
     mfa: compileMfa(config.mfa),
     passkeys: config.passkeys ?? null,
     events: compileEvents(config.events),

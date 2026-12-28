@@ -235,7 +235,7 @@ export interface IDiagnosticsClient {
    * fields under a unique id minted with its kind's prefix, labels bounded
    * and free of control characters, and every edge joining two nodes in the
    * same snapshot, once. A middleware `priority` is left unranged, as the
-   * DTO types it: any finite number (the kernel omits a non-finite one).
+   * DTO types it: any finite number (the kernel refuses any other).
    *
    * @returns The deeply frozen M98a snapshot projection (nodes and edges included)
    * @throws {Error} When the client is closed, pairing failed terminally,

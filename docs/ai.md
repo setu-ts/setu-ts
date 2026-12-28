@@ -403,8 +403,9 @@ Amounts and limits are non-negative safe integers in caller-chosen units, such a
 Reserve before work; settle once with actual usage, or release with zero. Only the issuing quota
 accepts its frozen receipt; replayed settlement does nothing. A per-key limit callback can return
 undefined for unlimited usage, which is still recorded. Keys are non-empty, well-formed Unicode
-strings of at most 512 UTF-8 bytes. Names match `[a-z0-9-]+`. Store failures refuse with
-`QuotaStoreUnavailableError`, which `errorHandler` answers as a value-free 503.
+strings of at most 512 UTF-8 bytes. Names match `[a-z0-9-]+`. A `RedisQuotaStore` failure refuses
+with `QuotaStoreUnavailableError`, which `errorHandler` answers as a value-free 503; an outage of
+your own store answers `503` or `504`.
 
 Windows are positive integer milliseconds aligned to the epoch, `utc-day`, or `utc-month`.
 Settlement always charges the reserved window; windows expire at their end plus one day. Memory

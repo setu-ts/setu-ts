@@ -2,7 +2,7 @@
  * Two RabbitMQ messages can carry one job id (an application's own `id`, or a
  * publish the broker accepted twice). Each delivery is settled on its own.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { RabbitMqQueue } from '../../src/adapters/rabbitmq-queue.ts';
 import { StaleClaimError } from '../../src/errors.ts';
@@ -36,13 +36,13 @@ async function setup(messages: number) {
       availableAtMs: 0,
     });
   for (let n = 1; n <= messages; n++) await add(n);
-  const channel = await connection.createChannel();
+  const channel = connection.consumer;
   /** The delivery tags acknowledged at the broker, in order. */
   const acked = () =>
     channel.calls
       .filter((call) => call.method === 'ack')
       .map((call) => (call.args[0] as IAmqpQueueMessage).fields);
-  return { queue, channel, options, add, acked };
+  return { queue, publisher: connection.publisher, options, add, acked };
 }
 
 describe('RabbitMqQueue with two messages under one job id', () => {
@@ -77,7 +77,7 @@ describe('RabbitMqQueue with two messages under one job id', () => {
 
   for (const [name, settle] of SETTLEMENTS.slice(1)) {
     it(`${name} leaves a delivery reserved while its publish waits`, async () => {
-      const { queue, channel, options, add, acked } = await setup(1);
+      const { queue, publisher, options, add, acked } = await setup(1);
       const [first] = await queue.reserve('email', 1, 0);
       await add(2);
       options.withholdConfirms = true;
@@ -85,9 +85,11 @@ describe('RabbitMqQueue with two messages under one job id', () => {
       const [second] = await queue.reserve('email', 1, 0);
       expect(second?.id).toBe('same');
       // Let the settlement publish, then have the broker accept it.
-      for (let i = 0; i < 50; i++) await Promise.resolve();
+      await vi.waitFor(() => {
+        expect(publisher.calls.filter(({ method }) => method === 'publish')).toHaveLength(3);
+      });
       options.withholdConfirms = false;
-      channel.releaseConfirms();
+      publisher.releaseConfirms();
       await settling;
       expect(acked()).toEqual([{ deliveryTag: 1 }]);
 

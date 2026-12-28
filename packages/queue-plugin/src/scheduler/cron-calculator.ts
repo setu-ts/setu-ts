@@ -7,111 +7,37 @@
  */
 
 /**
- * Parses a cron field into a set of valid values.
- *
- * Supports: asterisk, lists, ranges, and step values.
+ * Parses a cron field as a union of individual items.
  *
  * @param field - The cron field value
+ * @param name - The field name for a refusal
  * @param min - Minimum valid value
  * @param max - Maximum valid value
  * @returns Set of valid values
- * @throws {Error} If the field is invalid
  */
-function parseField(field: string, min: number, max: number): Set<number> {
+function parseField(field: string, name: string, min: number, max: number): Set<number> {
   const values = new Set<number>();
+  const refusal = () =>
+    new Error(
+      `Cron ${name} must be a comma-separated list of *, numbers, ranges, */step or range/step within ${min}–${max}, with ascending ranges and positive steps.`,
+    );
 
-  if (field === '*') {
-    for (let i = min; i <= max; i++) {
-      values.add(i);
+  for (const item of field.split(',')) {
+    const match = /^(\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/.exec(item);
+    if (match === null) throw refusal();
+
+    const [, base, first, last, stride] = match;
+    const wildcard = base === '*';
+    if (stride !== undefined && !wildcard && last === undefined) throw refusal();
+    const start = wildcard ? min : parseInt(first, 10);
+    const end = wildcard ? max : parseInt(last ?? first, 10);
+    const step = stride === undefined ? 1 : parseInt(stride, 10);
+    if (start < min || end > max || start > end || step <= 0 || !Number.isFinite(step)) {
+      throw refusal();
     }
-    return values;
+    for (let value = start; value <= end; value += step) values.add(value);
   }
-
-  // Handle step values
-  const stepMatch = field.match(/^(\d+)-(\d+)\/(\d+)$/);
-  if (stepMatch) {
-    const start = parseInt(stepMatch[1], 10);
-    const end = parseInt(stepMatch[2], 10);
-    const step = parseInt(stepMatch[3], 10);
-    if (start < min || end > max || step <= 0) {
-      throw new Error(`Invalid cron field: ${field}`);
-    }
-    for (let i = start; i <= end; i += step) {
-      values.add(i);
-    }
-    return values;
-  }
-
-  const stepOnlyMatch = field.match(/^\*\/(\d+)$/);
-  if (stepOnlyMatch) {
-    const step = parseInt(stepOnlyMatch[1], 10);
-    if (step <= 0) {
-      throw new Error(`Invalid cron field: ${field}`);
-    }
-    for (let i = min; i <= max; i += step) {
-      values.add(i);
-    }
-    return values;
-  }
-
-  // Handle range
-  const rangeMatch = field.match(/^(\d+)-(\d+)$/);
-  if (rangeMatch) {
-    const start = parseInt(rangeMatch[1], 10);
-    const end = parseInt(rangeMatch[2], 10);
-    if (start < min || end > max || start > end) {
-      throw new Error(`Invalid cron field: ${field}`);
-    }
-    for (let i = start; i <= end; i++) {
-      values.add(i);
-    }
-    return values;
-  }
-
-  // Handle list
-  if (field.includes(',')) {
-    const parts = field.split(',');
-    for (const part of parts) {
-      const n = parseInt(part, 10);
-      if (isNaN(n) || n < min || n > max) {
-        throw new Error(`Invalid cron field: ${field}`);
-      }
-      values.add(n);
-    }
-    return values;
-  }
-
-  // Handle single value
-  const n = parseInt(field, 10);
-  if (isNaN(n) || n < min || n > max) {
-    throw new Error(`Invalid cron field: ${field}`);
-  }
-  values.add(n);
-
   return values;
-}
-
-/**
- * Validates a 5-field cron expression.
- *
- * @param cron - The cron expression (minute hour day month dayOfWeek)
- * @returns true if valid
- */
-function isValidCron(cron: string): boolean {
-  const parts = cron.trim().split(/\s+/);
-  if (parts.length !== 5) {
-    return false;
-  }
-  try {
-    parseField(parts[0], 0, 59); // minute
-    parseField(parts[1], 0, 23); // hour
-    parseField(parts[2], 1, 31); // day of month
-    parseField(parts[3], 1, 12); // month
-    parseField(parts[4], 0, 6); // day of week
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -138,20 +64,22 @@ function isValidCron(cron: string): boolean {
  * @since 0.1.0
  */
 export function cronNextMs(cron: string, fromMs: number): number {
-  if (!isValidCron(cron)) {
-    throw new Error(`Invalid cron expression: ${cron}`);
+  const parts = typeof cron === 'string' ? cron.match(/\S+/g) : null;
+  if (parts?.length !== 5) {
+    throw new Error(
+      'Cron expression must have five fields: minute, hour, day of month, month, day of week.',
+    );
   }
 
-  const parts = cron.trim().split(/\s+/);
-  const minutes = parseField(parts[0], 0, 59);
-  const hours = parseField(parts[1], 0, 23);
-  const daysOfMonth = parseField(parts[2], 1, 31);
-  const months = parseField(parts[3], 1, 12);
-  const daysOfWeek = parseField(parts[4], 0, 6);
+  const minutes = parseField(parts[0], 'minute', 0, 59);
+  const hours = parseField(parts[1], 'hour', 0, 23);
+  const daysOfMonth = parseField(parts[2], 'day of month', 1, 31);
+  const months = parseField(parts[3], 'month', 1, 12);
+  const daysOfWeek = parseField(parts[4], 'day of week', 0, 6);
 
   // Check if both DOM and DOW are specified (not just *)
-  const domSpecified = parts[2] !== '*';
-  const dowSpecified = parts[4] !== '*';
+  const domSpecified = !parts[2].split(',').includes('*');
+  const dowSpecified = !parts[4].split(',').includes('*');
 
   // Start from the next minute
   const date = new Date(fromMs + 60000); // +1 minute
@@ -222,8 +150,8 @@ export function cronNextMs(cron: string, fromMs: number): number {
     if (!minutes.has(minute)) {
       // Find next valid minute in current hour
       let foundMinute = false;
-      for (const m of minutes) {
-        if (m > minute) {
+      for (let m = minute + 1; m <= 59; m++) {
+        if (minutes.has(m)) {
           date.setUTCMinutes(m);
           date.setUTCSeconds(0, 0);
           foundMinute = true;

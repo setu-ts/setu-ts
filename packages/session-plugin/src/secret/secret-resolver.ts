@@ -7,8 +7,8 @@
  *
  * @module
  */
-import type { IConfig, ISecretManager, IServiceRegistry } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import type { IConfig, ILogger, ISecretManager, IServiceRegistry } from '@setu-ts/common';
+import { CAPABILITIES, isSecretNotFound, observeCallback, optionChecks } from '@setu-ts/common';
 
 import { SessionSecretMissingError } from '../errors.ts';
 import type { SessionPluginOptions } from '../options.ts';
@@ -28,48 +28,85 @@ export interface SecretResolverDeps {
   readonly services: IServiceRegistry;
   /** Environment variables, from `IRuntimeServices.env`. */
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** Reports managed-secret fallback. @since 0.15.0 */
+  readonly logger?: Pick<ILogger, 'warn'> | undefined;
 }
 
 /**
  * Resolves the ordered secret list.
  *
  * Precedence: an explicitly supplied `secret` option wins; otherwise
- * `CAPABILITIES.SECRETS` when registered; then configuration; then the environment. The secrets
- * manager is tried inside a `catch` because `ISecretManager.get` throws on a
- * missing secret rather than returning `null`, which is the same shape as the
- * reference implementation's Key-Vault-then-env fallback.
+ * `CAPABILITIES.SECRETS` when registered; then configuration and the environment when the manager reports a missing secret.
  *
  * @param options - The plugin options
  * @param deps - Registry and environment access
  * @returns Secrets in priority order; index 0 seals new cookies
  * @throws {SessionSecretMissingError} If no secret is found, or any is too short
+ * @throws {Error} If the secrets manager fails for another reason than a
+ * missing secret, or gives no text (`TypeError`)
  * @since 0.2.0
  */
 export async function resolveSecrets(
   options: SessionPluginOptions,
   deps: SecretResolverDeps,
 ): Promise<readonly string[]> {
-  const name = options.secretName ?? DEFAULT_SECRET_NAME;
+  return await prepareSecretResolver(options)(deps);
+}
 
-  if (options.secret !== undefined) {
-    return validate(normalize(options.secret), 'the `secret` option');
+/** Captures the secret options and returns the startup lookup.
+ * @since 0.15.0
+ */
+export function prepareSecretResolver(
+  options: SessionPluginOptions,
+): (deps: SecretResolverDeps) => Promise<readonly string[]> {
+  const name =
+    optionChecks('session-plugin').text('secretName', options.secretName) ?? DEFAULT_SECRET_NAME;
+  const supplied = options.secret;
+  if (supplied === undefined) return (deps) => resolveNamedSecret(name, deps);
+
+  if (typeof supplied !== 'string' && !Array.isArray(supplied)) {
+    throw new SessionSecretMissingError(
+      "session-plugin: 'secret' must be a string or a list of strings.",
+    );
+  }
+  const secrets = validate(
+    typeof supplied === 'string' ? [supplied] : [...supplied],
+    'the `secret` option',
+  );
+  return () => Promise.resolve(secrets);
+}
+
+async function resolveNamedSecret(
+  name: string,
+  deps: SecretResolverDeps,
+): Promise<readonly string[]> {
+  const managed = deps.services.has(CAPABILITIES.SECRETS);
+  if (managed) {
+    const value = await readFromManager(deps.services, name);
+    if (value !== undefined) return validate([value], `secret '${name}' from the secrets manager`);
   }
 
-  const fromManager = await readFromManager(deps.services, name);
-  if (fromManager !== undefined) {
-    return validate([fromManager], `secret '${name}' from the secrets manager`);
+  function fallback(value: string, source: string): readonly string[] {
+    const secrets = validate(normalizeEnv(value), `${source} ${name}`);
+    if (managed) {
+      observeCallback(
+        () => deps.logger?.warn(`Session secret '${name}' was missing. Using ${source}.`),
+        () => undefined,
+      );
+    }
+    return secrets;
   }
 
   const fromConfig = deps.services.has(CAPABILITIES.CONFIG)
     ? deps.services.get<IConfig>(CAPABILITIES.CONFIG).get<unknown>(name)
     : undefined;
   if (typeof fromConfig === 'string' && fromConfig !== '') {
-    return validate(normalizeEnv(fromConfig), `configuration ${name}`);
+    return fallback(fromConfig, 'configuration');
   }
 
   const fromEnv = deps.env[name];
   if (fromEnv !== undefined && fromEnv !== '') {
-    return validate(normalizeEnv(fromEnv), `environment variable ${name}`);
+    return fallback(fromEnv, 'environment variable');
   }
 
   throw new SessionSecretMissingError(
@@ -79,32 +116,29 @@ export async function resolveSecrets(
   );
 }
 
-/**
- * Reads the secret from the secrets capability, treating both an absent
- * capability and a failed lookup as "not found" so the env fallback applies.
- */
 async function readFromManager(
   services: IServiceRegistry,
   name: string,
 ): Promise<string | undefined> {
-  if (!services.has(CAPABILITIES.SECRETS)) {
-    return undefined;
-  }
-  const manager = services.get<ISecretManager>(CAPABILITIES.SECRETS);
+  let value: unknown;
   try {
-    const value = await manager.get(name);
-    return value === '' ? undefined : value;
-  } catch {
-    // `get` throws when the secret is absent or access is denied. Falling
-    // through to the environment is what makes a dev machine work against a
-    // provider configured for production.
-    return undefined;
+    value = await services.get<ISecretManager>(CAPABILITIES.SECRETS).get(name);
+  } catch (error) {
+    if (isSecretNotFound(error)) return undefined;
+    // eslint-disable-next-line preserve-caught-error -- only the name is kept: a provider's text may hold a credential
+    throw new Error(
+      `The store did not answer session secret '${name}' ` +
+        `(${error instanceof Error ? error.name : 'unknown failure'}). ` +
+        "Pass 'secret' or use the 'env' provider.",
+    );
   }
-}
-
-/** Normalizes the option's `string | readonly string[]` into a list. */
-function normalize(secret: string | readonly string[]): readonly string[] {
-  return typeof secret === 'string' ? [secret] : secret;
+  if (typeof value !== 'string' || value === '') {
+    throw new TypeError(
+      `The store gave no text for session secret '${name}'. ` +
+        "Pass 'secret' or use the 'env' provider.",
+    );
+  }
+  return value;
 }
 
 /**
@@ -124,6 +158,11 @@ function validate(secrets: readonly string[], source: string): readonly string[]
     throw new SessionSecretMissingError(`${source} resolved to an empty secret list.`);
   }
   for (const [index, secret] of secrets.entries()) {
+    if (typeof secret !== 'string') {
+      throw new SessionSecretMissingError(
+        `Session secret at index ${index} from ${source} must be a string.`,
+      );
+    }
     if (secret.length < MIN_SECRET_LENGTH) {
       throw new SessionSecretMissingError(
         `Session secret at index ${index} from ${source} is ${secret.length} characters; ` +

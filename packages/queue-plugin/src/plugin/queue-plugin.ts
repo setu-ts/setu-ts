@@ -28,32 +28,28 @@ import {
   resolveRegistryEntry,
 } from '@setu-ts/common';
 import type {
+  IAmqpQueueConnection,
+  IRedisQueueClient,
   QueueAdapterType,
   QueuePluginOptions,
   QueueProcessorDefinition,
   QueueProcessorEntry,
+  RabbitMqQueueOptions,
+  RedisQueueOptions,
 } from '../interfaces/index.ts';
 import type { QueueAdapter } from '../adapters/queue-adapter.ts';
 import { MemoryQueue } from '../adapters/memory-queue.ts';
-import {
-  RedisQueue,
-  resolveCommandTimeoutMs,
-  resolveKeyPrefix,
-  resolveVisibilityTimeoutMs,
-  validateClient as isRedisQueueClient,
-} from '../adapters/redis-queue.ts';
-import {
-  RabbitMqQueue,
-  resolvePublishTimeoutMs,
-  validateClient as isAmqpQueueConnection,
-} from '../adapters/rabbitmq-queue.ts';
-import { SqsQueue } from '../adapters/sqs-queue.ts';
+import { checkRedisQueueOptions, RedisQueue } from '../adapters/redis-queue.ts';
+import { checkRabbitMqQueueOptions, RabbitMqQueue } from '../adapters/rabbitmq-queue.ts';
+import { resolveSqsQueueOptions, SqsQueue } from '../adapters/sqs-queue.ts';
 import {
   QueueService,
   resolveDrainTimeoutMs,
+  resolveLimiter,
   resolveQueueServiceOptions,
+  resolveTimeoutMs,
 } from '../services/queue-service.ts';
-import { resolveSqsRequestTimeout } from '../adapters/sqs-faults.ts';
+import { checkJobName, checkProcessor, checks, MAX_JOB_ATTEMPTS, readList } from '../options.ts';
 import { resolveResultsOptions } from '../state/job-record.ts';
 import { withIngressBehaviors } from '../processors/job-processor.ts';
 import { QueueCollector } from '../metrics/queue-collector.ts';
@@ -67,10 +63,54 @@ import {
 import { VERSION } from '../version.ts';
 
 /**
+ * Checks one entry of `processors`: a declared one, or the one its factory returned.
+ *
+ * @param definition - The entry
+ * @param index - Its declared index
+ * @returns The same entry
+ * @throws {TypeError} When the entry, its name, processor or an option has the wrong type
+ * @throws {RangeError} When `concurrency`, `timeoutMs` or `limiter` is out of its range
+ */
+function checkDefinition(
+  definition: QueueProcessorDefinition,
+  index: number,
+): QueueProcessorDefinition {
+  const at = `processors[${index}]`;
+  checks.required.object(at, definition);
+  checkJobName(definition.name, `${at}.name`);
+  checkProcessor(definition.processor, definition.options, `${at}.`);
+  const { timeoutMs, limiter } = definition.options ?? {};
+  if (timeoutMs !== undefined) resolveTimeoutMs(timeoutMs, `${at}.options.timeoutMs`);
+  if (limiter !== undefined) resolveLimiter(limiter, `${at}.options.limiter`);
+  return definition;
+}
+
+/**
+ * Checks one entry of `behaviors`: a declared one, or the one its factory returned.
+ *
+ * @param behavior - The entry
+ * @param index - Its declared index
+ * @returns The same entry
+ * @throws {TypeError} When the entry has no `handle` method
+ */
+function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehavior {
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof behavior !== 'function') {
+    checks.required.object(`behaviors[${index}]`, behavior);
+  }
+  checks.required.func(`behaviors[${index}].handle`, behavior.handle);
+  return behavior;
+}
+
+/**
  * Creates a queue plugin.
  *
  * @param options - Plugin configuration
  * @returns A plugin that registers a QueueService
+ * @throws {TypeError} When an option has the wrong type
+ * @throws {RangeError} When a number or a name is out of its range
+ * @throws {Error} When the given client lacks a method the adapter uses, or the
+ *   adapter does not support an option
  *
  * @example
  * ```typescript
@@ -85,31 +125,41 @@ import { VERSION } from '../version.ts';
  * @since 0.1.0
  */
 export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
+  checks.object('options', options);
+  const adapterType: QueueAdapterType =
+    checks.oneOf('adapter', options?.adapter, ['memory', 'redis', 'rabbitmq', 'sqs']) ?? 'memory';
   resolveQueueServiceOptions(options);
   const drainTimeoutMs = resolveDrainTimeoutMs(options?.drainTimeoutMs);
-  if (options?.adapter === 'sqs') resolveSqsRequestTimeout(options.sqs?.requestTimeoutMs);
-  const adapterType: QueueAdapterType = options?.adapter ?? 'memory';
-  const name = options?.name;
-  const defaultMaxAttempts = options?.defaultMaxAttempts ?? 3;
-  const pollIntervalMs = options?.pollIntervalMs ?? 1000;
-  // The queue-observation policy (M98f) is validated at CONSTRUCTION: an
-  // invalid option — including `enabled: false` from a caller the literal
-  // type cannot reach — refuses before any application exists, with a fixed,
-  // value-free message.
-  // M101a V8-5: refused here, not at `start()`, like every other bound.
-  if (adapterType === 'redis') {
-    resolveCommandTimeoutMs(options?.commandTimeoutMs);
-    resolveKeyPrefix(options?.keyPrefix);
-    resolveVisibilityTimeoutMs(options?.visibilityTimeoutMs);
-  }
-  if (adapterType === 'rabbitmq') {
-    resolvePublishTimeoutMs(options?.publishTimeoutMs);
-    if (
-      options?.persistentMessages !== undefined &&
-      typeof options.persistentMessages !== 'boolean'
-    ) {
-      throw new TypeError('queue-plugin: options.persistentMessages must be a boolean');
-    }
+  const name = checks.text('name', options?.name);
+  const defaultMaxAttempts =
+    checks.number('defaultMaxAttempts', options?.defaultMaxAttempts, {
+      min: 1,
+      max: MAX_JOB_ATTEMPTS,
+      integer: true,
+    }) ?? 3;
+  const pollIntervalMs = checks.timerMs('pollIntervalMs', options?.pollIntervalMs) ?? 1000;
+  // A named instance without a prefix gets one from its name. No name contains
+  // a colon, so the one at the end keeps the job `b.x` of `a` apart from the
+  // job `x` of `a.b`. The checks below see the prefix the store will use, so a
+  // name that makes it too long is refused here and not at start().
+  const named = options !== undefined && name !== undefined;
+  const redisKeyPrefix =
+    named && options.keyPrefix === undefined ? `queue@${name}:` : options?.keyPrefix;
+  const rabbitPrefix =
+    named && options.prefix === undefined ? `he.queue@${name}:` : options?.prefix;
+  // Refused here, before any application exists, rather than at `start()`.
+  switch (adapterType) {
+    case 'redis':
+      checkRedisQueueOptions({ ...options, keyPrefix: redisKeyPrefix } as RedisQueueOptions);
+      break;
+    case 'rabbitmq':
+      checkRabbitMqQueueOptions({ ...options, prefix: rabbitPrefix } as RabbitMqQueueOptions);
+      break;
+    case 'sqs':
+      if (options?.sqs === undefined) {
+        throw new Error('SQS adapter requires options.sqs configuration');
+      }
+      resolveSqsQueueOptions(options.sqs);
   }
   // Plan M149 D2 (§4.1): the adapters without a store keep no job records, so
   // a `results` option there is refused at construction instead of silently
@@ -122,6 +172,10 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
     );
   }
 
+  // The queue-observation policy (M98f) is validated at CONSTRUCTION: an
+  // invalid option — including `enabled: false` from a caller the literal
+  // type cannot reach — refuses before any application exists, with a fixed,
+  // value-free message.
   const diagnosticsPolicy =
     options?.diagnostics === undefined ? null : compileQueueDiagnosticsPolicy(options.diagnostics);
 
@@ -134,9 +188,17 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
   // only thing the error label has to point a developer at the failing entry,
   // and filtering first made it name a different — working — entry whenever
   // the two arms were mixed.
-  const processors: readonly QueueProcessorEntry[] = options?.processors ?? [];
-  const behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[] =
-    options?.behaviors ?? [];
+  const processors: readonly QueueProcessorEntry[] = readList('processors', options?.processors);
+  const behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[] = readList(
+    'behaviors',
+    options?.behaviors,
+  );
+  for (const [index, entry] of processors.entries()) {
+    if (typeof entry !== 'function') checkDefinition(entry, index);
+  }
+  for (const [index, entry] of behaviors.entries()) {
+    if (typeof entry !== 'function') checkBehavior(entry, index);
+  }
   const processorInstances = processors.filter(
     (entry): entry is QueueProcessorDefinition => typeof entry !== 'function',
   );
@@ -182,8 +244,8 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
   chainReady.catch(() => {});
 
   // Derive plugin name and token using capability token grammar
-  const pluginName = name ? `queue-plugin.${name}` : 'queue-plugin';
-  const token = name ? createCapabilityToken(`queue.${name}`) : 'queue';
+  const pluginName = name === undefined ? 'queue-plugin' : `queue-plugin.${name}`;
+  const token = name === undefined ? 'queue' : createCapabilityToken(`queue.${name}`);
 
   return {
     name: pluginName,
@@ -198,7 +260,7 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
 
     async register(ctx) {
       // Build adapter based on type
-      let adapter;
+      let adapter: QueueAdapter;
 
       switch (adapterType) {
         case 'memory':
@@ -210,14 +272,14 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
           });
           break;
         case 'redis': {
-          const client = options?.client;
+          const client = options?.client as IRedisQueueClient | undefined;
           adapter = new RedisQueue({
             ...(options?.visibilityTimeoutMs === undefined
               ? {}
               : { visibilityTimeoutMs: options.visibilityTimeoutMs }),
-            ...(options?.keyPrefix === undefined ? {} : { keyPrefix: options.keyPrefix }),
+            ...(redisKeyPrefix === undefined ? {} : { keyPrefix: redisKeyPrefix }),
             url: options?.url ?? 'redis://localhost:6379',
-            ...(client !== undefined && isRedisQueueClient(client) ? { client } : {}),
+            ...(client === undefined ? {} : { client }),
             ...(options?.deadLetterTtlMs === undefined
               ? {}
               : { deadLetterTtlMs: options.deadLetterTtlMs }),
@@ -238,11 +300,11 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
           break;
         }
         case 'rabbitmq': {
-          const client = options?.client;
+          const client = options?.client as IAmqpQueueConnection | undefined;
           adapter = new RabbitMqQueue(ctx.runtime, {
             url: options?.url ?? 'amqp://localhost:5672',
-            ...(client !== undefined && isAmqpQueueConnection(client) ? { client } : {}),
-            ...(options?.prefix !== undefined ? { prefix: options.prefix } : {}),
+            ...(client === undefined ? {} : { client }),
+            ...(rabbitPrefix === undefined ? {} : { prefix: rabbitPrefix }),
             ...(options?.persistentMessages !== undefined
               ? { persistentMessages: options.persistentMessages }
               : {}),
@@ -256,20 +318,16 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
           break;
         }
         case 'sqs': {
-          if (!options?.sqs) {
-            throw new Error('SQS adapter requires options.sqs configuration');
-          }
           const sqsLogger = resolveLogger(ctx);
           adapter = new SqsQueue(
             ctx.runtime,
-            options.sqs,
+            // Checked with the other options: `sqs` has its settings.
+            options!.sqs!,
             sqsLogger === undefined ? undefined : { error: sqsLogger.error, warn: sqsLogger.warn },
             { maxAttempts: defaultMaxAttempts },
           );
           break;
         }
-        default:
-          throw new Error(`Unknown queue adapter: ${adapterType}`);
       }
 
       // Create runtime services from context
@@ -366,7 +424,8 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
       // factories. A behavior factory holds dispatch on chainReady until onInit,
       // so registration never runs work through a partial behavior chain.
       // With processor factories, register the WHOLE array in onInit in declared
-      // order: process() is last-wins, including mixed factories and instances.
+      // order, so a factory entry is never overtaken by a later-declared
+      // instance; a second registration under one job name refuses there.
       if (processorFactories.length === 0) {
         try {
           await Promise.all(
@@ -431,24 +490,31 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
               behaviorChain.length,
               ...behaviors.map((entry, index) =>
                 typeof entry === 'function'
-                  ? resolveRegistryEntry(
-                      entry,
-                      ctx.services,
-                      `QueuePlugin({ behaviors })[${index}]`,
+                  ? checkBehavior(
+                      resolveRegistryEntry(
+                        entry,
+                        ctx.services,
+                        `QueuePlugin({ behaviors })[${index}]`,
+                      ),
+                      index,
                     )
                   : entry,
               ),
             );
 
             // DECLARED order, walking the original array — not instances then
-            // factories — so the last entry for a job name wins, as documented.
+            // factories — so the first entry for a job name stands and a second one
+            // stops the start.
             if (processorFactories.length > 0) {
               const definitions = processors.map((entry, index) =>
                 typeof entry === 'function'
-                  ? resolveRegistryEntry(
-                      entry,
-                      ctx.services,
-                      `QueuePlugin({ processors })[${index}]`,
+                  ? checkDefinition(
+                      resolveRegistryEntry(
+                        entry,
+                        ctx.services,
+                        `QueuePlugin({ processors })[${index}]`,
+                      ),
+                      index,
                     )
                   : entry,
               );
@@ -526,6 +592,8 @@ class BehaviorChainQueueService extends QueueService {
    * @param options - Concurrency and failure callback, passed through
    */
   override process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions): void {
+    // The wrapper is always a function, so the given processor is checked first.
+    checkProcessor(processor, options);
     super.process(
       name,
       withIngressBehaviors(processor, this.#behaviors, this.#chainReady),

@@ -209,11 +209,11 @@ export interface GraphqlWsTransportOptions {
    */
   heartbeatMs?: number;
   /**
-   * Called on `connection_init` BEFORE the ack. Returning `false` closes
+   * Called on `connection_init` BEFORE the ack. Only `true` or an omitted answer accepts. Other answers close
    * the socket with `4403: Forbidden`. May write to `conn.data` to establish
    * identity for the default resolver context.
    */
-  onConnect?: (info: GraphqlConnectionInfo) => false | void | Promise<false | void>;
+  onConnect?: (info: GraphqlConnectionInfo) => boolean | void | Promise<boolean | void>;
 }
 
 /**
@@ -240,7 +240,7 @@ export interface GraphqlApqOptions {
   /**
    * TTL in seconds for cache-store entries. Default `300`. It must be a finite
    * number above 0: `NaN`, `Infinity`, `0` or a negative value is refused with a
-   * `RangeError` when the plugin registers. The in-memory fallback (no
+   * `RangeError` when the plugin is created. The in-memory fallback (no
    * `CAPABILITIES.CACHE`) keeps entries until evicted and does not read it.
    */
   ttlSeconds?: number;
@@ -359,7 +359,7 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
   /**
    * Maximum query depth. Defaults to 10. Set to 0 to disable. A value that is
    * not a non-negative integer (`NaN`, `Infinity`, a negative or fractional
-   * number) is refused when the plugin registers.
+   * number) is refused when the plugin is created.
    *
    * Depth counts through fragment spreads (a field in a fragment counts where
    * the fragment is spread); only fields add a level.
@@ -393,7 +393,7 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
    * Checked by graphql's parser before any validation rule runs, so an oversized document costs
    * neither validation nor execution and is answered like a parse error. The standard
    * introspection query is about 160 tokens. A value that is not a non-negative integer is refused
-   * when the plugin registers.
+   * when the plugin is created.
    *
    * With `0`, nothing bounds the token count before validation; a document that still exhausts
    * the engine's call stack is answered with `Document is too complex to process`.
@@ -412,7 +412,7 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
    * arrays in a request's `variables`, the variables object itself counting as level 1
    * (`Variables nesting exceeds <n> levels`). A value that is not a
    * non-negative integer is
-   * refused when the plugin registers.
+   * refused when the plugin is created.
    *
    * @since 0.14.0
    */
@@ -429,9 +429,10 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
   maskInternalErrors?: boolean;
 
   /**
-   * Custom error formatter applied after masking.
+   * Custom error formatter applied after masking. When it fails, the client gets
+   * `Internal server error` and the failure is logged.
    */
-  formatError?: (error: unknown) => unknown;
+  formatError?: (error: unknown) => unknown | Promise<unknown>;
 
   /**
    * Maximum number of documents to cache. Defaults to 1000. Set to 0 to disable.
@@ -468,7 +469,7 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
    *
    * @since 0.3.0
    */
-  apq?: GraphqlApqOptions;
+  apq?: GraphqlApqOptions | false;
 
   /**
    * Maximum number of requests in a batch. `0` (default) disables batching;

@@ -20,6 +20,7 @@ afterAll(() => {
  */
 import { describe, expect, it } from 'vitest';
 import {
+  AUTHENTICATION_FAILURE_STATE_KEY,
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
   markAccessDecided,
@@ -70,7 +71,7 @@ interface Row {
   readonly credentialCookies?: readonly string[];
   readonly credentialHeaders?: readonly string[];
   /** What a guard behind the cache does. */
-  readonly guard?: 'signs in' | 'decides';
+  readonly guard?: 'signs in' | 'decides' | 'cannot check';
   readonly stored: boolean;
   readonly served: boolean;
 }
@@ -219,6 +220,15 @@ const ROWS: readonly Row[] = [
       served: true,
     },
   ]),
+  {
+    name: 'a guard behind the cache could not check the caller: not stored, even with public',
+    storeRequest: {},
+    response: { 'cache-control': 'public, max-age=60' },
+    readRequest: {},
+    guard: 'cannot check',
+    stored: false,
+    served: false,
+  },
   ...['no-cache', 'public, no-cache', 'public, no-cache="x-a"', 'max-age=60, x="open'].map(
     (cacheControl): Row => ({
       name: `Cache-Control: ${cacheControl}`,
@@ -247,6 +257,9 @@ async function request(
     ran = true;
     if (row.guard === 'signs in') ctx.request.user = { id: 'u1', roles: [] };
     if (row.guard === 'decides') markAccessDecided(ctx);
+    if (row.guard === 'cannot check') {
+      ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
+    }
     for (const flag of row.flags ?? []) ctx.state.set(flag, true);
     for (const [name, value] of Object.entries(row.response)) {
       ctx.response.header(name, value);

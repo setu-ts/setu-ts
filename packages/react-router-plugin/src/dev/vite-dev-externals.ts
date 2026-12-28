@@ -6,6 +6,10 @@
  * @since 0.9.0
  */
 
+import { callbackAnswers, optionChecks } from '@setu-ts/common/checks';
+
+const checks = optionChecks('react-router-plugin');
+
 /**
  * Options for {@linkcode viteDevExternals}.
  *
@@ -148,7 +152,11 @@ function builtinPatterns(packages: readonly string[], resolve: (s: string) => st
  * @since 0.9.0
  */
 export function viteDevExternals(options: ViteDevExternalsOptions): ViteDevExternalsPlugin {
-  const { packages, resolve } = options;
+  options = checks.required.object('options', options);
+  const packages = checks.required.textList('packages', options.packages);
+  const resolver = checks.required.func('resolve', options.resolve);
+  const answers = callbackAnswers('react-router-plugin', 'resolve');
+  const resolve = (id: string): string => answers.text(answers.sync(resolver.call(options, id)));
   return {
     name: 'setu-ts-dev-externals',
     enforce: 'pre',

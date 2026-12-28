@@ -129,7 +129,7 @@ describe('Summary', () => {
       expect(true).toEqual(false);
     } catch (e) {
       expect(e instanceof Error).toEqual(true);
-      expect((e as Error).message.includes('invalid quantile')).toEqual(true);
+      expect((e as Error).message.includes(".quantiles[0]'")).toEqual(true);
     }
   });
 
@@ -144,7 +144,7 @@ describe('Summary', () => {
       expect(true).toEqual(false);
     } catch (e) {
       expect(e instanceof Error).toEqual(true);
-      expect((e as Error).message.includes('invalid quantile')).toEqual(true);
+      expect((e as Error).message.includes(".quantiles[0]'")).toEqual(true);
     }
   });
 

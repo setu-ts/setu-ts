@@ -6,6 +6,7 @@
 import type { IRequest, ITenant, ITenantResolver } from '@setu-ts/common';
 import { none, type Option, some } from '@setu-ts/common';
 import type { HeaderResolverOptions } from '../interfaces/index.ts';
+import { readHeaderOptions } from '../option-values.ts';
 
 /**
  * Normalizes a raw header value into a tenant id or `null` when empty/whitespace.
@@ -47,8 +48,12 @@ export class HeaderResolver implements ITenantResolver {
    */
   readonly varyHeaders: readonly string[];
 
+  /**
+   * @param options - The header name to read; refused unless it is clean text
+   * @throws {TypeError} When the header name is not clean text
+   */
   constructor(options?: HeaderResolverOptions) {
-    this.headerName = options?.name ?? 'x-tenant-id';
+    this.headerName = readHeaderOptions(options).name ?? 'x-tenant-id';
     this.varyHeaders = [this.headerName];
   }
 

@@ -10,6 +10,7 @@ import type { IMessageBroker, IRealtimeBackplane, IServiceRegistry } from '@setu
 import { CAPABILITIES } from '@setu-ts/common';
 import type { RealtimeBackplanePluginOptions } from '../interfaces/index.ts';
 import { DEFAULT_TOPIC } from '../interfaces/index.ts';
+import { checkBackplaneOptions } from '../options.ts';
 import { MemoryBackplane } from './memory-backplane.ts';
 import { MessagingBackplane } from './messaging-backplane.ts';
 import { RedisBackplane } from './redis-backplane.ts';
@@ -25,7 +26,8 @@ import { RedisBackplane } from './redis-backplane.ts';
  * @param now - Optional wall clock for frame timestamps and age checks
  * @returns The transport
  * @throws {Error} When the `'messaging'` arm is selected with no messaging
- * capability registered, or when the transport discriminant is unrecognized
+ * capability registered, or the Redis options name no usable connection
+ * @throws {TypeError} When an option has the wrong type or the transport is unknown
  * @throws {RangeError} When a transport's frame age or command bound is invalid
  * @since 0.2.0
  */
@@ -36,6 +38,7 @@ export function createBackplane(
   reporter?: BackplaneReporter,
   now?: () => number,
 ): IRealtimeBackplane {
+  checkBackplaneOptions(options);
   if (options.transport === 'custom') {
     return options.instance;
   }
@@ -69,15 +72,9 @@ export function createBackplane(
       return new RedisBackplane(options, resolvedOrigin, topic, reporter, now);
     }
 
-    case 'memory':
-    case undefined: {
+    // 'memory', or left out: the check above refused every other word.
+    default: {
       return new MemoryBackplane(resolvedOrigin, options.bus, reporter);
     }
-
-    default:
-      throw new Error(
-        'realtime-backplane: unrecognized transport ' +
-          `${(options as { transport: string }).transport}`,
-      );
   }
 }

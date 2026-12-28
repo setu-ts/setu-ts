@@ -171,7 +171,9 @@ behavior contracts take different contexts. Domain events receive no ingress-beh
 `@UseIngressBehaviors(...)` entry may also be a behaviour FACTORY — a `RegistryFactory` producing an
 `IIngressBehavior`, such as `idempotentIngress({ topics })` from the idempotency plugin — resolved
 once per method at registration against the service registry; a factory that throws refuses
-`start()` naming the class and method.
+`start()` naming the class and method. A factory whose result has no `handle` method also refuses
+`start()`, with a `TypeError`. An object without a `handle` method is refused when the decorator is
+called.
 
 ## Controllers
 

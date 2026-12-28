@@ -31,7 +31,10 @@ interface Answer {
  * A context whose body read rejects with the given value, recording whatever
  * the middleware answers and whether the handler downstream ever ran.
  */
-function makeCtx(rejectWith: unknown): { ctx: IRequestContext; answers: Answer[] } {
+function makeCtx(
+  rejectWith: unknown,
+  getLogger?: () => unknown,
+): { ctx: IRequestContext; answers: Answer[] } {
   const answers: Answer[] = [];
   let status = 200;
   const response = {
@@ -64,14 +67,17 @@ function makeCtx(rejectWith: unknown): { ctx: IRequestContext; answers: Answer[]
     },
     response,
     state: new Map<string, unknown>(),
-    services: { has: () => false, get: () => undefined },
+    services: { has: () => getLogger !== undefined, get: () => getLogger?.() },
     logger: undefined,
   } as unknown as IRequestContext;
   return { ctx, answers };
 }
 
-async function run(rejectWith: unknown): Promise<{ answer?: Answer; handlerRan: boolean }> {
-  const { ctx, answers } = makeCtx(rejectWith);
+async function run(
+  rejectWith: unknown,
+  getLogger?: () => unknown,
+): Promise<{ answer?: Answer; handlerRan: boolean }> {
+  const { ctx, answers } = makeCtx(rejectWith, getLogger);
   let handlerRan = false;
   await createUploadMiddleware({ fieldname: 'file' })(ctx, () => {
     handlerRan = true;
@@ -123,5 +129,27 @@ describe('upload body refusal status (V5-1)', () => {
     expect(answer?.status).toBe(400);
     expect(answer?.detail).toBe('Failed to parse multipart body');
     expect(handlerRan).toBe(false);
+  });
+
+  it.each([
+    [new Error('unexpected end'), 'unexpected end'],
+    ['no error object', 'no error object'],
+  ])('logs a malformed body once (%s)', async (rejectWith, error) => {
+    const lines: unknown[] = [];
+    const warn = (message: string, meta: { error: string }): void => {
+      lines.push([message, meta.error]);
+    };
+    const { answer } = await run(rejectWith, () => ({ warn }));
+
+    expect(answer?.status).toBe(400);
+    expect(lines).toEqual([['Failed to parse multipart body', error]]);
+  });
+
+  it('answers the same 400 when the logger cannot be used', async () => {
+    const { answer } = await run(new Error('unexpected end'), () => {
+      throw new Error('no logger');
+    });
+
+    expect(answer?.status).toBe(400);
   });
 });

@@ -1,5 +1,5 @@
 /** Shared quota and request-rate refusal body. @module */
-import { respondWithError, withHttpStatusHint } from '@setu-ts/common';
+import { describeValueKind, respondWithError, withHttpStatusHint } from '@setu-ts/common';
 import type { HttpStatusHint, IRequestContext } from '@setu-ts/common';
 
 const QUOTA_EXCEEDED_TYPE = 'https://iana.org/assignments/http-problem-types#quota-exceeded';
@@ -46,14 +46,20 @@ export class QuotaExceededError extends Error {
    */
   constructor(policyName: string, retryAfterSeconds: number, message: string = QUOTA_DETAIL) {
     if (typeof message !== 'string' || message.length === 0) {
-      throw new TypeError('Quota message must be a non-empty string');
+      throw new TypeError(
+        `Quota message must be a non-empty string; received ${describeValueKind(message)}`,
+      );
     }
     super(message);
     if (typeof policyName !== 'string' || policyName.length === 0) {
-      throw new TypeError('Quota policyName must be a non-empty string');
+      throw new TypeError(
+        `Quota policyName must be a non-empty string; received ${describeValueKind(policyName)}`,
+      );
     }
     if (!Number.isSafeInteger(retryAfterSeconds) || retryAfterSeconds < 1) {
-      throw new TypeError('Quota retryAfterSeconds must be a safe integer of at least 1');
+      throw new TypeError(
+        `Quota retryAfterSeconds must be a safe integer of at least 1; received ${describeValueKind(retryAfterSeconds)}`,
+      );
     }
     this.policyName = policyName;
     this.retryAfterSeconds = retryAfterSeconds;

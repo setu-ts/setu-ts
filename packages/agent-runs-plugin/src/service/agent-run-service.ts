@@ -3,7 +3,10 @@ import {
   AgentRunLeaseLostError,
   AgentRunNotFoundError,
   AgentRunStateError,
+  callbackAnswers,
+  observeCallback,
 } from '@setu-ts/common';
+import type { CallbackAnswers } from '@setu-ts/common';
 import type {
   AgentRunRow,
   AgentRunJson,
@@ -19,7 +22,8 @@ import type {
   IServiceRegistry,
 } from '@setu-ts/common';
 import type { AgentRunContext, AgentRunDefinition } from '../definitions/define-agent-run.ts';
-import type { ResolvedOptions } from '../plugin/agent-runs-plugin.ts';
+import type { ResolvedOptions } from '../option-checks.ts';
+import { errorLabel } from '../log/error-label.ts';
 import type { AiRuntime } from '../runtime/ai-runtime.ts';
 import type { LoopHooks } from '../loop/step-loop.ts';
 import { stepLoop } from '../loop/step-loop.ts';
@@ -58,11 +62,19 @@ export class AgentRunService implements IAgentRunService {
   readonly work: Set<Promise<void>> = new Set();
   readonly #running = new Map<string, Promise<void>>();
   readonly owner: string;
+  readonly #accessAnswers: CallbackAnswers;
+  readonly #decideAnswers: CallbackAnswers;
+  readonly #approvalAnswers: CallbackAnswers;
   #closed = false;
   #sweeping = false;
   constructor(deps: ServiceDeps) {
     this.deps = deps;
     this.owner = deps.runtime.uuid();
+    const answers = (option: string): CallbackAnswers =>
+      callbackAnswers('agent-runs-plugin', option, () => deps.logger);
+    this.#accessAnswers = answers('canAccess');
+    this.#decideAnswers = answers('approval.canDecide');
+    this.#approvalAnswers = answers('approval.tools');
   }
   /**
    * Read a run the request may see: same tenant, and allowed by the
@@ -74,17 +86,18 @@ export class AgentRunService implements IAgentRunService {
   async #row(ctx: IRequestContext, id: string, access = true): Promise<AgentRunRow> {
     const run = await this.deps.store.get(id);
     if (!run || run.tenantId !== (ctx.request.tenant?.id ?? '')) throw this.#refusal(ctx);
-    if (access && !this.#mayAccess(ctx, run)) throw this.#refusal(ctx);
+    if (access && !(await this.#mayAccess(ctx, run))) throw this.#refusal(ctx);
     return run;
   }
   #refusal(ctx: IRequestContext): Error {
     return unidentifiedCaller(ctx) ?? new AgentRunNotFoundError();
   }
-  #mayAccess(ctx: IRequestContext, run: AgentRunRow): boolean {
-    const canAccess = this.deps.definitions.get(run.definition)?.canAccess;
-    return canAccess
-      ? canAccess(ctx.request.user, this.#context(run))
-      : run.principalId === null || ctx.request.user?.id === run.principalId;
+  async #mayAccess(ctx: IRequestContext, run: AgentRunRow): Promise<boolean> {
+    const definition = this.deps.definitions.get(run.definition);
+    if (!definition?.canAccess)
+      return run.principalId === null || ctx.request.user?.id === run.principalId;
+    const answer: unknown = await definition.canAccess(ctx.request.user, this.#context(run));
+    return this.#accessAnswers.yesNo(answer, false);
   }
   #context(run: AgentRunRow): AgentRunContext {
     return {
@@ -127,7 +140,10 @@ export class AgentRunService implements IAgentRunService {
     if (!lease) return false;
     const log = new ChunkLog(lease, this.deps.options);
     this.active.set(run.id, log);
-    const work = stepLoop(lease, log, this.deps.definitions.get(run.definition), this.deps)
+    const work = stepLoop(lease, log, this.deps.definitions.get(run.definition), {
+      ...this.deps,
+      needsApprovalAnswers: this.#approvalAnswers,
+    })
       .finally(() => {
         if (this.active.get(run.id) === log) this.active.delete(run.id);
         this.#running.delete(run.id);
@@ -144,7 +160,16 @@ export class AgentRunService implements IAgentRunService {
       });
     this.work.add(work);
     this.#running.set(run.id, work);
-    if (ctx) this.deps.background?.(ctx, work);
+    if (ctx && this.deps.background !== undefined) {
+      observeCallback(
+        () => this.deps.background?.(ctx, work),
+        (error: unknown) => {
+          this.deps.logger?.warn('Agent run background callback failed.', {
+            error: errorLabel(error),
+          });
+        },
+      );
+    }
     return true;
   }
   /**
@@ -193,8 +218,12 @@ export class AgentRunService implements IAgentRunService {
   ): Promise<{ runId: string }> {
     const definition = this.deps.definitions.get(name);
     if (!definition || this.#closed) throw new AgentRunDefinitionError();
-    if (!input || !Array.isArray(input.messages)) throw new AgentRunStateError();
-    const encoded = JSON.stringify(input.messages);
+    const messages: unknown = input?.messages;
+    if (!Array.isArray(messages)) {
+      // Clients see this error, so its text says nothing about the value.
+      throw new AgentRunStateError();
+    }
+    const encoded = JSON.stringify(messages);
     if (new TextEncoder().encode(encoded).length > this.deps.options.maxInputBytes)
       throw new AgentRunStateError(413);
     const now = this.deps.runtime.now();
@@ -205,7 +234,7 @@ export class AgentRunService implements IAgentRunService {
       definition: definition.name,
       version: definition.version,
       status: 'running',
-      input: inputMessages(input.messages),
+      input: inputMessages(messages),
       leaseOwner: '',
       leaseVersion: 0,
       leaseUntil: 0,
@@ -260,8 +289,11 @@ export class AgentRunService implements IAgentRunService {
     const row = await this.#row(ctx, runId, false);
     const definition = this.deps.definitions.get(row.definition);
     if (
-      !this.#mayAccess(ctx, row) &&
-      !(definition && mayDecide(definition, row, this.#context(row), ctx))
+      !(await this.#mayAccess(ctx, row)) &&
+      !(
+        definition &&
+        (await mayDecide(definition, row, this.#context(row), ctx, this.#decideAnswers))
+      )
     )
       throw this.#refusal(ctx);
     if (terminal(row)) throw new AgentRunStateError();
@@ -274,7 +306,8 @@ export class AgentRunService implements IAgentRunService {
       ctx,
       approvalId,
       decision,
-      this.deps.runtime.now(),
+      () => this.deps.runtime.now(),
+      this.#decideAnswers,
     );
     // The decision is committed. Persisting its chunk and waking the run are
     // best effort from here: a lost race means another instance (or the

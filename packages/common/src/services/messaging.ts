@@ -6,6 +6,7 @@
  * @module
  */
 
+import { describeValueKind } from '../checks.ts';
 import { hasForbiddenAliasCharacter } from '../diagnostics/alias.ts';
 
 /**
@@ -300,7 +301,9 @@ function parseId(field: string, value: unknown): string | undefined {
   if (value === undefined) return undefined;
   const problem = publishIdProblem(value);
   if (problem !== null) {
-    throw new RangeError(`publish options ${field} ${ID_PROBLEM_TEXT[problem]}`);
+    throw new RangeError(
+      `publish options ${field} ${ID_PROBLEM_TEXT[problem]}; received ${describeValueKind(value)}`,
+    );
   }
   return value as string;
 }
@@ -310,7 +313,8 @@ function parseDelayMs(raw: unknown): number | undefined {
   if (raw === undefined) return undefined;
   if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
     throw new RangeError(
-      `publish options delayMs must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}`,
+      `publish options delayMs must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}; ` +
+        `received ${describeValueKind(raw)}`,
     );
   }
   return raw === 0 ? undefined : raw;
@@ -318,7 +322,9 @@ function parseDelayMs(raw: unknown): number | undefined {
 
 function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
   if (!isPlainObject(raw, 'publish options headers')) {
-    throw new RangeError('publish options headers must be a plain object');
+    throw new RangeError(
+      `publish options headers must be a plain object; received ${describeValueKind(raw)}`,
+    );
   }
   let symbolCount: number;
   let names: string[];
@@ -358,7 +364,7 @@ function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
       throw new RangeError(
         `publish options header ${JSON.stringify(name)} value ${
           HEADER_VALUE_PROBLEM_TEXT[valueProblem]
-        }`,
+        }; received ${describeValueKind(values[index])}`,
       );
     }
     entries.push([name, values[index] as string]);
@@ -399,7 +405,9 @@ function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
 export function parsePublishOptions(options: unknown): ParsedPublishOptions {
   if (options === undefined) return Object.freeze({ headers: Object.freeze({}) });
   if (!isPlainObject(options, 'publish options')) {
-    throw new RangeError('publish options must be a plain object or undefined');
+    throw new RangeError(
+      `publish options must be a plain object or undefined; received ${describeValueKind(options)}`,
+    );
   }
   let rawOrderingKey: unknown;
   let rawDeduplicationId: unknown;
@@ -486,7 +494,7 @@ export interface RequestOptions {
    * `request` rejects. The built-in `@setu-ts/messaging-plugin` brokers count it from
    * the `request` call, so it also covers opening the reply inbox and
    * publishing; other implementations may start it once their inbox is open.
-   * Defaults to `5000` when omitted.
+   * A whole number from 1 to 2147483647; `5000` when omitted.
    */
   readonly timeoutMs?: number;
 }
@@ -619,11 +627,13 @@ export function parseBatchSubscribeOptions(
   const maxWaitMs =
     options?.maxWaitMs === undefined ? DEFAULT_BATCH_MAX_WAIT_MS : options.maxWaitMs;
   if (!Number.isSafeInteger(maxSize) || maxSize < 1 || maxSize > 1000) {
-    throw new RangeError('batch subscribe options maxSize must be a whole number from 1 to 1000');
+    throw new RangeError(
+      `batch subscribe options maxSize must be a whole number from 1 to 1000; received ${describeValueKind(maxSize)}`,
+    );
   }
   if (!Number.isSafeInteger(maxWaitMs) || maxWaitMs < 1 || maxWaitMs > 60_000) {
     throw new RangeError(
-      'batch subscribe options maxWaitMs must be a whole number from 1 to 60000',
+      `batch subscribe options maxWaitMs must be a whole number from 1 to 60000; received ${describeValueKind(maxWaitMs)}`,
     );
   }
   return Object.freeze({ maxSize, maxWaitMs });
@@ -652,7 +662,14 @@ export function parseBatchSubscribeOptions(
  */
 export function chunkBatch<T>(items: readonly T[], maxSize: number): T[][] {
   if (!Number.isSafeInteger(maxSize) || maxSize < 1) {
-    throw new RangeError('chunkBatch maxSize must be a whole number of at least 1');
+    throw new RangeError(
+      `chunkBatch maxSize must be a whole number of at least 1; received ${describeValueKind(maxSize)}`,
+    );
+  }
+  if (!Array.isArray(items as unknown)) {
+    throw new TypeError(
+      `common: 'items' must be a list; received ${describeValueKind(items)}. For one entry, use [value].`,
+    );
   }
   const chunks: T[][] = [];
   for (let index = 0; index < items.length; index += maxSize) {

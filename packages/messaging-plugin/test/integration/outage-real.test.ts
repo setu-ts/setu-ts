@@ -350,6 +350,8 @@ describe('REAL RabbitMQ outage (§3.7)', () => {
     'up → stop → down → restart → up, and pre-outage subscription receives post-outage publish',
     {
       skip: process.env['RABBITMQ_URL'] === undefined,
+      // Longer than the three waits below together (110 s).
+      timeout: 150_000,
     },
     async () => {
       const url = process.env['RABBITMQ_URL'];

@@ -197,3 +197,15 @@ describe('deadlineRangeError', () => {
     expect(refusal?.message).toContain('requestTimeoutMs');
   });
 });
+
+it('requires a synchronous deadline error and observes a rejected callback', async () => {
+  const timers = new FakeTimers();
+  const onTimeout = (() => Promise.reject(new Error('callback failed'))) as unknown as () => Error;
+  const pending = withDeadline(() => new Promise<never>(() => {}), {
+    ...options(timers),
+    onTimeout,
+  });
+  timers.fire();
+  await expect(pending).rejects.toThrow(/'onTimeout'.*synchronously/);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});

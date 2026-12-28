@@ -335,3 +335,59 @@ describe('VectorStoreService.scopeFor', () => {
     );
   });
 });
+
+describe('VectorStoreService names the kind of a refused value', () => {
+  /** Expects `attempt` to refuse the promise it is given, naming it. */
+  async function expectRefused(
+    attempt: (service: VectorStoreService, late: never) => unknown,
+    message: string,
+  ): Promise<void> {
+    const adapter = recordingAdapter();
+    const service = new VectorStoreService(adapter, collections, 'required');
+    await expect(
+      Promise.resolve().then(() => attempt(service, Promise.resolve() as never)),
+    ).rejects.toThrow(message);
+    expect(adapter.calls).toEqual([]);
+  }
+
+  it('names the kind of a query that is no object', async () => {
+    const service = new VectorStoreService(recordingAdapter(), collections, 'required');
+    await expect(service.query('documents', 't', null as never)).rejects.toThrow(
+      new VectorRecordError('a query must be an object; received null'),
+    );
+    await expectRefused(
+      (service, late) => service.query('documents', 't', late as never),
+      'a query must be an object; received a promise',
+    );
+  });
+
+  it('names the kind of a topK or minScore that is no number', async () => {
+    await expectRefused(
+      (service, late) =>
+        service.query('documents', 't', { vector: [1, 1, 0], topK: late } as never),
+      'topK must be an integer from 1 to 50; received a promise',
+    );
+    await expectRefused(
+      (service, late) =>
+        service.query('documents', 't', { vector: [1, 1, 0], topK: 5, minScore: late } as never),
+      'minScore must be a finite number from -1 to 1; received a promise',
+    );
+  });
+
+  it('names the kind of a replaceSource version of the wrong type', async () => {
+    const records = [{ id: 'r1', vector: [1, 0, 0], sourceId: 's1' }];
+    await expectRefused(
+      (service, late) =>
+        service.replaceSource('documents', 't', 's1', records, { version: late } as never),
+      'a replaceSource version must be a non-negative safe integer; received a promise',
+    );
+  });
+
+  it('names the kind of replaceSource options that are no object', async () => {
+    const records = [{ id: 'r1', vector: [1, 0, 0], sourceId: 's1' }];
+    await expectRefused(
+      (service, late) => service.replaceSource('documents', 't', 's1', records, late),
+      'replaceSource options must be an object; received a promise',
+    );
+  });
+});

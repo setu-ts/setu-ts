@@ -7,6 +7,7 @@
 import type { NotificationDeadline } from '../http/bounded-http.ts';
 import { boundedExchange, resolveNotificationDeadline } from '../http/bounded-http.ts';
 import { createDefaultNotificationHttp } from '../http/default-http.ts';
+import { readFcmOptions } from '../option-checks.ts';
 import type { INotificationHttp } from '../interfaces/index.ts';
 import type { FcmProviderOptions, PushMessage, PushTransport } from '../interfaces/index.ts';
 import type { FcmTokenSource } from '../interfaces/index.ts';
@@ -47,12 +48,15 @@ export class FcmProvider implements PushTransport {
    * @param timing - The runtime timer surface for the bound (ambient timers when absent)
    * @throws {Error} If `projectId` is missing, or — when no `tokenSource` is
    * supplied — if `clientEmail`, `privateKey`, or `runtime` is missing
-   * @throws {RangeError} When `requestTimeoutMs` is out of range
+   * @throws {TypeError} When `projectId`, `clientEmail`, `tokenSource` or
+   * `http` has the wrong type
+   * @throws {RangeError} When `requestTimeoutMs` is not a number in range
    */
   constructor(options: FcmProviderOptions, timing?: NotificationDeadline['timing']) {
     if (!options.projectId) {
       throw new Error('FcmProvider requires "projectId"');
     }
+    readFcmOptions(options, '');
     this.#projectId = options.projectId;
     this.#http = options.http ?? createDefaultNotificationHttp();
     this.#deadline = resolveNotificationDeadline(options.requestTimeoutMs, timing);

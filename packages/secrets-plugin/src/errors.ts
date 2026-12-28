@@ -163,9 +163,10 @@ export class CredentialsFileError extends Error {
   /**
    * @param reason - Why the file could not be used
    * @param message - The diagnostic, naming no key or value
+   * @param options - The underlying file or decoding failure
    */
-  constructor(reason: CredentialsFileErrorReason, message: string) {
-    super(message);
+  constructor(reason: CredentialsFileErrorReason, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.reason = reason;
   }
 }

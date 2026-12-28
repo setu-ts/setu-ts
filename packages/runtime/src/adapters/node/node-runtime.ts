@@ -60,6 +60,8 @@ export interface NodeFsOperations {
   writeStream?: NonNullable<IFileSystem['writeStream']>;
   /** Renames a file. @since 0.14.0 */
   rename?: NonNullable<IFileSystem['rename']>;
+  /** Appends bytes to a file. @since 0.15.0 */
+  appendFile?: NonNullable<IFileSystem['appendFile']>;
   stat(path: string): Promise<StatsLike>;
   readdir(path: string): Promise<string[]>;
   mkdir(path: string, options?: { recursive?: boolean }): Promise<string | void>;
@@ -129,6 +131,8 @@ export interface NodeHost {
   writeStream?: NonNullable<IFileSystem['writeStream']>;
   /** Renames a file. @since 0.14.0 */
   rename?: NonNullable<IFileSystem['rename']>;
+  /** Appends bytes to a file. @since 0.15.0 */
+  appendFile?: NonNullable<IFileSystem['appendFile']>;
   /** Get file/directory info. */
   stat: (path: string) => Promise<NodeFsInfo>;
   /** List directory entries. */
@@ -201,6 +205,7 @@ export function buildNodeHost(
     writeFile: (path: string, data: Uint8Array) => mods.fs.writeFile(path, data) as Promise<void>,
     ...(mods.fs.writeStream && { writeStream: mods.fs.writeStream.bind(mods.fs) }),
     ...(mods.fs.rename && { rename: mods.fs.rename.bind(mods.fs) }),
+    ...(mods.fs.appendFile && { appendFile: mods.fs.appendFile.bind(mods.fs) }),
     stat: (path: string): Promise<NodeFsInfo> =>
       mods.fs.stat(path).then((st: StatsLike) => ({
         isFile: st.isFile(),
@@ -263,6 +268,7 @@ export function createNodeRuntimeServices(
     writeFile: host.writeFile,
     ...(host.writeStream && { writeStream: host.writeStream.bind(host) }),
     ...(host.rename && { rename: host.rename.bind(host) }),
+    ...(host.appendFile && { appendFile: host.appendFile.bind(host) }),
     stat: host.stat,
     readdir: host.readdir,
     mkdir: host.mkdir,

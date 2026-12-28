@@ -58,10 +58,11 @@ describe('path resolver', () => {
     expect(!result.present).toBeTruthy();
   });
 
-  it('PathResolver — segment index negative returns none', async () => {
-    const resolver = new PathResolver({ segment: -1 });
-    const result = await resolver.resolve(createFakeRequest({ path: '/acme/users' }));
-    expect(!result.present).toBeTruthy();
+  it('PathResolver — a negative segment is refused at construction', () => {
+    expect(() => new PathResolver({ segment: -1 })).toThrow(RangeError);
+    expect(() => new PathResolver({ segment: -1 })).toThrow(
+      "'path.segment' must be a whole number at least 0",
+    );
   });
 
   it('PathResolver — segment value is empty string after split returns none', async () => {

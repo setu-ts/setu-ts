@@ -51,7 +51,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
         await queue.deadLetter(name, 'a', 200, again[0].claimToken);
         expect(await inspect.zrange(`queue:${name}:dead`, 0, -1)).toEqual(['a']);
         expect(await inspect.hget(`queue:${name}:jobs`, 'a')).toBeNull();
-        expect(await inspect.hget(`queue:${name}:dead:jobs`, 'a')).not.toBeNull();
+        expect(await inspect.hget(`queue:${name}:dead-jobs`, 'a')).not.toBeNull();
         expect(await inspect.ttl(`queue:${name}:dead`)).toBeGreaterThan(0);
       } finally {
         await inspect.del(
@@ -59,7 +59,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
           `queue:${name}:processing`,
           `queue:${name}:dead`,
           `queue:${name}:jobs`,
-          `queue:${name}:dead:jobs`,
+          `queue:${name}:dead-jobs`,
         );
         inspect.disconnect();
         await queue.disconnect();

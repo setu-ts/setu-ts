@@ -29,43 +29,57 @@ export type { ITenantDataStore, ITenantIsolationStrategy } from '@setu-ts/common
 
 /** Options for {@linkcode SubdomainResolver}. */
 export interface SubdomainResolverOptions {
-  /** When set, strip this suffix from the host before taking the first label. */
+  /**
+   * When set, strip this suffix from the host before taking the first label.
+   * A domain without a leading dot; an absent option leaves resolution
+   * unconstrained.
+   */
   baseDomain?: string;
 }
 
 /** Options for {@linkcode HeaderResolver}. */
 export interface HeaderResolverOptions {
-  /** HTTP header name to read (default `'x-tenant-id'`). */
+  /** HTTP header name to read (default `'x-tenant-id'`). Clean text. */
   name?: string;
 }
 
 /** Options for {@linkcode PathResolver}. */
 export interface PathResolverOptions {
-  /** Segment index in `request.path` (default `0`). */
+  /** Segment index in `request.path` (default `0`). A whole number of at least 0. */
   segment?: number;
 }
 
+/**
+ * Decodes a token into its payload, or `null` when the token is malformed.
+ * The function is called on the options object it belongs to.
+ * @since 0.15.0
+ */
+export type JwtDecode = (
+  token: string,
+) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
+
 /** Options for {@linkcode JwtResolver}. */
 export interface JwtResolverOptions {
-  /** JWT claim name that holds the tenant id (default `'tenant_id'`). */
+  /** JWT claim name that holds the tenant id (default `'tenant_id'`). Clean text. */
   claim?: string;
-  /** Authorization header name (default `'authorization'`). */
+  /** Authorization header name (default `'authorization'`). Clean text. */
   headerName?: string;
   /**
    * Custom JWT-decode function. When absent the plugin resolves
-   * `IJwtService.decode` from the capability token in `register()`.
+   * `IJwtService.decode` from the capability token in `register()`. The
+   * answer may be a promise; it is awaited.
    */
-  decode?: (token: string) => Record<string, unknown> | null;
+  decode?: JwtDecode;
 }
 
 /** Options for cache-prefix stamping. */
 export interface TenantCacheOptions {
-  /** When `true`, write the resolved prefix into `ctx.state`. */
+  /** When `true`, write the resolved prefix into `ctx.state`. A boolean. */
   prefix?: boolean;
   /**
-   * Separator between tenant id and key (default `':'`). Keep it non-empty and
-   * not starting with a digit: the length-prefixed key is unambiguous only
-   * then, and the plugin does not check it.
+   * Separator between tenant id and key (default `':'`). Clean text that is
+   * non-empty and does not start with a digit: the length-prefixed key is
+   * unambiguous only then.
    */
   separator?: string;
 }
@@ -100,8 +114,10 @@ export interface MemoryTenantDataStoreOptions {
   /**
    * Generate a unique identifier for new records when `data.id` is not a
    * `string` or `number`. Defaults to a monotonic counter (`'1'`, `'2'`, …).
+   * The answer must be a non-blank string and may be a promise; it is awaited,
+   * and the function is called on the options object it belongs to.
    */
-  generateId?: () => string;
+  generateId?: () => string | Promise<string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -143,8 +159,9 @@ export interface MultiTenancyPluginOptions {
    */
   jwt?: JwtResolverOptions;
   /**
-   * Database-isolation strategy: a discriminant string, or a custom
-   * {@linkcode ITenantIsolationStrategy} instance.
+   * Database-isolation strategy: one of the three strategy names, or a
+   * {@linkcode ITenantIsolationStrategy} instance whose `kind` is `column`,
+   * `schema` or `database` and that carries the method of its kind.
    * Default: `'column-per-tenant'`.
    *
    * A strategy NAMES the isolation an {@linkcode ITenantDataStore} is expected
@@ -159,27 +176,27 @@ export interface MultiTenancyPluginOptions {
    */
   database?: DatabaseStrategyKind | ITenantIsolationStrategy;
   /**
-   * An application-provided data store. When absent the plugin ships
-   * a zero-dependency {@linkcode MemoryTenantDataStore}.
-   *
-   * Accepts a store instance (validated and used in `register()`) or a
+   * An application-provided data store: a store instance, or a
    * {@linkcode RegistryFactory} (M101c, V8-8) resolved in `onInit` through
    * `resolveRegistryEntry` — the M70d arm for a store that must read a
    * capability, such as `createDatabaseTenantDataStore()` from
    * `@setu-ts/database-plugin`, which resolves `CAPABILITIES.DATABASE` from
-   * the registry it is handed.
+   * the registry it is handed. When absent the plugin ships
+   * a zero-dependency {@linkcode MemoryTenantDataStore}.
+   *
+   * An instance's methods are validated and used in `register()`.
    */
   dataStore?: ITenantDataStore | RegistryFactory<ITenantDataStore>;
   /** Cache-prefix behaviour. */
   cache?: TenantCacheOptions;
   /**
    * When `true` and no resolver returns a tenant, short-circuit with an
-   * error response. Default: `false`.
+   * error response. Default: `false`. A boolean.
    */
   required?: boolean;
-  /** HTTP status code returned when short-circuiting (default `400`). */
+  /** HTTP status code returned when short-circuiting: a whole number from 400 to 499 (default `400`). */
   rejectionStatus?: number;
-  /** Priority passed to `ctx.middleware.add` (default `40`). */
+  /** Priority passed to `ctx.middleware.add`: a finite number (default `40`). */
   middlewarePriority?: number;
   /**
    * Paths that skip tenant resolution entirely — no resolver runs, no tenant

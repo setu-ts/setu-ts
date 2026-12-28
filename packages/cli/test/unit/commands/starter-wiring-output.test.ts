@@ -339,7 +339,12 @@ it('writes the messaging backplane on a fresh full-stack project with no broker 
 it('writes the transport arms a Redis flag selects on full-stack', async () => {
   for (const [plugin, flag, arm, option] of [
     ['cache', '--store', 'cache', "store: 'redis'"],
-    ['scheduler', '--lock', 'scheduler', "distributedLock: { enabled: true, storage: 'redis'"],
+    [
+      'scheduler',
+      '--lock',
+      'scheduler',
+      "distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'shop:'",
+    ],
     ['realtime-backplane', '--backplane', 'realtime.backplane', "transport: 'redis'"],
   ] as const) {
     const h = await scaffold();

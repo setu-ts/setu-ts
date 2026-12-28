@@ -124,7 +124,7 @@ describe('createIngressBehavior — queue key sources (M109a §3.7 step 3)', () 
     await behavior(store, {
       jobNames: ['j'],
       key: (ctx) => ctx.headers?.['x-order'],
-      scope: (ctx) => (ctx.kind === 'queue' ? 'tenant-1' : undefined),
+      scope: () => 'tenant-1',
     }).handle(
       {
         kind: 'queue',

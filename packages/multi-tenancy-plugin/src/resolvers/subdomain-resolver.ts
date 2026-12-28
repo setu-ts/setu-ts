@@ -6,6 +6,7 @@
 import type { IRequest, ITenant, ITenantResolver } from '@setu-ts/common';
 import { none, type Option, some } from '@setu-ts/common';
 import type { SubdomainResolverOptions } from '../interfaces/index.ts';
+import { readSubdomainOptions } from '../option-values.ts';
 
 /**
  * Extracts the tenant label from a host, honouring an optional base domain.
@@ -30,7 +31,7 @@ export function extractSubdomainTenant(host: string, baseDomain?: string): strin
   const hostname = host.split(':')[0] ?? '';
   if (!hostname) return null;
 
-  if (baseDomain !== undefined && baseDomain !== '') {
+  if (baseDomain !== undefined) {
     const suffix = `.${baseDomain}`;
     // The apex domain itself carries no tenant, and neither does any host that
     // is not under the configured base domain.
@@ -59,8 +60,12 @@ export function extractSubdomainTenant(host: string, baseDomain?: string): strin
 export class SubdomainResolver implements ITenantResolver {
   private readonly baseDomain: string | undefined;
 
+  /**
+   * @param options - The base domain; refused unless it is clean text without a leading dot
+   * @throws {TypeError} When the base domain is not clean text or starts with a dot
+   */
   constructor(options?: SubdomainResolverOptions) {
-    this.baseDomain = options?.baseDomain;
+    this.baseDomain = readSubdomainOptions(options).baseDomain;
   }
 
   /**

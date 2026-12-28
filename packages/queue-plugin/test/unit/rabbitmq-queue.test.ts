@@ -12,11 +12,15 @@ import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 describe('RabbitMqQueue', () => {
   it('probes a throwaway channel, closes it, refuses faults and failed round trips', async () => {
     const runtime = new FakeRuntimeServices(0);
+    const consumer = new FakeAmqpQueueChannel();
     const shared = new FakeAmqpQueueChannel();
     const temporary = new FakeAmqpQueueChannel();
     const close = vi.spyOn(temporary, 'close');
     const sharedClose = vi.spyOn(shared, 'close');
-    const open = vi.fn(() => Promise.resolve(temporary));
+    const open = vi
+      .fn(() => Promise.resolve(temporary))
+      .mockResolvedValueOnce(consumer)
+      .mockResolvedValueOnce(new FakeAmqpQueueChannel());
     const connection = Object.assign(new EventEmitter(), {
       createConfirmChannel: () => Promise.resolve(shared),
       createChannel: open,
@@ -26,7 +30,7 @@ describe('RabbitMqQueue', () => {
     await queue.connect();
     try {
       expect(await queue.isHealthy!()).toBe(true);
-      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledTimes(3);
       expect(close).toHaveBeenCalledTimes(1);
       expect(sharedClose).not.toHaveBeenCalled();
       open.mockRejectedValueOnce(new Error('broker refused channel'));
@@ -100,8 +104,8 @@ describe('RabbitMqQueue', () => {
     });
   });
 
-  describe('AMQP short-string limits (M106 audit O4)', () => {
-    // `he.queue.` + name + `.ready` (or `.delay`): 15 bytes of overhead.
+  describe('AMQP short-string limits', () => {
+    // An encoded routing word has room for 199 bytes.
     const job = (name: string) => ({
       id: '1',
       name,
@@ -113,11 +117,11 @@ describe('RabbitMqQueue', () => {
 
     it('refuses a prefix that leaves no room for a job name, at construction', () => {
       const runtime = new FakeRuntimeServices();
-      // `<prefix>.x.ready` must fit 255 bytes: a 247-byte prefix does, 248 does not.
-      expect(() => new RabbitMqQueue(runtime, { prefix: 'p'.repeat(248) })).toThrow(
+      // The undeliverable queue suffix occupies 20 bytes.
+      expect(() => new RabbitMqQueue(runtime, { prefix: 'p'.repeat(236) })).toThrow(
         'prefix leaves no room',
       );
-      expect(() => new RabbitMqQueue(runtime, { prefix: 'p'.repeat(247) })).not.toThrow();
+      expect(() => new RabbitMqQueue(runtime, { prefix: 'p'.repeat(235) })).not.toThrow();
     });
 
     it('refuses an oversized job name before any channel operation', async () => {
@@ -125,19 +129,18 @@ describe('RabbitMqQueue', () => {
       const fakeClient = createFakeAmqpConnection();
       const queue = new RabbitMqQueue(runtime, { client: fakeClient });
       await queue.connect();
-      const channel = await fakeClient.createChannel();
-      const before = channel.calls.length;
+      const before = fakeClient.calls.length;
 
-      const longName = 'n'.repeat(241); // 256-byte queue names
+      const longName = 'n'.repeat(200);
       await expect(queue.enqueue(job(longName))).rejects.toThrow(
-        "its queue names exceed AMQP's 255 UTF-8 byte limit",
+        'its encoded name exceeds 199 UTF-8 bytes',
       );
-      await expect(queue.reserve(longName, 1, 0)).rejects.toThrow('its queue names exceed');
-      expect(channel.calls.length).toBe(before);
+      await expect(queue.reserve(longName, 1, 0)).rejects.toThrow('its encoded name exceeds');
+      expect(fakeClient.calls.length).toBe(before);
 
-      // A 240-byte name makes exactly 255-byte queue names and is accepted.
-      await queue.enqueue(job('n'.repeat(240)));
-      expect(channel.calls.some((c) => c.method === 'assertQueue')).toBe(true);
+      // An encoded name of exactly 199 bytes is accepted.
+      await queue.enqueue(job('n'.repeat(199)));
+      expect(fakeClient.calls.some((c) => c.method === 'assertQueue')).toBe(true);
       await queue.disconnect();
     });
   });
@@ -154,9 +157,7 @@ describe('RabbitMqQueue', () => {
       queue = new RabbitMqQueue(runtime, { client: fakeClient, prefix: 'test.queue' });
       await queue.connect();
 
-      // Get the channel after connect
-      const conn = fakeClient as unknown as { _channel?: FakeAmqpQueueChannel };
-      channel = conn._channel ?? (await fakeClient.createChannel());
+      channel = fakeClient.consumer;
     });
 
     it('enqueue (no delay) publishes to ready queue', async () => {
@@ -181,7 +182,7 @@ describe('RabbitMqQueue', () => {
       expect(decoded.data.foo).toBe('bar');
     });
 
-    it('enqueue (delayed) publishes to delay queue with expiration', async () => {
+    it('enqueue routes a delayed job through the highest delay level', async () => {
       const job = {
         id: '2',
         name: 'test',
@@ -193,12 +194,10 @@ describe('RabbitMqQueue', () => {
 
       await queue.enqueue(job);
 
-      // Delay queue messages now go to delayBuffers (not auto-routed to ready)
-      const delayBuffer = channel.getDelayBuffer('test.queue.test.delay');
-      expect(delayBuffer.length).toBe(1);
-
-      // Verify expiration was set
-      expect((delayBuffer[0].options as { expiration?: number })?.expiration).toBe(5000);
+      const delayBuffer = channel.getDelayBuffer('test.queue.delay.5');
+      expect(delayBuffer).toHaveLength(1);
+      expect(delayBuffer[0]!.options).not.toHaveProperty('expiration');
+      expect(channel.getReadyBuffer('test.queue.test.ready')).toHaveLength(0);
     });
 
     it('reserve polls via get() and returns jobs', async () => {
@@ -262,7 +261,7 @@ describe('RabbitMqQueue', () => {
       expect(afterAck.length).toBe(0);
     });
 
-    it('requeue publishes to delay queue with fresh TTL via channel.calls', async () => {
+    it('requeue routes through the delay levels and acknowledges the original', async () => {
       const job = {
         id: '6',
         name: 'test',
@@ -279,8 +278,12 @@ describe('RabbitMqQueue', () => {
       await queue.requeue('test', '6', newAvailableAtMs, 1, reserved[0].claimToken);
 
       // Find the publish call to the delay queue
-      const publishCalls = channel.calls.filter(
-        (c) => c.method === 'publish' && c.args[1] === 'test.queue.test.delay',
+      const [target, key] = [
+        'test.queue.delay.6',
+        [...'1100100'.padStart(28, '0'), 'test'].join('.'),
+      ];
+      const publishCalls = fakeClient.publisher.calls.filter(
+        (c) => c.method === 'publish' && c.args[0] === target,
       );
       expect(publishCalls.length).toBe(1);
 
@@ -290,14 +293,12 @@ describe('RabbitMqQueue', () => {
       const options = publishCall.args[3];
 
       // Assert delay routing key
-      expect(routingKey).toBe('test.queue.test.delay');
+      expect(routingKey).toBe(key);
 
       // Assert content is a Buffer
       expect(Buffer.isBuffer(content)).toBe(true);
 
-      // Assert expiration equals the expected TTL
-      const expectedExpiration = newAvailableAtMs - runtime.now();
-      expect((options as { expiration?: number })?.expiration).toBe(expectedExpiration);
+      expect(options).not.toHaveProperty('expiration');
 
       // Assert payload has updated attempts and availableAtMs
       const decoded = JSON.parse(content.toString('utf8'));
@@ -329,7 +330,7 @@ describe('RabbitMqQueue', () => {
       expect(deadBuffer.length).toBe(1);
     });
 
-    it('DLX wiring: delay queue has camelCase deadLetterExchange/deadLetterRoutingKey', async () => {
+    it('declares durable job queues and a quorum delay level with its dead-letter exchange', async () => {
       // Connect the adapter and enqueue a job to trigger queue assertion
       const fakeClient2 = createFakeAmqpConnection();
       const queue2 = new RabbitMqQueue(runtime, { client: fakeClient2, prefix: 'test.queue' });
@@ -345,26 +346,21 @@ describe('RabbitMqQueue', () => {
         availableAtMs: runtime.now() + 5000,
       });
 
-      // Get the channel
-      const channel2 = await fakeClient2.createChannel();
-
       // Find all assertQueue calls
-      const assertQueueCalls = channel2.calls.filter((c) => c.method === 'assertQueue');
+      const assertQueueCalls = fakeClient2.calls.filter((c) => c.method === 'assertQueue');
 
       // Find the delay queue assert
-      const delayQueueCall = assertQueueCalls.find((c) => c.args[0] === 'test.queue.test.delay');
+      const delayQueueCall = assertQueueCalls.find((c) => c.args[0] === 'test.queue.delay.0');
       expect(delayQueueCall).toBeDefined();
 
-      const delayOptions = delayQueueCall!.args[1] as {
-        durable: boolean;
-        deadLetterExchange?: string;
-        deadLetterRoutingKey?: string;
-      };
-
-      // Assert the camelCase keys (amqplib reads these, NOT raw x-... keys)
-      expect(delayOptions.durable).toBe(true);
-      expect(delayOptions.deadLetterExchange).toBe('');
-      expect(delayOptions.deadLetterRoutingKey).toBe('test.queue.test.ready');
+      expect(delayQueueCall!.args[1]).toMatchObject({
+        durable: true,
+        arguments: {
+          'x-queue-type': 'quorum',
+          'x-message-ttl': 100,
+          'x-dead-letter-exchange': 'test.queue.delay.deliver',
+        },
+      });
 
       // Find the ready queue assert
       const readyQueueCall = assertQueueCalls.find((c) => c.args[0] === 'test.queue.test.ready');
@@ -383,75 +379,6 @@ describe('RabbitMqQueue', () => {
       // Dead queue should NOT have DLX keys
       expect((deadOptions as Record<string, unknown>).deadLetterExchange).toBeUndefined();
       expect((deadOptions as Record<string, unknown>).deadLetterRoutingKey).toBeUndefined();
-    });
-  });
-
-  describe('recurring jobs', () => {
-    let runtime: FakeRuntimeServices;
-    let fakeClient: ReturnType<typeof createFakeAmqpConnection>;
-    let queue: RabbitMqQueue;
-
-    beforeEach(async () => {
-      runtime = new FakeRuntimeServices();
-      fakeClient = createFakeAmqpConnection();
-      queue = new RabbitMqQueue(runtime, { client: fakeClient });
-      await queue.connect();
-    });
-
-    it('storeRecurring stores the job', async () => {
-      const rec = {
-        id: 'rec-1',
-        name: 'daily-task',
-        data: { type: 'cleanup' },
-        cron: '0 0 * * *',
-        nextRunAtMs: runtime.now() + 3600000,
-      };
-
-      await queue.storeRecurring(rec);
-
-      const due = await queue.fetchRecurringDue(runtime.now() + 7200000);
-      expect(due.length).toBe(1);
-      expect(due[0].id).toBe('rec-1');
-    });
-
-    it('fetchRecurringDue filters by nextRunAtMs', async () => {
-      const rec1 = {
-        id: 'rec-1',
-        name: 'task-1',
-        data: {},
-        cron: '0 * * * *',
-        nextRunAtMs: runtime.now(),
-      };
-      const rec2 = {
-        id: 'rec-2',
-        name: 'task-2',
-        data: {},
-        cron: '0 * * * *',
-        nextRunAtMs: runtime.now() + 100000,
-      };
-
-      await queue.storeRecurring(rec1);
-      await queue.storeRecurring(rec2);
-
-      const due = await queue.fetchRecurringDue(runtime.now() + 50000);
-      expect(due.length).toBe(1);
-      expect(due[0].id).toBe('rec-1');
-    });
-
-    it('advanceRecurring updates nextRunAtMs', async () => {
-      const rec = {
-        id: 'rec-3',
-        name: 'task-3',
-        data: {},
-        cron: '0 * * * *',
-        nextRunAtMs: runtime.now(),
-      };
-
-      await queue.storeRecurring(rec);
-      await queue.advanceRecurring('rec-3', runtime.now() + 3600000);
-
-      const due = await queue.fetchRecurringDue(runtime.now() + 1000);
-      expect(due.length).toBe(0);
     });
   });
 
@@ -548,16 +475,6 @@ describe('RabbitMqQueue', () => {
       );
     });
 
-    it('advanceRecurring returns early when recurring job not found', async () => {
-      const runtime = new FakeRuntimeServices();
-      const fakeClient = createFakeAmqpConnection();
-      const queue = new RabbitMqQueue(runtime, { client: fakeClient });
-      await queue.connect();
-
-      // Try to advance a recurring job that doesn't exist
-      await expect(queue.advanceRecurring('nonexistent', runtime.now())).resolves.toBeUndefined();
-    });
-
     it('disconnect with injected client clears channel and connection state', async () => {
       const runtime = new FakeRuntimeServices();
       const fakeClient = createFakeAmqpConnection();
@@ -577,39 +494,6 @@ describe('RabbitMqQueue', () => {
       const queue = new RabbitMqQueue(runtime);
 
       await expect(queue.ack('test', '1')).rejects.toThrow('RabbitMqQueue is not connected');
-    });
-
-    it('storeRecurring throws when not connected', async () => {
-      const runtime = new FakeRuntimeServices();
-      const queue = new RabbitMqQueue(runtime);
-
-      await expect(
-        queue.storeRecurring({
-          id: 'r1',
-          name: 'test',
-          data: {},
-          cron: '* * * * *',
-          nextRunAtMs: runtime.now(),
-        }),
-      ).rejects.toThrow('RabbitMqQueue is not connected');
-    });
-
-    it('fetchRecurringDue throws when not connected', async () => {
-      const runtime = new FakeRuntimeServices();
-      const queue = new RabbitMqQueue(runtime);
-
-      await expect(queue.fetchRecurringDue(runtime.now())).rejects.toThrow(
-        'RabbitMqQueue is not connected',
-      );
-    });
-
-    it('advanceRecurring throws when not connected', async () => {
-      const runtime = new FakeRuntimeServices();
-      const queue = new RabbitMqQueue(runtime);
-
-      await expect(queue.advanceRecurring('r1', runtime.now())).rejects.toThrow(
-        'RabbitMqQueue is not connected',
-      );
     });
 
     it('requeue throws when not connected', async () => {

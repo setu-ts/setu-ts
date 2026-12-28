@@ -43,7 +43,8 @@ app.register(LoggerPlugin({
 - `requestLogging` defaults to `false`. When enabled, it logs incoming method/path and outgoing
   status/duration with a request ID. Accepted WebSocket upgrades log 101. Client disconnects log 499
   with aborted: true.
-- `slowRequestThreshold` is milliseconds and defaults to `5000`; longer requests emit a warning.
+- `slowRequestThreshold` is milliseconds and defaults to `5000`; a finite number of at least `0`.
+  Longer requests emit a warning.
 - `excludePaths` defaults to an empty list; strings match exactly and regular expressions test the
   path.
 - Known secret fields are redacted by default. `redact` supplies a replacement dot-path list;

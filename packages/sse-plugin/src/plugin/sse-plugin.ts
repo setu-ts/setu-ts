@@ -26,7 +26,7 @@ import {
   detachRealtimeObserver,
 } from '../diagnostics/realtime-observations.ts';
 import type { SsePluginOptions } from '../interfaces/index.ts';
-import { SseService } from '../services/sse-service.ts';
+import { resolveOptions, SseService } from '../services/sse-service.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name. */
@@ -46,11 +46,19 @@ const PLUGIN_NAME = 'sse-plugin';
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
- * @throws {Error} When the plugin registers, if `heartbeatMs` or `retryMs` is not a whole number
- *   from 0 to 2^31-1
+ * @throws {TypeError} When `scalingNotice` is not a boolean
+ * @throws {RangeError} When `heartbeatMs` or `retryMs` is not a whole number
+ *   of milliseconds from 0 to 2147483647; refused when `SsePlugin()` is called
  * @since 0.1.0
  */
 export function SsePlugin(options?: SsePluginOptions): IPlugin {
+  // Read once here; the registration below uses only what the checks returned.
+  const resolved = resolveOptions(options);
+  const serviceOptions: SsePluginOptions = {
+    // `0` is how an option object says that the heartbeat is off.
+    heartbeatMs: resolved.heartbeatMs ?? 0,
+    ...(resolved.retryMs === undefined ? {} : { retryMs: resolved.retryMs }),
+  };
   // M98l: validated here, before any application exists.
   const diagnosticsAlias =
     options?.diagnostics === undefined
@@ -75,7 +83,7 @@ export function SsePlugin(options?: SsePluginOptions): IPlugin {
         ? ctx.services.get<IRealtimeBackplane>(CAPABILITIES.REALTIME_BACKPLANE)
         : undefined;
 
-      if (backplane === undefined && options?.scalingNotice !== false) {
+      if (backplane === undefined && resolved.scalingNotice) {
         // Said once at startup because the alternative is silent: behind more
         // than one replica a channel broadcast reaches only the clients on this
         // process, which looks like partial delivery rather than an error.
@@ -90,7 +98,7 @@ export function SsePlugin(options?: SsePluginOptions): IPlugin {
       }
 
       // Build and register the SSE service, threading the real runtime in.
-      const sseService = new SseService(options, runtime, backplane, ctx.logger);
+      const sseService = new SseService(serviceOptions, runtime, backplane, ctx.logger);
       ctx.services.register<ISseService>(CAPABILITIES.SSE, sseService);
 
       // M98l: one realtime source as a MULTI provider, describing THIS

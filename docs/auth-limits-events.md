@@ -43,6 +43,14 @@ deployments (pass an ioredis-compatible `client`, or `ioredis` is lazily importe
 `RedisRateLimitStore` re-arms a key it finds without an expiry, so a lost `PEXPIRE` cannot leave a
 counter that answers 429 for ever.
 
+When your own store or `keyGenerator` fails, the request fails too. A failure known to come before
+anything was sent, such as a refused connection, throws `BackendUnavailableError` (`503`). Any other
+lost connection or timeout throws `BackendOutcomeUnknownError` (`504`), because the call may have
+been applied. The original error is the `cause`. Clients see these statuses when `errorHandler` is
+registered. An error that carries its own HTTP status, and one that is not recognised, is thrown
+unchanged. A `TimeoutError` from `AbortSignal.timeout()` is not recognised. The limiter sets no time
+limit on the call, so set one in your driver.
+
 The 429 body uses `@setu-ts/common`'s error-responder seam, so it follows the application's
 configured error format. Under the Problem Details formats (`rfc9457`, `rfc7807`) it identifies
 itself as the registered `quota-exceeded` problem:
@@ -116,8 +124,8 @@ import {
   RedisRateLimitStore,
 } from '@setu-ts/auth-plugin';
 
-// Keyed by the authenticated user. Absent a principal AND a client IP, every
-// caller shares ONE 'anonymous' bucket — see the key-resolution order above.
+// Keyed by the signed-in user, else the client address (IPv6 by /64 network),
+// else one shared 'anonymous' bucket — see the key-resolution order above.
 app.middleware.add(
   rateLimitMiddleware({
     windowMs: 60_000,
@@ -126,11 +134,11 @@ app.middleware.add(
   }),
 );
 
-// Redis-backed, keyed by authenticated user
+// Redis-backed, keyed the same way: signed-in user, else client address
+// (IPv6 by /64 network), else one shared bucket.
 rateLimitMiddleware({
   windowMs: 60_000,
   max: 5,
-  keyGenerator: (ctx) => ctx.request.user?.id ?? ctx.request.ip ?? 'anonymous',
   store: new RedisRateLimitStore({
     url: 'redis://localhost:6379',
     runtime,
@@ -146,7 +154,7 @@ rateLimitMiddleware({
 | `store`           | `RateLimitStore`                     | `MemoryRateLimitStore`                                | Counter backend.                                                                                                 |
 | `keyGenerator`    | `(ctx) => string \| Promise<string>` | principal → client IP → `IRequest.ip` → `'anonymous'` | Caller identity for the counter. Any answer but a non-empty string throws `TypeError` before the store is asked. |
 | `ipv6Prefix`      | `number`                             | `64`                                                  | Since 0.15.0. Length of the IPv6 network the default key counts, 32 to 128.                                      |
-| `message`         | `string`                             | `'Rate limit exceeded'`                               | 429 body message.                                                                                                |
+| `message`         | `string`                             | `'Rate limit exceeded'`                               | 429 body message; an empty string is allowed.                                                                    |
 | `standardHeaders` | `boolean`                            | `true`                                                | Emit the draft-11 `RateLimit` and `RateLimit-Policy` fields.                                                     |
 | `policyName`      | `string`                             | `'default'`                                           | Policy name in both fields and `violated-policies`; use distinct names.                                          |
 | `exclude`         | `readonly PathPattern[]`             | six operational paths                                 | Paths skipped entirely; strings match exactly and regexps test the path.                                         |
@@ -242,7 +250,7 @@ Settlement is idempotent, including concurrent calls; fabricated and foreign rec
 store applies an id once, so a retry never charges twice, and the first amount the store applied
 stands. A receipt can be tried again for 30 minutes after its first attempt; a later call rejects
 with an `Error` that is not `QuotaStoreUnavailableError`, and the window keeps what it counted. A
-store failure fails closed with `QuotaStoreUnavailableError`, which carries a value-free 503 status
+`RedisQuotaStore` failure throws `QuotaStoreUnavailableError`, which carries a value-free 503 status
 hint like `RateLimitStoreUnavailableError`.
 
 `name` matches `[a-z0-9-]+`; keys are non-empty, well-formed Unicode strings of at most 512 UTF-8
@@ -264,11 +272,16 @@ built on it cannot disagree with what the quota admits. A custom `IQuotaStore` i
 must remember an id for at least one hour, as the shipped stores do. `reserve` answers with an
 `admitted` of `true` or `false`; anything else makes the quota throw a `TypeError`.
 
+When your own store or `limit` callback fails, the quota throws the same `503` and `504` errors as
+[the rate limiter](#rate-limiting), and sets no time limit on the call either. A `settle` or
+`release` whose answer was lost can be repeated with the same receipt: the settlement id is the
+same, so the first amount the store applied stands.
+
 Use `new MemoryQuotaStore(runtime)` for one process, or `new RedisQuotaStore({ client, namespace })`
 for a shared budget. `IQuotaRedisClient` requires ioredis-style `eval(script, numkeys, ...args)` and
 `quit()`; node-redis can use common's `fromNodeRedis` adapter. The namespace must be non-empty and
 well-formed UTF-16. Redis passes caller data through KEYS/ARGV, uses atomic scripts and absolute
-expiry, and wraps failures with their original cause. `close()` quits the injected client, so
+expiry, and wraps failures with their original cause. `close()` ends the injected client, so
 dedicate that client to the store. The application owns the injected client's `'error'` listener;
 the store attaches none.
 
@@ -374,9 +387,10 @@ app.router.post('/chat', {
 With `signIn` configured, the plugin registers an `IAuthEventSource` under
 `CAPABILITIES.AUTH_EVENTS` and delivers one `AuthenticationEvent` for every sign-in completion,
 refusal and sign-out — with three exceptions: a `signOut` with no usable session record or no
-nameable method reports nothing, `verifyCredentials` reports a refusal only when auth-plugin's own
-`local.verify` is configured, and a sign-in held for a second factor is reported when that factor
-completes.
+nameable method reports nothing (also when its cookie named a session that a `regenerate()` had
+replaced, although the commit may still end the renewed one), `verifyCredentials` reports a refusal
+only when auth-plugin's own `local.verify` is configured, and a sign-in held for a second factor is
+reported when that factor completes.
 
 Delivery is detached from the response, so a listener that never settles cannot hang a sign-in. Each
 listener function has its own queue and gets one event at a time, so a slow listener delays only its

@@ -72,7 +72,7 @@ describe('Counter', () => {
     const counter = new Counter('test_counter', config);
 
     expect(() => counter.inc(-1)).toThrow(Error);
-    expect(() => counter.inc(-1)).toThrow('cannot be decremented');
+    expect(() => counter.inc(-1)).toThrow("metrics-plugin: 'test_counter.inc'");
   });
 
   it('values are stored per label-set', () => {

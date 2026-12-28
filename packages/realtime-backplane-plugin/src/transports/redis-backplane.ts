@@ -8,6 +8,7 @@ import { FrameAge, type BackplaneReporter } from './frame-age.ts';
 
 import {
   BackendUnavailableError,
+  closeOwnedRedisClient,
   closesGivenRedisClient,
   dispatchRealtimeFrame,
   BackendOutcomeUnknownError,
@@ -24,18 +25,15 @@ import type {
   RealtimeFrameHandler,
 } from '@setu-ts/common';
 import type { IRedisBackplaneClient, RedisBackplaneOptions } from '../interfaces/index.ts';
-import { DEFAULT_REDIS_COMMAND_TIMEOUT_MS } from '../interfaces/index.ts';
+import { checks, resolveRedisOptions } from '../options.ts';
 
-/**
- * The largest timer delay the runtimes honour (2^31 - 1 ms). A longer
- * `commandTimeout` does not mean "wait longer": the timer overflows and is set
- * to 1 ms, so every command would time out almost at once.
- */
-const MAX_REDIS_COMMAND_TIMEOUT_MS = 2_147_483_647;
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
 import { createTransportHandlerReporter } from './handler-errors.ts';
 import { isRealtimeFrame } from './messaging-backplane.ts';
 import { loadRedisModule } from './redis-module.ts';
+
+/** How long UNSUBSCRIBE may take while closing, in milliseconds; QUIT has the same limit. */
+const UNSUBSCRIBE_TIMEOUT_MS = 5_000;
 
 /**
  * Carries frames over Redis pub/sub.
@@ -115,6 +113,8 @@ export class RedisBackplane implements IRealtimeBackplane {
    * @since 0.14.0
    * @throws {Error} When exactly one of `client` and `subscriber` is injected,
    * or when neither those nor a `url` is configured
+   * @throws {TypeError} When an option has the wrong type, a client lacks a method, or
+   * `origin` or `topic` is blank
    * @throws {RangeError} When `commandTimeoutMs` is not a number from `0` to
    * `2147483647` (the largest timer delay; beyond it the timer overflows to 1 ms)
    * or maxFrameAgeMs is outside that finite range
@@ -126,40 +126,9 @@ export class RedisBackplane implements IRealtimeBackplane {
     reporter?: BackplaneReporter,
     now?: () => number,
   ) {
-    const hasClient = options.client !== undefined;
-    const hasSubscriber = options.subscriber !== undefined;
-
-    if (hasClient !== hasSubscriber) {
-      throw new Error(
-        'realtime-backplane: the redis transport needs BOTH options.client and ' +
-          'options.subscriber. A Redis connection in subscriber mode refuses every ' +
-          'other command, so one connection cannot both publish and subscribe.',
-      );
-    }
-    if (!hasClient && (options.url === undefined || options.url === '')) {
-      throw new Error(
-        'realtime-backplane: the redis transport requires options.url when no ' +
-          'client/subscriber pair is injected',
-      );
-    }
-
-    const commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_REDIS_COMMAND_TIMEOUT_MS;
-    // `NaN` (what `Number(env.X)` yields for an unset variable) would otherwise
-    // reach ioredis and silently disable the bound this option exists for.
-    if (
-      typeof commandTimeoutMs !== 'number' ||
-      !Number.isFinite(commandTimeoutMs) ||
-      commandTimeoutMs < 0 ||
-      commandTimeoutMs > MAX_REDIS_COMMAND_TIMEOUT_MS
-    ) {
-      // Fixed and value-free: the refused value is never echoed (it may be a
-      // mis-assigned secret) and never converted, so no caller code runs here.
-      throw new RangeError(
-        'realtime-backplane: options.commandTimeoutMs must be a number from 0 to ' +
-          `${MAX_REDIS_COMMAND_TIMEOUT_MS} (0 disables the bound)`,
-      );
-    }
-
+    const commandTimeoutMs = resolveRedisOptions(options);
+    checks.required.text('origin', origin);
+    checks.required.text('topic', topic);
     this.#options = options;
     this.#commandTimeoutMs = commandTimeoutMs;
     this.origin = origin;
@@ -483,13 +452,28 @@ export class RedisBackplane implements IRealtimeBackplane {
   }
 
   /**
+   * Leaves the topic, waiting at most {@linkcode UNSUBSCRIBE_TIMEOUT_MS}: a given client may have no
+   * command timeout, and nor has a built one with `commandTimeoutMs: 0`.
+   *
+   * @param subscriber - The connection to unsubscribe
+   * @throws What UNSUBSCRIBE rejected with, or an error naming the time limit
+   */
+  #leave(subscriber: IRedisBackplaneClient): Promise<unknown> {
+    return withDeadline(() => subscriber.unsubscribe(this.#topic), {
+      timeoutMs: UNSUBSCRIBE_TIMEOUT_MS,
+      onTimeout: () =>
+        new Error(`Redis did not answer UNSUBSCRIBE within ${UNSUBSCRIBE_TIMEOUT_MS} ms`),
+    });
+  }
+
+  /**
    * Leaves the topic without letting a failure escape.
    *
    * @param subscriber - The connection to unsubscribe
    */
   async #unsubscribeQuietly(subscriber: IRedisBackplaneClient): Promise<void> {
     try {
-      await subscriber.unsubscribe(this.#topic);
+      await this.#leave(subscriber);
     } catch {
       // Best-effort on a retired subscription: the borrowed connection stays
       // the caller's, and there is no active subscription caller to inform.
@@ -566,7 +550,8 @@ export class RedisBackplane implements IRealtimeBackplane {
 
   /**
    * Leaves the topic, removes the listener this transport added, and ends the
-   * clients it owns, with disconnect as the fallback on a failed QUIT.
+   * clients it owns: with QUIT, or with disconnect when QUIT fails or the
+   * connection is not ready.
    *
    * A client the application passed in stays open for the application on every
    * path — normal stop, a failed or cancelled open, a timeout — unless a factory
@@ -618,7 +603,7 @@ export class RedisBackplane implements IRealtimeBackplane {
         subscriber.off('message', listener);
       }
       try {
-        await subscriber.unsubscribe(this.#topic);
+        await this.#leave(subscriber);
       } catch (error) {
         failures.push(error);
       }
@@ -632,13 +617,9 @@ export class RedisBackplane implements IRealtimeBackplane {
         continue;
       }
       ended.add(client);
-      if (subscriber === undefined) {
-        // No open succeeded, so nothing waits to be sent. A QUIT would wait for a connection that
-        // may never come, for ever without a command timeout.
-        await this.#forceClose(client, failures);
-      } else {
-        await this.#release(client, failures);
-      }
+      // Without a subscriber no open succeeded, so nothing waits to be sent, and a QUIT would wait
+      // for a connection that may never come.
+      await this.#release(client, failures, subscriber !== undefined);
     }
     // Ended clients keep only a quiet sink until their final end event.
     retireWatches(watches, [...ended]);
@@ -661,40 +642,28 @@ export class RedisBackplane implements IRealtimeBackplane {
   }
 
   /**
-   * Closes one connection: a graceful QUIT, and when that fails, a forced
-   * `disconnect()`. The fallback is load-bearing: with `ioredis` a QUIT marks
-   * the client as closing only when it is written to a live socket, so while
-   * the server is unreachable the QUIT sits in the offline queue, is discarded
-   * with it, and the client reconnects and re-subscribes once the server
-   * returns (measured after a 25 s outage). Against a silent but connected
-   * server, `disconnect()` also closes the socket at once rather than leaving
-   * it open until the server answers. A client without `disconnect` is left
-   * as QUIT left it.
+   * Closes one connection: a graceful QUIT, and when that fails or goes
+   * unanswered for 5 s, a forced `disconnect()`. The fallback is load-bearing:
+   * with `ioredis` a QUIT marks the client as closing only when it is written
+   * to a live socket, so while the server is unreachable the QUIT sits in the
+   * offline queue, is discarded with it, and the client reconnects and
+   * re-subscribes once the server returns (measured after a 25 s outage). Such
+   * a client, and one that was never opened, is disconnected without a QUIT.
+   * Against a silent but connected server, `disconnect()` also closes the
+   * socket at once rather than leaving it open until the server answers. A
+   * client without `disconnect` is left as QUIT left it.
    *
    * @param client - The connection to close
-   * @param failures - Collects the QUIT failure, if any
+   * @param failures - Collects the failure, if any
+   * @param opened - `false` for a client that was never opened
    */
-  async #release(client: IRedisBackplaneClient, failures: unknown[]): Promise<void> {
+  async #release(
+    client: IRedisBackplaneClient,
+    failures: unknown[],
+    opened?: boolean,
+  ): Promise<void> {
     try {
-      await client.quit();
-    } catch (error) {
-      failures.push(error);
-      try {
-        client.disconnect?.();
-      } catch (disconnectError) {
-        failures.push(disconnectError);
-      }
-    }
-  }
-
-  /** Closes a client without QUIT; one that has no `disconnect` gets a QUIT after all. */
-  async #forceClose(client: IRedisBackplaneClient, failures: unknown[]): Promise<void> {
-    if (client.disconnect === undefined) {
-      await this.#release(client, failures);
-      return;
-    }
-    try {
-      client.disconnect();
+      await closeOwnedRedisClient(client, opened);
     } catch (error) {
       failures.push(error);
     }

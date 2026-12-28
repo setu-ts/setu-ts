@@ -4,6 +4,8 @@
  * @module
  */
 
+import { describeValueKind } from '@setu-ts/common';
+
 /**
  * Parse a duration string to milliseconds.
  *
@@ -34,7 +36,9 @@ export function parseDuration(value: string | number): number {
 /** {@linkcode parseDuration} for text, before the range check. */
 function parseText(value: string): number {
   if (typeof value !== 'string') {
-    throw new TypeError('A duration must be text such as "30s", "5m", "1h" or "7d".');
+    throw new TypeError(
+      `A duration must be text such as "30s", "5m", "1h" or "7d"; received ${describeValueKind(value)}.`,
+    );
   }
   const trimmed = value.trim().toLowerCase();
   if (!trimmed) {

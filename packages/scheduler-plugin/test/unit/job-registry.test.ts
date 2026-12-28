@@ -168,6 +168,7 @@ describe('JobRegistry', () => {
       name: 'every-job',
       kind: 'every',
       intervalMs: 5000,
+      dueAt: 5000,
       handler: () => {},
       paused: false,
       nextRunAtMs: 5000,
@@ -192,7 +193,9 @@ describe('JobRegistry', () => {
       paused: false,
       nextRunAtMs: 10000,
       timerHandle: null,
-      slotClaim: 'claimed',
+      dueAt: 10000,
+      slotExpiresAt: 40000,
+      contended: false,
       slotToken: 'test-token',
     };
     registry.add(entry);

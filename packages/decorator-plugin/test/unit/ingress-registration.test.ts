@@ -70,6 +70,8 @@ function queueDouble(recorded: RecordedProcessor[]): IQueue {
   return {
     add: () => Promise.resolve('job-id'),
     addRecurring: async () => {},
+    removeRecurring: () => Promise.resolve(false),
+    listRecurring: () => Promise.resolve([]),
     process(name, processor, options): void {
       recorded.push({ name, processor, options });
     },
@@ -1063,7 +1065,7 @@ describe('non-HTTP ingress registration', () => {
     const failure: unknown = await Promise.resolve(hook?.fn()).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(RangeError);
     expect((failure as RangeError).message).toBe(
-      'Mixed.handle (@SubscribeBatch): batch subscribe options maxSize must be a whole number from 1 to 1000',
+      'Mixed.handle (@SubscribeBatch): batch subscribe options maxSize must be a whole number from 1 to 1000; received a number',
     );
     expect((failure as { readonly cause?: unknown }).cause).toBeInstanceOf(RangeError);
     // The valid @Subscribe never went live: the refusal is decided before the

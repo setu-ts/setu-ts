@@ -11,13 +11,15 @@
  *
  * @module
  */
-import { hasForbiddenAliasCharacter } from '@setu-ts/common';
+import { hasForbiddenAliasCharacter, optionChecks } from '@setu-ts/common';
 import type {
   DiagnosticsEdge,
   DiagnosticsNode,
   DiagnosticsSnapshot,
   HttpMethod,
 } from '@setu-ts/common';
+
+const checks = optionChecks('kernel');
 
 /**
  * Explicit label allowlists for the four projected name families. A name
@@ -114,20 +116,28 @@ export function compileLabelAllowlist(
 /**
  * Compiles every label family of a {@linkcode KernelDiagnosticsOptions}.
  *
+ * Each family is read as a list of text, or the call refuses before any set
+ * is built.
+ *
  * @param options - The diagnostics options, or `undefined` for all-empty lists
  * @returns The compiled allowlists
+ * @throws {TypeError} When a family is not a list of text with clean edges
  * @throws {RangeError} When any list is malformed (see {@linkcode compileLabelAllowlist})
  * @since 0.8.0
  */
 export function compileLabelAllowlists(
   options: KernelDiagnosticsOptions | undefined,
 ): DiagnosticsLabelAllowlists {
-  const labels = options?.labels;
+  checks.object('diagnostics', options);
+  const labels = checks.object('diagnostics.labels', options?.labels);
+  const family = (
+    name: 'plugins' | 'capabilities' | 'routes' | 'middleware',
+  ): readonly string[] | undefined => checks.textList(`diagnostics.labels.${name}`, labels?.[name]);
   return {
-    plugins: compileLabelAllowlist(labels?.plugins, 'plugins'),
-    capabilities: compileLabelAllowlist(labels?.capabilities, 'capabilities'),
-    routes: compileLabelAllowlist(labels?.routes, 'routes'),
-    middleware: compileLabelAllowlist(labels?.middleware, 'middleware'),
+    plugins: compileLabelAllowlist(family('plugins'), 'plugins'),
+    capabilities: compileLabelAllowlist(family('capabilities'), 'capabilities'),
+    routes: compileLabelAllowlist(family('routes'), 'routes'),
+    middleware: compileLabelAllowlist(family('middleware'), 'middleware'),
   };
 }
 

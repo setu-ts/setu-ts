@@ -17,10 +17,12 @@ import {
   checkMessageTopic,
   parseBatchSubscribeOptions,
   refuseTopicWildcard,
+  observeCallback,
 } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { InMemoryBrokerOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkInMemoryOptions, checkSubscribeOptions } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { writeLogLine } from './broker-logger.ts';
 import { createTopicInbox, isTopicInboxAddress } from './inbox.ts';
@@ -101,6 +103,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @param options - Optional behaviour, currently the dispatch-error reporter
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: InMemoryBrokerOptions) {
+    checkInMemoryOptions(options);
     this.#runtime = runtime;
     this.#serializer = serializer;
     this.#options = options;
@@ -137,6 +140,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    */
   // eslint-disable-next-line require-await
   async connect(): Promise<void> {
+    this.#registry.reopen();
     this.#disconnected = false;
     this.#ready = true;
   }
@@ -184,6 +188,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @returns How many handlers still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
     if (phase === 'shared') return 0;
     const started = this.#runtime.hrtime();
     if (timeoutMs > 0) this.#flushBatches();
@@ -501,14 +506,10 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * further only moves the hole.
    */
   #reportDispatchError(error: unknown, metadata: MessageMetadata): void {
-    const reporter = this.#options?.onDispatchError;
-    if (reporter !== undefined) {
-      try {
-        void Promise.resolve(reporter(error, metadata)).catch(() => {});
-      } catch {
-        // Swallowed deliberately — see the doc comment above.
-      }
-    }
+    observeCallback(
+      () => this.#options?.onDispatchError?.(error, metadata),
+      () => {},
+    );
   }
 
   /**
@@ -524,6 +525,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
    * @throws {SharedDefaultQueueError} When the topic already has a subscriber
    *   without `queue` and `fanOut`
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -601,6 +603,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @throws {TypeError} As {@linkcode subscribe}
    * @throws {QueueTopicConflictError} As {@linkcode subscribe}
    * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -727,6 +730,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
    * @returns The active subscription
    * @throws {TypeError} As {@linkcode subscribe}
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async respond<TReq, TRes>(
@@ -738,6 +742,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     checkMessageHandler(handler);
     refuseTopicWildcard('InMemoryBroker', topic);
     this.#requireConnected();
+    checkSubscribeOptions(options);
     return await this.#registry.open(
       { topic: requestChannel(topic), kind: 'respond', options },
       () =>

@@ -19,15 +19,44 @@
  * @since 0.1.0
  */
 
+import { callbackAnswers, optionChecks } from '@setu-ts/common/checks';
 import type {
   HandlerResult,
   IFileSystem,
+  ILogger,
   IRequestContext,
   RouteHandler,
-  SendStaticFileOptions,
   StatResult,
 } from '@setu-ts/common';
-import { assertRealPathContained, isLexicallyContained, sendStaticFile } from '@setu-ts/common';
+import {
+  createStaticFileRoute,
+  isLexicallyContained,
+  isUnreachablePathError,
+} from '@setu-ts/common';
+
+const checks = optionChecks('react-router-plugin');
+
+/** Reads an asset route prefix and ensures its trailing slash.
+ * @since 0.15.0
+ */
+export function readAssetUrlPrefix(value: string | undefined): string {
+  const prefix = checks.path('assetUrlPrefix', value) ?? '/assets/';
+  return prefix.endsWith('/') ? prefix : `${prefix}/`;
+}
+
+/** Reads a public file cache policy and its callback answers.
+ * @since 0.15.0
+ */
+export function readPublicCacheControl(
+  policy: string | ((path: string) => string | Promise<string>) | undefined,
+  owner: unknown,
+): string | ((path: string) => Promise<string>) | undefined {
+  if (typeof policy === 'string') return checks.required.text('publicFiles.cacheControl', policy);
+  const callback = checks.func('publicFiles.cacheControl', policy);
+  if (callback === undefined) return undefined;
+  const answers = callbackAnswers('react-router-plugin', 'publicFiles.cacheControl');
+  return async (path) => answers.text(await callback.call(owner, path));
+}
 
 /**
  * Immutable Cache-Control header value for built assets.
@@ -52,37 +81,22 @@ interface ResolvedFile {
 }
 
 /**
- * Builds a resolver that maps `relativePath` to a regular file inside
- * `baseDir`, answering `undefined` for every refused or missing path.
- *
- * Both handlers route their lookups through this ONE guard so a second root
- * can never grow a second, weaker traversal check:
- *
- * 1. Lexical: reject `..` segments in the caller-decoded relative path to
- *    block traversal from the attacker-controlled vector (the URL). Combined
- *    with prepending `baseDir`, this keeps every resolved path lexically
- *    inside the root.
- * 2. Symlink-safe containment: when the runtime can canonicalize paths
- *    (`fs.realPath`, present on the real Node/Deno/Bun adapters), resolve both
- *    the root and the target and confirm the target stays inside the root.
- *    This defeats a symlink INSIDE `baseDir` that points outside it. The root's
- *    real path is resolved once (lazily, since `realPath` is async) instead of
- *    on every request. When `realPath` is absent (edge runtimes, minimal
- *    fakes), containment degrades to the lexical guard above.
- * 3. A path that is missing or not a regular file is a miss; one that cannot
- *    be read is a miss too, at the read (`serveOrMiss`).
- *
- * A negotiated `.br`/`.gz` sidecar is checked separately by `contains`, which
- * {@linkcode sendStaticFile} runs on the sidecar it selects.
+ * Resolves a relative path to a regular file inside the configured root.
+ * Both handlers use the lexical check before looking up a path. When the
+ * filesystem provides realPath, the resolver caches the root's canonical path
+ * and compares it with the target's canonical path. The sidecar containment
+ * check independently checks the selected .br or .gz representation.
  *
  * @param fs - The injected filesystem seam
  * @param baseDir - The directory every served path must stay inside
+ * @param containsPath - The sidecar containment check
  * @returns The resolver and the sidecar containment check
  * @since 0.14.1
  */
 function createContainedResolver(
   fs: IFileSystem,
   baseDir: string,
+  containsPath: (root: string, path: string) => Promise<boolean>,
 ): {
   resolve: (relativePath: string) => Promise<ResolvedFile | undefined>;
   contains: (path: string) => Promise<boolean>;
@@ -102,8 +116,8 @@ function createContainedResolver(
       try {
         realBase = baseRealPath ??= await fs.realPath(baseDir);
         realTarget = await fs.realPath(fullPath);
-      } catch {
-        // Unresolvable (missing file / broken symlink) → treat as not found.
+      } catch (error) {
+        if (!isUnreachablePathError(error)) throw error;
         return undefined;
       }
       if (realTarget !== realBase && !realTarget.startsWith(`${realBase}/`)) {
@@ -114,14 +128,15 @@ function createContainedResolver(
     try {
       const stat = await fs.stat(fullPath);
       return stat.isFile ? { path: fullPath, stat } : undefined;
-    } catch {
+    } catch (error) {
+      if (!isUnreachablePathError(error)) throw error;
       return undefined;
     }
   };
 
   return {
     resolve,
-    contains: (path: string): Promise<boolean> => assertRealPathContained(fs, baseDir, path),
+    contains: (path: string): Promise<boolean> => containsPath(baseDir, path),
   };
 }
 
@@ -129,7 +144,7 @@ function createContainedResolver(
  * Creates a static-asset `RouteHandler` that serves files from a directory
  * using the injected `IFileSystem`.
  *
- * Serves through {@linkcode sendStaticFile}: `ETag`/`Last-Modified` with 304,
+ * Serves through `sendStaticFile`: `ETag`/`Last-Modified` with 304,
  * a single `Range`, `.br`/`.gz` sidecars and streaming above 1 MiB, under
  * `Cache-Control: public, max-age=31536000, immutable`. Returns `404` when
  * the requested file is missing or is a directory.
@@ -142,44 +157,61 @@ export function createStaticAssetHandler(options: {
   fs: IFileSystem;
   assetsDir: string;
   assetUrlPrefix: string;
+  /** Reports changes in filesystem availability. @since 0.15.0 */
+  logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
 }): RouteHandler {
-  const { assetsDir, assetUrlPrefix } = options;
-  const fs = tagReadFailures(options.fs);
-  const { resolve, contains } = createContainedResolver(fs, assetsDir);
+  const { fs, assetsDir, assetUrlPrefix, logger } = checks.required.object('options', options);
+  return buildAssetHandler({
+    fs,
+    assetsDir: checks.required.text('assetsDir', assetsDir),
+    assetUrlPrefix: readAssetUrlPrefix(assetUrlPrefix),
+    logger,
+  });
+}
 
-  return async (ctx) => {
-    // Decode the URL path to get the file system path.
-    let decodedPath: string;
-    try {
-      decodedPath = decodeURIComponent(ctx.request.path);
-    } catch {
-      return ctx.response.status(400).send(new TextEncoder().encode('Bad Request'));
-    }
-
-    // Strip the URL prefix to get the relative file path.
-    const relativePath = decodedPath.startsWith(assetUrlPrefix)
-      ? decodedPath.slice(assetUrlPrefix.length)
-      : decodedPath;
-
-    if (relativePath === '' || relativePath === '/') {
-      return ctx.response.status(404).send();
-    }
-
-    const file = await resolve(relativePath);
-    if (file === undefined) {
-      return ctx.response.status(404).send();
-    }
-
-    const served = await serveOrMiss(ctx, {
-      fs,
-      path: file.path,
-      stat: file.stat,
-      requestPath: decodedPath,
-      cacheControl: CACHE_CONTROL_IMMUTABLE,
-      contains,
-    });
-    return served ?? ctx.response.status(404).send();
-  };
+/** Creates the asset route using checked configuration.
+ * @since 0.15.0
+ */
+export function buildAssetHandler(options: {
+  fs: IFileSystem;
+  assetsDir: string;
+  assetUrlPrefix: string;
+  /** Reports changes in filesystem availability. @since 0.15.0 */
+  logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
+}): RouteHandler {
+  const { assetsDir, assetUrlPrefix, fs, logger } = options;
+  return createStaticFileRoute({
+    fs,
+    logger,
+    missing: (ctx) => ctx.response.status(404).send(),
+    notFound: (ctx) => ctx.response.status(404).send(),
+    malformed: (ctx) => ctx.response.status(400).send(new TextEncoder().encode('Bad Request')),
+    create: (filesystem, respond, containsPath) => {
+      const { resolve, contains } = createContainedResolver(filesystem, assetsDir, containsPath);
+      return async (ctx, decodedPath) => {
+        // Strip the URL prefix to get the relative file path.
+        const relativePath = decodedPath.startsWith(assetUrlPrefix)
+          ? decodedPath.slice(assetUrlPrefix.length)
+          : decodedPath;
+        if (
+          relativePath === '' ||
+          relativePath === '/' ||
+          decodedPath === assetUrlPrefix.slice(0, -1)
+        ) {
+          return ctx.response.status(404).send();
+        }
+        const file = await resolve(relativePath);
+        if (file === undefined) return ctx.response.status(404).send();
+        return respond(ctx, {
+          path: file.path,
+          stat: file.stat,
+          requestPath: decodedPath,
+          cacheControl: CACHE_CONTROL_IMMUTABLE,
+          contains,
+        });
+      };
+    },
+  });
 }
 
 /**
@@ -194,7 +226,7 @@ export function createStaticAssetHandler(options: {
  * (a missing path or a directory) so the caller can fall through to the next
  * handler (the SSR catch-all).
  *
- * A hit is served through {@linkcode sendStaticFile}: `ETag`/`Last-Modified`
+ * A hit is served through `sendStaticFile`: `ETag`/`Last-Modified`
  * with 304, a single `Range`, `.br`/`.gz` sidecars and streaming above 1 MiB.
  * `Cache-Control` is `cacheControl` when given, else `public, max-age=0,
  * must-revalidate`: root files are not content-hashed, so an `immutable` year
@@ -208,154 +240,54 @@ export function createStaticAssetHandler(options: {
 export function createPublicFileHandler(options: {
   fs: IFileSystem;
   assetsDir: string;
-  cacheControl?: string | ((requestPath: string) => string) | undefined;
+  cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
+  /** Reports changes in filesystem availability. @since 0.15.0 */
+  logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
 }): (ctx: IRequestContext) => Promise<HandlerResult | undefined> {
-  const fs = tagReadFailures(options.fs);
-  const cacheControl = options.cacheControl ?? CACHE_CONTROL_MUST_REVALIDATE;
-  const { resolve, contains } = createContainedResolver(fs, options.assetsDir);
-
-  return async (ctx): Promise<HandlerResult | undefined> => {
-    let decodedPath: string;
-    try {
-      decodedPath = decodeURIComponent(ctx.request.path);
-    } catch {
-      return ctx.response.status(400).send(new TextEncoder().encode('Bad Request'));
-    }
-
-    // The bare root is not a file; let SSR render whatever it maps to.
-    if (decodedPath === '' || decodedPath === '/') {
-      return undefined;
-    }
-
-    // Strip the single leading slash so the remainder is root-relative;
-    // `isLexicallyContained` rejects absolute paths outright.
-    const file = await resolve(decodedPath.slice(1));
-    if (file === undefined) {
-      return undefined;
-    }
-
-    return serveOrMiss(ctx, {
-      fs,
-      path: file.path,
-      stat: file.stat,
-      requestPath: decodedPath,
-      cacheControl,
-      contains,
-    });
-  };
-}
-
-/**
- * A read of a resolved file that failed; {@linkcode serveOrMiss} turns it into a miss.
- * @internal Exported for its unit test; not part of the package barrel.
- */
-export class FileReadFailure extends Error {
-  override readonly name = 'FileReadFailure';
-}
-
-/**
- * Wraps the filesystem so a failed `readFile` or `readStream` is a
- * {@linkcode FileReadFailure}, telling it apart from any other error raised
- * while serving (a throwing `cacheControl` callback, a containment check).
- *
- * @param fs - The filesystem
- * @returns The same filesystem with tagged read failures
- * @internal Exported for its unit test; not part of the package barrel.
- */
-export function tagReadFailures(fs: IFileSystem): IFileSystem {
-  const tag = (error: unknown): never => {
-    throw new FileReadFailure('the file could not be read', { cause: error });
-  };
-  // A plain forwarding object rather than a Proxy: a Proxy over a frozen
-  // filesystem may not return anything but the original members.
-  const { realPath, readStream } = fs;
-  return {
-    readFile: async (path) => {
-      try {
-        return await fs.readFile(path);
-      } catch (error) {
-        return tag(error);
-      }
-    },
-    // Forwarded lazily: a filesystem need not have members the handlers
-    // never call (test doubles often carry only `stat` and `readFile`).
-    writeFile: (path, data) => fs.writeFile(path, data),
-    stat: (path) => fs.stat(path),
-    readdir: (path) => fs.readdir(path),
-    mkdir: (path, options) => fs.mkdir(path, options),
-    rm: (path, options) => fs.rm(path, options),
-    ...(realPath === undefined ? {} : { realPath: (path: string) => realPath.call(fs, path) }),
-    ...(readStream === undefined
-      ? {}
-      : {
-          readStream: async (
-            path: string,
-            options?: { readonly start?: number; readonly end?: number },
-          ) => {
-            try {
-              // On Node and Bun the stream comes back before the file is open,
-              // so a failed open first shows at the first read (Deno rejects
-              // the call itself): pull that read here, so an unreadable file
-              // fails before any header is sent.
-              return await primed(await readStream.call(fs, path, options));
-            } catch (error) {
-              return tag(error);
-            }
-          },
-        }),
-  };
-}
-
-/**
- * Reads a stream's first chunk now and returns a stream that replays it, then
- * the rest. A read error (a file that cannot be opened) therefore rejects
- * here; cancelling the returned stream cancels the source.
- *
- * @param source - The file stream
- * @returns The same bytes, with the first read already done
- * @internal Exported for its unit test; not part of the package barrel.
- */
-export async function primed(
-  source: ReadableStream<Uint8Array>,
-): Promise<ReadableStream<Uint8Array>> {
-  const reader = source.getReader();
-  let first: ReadableStreamReadResult<Uint8Array> | undefined = await reader.read();
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const result = first ?? (await reader.read());
-      first = undefined;
-      if (result.done) controller.close();
-      else controller.enqueue(result.value);
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
+  const { fs, assetsDir, cacheControl, logger } = checks.required.object('options', options);
+  return buildPublicFileHandler({
+    fs,
+    assetsDir: checks.required.text('assetsDir', assetsDir),
+    cacheControl: readPublicCacheControl(cacheControl, options),
+    logger,
   });
 }
 
-/**
- * Serves a resolved file, or answers `undefined` when reading it fails.
- *
- * The resolver only stats the file; the read happens inside
- * {@linkcode sendStaticFile}, before any response header is set. A file the
- * process may stat but not read, or one removed between the stat and the read
- * (a build folder replaced during a deploy), is a miss, as it was when the
- * resolver read the file itself, never a 500; a stream's first chunk is read
- * before anything is sent, so this holds above `maxBufferBytes` too. Any other
- * error propagates.
- *
- * @param ctx - The request context
- * @param options - The `sendStaticFile` options, over a {@linkcode tagReadFailures} filesystem
- * @returns The served result, or `undefined` on a read failure
+/** Creates the public file route using checked configuration.
+ * @since 0.15.0
  */
-async function serveOrMiss(
-  ctx: IRequestContext,
-  options: SendStaticFileOptions,
-): Promise<HandlerResult | undefined> {
-  try {
-    return await sendStaticFile(ctx, options);
-  } catch (error) {
-    if (error instanceof FileReadFailure) return undefined;
-    throw error;
-  }
+export function buildPublicFileHandler(options: {
+  fs: IFileSystem;
+  assetsDir: string;
+  cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
+  /** Reports changes in filesystem availability. @since 0.15.0 */
+  logger?: Pick<ILogger, 'warn' | 'info'> | undefined;
+}): (ctx: IRequestContext) => Promise<HandlerResult | undefined> {
+  const { fs, assetsDir, logger } = options;
+  const cacheControl = options.cacheControl ?? CACHE_CONTROL_MUST_REVALIDATE;
+  return createStaticFileRoute({
+    fs,
+    logger,
+    missing: () => undefined,
+    notFound: (ctx) => ctx.response.status(404).send(),
+    malformed: (ctx) => ctx.response.status(400).send(new TextEncoder().encode('Bad Request')),
+    create: (filesystem, respond, containsPath) => {
+      const { resolve, contains } = createContainedResolver(filesystem, assetsDir, containsPath);
+      return async (ctx, decodedPath) => {
+        // The bare root is not a file; let SSR render whatever it maps to.
+        if (decodedPath === '' || decodedPath === '/') return undefined;
+        // Strip the single leading slash so the remainder is root-relative.
+        // isLexicallyContained rejects absolute paths outright.
+        const file = await resolve(decodedPath.slice(1));
+        if (file === undefined) return undefined;
+        return respond(ctx, {
+          path: file.path,
+          stat: file.stat,
+          requestPath: decodedPath,
+          cacheControl,
+          contains,
+        });
+      };
+    },
+  });
 }

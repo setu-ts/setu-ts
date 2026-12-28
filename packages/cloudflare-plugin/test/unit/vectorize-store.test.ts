@@ -107,7 +107,7 @@ async function opened(index = fakeIndex()) {
 describe('VectorizeVectorStore', () => {
   it('refuses a binding missing a method, and calls before open()', async () => {
     expect(() => new VectorizeVectorStore({ index: {} as never })).toThrow('missing describe');
-    expect(() => new VectorizeVectorStore(undefined as never)).toThrow('missing index');
+    expect(() => new VectorizeVectorStore(undefined as never)).toThrow("'options'");
     const unopened = new VectorizeVectorStore({ index: fakeIndex() });
     await expect(unopened.query(spec, 't', { vector: [1, 0], topK: 1 })).rejects.toThrow(
       'ensureCollection() must run',

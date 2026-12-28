@@ -280,4 +280,55 @@ describe('environment defaults', () => {
     // The refused delete of the first key does not stop the rollback of the second.
     expect(backing).toEqual({ SETU_ROLLBACK_FIRST: 'one' });
   });
+
+  it('puts a blank value back when a later default cannot be written', async () => {
+    const backing: Record<string, string | undefined> = { SETU_BLANK: ' ' };
+    const env = new Proxy(backing, {
+      set: (target, key, value: string) =>
+        key !== 'SETU_REFUSED' && Reflect.set(target, key, value),
+    });
+    const app = createApplication({
+      plugins: [
+        runtimePlugin(env),
+        declaringPlugin('SETU_BLANK', { required: true, default: 'one' }, undefined, 'first'),
+        declaringPlugin('SETU_REFUSED', { default: 'two' }, undefined, 'second'),
+      ],
+    });
+    await expect(app.start()).rejects.toThrow(/Could not write default.*SETU_REFUSED/);
+    expect(backing).toEqual({ SETU_BLANK: ' ' });
+  });
+
+  it('takes earlier defaults back when a later variable cannot be read', async () => {
+    const backing: Record<string, string | undefined> = {};
+    const env = new Proxy(backing, {
+      get: (target, key) => {
+        if (key === 'SETU_UNREADABLE' && 'SETU_EARLIER' in target) throw new Error('unreadable');
+        return Reflect.get(target, key) as string | undefined;
+      },
+    });
+    const app = createApplication({
+      plugins: [
+        runtimePlugin(env),
+        declaringPlugin('SETU_EARLIER', { default: 'one' }, undefined, 'first'),
+        declaringPlugin('SETU_UNREADABLE', { default: 'two' }, undefined, 'second'),
+      ],
+    });
+    await expect(app.start()).rejects.toThrow(/Could not write default.*SETU_UNREADABLE/);
+    expect(backing).toEqual({});
+  });
+
+  it('checks a variable named like an object member', async () => {
+    const spec = JSON.parse('{"__proto__":{"required":true}}') as Record<string, EnvVarSpec>;
+    const app = createApplication({
+      plugins: [
+        runtimePlugin(Object.create(null) as Record<string, string>),
+        {
+          name: 'declaring-plugin',
+          version: '1.0.0',
+          register: (ctx) => ctx.environment.validate(spec),
+        },
+      ],
+    });
+    await expect(app.start()).rejects.toThrow("'__proto__' is missing");
+  });
 });

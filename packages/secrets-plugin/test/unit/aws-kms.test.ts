@@ -1,3 +1,5 @@
+import { SecretNotFoundError } from '@setu-ts/common';
+import { SecretsService } from '../../src/index.ts';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -66,7 +68,7 @@ describe('adaptAwsModule', () => {
     const facade = adaptAwsModule(fakeAwsModule(store), { region: 'us-east-1' });
 
     expect(await facade.getSecretValue('database/password')).toBe('s3cret');
-    expect(await facade.getSecretValue('absent')).toBeNull();
+    await expect(facade.getSecretValue('absent')).rejects.toThrow('must return');
 
     await facade.putSecretValue('api/key', 'new');
     expect(store.get('api/key')).toBe('new');
@@ -141,4 +143,27 @@ describe('AwsKmsProvider', () => {
       expect(error).toBeInstanceOf(Error);
     }
   });
+});
+
+it('reports only the backend missing answer as SecretNotFoundError at the service', async () => {
+  async function service(error?: Error) {
+    const client = adaptAwsModule(fakeAwsModule(new Map([['present', 'value']]), error), {});
+    const provider = new AwsKmsProvider({ client });
+    await provider.connect();
+    return new SecretsService(provider, { cacheTtlSeconds: 0 });
+  }
+  const present = await service();
+  await expect(present.get('present')).resolves.toBe('value');
+  await expect(present.get('malformed')).rejects.not.toBeInstanceOf(SecretNotFoundError);
+
+  const missing = await service(
+    Object.assign(new Error('missing'), { name: 'ResourceNotFoundException' }),
+  );
+  await expect(missing.get('absent')).rejects.toBeInstanceOf(SecretNotFoundError);
+  await expect(missing.has('absent')).resolves.toBe(false);
+
+  const error = Object.assign(new Error('denied'), { statusCode: 403 });
+  const denied = await service(error);
+  await expect(denied.get('absent')).rejects.toMatchObject({ cause: error });
+  await expect(denied.has('absent')).rejects.toMatchObject({ cause: error });
 });

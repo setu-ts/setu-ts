@@ -45,3 +45,7 @@ describe('chunkBatch (R6)', () => {
     }
   });
 });
+
+it('refuses text given as the items list', () => {
+  expect(() => chunkBatch('items' as unknown as readonly string[], 3)).toThrow(/'items'.*list/);
+});

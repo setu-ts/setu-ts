@@ -12,6 +12,7 @@
  * @module
  */
 import {
+  optionChecks,
   VectorCollectionMismatchError,
   VectorFilterError,
   VectorOperationUnsupportedError,
@@ -132,8 +133,9 @@ export class VectorizeVectorStore implements IVectorStoreAdapter {
    * @throws {TypeError} When the binding lacks a method the adapter calls
    */
   constructor(options: VectorizeVectorStoreOptions) {
-    const index = (options as { index?: unknown } | undefined)?.index as
-      Record<string, unknown> | undefined;
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.required.object('options', options);
+    const index = config.index as unknown as Record<string, unknown> | undefined;
     const missing =
       index === null || typeof index !== 'object'
         ? ['index']
@@ -145,8 +147,8 @@ export class VectorizeVectorStore implements IVectorStoreAdapter {
         `VectorizeVectorStore: index must be a Vectorize binding (missing ${missing.join(', ')}).`,
       );
     }
-    this.#index = options.index;
-    this.#onClose = options.onClose;
+    this.#index = config.index;
+    this.#onClose = checks.func('onClose', config.onClose)?.bind(config);
   }
 
   /** @inheritdoc */

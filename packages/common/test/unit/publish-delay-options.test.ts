@@ -3,6 +3,7 @@ import type { BatchSubscribeOptions } from '../../src/index.ts';
 import {
   DEFAULT_BATCH_MAX_SIZE,
   DEFAULT_BATCH_MAX_WAIT_MS,
+  describeValueKind,
   parseBatchSubscribeOptions,
   parsePublishOptions,
   publishHeaderNameProblem,
@@ -35,7 +36,8 @@ describe('parsePublishOptions — delayMs', () => {
     it(`refuses a ${label} delay with the documented RangeError`, () => {
       expect(() => parsePublishOptions({ delayMs: value as number })).toThrow(
         new RangeError(
-          `publish options delayMs must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}`,
+          `publish options delayMs must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}; ` +
+            `received ${describeValueKind(value)}`,
         ),
       );
     });

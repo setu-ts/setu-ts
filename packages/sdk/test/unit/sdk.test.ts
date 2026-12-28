@@ -212,7 +212,7 @@ describe('createClient', () => {
         baseUrl: 'https://api.example.com',
         rateLimit: { maxRequests: 0, windowMs: 10_000 },
       }),
-    ).toThrow('rateLimit.maxRequests must be >= 1');
+    ).toThrow(/rateLimit\.maxRequests.*at least 1/);
   });
 
   it('throws when rateLimit.windowMs <= 0', () => {
@@ -221,7 +221,7 @@ describe('createClient', () => {
         baseUrl: 'https://api.example.com',
         rateLimit: { maxRequests: 5, windowMs: 0 },
       }),
-    ).toThrow('rateLimit.windowMs must be > 0');
+    ).toThrow(/rateLimit\.windowMs.*at least 1/);
   });
 
   it('accepts valid retry policy', () => {

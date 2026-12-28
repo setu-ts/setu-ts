@@ -1,5 +1,6 @@
 /** Wire-only timestamps and opt-in frame age filtering. @module */
 import type { IRealtimeHandlerErrorReporter, RealtimeFrame } from '@setu-ts/common';
+import { resolveMaxFrameAgeMs } from '../options.ts';
 
 /** Existing handler reporter with an optional transport diagnostic sink. @since 0.14.1 */
 export type BackplaneReporter = IRealtimeHandlerErrorReporter & {
@@ -31,11 +32,7 @@ export class FrameAge {
    * @since 0.14.0
    */
   constructor(max: number, now?: () => number, warn?: (message: string) => void) {
-    if (!Number.isFinite(max) || max < 0 || max > 2147483647)
-      throw new RangeError(
-        'realtime-backplane maxFrameAgeMs must be a number from 0 to 2147483647',
-      );
-    this.#max = max;
+    this.#max = resolveMaxFrameAgeMs(max);
     this.#now = now;
     this.#warn = warn;
     if (max > 0 && now === undefined)

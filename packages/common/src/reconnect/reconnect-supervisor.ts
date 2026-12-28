@@ -32,8 +32,14 @@
  *
  * @since 0.10.0
  */
+import { callbackAnswers, observeCallback, optionChecks } from '../checks.ts';
 import type { IRuntimeServices, TimerHandle } from '../runtime.ts';
 import { retryDelayFor } from '../services/retry-delay.ts';
+
+const checks = optionChecks('common');
+const BACKOFF_RANGE = { min: Number.MIN_VALUE, max: 2_147_483_647 };
+// The largest representable number less than 1.
+const MAX_RANDOM_DRAW = 1 - Number.EPSILON / 2;
 
 /**
  * Supervisor mode.
@@ -79,8 +85,8 @@ export interface ReconnectSupervisorOptions {
    */
   readonly attachRecoveryListener?: (onRecovered: () => void) => () => void;
   /**
-   * Called once per outage, when the first fault is seen. What it throws is
-   * ignored.
+   * Called once per outage, when the first fault is seen. What it throws,
+   * or a promise it returns rejects with, is ignored.
    *
    * @returns Nothing
    * @since 0.15.0
@@ -89,7 +95,7 @@ export interface ReconnectSupervisorOptions {
   /**
    * Called once per outage, when recovery is complete: in drive mode after
    * {@linkcode replay}. Never called after {@linkcode ReconnectSupervisor.stop}.
-   * What it throws is ignored.
+   * What it throws, or a promise it returns rejects with, is ignored.
    *
    * @returns Nothing
    * @since 0.15.0
@@ -122,10 +128,16 @@ export function fullJitterDelay(
   maxMs: number,
   random: () => number = Math.random,
 ): number {
+  const index = checks.required.number('attempt', attempt, { min: 0, integer: true });
+  const delay = checks.required.number('initialMs', initialMs, BACKOFF_RANGE);
+  const maxDelay = checks.required.number('maxMs', maxMs, BACKOFF_RANGE);
+  const draw = checks.required.func('random', random);
+  const answer = callbackAnswers('common', 'random').sync(draw());
+  const value = checks.required.number('random result', answer, { min: 0, max: MAX_RANDOM_DRAW });
   return retryDelayFor(
-    { delay: initialMs, backoff: 'exponential', jitter: 'full', maxDelay: maxMs },
-    attempt + 1,
-    random,
+    { delay, backoff: 'exponential', jitter: 'full', maxDelay },
+    index + 1,
+    () => value,
   );
 }
 
@@ -143,18 +155,29 @@ export class ReconnectSupervisor {
   #stopping = false;
   #pending: TimerHandle | null = null;
   #disposers: Array<() => void> = [];
-  #options: ReconnectSupervisorOptions;
+  readonly #options: ReconnectSupervisorOptions;
+  readonly #mode: ReconnectSupervisorOptions['mode'];
+  readonly #initialMs: number;
+  readonly #maxMs: number;
 
   /**
    * Creates a supervisor.
    *
    * @param options - Mode, callbacks, timer surface and backoff windows
    * @throws {Error} When `mode` is `'drive'` but `reconnect`/`replay` are missing
+   * @throws {TypeError} When `mode`, a backoff window, `onLost` or `onRestored` has the wrong type
+   * @throws {RangeError} When a backoff window is not above 0 and at most 2147483647
    */
   constructor(options: ReconnectSupervisorOptions) {
-    if (options.mode === 'drive' && (!options.reconnect || !options.replay)) {
+    this.#mode = checks.required.oneOf('mode', options.mode, ['drive', 'observe']);
+    this.#initialMs = checks.number('initialMs', options.initialMs, BACKOFF_RANGE) ?? 500;
+    this.#maxMs = checks.number('maxMs', options.maxMs, BACKOFF_RANGE) ?? 30_000;
+    if (this.#mode === 'drive' && (!options.reconnect || !options.replay)) {
       throw new Error('ReconnectSupervisor drive mode requires reconnect and replay');
     }
+    checks.func('onLost', options.onLost);
+    checks.func('onRestored', options.onRestored);
+    // Kept as it is, so that callbacks declared on a class are found.
     this.#options = options;
   }
 
@@ -200,8 +223,8 @@ export class ReconnectSupervisor {
       return;
     }
     this.#faulted = true;
-    this.#notify(this.#options.onLost);
-    if (this.#options.mode === 'drive') {
+    this.#notify('onLost');
+    if (this.#mode === 'drive') {
       this.#scheduleAttempt(0);
     }
   }
@@ -218,7 +241,7 @@ export class ReconnectSupervisor {
     const wasFaulted = this.#faulted;
     this.#faulted = false;
     this.#cancelPending();
-    if (wasFaulted) this.#notify(this.#options.onRestored);
+    if (wasFaulted) this.#notify('onRestored');
   }
 
   /**
@@ -233,13 +256,12 @@ export class ReconnectSupervisor {
     this.#detachListeners();
   }
 
-  /** Runs one owner callback; what it throws changes nothing. */
-  #notify(callback: (() => void) | undefined): void {
-    try {
-      callback?.();
-    } catch {
-      // The connection's state does not depend on who is told about it.
-    }
+  /** Runs one owner callback. What it throws or rejects with changes nothing. */
+  #notify(name: 'onLost' | 'onRestored'): void {
+    observeCallback(
+      () => this.#options[name]?.(),
+      () => undefined,
+    );
   }
 
   #attachListeners(): void {
@@ -253,7 +275,11 @@ export class ReconnectSupervisor {
 
   #detachListeners(): void {
     for (const dispose of this.#disposers) {
-      dispose();
+      const result = dispose();
+      observeCallback(
+        () => result,
+        () => undefined,
+      );
     }
     this.#disposers = [];
   }
@@ -271,8 +297,8 @@ export class ReconnectSupervisor {
     // it without cancelling would leak the previous timer and fire two
     // attempts.
     this.#cancelPending();
-    const initialMs = this.#options.initialMs ?? 500;
-    const maxMs = this.#options.maxMs ?? 30_000;
+    const initialMs = this.#initialMs;
+    const maxMs = this.#maxMs;
     const delay = fullJitterDelay(attempt, initialMs, maxMs);
     this.#pending = this.#options.runtime.setTimeout(() => {
       this.#pending = null;
@@ -305,7 +331,7 @@ export class ReconnectSupervisor {
       this.#attempting = false;
       this.#faulted = false;
       this.#reattachListeners();
-      this.#notify(this.#options.onRestored);
+      this.#notify('onRestored');
     } catch {
       this.#attempting = false;
       // Failure: retry with backoff. Unbounded — a long outage must still

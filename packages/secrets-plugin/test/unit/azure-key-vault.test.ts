@@ -1,3 +1,5 @@
+import { SecretNotFoundError } from '@setu-ts/common';
+import { SecretsService } from '../../src/index.ts';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -68,7 +70,7 @@ describe('adaptAzureModule', () => {
       vaultUrl: 'https://x.vault.azure.net',
     });
     expect(await facade.getSecret('db-password')).toBe('v');
-    expect(await facade.getSecret('absent')).toBeNull();
+    await expect(facade.getSecret('absent')).rejects.toThrow('must return');
 
     await facade.setSecret('db-password', 'v2');
     expect(store.get('db-password')).toBe('v2');
@@ -131,4 +133,27 @@ describe('AzureKeyVaultProvider', () => {
       expect(error).toBeInstanceOf(Error);
     }
   });
+});
+
+it('reports only the backend missing answer as SecretNotFoundError at the service', async () => {
+  async function service(error?: unknown) {
+    const client = adaptAzureModule(fakeAzureModule(new Map([['present', 'value']]), error), {
+      vaultUrl: 'https://vault.example',
+    });
+    const provider = new AzureKeyVaultProvider({ client });
+    await provider.connect();
+    return new SecretsService(provider, { cacheTtlSeconds: 0 });
+  }
+  const present = await service();
+  await expect(present.get('present')).resolves.toBe('value');
+  await expect(present.get('malformed')).rejects.not.toBeInstanceOf(SecretNotFoundError);
+
+  const missing = await service({ statusCode: 404 });
+  await expect(missing.get('absent')).rejects.toBeInstanceOf(SecretNotFoundError);
+  await expect(missing.has('absent')).resolves.toBe(false);
+
+  const error = Object.assign(new Error('denied'), { statusCode: 403 });
+  const denied = await service(error);
+  await expect(denied.get('absent')).rejects.toMatchObject({ cause: error });
+  await expect(denied.has('absent')).rejects.toMatchObject({ cause: error });
 });

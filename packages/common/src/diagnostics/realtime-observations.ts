@@ -16,6 +16,7 @@
  * @module
  * @since 0.8.0
  */
+import { optionChecks } from '../checks.ts';
 import { hasForbiddenAliasCharacter } from './alias.ts';
 
 import type {
@@ -271,7 +272,7 @@ function unreadGauges(
 class RealtimeObservationCollector implements IRealtimeObservationCollector {
   readonly #kind: RealtimeSourceKind;
   readonly #alias: string | null;
-  readonly #clock: () => number;
+  #clock: (() => number) | undefined;
   readonly #admitted: ReadonlySet<RealtimeObservationOperation>;
   readonly #records = new Map<RealtimeObservationOperation, MutableRecord>();
   #gauges: (() => RealtimeGaugeReading) | undefined;
@@ -281,12 +282,12 @@ class RealtimeObservationCollector implements IRealtimeObservationCollector {
     snapshot: (): RealtimeDiagnosticsSnapshot => this.snapshot(),
   });
 
-  constructor(init: RealtimeObservationCollectorInit) {
-    this.#kind = init.kind;
+  constructor(init: RealtimeObservationCollectorInit, kind: RealtimeSourceKind) {
+    this.#kind = kind;
     this.#alias = init.alias;
-    this.#clock = init.clock;
-    this.#admitted = new Set(KIND_OPERATIONS[init.kind]);
-    this.#gauges = init.kind === 'backplane' ? undefined : init.gauges;
+    this.#clock = init.clock.bind(init);
+    this.#admitted = new Set(KIND_OPERATIONS[kind]);
+    this.#gauges = kind === 'backplane' ? undefined : init.gauges?.bind(init);
   }
 
   get enabled(): boolean {
@@ -347,7 +348,7 @@ class RealtimeObservationCollector implements IRealtimeObservationCollector {
   /** Reads the clock once; a failure latches `collection-failed`. */
   #read(): number | null {
     try {
-      const now = this.#clock();
+      const now = this.#clock?.();
       if (typeof now !== 'number' || !Number.isFinite(now)) {
         this.#fail();
         return null;
@@ -395,16 +396,18 @@ class RealtimeObservationCollector implements IRealtimeObservationCollector {
     record.lastAt = Math.max(record.lastAt, now);
   }
 
-  /** Latches `collection-failed`, discarding every record and the gauge reader. */
+  /** Latches `collection-failed`, discarding every record, the clock and the gauge reader. */
   #fail(): void {
     this.#failed = true;
     this.#records.clear();
+    this.#clock = undefined;
     this.#gauges = undefined;
   }
 
   close(): void {
     this.#closed = true;
     this.#records.clear();
+    this.#clock = undefined;
     this.#gauges = undefined;
   }
 
@@ -543,8 +546,13 @@ class RealtimeObservationCollector implements IRealtimeObservationCollector {
 export function createRealtimeObservationCollector(
   init: RealtimeObservationCollectorInit,
 ): IRealtimeObservationCollector {
-  if (init.alias !== null && init.kind !== 'backplane' && typeof init.gauges !== 'function') {
+  const kind = optionChecks('common').required.oneOf('kind', init.kind, [
+    'websocket',
+    'sse',
+    'backplane',
+  ]);
+  if (init.alias !== null && kind !== 'backplane' && typeof init.gauges !== 'function') {
     throw new TypeError(REALTIME_DIAGNOSTICS_ERRORS.gauges);
   }
-  return new RealtimeObservationCollector(init);
+  return new RealtimeObservationCollector(init, kind);
 }

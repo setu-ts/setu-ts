@@ -78,6 +78,9 @@ export interface DiscoveryProvider {
    * `info`) and counts the rejection as unreachable. The Kubernetes provider
    * (since 0.13.0) and the DNS provider (since 0.14.0) reject this way.
    *
+   * Only an awaited answer of exactly `true` counts as reachable; any other
+   * answer is reported as unreachable, as `false` is.
+   *
    * @returns `true` when the backend is reachable
    * @since 0.2.0
    */

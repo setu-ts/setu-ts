@@ -164,6 +164,7 @@ function base64OfBytes(bytes: Uint8Array): string {
  * so the constructor cannot bypass any of the three either.
  */
 export class AuditService implements IAuditLogger {
+  private readonly integrity: AuditIntegrityOptions | undefined;
   /**
    * @param storage - The audit sink every record is appended to
    * @param runtime - Runtime services (`uuid`, `now`, `subtle`)
@@ -179,15 +180,9 @@ export class AuditService implements IAuditLogger {
     private readonly storage: IAuditStorage,
     private readonly runtime: IRuntimeServices,
     private readonly redaction?: IRedactionService | undefined,
-    private readonly integrity?: AuditIntegrityOptions | undefined,
+    integrity?: AuditIntegrityOptions | undefined,
   ) {
-    if (integrity !== undefined) {
-      // The same ONE validation the AuditPlugin factory
-      // runs — at least one key, every key the declared shape and the 32-byte
-      // minimum, and `current` naming a configured key — so the constructor
-      // cannot bypass any of the three.
-      validateIntegrityOptions(integrity);
-    }
+    this.integrity = integrity === undefined ? undefined : validateIntegrityOptions(integrity);
   }
 
   /**

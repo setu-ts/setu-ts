@@ -45,8 +45,9 @@ app.register(MetricsPlugin({
 - `excludePaths` replaces the default health/live/ready exclusions rather than extending them.
 - `counter`, `gauge`, `histogram` and `summary` return the existing instrument for a repeated name;
   requesting another type under that name throws. `get` returns `undefined` when absent.
-- Counters default to incrementing by one and reject negative increments. Record value first,
-  optional labels second; when labels are declared, supplied names must match that set.
+- Counters default to incrementing by one and reject negative increments. Recorded values are finite
+  numbers. Record value first, optional labels second; when labels are declared, supplied names must
+  match that set.
 - `customMetrics` registers before recording. Give OpenMetrics families and counter _total samples
   distinct names.
 

@@ -1,8 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { abortReasonOf, linkAbort, throwIfAborted } from '../../src/patterns/abort.ts';
+import {
+  abortReasonOf,
+  linkAbort,
+  throwIfAborted,
+  untilAborted,
+} from '../../src/patterns/abort.ts';
 import { TimeoutError } from '../../src/errors.ts';
 
 describe('abortReasonOf', () => {
+  it('ends a wait when the reason cannot be turned into text', async () => {
+    const controller = new AbortController();
+    const waiting = untilAborted(new Promise<never>(() => {}), controller.signal);
+    controller.abort(Object.create(null));
+    await expect(waiting).rejects.toMatchObject({
+      name: 'AbortError',
+      message: 'The operation was aborted',
+    });
+  });
+
   it('returns an Error reason untouched, preserving its identity', () => {
     const reason = new TimeoutError();
     const controller = new AbortController();

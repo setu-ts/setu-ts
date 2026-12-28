@@ -19,8 +19,9 @@ import type {
   RegistryFactory,
   RouteHandler,
 } from '@setu-ts/common';
-import { CAPABILITIES, resolveRegistryEntry } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind, resolveRegistryEntry } from '@setu-ts/common';
 import type { HealthIndicatorEntry, HealthPluginOptions } from '../interfaces/index.ts';
+import { checks } from '../options.ts';
 import {
   COLLECTOR_ERRORS,
   compileHealthDiagnosticsPolicy,
@@ -66,11 +67,42 @@ function createDisabledHealthSource(): IHealthDiagnosticsSource {
 }
 
 /**
+ * Checks one indicator: a declared instance of `indicators`, or the one its
+ * factory returned.
+ *
+ * @param indicator - The indicator
+ * @param index - Its index in the declared list
+ * @returns The same indicator
+ * @throws {TypeError} When the indicator has no `check` method
+ */
+function checkedIndicator(indicator: IHealthIndicator, index: number): IHealthIndicator {
+  // A function that carries a `check` method works and stays accepted.
+  if (typeof indicator !== 'function') {
+    checks.required.object(`indicators[${index}]`, indicator);
+  }
+  checks.required.func(`indicators[${index}].check`, indicator.check);
+  return indicator;
+}
+
+function checkedIndicatorEntry(entry: unknown, index: number): HealthIndicatorEntry {
+  if (typeof entry === 'function') {
+    return checks.required.func(`indicators[${index}]`, entry as RegistryFactory<IHealthIndicator>);
+  }
+  return checkedIndicator(entry as IHealthIndicator, index);
+}
+
+/**
  * Creates a health plugin.
  *
  * @param options - Plugin configuration options
  * @returns A plugin that registers an `IHealthService` under `'health'`
- * @throws {TypeError} If details is not a boolean or readiness membership is invalid
+ * @throws {TypeError} If the options or `endpoints` are not an object, an
+ *   endpoint is not a path, `details` is not a boolean, readiness membership
+ *   is invalid, or `indicators` is not a list or declares an entry that is no
+ *   object with a `check` function
+ * @throws {Error} If `indicatorTimeoutMs` is not a positive number of at most
+ *   2147483647
+ * @throws {RangeError} If `diagnostics` is invalid
  *
  * @example
  * ```typescript
@@ -99,27 +131,59 @@ function createDisabledHealthSource(): IHealthDiagnosticsSource {
  * @since 0.2.0
  */
 export function HealthPlugin(options?: HealthPluginOptions): IPlugin {
-  const readiness = compileReadiness(options?.readiness);
-  if (options?.details !== undefined && typeof options.details !== 'boolean') {
-    throw new TypeError('HealthPlugin details must be a boolean.');
+  const supplied = checks.object('options', options);
+  const readiness = compileReadiness(supplied?.readiness);
+  if (supplied?.details !== undefined && typeof supplied.details !== 'boolean') {
+    throw new TypeError(
+      `HealthPlugin details must be a boolean; received ${describeValueKind(supplied.details)}.`,
+    );
   }
-  const details = options?.details ?? false;
-  const endpoints = options?.endpoints ?? {
-    health: '/health',
-    live: '/live',
-    ready: '/ready',
+  const details = supplied?.details ?? false;
+  const suppliedEndpoints = checks.object('endpoints', supplied?.endpoints);
+  const endpoints: {
+    health?: string | undefined;
+    live?: string | undefined;
+    ready?: string | undefined;
+  } = {
+    health:
+      suppliedEndpoints === undefined || !('health' in suppliedEndpoints)
+        ? '/health'
+        : checks.path('endpoints.health', suppliedEndpoints.health),
+    live:
+      suppliedEndpoints === undefined || !('live' in suppliedEndpoints)
+        ? '/live'
+        : checks.path('endpoints.live', suppliedEndpoints.live),
+    ready:
+      suppliedEndpoints === undefined || !('ready' in suppliedEndpoints)
+        ? '/ready'
+        : checks.path('endpoints.ready', suppliedEndpoints.ready),
   };
-  const indicators: readonly HealthIndicatorEntry[] = options?.indicators ?? [];
+  const indicators: HealthIndicatorEntry[] = [];
+  if (supplied?.indicators !== undefined) {
+    if (!Array.isArray(supplied.indicators)) {
+      throw new TypeError(
+        `health-plugin: 'indicators' must be a list of functions or indicator objects; received ${describeValueKind(supplied.indicators)}. For one entry, use [value].`,
+      );
+    }
+    for (let index = 0; index < supplied.indicators.length; index++) {
+      const entry: unknown = Object.hasOwn(supplied.indicators, index)
+        ? supplied.indicators[index]
+        : undefined;
+      indicators.push(checkedIndicatorEntry(entry, index));
+    }
+  }
   // Validated at CONSTRUCTION, not register: a bad deadline is a
   // configuration error the caller can fix before any plugin runs, and the
   // failure names the option (M90b).
-  const indicatorTimeoutMs = resolveIndicatorTimeout(options?.indicatorTimeoutMs);
+  const indicatorTimeoutMs = resolveIndicatorTimeout(supplied?.indicatorTimeoutMs);
   // The health-observation policy (M98d) is validated at CONSTRUCTION for the
   // same reason: an invalid option — including `enabled: false` from a
   // caller the literal type cannot reach — refuses before any application
   // exists, with a fixed, value-free message.
   const diagnosticsPolicy =
-    options?.diagnostics === undefined ? null : compileHealthDiagnosticsPolicy(options.diagnostics);
+    supplied?.diagnostics === undefined
+      ? null
+      : compileHealthDiagnosticsPolicy(supplied.diagnostics);
 
   // Split the two arms once, at plugin construction, so `register` and the
   // `onInit` hook each read a single list. Instances keep their pre-factory
@@ -231,10 +295,15 @@ export function HealthPlugin(options?: HealthPluginOptions): IPlugin {
       // A factory that throws rejects start(), naming the option and entry.
       ctx.lifecycle.onInit(() => {
         for (const slot of factories) {
-          const indicator = resolveRegistryEntry(
-            slot.entry,
-            ctx.services,
-            `HealthPlugin({ indicators })[${slot.index}]`,
+          // The factory's result is checked right after it is resolved, so a
+          // result that can never report still stops the start.
+          const indicator = checkedIndicator(
+            resolveRegistryEntry(
+              slot.entry,
+              ctx.services,
+              `HealthPlugin({ indicators })[${slot.index}]`,
+            ),
+            slot.index,
           );
           registerIndicator(indicator);
         }
@@ -278,7 +347,11 @@ export function HealthPlugin(options?: HealthPluginOptions): IPlugin {
 function registerHealthEndpoints(
   ctx: IPluginContext,
   service: HealthService,
-  endpoints: { health?: string; live?: string; ready?: string },
+  endpoints: {
+    health?: string | undefined;
+    live?: string | undefined;
+    ready?: string | undefined;
+  },
   details: boolean,
 ): void {
   // Register /health endpoint

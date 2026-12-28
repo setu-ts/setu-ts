@@ -1,3 +1,4 @@
+import { DuplicateProcessorError } from '@setu-ts/common';
 import type {
   AddJobOptions,
   IJob,
@@ -8,6 +9,7 @@ import type {
   JsonValue,
   ProcessOptions,
   RecurringOptions,
+  RecurringSchedule,
 } from '@setu-ts/common';
 import { assertRecorded } from './assert-recorded.ts';
 
@@ -134,6 +136,10 @@ function snapshotProgress(progress: JobProgress): JobProgress {
     if (Number.isFinite(progress) && progress >= 0 && progress <= 100) return progress;
     throw new RangeError('queue job progress must be a number from 0 to 100');
   }
+  // `null` and `undefined` have no prototype to read.
+  if (progress === null || progress === undefined) {
+    throw new RangeError('queue job progress must be a number from 0 to 100 or a JSON object');
+  }
   const prototype: unknown = Object.getPrototypeOf(progress);
   if (prototype !== Object.prototype && prototype !== null) {
     throw new RangeError('queue job progress must be a JSON object');
@@ -141,7 +147,12 @@ function snapshotProgress(progress: JobProgress): JobProgress {
   try {
     const json = JSON.stringify(progress);
     if (new TextEncoder().encode(json).length <= 4096) {
-      return JSON.parse(json) as JobProgress;
+      const read = JSON.parse(json) as unknown;
+      // A `toJSON` can turn the object into another kind of value.
+      if (typeof read === 'number' && read >= 0 && read <= 100) return read;
+      if (typeof read === 'object' && read !== null && !Array.isArray(read)) {
+        return read as JobProgress;
+      }
     }
   } catch {
     // Encoding can fail on a cyclic object.
@@ -157,6 +168,7 @@ function snapshotProgress(progress: JobProgress): JobProgress {
  *
  * Delay, retry, concurrency, timeoutMs, priority, limiter, cron scheduling,
  * and record retention are not simulated. The job signal stays unaborted.
+ * A schedule's next time is the recording clock when its cron is set.
  * Options are recorded as given, without the real queue's checks. Each entry
  * holds a top-level copy of an array or plain-object payload; other payloads
  * are recorded as they are. A processor receives the payload as added.
@@ -166,6 +178,9 @@ function snapshotProgress(progress: JobProgress): JobProgress {
 export function fakeQueue(now: () => number = () => 0): FakeQueue {
   const jobs = new Map<string, RecordedJob>();
   const processors = new Map<string, Registration>();
+  const schedules = new Map<string, RecurringSchedule>();
+  const implicit = new Map<string, string>();
+  const scheduleJobs = new Map<string, string>();
   let nextId = 0;
 
   function recordAdd(entry: FakeQueueEntry): void {
@@ -239,18 +254,58 @@ export function fakeQueue(now: () => number = () => 0): FakeQueue {
       });
       return Promise.resolve(id);
     },
-    addRecurring(name, data, options) {
+    // eslint-disable-next-line require-await -- Recording changes are synchronous.
+    async addRecurring(name, data, options) {
+      const id = options.id ?? name;
+      if (options.id === undefined) {
+        let raw: string;
+        try {
+          raw = JSON.stringify({ cron: options.cron, data });
+        } catch {
+          throw new TypeError('queue-plugin: data must be a value JSON can write');
+        }
+        const previous = implicit.get(id);
+        if (previous !== undefined && previous !== raw) {
+          throw new Error(
+            `queue-plugin: addRecurring was already called for job ${JSON.stringify(name)} with another cron ` +
+              'or other data. Give each schedule its own id, or call removeRecurring first.',
+          );
+        }
+        implicit.set(id, raw);
+      }
+      const previous = schedules.get(id);
+      schedules.set(id, {
+        id,
+        name,
+        cron: options.cron,
+        nextRunAt: previous?.cron === options.cron ? previous.nextRunAt : new Date(now()),
+      });
+      const jobId = String(++nextId);
+      scheduleJobs.set(id, jobId);
       recordAdd({
         kind: 'recurring',
-        id: String(++nextId),
+        id: jobId,
         name,
         data,
         options: { ...options },
       });
-      return Promise.resolve();
+    },
+    removeRecurring(id) {
+      implicit.delete(id);
+      scheduleJobs.delete(id);
+      return Promise.resolve(schedules.delete(id));
+    },
+    listRecurring() {
+      return Promise.resolve(
+        [...schedules.keys()].sort().map((id) => {
+          const schedule = schedules.get(id)!;
+          return { ...schedule, nextRunAt: new Date(schedule.nextRunAt.getTime()) };
+        }),
+      );
     },
     process<T>(name: string, processor: JobProcessor<T>, options?: ProcessOptions) {
       // The caller binds the payload type to the job name, as in IQueue.process.
+      if (processors.has(name)) throw new DuplicateProcessorError(name);
       processors.set(name, { processor: processor as JobProcessor, options });
     },
     getJob(name, id) {
@@ -261,6 +316,11 @@ export function fakeQueue(now: () => number = () => 0): FakeQueue {
       for (const id of [...jobs.keys()]) {
         const stored = jobs.get(id);
         if (stored?.record.state !== 'waiting') continue;
+        if (
+          stored.entry.kind === 'recurring' &&
+          scheduleJobs.get(stored.entry.options.id ?? stored.entry.name) !== id
+        )
+          continue;
         const registration = processors.get(stored.entry.name);
         if (registration !== undefined) await run(registration, stored);
       }
@@ -276,6 +336,9 @@ export function fakeQueue(now: () => number = () => 0): FakeQueue {
     },
     clear() {
       jobs.clear();
+      schedules.clear();
+      implicit.clear();
+      scheduleJobs.clear();
     },
   };
 }

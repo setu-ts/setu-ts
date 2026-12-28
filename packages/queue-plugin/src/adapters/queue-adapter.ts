@@ -7,7 +7,9 @@
  * @module
  */
 
-import type { JobStateRecord } from '@setu-ts/common';
+import type { JobStateRecord, RecurringSchedule } from '@setu-ts/common';
+import { checkJobName } from '../options.ts';
+import { cronNextMs } from '../scheduler/cron-calculator.ts';
 import type { StoredJob, StoredRecurring } from '../interfaces/index.ts';
 
 /**
@@ -36,6 +38,81 @@ export interface QueueDepths {
 export interface ReserveOptions {
   /** The name's start-rate limit, global across instances sharing the backend. */
   readonly limiter?: { readonly max: number; readonly durationMs: number };
+}
+
+/** A schedule read with its exact stored text and due score. @since 0.15.0 */
+export interface IRecurringOccurrence {
+  /** Id in the due set. @since 0.15.0 */
+  readonly id: string;
+  /** Exact text in the schedule hash, or null if missing. @since 0.15.0 */
+  readonly raw: string | null;
+  /** Due time in milliseconds. @since 0.15.0 */
+  readonly nextRunAtMs: number;
+  /** Digest of the stored bytes, from a store that compares by digest. @since 0.15.0 */
+  readonly digest?: string;
+}
+
+/** The timestamp and schedules returned by one due check. @since 0.15.0 */
+export interface IRecurringBatch {
+  /** Store's current time in milliseconds. @since 0.15.0 */
+  readonly nowMs: number;
+  /** Schedules to consider on this tick. @since 0.15.0 */
+  readonly due: readonly IRecurringOccurrence[];
+  /** Why a lost schedule could not be stored again; the due rows are still good. @since 0.15.0 */
+  readonly restoreError?: Error;
+}
+
+/** Decodes a schedule body without retaining errors from stored text. @since 0.15.0 */
+export function readRecurring(id: string, raw: string | null): StoredRecurring | null {
+  if (raw === null) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+    const body = value as Partial<StoredRecurring>;
+    if (body.id !== id || typeof body.cron !== 'string' || !Object.hasOwn(body, 'data')) {
+      return null;
+    }
+    checkJobName(body.id);
+    checkJobName(body.name);
+    return { id: body.id, name: body.name, cron: body.cron, data: body.data };
+  } catch {
+    return null;
+  }
+}
+
+/** Computes a schedule time strictly after the supplied store time. @since 0.15.0 */
+export function nextRecurringTime(cron: string, fromMs: number): number {
+  const next = cronNextMs(cron, fromMs);
+  if (!isScheduleTime(next) || next <= fromMs) {
+    throw new RangeError('queue-plugin: recurring schedule has no next run time');
+  }
+  return next;
+}
+
+/** Whether a score can be read as a schedule date. @since 0.15.0 */
+export function isScheduleTime(ms: number): boolean {
+  return Number.isSafeInteger(ms) && Math.abs(ms) <= 8_640_000_000_000_000;
+}
+
+/** Whether a schedule can run at a stored time. @since 0.15.0 */
+export function isTimeOf(cron: string, ms: number): boolean {
+  if (!isScheduleTime(ms)) return false;
+  try {
+    return nextRecurringTime(cron, ms - 1) === ms;
+  } catch {
+    return false;
+  }
+}
+
+/** Returns public schedule metadata without the stored payload. @since 0.15.0 */
+export function listRecurringRows(rows: readonly IRecurringOccurrence[]): RecurringSchedule[] {
+  return rows
+    .flatMap(({ id, raw, nextRunAtMs }) => {
+      const body = readRecurring(id, raw);
+      if (body === null || !isScheduleTime(nextRunAtMs)) return [];
+      return [{ id, name: body.name, cron: body.cron, nextRunAt: new Date(nextRunAtMs) }];
+    })
+    .sort((a, b) => (a.id < b.id ? -1 : Number(a.id > b.id)));
 }
 
 /**
@@ -196,11 +273,15 @@ export interface QueueAdapter {
    * Enqueues a job.
    *
    * @param job - The job to enqueue
+   * @param waitMs - How long from now the job waits, in whole milliseconds, 0
+   *   for none. Left out — the exported store classes can be called directly —
+   *   the store goes by `availableAtMs`. Adapters whose backend
+   *   keeps its own clock may use the wait instead of the caller's time.
    * @returns Resolves when enqueued
    * @throws {Error} If the adapter is not connected
    * @since 0.1.0
    */
-  enqueue<T>(job: StoredJob<T>): Promise<void>;
+  enqueue<T>(job: StoredJob<T>, waitMs?: number): Promise<void>;
 
   /**
    * Reserves up to `limit` due jobs. Redis scripts use server time; adapters
@@ -255,6 +336,12 @@ export interface QueueAdapter {
    * @param availableAtMs - When the job becomes available again
    * @param attempts - Updated attempt count
    * @param claimToken - Opaque claim token returned from reserve (prevents stale settlement)
+   * @param waitMs - How long from now the job waits, in whole milliseconds, 0
+   *   for none. Left out — the exported store classes can be called directly —
+   *   the store goes by `availableAtMs`. Adapters whose backend
+   *   keeps its own clock may use the wait instead of the caller's time.
+   * @param unstarted - Whether the job is given back before its processor
+   *   ran, so that a shared start-rate window does not count it
    * @returns Resolves when requeued
    * @throws {Error} If the adapter is not connected
    * @since 0.1.0
@@ -265,6 +352,8 @@ export interface QueueAdapter {
     availableAtMs: number,
     attempts: number,
     claimToken: string,
+    waitMs?: number,
+    unstarted?: boolean,
   ): Promise<void>;
 
   /**
@@ -290,34 +379,39 @@ export interface QueueAdapter {
     failureName?: string,
   ): Promise<void | 'discarded'>;
 
-  /**
-   * Stores a recurring job.
-   *
-   * @param rec - The recurring job to store
-   * @returns Resolves when stored
-   * @throws {Error} If the adapter is not connected
-   * @since 0.1.0
-   */
-  storeRecurring(rec: StoredRecurring): Promise<void>;
+  /** Whether this adapter supports recurring schedules. @since 0.15.0 */
+  readonly supportsRecurring?: boolean;
+
+  /** Writes a schedule, preserving its due time for an unchanged cron. @since 0.15.0 */
+  storeRecurring?(
+    id: string,
+    cron: string,
+    raw: string,
+    nowMs: number,
+    epoch: string,
+  ): Promise<void>;
+
+  /** Deletes one schedule by id. @since 0.15.0 */
+  removeRecurring?(id: string): Promise<boolean>;
+
+  /** Lists the active schedules. @since 0.15.0 */
+  listRecurring?(): Promise<readonly RecurringSchedule[]>;
+
+  /** Reads due schedules and checks the store's remembered registrations. @since 0.15.0 */
+  fetchRecurringDue?(
+    nowMs: number,
+    newEpoch: () => string,
+    active: () => boolean,
+  ): Promise<IRecurringBatch>;
 
   /**
-   * Fetches recurring jobs that are due.
-   *
-   * @param nowMs - Current timestamp in ms
-   * @returns The due recurring jobs
-   * @throws {Error} If the adapter is not connected
-   * @since 0.1.0
+   * Adds a job and advances its schedule if the observed text and score still
+   * match. A null job removes the due entry and keeps the stored text.
+   * @since 0.15.0
    */
-  fetchRecurringDue(nowMs: number): Promise<readonly StoredRecurring[]>;
-
-  /**
-   * Advances a recurring job's next run time.
-   *
-   * @param id - Recurring job ID
-   * @param nextRunAtMs - Next run timestamp
-   * @returns Resolves when advanced
-   * @throws {Error} If the adapter is not connected
-   * @since 0.1.0
-   */
-  advanceRecurring(id: string, nextRunAtMs: number): Promise<void>;
+  fireRecurring?(
+    occurrence: IRecurringOccurrence,
+    next: { readonly job: StoredJob; readonly nextRunAtMs: number } | null,
+    active: () => boolean,
+  ): Promise<boolean>;
 }

@@ -32,7 +32,10 @@ function runtime(): IRuntimeServices {
 describe('the b2 arm (V13-248)', () => {
   it('refuses a configuration with neither region nor endpoint, naming both', () => {
     expect(() =>
-      createProvider({ provider: 'b2', options: { bucket: 'b', accessKeyId: 'k' } }, runtime()),
+      createProvider(
+        { provider: 'b2', options: { bucket: 'b', accessKeyId: 'k', secretAccessKey: 's' } },
+        runtime(),
+      ),
     ).toThrow(/'b2' provider needs options\.region .* or options\.endpoint/);
   });
 

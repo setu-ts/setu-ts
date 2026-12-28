@@ -1,6 +1,9 @@
+import { optionChecks } from '@setu-ts/common';
 import type { IPlugin } from '@setu-ts/common';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { createApplication } from '@setu-ts/kernel';
+
+const checks = optionChecks('testing');
 
 /**
  * Hand-assembled arm of {@linkcode TestAppOptions}: the test names the plugins
@@ -154,8 +157,14 @@ export type TestAppOptions = TestAppFromPlugins | TestAppFromApp;
  * @since 0.1.0
  */
 export async function createTestApp(options?: TestAppOptions): Promise<IKernelApplication> {
-  const autoStart = options?.autoStart ?? true;
-  const app = options?.app ?? createApplication({ plugins: options?.plugins ?? [] });
+  checks.object('options', options);
+  const autoStart = checks.boolean('autoStart', options?.autoStart) ?? true;
+  const without = checks.textList('without', options?.without) ?? [];
+  const plugins = options?.plugins;
+  const app =
+    checks.object('app', options?.app) ??
+    // The kernel checks the list and each plugin in it.
+    createApplication(plugins === undefined ? {} : { plugins });
 
   if (options?.app !== undefined) {
     // De-duplicated: `unregister` removes every plugin carrying the name, so a
@@ -168,7 +177,7 @@ export async function createTestApp(options?: TestAppOptions): Promise<IKernelAp
     // application when a later name turns out to be misspelled — the throw is
     // recoverable, so a caller that catches it and reuses that composition root
     // would be handed a silently mutated one.
-    const names = new Set(options.without ?? []);
+    const names = new Set(without);
     const missing = [...names].filter((name) => !app.hasPlugin(name));
     if (missing.length > 0) {
       throw new Error(

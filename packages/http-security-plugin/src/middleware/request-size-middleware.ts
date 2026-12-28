@@ -16,9 +16,7 @@
  */
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import { respondWithError } from '@setu-ts/common';
-
-/** Default maximum body size: 1 MiB in bytes. */
-const DEFAULT_MAX_BODY_SIZE = 1_048_576;
+import { readRequestSizeOptions } from './option-values.ts';
 
 /** Options for request-size middleware. */
 export interface RequestSizeOptions {
@@ -38,24 +36,17 @@ export interface RequestSizeOptions {
  *
  * @param options - Request size configuration
  * @returns A middleware function enforcing body size limits
+ * @throws {TypeError} When `enabled` is not a boolean
+ * @throws {RangeError} When `maxBodySize` is not a non-negative integer
  */
 export function requestSizeMiddleware(options: RequestSizeOptions = {}): MiddlewareFunction {
-  const enabled = options.enabled ?? true;
+  const settings = readRequestSizeOptions(options);
 
-  if (!enabled) {
+  if (!settings.enabled) {
     return (_ctx, next) => next();
   }
 
-  const maxBodySize = options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
-  // Refused here rather than per request: `NaN` (what `Number()` yields for an
-  // unset environment variable) makes every comparison false and `Infinity`
-  // admits everything, so either would silently disable the bound.
-  if (!Number.isSafeInteger(maxBodySize) || maxBodySize < 0) {
-    throw new RangeError(
-      `requestSizeMiddleware: maxBodySize must be a non-negative integer, received ` +
-        `${String(maxBodySize)}.`,
-    );
-  }
+  const maxBodySize = settings.maxBodySize;
 
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     const contentLength = ctx.request.headers.get('Content-Length');

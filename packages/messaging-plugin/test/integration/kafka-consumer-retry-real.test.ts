@@ -5,6 +5,7 @@ import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { JsonSerializer, KafkaBroker } from '../../src/index.ts';
 import type { KafkaOptions } from '../../src/index.ts';
 import { untilReal } from '../fixtures/real-fan-out.ts';
+import { createServedTopics } from '../fixtures/kafka-topics.ts';
 
 const endpoints = process.env['KAFKA_BROKERS'];
 const TIMEOUT = 90_000;
@@ -36,7 +37,7 @@ describe('a Kafka subscription on a real broker', { skip: endpoints === undefine
 
   /** The dead-letter topic is left to the server, which creates topics on first use. */
   async function start(numPartitions: number, options: KafkaOptions = {}): Promise<KafkaBroker> {
-    await admin.createTopics({ waitForLeaders: true, topics: [{ topic, numPartitions }] });
+    await createServedTopics(admin, [{ topic, numPartitions }]);
     const line = (text: string): void => void log.push(text);
     broker = new KafkaBroker(createNodeRuntimeServices(), new JsonSerializer(), {
       brokers,

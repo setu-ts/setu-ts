@@ -20,6 +20,7 @@ import type {
   MailStringTemplate,
   MailTemplate,
 } from '../interfaces/index.ts';
+import { readTemplates } from '../option-checks.ts';
 
 /** Matches a `{{ key }}` placeholder with any surrounding inner whitespace. */
 const PLACEHOLDER = /\{\{\s*([\w.$-]+)\s*\}\}/g;
@@ -74,13 +75,16 @@ export class TemplateEngine {
    * @param viewEngine - The engine the component arm renders through; required
    *   when any template is a component template, and resolved by `MailPlugin`
    *   from `CAPABILITIES.VIEW` at `register()`
+   * @throws {TypeError} If a template is malformed
    * @throws {Error} If a component template is configured and `viewEngine` is
    *   absent — refused here, at construction, so the failure is a startup
    *   failure naming the template and both remedies rather than a throw on the
    *   first `sendTemplate` (the M92 `@Render` precedent)
    */
   constructor(templates?: Readonly<Record<string, MailTemplate>>, viewEngine?: IViewEngine) {
-    this.#templates = new Map(Object.entries(templates ?? {}));
+    this.#templates = new Map(
+      Object.entries(readTemplates(templates as Readonly<Record<string, unknown>> | undefined)),
+    );
     this.#viewEngine = viewEngine;
     if (viewEngine === undefined) {
       for (const [name, template] of this.#templates) {
@@ -105,17 +109,18 @@ export class TemplateEngine {
    * Renders a template's bodies with `data`.
    *
    * A string template substitutes `{{ key }}` placeholders and refuses a key
-   * absent from `data`. A component template passes `data` to each component
-   * VERBATIM as its props and performs no missing-key check — a component
-   * reads whatever it reads, so an absent key renders as `undefined`; the
-   * compile-time route is `engine.render(Component, props)` by hand.
+   * absent from `data`, or whose value is `undefined` or `null`. A component
+   * template passes `data` to each component VERBATIM as its props and
+   * performs no missing-key check — a component reads whatever it reads, so an
+   * absent key renders as `undefined`; the compile-time route is
+   * `engine.render(Component, props)` by hand.
    *
    * @param name - Template name
    * @param data - Interpolation variables, or the component's props
    * @returns The rendered `html`/`text` bodies that the template defines
    * @throws {Error} If the template is unknown, or (string arm) a placeholder
-   *   key is absent from `data`; a component that throws rejects with the
-   *   engine's own error unwrapped
+   *   key is absent from `data` or its value is `undefined` or `null`; a
+   *   component that throws rejects with the engine's own error unwrapped
    */
   async render(name: string, data: Readonly<Record<string, unknown>>): Promise<RenderedTemplate> {
     const template = this.#templates.get(name);
@@ -178,11 +183,11 @@ export class TemplateEngine {
     escape: boolean,
   ): string {
     return body.replace(PLACEHOLDER, (_match, key: string): string => {
-      if (!(key in data)) {
+      const value: unknown = data[key];
+      if (!(key in data) || value === undefined || value === null) {
         throw new Error(`Unknown template variable "${key}" in template "${name}"`);
       }
-      const value = String(data[key]);
-      return escape ? escapeHtml(value) : value;
+      return escape ? escapeHtml(String(value)) : String(value);
     });
   }
 }

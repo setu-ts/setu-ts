@@ -114,17 +114,21 @@ function makeMapFs(
 ): IFileSystem {
   const fs = {
     readFile: (p: string): Promise<Uint8Array> =>
-      p in fileMap ? Promise.resolve(fileMap[p]) : Promise.reject(new Error('ENOENT')),
+      p in fileMap
+        ? Promise.resolve(fileMap[p])
+        : Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
     stat: (p: string): Promise<StatResult> =>
       p in fileMap
         ? Promise.resolve({ isFile: true, isDirectory: false, size: fileMap[p].length })
-        : Promise.reject(new Error('ENOENT')),
+        : Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
   };
   if (realPathMap !== undefined) {
     return {
       ...fs,
       realPath: (p: string): Promise<string> =>
-        p in realPathMap ? Promise.resolve(realPathMap[p]) : Promise.reject(new Error('ENOENT')),
+        p in realPathMap
+          ? Promise.resolve(realPathMap[p])
+          : Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
     } as IFileSystem;
   }
   return fs as IFileSystem;

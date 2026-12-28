@@ -109,7 +109,9 @@ export interface EventsPluginOptions {
    * Handler for errors thrown/rejected by event handlers.
    *
    * Defaults to logging via the optional `logger` capability if present, else
-   * a no-op. Errors never cause `publish` to reject.
+   * a no-op. The callback may be async. When it throws or rejects, that is
+   * logged if a logger is present, and dispatch continues to the remaining
+   * subscribers.
    */
   errorHandler?: (error: unknown, event: IDomainEvent) => void;
   /**

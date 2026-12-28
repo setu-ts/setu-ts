@@ -1,4 +1,5 @@
 /** Reporting for app-owned node-postgres (and mysql2) pools behind Drizzle. @module */
+import { observeCallback, optionChecks } from './checks.ts';
 import { describeError } from './errors/describe-error.ts';
 
 /** A structural Node `EventEmitter`, read without importing `node:events`. */
@@ -45,6 +46,12 @@ export function attachPoolErrorListener(
   database: unknown,
   warn: (message: string, meta: Record<string, unknown>) => void,
 ): boolean {
+  const write = optionChecks('common').required.func('warn', warn);
+  const report = (message: string, meta: Record<string, unknown>): void =>
+    observeCallback(
+      () => write(message, meta),
+      () => undefined,
+    );
   if (database === null || typeof database !== 'object') return false;
   const client = (database as { $client?: unknown }).$client;
   if (client === null || typeof client !== 'object') return false;
@@ -54,13 +61,13 @@ export function attachPoolErrorListener(
   }
   if (!instrumentedPools.has(client)) {
     instrumentedPools.add(client);
-    emitter.on('acquire', (checkedOut) => instrumentCheckedOutClient(checkedOut, warn));
+    emitter.on('acquire', (checkedOut) => instrumentCheckedOutClient(checkedOut, report));
     // pg-pool emits `release(err, client)`; mysql2's pool emits `release(connection)`.
     emitter.on('release', (first, second) => releaseCheckedOutClient(second ?? first));
   }
   if (emitter.listenerCount('error') !== 0) return false;
   emitter.on('error', (error) =>
-    warn('Database pool reported an idle-connection error', { error: describeError(error) }),
+    report('Database pool reported an idle-connection error', { error: describeError(error) }),
   );
   return true;
 }

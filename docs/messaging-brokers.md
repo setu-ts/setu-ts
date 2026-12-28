@@ -43,7 +43,7 @@ recovery at `info` — instead of `ioredis` printing every reconnect failure to 
 
 These rules hold on every built-in broker, for `subscribe`, `subscribeBatch` and `respond`:
 
-- A topic must be a non-empty string and a handler a function; anything else is refused with a
+- A topic must be non-blank text and a handler a function; anything else is refused with a
   `TypeError` before anything reaches the broker. A message must serialize to text, so publishing
   `undefined` or a function is refused too; `null` is a message.
 - One `queue` serves one topic. A second topic on it is refused with `QueueTopicConflictError`:
@@ -52,7 +52,8 @@ These rules hold on every built-in broker, for `subscribe`, `subscribeBatch` and
   `SharedDefaultQueueError`: give each its own `queue`, or pass `fanOut: true` for its own copy of
   every message. A responder does not count. Several without a `queue` share the requests of a
   topic, except on RabbitMQ and memory, where each one runs every request.
-- `queue` is a name: an empty one is refused with a `TypeError`. Leave it out for the default.
+- `queue` is a name: a blank one, or one that is not well-formed Unicode text, is refused with a
+  `TypeError`. Leave it out for the default.
 - A group that is new on the server starts at the messages published after it. An existing group
   goes on where it stopped. A NATS stream with work-queue retention is the exception: a new group
   starts with everything stored, because nobody has handled it yet.
@@ -86,9 +87,11 @@ message is tried again and, once its attempts are used up, kept where you can in
 `consumerRetry` changes the attempts and delays. With it on, a message that cannot be read, or that
 `onIntegrationEvent` refuses, is kept there without another attempt, which could not help. Pub/Sub
 without `deadLetterTopic` has no such place and delivers it again. `isRetryable` is not asked about
-those two. A `fanOut` subscription does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor
-does one without a `queue` on RabbitMQ: the failure is logged and the message skipped. Handlers must
-be idempotent, because every broker except memory can deliver a message twice.
+those two. It is asked once for a failed batch, and when it throws, rejects or answers no boolean,
+that is logged (no boolean: once) and the failure counts as one to retry. A `fanOut` subscription
+does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor does one without a `queue` on
+RabbitMQ: the failure is logged and the message skipped. Handlers must be idempotent, because every
+broker except memory can deliver a message twice.
 
 A message near a size limit of the broker may be too large with the headers about its failure. Its
 copy then lacks headers, and the log line that reports it says so:
@@ -119,8 +122,9 @@ process; elsewhere they wait at the broker.
 ### Stopping
 
 When the application stops, running handlers finish first. On an external broker, a `subscribe` that
-is not done when the broker disconnects is rejected. `drainTimeoutMs` on `MessagingPlugin` (default
-5000, `0` does not wait) bounds the wait:
+is not done when its step below begins is rejected. Once the broker begins to stop, new `subscribe`,
+`subscribeBatch` and `respond` calls reject; a running handler's request still gets its reply.
+`drainTimeoutMs` on `MessagingPlugin` (default 5000, `0` does not wait) bounds the wait:
 
 1. While the application still serves requests, subscriptions without `fanOut` stop taking messages.
    Another process can take their messages over.
@@ -131,8 +135,10 @@ Both steps share the one bound. A running handler can still publish and send req
 are left at the bound, one warning gives their number, and their messages are delivered again,
 except on the memory broker, to `fanOut` subscriptions, and on RabbitMQ to subscriptions without a
 `queue`. A batch that is not full yet is handled on the memory broker and given back on the others,
-and so are messages that wait for a retry. `fanOut` subscriptions, and RabbitMQ ones without a
-`queue`, have a private destination, which may be removed with the messages given back to it.
+and so are messages that wait for a retry. A Redis client of your own without `call()` cannot give
+them back: they are claimed again later, and that attempt counts, so one on its last attempt is
+dead-lettered. `fanOut` subscriptions, and RabbitMQ ones without a `queue`, have a private
+destination, which may be removed with the messages given back to it.
 
 `unsubscribe()` waits up to 5 seconds for the running handlers of its subscription on Redis Streams,
 Kafka, Pub/Sub and Service Bus, and for a batch subscription on RabbitMQ. A handler that awaits its
@@ -168,7 +174,8 @@ opens its subscriptions again; until that is done it reports unreachable, publis
 fail with a `503`, and new subscriptions may. Restart every other process that subscribes: once the
 exchange is back, they cannot tell that their bindings are gone. On an injected connection without
 confirm channels those lost publishes report no error. The broker does not reopen a connection you
-inject: when it is lost, restart the application.
+inject: when it is lost, restart the application. An attempt to connect that is not complete after
+10 seconds fails.
 
 Give each plugin its own RabbitMQ connection; with `url`, each opens one. Two plugins that share one
 through `client` can both lose it when RabbitMQ refuses a message that is too large.
@@ -211,7 +218,7 @@ after a confirmed copy but before the original ack can duplicate a message.
 | --------------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `consumerRetry.maxAttempts` | `5`                             | Total delivery budget, initial attempt included; positive safe integer                                 |
 | `consumerRetry.delaysMs`    | `[5000, 30000, 120000, 600000]` | Nonempty, nondecreasing positive integer milliseconds ≤2147483647; later attempts reuse the final tier |
-| `consumerRetry.isRetryable` | absent                          | False dead-letters immediately; a throwing classifier is logged and counts as retryable                |
+| `consumerRetry.isRetryable` | absent                          | `false` dead-letters immediately; may be async                                                         |
 | `consumerRetry`             | enabled                         | `false` restores nack with requeue disabled, including any operator DLX policy                         |
 | `deadLetterMaxLength`       | `10000`                         | Positive safe integer; `x-max-length` on `Q.dead`                                                      |
 | `prefetch`                  | `32`                            | Integer 1–65535; maximum unacked deliveries per consumer, re-applied on reconnect                      |
@@ -357,14 +364,14 @@ now retry, including after an application restart. New and reclaimed entries use
 headers, metadata, and acknowledgement path. Reclaim uses `XPENDING IDLE` and atomic `XCLAIM`; it
 reads at most ten pending entries per pass, rotating the cursor so later entries cannot starve.
 
-| Redis option                | Default                          | Behavior                                                                       |
-| --------------------------- | -------------------------------- | ------------------------------------------------------------------------------ |
-| `consumerRetry.maxAttempts` | `5`                              | Total delivery budget, including the initial attempt.                          |
-| `consumerRetry.delaysMs`    | `[30000, 60000, 300000, 600000]` | Delay indexed by deliveries minus one, clamped to the final tier.              |
-| `consumerRetry.isRetryable` | all handler failures retry       | `false` dead-letters immediately; a throwing classifier is logged and retries. |
-| `reclaimIntervalMs`         | `5000`                           | One reclaim pass per subscription per interval.                                |
-| `deadLetterMaxLen`          | `10000`                          | Approximate `MAXLEN ~` retention on each dead-letter stream.                   |
-| `consumerIdleSweepMs`       | `3600000`                        | Sweep inactive foreign consumers only with pending count zero.                 |
+| Redis option                | Default                          | Behavior                                                          |
+| --------------------------- | -------------------------------- | ----------------------------------------------------------------- |
+| `consumerRetry.maxAttempts` | `5`                              | Total delivery budget, including the initial attempt.             |
+| `consumerRetry.delaysMs`    | `[30000, 60000, 300000, 600000]` | Delay indexed by deliveries minus one, clamped to the final tier. |
+| `consumerRetry.isRetryable` | all handler failures retry       | `false` dead-letters immediately; may be async.                   |
+| `reclaimIntervalMs`         | `5000`                           | One reclaim pass per subscription per interval.                   |
+| `deadLetterMaxLen`          | `10000`                          | Approximate `MAXLEN ~` retention on each dead-letter stream.      |
+| `consumerIdleSweepMs`       | `3600000`                        | Sweep inactive foreign consumers only with pending count zero.    |
 
 Counts must be positive safe integers. Millisecond values must be positive integers no greater than
 `2147483647`; delays must be nonempty and nondecreasing. Invalid values, including `NaN`, throw
@@ -377,18 +384,19 @@ rotating through a larger backlog adds passes. Reclaimed entries may arrive afte
 `aggregateVersion` when the application needs ordered effects.
 
 Deserialize failures, missing payloads, and `IntegrationEventRejectedError` go directly to
-`<topic>.dead.<group>`. Exhausted deliveries go there too. The stream carries the original fields
-(of more than 10,000, only `payload`) plus `x-setu-source-id` and `x-setu-deliveries`, written with
-`XADD MAXLEN ~` **before** source `XACK`. A crash between those commands can duplicate a dead-letter
-entry; a failed write preserves the source pending entry. Approximate trimming can exceed the
-configured length by Redis allocation blocks. Dead-letter streams retain message data; apply
-suitable Redis ACLs and retention.
+`<topic>.dead.<group>`. Exhausted deliveries go there too. A group part `dead` that another part
+follows is written `_64ead`, as on Kafka: `a.dead.b` gives `<topic>.dead.a._64ead.b`. The stream
+carries the original fields (of more than 10,000, only `payload`) plus `x-setu-source-id` and
+`x-setu-deliveries`, written with `XADD MAXLEN ~` **before** source `XACK`. A crash between those
+commands can duplicate a dead-letter entry; a failed write preserves the source pending entry.
+Approximate trimming can exceed the configured length by Redis allocation blocks. Dead-letter
+streams retain message data; apply suitable Redis ACLs and retention.
 
-Each pass adds a pending query, up to ten claims, and a consumer-info query; cleanup adds deletion
-commands as needed. Clean unsubscribe/disconnect deletes its own consumer only when pending count is
-zero. Pending consumers survive shutdown for another replica to reclaim. Redis 6.2 uses consumer
-`idle` for the sweep; Redis 7.2+ uses `inactive` (falling back to `idle` for consumers that have
-never delivered).
+Each pass adds a pending query, another one and a claim for each of up to ten due entries, and a
+consumer-info query; cleanup adds deletion commands as needed. Clean unsubscribe/disconnect deletes
+its own consumer only when pending count is zero. Pending consumers survive shutdown for another
+replica to reclaim. Redis 6.2 uses consumer `idle` for the sweep; Redis 7.2+ uses `inactive`
+(falling back to `idle` for consumers that have never delivered).
 
 Injected `IRedisStreamsClient` facades must supply `xpending`, `xclaim`, and `xinfo` (`STREAM`,
 `CONSUMERS` and `GROUPS`) as well as the existing methods, and support `xgroup('DELCONSUMER', ...)`.
@@ -460,8 +468,10 @@ creates captures `_setu_dead.<stream>.>`. Add that subject to a stream you creat
 nats stream edit messaging --subjects 'orders.>,_setu_dead.messaging.>'
 ```
 
-Until then the message is delivered again at the last delay, and one warning says so. A stream with
-`interest` retention cannot keep the copies, because no consumer waits for them.
+Until then the message is delivered again at the last delay, and one warning says so. Messages that
+keep failing this way count toward the consumer's `max_ack_pending`, and when they fill it, no new
+message arrives. A stream with `interest` retention cannot keep the copies, because no consumer
+waits for them.
 
 - `consumerRetry: false` delivers a failing message again without limit and keeps no copy.
 - An attempt is a delivery, so one that ended with its process counts too.
@@ -471,9 +481,13 @@ Until then the message is delivered again at the last delay, and one warning say
 - Up to `concurrency` handlers run at once (default 32). Messages above that wait in this process,
   which keeps telling NATS that it is working on them. A message waiting for a retry counts toward
   the consumer's `max_ack_pending`.
+- When a group's consumer is deleted while it is subscribed, the broker logs it and creates it
+  again. The new one starts at new messages, so you can miss what the old one still had to deliver
+  and what is published in between. On a stream with work-queue retention nothing is missed, but a
+  running message can be delivered again.
 - Topics that start with `_setu_sched.` or `_setu_dead.` are refused with a `TypeError`.
-- On a stream with work-queue retention, do not begin a topic with a wildcard. `*.*.eu.>` also
-  matches the copies under `_setu_dead.`, and can remove those of another subscription.
+- On a stream with work-queue retention, a topic that begins with a wildcard is refused with a
+  `TypeError`.
 
 Give `<stream>` your `streamName`. The copies hold your message data, so limit who can read the
 subject.
@@ -902,7 +916,8 @@ returns before kafkajs's pending JoinGroup is answered — so the release return
 disconnected the moment its join settles or fails. Until then the process stays alive, and a record
 delivered in that window is left uncommitted for the group to redeliver. On a broker with Kafka's
 default `group.initial.rebalance.delay.ms` (3 s), stopping an application moments after it started
-takes a few seconds.
+takes a few seconds. Against a server that accepts the connection and never answers, a stop takes
+about 10 seconds, and with the default `retry` the process ends about a minute later.
 
 ## Fan-out subscriptions
 
@@ -1137,13 +1152,15 @@ export function messagingFor(instance: ICustomMessageBroker): IPlugin {
 ```
 
 The instance owns RPC correlation and reply cleanup, and must implement `request` and `respond`. An
-optional `isHealthy()` feeds the wrapper's boolean reachability; without it health is unknown. The
-wrapper tracks connection lifecycle (or calls an existing `isReady` through its owner). An optional
-`drain(timeoutMs)` is called once when the application stops, before `disconnect()`: stop taking
-messages and wait for running handlers in it. `subscribe` receives every option, including `fanOut`:
-return `ISubscription.fanOut: true` only when every subscribing instance receives a copy. The
-wrapper calls `subscribe`, not an internal `subscribeWithHeaders`; it derives health from
-`isHealthy`, not an internal `reachability`.
+optional `isHealthy()` feeds the wrapper's reachability: `true` is reachable, no answer unknown, and
+anything else not reachable, with one `warn` for an answer that is no boolean. Without it health is
+unknown. The wrapper tracks connection lifecycle (or calls an existing `isReady` through its owner).
+An optional `drain(timeoutMs)` is called once when the application stops, before `disconnect()`:
+stop taking messages and wait for running handlers in it. `disconnect()` is also called when
+`connect()` failed or still runs while the application stops. `subscribe` receives every option,
+including `fanOut`: return `ISubscription.fanOut: true` only when every subscribing instance
+receives a copy. The wrapper calls `subscribe`, not an internal `subscribeWithHeaders`; it derives
+health from `isHealthy`, not an internal `reachability`.
 
 ## Health indicator
 

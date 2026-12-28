@@ -9,12 +9,13 @@ import type {
   RegistryFactory,
   TimerHandle,
 } from '@setu-ts/common';
-import { defineAgentRun, integer } from '../definitions/define-agent-run.ts';
+import { defineAgentRun } from '../definitions/define-agent-run.ts';
 import type { AgentRunDefinition } from '../definitions/define-agent-run.ts';
 import { loadAi } from '../runtime/ai-runtime.ts';
 import { AgentRunService } from '../service/agent-run-service.ts';
 import { VERSION } from '../version.ts';
 import { errorLabel } from '../log/error-label.ts';
+import { checks, definitionChecks, resolveOptions } from '../option-checks.ts';
 
 /** Durable run storage, definitions and bounded execution settings. @since 0.12.0 */
 export interface AgentRunsPluginOptions {
@@ -45,36 +46,6 @@ export interface AgentRunsPluginOptions {
   /** Optional host callback receiving detached execution promises. */
   readonly background?: (ctx: IRequestContext, work: Promise<void>) => void;
 }
-/** Resolved numeric options, shared by one service and every execution. @internal */
-export type ResolvedOptions = Required<
-  Omit<AgentRunsPluginOptions, 'store' | 'definitions' | 'background'>
->;
-/** Validate all bounds synchronously, including clock-skew/renewal safety. @internal */
-export function resolveOptions(options: AgentRunsPluginOptions): ResolvedOptions {
-  const defaults: ResolvedOptions = {
-    leaseMs: 30_000,
-    maxClockSkewMs: 5000,
-    sweepIntervalMs: 5000,
-    sweepBatch: 25,
-    retentionMs: 86_400_000,
-    flushIntervalMs: 100,
-    flushChunks: 64,
-    maxLogBytes: 8 * 1024 * 1024,
-    pollIntervalMs: 250,
-    maxInputBytes: 262_144,
-  };
-  const resolved = { ...defaults };
-  for (const key of Object.keys(defaults) as (keyof ResolvedOptions)[])
-    resolved[key] = integer(
-      options[key] ?? defaults[key],
-      key,
-      key === 'maxClockSkewMs' || key === 'sweepIntervalMs' ? 0 : 1,
-      key === 'maxClockSkewMs' ? 60_000 : 2_147_483_647,
-    );
-  if (resolved.leaseMs < 3 || resolved.leaseMs <= 3 * resolved.maxClockSkewMs)
-    throw new TypeError('Agent runs: leaseMs must exceed three clock-skew margins.');
-  return resolved;
-}
 /**
  * Register durable agent runs. The SDK loads once; storage is verified at startup.
  * @param options - Store, immutable definitions and bounds
@@ -83,20 +54,25 @@ export function resolveOptions(options: AgentRunsPluginOptions): ResolvedOptions
  * @since 0.12.0
  */
 export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
-  if (!options || !Array.isArray(options.definitions) || options.definitions.length === 0)
-    throw new TypeError('Agent runs: definitions are required.');
-  if (
-    !options.store ||
-    (typeof options.store !== 'function' && typeof options.store.verify !== 'function')
-  )
-    throw new TypeError('Agent runs: store is required.');
-  if (options.background !== undefined && typeof options.background !== 'function')
-    throw new TypeError('Agent runs: invalid background.');
-  const bounds = resolveOptions(options);
+  const supplied = checks.required.object('options', options);
+  const store = supplied.store;
+  if (!store || (typeof store !== 'function' && typeof store.verify !== 'function'))
+    throw new TypeError(
+      "agent-runs-plugin: 'store' must be an IAgentRunStore or a registry factory.",
+    );
+  if (!Array.isArray(supplied.definitions) || supplied.definitions.length === 0)
+    throw new TypeError(
+      "agent-runs-plugin: 'definitions' must be a nonempty list of run definitions.",
+    );
+  const background = checks.func('background', supplied.background);
+  const bounds = resolveOptions(supplied);
   const definitions = new Map<string, AgentRunDefinition>();
-  for (const supplied of options.definitions) {
-    const definition = defineAgentRun(supplied);
-    if (definitions.has(definition.name)) throw new TypeError('Agent runs: duplicate definition.');
+  for (const [index, entry] of supplied.definitions.entries()) {
+    const definition = defineAgentRun(
+      definitionChecks.required.object(`definitions[${index}]`, entry),
+    );
+    if (definitions.has(definition.name))
+      throw new TypeError("agent-runs-plugin: 'definitions' must have unique names.");
     definitions.set(definition.name, definition);
   }
   return {
@@ -118,22 +94,22 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
         if (timer !== undefined) ctx.runtime.clearInterval(timer);
         service?.close();
       });
-      const store =
-        typeof options.store === 'function' ? await options.store(ctx.services) : options.store;
-      await store.verify();
+      const resolvedStore =
+        typeof store === 'function' ? await store.call(supplied, ctx.services) : store;
+      await resolvedStore.verify();
       const ai = await loadAi();
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
         ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
         : undefined;
       service = new AgentRunService({
-        store,
+        store: resolvedStore,
         runtime: ctx.runtime,
         services: ctx.services,
         idempotency,
         ai,
         definitions,
         options: bounds,
-        ...(options.background === undefined ? {} : { background: options.background }),
+        ...(background === undefined ? {} : { background }),
         ...(logger === undefined ? {} : { logger }),
       });
       const registered = service;

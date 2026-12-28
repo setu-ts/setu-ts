@@ -6,9 +6,9 @@
  */
 
 import type {
-  InstrumentationConfig,
   InstrumentationKind,
   InstrumentationsConfig,
+  InstrumentationSwitch,
 } from '../interfaces/index.ts';
 import type { IRuntimeServices } from '@setu-ts/common';
 import { loadFetchInstrumentation, loadHttpInstrumentation } from './http-instrumentation.ts';
@@ -232,10 +232,11 @@ export async function buildInstrumentationRegistry(
   // Dispatch each configured key — inject path is synchronous, lazy path collects promises.
   function dispatch(
     kind: InstrumentationKind,
-    cfg: true | InstrumentationConfig | undefined,
+    cfg: InstrumentationSwitch | undefined,
     loader: InstrumentationLoader,
   ): void {
-    if (cfg === undefined) return;
+    // An omitted name and `false` both leave the instrumentation off.
+    if (cfg === undefined || cfg === false) return;
 
     if (typeof cfg === 'object' && cfg.instrumentation) {
       // Injected instance — synchronous path.

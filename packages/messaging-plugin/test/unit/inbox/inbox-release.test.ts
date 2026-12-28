@@ -76,6 +76,12 @@ describe('IInbox.parked', () => {
       await expect(service.parked(limit)).rejects.toBeInstanceOf(RangeError);
     }
   });
+
+  it('names the kind of a limit that is no number', async () => {
+    await expect(harness().service.parked(Promise.resolve() as never)).rejects.toThrow(
+      'inbox: parked() limit must be an integer between 1 and 1000; received a promise',
+    );
+  });
 });
 
 describe('IInbox.release', () => {

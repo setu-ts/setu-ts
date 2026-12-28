@@ -143,7 +143,10 @@ export type PageRouteSource = {
  *
  * @since 0.2.0
  */
-export type PopulateLoadContext = (ctx: IRequestContext, context: RouterLoadContext) => void;
+export type PopulateLoadContext = (
+  ctx: IRequestContext,
+  context: RouterLoadContext,
+) => void | Promise<void>;
 
 /**
  * Policy for files served from the client-build root (`publicFiles`).
@@ -157,7 +160,7 @@ export interface ReactRouterPublicFilesOptions {
    * names change with their content. Default `public, max-age=0,
    * must-revalidate`.
    */
-  readonly cacheControl?: string | ((requestPath: string) => string);
+  readonly cacheControl?: string | ((requestPath: string) => string | Promise<string>);
 }
 
 /**
@@ -206,7 +209,7 @@ export interface ReactRouterCommonOptions {
   readonly assetsDir?: string;
 
   /**
-   * URL prefix for the static-asset route. Default `/assets/`.
+   * URL prefix for the static-asset route. A trailing slash is added when omitted. Default `/assets/`.
    * @since 0.1.0
    */
   readonly assetUrlPrefix?: string;

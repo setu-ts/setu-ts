@@ -77,29 +77,31 @@ image.
 Definitions require `name`, `version`, `model(run)` and `maxOutputTokens`; `maxSteps` defaults to 20
 (1–1000). Optional `system`, `tools`, `toolsContext`, `compatibleVersions`, `approval`,
 `canAccess(principal, run)` and `timeouts: { modelMs?, toolMs?, toolAttempts? }` are consumed on the
-execution and access paths. Model timeouts fail with `execution-failed`. A timed-out tool call stays
-`running` and stops renewing its lease; after lease expiry plus `maxClockSkewMs`, the sweep resumes
-it. Transactional idempotency replays a committed result or re-runs a rolled-back call; if the
-timed-out transaction is still open, the resumed call gets a 409 and defers to a later sweep (on
-PostgreSQL it may instead wait on the open claim until `toolMs`, holding a second connection), and
-either counts as another attempt. After `toolAttempts` timed-out attempts of the same call (default
-3, positive integer, used only with `toolMs`), the run fails with `tool-timeout`. A timed-out
-transaction that is still open can commit after the run fails, and it may belong to an earlier
-attempt, since a conflict can use up the last one without running the tool; there is no
-abandoned-call commit marker. Each timed-out transaction that is still open keeps a database
-connection, and a resumed call waiting on its claim keeps another, so recovery needs connections to
-be free: set a server-side bound so a stuck transaction is ended and releases its connection. On
-PostgreSQL, `idle_in_transaction_session_timeout` ends a transaction left idle while the tool waits
-on something else, and `statement_timeout` bounds a single SQL statement that is still running; the
-first covers a hung tool, the second only a slow query. Bound outside calls inside the tool itself.
-`canAccess` governs `get`, `respond` and `cancel`; by default only the starting principal (or, for a
-run started without one, anyone in the tenant) passes, and a refusal is a 404. When nobody could
-tell who the caller is, because authentication itself failed, starting a run, deciding an approval
-and every refusal answer 503 (or 500 when a callback answered with an unusable user), the same for a
-run that exists and one that does not; a run anyone in the tenant may read stays readable. Starting
-a run or deciding an approval on a run the caller may see, with a request user whose `id` is not
-non-empty text throws `TypeError`, and nothing is stored. Models are supplied per call, so tenant
-quotas and budget middleware can wrap them using the persisted run identity; see
+execution and access paths. `model` and `toolsContext` may be asynchronous; the time they take
+counts against `modelMs` and `toolMs`. Another key in `timeouts` is refused. Model timeouts fail
+with `execution-failed`. A timed-out tool call stays `running` and stops renewing its lease; after
+lease expiry plus `maxClockSkewMs`, the sweep resumes it. Transactional idempotency replays a
+committed result or re-runs a rolled-back call; if the timed-out transaction is still open, the
+resumed call gets a 409 and defers to a later sweep (on PostgreSQL it may instead wait on the open
+claim until `toolMs`, holding a second connection), and either counts as another attempt. After
+`toolAttempts` timed-out attempts of the same call (default 3, positive integer, used only with
+`toolMs`), the run fails with `tool-timeout`. A timed-out transaction that is still open can commit
+after the run fails, and it may belong to an earlier attempt, since a conflict can use up the last
+one without running the tool; there is no abandoned-call commit marker. Each timed-out transaction
+that is still open keeps a database connection, and a resumed call waiting on its claim keeps
+another, so recovery needs connections to be free: set a server-side bound so a stuck transaction is
+ended and releases its connection. On PostgreSQL, `idle_in_transaction_session_timeout` ends a
+transaction left idle while the tool waits on something else, and `statement_timeout` bounds a
+single SQL statement that is still running; the first covers a hung tool, the second only a slow
+query. Bound outside calls inside the tool itself. `canAccess` governs `get`, `respond` and
+`cancel`; by default only the starting principal (or, for a run started without one, anyone in the
+tenant) passes, and a refusal is a 404. When nobody could tell who the caller is, because
+authentication itself failed, starting a run, deciding an approval and every refusal answer 503 (or
+500 when a callback answered with an unusable user), the same for a run that exists and one that
+does not; a run anyone in the tenant may read stays readable. Starting a run or deciding an approval
+on a run the caller may see, with a request user whose `id` is not non-empty text throws
+`TypeError`, and nothing is stored. Models are supplied per call, so tenant quotas and budget
+middleware can wrap them using the persisted run identity; see
 [Budgeting a run](https://github.com/setu-ts/setu-ts/blob/main/docs/durable-runs.md#budgeting-a-run).
 Approval policies map tool names to `true` or an async predicate, with `timeoutMs` default 86400000,
 maximum 2592000000, and optional `canDecide(principal, run)`. The default requires matching, defined

@@ -197,7 +197,10 @@ describe('SQS consumer preparation', () => {
     await service.connect();
     service.process('build', vi.fn());
     await runtime.advanceMs(200);
-    await service.disconnect();
+    const stopped = service.disconnect();
+    // The stop waits a bounded time for a reserve that is still open.
+    await runtime.advanceMs(1200);
+    await stopped;
     read.resolve({});
     await runtime.advanceMs(1000);
     expect(receive).not.toHaveBeenCalled();

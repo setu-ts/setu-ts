@@ -14,8 +14,10 @@
 import type { ILogger, IRequestContext, IResponse, MiddlewareFunction } from '@setu-ts/common';
 import {
   accessWasDecided,
+  AUTHENTICATION_FAILURE_STATE_KEY,
   CAPABILITIES,
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
+  optionChecks,
   parseCacheControl,
   PER_VISITOR_RESPONSE_STATE_KEY,
   TENANT_HEADERS_STATE_KEY,
@@ -32,20 +34,21 @@ import {
   judgeResponse,
   mergeStoredHeaders,
   requestCredential,
+  responseCacheRules,
   servableTo,
 } from '@setu-ts/common/response-cache';
 import type { ICloudflareBindings } from '../bindings/binding-registry.ts';
 import { isHostlessRegistry } from '../background/wait-until.ts';
 import type { ICacheApi } from './cache-api.ts';
-import { resolveCacheApi } from './cache-api.ts';
+import { givenCacheApi, resolveCacheApi } from './cache-api.ts';
 import { assessCacheability } from './cacheability.ts';
 import { cacheApiKey, holdsScope } from './cache-api-key.ts';
 
 /** The header this middleware reports under. Never `X-Cache` — see the module doc. */
 const STATUS_HEADER = 'X-Cache-Api';
 
-/** Statuses cached when the caller configures none. */
-const DEFAULT_CACHEABLE_STATUSES: readonly number[] = [200];
+/** The longest lifetime, in seconds; the caches of `cache-plugin` have the same limit. */
+const MAX_TTL_SECONDS = 8_640_000_000_000;
 
 /**
  * The header of a stored copy that holds its {@linkcode EntryNotes}. It never reaches a client.
@@ -82,16 +85,20 @@ export interface CacheApiMiddlewareOptions {
    * the locale itself. Build it with `cacheApiKey`, with parts of your own in its `url`: only a key
    * that ends as `cacheApiKey` wrote it is known to hold them, and stores responses whose `Vary`
    * names the tenant's header or `Accept-Language`.
-   * `undefined` skips the cache for the request.
+   * `undefined` skips the cache for the request; a blank answer or one that is no text fails it. May
+   * be async.
    *
    * Register this middleware after the one that sets the tenant and the locale (priorities 40 and
    * 45 by default): a response whose tenant or locale changed after the lookup is not stored. A HIT
    * is served without anything behind this middleware, so on a protected route list it after the
    * guards.
    */
-  readonly key?: (ctx: IRequestContext) => string | undefined;
-  /** Returning `true` skips the cache entirely for this request. */
-  readonly bypass?: (ctx: IRequestContext) => boolean;
+  readonly key?: (ctx: IRequestContext) => string | undefined | Promise<string | undefined>;
+  /**
+   * Returning `true` skips the cache entirely for this request. May be async. An answer that is no
+   * boolean skips it too, and is logged once.
+   */
+  readonly bypass?: (ctx: IRequestContext) => boolean | Promise<boolean>;
   /**
    * Statuses worth caching. Defaults to `[200]`. Does **not** override the
    * platform's unconditional refusal of 206.
@@ -103,7 +110,8 @@ export interface CacheApiMiddlewareOptions {
    * response's own lifetime, so without one an entry has no freshness lifetime
    * and is of little use. The client's response is left untouched. Not
    * `public`: the stored copy must not read as shareable with a request that
-   * carries credentials unless the origin itself said `public`.
+   * carries credentials unless the origin itself said `public`. A finite number of at most
+   * 8640000000000; fractions are rounded down, and zero or less writes `max-age=0`.
    */
   readonly ttlSeconds?: number;
   /**
@@ -124,8 +132,7 @@ export interface CacheApiMiddlewareOptions {
 }
 
 /** The resolved tenant and locale, as a key names them. */
-function keyScope(ctx: IRequestContext): { tenant?: string; locale?: string } {
-  const { tenant, locale } = scopeOf(ctx);
+function keyScope({ tenant, locale }: ResponseScope): { tenant?: string; locale?: string } {
   return {
     ...(tenant === undefined ? {} : { tenant }),
     ...(locale === undefined ? {} : { locale }),
@@ -133,8 +140,8 @@ function keyScope(ctx: IRequestContext): { tenant?: string; locale?: string } {
 }
 
 /** The default key: the request URL plus its resolved tenant and locale. */
-function defaultKey(ctx: IRequestContext): string | undefined {
-  return cacheApiKey({ url: ctx.request.url, ...keyScope(ctx) });
+function defaultKey(ctx: IRequestContext, scope: ResponseScope): string | undefined {
+  return cacheApiKey({ url: ctx.request.url, ...keyScope(scope) });
 }
 
 /**
@@ -159,7 +166,8 @@ function defaultKey(ctx: IRequestContext): string | undefined {
  * - `assessCacheability` found a refusal: `put` would have thrown, or the response says that it
  *   must not be reused, or its `Vary` names a request header that neither the key nor the rule for
  *   credentials covers;
- * - the response belongs to one visitor, or the tenant or the locale changed after the lookup.
+ * - the response belongs to one visitor, or the tenant or the locale changed after the lookup;
+ * - the caller's authentication could not be checked on this request.
  *
  * Two platform properties are worth knowing before relying on this:
  * `caches.default` is **per-datacenter**, so it is a latency optimisation and
@@ -183,12 +191,16 @@ function defaultKey(ctx: IRequestContext): string | undefined {
  * @since 0.2.0
  */
 export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): MiddlewareFunction {
-  const keyFn = options?.key;
-  const bypassFn = options?.bypass;
-  const cacheableStatuses = options?.cacheableStatuses ?? DEFAULT_CACHEABLE_STATUSES;
-  const ttlSeconds = options?.ttlSeconds;
-  const credentialCookies = options?.credentialCookies;
-  const credentialHeaders = options?.credentialHeaders ?? [];
+  const rules = responseCacheRules('cloudflare-plugin', options);
+  const { cacheableStatuses, credentialCookies, credentialHeaders, customKey } = rules;
+  const configuredTtl = optionChecks('cloudflare-plugin').number(
+    'ttlSeconds',
+    options?.ttlSeconds,
+    { max: MAX_TTL_SECONDS },
+  );
+  // `max-age` is a whole number that is not negative (RFC 9111 §1.2.2).
+  const ttlSeconds =
+    configuredTtl === undefined ? undefined : Math.max(0, Math.floor(configuredTtl));
   // Each line once per middleware instance (so once per isolate on Workers), and only
   // when a logger heard it.
   const warned = new Set<string>();
@@ -203,7 +215,7 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
 
   // Resolved once: the global does not change over a Worker's lifetime, and a
   // per-request probe would be work on the hot path (AI_GUIDELINES §14).
-  const cache = options?.cache ?? resolveCacheApi();
+  const cache = givenCacheApi(options?.cache) ?? resolveCacheApi();
 
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     // The method is checked BEFORE the read, not only before the write. The
@@ -215,14 +227,16 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
     if (
       cache === undefined ||
       ctx.request.method !== 'GET' ||
-      (bypassFn !== undefined && bypassFn(ctx))
+      (await rules.bypass(ctx, (message) => writeLine(ctx, (logger) => logger.warn(message))))
     ) {
       await next();
       ctx.response.header(STATUS_HEADER, 'BYPASS');
       return;
     }
 
-    const key = keyFn !== undefined ? keyFn(ctx) : defaultKey(ctx);
+    // Read before `key` runs: a tenant or a locale set while it answers may be missing from the key.
+    const scope = scopeOf(ctx);
+    const key = customKey ? await rules.key(ctx) : defaultKey(ctx, scope);
     if (key === undefined) {
       await next();
       ctx.response.header(STATUS_HEADER, 'BYPASS');
@@ -230,9 +244,8 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
     }
 
     const before = new Headers(ctx.response.snapshot().headers);
-    const scope = scopeOf(ctx);
     // Nobody knows what a key the application wrote itself holds.
-    const scopeInKey = keyFn === undefined || holdsScope(key, ctx.request.url, keyScope(ctx));
+    const scopeInKey = !customKey || holdsScope(key, ctx.request.url, keyScope(scope));
 
     const hit = await readEntry(ctx, cache, key);
     if (hit !== undefined) {
@@ -277,6 +290,7 @@ export function cacheApiMiddleware(options?: CacheApiMiddlewareOptions): Middlew
       headers,
       judgement,
       perVisitor: ctx.state.get(PER_VISITOR_RESPONSE_STATE_KEY) === true,
+      authenticationFailed: ctx.state.has(AUTHENTICATION_FAILURE_STATE_KEY),
       // How long an entry stays fresh is the platform's own rule.
       freshSeconds: undefined,
       credential: credentialOf(ctx),

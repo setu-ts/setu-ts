@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { ICacheService } from '@setu-ts/common';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -163,4 +164,32 @@ describe('a session in the cache, inside a database transaction', () => {
       }
     },
   );
+
+  it.each(
+    (['changes', 'snapshot'] as const).flatMap((storeCommit) =>
+      (['/slow-save', '/slow-new-id'] as const).map((other) => [storeCommit, other] as const),
+    ),
+  )('stays ended when a transaction clears the cache: %s, %s', async (storeCommit, other) => {
+    const { app, running, release, send, userOf } = await start(storeCommit);
+    try {
+      const cookie = cookieOf(await send('POST', '/sign-in'))!;
+      const slow = send('POST', other, cookie);
+      await running;
+      const cache = app.services.get(CAPABILITIES.CACHE) as ICacheService;
+      // The cache is emptied now, and again when the transaction ends.
+      await app.services.get<IDatabaseService>(CAPABILITIES.DATABASE).transaction(async () => {
+        await cache.clear();
+        await send('POST', '/sign-in');
+        await send('POST', '/sign-out', cookie);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      release();
+      const later = cookieOf(await slow);
+
+      expect(later).toBeUndefined();
+      expect(await userOf(cookie)).toBeNull();
+    } finally {
+      await app.stop();
+    }
+  });
 });

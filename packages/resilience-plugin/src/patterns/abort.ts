@@ -41,7 +41,12 @@ export function abortReasonOf(signal: AbortSignal): Error {
   if (reason === undefined) {
     return abortError(DEFAULT_ABORT_MESSAGE);
   }
-  return abortError(String(reason));
+  try {
+    return abortError(String(reason));
+  } catch {
+    // A reason with no text of its own, such as an object without a prototype.
+    return abortError(DEFAULT_ABORT_MESSAGE);
+  }
 }
 
 /** An error that says, as a platform's own does, that the work was cancelled. */
@@ -62,6 +67,33 @@ function abortError(message: string): Error {
 export function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted === true) {
     throw abortReasonOf(signal);
+  }
+}
+
+/**
+ * Waits for `work`, but no longer than the caller does.
+ *
+ * @typeParam T - What `work` resolves to
+ * @param work - What to wait for; it is not stopped, and a late rejection is ignored
+ * @param signal - The caller's signal; `undefined` is never aborted
+ * @returns The result of `work`
+ * @throws The abort reason when the signal aborts first, otherwise what `work` rejected with
+ */
+export async function untilAborted<T>(
+  work: T | PromiseLike<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  if (signal === undefined) return await work;
+  let leave = (): void => {};
+  const left = new Promise<never>((_resolve, reject) => {
+    leave = (): void => reject(abortReasonOf(signal));
+  });
+  signal.addEventListener('abort', leave, { once: true });
+  if (signal.aborted) leave();
+  try {
+    return await Promise.race([work, left]);
+  } finally {
+    signal.removeEventListener('abort', leave);
   }
 }
 

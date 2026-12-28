@@ -204,6 +204,8 @@ import {
   manifestProblemDetail,
   renderWorkspaceManifest,
   workspaceSecretVariables,
+  workspaceProjectSlugOf,
+  MEMBERS_DIR,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
   type WorkspaceMember,
@@ -1128,34 +1130,45 @@ function importsNodeRedisHelper(source: string): boolean {
   );
 }
 
-/**
- * Whether the project already depends on ioredis: an `ioredis` entry in its
- * `package.json` dependencies or its `deno.json` import map.
- *
- * @param fs - The file system
- * @param dir - The project directory
- * @returns Whether either manifest names `ioredis`
- */
-async function declaresIoredis(fs: IFileSystem, dir: string): Promise<boolean> {
+/** Reads the project name and Redis dependency from the same manifests. */
+async function redisProject(
+  fs: IFileSystem,
+  dir: string,
+  manifestSources?: Map<string, string>,
+): Promise<{ ioredis: boolean; name: string }> {
+  let name: string | undefined;
+  let ioredis = false;
   for (const [file, keys] of [
     ['package.json', ['dependencies', 'devDependencies']],
     ['deno.json', ['imports']],
   ] as const) {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(new TextDecoder().decode(await fs.readFile(joinPath(dir, file))));
+      const source = new TextDecoder().decode(await fs.readFile(joinPath(dir, file)));
+      manifestSources?.set(file, source);
+      parsed = JSON.parse(source);
     } catch {
       continue;
     }
     if (parsed === null || typeof parsed !== 'object') continue;
+    const manifest = parsed as Record<string, unknown>;
+    if (
+      manifestSources !== undefined &&
+      typeof manifest['name'] === 'string' &&
+      manifest['name'].trim() !== ''
+    ) {
+      name ??= manifest['name'];
+    }
     for (const key of keys) {
-      const section = (parsed as Record<string, unknown>)[key];
+      const section = manifest[key];
       if (section !== null && typeof section === 'object' && Object.hasOwn(section, 'ioredis')) {
-        return true;
+        ioredis = true;
+        break;
       }
     }
+    if (ioredis && (manifestSources === undefined || name !== undefined)) break;
   }
-  return false;
+  return { ioredis, name: name ?? workspaceProjectSlugOf(dir) };
 }
 
 /**
@@ -2961,14 +2974,16 @@ async function workspaceAddArgs(
   runtime: TargetRuntime,
   starter: boolean,
   arm?: ArmSelector,
+  selected?: BrokerSpec,
+  memberSource?: Awaited<ReturnType<typeof workspaceMemberOf>>,
 ): Promise<WorkspaceAddArgs | undefined> {
   if (dirs.length === 1) return undefined;
   // The lookup `installSearchDirs` itself uses, so a native Windows path names the
   // same member it does (one separator comparison, `utils/member-path.ts`).
-  const found = await workspaceMemberOf(deps.fs, dirs[0]!);
+  const found = memberSource ?? (await workspaceMemberOf(deps.fs, dirs[0]!));
   if (found === undefined) return undefined;
   const { root, manifest, member } = found;
-  const transport = brokerSpec(manifest.broker, manifest.redisClient);
+  const transport = selected ?? brokerSpec(manifest.broker, manifest.redisClient);
   const selector = arm ?? defaultArm(bare);
   if (selector === 'messagingArgs' || selector === 'queueArgs') {
     const messaging = selector === 'messagingArgs';
@@ -2984,7 +2999,15 @@ async function workspaceAddArgs(
       module: { root, manifest, member, symbol },
     };
   }
-  return transportAddArgs(transport, bare, runtime, starter, manifest.brokerUrl, arm);
+  return transportAddArgs(
+    transport,
+    bare,
+    runtime,
+    starter,
+    manifest.broker === transport.name ? manifest.brokerUrl : undefined,
+    arm,
+    `${manifest.name}:${member.name}`,
+  );
 }
 
 /**
@@ -3111,6 +3134,7 @@ function transportAddArgs(
   starter: boolean,
   override?: string,
   arm?: ArmSelector,
+  projectName?: string,
 ): WorkspaceAddArgs | undefined {
   const selector = arm ?? defaultArm(bare);
   const builder = selector === undefined ? undefined : transport[selector];
@@ -3125,8 +3149,8 @@ function transportAddArgs(
       : profile.envConditionalSpread(adminEntry.variable, adminEntry.option);
   return {
     args: starter
-      ? starterOptionLiteral(builder, transport, override)
-      : builder(renderConnection(transport.connection, profile, override), admin),
+      ? starterOptionLiteral(builder, transport, override, projectName)
+      : builder(renderConnection(transport.connection, profile, override), admin, projectName),
     clients:
       selector === 'messagingArgs'
         ? (transport.messagingClients ?? [])
@@ -4998,12 +5022,21 @@ async function addOne(
   // has not chosen yet: `--redis-client` chooses, and ioredis is the default.
   // An explicit `--redis-client` that disagrees with a choice already made is
   // refused, so a project never drifts to a second Redis driver.
-  const inferredClient: RedisClient | undefined =
-    initialConfig !== undefined && importsNodeRedisHelper(initialConfig)
-      ? 'node-redis'
-      : (await declaresIoredis(deps.fs, dir))
-        ? 'ioredis'
-        : undefined;
+  const usesNodeRedis = initialConfig !== undefined && importsNodeRedisHelper(initialConfig);
+  const schedulerRedis = bare === 'scheduler-plugin' && args.flags['lock'] === 'redis';
+  const manifestSources =
+    schedulerRedis && searchDirs.length === 1 ? new Map<string, string>() : undefined;
+  const redisManifest =
+    !usesNodeRedis || manifestSources !== undefined
+      ? await redisProject(deps.fs, dir, manifestSources)
+      : undefined;
+  const memberRedis =
+    schedulerRedis && searchDirs.length > 1 ? await workspaceMemberOf(deps.fs, dir) : undefined;
+  const inferredClient: RedisClient | undefined = usesNodeRedis
+    ? 'node-redis'
+    : redisManifest?.ioredis
+      ? 'ioredis'
+      : undefined;
   const explicitClient = args.flags['redis-client'];
   if (
     explicitClient !== undefined &&
@@ -5017,7 +5050,9 @@ async function addOne(
     return EXIT_ERROR;
   }
   const client: RedisClient =
-    inferredClient ?? (explicitClient === 'node-redis' ? 'node-redis' : 'ioredis');
+    memberRedis?.manifest.broker === 'redis'
+      ? (memberRedis.manifest.redisClient ?? 'ioredis')
+      : (inferredClient ?? (explicitClient === 'node-redis' ? 'node-redis' : 'ioredis'));
   // The project's database drivers, from the same manifests. The Prisma
   // mariadb adapter names no driver — its guidance says why.
   const telemetryDrivers =
@@ -5048,7 +5083,7 @@ async function addOne(
       deps.error(`--${flag} applies only to setu add ${applicable.join(' or ')}.`);
       return EXIT_USAGE;
     }
-    if (searchDirs.length > 1) {
+    if (searchDirs.length > 1 && !(flag === 'lock' && schedulerRedis)) {
       deps.error(
         `--${flag} cannot apply inside a workspace member: members share the workspace broker (setu workspace broker changes it).`,
       );
@@ -5131,9 +5166,26 @@ async function addOne(
   // factory, so its options read the process environment.
   const starterArm = starter && composingStarter(initialConfig!)?.arms.has(bare) === true;
   const transport =
-    selected === undefined
-      ? await workspaceAddArgs(deps, searchDirs, bare, runtime, starterArm, selectedArm)
-      : transportAddArgs(selected, bare, runtime, starterArm, undefined, selectedArm);
+    searchDirs.length > 1 || selected === undefined
+      ? await workspaceAddArgs(
+          deps,
+          searchDirs,
+          bare,
+          runtime,
+          starterArm,
+          selectedArm,
+          selected,
+          memberRedis,
+        )
+      : transportAddArgs(
+          selected,
+          bare,
+          runtime,
+          starterArm,
+          undefined,
+          selectedArm,
+          redisManifest?.name,
+        );
   const transportArgs = transport?.args;
   const bigtableTelemetry =
     bare === 'database-plugin' &&
@@ -5209,7 +5261,8 @@ async function addOne(
     const path = joinPath(dir, target.file);
     let source: string;
     try {
-      source = new TextDecoder().decode(await deps.fs.readFile(path));
+      source =
+        manifestSources?.get(target.file) ?? new TextDecoder().decode(await deps.fs.readFile(path));
     } catch {
       continue;
     }
@@ -6088,7 +6141,7 @@ async function addOne(
     !installedAfter.has('react-router-plugin') ||
     (await readExistingText(deps.fs, joinPath(dir, APP_SUPPORT_PATH))) !== undefined;
 
-  if (selected?.connection !== undefined) {
+  if (selected?.connection !== undefined && memberRedis?.manifest.broker !== selected.name) {
     const { variable, localDefault } = selected.connection;
     // The dotenv pair `setu new --broker` writes, appended here only where the
     // variable is absent: an existing value (or a file the project removed) is the
@@ -6180,7 +6233,7 @@ async function addOne(
     // existing one lacking the service has just been given the block to paste.
     // Every connected backend, not Redis alone: the app and its generated tests
     // connect during startup, so a run with the backend down fails on any of them.
-    if (configWired && searchDirs.length === 1) {
+    if (configWired && (searchDirs.length === 1 || memberRedis !== undefined)) {
       const label = BROKER_LABELS[selected.name];
       deps.log(
         `  The app and generated tests now connect to ${label} ${connectionTarget(selected.connection)} during startup.`,
@@ -6193,6 +6246,15 @@ async function addOne(
           missing === undefined
             ? `  Start ${label}: ${start}`
             : `  After adding that service, start ${label}: ${start}`,
+        );
+      }
+      if (memberRedis !== undefined) {
+        // The workspace's own Compose file and manifests know only its broker.
+        const member = memberRedis.member.name;
+        deps.log(`  Run that command in ${MEMBERS_DIR}/${member}.`);
+        deps.log(
+          `  The workspace's ${BROKER_COMPOSE_FILE} and its cluster start no ${label}, and in a container 127.0.0.1 is the member itself. ` +
+            `Provide one that ${member} can reach, and set ${variable} to it: for Compose in a second file passed with -f, for the cluster in k8s/secrets/${member}/.env.`,
         );
       }
       if (testsBuildThroughSupport) {

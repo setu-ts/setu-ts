@@ -24,7 +24,7 @@ interface HeldKey {
  * Process-local distributed lock.
  *
  * Keeps a `Map<key, { token, expiresAtMs }>` and checks expiry via
- * the provided runtime clock (`runtime.now()`).
+ * the provided runtime clock (`runtime.hrtime()`).
  */
 export class MemoryLock implements IDistributedLock {
   #held: Map<string, HeldKey>;
@@ -60,7 +60,7 @@ export class MemoryLock implements IDistributedLock {
    * Attempt to acquire the lock.
    *
    * Sweeps EVERY expired entry before its own lookup, not just the key being
-   * acquired. The scheduler's fire-slot keys (M70l) are never released and
+   * acquired. The scheduler's fire-slot keys are never released and
    * never reacquired, so a lazy per-key delete could never reclaim them and
    * the map would grow one entry per job per fire, forever. The map is bounded
    * by jobs × ttl ÷ interval, so a full sweep is cheap.
@@ -71,7 +71,7 @@ export class MemoryLock implements IDistributedLock {
    */
   // eslint-disable-next-line require-await
   async acquire(key: string, ttlMs: number): Promise<string | null> {
-    const now = this.#runtime.now();
+    const now = this.#runtime.hrtime();
 
     for (const [expiredKey, held] of this.#held) {
       if (held.expiresAtMs <= now) {

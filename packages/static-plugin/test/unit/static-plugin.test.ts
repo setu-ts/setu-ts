@@ -17,6 +17,32 @@ function createMockFn() {
 }
 
 describe('StaticPlugin', () => {
+  it.each([
+    [{ isFile: false, isDirectory: true, size: 0 }, { status: 'up' }],
+    [
+      { isFile: true, isDirectory: false, size: 1 },
+      { status: 'down', detail: 'root is not a directory' },
+    ],
+    [undefined, { status: 'down', detail: 'Error: gone' }],
+  ])('reports health for a root whose stat is %j', async (stat, expected) => {
+    const indicators: Array<() => Promise<unknown>> = [];
+    const ctx = {
+      services: { register: () => {} },
+      router: { get: () => {}, head: () => {} },
+      health: {
+        register: (_name: string, check: () => Promise<unknown>) => indicators.push(check),
+      },
+      runtime: {
+        fs: {
+          stat: () =>
+            stat === undefined ? Promise.reject(new Error('gone')) : Promise.resolve(stat),
+        },
+      },
+    } as unknown as IPluginContext;
+    StaticPlugin({ root: '/tmp/static' }).register(ctx);
+    expect(await indicators[0]?.()).toEqual(expected);
+  });
+
   it('should register the STATIC_FILES capability token', () => {
     const plugin = StaticPlugin({ root: '/tmp/static' });
     expect(plugin.provides).toContain(CAPABILITIES.STATIC_FILES);
@@ -179,7 +205,7 @@ describe('StaticPlugin', () => {
       },
       runtime: {
         fs: {
-          stat: () => Promise.reject(new Error('ENOENT')),
+          stat: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
         },
       },
     } as unknown as IPluginContext;

@@ -32,6 +32,7 @@ import type { IKafkaStartModule, KafkaStartOffsets } from './kafka-start-offsets
 import type { PartitionAssigner } from 'kafkajs';
 import { resolvePublishTimeoutMs } from './publish-timeout.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
+import { checkKafkaOptions } from '../options.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { normalizeTransportHeaders } from './header-normalize.ts';
 import {
@@ -138,6 +139,27 @@ export function validateClient(client: unknown): client is IKafkaFactory {
 }
 
 /**
+ * The `retry` part of the kafkajs client options. A field given as `undefined`
+ * is left out, because kafkajs would use it in place of its own default.
+ *
+ * @param retry - The configured policy
+ * @returns The options to spread, empty without a policy
+ */
+export function kafkaClientRetry(retry: KafkaOptions['retry']): {
+  retry?: NonNullable<KafkaOptions['retry']>;
+} {
+  if (retry === undefined) return {};
+  // Read by name: a class instance may inherit them through a getter.
+  const { maxRetryTime, initialRetryTime, factor, multiplier, retries } = retry;
+  const fields = { maxRetryTime, initialRetryTime, factor, multiplier, retries } satisfies Record<
+    keyof NonNullable<KafkaOptions['retry']>,
+    unknown
+  >;
+  const set = Object.entries(fields).filter(([, value]) => value !== undefined);
+  return { retry: Object.fromEntries(set) };
+}
+
+/**
  * Resolve the Kafka factory: prefer injected client, then lazy-load kafkajs.
  *
  * @param brokers - Kafka bootstrap brokers
@@ -176,12 +198,12 @@ async function resolveClient(
     };
   }
   const kafkajs = await loadKafkajs();
-  // M101b: `retry` is forwarded verbatim — kafkajs owns the metadata retry,
+  // M101b: `retry` is forwarded — kafkajs owns the metadata retry,
   // so the broker adds no loop of its own.
   const kafka = new kafkajs.Kafka({
     clientId,
     brokers: brokers as string[],
-    ...(retry !== undefined ? { retry } : {}),
+    ...kafkaClientRetry(retry),
     ...(logger !== undefined
       ? { logLevel: kafkajs.logLevel.WARN, logCreator: kafkaLogCreator(logger) }
       : {}),
@@ -356,8 +378,14 @@ interface SubscribeRetryBudget {
  * @returns The budget with kafkajs's defaults filled in
  * @throws {Error} When a field is out of range
  */
-function resolveSubscribeRetry(retry: KafkaOptions['retry']): SubscribeRetryBudget {
-  const budget: SubscribeRetryBudget = { ...DEFAULT_SUBSCRIBE_RETRY, ...retry };
+export function resolveSubscribeRetry(retry: KafkaOptions['retry']): SubscribeRetryBudget {
+  const {
+    retries = DEFAULT_SUBSCRIBE_RETRY.retries,
+    initialRetryTime = DEFAULT_SUBSCRIBE_RETRY.initialRetryTime,
+    multiplier = DEFAULT_SUBSCRIBE_RETRY.multiplier,
+    maxRetryTime = DEFAULT_SUBSCRIBE_RETRY.maxRetryTime,
+  } = retry ?? {};
+  const budget: SubscribeRetryBudget = { retries, initialRetryTime, multiplier, maxRetryTime };
   const refuse = (field: string, rule: string): never => {
     throw new Error(`KafkaOptions.retry.${field} must be ${rule}.`);
   };
@@ -571,8 +599,11 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @param runtime - Runtime services for uuid, timestamps, and timers
    * @param serializer - Serializer for message payloads
    * @param options - Kafka connection and configuration options
+   * @throws {TypeError} If an option has the wrong type, or `defaultQueue` is not
+   *   well-formed Unicode
    */
   constructor(runtime: IRuntimeServices, serializer: ISerializer, options?: KafkaOptions) {
+    checkKafkaOptions(options);
     this.#runtime = runtime;
     this.#serializer = serializer;
     this.#brokers = options?.brokers ?? ['localhost:9092'];
@@ -658,6 +689,14 @@ export class KafkaBroker implements MessageBrokerAdapter {
     if (this.#ready) {
       return;
     }
+    this.#registry.reopen();
+    // `disconnect()` closes what it finds; what opens after it is closed here.
+    const generation = this.#generation;
+    const refuseStopped = async (...opened: Array<{ disconnect(): Promise<void> }>) => {
+      if (generation === this.#generation) return;
+      await Promise.allSettled(opened.map((client) => client.disconnect()));
+      throw new Error('KafkaBroker was disconnected while it was connecting');
+    };
     const resolved = await resolveClient(
       this.#brokers,
       this.#clientId,
@@ -665,6 +704,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
       this.#retry,
       this.#logger,
     );
+    await refuseStopped();
     this.#factory = resolved.factory;
     this.#startModule = resolved.startModule;
     this.#probeAdmin = resolved.probeAdmin;
@@ -672,8 +712,13 @@ export class KafkaBroker implements MessageBrokerAdapter {
     // Build producer unconditionally from the resolved factory
     const realFactory = this.#factory as unknown as { producer(): unknown };
     this.#producer = realFactory.producer();
-    await (this.#producer as unknown as { connect(): Promise<void> }).connect();
-    const admin = this.#probeAdmin;
+    const producer = this.#producer as unknown as {
+      connect(): Promise<void>;
+      disconnect(): Promise<void>;
+    };
+    await producer.connect();
+    await refuseStopped(producer);
+    const admin = resolved.probeAdmin;
     if (admin !== null) {
       try {
         await admin.connect();
@@ -681,15 +726,19 @@ export class KafkaBroker implements MessageBrokerAdapter {
         // The producer is already connected: release it, or a failed start()
         // leaves a live connection that keeps the process running (M101b class).
         try {
-          await (this.#producer as unknown as { disconnect(): Promise<void> }).disconnect();
+          await producer.disconnect();
         } catch {
           // The admin failure is what the caller needs.
         }
-        this.#producer = null;
-        this.#factory = null;
-        this.#probeAdmin = null;
+        // After a disconnect the fields may belong to a later connect already.
+        if (generation === this.#generation) {
+          this.#producer = null;
+          this.#factory = null;
+          this.#probeAdmin = null;
+        }
         throw error;
       }
+      await refuseStopped(producer, admin);
       this.#probe = createCachedProbe<boolean | undefined>({
         probe: async () => {
           try {
@@ -863,6 +912,8 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @returns How many deliveries still run
    */
   async drainHandlers(phase: DrainPhase, timeoutMs: number): Promise<number> {
+    this.#registry.stop();
+    this.#running.stopOpening(phase);
     const consumers = [...this.#activeConsumers.values()].filter((entry) => entry.phase === phase);
     for (const entry of consumers) {
       // Before its first join a consumer has nothing to pause; its pages are
@@ -1062,6 +1113,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @throws {DeadLetterTopicNameError} When the dead-letter topic's name is too long
    * @throws {KafkaTopicUnavailableError} When the topic is unknown after the
    *   retry budget
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async subscribe<T>(
@@ -1101,6 +1153,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @throws {SharedDefaultQueueError} As {@linkcode subscribe}
    * @throws {DeadLetterTopicNameError} As {@linkcode subscribe}
    * @throws {KafkaTopicUnavailableError} As {@linkcode subscribe}
+   * @throws {Error} When the application is stopping
    * @since 0.14.0
    */
   async subscribeBatch<T>(
@@ -1163,6 +1216,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
     // Captured before the first await, so a `disconnect()` racing this call is
     // seen by the retry loop however early it lands (M101b).
     const generation = this.#generation;
+    const isStopped = this.#running.opening(phase);
     const groupId = independent
       ? fanOutName(this.#defaultQueue, this.#runtime.uuid())
       : (options?.queue ?? deriveDefaultGroupId(this.#defaultQueue, topic));
@@ -1214,10 +1268,10 @@ export class KafkaBroker implements MessageBrokerAdapter {
         generation,
       );
       start = await this.#trackGroupRead(this.#captureGroupStart(topic, groupId, warn, generation));
-      // A disconnect() that landed while the consumer was connecting, or during
-      // a first attempt that then succeeded, must not leave a consumer running
-      // after shutdown (security audit O1). The catch below releases it.
-      if (generation !== this.#generation) {
+      // A stop that landed while the consumer was connecting, or during a first
+      // attempt that then succeeded, must not leave a consumer running after
+      // shutdown. The catch below releases it.
+      if (generation !== this.#generation || isStopped()) {
         throw new Error('KafkaBroker was disconnected while subscribing');
       }
     } catch (err) {
@@ -1851,6 +1905,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
    * @returns The active subscription
    * @throws {TypeError} As {@linkcode subscribe}
    * @throws {QueueTopicConflictError} When `queue` already serves another topic
+   * @throws {Error} When the application is stopping
    * @since 0.1.0
    */
   async respond<TReq, TRes>(

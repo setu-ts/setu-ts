@@ -43,12 +43,14 @@ import {
   RouteRegistrationError,
   PLUGIN_PRIORITY,
   createCapabilityToken,
+  optionChecks,
   resolveViewEngine,
   withMcpToolMetadata,
   withResponseMetadata,
 } from '@setu-ts/common';
 import type { IIdempotencyService } from '@setu-ts/common';
 
+import { readClasses } from '../class-list.ts';
 import { createPermissionsMiddleware, createRolesMiddleware } from './authorization-middleware.ts';
 import { registerIngresses } from './ingress-registration.ts';
 import { providerFor } from './provider-lookup.ts';
@@ -153,6 +155,32 @@ export interface DecoratorPluginOptions {
 
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'decorator-plugin';
+
+/** Reads the plugin's options once, when the plugin is created. */
+function readOptions(options: DecoratorPluginOptions | undefined): DecoratorPluginOptions {
+  const checks = optionChecks(PLUGIN_NAME);
+  checks.object('options', options);
+  const autoDiscover = checks.boolean('autoDiscover', options?.autoDiscover);
+  const enforceSchemas = checks.boolean('enforceSchemas', options?.enforceSchemas);
+  const enforceRoles = checks.boolean('enforceRoles', options?.enforceRoles);
+  const controllersPath = checks.text('controllersPath', options?.controllersPath);
+  const controllers = readClasses('controllers', options?.controllers);
+  const services = readClasses('services', options?.services);
+  const ingress = readClasses('ingress', options?.ingress);
+  const modules = readClasses('modules', options?.modules);
+  const policies = readClasses('policies', options?.policies);
+  return {
+    ...(autoDiscover === undefined ? {} : { autoDiscover }),
+    ...(enforceSchemas === undefined ? {} : { enforceSchemas }),
+    ...(enforceRoles === undefined ? {} : { enforceRoles }),
+    ...(controllersPath === undefined ? {} : { controllersPath }),
+    ...(controllers === undefined ? {} : { controllers }),
+    ...(services === undefined ? {} : { services }),
+    ...(ingress === undefined ? {} : { ingress }),
+    ...(modules === undefined ? {} : { modules }),
+    ...(policies === undefined ? {} : { policies }),
+  };
+}
 
 /** Removes duplicate class references, preserving order. */
 function dedup(classes: readonly Constructor[]): Constructor[] {
@@ -268,8 +296,9 @@ function registerFactory(
   }
   if (ctx.services.has(provide)) return;
   const deps = (inject ?? []).map((dependency) => {
-    const optional = typeof dependency === 'object' && 'optional' in dependency;
-    const token: unknown = optional ? dependency.token : dependency;
+    const marked = typeof dependency === 'object' && 'optional' in dependency;
+    const optional = marked && dependency.optional === true;
+    const token: unknown = marked ? dependency.token : dependency;
     if (typeof token !== 'string') {
       throw new TypeError(
         `@Module provider '${provide}' injects a typed token or a class, which only a DI container resolves; register DiPlugin`,
@@ -1846,7 +1875,7 @@ function replayCustomDecorators(ctx: IPluginContext): void {
  * @since 0.1.0
  */
 export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
-  const opts = options ?? {};
+  const opts = readOptions(options);
   const ingress = dedup(opts.ingress ?? []);
   return {
     name: PLUGIN_NAME,

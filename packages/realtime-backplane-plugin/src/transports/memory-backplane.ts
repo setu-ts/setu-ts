@@ -12,6 +12,7 @@ import type {
   RealtimeFrameHandler,
 } from '@setu-ts/common';
 import { dispatchRealtimeFrame } from '@setu-ts/common';
+import { checks } from '../options.ts';
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
 import { createTransportHandlerReporter } from './handler-errors.ts';
 import { isRealtimeFrame } from './messaging-backplane.ts';
@@ -59,10 +60,11 @@ export class MemoryBackplane implements IRealtimeBackplane {
    * @param origin - This instance's identity
    * @param bus - The process-wide bus name to join
    * @param reporter - Optional subscriber failure and recovery sink; history is always retained
+   * @throws {TypeError} When `origin` or `bus` is blank or no text
    */
   constructor(origin: string, bus = 'default', reporter?: IRealtimeHandlerErrorReporter) {
-    this.origin = origin;
-    this.#bus = bus;
+    this.origin = checks.required.text('origin', origin);
+    this.#bus = checks.required.text('bus', bus);
     this.#handlerReporter = createTransportHandlerReporter(this.#handlerErrors, reporter);
   }
 

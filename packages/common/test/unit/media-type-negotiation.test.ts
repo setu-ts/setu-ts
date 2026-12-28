@@ -439,3 +439,26 @@ describe('respondByAccept', () => {
     expect(() => respondByAccept(ctx, {})).toThrow('at least one offered media type');
   });
 });
+
+it('requires explicit to be a boolean', () => {
+  expect(() =>
+    acceptsMediaType('*/*', 'text/html', { explicit: 'false' as unknown as boolean }),
+  ).toThrow(/'explicit'.*boolean/);
+});
+
+it('refuses an unknown onUnacceptable word even when the offered type matches', () => {
+  const { ctx } = fakeContext('text/html');
+  expect(() =>
+    respondByAccept(
+      ctx,
+      { 'text/html': () => ({}) as HandlerResult },
+      { onUnacceptable: 'other' as 'first' },
+    ),
+  ).toThrow(/'onUnacceptable'.*first.*refuse/);
+});
+
+it('requires the offered media types to be a list', () => {
+  expect(() =>
+    negotiateMediaType('text/html', 'text/html' as unknown as readonly string[]),
+  ).toThrow(/'offered'.*list/);
+});

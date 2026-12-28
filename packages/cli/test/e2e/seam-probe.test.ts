@@ -324,7 +324,7 @@ out['eventDeliveredTo'] = seen;
 
 // job: the @Processor class consumes the enqueued job through the queue's
 // worker loop (default poll interval 1000ms). An imperative queue.process()
-// would shadow the decorated processor (last-wins), so the file is rewritten
+// would be refused as a second processor for the name, so the file is rewritten
 // to record, as the event handler was.
 const { JOB_JOB, jobSeen } = await import('./src/ingress/job-job.ingress.ts');
 const queue = services.get<import('@setu-ts/common').IQueue>(CAPABILITIES.QUEUE);

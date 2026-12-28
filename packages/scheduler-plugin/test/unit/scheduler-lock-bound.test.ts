@@ -6,12 +6,13 @@
  * `lock-failed`, the schedule re-armed), and an acquire abandoned at the bound
  * that later returns a token has that exact token released.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ILogger } from '@setu-ts/common';
 
 import { SchedulerService } from '../../src/services/scheduler-service.ts';
 import { attachSchedulerCollector } from '../../src/services/scheduler-service.ts';
 import { SchedulerObservationCollector } from '../../src/diagnostics/scheduler-observations.ts';
+import { SchedulerLockUnavailableError } from '../../src/errors.ts';
 import { MemoryLock } from '../../src/lock/memory-lock.ts';
 import type { IDistributedLock } from '../../src/interfaces/index.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -19,9 +20,9 @@ import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 const BOUND_MS = 1000;
 // The fake runtime's clock starts at 1_700_000_000_000, so a 100 ms `every`
 // job's first grid slot is 1_700_000_000_100.
-const SLOT_KEY = 'scheduler:job:tick:1700000000100';
-const MUTEX_KEY = 'scheduler:job:tick';
-const DELAY_KEY = 'scheduler:job:tick:once';
+const SLOT_KEY = 'scheduler:slot:1700000000100:tick';
+const MUTEX_KEY = 'scheduler:run:tick';
+const DELAY_KEY = 'scheduler:once:tick';
 
 /** Lets every pending microtask and zero-delay macrotask run. */
 function flush(): Promise<void> {
@@ -152,25 +153,22 @@ describe('SchedulerService acquire bound (M101a V8-24)', () => {
     await service.disconnect();
   });
 
-  it('a hung delay-slot claim at registration is bounded and the run is skipped', async () => {
+  it('a hung delay-slot claim at registration rejects at the bound and leaves the name free', async () => {
     const runtime = new FakeRuntime();
     const control = controllableLock(runtime, DELAY_KEY);
-    const { service, errors, fire } = observedService(runtime, control.lock);
+    const { service, fire } = observedService(runtime, control.lock);
     await service.connect();
-    let fired = 0;
-    const registering = service.delay('tick', 10_000, () => {
-      fired++;
+    const handler = vi.fn();
+    const registering = expect(service.delay('tick', 10_000, handler)).rejects.toMatchObject({
+      name: 'SchedulerLockUnavailableError',
+      cause: new Error(`lock acquire did not settle within ${BOUND_MS} ms`),
     });
     await flush();
     await runtime.advance(BOUND_MS);
     await registering;
-
-    expect(errors.map((e) => e.msg)).toEqual(["Job 'tick': could not claim fire slot"]);
-    await runtime.advance(runtime.getNextTimerDelay()!);
-    expect(fired).toBe(0);
-    // A lock that failed is not a lock another replica holds: the skipped fire
-    // is counted lock-failed, never contended.
-    expect(fire()).toMatchObject({ count: 1, lockFailed: 1, contended: 0 });
+    expect(handler).not.toHaveBeenCalled();
+    expect(fire()).toBeUndefined();
+    expect(runtime.getPendingTimerCount()).toBe(0);
     await service.disconnect();
   });
 
@@ -226,7 +224,9 @@ describe('SchedulerService acquire bound (M101a V8-24)', () => {
       const { service } = observedService(runtime, control.lock);
       await service.connect();
       if (key === DELAY_KEY) {
-        const registering = service.delay('tick', 10_000, () => {});
+        const registering = expect(service.delay('tick', 10_000, () => {})).rejects.toBeInstanceOf(
+          SchedulerLockUnavailableError,
+        );
         await flush();
         await runtime.advance(BOUND_MS);
         await registering;

@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { describeValueKind } from '@setu-ts/common';
 
 /** Largest declared vector length; an adapter may support fewer. */
 export const MAX_DIMENSIONS = 4096;
@@ -83,4 +84,23 @@ export function shownName(value: unknown): string {
   if (typeof value !== 'string') return `<${value === null ? 'null' : typeof value}>`;
   const cut = value.length > MAX_SHOWN_NAME ? `${value.slice(0, MAX_SHOWN_NAME)}…` : value;
   return cut.toWellFormed();
+}
+
+/** Names what was received where a list was expected: a list shows its length. */
+export function listKind(value: unknown): string {
+  return Array.isArray(value) ? `a list of ${value.length}` : describeValueKind(value);
+}
+
+/**
+ * Copies a list of at most `max` entries, or returns `undefined` for anything
+ * else. The length is read once and entries by index, so the copy holds what
+ * was counted, whatever iterator the list has.
+ */
+export function readList(value: unknown, max: number): unknown[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const { length } = value;
+  if (length > max) return undefined;
+  const copy: unknown[] = [];
+  for (let index = 0; index < length; index += 1) copy.push(value[index]);
+  return copy;
 }

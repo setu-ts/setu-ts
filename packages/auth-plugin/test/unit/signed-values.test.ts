@@ -547,3 +547,62 @@ describe('SignedValuesService URLs', () => {
     }
   });
 });
+
+describe('a refused value names its kind', () => {
+  /** The error `attempt` refuses with, given a promise. */
+  async function refused(attempt: (promise: never) => unknown): Promise<unknown> {
+    try {
+      await attempt(Promise.resolve() as never);
+    } catch (error) {
+      return error;
+    }
+    return undefined;
+  }
+
+  it('refuses a purpose that is no text, naming its kind', async () => {
+    const { signer } = service();
+    const thrown = await refused((late) => signer.sign(late as string, 1, { expiresIn: 60 }));
+    expect(thrown).toBeInstanceOf(RangeError);
+    expect((thrown as Error).message).toContain('at most 64 characters; received a promise');
+  });
+
+  it('refuses a bind that is no well-formed text, naming its kind', async () => {
+    const { signer } = service();
+    const thrown = await refused((late) => signer.sign('invite', 1, { expiresIn: 60, bind: late }));
+    expect(thrown).toBeInstanceOf(RangeError);
+    expect((thrown as Error).message).toContain(
+      'bind must be well-formed text; received a promise',
+    );
+  });
+
+  it('refuses an expiresIn that is no duration, naming its kind', async () => {
+    const { signer } = service();
+    const thrown = await refused((late) => signer.sign('invite', 1, { expiresIn: late as never }));
+    expect(thrown).toBeInstanceOf(RangeError);
+    expect((thrown as Error).message).toContain('or a number of seconds; received a promise');
+  });
+
+  it('names the kind of an out-of-range expiresIn string', () => {
+    expect(() => lifetimeMs('401d')).toThrow(
+      'signed values: expiresIn must be positive and at most 400 days; received a string',
+    );
+  });
+
+  it('refuses a signUrl target that is no path, naming its kind', async () => {
+    const { signer } = service();
+    const thrown = await refused((late) => signer.signUrl(late as string, { expiresIn: 60 }));
+    expect(thrown).toBeInstanceOf(RangeError);
+    expect((thrown as Error).message).toContain(
+      'signUrl takes an origin-relative path such as /files/7; received a promise',
+    );
+  });
+
+  it('refuses a method that is no HTTP method token, naming its kind', async () => {
+    const { signer } = service();
+    const thrown = await refused((late) => signer.signUrl('/x', { expiresIn: 60, method: late }));
+    expect(thrown).toBeInstanceOf(RangeError);
+    expect((thrown as Error).message).toContain(
+      'must be an HTTP method such as GET or DELETE; received a promise',
+    );
+  });
+});

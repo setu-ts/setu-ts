@@ -53,4 +53,5 @@ export type {
   FormattedError,
   FormatValidationErrors,
   ValidationErrorFormatter,
+  BuiltInErrorFormatter,
 } from './formatters/error-formatter.ts';

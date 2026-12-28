@@ -1,3 +1,4 @@
+import { DuplicateProcessorError } from '@setu-ts/common';
 import type { IJob } from '@setu-ts/common';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeMailer } from '../../src/fakes/mailer.ts';
@@ -128,6 +129,22 @@ describe('fakeNotifier', () => {
 });
 
 describe('fakeQueue', () => {
+  it('records recurring registrations, replaces by id, and removes active schedules', async () => {
+    const queue = fakeQueue();
+    const cron = '* * * * *';
+    await queue.addRecurring('initial', { private: true }, { id: 'z', cron });
+    await queue.addRecurring('replacement', {}, { id: 'z', cron });
+    await queue.addRecurring('first', {}, { cron });
+    expect(queue.added).toHaveLength(3);
+    expect(await queue.listRecurring()).toEqual([
+      { id: 'first', name: 'first', cron, nextRunAt: new Date(0) },
+      { id: 'z', name: 'replacement', cron, nextRunAt: new Date(0) },
+    ]);
+    await expect(queue.removeRecurring('z')).resolves.toBe(true);
+    await expect(queue.removeRecurring('z')).resolves.toBe(false);
+    expect(await queue.listRecurring()).toMatchObject([{ id: 'first' }]);
+  });
+
   it('records job options and recurring schedules, and applies count and absence assertions', async () => {
     const queue = fakeQueue();
     const options = { delayMs: 5, priority: 8 };
@@ -421,6 +438,11 @@ describe('fakeQueue', () => {
           ...(await Promise.allSettled([
             Reflect.apply(job.updateProgress, job, [[]]),
             Reflect.apply(job.updateProgress, job, [circular]),
+            // `toJSON` turns these into values that no job record can hold.
+            Reflect.apply(job.updateProgress, job, [{ toJSON: () => 'half' }]),
+            Reflect.apply(job.updateProgress, job, [{ toJSON: () => null }]),
+            Reflect.apply(job.updateProgress, job, [{ toJSON: () => undefined }]),
+            Reflect.apply(job.updateProgress, job, [{ toJSON: () => 101 }]),
           ])),
         );
       },
@@ -429,12 +451,65 @@ describe('fakeQueue', () => {
     const id = await queue.add('progress', null);
     await queue.runAll();
     expect(observed).toEqual(
-      Array.from({ length: 6 }, () => ({
+      Array.from({ length: 10 }, () => ({
         status: 'rejected',
         reason: expect.any(RangeError),
       })),
     );
     expect(onProgress).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id }), 42);
     expect(await queue.getJob('progress', id)).toMatchObject({ state: 'completed', progress: 42 });
+  });
+});
+
+describe('fakeQueue processor registration', () => {
+  it('refuses a second processor under one name, and the first still runs', async () => {
+    const queue = fakeQueue();
+    const ran: string[] = [];
+    queue.process('work', () => {
+      ran.push('first');
+    });
+    expect(() =>
+      queue.process('work', () => {
+        ran.push('second');
+      }),
+    ).toThrow(DuplicateProcessorError);
+    expect(() => queue.process('work', () => {})).toThrow(/"work"/);
+    await queue.add('work', {});
+    await queue.runAll();
+    expect(ran).toEqual(['first']);
+  });
+
+  it('keeps two different names apart, and registrations survive clear()', async () => {
+    const queue = fakeQueue();
+    const ran: string[] = [];
+    queue.process('work', () => {
+      ran.push('work');
+    });
+    queue.process('mail', () => {
+      ran.push('mail');
+    });
+    queue.clear();
+    await queue.add('work', {});
+    await queue.add('mail', {});
+    await queue.runAll();
+    expect(ran.sort()).toEqual(['mail', 'work']);
+  });
+
+  it('refuses a progress value that is no number and no object with a RangeError', async () => {
+    const queue = fakeQueue();
+    const errors: unknown[] = [];
+    queue.process('work', async (job) => {
+      for (const value of [null, undefined, 'half', true]) {
+        try {
+          await job.updateProgress(value as never);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+    });
+    await queue.add('work', {});
+    await queue.runAll();
+    expect(errors).toHaveLength(4);
+    for (const error of errors) expect(error).toBeInstanceOf(RangeError);
   });
 });

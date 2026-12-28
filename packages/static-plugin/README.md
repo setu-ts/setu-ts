@@ -42,17 +42,17 @@ await app.start({ port: 3000 });
 
 ## Options
 
-| Option           | Type                                        | Default        | Description                                                                                                                               |
-| ---------------- | ------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `root`           | `string`                                    | (required)     | The filesystem directory to serve files from                                                                                              |
-| `urlPrefix`      | `string`                                    | `'/'`          | URL prefix for static routes                                                                                                              |
-| `index`          | `string`                                    | `'index.html'` | Index file to serve for directories. Set to `''` to disable                                                                               |
-| `fallback`       | `string`                                    | `undefined`    | Fallback file for SPA routing (served for an explicit positive-quality text/html range)                                                   |
-| `cacheControl`   | `string \| (requestPath: string) => string` | auto           | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** — see below                       |
-| `etag`           | `boolean`                                   | `true`         | Enable ETag generation                                                                                                                    |
-| `ranges`         | `boolean`                                   | `true`         | Enable Range request handling                                                                                                             |
-| `compressed`     | `boolean`                                   | `true`         | Enable precompressed sidecar negotiation                                                                                                  |
-| `maxBufferBytes` | `number`                                    | `1048576`      | Maximum file size to read fully into memory (1MB); a non-finite or negative value throws `RangeError` at start where a file system exists |
+| Option           | Type                                                           | Default        | Description                                                                                                                                 |
+| ---------------- | -------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `root`           | `string`                                                       | (required)     | The filesystem directory to serve files from                                                                                                |
+| `urlPrefix`      | `string`                                                       | `'/'`          | URL prefix for static routes                                                                                                                |
+| `index`          | `string`                                                       | `'index.html'` | Index file to serve for directories. Set to `''` to disable                                                                                 |
+| `fallback`       | `string`                                                       | `undefined`    | Fallback file for SPA routing (served for an explicit positive-quality text/html range)                                                     |
+| `cacheControl`   | `string \| (requestPath: string) => string \| Promise<string>` | auto           | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** and may be asynchronous — see below |
+| `etag`           | `boolean`                                                      | `true`         | Enable ETag generation                                                                                                                      |
+| `ranges`         | `boolean`                                                      | `true`         | Enable Range request handling                                                                                                               |
+| `compressed`     | `boolean`                                                      | `true`         | Enable precompressed sidecar negotiation                                                                                                    |
+| `maxBufferBytes` | `number`                                                       | `1048576`      | Maximum file size to read fully into memory (1MB); a non-finite or negative value throws `RangeError` at start where a file system exists   |
 
 ### A root `urlPrefix` claims the bare wildcard
 
@@ -75,7 +75,7 @@ By default, the plugin uses content-hashed filenames (e.g., `index-a1b2c3d4.js`)
 assets with `Cache-Control: public, max-age=31536000, immutable`. Non-hashed assets use
 `Cache-Control: public, max-age=0, must-revalidate`.
 
-You can override this with a string or function:
+You can override this with a string or function. A function may return a promise:
 
 ```typescript
 StaticPlugin({
@@ -120,6 +120,9 @@ positive quality, the plugin serves the fallback file instead of returning 404. 
 directory's index, whose real path leaves `root` (a symlink pointing outside) is treated as missing
 and answers 404. A requested path whose real path cannot be resolved is missing too: it gets the
 fallback or a 404.
+
+A file that does not exist answers 404; a file that cannot be read answers 500 and writes a log
+line. This holds for `GET` and `HEAD`.
 
 A 404, and the 400 for a path that cannot be decoded, carry the application's configured error body.
 
@@ -169,6 +172,12 @@ outcomes append `Accept` to `Vary`.
 | `StaticFilesService`  | class     |
 | `IStaticFiles`        | interface |
 | `StaticPluginOptions` | type      |
+
+Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
+drifts.
+
+`StaticFilesService` takes an optional second `logger` parameter, an `ILogger`. It is told when
+serving a file fails and when it works again.
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

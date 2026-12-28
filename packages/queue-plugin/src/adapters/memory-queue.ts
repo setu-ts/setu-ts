@@ -6,16 +6,19 @@
  * @module
  */
 
-import type { JobProgress, JobStateRecord } from '@setu-ts/common';
+import type { JobProgress, JobStateRecord, RecurringSchedule } from '@setu-ts/common';
 import { JobRecords, ReadyJobs } from './memory-job-store.ts';
-import type { QueueAdapter, QueueDepths, ReserveOptions } from './queue-adapter.ts';
-import type { MemoryQueueOptions, StoredJob, StoredRecurring } from '../interfaces/index.ts';
-import {
-  DEFAULT_MAX_RECORDS,
-  DEFAULT_RETAIN_COMPLETED_MS,
-  DEFAULT_RETAIN_FAILED_MS,
-  type QueueResultsOptions,
-} from '../state/job-record.ts';
+import type {
+  IRecurringBatch,
+  IRecurringOccurrence,
+  QueueAdapter,
+  QueueDepths,
+  ReserveOptions,
+} from './queue-adapter.ts';
+import { listRecurringRows, nextRecurringTime, readRecurring } from './queue-adapter.ts';
+import type { MemoryQueueOptions, StoredJob } from '../interfaces/index.ts';
+import { checks } from '../options.ts';
+import { type QueueResultsOptions, resolveAdapterResults } from '../state/job-record.ts';
 
 /**
  * In-memory queue adapter implementation.
@@ -50,8 +53,7 @@ export class MemoryQueue implements QueueAdapter {
   // Per-name: dead-lettered jobs
   #dead: Map<string, StoredJob[]>;
   // Recurring jobs
-  #recurringDue: StoredRecurring[];
-  #recurringJobs: Map<string, StoredRecurring>;
+  readonly #recurringJobs = new Map<string, IRecurringOccurrence>();
   // Per-name: stored job records
   readonly #records = new Map<string, JobRecords>();
   readonly #now: (() => number) | undefined;
@@ -63,22 +65,12 @@ export class MemoryQueue implements QueueAdapter {
    * @since 0.14.0
    */
   constructor(options?: MemoryQueueOptions) {
+    checks.object('options', options);
     this.#ready = new Map();
     this.#processing = new Map();
     this.#dead = new Map();
-    this.#recurringDue = [];
-    this.#recurringJobs = new Map();
-    this.#now = options?.now;
-    const results = options?.results;
-    this.#results =
-      results === false
-        ? false
-        : {
-            maxBytes: results?.maxBytes ?? 65536,
-            retainCompletedMs: results?.retainCompletedMs ?? DEFAULT_RETAIN_COMPLETED_MS,
-            retainFailedMs: results?.retainFailedMs ?? DEFAULT_RETAIN_FAILED_MS,
-            maxRecords: results?.maxRecords ?? DEFAULT_MAX_RECORDS,
-          };
+    this.#now = checks.func('now', options?.now);
+    this.#results = resolveAdapterResults(options?.results);
   }
 
   // eslint-disable-next-line require-await
@@ -86,8 +78,7 @@ export class MemoryQueue implements QueueAdapter {
     this.#ready = new Map();
     this.#processing = new Map();
     this.#dead = new Map();
-    this.#recurringDue = [];
-    this.#recurringJobs = new Map();
+    this.#recurringJobs.clear();
     this.#records.clear();
     this.#connected = true;
   }
@@ -97,8 +88,7 @@ export class MemoryQueue implements QueueAdapter {
     this.#ready = new Map();
     this.#processing = new Map();
     this.#dead = new Map();
-    this.#recurringDue = [];
-    this.#recurringJobs = new Map();
+    this.#recurringJobs.clear();
     this.#records.clear();
     this.#connected = false;
   }
@@ -135,15 +125,20 @@ export class MemoryQueue implements QueueAdapter {
   }
 
   // eslint-disable-next-line require-await
-  async enqueue<T>(job: StoredJob<T>): Promise<void> {
+  async enqueue<T>(job: StoredJob<T>, waitMs?: number): Promise<void> {
     if (!this.#connected) {
       throw new Error('MemoryQueue is not connected');
     }
 
+    this.#enqueue(job, waitMs);
+  }
+
+  #enqueue(job: StoredJob, waitMs?: number): void {
     // Stored as JSON text, exactly as RedisQueue writes it, so a payload JSON
     // cannot write rejects here with that same error before anything is kept.
-    this.#getOrCreateReady(job.name).add(this.#asText(job));
-    this.#recordsOf(job.name)?.added(job);
+    const stored = this.#asText(this.#waitingUntil(job, waitMs));
+    this.#getOrCreateReady(job.name).add(stored);
+    this.#recordsOf(job.name)?.added(stored);
   }
 
   // eslint-disable-next-line require-await
@@ -170,7 +165,9 @@ export class MemoryQueue implements QueueAdapter {
       const record = this.#records.get(name)?.get(job.id);
       if (record === undefined) continue;
       record.state = 'active';
-      record.attempts = Math.max(record.attempts, 1);
+      // The record counts the attempts that have STARTED: the attempt this
+      // delivery begins is the stored attempt count, at least the first.
+      record.attempts = Math.max(record.attempts, job.attempts, 1);
     }
     return delivered;
   }
@@ -199,6 +196,7 @@ export class MemoryQueue implements QueueAdapter {
     availableAtMs: number,
     attempts: number,
     _claimToken?: string,
+    waitMs?: number,
   ): Promise<void> {
     if (!this.#connected) {
       throw new Error('MemoryQueue is not connected');
@@ -213,15 +211,19 @@ export class MemoryQueue implements QueueAdapter {
 
     processing.delete(id);
     const record = this.#records.get(name)?.get(id);
+    const updated: StoredJob = { ...this.#parseJob(job), availableAtMs, attempts };
+    const waiting = this.#waitingUntil(updated, waitMs);
     if (record !== undefined) {
       record.state = 'delayed';
-      record.attempts = attempts;
+      // `attempts` is the number of the attempt that comes next, so one less
+      // have counted: 0 for a job that was put back before its first run.
+      record.attempts = Math.max(0, attempts - 1);
+      record.availableAtMs = waiting.availableAtMs;
     }
 
     // Re-serialize with the new attempt count and availability, as RedisQueue
     // does, so the stored text never goes stale; the payload text is unchanged.
-    const updated: StoredJob = { ...this.#parseJob(job), availableAtMs, attempts };
-    this.#getOrCreateReady(name).add(this.#asText(updated));
+    this.#getOrCreateReady(name).add(this.#asText(waiting));
   }
 
   // eslint-disable-next-line require-await
@@ -291,10 +293,17 @@ export class MemoryQueue implements QueueAdapter {
   async getJobRecord(name: string, id: string): Promise<JobStateRecord | null> {
     const record = this.#records.get(name)?.get(id);
     if (record === undefined) return null;
+    // A record written as `delayed` reads `waiting` once its time has come,
+    // without anybody taking it.
+    const nowMs = this.#now?.();
+    const state =
+      record.state === 'delayed' && nowMs !== undefined && record.availableAtMs <= nowMs
+        ? 'waiting'
+        : record.state;
     return {
       id: record.id,
       name: record.name,
-      state: record.state,
+      state,
       attempts: record.attempts,
       ...(record.progressJson === undefined
         ? {}
@@ -306,56 +315,65 @@ export class MemoryQueue implements QueueAdapter {
     };
   }
 
-  // eslint-disable-next-line require-await
-  async storeRecurring(rec: StoredRecurring): Promise<void> {
-    if (!this.#connected) {
-      throw new Error('MemoryQueue is not connected');
-    }
-
-    // Stored as JSON text, exactly as RedisQueue writes it; a payload JSON
-    // cannot write rejects here with that same error before anything is kept.
-    const stored: StoredRecurring = { ...rec, data: JSON.stringify(rec) };
-    this.#recurringJobs.set(rec.id, stored);
-    this.#recurringDue.push({ ...stored });
-    this.#recurringDue.sort((a, b) => a.nextRunAtMs - b.nextRunAtMs);
+  /** Writes a schedule using the queue service's wall clock. @since 0.15.0 */
+  // eslint-disable-next-line require-await -- The memory store completes synchronously.
+  async storeRecurring(id: string, cron: string, raw: string, nowMs: number): Promise<void> {
+    this.#requireRecurringConnection();
+    const previous = this.#recurringJobs.get(id);
+    const nextRunAtMs =
+      previous !== undefined &&
+      Number.isFinite(previous.nextRunAtMs) &&
+      readRecurring(id, previous.raw)?.cron === cron
+        ? previous.nextRunAtMs
+        : nextRecurringTime(cron, nowMs);
+    this.#recurringJobs.set(id, { id, raw, nextRunAtMs });
   }
 
-  // eslint-disable-next-line require-await
-  async fetchRecurringDue(nowMs: number): Promise<readonly StoredRecurring[]> {
-    if (!this.#connected) {
-      throw new Error('MemoryQueue is not connected');
-    }
-
-    // Each read parses its own fresh objects from the stored text.
-    return this.#recurringDue
-      .filter((r) => r.nextRunAtMs <= nowMs)
-      .map((r) => JSON.parse(r.data as string) as StoredRecurring);
+  /** Removes one schedule. @since 0.15.0 */
+  // eslint-disable-next-line require-await -- The memory store completes synchronously.
+  async removeRecurring(id: string): Promise<boolean> {
+    this.#requireRecurringConnection();
+    return this.#recurringJobs.delete(id);
   }
 
-  // eslint-disable-next-line require-await
-  async advanceRecurring(id: string, nextRunAtMs: number): Promise<void> {
-    if (!this.#connected) {
-      throw new Error('MemoryQueue is not connected');
-    }
+  /** Lists active schedules. @since 0.15.0 */
+  // eslint-disable-next-line require-await -- The memory store completes synchronously.
+  async listRecurring(): Promise<readonly RecurringSchedule[]> {
+    this.#requireRecurringConnection();
+    return listRecurringRows([...this.#recurringJobs.values()]);
+  }
 
-    const rec = this.#recurringJobs.get(id);
-    if (!rec) {
-      return;
-    }
+  /** Reads the schedules that are due on the supplied clock. @since 0.15.0 */
+  // eslint-disable-next-line require-await -- The memory store completes synchronously.
+  async fetchRecurringDue(nowMs: number): Promise<IRecurringBatch> {
+    this.#requireRecurringConnection();
+    const due = [...this.#recurringJobs.values()]
+      .filter((row) => row.nextRunAtMs <= nowMs)
+      .sort((a, b) => a.nextRunAtMs - b.nextRunAtMs);
+    return { nowMs, due };
+  }
 
-    // Re-serialize with the new run time, as RedisQueue does, so the stored
-    // text never goes stale; the payload text is unchanged.
-    const parsed = JSON.parse(rec.data as string) as StoredRecurring;
-    const updated: StoredRecurring = { ...parsed, nextRunAtMs };
-    const stored: StoredRecurring = { ...updated, data: JSON.stringify(updated) };
-    this.#recurringJobs.set(id, stored);
-
-    // Update in due list
-    const idx = this.#recurringDue.findIndex((r) => r.id === id);
-    if (idx >= 0) {
-      this.#recurringDue[idx] = stored;
-      this.#recurringDue.sort((a, b) => a.nextRunAtMs - b.nextRunAtMs);
+  /** Adds the job and advances the schedule if it still matches. @since 0.15.0 */
+  // eslint-disable-next-line require-await -- The job and score change in one synchronous turn.
+  async fireRecurring(
+    occurrence: IRecurringOccurrence,
+    next: { readonly job: StoredJob; readonly nextRunAtMs: number } | null,
+    active: () => boolean,
+  ): Promise<boolean> {
+    this.#requireRecurringConnection();
+    const { id } = occurrence;
+    if (!active() || this.#recurringJobs.get(id) !== occurrence) return false;
+    if (next === null) {
+      this.#recurringJobs.set(id, { ...occurrence, nextRunAtMs: NaN });
+      return true;
     }
+    this.#enqueue(next.job, 0);
+    this.#recurringJobs.set(id, { ...occurrence, nextRunAtMs: next.nextRunAtMs });
+    return true;
+  }
+
+  #requireRecurringConnection(): void {
+    if (!this.#connected) throw new Error('MemoryQueue is not connected');
   }
 
   /**
@@ -407,6 +425,24 @@ export class MemoryQueue implements QueueAdapter {
    */
   #parseJob<T>(job: StoredJob): StoredJob<T> {
     return JSON.parse(job.data as string) as StoredJob<T>;
+  }
+
+  /**
+   * The job as it waits: when a wait was given, `waitMs` from this store's own
+   * clock, so the stored time comes from this clock and not the caller's.
+   * Left out — the exported class can be called directly — the job keeps the
+   * time it carries. A store built without a clock has no "now" to measure a
+   * wait from, and keeps the carried time there too.
+   *
+   * @typeParam T - The job payload type
+   * @param job - The job as received
+   * @param waitMs - The wait the caller asked for, when it did
+   * @returns The job with the time it becomes available
+   * @since 0.15.0
+   */
+  #waitingUntil<T>(job: StoredJob<T>, waitMs: number | undefined): StoredJob<T> {
+    if (waitMs === undefined || this.#now === undefined) return job;
+    return { ...job, availableAtMs: this.#now() + waitMs };
   }
 
   #getOrCreateReady(name: string): ReadyJobs {

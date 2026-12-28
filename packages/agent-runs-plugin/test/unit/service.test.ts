@@ -66,6 +66,19 @@ describe('AgentRunService', () => {
       await h.close();
     }
   });
+  it.each<[string, unknown]>([
+    ['messages are a promise', { messages: Promise.resolve([]) }],
+    ['input is a promise', Promise.resolve({ messages: [] })],
+  ])('refuses without a value when the %s', async (_label, input) => {
+    const h = await harness();
+    try {
+      await expect(
+        h.service.startAs({ tenantId: 't1', principalId: null }, 'demo', input as never),
+      ).rejects.toMatchObject({ name: 'AgentRunStateError' });
+    } finally {
+      await h.close();
+    }
+  });
   it('repairs a decision whose process died before waking the waiting run', async () => {
     const h = await harness();
     try {

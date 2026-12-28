@@ -19,7 +19,6 @@ import type {
   IPrincipal,
   IRealtimeBackplane,
   IRuntimeServices,
-  IWebSocketConnection,
   IWebSocketService,
   IWebSocketTransport,
   RealtimeEvent,
@@ -41,6 +40,8 @@ import {
   encodeFrameData,
   hasConnectionLinks,
   isWebSocketUpgradeRequest,
+  observeCallback,
+  optionChecks,
 } from '@setu-ts/common';
 import { WebSocketConnection } from '../connection/websocket-connection.ts';
 import {
@@ -51,11 +52,15 @@ import { acknowledgementErrorFor, routeEventFrame } from '../events/event-dispat
 import { MAX_LOGGED_EVENT_LENGTH, logHandlerFailure } from '../events/handler-failure.ts';
 import type { HandlerFailure } from '../events/handler-failure.ts';
 import { MASKED_ACK_ERROR, sendAck, sendAckError } from '../events/reply-frames.ts';
-import { RoomRegistry } from '../rooms/room-registry.ts';
+import { requireRoomName, RoomRegistry } from '../rooms/room-registry.ts';
 import { RequestBoundRooms } from '../rooms/request-bound-rooms.ts';
 import type { WsRoute } from '../routing/ws-route-table.ts';
-import { WsRouteTable } from '../routing/ws-route-table.ts';
-import { HeartbeatSweeper, startConnectionHeartbeat } from '../heartbeat/heartbeat.ts';
+import { resolveRoute, WsRouteTable } from '../routing/ws-route-table.ts';
+import {
+  HeartbeatSweeper,
+  resolveHeartbeatOptions,
+  startConnectionHeartbeat,
+} from '../heartbeat/heartbeat.ts';
 import {
   WebSocketRoomsUnavailableError,
   WebSocketUnavailableError,
@@ -99,44 +104,47 @@ interface ResolvedOptions {
   readonly allowedOrigins: readonly string[];
 }
 
-/** The largest bound Node's `ws` represents (a signed 32-bit `maxPayload`). */
-const MAX_MESSAGE_BYTES_LIMIT = 2 ** 31 - 1;
-
 /**
- * The largest delay `setInterval` honours: a larger one overflows the timer's
- * signed 32-bit delay and fires almost at once.
+ * The largest bound Node's `ws` represents (a signed 32-bit `maxPayload`), and
+ * the largest count the service accepts.
  */
-const MAX_TIMER_MS = 2_147_483_647;
+const MAX_LIMIT = 2 ** 31 - 1;
+
+/** The default inbound message bound: 1 MiB. */
+const DEFAULT_MAX_MESSAGE_BYTES = 1_048_576;
+
+const checks = optionChecks('websocket-plugin');
+
+/** A frame limit or a connection count: a whole number from 0 to 2^31 - 1, `0` meaning no limit. */
+const LIMIT = { min: 0, max: MAX_LIMIT, integer: true } as const;
 
 /**
- * Applies defaults and rejects a configuration that cannot work.
+ * Applies the defaults and refuses an option that is not of its documented
+ * type or range.
+ *
+ * `maxConnections` and `maxMessageBytes` are whole numbers from 0 (no limit)
+ * to 2147483647. `heartbeatMs` is a number of milliseconds from 0 (off) to
+ * 2147483647, `heartbeatPayload` text with clean edges or `''`, and
+ * `idleTimeoutMs` a number of milliseconds from 0 (off); a fraction is
+ * accepted for either duration. `checkOrigin` is a boolean and
+ * `allowedOrigins` a list of absolute http(s) origins. An idle timeout needs a
+ * heartbeat to sweep on.
  *
  * @param options - The caller's options
  * @returns The resolved options
- * @throws {Error} If `heartbeatMs` or `idleTimeoutMs` is not a finite number
- *   from 0, `heartbeatMs` is above 2^31 - 1, an idle timeout is set with no
- *   heartbeat to sweep on, an `allowedOrigins` entry is not an absolute
- *   http(s) origin, `checkOrigin` is not a boolean, or `maxMessageBytes` is
- *   not a whole number from 0 to 2^31 - 1
- * @since 0.1.0
+ * @throws {TypeError} When another option is not of its documented type
+ * @throws {RangeError} When a number is outside its range
+ * @throws {Error} When `checkOrigin` or `allowedOrigins` is refused, or an idle
+ *   timeout is set with no heartbeat to sweep on
  */
 export function resolveOptions(options?: WebSocketPluginOptions): ResolvedOptions {
-  const heartbeatMs = options?.heartbeatMs ?? 0;
-  const idleTimeoutMs = options?.idleTimeoutMs ?? 0;
-
-  // Finite and non-negative: `NaN` passes every `<= 0` check below, and a
-  // heartbeat interval of `NaN` fires almost at once, over and over — once per
-  // connection on Workers, where each connection runs its own. The heartbeat is
-  // also capped at `MAX_TIMER_MS`, above which the delay overflows the same way.
-  for (const [name, value, max] of [
-    ['heartbeatMs', heartbeatMs, MAX_TIMER_MS],
-    ['idleTimeoutMs', idleTimeoutMs, Infinity],
-  ] as const) {
-    if (!Number.isFinite(value) || value < 0 || value > max) {
-      const range = max === Infinity ? 'from 0 (off)' : `from 0 (off) to ${String(max)}`;
-      throw new Error(`WebSocketPlugin: ${name} must be a finite number of milliseconds ${range}.`);
-    }
-  }
+  options = checks.object('options', options);
+  // The heartbeat rule, shared with HeartbeatSweeper.
+  const { heartbeatMs, heartbeatPayload, idleTimeoutMs } = resolveHeartbeatOptions({
+    heartbeatMs: options?.heartbeatMs,
+    heartbeatPayload: options?.heartbeatPayload,
+    idleTimeoutMs: options?.idleTimeoutMs,
+  });
 
   if (idleTimeoutMs > 0 && heartbeatMs <= 0) {
     throw new Error(
@@ -148,21 +156,14 @@ export function resolveOptions(options?: WebSocketPluginOptions): ResolvedOption
   // Validated, not passed through: Node's `ws` coerces its `maxPayload` with
   // `| 0`, so NaN, ±Infinity, a negative or anything from 2^31 becomes 0 —
   // unlimited — and a mis-read environment variable would remove the bound.
-  const maxMessageBytes = options?.maxMessageBytes ?? 1_048_576;
-  if (
-    !Number.isSafeInteger(maxMessageBytes) ||
-    maxMessageBytes < 0 ||
-    maxMessageBytes > MAX_MESSAGE_BYTES_LIMIT
-  ) {
-    throw new Error(
-      `WebSocketPlugin: maxMessageBytes must be a whole number of bytes from 0 (unlimited) to ${MAX_MESSAGE_BYTES_LIMIT}.`,
-    );
-  }
+  const maxMessageBytes =
+    checks.number('maxMessageBytes', options?.maxMessageBytes, LIMIT) ?? DEFAULT_MAX_MESSAGE_BYTES;
+  const maxConnections = checks.number('maxConnections', options?.maxConnections, LIMIT) ?? 0;
 
   return {
-    maxConnections: options?.maxConnections ?? 0,
+    maxConnections,
     heartbeatMs,
-    heartbeatPayload: options?.heartbeatPayload ?? 'ping',
+    heartbeatPayload,
     idleTimeoutMs,
     maxMessageBytes,
     checkOrigin: resolveCheckOrigin(options?.checkOrigin),
@@ -465,10 +466,14 @@ export class WebSocketService implements IWebSocketService {
     if (!this.#available) {
       throw new WebSocketUnavailableError();
     }
-    this.#routes.add(path, handlers, options);
+    const route = resolveRoute(path, handlers, options);
+    this.#routes.add(route.path, route.handlers, {
+      protocols: route.protocols,
+      heartbeat: route.heartbeat,
+    });
     // Guards ride beside the route table — see `#routeGuards`.
-    if (options?.guards !== undefined) {
-      this.#routeGuards.set(path, options.guards);
+    if (route.guards !== undefined) {
+      this.#routeGuards.set(route.path, route.guards);
     }
     // The first route is what makes the heartbeat worth running. In
     // request-bound mode each connection runs its own instead: one shared
@@ -521,6 +526,7 @@ export class WebSocketService implements IWebSocketService {
   }
 
   room(name: string): WebSocketRoom {
+    requireRoomName(name);
     this.#assertRoomsAvailable(name);
     return this.#rooms.get(name);
   }
@@ -555,6 +561,7 @@ export class WebSocketService implements IWebSocketService {
    * @since 0.4.0
    */
   peek(name: string): WebSocketRoom | undefined {
+    requireRoomName(name);
     this.#assertRoomsAvailable(name);
     return this.#rooms.peek(name);
   }
@@ -880,9 +887,10 @@ export class WebSocketService implements IWebSocketService {
 
     /**
      * Hands an error to the route's `onError`, or logs it when the route has
-     * none — a decorated gateway never does. A reporter that itself fails is
-     * swallowed deliberately: there is nowhere left to report it, and letting
-     * it escape would break the socket's event dispatch.
+     * none — a decorated gateway never does. A reporter that itself fails, by
+     * throwing or by rejecting, is logged the way a route without `onError`
+     * logs any failure: there is nowhere left to hand it, and letting it
+     * escape would break the socket's event dispatch.
      */
     const report = (
       target: WebSocketConnection,
@@ -893,17 +901,12 @@ export class WebSocketService implements IWebSocketService {
         logHandlerFailure(this.#logger, { ...source, error: err, connection: target });
         return;
       }
-      try {
-        const result = handlers.onError(
-          target,
-          err instanceof Error ? err : new Error(String(err)),
-        );
-        if (result instanceof Promise) {
-          void result.catch(() => {});
-        }
-      } catch {
-        // Deliberately swallowed — the error reporter itself failed.
-      }
+      const error = err instanceof Error ? err : new Error(String(err));
+      observeCallback(
+        () => handlers.onError?.(target, error),
+        (failure: unknown) =>
+          logHandlerFailure(this.#logger, { ...source, error: failure, connection: target }),
+      );
     };
 
     /**
@@ -918,27 +921,13 @@ export class WebSocketService implements IWebSocketService {
     };
 
     /**
-     * Invokes a handler, routing a thrown or rejected error to `onError` so a
-     * failing callback never becomes an unhandled rejection (§11.7).
+     * Runs a handler call nobody waits for, routing a thrown or rejected error
+     * to `onError` so a failing callback never becomes an unhandled rejection
+     * (§11.7). The caller invokes the handler on the route's own `handlers`
+     * object, so a method that reads `this` keeps working.
      */
-    const invoke = <A>(
-      handler: ((conn: IWebSocketConnection, arg: A) => void | Promise<void>) | undefined,
-      target: WebSocketConnection,
-      arg: A,
-    ): void => {
-      if (handler === undefined) {
-        return;
-      }
-      try {
-        const result = handler(target, arg);
-        if (result instanceof Promise) {
-          void result.catch((err: unknown) => {
-            report(target, err);
-          });
-        }
-      } catch (err) {
-        report(target, err);
-      }
+    const invoke = (target: WebSocketConnection, call: () => void | Promise<void>): void => {
+      observeCallback(call, (err: unknown) => report(target, err));
     };
 
     // The pending slot claimed at accept time is settled exactly once, by
@@ -1089,7 +1078,7 @@ export class WebSocketService implements IWebSocketService {
           this.#heartbeatStops.set(opened, stopHeartbeat);
         }
         dispatch(opened, () => {
-          invoke(handlers.onOpen, opened, context);
+          invoke(opened, () => handlers.onOpen?.(opened, context));
         });
         if (!linked) {
           // Without its link the connection receives nothing from its rooms:
@@ -1225,7 +1214,7 @@ export class WebSocketService implements IWebSocketService {
           // Zero-configuration dispatch — byte-identical to the pre-chain
           // behaviour: a direct, synchronous invoke with no chain allocated.
           dispatch(target, () => {
-            invoke(handlers.onMessage, target, data);
+            invoke(target, () => handlers.onMessage?.(target, data));
           });
           return;
         }
@@ -1240,24 +1229,21 @@ export class WebSocketService implements IWebSocketService {
         const routePath = route.path;
         const behaviors = this.#behaviors;
         dispatch(target, () =>
-          invoke(
-            (messageConn, frame): Promise<void> =>
-              composeBehaviorChain<IngressContext<string | Uint8Array>, void>(
-                { kind: 'websocket', name: routePath, payload: frame },
-                behaviors,
-                () => {
-                  // Entered again here: a behaviour that awaited before
-                  // next() has left the outer dispatch, and a broadcast the
-                  // handler makes must still go over this connection's link.
-                  let result: unknown;
-                  dispatch(target, () => {
-                    result = handlers.onMessage?.(messageConn, frame);
-                  });
-                  return Promise.resolve(result).then(() => undefined);
-                },
-              ),
-            target,
-            data,
+          invoke(target, (): Promise<void> =>
+            composeBehaviorChain<IngressContext<string | Uint8Array>, void>(
+              { kind: 'websocket', name: routePath, payload: data },
+              behaviors,
+              () => {
+                // Entered again here: a behaviour that awaited before
+                // next() has left the outer dispatch, and a broadcast the
+                // handler makes must still go over this connection's link.
+                let result: unknown;
+                dispatch(target, () => {
+                  result = handlers.onMessage?.(target, data);
+                });
+                return Promise.resolve(result).then(() => undefined);
+              },
+            ),
           ),
         );
       },
@@ -1291,7 +1277,7 @@ export class WebSocketService implements IWebSocketService {
         this.#rooms.evict(closing);
         realtimeObserverOf(closing)?.observe('close', !errored && event.code !== CLOSE_ABNORMAL);
         dispatch(closing, () => {
-          invoke(handlers.onClose, closing, event);
+          invoke(closing, () => handlers.onClose?.(closing, event));
         });
         // After the handler, so a "member left" broadcast from onClose still
         // travels over this connection's own link, in order.

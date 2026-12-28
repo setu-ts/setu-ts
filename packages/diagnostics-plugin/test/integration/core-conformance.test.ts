@@ -206,7 +206,7 @@ describe('Strict core validators — the real kernel output conforms (F02)', () 
     }
   });
 
-  it('serves unusual priorities and statuses without refusal, never as null (audits F-A, F-B)', async () => {
+  it('serves unusual priorities and statuses without refusal, never as null', async () => {
     const port = await unusedPort();
     const app = createApplication({
       plugins: [
@@ -221,18 +221,17 @@ describe('Strict core validators — the real kernel output conforms (F02)', () 
           name: 'odd',
           version: '1.0.0',
           register(ctx) {
-            // `Number(env.X)` for an unset variable yields exactly this.
             ctx.middleware.add(
               async (_c, next) => {
                 await next();
               },
-              { name: 'nan', priority: Number.NaN },
+              { name: 'below', priority: -1.5 },
             );
             ctx.middleware.add(
               async (_c, next) => {
                 await next();
               },
-              { name: 'inf', priority: Number.POSITIVE_INFINITY },
+              { name: 'above', priority: 1e21 },
             );
             ctx.router.get('/odd/:code', (c) =>
               c.response.status(Number(c.params.code)).json({ odd: true }),
@@ -256,10 +255,9 @@ describe('Strict core validators — the real kernel output conforms (F02)', () 
     });
     try {
       const snapshot = await client.snapshot();
-      // A non-finite priority is omitted, never carried as `null`.
       const middleware = snapshot.nodes.filter((node) => node.kind === 'middleware');
-      expect(middleware.length).toBe(2);
-      expect(middleware.every((node) => !Object.hasOwn(node, 'priority'))).toBe(true);
+      expect(middleware).toHaveLength(2);
+      expect(middleware.map((node) => node.priority).sort()).toEqual([-1.5, 1e21]);
       const batch = await client.read(0, 128);
       const requests = batch.events.filter((event) => event.stage === 'request');
       expect(requests.map((event) => event.statusCode)).toEqual([1000, 99, 200.5, undefined]);

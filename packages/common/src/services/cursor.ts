@@ -6,8 +6,11 @@
  *
  * @module
  */
+import { optionChecks } from '../checks.ts';
 import { InvalidCursorError } from '../errors/invalid-cursor.ts';
 import type { FilterComparison, FilterExpression, OrderDirection } from './database.ts';
+
+const checks = optionChecks('common').required;
 
 /**
  * A value a keyset cursor carries for one sort or key field.
@@ -17,6 +20,8 @@ import type { FilterComparison, FilterExpression, OrderDirection } from './datab
  * - `string`, `number` or `Date`. Dates remain `Date` instances after decoding
  *   so adapters can preserve their comparison semantics instead of treating
  *   them as ordinary ISO strings.
+ * - `boolean` (since 0.15.0): the value of a true/false sort field; a key
+ *   column never carries it.
  * - `null`: the field is null in the cursor row. A key column never carries it.
  * - {@linkcode CursorExactTime} (since 0.15.0): a time with every stored
  *   fractional second, as the database renders it.
@@ -30,7 +35,7 @@ import type { FilterComparison, FilterExpression, OrderDirection } from './datab
  * ```
  * @since 0.2.0
  */
-export type CursorValue = string | number | Date | null | CursorExactTime | CursorMissing;
+export type CursorValue = string | number | boolean | Date | null | CursorExactTime | CursorMissing;
 
 /**
  * A time value in the database's lossless comparison format.
@@ -62,7 +67,7 @@ interface EncodedDate {
 }
 
 type EncodedCursorValue =
-  string | number | EncodedDate | CursorExactTime | CursorMissing | { readonly t: 'N' };
+  string | number | boolean | EncodedDate | CursorExactTime | CursorMissing | { readonly t: 'N' };
 
 interface EncodedCursorPayload {
   readonly orderedValues: ReadonlyArray<EncodedCursorValue>;
@@ -189,8 +194,21 @@ export function resolveKeysetSort(
   orderBy: Readonly<Record<string, OrderDirection>>,
   keyColumns: ReadonlyArray<string>,
 ): Record<string, OrderDirection> {
-  const resolved: Record<string, OrderDirection> = { ...orderBy };
-  for (const column of keyColumns) {
+  const columns = checks.textList('keyColumns', keyColumns);
+  return resolveSort(orderBy, columns);
+}
+
+function resolveSort(
+  orderBy: Readonly<Record<string, OrderDirection>>,
+  columns: readonly string[],
+): Record<string, OrderDirection> {
+  const resolved: Record<string, OrderDirection> = Object.fromEntries(
+    Object.entries(orderBy).map(([field, direction]) => [
+      field,
+      checks.oneOf('orderBy direction', direction, ['asc', 'desc']),
+    ]),
+  );
+  for (const column of columns) {
     if (resolved[column] === undefined) {
       resolved[column] = 'asc';
     }
@@ -252,12 +270,13 @@ export function keysetPredicate(
       'The portable keyset predicate requires string, number or Date cursor values.',
     );
   }
-  const entries = Object.entries(orderBy);
+  const columns = checks.textList('keyColumns', keyColumns);
+  const entries = Object.keys(orderBy);
   // The resolved sort comes from `resolveKeysetSort`, which every adapter also
   // uses for its ORDER BY — one definition, so the comparison and the sort
   // cannot drift about what "the next row" is.
   const sort: ReadonlyArray<[string, OrderDirection]> = Object.entries(
-    resolveKeysetSort(orderBy, keyColumns),
+    resolveSort(orderBy, columns),
   );
 
   // An orderBy field's value sits at its orderBy position in `orderedValues`;
@@ -265,9 +284,9 @@ export function keysetPredicate(
   // in `keyValues` — never `orderedValues[0]`, which may belong to a non-key
   // field.
   const valueOf = (field: string): string | number | Date => {
-    const orderByIndex = entries.findIndex(([name]) => name === field);
+    const orderByIndex = entries.indexOf(field);
     if (orderByIndex !== -1) return orderedValues[orderByIndex];
-    return keyValues[keyColumns.indexOf(field)];
+    return keyValues[columns.indexOf(field)];
   };
 
   // One leg per sort position: every earlier field pinned to its cursor value
@@ -296,7 +315,8 @@ export function keysetPredicate(
 }
 
 /**
- * One comparison or presence check in a keyset leg.
+ * One comparison or presence check in a keyset leg. `gt` and `lt` never carry
+ * boolean values; booleans are handled with `eq` clauses.
  * @example
  * const clause: KeysetClause = { field: 'rank', op: 'is-null' };
  * @since 0.15.0
@@ -354,7 +374,13 @@ export function keysetAfter(
       }
       pins.push({ field, op: 'is-missing' });
     } else {
-      add({ field, op: direction === 'asc' ? 'gt' : 'lt', value });
+      if (typeof value === 'boolean') {
+        // Not every store takes gt/lt on a boolean. Only the other value can follow, and
+        // only from false ascending or from true descending.
+        if (value !== (direction === 'asc')) add({ field, op: 'eq', value: !value });
+      } else {
+        add({ field, op: direction === 'asc' ? 'gt' : 'lt', value });
+      }
       if (nullsLater && nullable) add({ field, op: 'is-null' });
       if (nullsLater && missing) add({ field, op: 'is-missing' });
       pins.push({ field, op: 'eq', value });
@@ -384,12 +410,13 @@ export function assertCursorKinds(
     readonly nullable: (field: string) => boolean;
     readonly missing?: boolean;
     readonly date?: boolean;
-    readonly scalar?: (field: string, value: string | number | Date) => boolean;
+    readonly scalar?: (field: string, value: string | number | Date | boolean) => boolean;
     readonly exactTime?: (field: string, text: string) => boolean;
   },
 ): void {
+  const columns = checks.textList('keyColumns', keyColumns);
   const check = (field: string, value: CursorValue): void => {
-    const key = keyColumns.includes(field);
+    const key = columns.includes(field);
     const nullable = !key && options.nullable(field);
     if (value === null) {
       if (nullable) return;
@@ -402,13 +429,15 @@ export function assertCursorKinds(
           : options.exactTime?.(field, value.v) === true
       )
         return;
+    } else if (typeof value === 'boolean') {
+      if (!key && options.scalar?.(field, value) !== false) return;
     } else if (options.scalar?.(field, value) !== false) {
       return;
     }
     throw new InvalidCursorError('Cursor value kind is incompatible with its sort or key field.');
   };
   Object.keys(orderBy).forEach((field, index) => check(field, payload.orderedValues[index]));
-  payload.keyValues.forEach((value, index) => check(keyColumns[index % keyColumns.length], value));
+  payload.keyValues.forEach((value, index) => check(columns[index % columns.length], value));
 }
 
 /**
@@ -435,7 +464,9 @@ export function sortFingerprint(
   const pairs = Object.entries(orderBy)
     .map(([field, direction]) => `${field}:${direction}`)
     .join(',');
-  return scope === undefined ? pairs : JSON.stringify([scope.entity, scope.keyColumns, pairs]);
+  if (scope === undefined) return pairs;
+  const columns = checks.textList('keyColumns', scope.keyColumns);
+  return JSON.stringify([scope.entity, columns, pairs]);
 }
 
 /**
@@ -484,13 +515,16 @@ export function mintNextCursor(
   hasMore: boolean,
   cursorValue?: (row: Readonly<Record<string, unknown>>, field: string) => unknown,
 ): string | null {
-  if (!hasMore || pageRows.length === 0) return null;
+  const more = checks.boolean('hasMore', hasMore);
+  const columns = checks.textList('keyColumns', keyColumns);
+  if (!more || pageRows.length === 0) return null;
   const lastRow = pageRows[pageRows.length - 1];
   const read = (field: string): CursorValue => {
     const value = cursorValue === undefined ? lastRow[field] : cursorValue(lastRow, field);
-    const isKey = keyColumns.includes(field);
+    const isKey = columns.includes(field);
     if (typeof value === 'string') return value;
     if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'boolean' && !isKey) return value;
     if (value instanceof Date && Number.isFinite(value.getTime())) return value;
     if (value === null && !isKey) return value;
     // An object the row itself stores is no tag of the adapter's, whatever it holds.
@@ -503,11 +537,11 @@ export function mintNextCursor(
         `${describeUnmintable(value)}. Order and key columns must be ` +
         (isKey
           ? 'non-null string, finite number or valid Date values.'
-          : 'string, finite number, valid Date or null values.'),
+          : 'string, finite number, valid Date, boolean or null values.'),
     );
   };
   const orderedValues = Object.keys(orderBy).map(read);
-  const keyValues = keyColumns.map(read);
+  const keyValues = columns.map(read);
   return encodeCursor({ orderedValues, keyValues, sortFingerprint: fingerprint });
 }
 
@@ -559,7 +593,11 @@ function decodeCursorValues(values: ReadonlyArray<unknown>): CursorValue[] | nul
 
 /** Decode one cursor wire value, including the reserved Date tag. */
 function decodeCursorValue(value: unknown): CursorValue | undefined {
-  if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)))
+  if (
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  )
     return value;
   if (!isRecord(value)) return undefined;
   const size = Object.keys(value).length;

@@ -1,9 +1,10 @@
+import { batch, row } from '../fixtures/recurring.ts';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { QueueService } from '../../src/services/queue-service.ts';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
 import type { QueueAdapter } from '../../src/adapters/queue-adapter.ts';
-import type { StoredRecurring } from '../../src/interfaces/index.ts';
+import type { IRecurringBatch } from '../../src/adapters/queue-adapter.ts';
 
 /**
  * Throwing adapter for testing error handling.
@@ -69,26 +70,12 @@ class ThrowingAdapter implements QueueAdapter {
     return Promise.resolve();
   }
 
-  storeRecurring(_rec: StoredRecurring): Promise<void> {
-    // Success
-    return Promise.resolve();
+  fetchRecurringDue(): Promise<IRecurringBatch> {
+    return Promise.resolve(batch(row('test-id', 'test', {}, 'invalid cron')));
   }
 
-  fetchRecurringDue(_nowMs: number): Promise<readonly StoredRecurring[]> {
-    // Return a recurring job that will trigger advanceRecurring
-    return Promise.resolve([
-      {
-        id: 'test-id',
-        name: 'test',
-        data: {},
-        cron: 'invalid-cron-expression-for-test',
-        nextRunAtMs: Date.now(),
-      },
-    ]);
-  }
-
-  advanceRecurring(_id: string, _nextRunAtMs: number): Promise<void> {
-    throw new Error('Adapter error for testing');
+  fireRecurring(): Promise<boolean> {
+    return Promise.reject(new Error('Adapter error for testing'));
   }
 }
 
@@ -226,7 +213,7 @@ describe('QueueService - coverage', () => {
       // made this fail in the last 200ms of any wall-clock minute: `nextRunAtMs`
       // then lands inside `advanceMs(200)`, the job fires, and the reschedule
       // puts it a full minute past a real-clock window. Measured ~0.33% of runs.
-      const due = await adapter.fetchRecurringDue(runtime.now() + 60000);
+      const { due } = await adapter.fetchRecurringDue(runtime.now() + 60000);
       expect(due.length).toBe(2);
     });
 
@@ -240,7 +227,7 @@ describe('QueueService - coverage', () => {
 
       // Verify the job was processed. Same clock as the service, for the
       // reason given on the sibling test above.
-      const due = await adapter.fetchRecurringDue(runtime.now() + 60000);
+      const { due } = await adapter.fetchRecurringDue(runtime.now() + 60000);
       expect(due.length).toBeGreaterThanOrEqual(1);
     });
 
@@ -448,7 +435,7 @@ describe('QueueService - coverage', () => {
   });
 
   describe('processRecurring catch block', () => {
-    it('processRecurring catch block handles advanceRecurring error', async () => {
+    it('processRecurring catch block handles fireRecurring error', async () => {
       // Create a service with a throwing adapter
       const throwingAdapter = new ThrowingAdapter();
       const throwingService = new QueueService(throwingAdapter, runtime, {
@@ -484,7 +471,7 @@ describe('QueueService - coverage', () => {
         return Promise.reject(new Error('redis connection lost'));
       }
 
-      override fetchRecurringDue(): Promise<readonly StoredRecurring[]> {
+      override fetchRecurringDue(): Promise<IRecurringBatch> {
         return Promise.reject(new Error('redis connection lost'));
       }
     }

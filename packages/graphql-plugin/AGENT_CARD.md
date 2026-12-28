@@ -48,8 +48,9 @@ ctx.response.status(outcome.status).json(outcome.result);
 
 - Use `schema` instead of `typeDefs` plus `resolvers` for a pre-built schema.
 - `subscriptions` configures websocket/SSE. Resolvers define subscribe and optional resolve. Set
-  onConnect to refuse WebSocket clients by returning false. `apq` takes ttlSeconds and maxEntries.
-  `maxBatchSize` enables batching.
+  `onConnect` to refuse WebSocket clients by returning `false`. `apq: false` switches APQ off; `apq`
+  takes ttlSeconds and maxEntries. `maxBatchSize` enables batching.
 - `buildContext`, `formatError`, `validationRules` and `rootValue` customize execution.
+  `formatError` may be asynchronous; when it fails, the client gets `Internal server error`.
   `buildContext` gets `services`, plus `requestContext` and `request` over HTTP/SSE or `connection`
   over WebSocket.

@@ -5,7 +5,8 @@
  *
  * @module
  */
-import { deadlineRangeError, withDeadline } from '@setu-ts/common';
+import { readVaultOptions } from './options.ts';
+import { withDeadline } from '@setu-ts/common';
 import type { DeadlineOptions } from '@setu-ts/common';
 import type { IVaultHttp, SecretProvider } from '../interfaces/index.ts';
 import { SecretProviderUnavailableError } from '../errors.ts';
@@ -82,6 +83,20 @@ export interface HashiCorpVaultProviderOptions {
 /** Shape of a Vault KV v2 read response body. */
 interface VaultReadBody {
   data?: { data?: Record<string, unknown> };
+}
+
+/** Parses a read response. A parser's own message quotes the text, which may hold the secret. */
+function readVaultBody(text: string): VaultReadBody {
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = undefined;
+  }
+  if (typeof body !== 'object' || body === null) {
+    throw new TypeError('Vault read must return a JSON object.');
+  }
+  return body;
 }
 
 /**
@@ -214,16 +229,13 @@ export class HashiCorpVaultProvider implements SecretProvider {
    * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
   constructor(options?: HashiCorpVaultProviderOptions) {
-    this.#address = (options?.address ?? '').replace(/\/+$/, '');
-    this.#token = options?.token ?? '';
-    this.#mount = options?.mount ?? DEFAULT_MOUNT;
-    this.#http = options?.http ?? ((url, init): Promise<Response> => fetch(url, init));
-    this.#timeoutMs = options?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    const refusal = deadlineRangeError('requestTimeoutMs', this.#timeoutMs);
-    if (refusal !== null) {
-      throw refusal;
-    }
-    this.#timing = options?.timing;
+    const checked = readVaultOptions(options);
+    this.#address = (checked.address ?? '').replace(/\/+$/, '');
+    this.#token = checked.token ?? '';
+    this.#mount = checked.mount ?? DEFAULT_MOUNT;
+    this.#http = checked.http ?? ((url, init): Promise<Response> => fetch(url, init));
+    this.#timeoutMs = checked.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.#timing = checked.timing;
   }
 
   connect(): Promise<void> {
@@ -290,9 +302,10 @@ export class HashiCorpVaultProvider implements SecretProvider {
     }
     // Parsed outside the bound: a Vault that answered with a malformed body
     // is a plain error, not an unreachable provider.
-    const body = JSON.parse(res.text ?? '') as VaultReadBody;
+    const body = readVaultBody(res.text ?? '');
     const value = body.data?.data?.[VALUE_FIELD];
-    return typeof value === 'string' ? value : null;
+    if (typeof value !== 'string') throw new TypeError('Vault read must return a string value.');
+    return value;
   }
 
   /**

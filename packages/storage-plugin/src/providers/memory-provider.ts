@@ -3,9 +3,10 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 import type { PutObjectOptions } from '@setu-ts/common';
 import { collectUploadStream } from './upload-stream.ts';
-import { assertStreamOptions } from './upload-options.ts';
+import { assertStreamOptions, readSignedExpiry } from './upload-options.ts';
 import type { StorageProvider } from '../interfaces/index.ts';
 
 /**
@@ -30,7 +31,7 @@ export class MemoryProvider implements StorageProvider {
    *   where the synthetic signed-URL expiry is not exercised.
    */
   constructor(now: () => number = () => 0) {
-    this.#now = now;
+    this.#now = optionChecks('storage-plugin').required.func('now', now);
   }
 
   /** Connect is a no-op for the memory provider. */
@@ -114,11 +115,14 @@ export class MemoryProvider implements StorageProvider {
    * @param path - Object path/key
    * @param options - Expiry in seconds
    * @returns The synthetic signed URL
+   * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1
    */
-  getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+  // eslint-disable-next-line require-await -- a refused expiry must REJECT, not throw synchronously
+  async getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+    const expiresIn = readSignedExpiry(options);
     const encoded = encodeURIComponent(path);
-    const expires = Math.floor(this.#now() / 1000) + options.expiresIn;
-    return Promise.resolve(`memory://${encoded}?expires=${expires}`);
+    const expires = Math.floor(this.#now() / 1000) + expiresIn;
+    return `memory://${encoded}?expires=${expires}`;
   }
 
   /** Buffers the stream because memory storage itself is a byte store. @since 0.14.0 */

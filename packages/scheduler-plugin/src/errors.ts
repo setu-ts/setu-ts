@@ -67,3 +67,29 @@ export class SchedulerOptionRenamedError extends Error {
     this.name = 'SchedulerOptionRenamedError';
   }
 }
+
+/** A delayed job could not claim its slot. @since 0.15.0 */
+export class SchedulerLockUnavailableError extends Error {
+  /** Stable error name. @since 0.15.0 */
+  override readonly name = 'SchedulerLockUnavailableError';
+
+  /** Name of the delayed job whose claim failed. @since 0.15.0 */
+  readonly jobName: string;
+
+  /** Creates the error for the job whose claim failed. @since 0.15.0 */
+  constructor(jobName: string, cause: unknown) {
+    super(`Job '${jobName}': could not claim fire slot`, { cause });
+    this.jobName = jobName;
+  }
+}
+
+/** The scheduler drain is about to end. @since 0.15.0 */
+export class SchedulerShutdownError extends Error {
+  /** Stable error name. @since 0.15.0 */
+  override readonly name = 'SchedulerShutdownError';
+
+  /** Creates the abort reason for a running handler. @since 0.15.0 */
+  constructor() {
+    super('The scheduler is shutting down');
+  }
+}

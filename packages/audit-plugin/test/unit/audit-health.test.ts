@@ -150,7 +150,7 @@ describe('audit health — reachability (H-70c-1)', () => {
   it('reports DOWN when the file sink directory cannot be reached', async () => {
     const fs = {
       stat: () => Promise.reject(new Error('ENOENT: no such file or directory')),
-      readFile: () => Promise.reject(new Error('ENOENT')),
+      readFile: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
       writeFile: () => Promise.resolve(),
       mkdir: () => Promise.resolve(),
     } as unknown as IFileSystem;
@@ -176,7 +176,7 @@ describe('audit health — reachability (H-70c-1)', () => {
       // is not a directory, which is a shape no filesystem produces here.
       stat: () =>
         Promise.resolve({ size: 0, isFile: false, isDirectory: true } as unknown as StatResult),
-      readFile: () => Promise.reject(new Error('ENOENT')),
+      readFile: () => Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
       writeFile: () => Promise.reject(new Error('EROFS: read-only file system')),
       mkdir: () => Promise.resolve(),
     } as unknown as IFileSystem;

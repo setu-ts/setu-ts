@@ -36,6 +36,7 @@
     "@prisma/adapter-mariadb": "npm:@prisma/adapter-mariadb@^7.10.1",
     "@prisma/adapter-pg": "npm:@prisma/adapter-pg@^7.10.0",
     "@prisma/client": "npm:@prisma/client@^7.10.0",
+    "@prisma/client/runtime/client": "npm:@prisma/client@^7.10.0/runtime/client",
     "drizzle-orm": "npm:drizzle-orm@^0.45.2",
     "drizzle-orm/better-sqlite3": "npm:drizzle-orm@^0.45.2/better-sqlite3",
     "drizzle-orm/mysql-core": "npm:drizzle-orm@^0.45.2/mysql-core",

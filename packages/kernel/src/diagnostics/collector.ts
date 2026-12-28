@@ -534,10 +534,9 @@ export class DiagnosticsCollector implements IDiagnosticsSource {
           break;
         }
         const label = approvedLabel(this.#labels.middleware, descriptor.name);
-        // A priority is the application's own number, recorded as given —
-        // except a non-finite one (`Number(env.X)` of an unset variable is
-        // NaN), which is omitted: JSON has no NaN/Infinity, so it would reach
-        // the wire as `null` in a field the DTO types as `number`.
+        // A priority is the application's own number, recorded as given. The
+        // pipeline refuses a non-finite one; any that got here is omitted,
+        // because JSON would carry it as `null` in a `number` field.
         const priority = Number.isFinite(descriptor.priority) ? descriptor.priority : undefined;
         const node: NodeRecord = {
           id,

@@ -1253,7 +1253,7 @@ describe('Application review fixes', () => {
     }
   });
 
-  it('env validation: type number rejects an empty string (blank coerces to 0)', async () => {
+  it('env validation: a required number set to an empty string counts as missing', async () => {
     const app = createApplication({
       plugins: [
         runtimePlugin({ EMPTY_NUM: '' }),
@@ -1273,13 +1273,13 @@ describe('Application review fixes', () => {
         () => undefined,
         (error: unknown) => error as Error,
       );
-      expect(failure?.message).toContain('expected a number');
+      expect(failure?.message).toContain("Required environment variable 'EMPTY_NUM' is missing");
       // The value itself is never echoed: a secret in a mistyped variable must not leak.
       expect(failure?.message).not.toContain("''");
     }
   });
 
-  it('env validation: type number rejects a whitespace-only string', async () => {
+  it('env validation: a required number set to a whitespace-only string counts as missing', async () => {
     const app = createApplication({
       plugins: [
         runtimePlugin({ BLANK_NUM: '   ' }),
@@ -1299,7 +1299,7 @@ describe('Application review fixes', () => {
         () => undefined,
         (error: unknown) => error as Error,
       );
-      expect(failure?.message).toContain('expected a number');
+      expect(failure?.message).toContain("Required environment variable 'BLANK_NUM' is missing");
       // The value itself is never echoed: a secret in a mistyped variable must not leak.
       expect(failure?.message).not.toContain('   ');
     }

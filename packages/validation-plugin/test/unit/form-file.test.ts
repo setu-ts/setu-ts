@@ -105,7 +105,7 @@ describe('formFile', () => {
     ]) {
       expect(() => formFile({ mimeTypes })).toThrow(/mimeTypes/);
     }
-    expect(() => formFile({ mimeTypes: [1 as unknown as string] })).toThrow('mimeTypes entry: 1');
+    expect(() => formFile({ mimeTypes: [1 as unknown as string] })).toThrow(/mimeTypes\[0\]/);
     for (const maxBytes of [0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])
       expect(() => formFile({ maxBytes })).toThrow(`maxBytes: ${String(maxBytes)}`);
   });

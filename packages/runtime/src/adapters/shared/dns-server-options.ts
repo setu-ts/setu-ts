@@ -10,7 +10,10 @@
  */
 
 import * as nodeNet from 'node:net';
+import { optionChecks } from '@setu-ts/common';
 import type { DnsResolverOptions } from '@setu-ts/common';
+
+const checks = optionChecks('runtime');
 
 /** Validated name server; no host resolution is needed to reach it. */
 export interface IDnsServer {
@@ -24,6 +27,7 @@ export function parseDnsResolverOptions(options: DnsResolverOptions): {
   servers: readonly IDnsServer[];
   timeoutMs: number;
 } {
+  checks.required.object('options', options);
   // Each option is read once, so the value checked is the value returned.
   const timeoutMs = options.timeoutMs;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2_147_483_647) {

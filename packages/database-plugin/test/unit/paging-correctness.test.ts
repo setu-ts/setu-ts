@@ -45,7 +45,13 @@ for (const fixture of sources) {
       : fixture.name === 'd1'
         ? 'users'
         : 'User';
-    const badKeys: CursorValue[] = [null, { t: 'U' }, { t: 'X', v: '2026-12-26 10:00:00.000001' }];
+    const badKeys: CursorValue[] = [
+      null,
+      true,
+      false,
+      { t: 'U' },
+      { t: 'X', v: '2026-12-26 10:00:00.000001' },
+    ];
     it.each(badKeys.map((value) => ({ value })))(
       'refuses a forged key $value',
       async ({ value }) => {
@@ -143,12 +149,33 @@ it('makes one Prisma delegate read for a key-only page', async () => {
   expect(calls).toEqual(['findMany']);
 });
 
-it('reports unsupported stored cursor values as plain errors', async () => {
+it('walks a boolean sort field through the Prisma source', async () => {
+  for (const [direction, expected] of [
+    ['asc', 'bcad'],
+    ['desc', 'adbc'],
+  ] as const) {
+    const source = sources.find((fixture) => fixture.name === 'prisma')!.make();
+    const scenario = {
+      name: `boolean ${direction}`,
+      orderBy: { active: direction } as NormalizedQuery['orderBy'],
+      rows: [
+        { id: 'd', name: 'match', active: true },
+        { id: 'b', name: 'match', active: false },
+        { id: 'a', name: 'match', active: true },
+        { id: 'c', name: 'match', active: false },
+      ],
+      expected: expected.split(''),
+    };
+    expect((await walkPagingCase(source, scenario)).ids).toEqual(scenario.expected);
+  }
+});
+
+it('reports a stored boolean key cursor value as a plain error', async () => {
   const source = new MemoryAdapter().createDataSource('Event');
-  await source.create({ id: 'a', rank: true });
-  await source.create({ id: 'b', rank: false });
+  await source.create({ id: true });
+  await source.create({ id: false });
   const error = await source.findPage!({
-    orderBy: { rank: 'desc' },
+    orderBy: { id: 'asc' },
     where: {},
     offset: 0,
     limit: 1,
@@ -157,7 +184,7 @@ it('reports unsupported stored cursor values as plain errors', async () => {
   expect(Object.getPrototypeOf(error)).toBe(Error.prototype);
   expect(error).toHaveProperty(
     'message',
-    expect.stringContaining("field 'rank', which holds boolean"),
+    expect.stringContaining("field 'id', which holds boolean"),
   );
   expect(httpStatusHintOf(error)).toBeUndefined();
 });

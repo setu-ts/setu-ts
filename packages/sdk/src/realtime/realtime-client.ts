@@ -1,5 +1,7 @@
 /** WebSocket client implementing the server heartbeat and room-rejoin contract. */
 
+import { callbackAnswers, observeCallback } from '@setu-ts/common/checks';
+import { checks, endpoint, reconnectOptions, requestChecks } from '../http/client-checks.ts';
 import { RealtimeDisconnectedError } from '../errors.ts';
 import { createDefaultClientTiming } from '../http/timing.ts';
 import type { IClientTiming } from '../http/contracts.ts';
@@ -24,12 +26,25 @@ const DEFAULT_MAX_RECONNECT_DELAY_MS = 30_000;
 export function createRealtimeClient<TIncoming = unknown, TOutgoing = unknown>(
   options: RealtimeClientOptions<TIncoming>,
 ): IRealtimeClient<TOutgoing> {
-  return new RealtimeClient(options, options.timing ?? createDefaultClientTiming());
+  return new RealtimeClient(options, options?.timing ?? createDefaultClientTiming());
 }
 
 /** Internal implementation retained behind the public interface. */
 class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing> {
-  readonly #options: RealtimeClientOptions<TIncoming>;
+  readonly #options: Pick<RealtimeClientOptions<TIncoming>, 'url' | 'onMessage'> & {
+    [
+      K in
+        | 'parse'
+        | 'onError'
+        | 'onStateChange'
+        | 'reconnect'
+        | 'room'
+        | 'roomParameter'
+        | 'heartbeatPayload'
+        | 'onBinary'
+    ]: RealtimeClientOptions<TIncoming>[K];
+  };
+  readonly #parseAnswers = callbackAnswers('sdk', 'parse');
   readonly #timing: IClientTiming;
   readonly #factory: WebSocketFactory;
   readonly #controller = new AbortController();
@@ -41,10 +56,21 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
   #attempts = 0;
 
   constructor(options: RealtimeClientOptions<TIncoming>, timing: IClientTiming) {
-    validateReconnect(options.reconnect);
-    this.#options = options;
+    options = checks.required.object('options', options);
+    this.#options = {
+      url: endpoint('url', options.url, ['ws:', 'wss:']).url.href,
+      reconnect: reconnectOptions(options.reconnect),
+      parse: checks.func('parse', options.parse)?.bind(options),
+      onError: checks.func('onError', options.onError)?.bind(options),
+      onStateChange: checks.func('onStateChange', options.onStateChange)?.bind(options),
+      room: checks.text('room', options.room),
+      roomParameter: checks.text('roomParameter', options.roomParameter),
+      heartbeatPayload: checks.text('heartbeatPayload', options.heartbeatPayload),
+      onMessage: checks.required.func('onMessage', options.onMessage).bind(options),
+      onBinary: checks.func('onBinary', options.onBinary)?.bind(options),
+    };
     this.#timing = timing;
-    this.#factory = options.webSocket ?? defaultWebSocket;
+    this.#factory = checks.func('webSocket', options.webSocket)?.bind(options) ?? defaultWebSocket;
     this.#requests = new RealtimeRequests(
       timing,
       (text) => this.#sendText(text),
@@ -77,12 +103,22 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     return this.#requests.request(event, data, options);
   }
 
-  on(event: string, handler: (data: unknown) => void): () => void {
+  on(event: string, handler: (data: unknown) => unknown | Promise<unknown>): () => void {
     return this.#requests.on(event, handler);
   }
 
   close(code?: number, reason?: string): void {
     if (this.#closed) return;
+    code = requestChecks.number('close.code', code, { min: 1000, max: 4999, integer: true });
+    if (code !== undefined && code !== 1000 && code < 3000) {
+      throw new RangeError('close.code must be 1000 or a whole number from 3000 to 4999.');
+    }
+    if (
+      reason !== undefined &&
+      (typeof reason !== 'string' || new TextEncoder().encode(reason).length > 123)
+    ) {
+      throw new TypeError('close.reason must be a string of at most 123 UTF-8 bytes.');
+    }
     this.#closed = true;
     // Every request in flight is answered now rather than at its deadline: no
     // reply can arrive once this client stops listening.
@@ -115,7 +151,7 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     try {
       socket = this.#factory(this.#url());
     } catch (error: unknown) {
-      this.#options.onError?.(error);
+      this.#reportFrameError(error);
       void this.#scheduleReconnect();
       return;
     }
@@ -132,7 +168,7 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
       this.#setState('open');
     };
     this.#listenForMessages(socket);
-    socket.onerror = () => this.#options.onError?.(new Error('Realtime WebSocket error.'));
+    socket.onerror = () => this.#reportFrameError(new Error('Realtime WebSocket error.'));
     socket.onclose = () => {
       if (!this.#isCurrentSocket(socket)) return;
       if (openedAt !== undefined && this.#timing.now() - openedAt >= STABLE_CONNECTION_MS) {
@@ -152,17 +188,19 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
   #listenForMessages(socket: IWebSocketTransport): void {
     let queuedFrames: unknown[] | undefined;
     const drain = async (frames: unknown[]): Promise<void> => {
+      let waited = false;
       try {
         // Remove each entry as it is taken, while keeping the queue active during Blob reads.
         while (frames.length > 0) {
           if (!this.#isCurrentSocket(socket)) return;
           const frame = frames.shift()!;
           try {
-            const delivery = this.#deliverFrame(socket, frame);
+            const delivery = this.#deliverFrame(socket, frame, waited);
             if (delivery !== undefined) await delivery;
           } catch (error: unknown) {
             this.#reportFrameError(error);
           }
+          waited = true;
         }
       } finally {
         queuedFrames = undefined;
@@ -171,20 +209,25 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     socket.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (!this.#isCurrentSocket(socket)) return;
       if (queuedFrames !== undefined) {
+        // A heartbeat and a reply have a deadline, so neither waits for the
+        // application's own reading of an earlier frame.
+        if (typeof data === 'string' && this.#answersAtOnce(socket, data)) return;
         queuedFrames.push(data);
-      } else if (data instanceof Blob && this.#options.onBinary !== undefined) {
+      } else if (
+        (data instanceof Blob && this.#options.onBinary !== undefined) ||
+        (typeof data === 'string' && this.#options.parse !== undefined)
+      ) {
         queuedFrames = [data];
         void drain(queuedFrames);
       } else {
-        void this.#deliverFrame(socket, data);
+        void this.#deliverFrame(socket, data, false);
       }
     };
   }
 
-  #deliverFrame(socket: IWebSocketTransport, data: unknown): void | Promise<void> {
+  #deliverFrame(socket: IWebSocketTransport, data: unknown, waited: boolean): void | Promise<void> {
     if (typeof data === 'string') {
-      this.#deliverText(socket, data);
-      return;
+      return this.#deliverText(socket, data, waited);
     }
     if (!(data instanceof ArrayBuffer || ArrayBuffer.isView(data) || data instanceof Blob)) {
       this.#reportFrameError(new Error('Realtime client received an unsupported frame type.'));
@@ -213,7 +256,7 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
   async #deliverBlob(
     socket: IWebSocketTransport,
     blob: Blob,
-    onBinary: (data: ArrayBuffer) => void,
+    onBinary: (data: ArrayBuffer) => unknown | Promise<unknown>,
   ): Promise<void> {
     let bytes: ArrayBuffer;
     try {
@@ -225,34 +268,47 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     if (this.#isCurrentSocket(socket)) this.#deliverBinary(bytes, onBinary);
   }
 
-  #deliverBinary(bytes: ArrayBuffer, onBinary: (data: ArrayBuffer) => void): void {
-    try {
-      onBinary(bytes);
-    } catch (error: unknown) {
-      this.#reportFrameError(error);
-    }
+  #deliverBinary(
+    bytes: ArrayBuffer,
+    onBinary: (data: ArrayBuffer) => unknown | Promise<unknown>,
+  ): void {
+    observeCallback(
+      () => onBinary(bytes),
+      (error) => this.#reportFrameError(error),
+    );
   }
 
   #reportFrameError(error: unknown): void {
-    try {
-      this.#options.onError?.(error);
-    } catch {
-      // An error handler must not interrupt delivery or be called again for its own failure.
-    }
+    // An error handler must not interrupt delivery or be called for its own failure.
+    observeCallback(
+      () => this.#options.onError?.(error),
+      () => {},
+    );
   }
 
-  #deliverText(socket: IWebSocketTransport, text: string): void {
+  /** Answers a server heartbeat. Whether the frame was one. */
+  #echoesHeartbeat(socket: IWebSocketTransport, text: string): boolean {
     const heartbeat = this.#options.heartbeatPayload ?? DEFAULT_HEARTBEAT_PAYLOAD;
-    if (text === heartbeat) {
-      if (socket.readyState === OPEN) {
-        try {
-          socket.send(heartbeat);
-        } catch (error: unknown) {
-          this.#reportFrameError(error);
-        }
+    if (text !== heartbeat) return false;
+    if (socket.readyState === OPEN) {
+      try {
+        socket.send(heartbeat);
+      } catch (error: unknown) {
+        this.#reportFrameError(error);
       }
-      return;
     }
+    return true;
+  }
+
+  #answersAtOnce(socket: IWebSocketTransport, text: string): boolean {
+    return (
+      this.#echoesHeartbeat(socket, text) ||
+      (this.#requests.hasInterest() && this.#requests.accept(text, 'replies').handled)
+    );
+  }
+
+  #deliverText(socket: IWebSocketTransport, text: string, waited: boolean): void | Promise<void> {
+    if (this.#echoesHeartbeat(socket, text)) return;
     // Protocol frames first — but only while the protocol has something to
     // read for: a request in flight, a listener subscribed, or once any id
     // was minted at all, so a late reply for a minted id is still recognised
@@ -262,7 +318,7 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     let protocolParsed: unknown;
     let sawProtocolParse = false;
     if (this.#requests.hasInterest()) {
-      const accepted = this.#requests.accept(text);
+      const accepted = this.#requests.accept(text, waited ? 'pushes' : undefined);
       if (accepted.handled) return;
       sawProtocolParse = 'parsed' in accepted;
       if (sawProtocolParse) protocolParsed = accepted.parsed;
@@ -271,14 +327,27 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
       // A caller-supplied parser still sees the raw text, exactly as before the
       // protocol existed; without one, the value the protocol already read is
       // reused rather than parsed twice.
-      let data: TIncoming;
+      const deliver = (data: TIncoming): void => {
+        if (this.#isCurrentSocket(socket)) {
+          observeCallback(
+            () => this.#options.onMessage({ data }),
+            (error) => this.#reportFrameError(error),
+          );
+        }
+      };
       if (this.#options.parse !== undefined) {
-        data = this.#options.parse(text);
+        const answer = this.#options.parse(text);
+        if (typeof (answer as { then?: unknown } | null | undefined)?.then === 'function') {
+          return Promise.resolve(answer).then(
+            (data) => deliver(this.#parseAnswers.sync(data)),
+            (error: unknown) => this.#reportFrameError(error),
+          );
+        }
+        deliver(this.#parseAnswers.sync(answer as TIncoming));
       } else {
         const parsed: unknown = sawProtocolParse ? protocolParsed : JSON.parse(text);
-        data = parsed as TIncoming;
+        deliver(parsed as TIncoming);
       }
-      this.#options.onMessage({ data });
     } catch (error: unknown) {
       this.#reportFrameError(error);
     }
@@ -290,10 +359,14 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
       return;
     }
     this.#attempts++;
-    const delay = Math.min(
-      (this.#options.reconnect?.delayMs ?? DEFAULT_RECONNECT_DELAY_MS) * 2 ** (this.#attempts - 1),
-      this.#options.reconnect?.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS,
-    );
+    const baseDelay = this.#options.reconnect?.delayMs ?? DEFAULT_RECONNECT_DELAY_MS;
+    const delay =
+      baseDelay === 0
+        ? 0
+        : Math.min(
+            baseDelay * 2 ** (this.#attempts - 1),
+            this.#options.reconnect?.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS,
+          );
     this.#setState('connecting');
     try {
       await this.#timing.sleep(delay, this.#controller.signal);
@@ -314,7 +387,10 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
   #setState(state: RealtimeClientState): void {
     if (this.#state === state) return;
     this.#state = state;
-    this.#options.onStateChange?.(state);
+    observeCallback(
+      () => this.#options.onStateChange?.(state),
+      (error) => this.#reportFrameError(error),
+    );
   }
 }
 
@@ -324,24 +400,4 @@ function defaultWebSocket(url: string): IWebSocketTransport {
 
 function canReconnect(attempts: number, options: RealtimeReconnectOptions | undefined): boolean {
   return options?.maxAttempts === undefined || attempts < options.maxAttempts;
-}
-
-function validateReconnect(options: RealtimeReconnectOptions | undefined): void {
-  if (
-    options?.maxAttempts !== undefined &&
-    (!Number.isInteger(options.maxAttempts) || options.maxAttempts < 0)
-  ) {
-    throw new Error('reconnect.maxAttempts must be a non-negative integer.');
-  }
-  if (!isNonNegativeFinite(options?.delayMs)) {
-    throw new Error('reconnect.delayMs must be a finite non-negative number.');
-  }
-  if (!isNonNegativeFinite(options?.maxDelayMs)) {
-    throw new Error('reconnect.maxDelayMs must be a finite non-negative number.');
-  }
-}
-
-/** Rejects timer values that native platforms would coerce into a hot loop. */
-function isNonNegativeFinite(value: number | undefined): boolean {
-  return value === undefined || (Number.isFinite(value) && value >= 0);
 }

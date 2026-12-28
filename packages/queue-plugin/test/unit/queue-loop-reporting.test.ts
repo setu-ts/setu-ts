@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { batch, row } from '../fixtures/recurring.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { QueueService } from '../../src/services/queue-service.ts';
 import type { QueueLogger } from '../../src/services/queue-service.ts';
@@ -44,17 +45,18 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
       const adapter = new MemoryQueue();
       const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
       const service = new QueueService(adapter, runtime, { logger, pollIntervalMs: 100 });
-      const failedData = { entry: 'A' };
-      const a = { id: 'A', name: 'one', data: failedData, cron: '* * * * *', nextRunAtMs: 0 };
-      const b = { id: 'B', name: 'one', data: { entry: 'B' }, cron: '* * * * *', nextRunAtMs: 0 };
-      vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue(failedFirst ? [a, b] : [b, a]);
+      const a = row('A');
+      const b = row('B');
+      vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue(
+        failedFirst ? batch(a, b) : batch(b, a),
+      );
       let healthy = false;
       const enqueue = vi
-        .spyOn(adapter, 'enqueue')
-        .mockImplementation((job) =>
-          job.data === failedData && !healthy
+        .spyOn(adapter, 'fireRecurring')
+        .mockImplementation((occurrence) =>
+          occurrence.id === 'A' && !healthy
             ? Promise.reject(new Error('entry A unavailable'))
-            : Promise.resolve(),
+            : Promise.resolve(true),
         );
       await service.connect();
       try {
@@ -62,6 +64,7 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
         expect(enqueue).toHaveBeenCalledTimes(6);
         expect(logger.warn).toHaveBeenCalledExactlyOnceWith('queue recurring enqueue failed', {
           error: 'Error: entry A unavailable',
+          id: 'A',
           name: 'one',
         });
         expect(logger.info).not.toHaveBeenCalled();
@@ -69,6 +72,7 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
         await runtime.advanceMs(100);
         expect(logger.info).toHaveBeenCalledExactlyOnceWith('queue recurring enqueue recovered', {
           failures: 3,
+          id: 'A',
           name: 'one',
         });
         expect(logger.warn).toHaveBeenCalledTimes(1);
@@ -110,12 +114,10 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
       };
       service.process('one', () => {});
     } else if (loop === 'recurring enqueue') {
-      vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue([
-        { id: 'r', name: 'one', data: {}, cron: '* * * * *', nextRunAtMs: 0 },
-      ]);
-      const enqueue = vi.spyOn(adapter, 'enqueue').mockRejectedValue(failure);
+      vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue(batch(row()));
+      const enqueue = vi.spyOn(adapter, 'fireRecurring').mockRejectedValue(failure);
       recover = () => {
-        enqueue.mockResolvedValue();
+        enqueue.mockResolvedValue(true);
       };
     } else if (loop === 'recurring') {
       const fetchDue = vi.spyOn(adapter, 'fetchRecurringDue').mockRejectedValue(failure);
@@ -150,6 +152,7 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
       const metadata = failures[0]![1];
       expect(metadata).toMatchObject({
         error: expect.stringContaining('https://***@host'),
+        ...(loop === 'recurring enqueue' ? { id: 'r' } : {}),
         ...(loop === 'reserve' || loop === 'recurring enqueue' || loop === 'depth-probe'
           ? { name: 'one' }
           : {}),
@@ -162,6 +165,7 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
       else await runtime.advanceMs(100);
       expect(info).toHaveBeenCalledExactlyOnceWith(`queue ${loop} recovered`, {
         failures: 3,
+        ...(loop === 'recurring enqueue' ? { id: 'r' } : {}),
         ...(loop === 'reserve' || loop === 'recurring enqueue' ? { name: 'one' } : {}),
       });
       expect(report.mock.calls.filter(([message]) => message === line)).toHaveLength(1);
@@ -287,15 +291,14 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
     const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn() };
     const service = new QueueService(adapter, runtime, { logger, pollIntervalMs: 100 });
     await service.connect();
-    vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue([
-      { id: 'r', name: 'one', data: {}, cron: '* * * * *', nextRunAtMs: 0 },
-    ]);
-    const enqueue = vi.spyOn(adapter, 'enqueue').mockRejectedValue(new Error('offline'));
+    vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue(batch(row()));
+    const enqueue = vi.spyOn(adapter, 'fireRecurring').mockRejectedValue(new Error('offline'));
     await runtime.advanceMs(300);
     expect(logger.warn).toHaveBeenCalledTimes(1);
-    enqueue.mockResolvedValue();
+    enqueue.mockResolvedValue(true);
     await runtime.advanceMs(100);
     expect(logger.info).toHaveBeenCalledWith('queue recurring enqueue recovered', {
+      id: 'r',
       name: 'one',
       failures: 3,
     });
@@ -323,7 +326,7 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
     expect(warns.filter((m) => m.includes('recurring'))).toHaveLength(1);
 
     // Recovery: exactly ONE info.
-    fetchDue.mockResolvedValue([]);
+    fetchDue.mockResolvedValue(batch());
     await runtime.advanceMs(100);
     expect(infos.filter((m) => m.includes('recurring'))).toHaveLength(1);
 
@@ -463,11 +466,9 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
       pollIntervalMs: 100,
       drainTimeoutMs: 0,
     });
-    vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue([
-      { id: 'r', name: 'one', data: {}, cron: '* * * * *', nextRunAtMs: 0 },
-    ]);
-    const stale = Promise.withResolvers<void>();
-    vi.spyOn(adapter, 'enqueue')
+    vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue(batch(row()));
+    const stale = Promise.withResolvers<boolean>();
+    vi.spyOn(adapter, 'fireRecurring')
       .mockReturnValueOnce(stale.promise)
       .mockRejectedValue(new Error('backend down'));
     await service.connect();
@@ -492,21 +493,18 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
       pollIntervalMs: 100,
       drainTimeoutMs: 0,
     });
-    vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue([
-      { id: 'r', name: 'one', data: {}, cron: '* * * * *', nextRunAtMs: 0 },
-    ]);
-    const stale = Promise.withResolvers<void>();
-    vi.spyOn(adapter, 'enqueue')
+    vi.spyOn(adapter, 'fetchRecurringDue').mockResolvedValue(batch(row()));
+    const stale = Promise.withResolvers<boolean>();
+    vi.spyOn(adapter, 'fireRecurring')
       .mockReturnValueOnce(stale.promise)
       .mockRejectedValue(new Error('backend down'));
-    vi.spyOn(adapter, 'advanceRecurring').mockResolvedValue();
     await service.connect();
     await runtime.advanceMs(100);
     await service.disconnect();
     await service.connect();
     await runtime.advanceMs(100);
     expect(logger.warn).toHaveBeenCalledTimes(1);
-    stale.resolve();
+    stale.resolve(true);
     for (let i = 0; i < 20; i++) await Promise.resolve();
     expect(logger.info).not.toHaveBeenCalled();
     await runtime.advanceMs(100);
@@ -528,7 +526,7 @@ describe('QueueService loop-failure reporting (M131a X88-9)', () => {
       .spyOn(adapter, 'fetchRecurringDue')
       .mockRejectedValue(new Error('backend down'));
     await runtime.advanceMs(100 * 5);
-    fetchDue.mockResolvedValue([]);
+    fetchDue.mockResolvedValue(batch());
     await runtime.advanceMs(100);
     fetchDue.mockRejectedValue(new Error('backend down again'));
     await runtime.advanceMs(100);

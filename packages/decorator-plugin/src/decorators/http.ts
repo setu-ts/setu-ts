@@ -9,10 +9,13 @@
  */
 import '../metadata/symbol-metadata.ts';
 
+import { optionChecks } from '@setu-ts/common';
 import type { HttpMethod } from '@setu-ts/common';
 
 import { methodDecorator } from '../metadata/context-bridge.ts';
 import type { SetuMethodDecorator } from '../metadata/context-bridge.ts';
+
+const checks = optionChecks('decorator-plugin');
 
 /**
  * A factory producing a method decorator that registers a route for a given
@@ -29,10 +32,13 @@ export type HttpMethodDecorator = (path?: string) => SetuMethodDecorator;
  * @returns A decorator factory
  */
 function createMethodDecorator(method: HttpMethod): HttpMethodDecorator {
-  return (path?: string): SetuMethodDecorator =>
-    methodDecorator((store, target, handler) => {
-      store.addRouteBinding(target, handler, method, path ?? '');
+  return (path?: string): SetuMethodDecorator => {
+    // An empty path is the controller's own path.
+    const suffix = path === undefined || path === '' ? '' : checks.required.text('path', path);
+    return methodDecorator((store, target, handler) => {
+      store.addRouteBinding(target, handler, method, suffix);
     });
+  };
 }
 
 /**
@@ -117,6 +123,7 @@ export const Options: HttpMethodDecorator = createMethodDecorator('OPTIONS');
  * @since 0.14.1
  */
 export function RouteName(name: string): SetuMethodDecorator {
+  checks.required.text('name', name);
   return methodDecorator((store, target, handler) => {
     store.mutateMethod(target, handler, (meta) => {
       meta.name = name;

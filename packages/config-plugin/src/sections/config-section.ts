@@ -6,6 +6,7 @@
 
 import type { IConfig } from '@setu-ts/common';
 
+import { checkConfigSection } from '../services/read-options.ts';
 import type { StructuralSchema } from '../validators/config-validator.ts';
 
 /**
@@ -52,6 +53,7 @@ const sectionCache = new WeakMap<
  * @typeParam T - The validated output produced by `schema`
  * @param definition - The flat-key prefix, declared keys, and schema
  * @returns A reusable section definition for `ConfigPluginOptions.sections`
+ * @throws {TypeError} When a member of the definition has the wrong type
  * @example
  * ```typescript
  * const database = defineConfigSection({
@@ -63,6 +65,7 @@ const sectionCache = new WeakMap<
  * @since 0.7.0
  */
 export function defineConfigSection<T>(definition: ConfigSection<T>): ConfigSection<T> {
+  checkConfigSection('definition', definition);
   return Object.freeze({
     ...definition,
     keys: Object.freeze([...definition.keys]),

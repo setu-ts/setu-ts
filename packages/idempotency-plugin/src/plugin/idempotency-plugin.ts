@@ -33,12 +33,12 @@ import {
  * @since 0.9.0
  */
 export function IdempotencyPlugin(options?: IdempotencyPluginOptions): IPlugin {
-  validatePluginOptionShape(options ?? {});
-  const defaults = resolveDefaults(options);
+  const checked = validatePluginOptionShape(options === undefined ? {} : options);
+  const defaults = resolveDefaults(checked);
   const transactional =
-    options?.transactional === undefined
+    checked.transactional === undefined
       ? undefined
-      : resolveTransactionalOptions(options.transactional);
+      : resolveTransactionalOptions(checked.transactional);
   let state: IdempotencyLifecycleState = 'pending';
 
   return {
@@ -61,7 +61,7 @@ export function IdempotencyPlugin(options?: IdempotencyPluginOptions): IPlugin {
         // The SAME call-time thunk the store already logs through.
         logger,
       });
-      const store = await resolveStore(options?.store, reporter, logger);
+      const store = await resolveStore(checked.store, reporter, logger);
       try {
         await store.connect(ctx.runtime);
       } catch (error) {
@@ -94,7 +94,7 @@ export function IdempotencyPlugin(options?: IdempotencyPluginOptions): IPlugin {
       ctx.services.register<IIdempotencyService>(CAPABILITIES.IDEMPOTENCY, service);
       ctx.health.register(
         'idempotency',
-        createIdempotencyIndicator(store, ctx.runtime, () => state),
+        createIdempotencyIndicator(store, ctx.runtime, () => state, logger),
       );
     },
   };

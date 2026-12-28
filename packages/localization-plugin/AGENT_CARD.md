@@ -40,6 +40,7 @@ export function registerGreetingRoutes(router: IRouterApi): void {
 - The first supported locale is the default; every catalogue is validated during registration.
 - Resolution tries the `locale` query, the `setu_locale` cookie, Accept-Language, `tenantLocale`,
   then the default. The middleware runs at priority 45, after default tenant resolution.
+  `tenantLocale` may answer with a promise; `null` and `undefined` mean no tenant default.
 - Placeholders are substituted without escaping; use an escaping renderer for HTML.
 - Plural messages require numeric `count`; a missing selected category falls back to `other`.
 - `onMissing` defaults to `'key'`, returning the key; `'throw'` raises `MissingMessageError`.

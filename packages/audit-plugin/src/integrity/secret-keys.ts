@@ -3,20 +3,18 @@
  * secrets manager, then configuration, then the runtime environment, under
  * one name per key.
  *
- * This mirrors the auth plugin's signing-secret resolution (SECRETS → CONFIG
- * → env, a missing or unreadable managed secret falling through) without
- * importing it — no plugin imports another plugin.
+ * Configuration and environment are fallback sources for a missing managed secret.
  *
- * No message, log line or error ever contains a secret's VALUE, nor a
- * provider's own error message or name: those can carry paths or values. Key
- * ids and secret NAMES are identifiers the operator chose and are safe to
- * print.
+ * No message or log line contains a secret's value or the provider's own
+ * error text. Key ids and secret names are identifiers the operator chose.
+ * A startup message names the class of a provider's error; the error itself is
+ * not kept as a `cause`.
  *
  * @module
  * @since 0.14.0
  */
-import { CAPABILITIES } from '@setu-ts/common';
-import type { IServiceRegistry, IRuntimeServices } from '@setu-ts/common';
+import { CAPABILITIES, isSecretNotFound } from '@setu-ts/common';
+import type { ILogger, IServiceRegistry, IRuntimeServices } from '@setu-ts/common';
 import type { AuditIntegrityOptions, AuditPluginIntegrityOptions } from '../interfaces/index.ts';
 import { validateIntegrityOptions } from './integrity.ts';
 
@@ -60,7 +58,10 @@ export function isSecretKeyRef(value: unknown): boolean {
  *   well-formed `{ secretName }` entries
  * @param services - The service registry, read for SECRETS and CONFIG
  * @param runtime - The runtime services, read for `env`
+ * @param logger - Reports fallback to configuration or the environment
  * @returns The resolved literal key set, frozen, with `current` unchanged
+ * @throws {Error} When the secrets manager fails for another reason than a
+ * missing secret, or gives no text (`TypeError`)
  * @throws {RangeError} When a named secret is not set under any source, or a
  *   resolved key is shorter than 32 bytes
  * @since 0.14.0
@@ -69,11 +70,13 @@ export async function resolveIntegrityKeys(
   integrity: AuditPluginIntegrityOptions,
   services: IServiceRegistry,
   runtime: IRuntimeServices,
+  logger?: Pick<ILogger, 'warn'>,
 ): Promise<AuditIntegrityOptions> {
   // Null-prototype: the key ids are free strings the operator picks, so an
   // own `__proto__` id (a JSON key) must become a real own property, not run
   // a prototype setter that silently drops it.
   const resolved: Record<string, string | Uint8Array> = Object.create(null);
+  const named = new Map<string, string>();
   for (const [keyId, key] of Object.entries(integrity.keys)) {
     if (typeof key === 'string' || key instanceof Uint8Array) {
       resolved[keyId] = key;
@@ -81,7 +84,12 @@ export async function resolveIntegrityKeys(
     }
     // Not a literal, so a ref: the factory refused every other shape and
     // every non-string name, so `secretName` is a non-empty string here.
-    const value = await readNamedSecret(services, runtime, keyId, key.secretName);
+    const cached = named.get(key.secretName);
+    const secret =
+      cached === undefined
+        ? await readNamedSecret(services, runtime, keyId, key.secretName)
+        : { value: cached };
+    const { value } = secret;
     // The ONE measurement, applied to the one resolved key. The only failure
     // it can report here is the 32-byte floor — the record holds one key and
     // `current` names it — and the secret the key was read from is named
@@ -92,6 +100,10 @@ export async function resolveIntegrityKeys(
       if (!(error instanceof RangeError)) throw error;
       throw new RangeError(`${error.message} (secret '${key.secretName}')`, { cause: error });
     }
+    if (secret.source !== undefined) {
+      logger?.warn(`Audit secret '${key.secretName}' was missing. Using ${secret.source}.`);
+    }
+    named.set(key.secretName, value);
     resolved[keyId] = value;
   }
   const keys: AuditIntegrityOptions = {
@@ -105,65 +117,54 @@ export async function resolveIntegrityKeys(
   return keys;
 }
 
-/**
- * Reads one named secret: the secrets manager when registered, then
- * configuration when registered, then the runtime environment. A rejection,
- * a synchronous throw, an empty string or a non-string from the manager all
- * mean "not found here" and fall through to the next source; a provider's
- * own error is never carried forward — its message can name paths or values.
- *
- * @param services - The service registry
- * @param runtime - The runtime services, for `env`
- * @param keyId - The integrity key id, named in the refusal
- * @param secretName - The secret name to read
- * @returns The secret value: a non-empty string
- * @throws {RangeError} When no source holds a non-empty string under the
- *   name
- * @since 0.14.0
- */
 async function readNamedSecret(
   services: IServiceRegistry,
   runtime: IRuntimeServices,
   keyId: string,
   secretName: string,
-): Promise<string> {
-  if (services.has(CAPABILITIES.SECRETS)) {
-    const managed = await readManagedSecret(services, secretName);
-    if (managed !== undefined) return managed;
+): Promise<{ value: string; source?: string }> {
+  const managed = services.has(CAPABILITIES.SECRETS);
+  if (managed) {
+    const value = await readManagedSecret(services, secretName);
+    if (value !== undefined) return { value };
+  }
+  function fallback(value: string, source: string): { value: string; source?: string } {
+    return managed ? { value, source } : { value };
   }
   if (services.has(CAPABILITIES.CONFIG)) {
     const configured: unknown = services.get(CAPABILITIES.CONFIG).get<unknown>(secretName);
-    if (typeof configured === 'string' && configured !== '') return configured;
+    if (typeof configured === 'string' && configured !== '')
+      return fallback(configured, 'configuration');
   }
-  const fromEnv: string | undefined = runtime.env[secretName];
-  if (typeof fromEnv === 'string' && fromEnv !== '') return fromEnv;
-  // Nothing set under the name. The message names the key and the secret —
-  // both identifiers the operator chose — and never any value.
+  const fromEnv = runtime.env[secretName];
+  if (typeof fromEnv === 'string' && fromEnv !== '')
+    return fallback(fromEnv, 'environment variable');
   throw new RangeError(
     `AuditPlugin integrity key '${keyId}' names secret '${secretName}', which is not set`,
   );
 }
 
-/**
- * Reads the managed secret; a missing or unreadable one — a rejection, a
- * synchronous throw, an empty string, a non-string — is `undefined`, meaning
- * "not found here". The provider's error is swallowed on purpose: its message
- * can contain paths or values, and this plugin must not copy them into its
- * own errors.
- *
- * @param services - The service registry
- * @param secretName - The secret name to read
- * @returns The secret value, or `undefined` when this source holds none
- * @since 0.14.0
- */
 async function readManagedSecret(
   services: IServiceRegistry,
   secretName: string,
 ): Promise<string | undefined> {
+  let value: unknown;
   try {
-    const value = await services.get(CAPABILITIES.SECRETS).get(secretName);
-    return typeof value === 'string' && value !== '' ? value : undefined;
-  } catch {
-    return undefined;
+    value = await services.get(CAPABILITIES.SECRETS).get(secretName);
+  } catch (error) {
+    if (isSecretNotFound(error)) return undefined;
+    // eslint-disable-next-line preserve-caught-error -- only the name is kept: a provider's text may hold a credential
+    throw new Error(
+      `The store did not answer audit secret '${secretName}' ` +
+        `(${error instanceof Error ? error.name : 'unknown failure'}). ` +
+        "Pass 'secret' as a literal key or use the 'env' provider.",
+    );
   }
+  if (typeof value !== 'string' || value === '') {
+    throw new TypeError(
+      `The store gave no text for audit secret '${secretName}'. ` +
+        "Pass 'secret' as a literal key or use the 'env' provider.",
+    );
+  }
+  return value;
 }

@@ -18,7 +18,12 @@ import {
 import type { IRuntimeServices, ITelemetryService } from '@setu-ts/common';
 import { encodeSqsEnvelope } from '../adapters/sqs-envelope.ts';
 import { isFifo } from '../adapters/sqs-layout.ts';
-import { resolveSqsRequestTimeout, toSqsFault } from '../adapters/sqs-faults.ts';
+import { checkAddOptions, checkJobData, checkJobName, checks } from '../options.ts';
+import {
+  checkAwsClientOptions,
+  resolveSqsRequestTimeout,
+  toSqsFault,
+} from '../adapters/sqs-faults.ts';
 
 /**
  * Declares the constructors used from the real AWS SNS SDK v3.
@@ -151,18 +156,21 @@ export class SnsPublisher {
 
   /**
    * @param options - Topic and connection options
+   * @throws {TypeError} When an option has the wrong type, or `topicArn` is missing
    * @throws {RangeError} For a FIFO topic, or a `requestTimeoutMs` outside the timer range
    */
   constructor(options: SnsPublisherOptions) {
+    checks.required.object('options', options);
     this.#requestTimeoutMs = resolveSqsRequestTimeout(options.requestTimeoutMs);
-    if (isFifo(options.topicArn)) {
+    if (isFifo(checks.required.text('topicArn', options.topicArn))) {
       throw new RangeError(
         `SnsPublisher topicArn is a FIFO topic (${options.topicArn}); only standard topics are ` +
           'supported, because a FIFO topic refuses a message without a message group',
       );
     }
-    this.#runtime = options.runtime;
-    this.#telemetry = options.telemetry;
+    checkAwsClientOptions('', options, ['publish', 'close']);
+    this.#runtime = checks.object('runtime', options.runtime);
+    this.#telemetry = checks.object('telemetry', options.telemetry);
     this.#topicArn = options.topicArn;
     this.#region = options.region;
     this.#credentials = options.credentials;
@@ -221,6 +229,7 @@ export class SnsPublisher {
    * @param options - Explicit identity, optional attempt budget and copied headers
    * @returns SNS message id, or undefined when unavailable
    * @throws {TypeError} As a rejection without options.id or options.runtime, or for invalid work
+   * @throws {RangeError} As a rejection when maxAttempts is not a whole number from 1 to 1000000
    * @throws {Error} As a rejection if disconnected or publishing fails
    * @example
    * ```typescript
@@ -239,7 +248,11 @@ export class SnsPublisher {
   ): Promise<string | undefined> {
     const transport = this.#transport;
     if (!transport) throw new Error('SnsPublisher is not connected');
-    const id = options?.id ?? this.#runtime?.uuid();
+    checkJobName(name);
+    checkJobData(data);
+    const { headers: given, maxAttempts } = checkAddOptions(options);
+    const givenId = checks.text('options.id', options?.id);
+    const id = givenId === undefined ? this.#runtime?.uuid() : givenId;
     if (id === undefined)
       throw new TypeError('publishJob requires options.id or SnsPublisherOptions.runtime');
     const publish = (
@@ -250,11 +263,11 @@ export class SnsPublisher {
           id,
           name,
           data,
-          ...(options?.maxAttempts === undefined ? {} : { maxAttempts: options.maxAttempts }),
+          ...(maxAttempts === undefined ? {} : { maxAttempts }),
           ...(headers === undefined ? {} : { headers: { ...headers } }),
         }),
       );
-    if (!this.#telemetry) return await publish(options?.headers);
+    if (!this.#telemetry) return await publish(given);
     return await this.#telemetry.withSpan(
       `enqueue ${name}`,
       (span) => {
@@ -268,10 +281,7 @@ export class SnsPublisher {
         // The framework's propagation headers WIN over a caller-supplied
         // header of the same name — the enqueue span is by construction the
         // job's immediate parent (the traced-queue asymmetry).
-        const traced =
-          Object.keys(propagation).length > 0
-            ? { ...options?.headers, ...propagation }
-            : options?.headers;
+        const traced = Object.keys(propagation).length > 0 ? { ...given, ...propagation } : given;
         return publish(traced);
       },
       {

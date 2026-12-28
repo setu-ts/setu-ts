@@ -35,8 +35,16 @@
  *
  * @module
  */
-import { withHttpStatusHint, DATABASE_PROBLEM_TYPES } from '@setu-ts/common';
+import { describeValueKind, withHttpStatusHint, DATABASE_PROBLEM_TYPES } from '@setu-ts/common';
 import { renderDiagnosticName } from './errors/diagnostic-name.ts';
+
+/**
+ * An isolation level as a refusal shows it: text as given, any other value by
+ * its kind only.
+ */
+function shownLevel(level: unknown): string {
+  return typeof level === 'string' ? `'${level}'` : describeValueKind(level);
+}
 
 /** Portable refusal, shared with D1. @since 0.11.0 */
 export { UnknownPayloadFieldError } from '@setu-ts/common';
@@ -64,10 +72,11 @@ export class UnsupportedIsolationLevelError extends Error {
     readonly adapter: string,
     readonly level: string,
   ) {
-    super(`The '${adapter}' database adapter does not support '${level}' transaction isolation.`);
+    const shown = shownLevel(level);
+    super(`The '${adapter}' database adapter does not support ${shown} transaction isolation.`);
     withHttpStatusHint(this, {
       ...NOT_IMPLEMENTED,
-      detail: `Transaction isolation '${level}' is not supported by the '${adapter}' database adapter.`,
+      detail: `Transaction isolation ${shown} is not supported by the '${adapter}' database adapter.`,
     });
   }
 }
@@ -144,7 +153,7 @@ export class NestedTransactionOptionsError extends Error {
     readonly inner: string,
   ) {
     super(
-      `A nested transaction() call asked for isolation '${inner}' inside an outer transaction running at '${outer ?? 'default'}'; a nested call joins the outer transaction and cannot change its isolation.`,
+      `A nested transaction() call asked for isolation ${shownLevel(inner)} inside an outer transaction running at '${outer ?? 'default'}'; a nested call joins the outer transaction and cannot change its isolation.`,
     );
   }
 }
@@ -1045,18 +1054,23 @@ export class MissingKeyColumnError extends Error {
 }
 
 /**
- * A tenant column cannot be resolved to exactly one entity property.
+ * A tenant column cannot be resolved to exactly one entity property, or the table
+ * refused it when a call that names it ran.
  * This configuration fault has no HTTP status hint.
  * @since 0.11.0
  */
 export class TenantColumnUnresolvedError extends Error {
   /** Stable error discriminant. */
   override readonly name = 'TenantColumnUnresolvedError';
-  /** @param entity - The entity name
-+   * @param column - The configured tenant column */
-  constructor(entity: string, column: string) {
+  /**
+   * @param entity - The entity name
+   * @param column - The configured tenant column
+   * @param options - The refusal it answers, as `cause`
+   */
+  constructor(entity: string, column: string, options?: ErrorOptions) {
     super(
       `Entity '${entity}': tenant column ${renderDiagnosticName(column)} cannot be resolved; name the property on ColumnStrategy, or add the column to the table.`,
+      options,
     );
   }
 }

@@ -1,5 +1,6 @@
 import type {
   AgentRunEntryRow,
+  CallbackAnswers,
   IIdempotencyService,
   ILogger,
   IServiceRegistry,
@@ -64,6 +65,7 @@ export async function stepLoop(
     services: IServiceRegistry;
     logger?: ILogger;
     hooks?: LoopHooks;
+    needsApprovalAnswers: CallbackAnswers;
   },
 ): Promise<void> {
   const context: AgentRunContext = {
@@ -118,7 +120,14 @@ export async function stepLoop(
             ),
         );
         if (pendingCalls.length > 0) {
-          const approvals = await prepareApprovals(lease, log, definition, context, modelEntry);
+          const approvals = await prepareApprovals(
+            lease,
+            log,
+            definition,
+            context,
+            modelEntry,
+            deps.needsApprovalAnswers,
+          );
           for (const call of pendingCalls) {
             const approval = approvals.find((row) => row.toolCallId === call.toolCallId);
             if (approval?.status === 'pending') continue;
@@ -238,8 +247,11 @@ export async function stepLoop(
       await lease.write({ stepChunkStart: lease.row.chunkCount });
       await lease.renew();
       const result = await timed(lease, definition.timeouts?.modelMs, async (signal) => {
+        const model = await definition.model({ ...context, signal });
+        // The deadline may have passed while the model was being chosen.
+        signal.throwIfAborted();
         const generation = deps.ai.model({
-          model: definition.model({ ...context, signal }),
+          model,
           messages: messages(lease.row, entries),
           tools: schemaOnly(definition.tools ?? {}),
           maxOutputTokens: definition.maxOutputTokens,

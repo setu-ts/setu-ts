@@ -9,12 +9,15 @@
 
 import '../metadata/symbol-metadata.ts';
 
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type { RouteMediaTypeDocumentation, RouteResponseHeader } from '@setu-ts/common';
 import { classOrMethodDecorator, methodDecorator } from '../metadata/context-bridge.ts';
 import type {
   SetuClassOrMethodDecorator,
   SetuMethodDecorator,
 } from '../metadata/context-bridge.ts';
+
+const checks = optionChecks('decorator-plugin');
 
 /**
  * Configuration for {@linkcode ApiOperation}.
@@ -78,6 +81,7 @@ export interface ApiResponseConfig {
  * @since 0.1.0
  */
 export function ApiTags(...tags: string[]): SetuClassOrMethodDecorator {
+  checks.required.textList('tags', tags);
   return classOrMethodDecorator(
     (store, target) => {
       store.mergeController(target, { tags });
@@ -102,6 +106,17 @@ export function ApiTags(...tags: string[]): SetuClassOrMethodDecorator {
  * @since 0.1.0
  */
 export function ApiOperation(config: ApiOperationConfig): SetuMethodDecorator {
+  checks.required.object('config', config);
+  // A blank id is refused by the OpenAPI plugin, with the route it belongs to.
+  if (config.operationId !== undefined && typeof config.operationId !== 'string') {
+    throw new TypeError(
+      `decorator-plugin: 'operationId' must be a string; received ` +
+        `${describeValueKind(config.operationId)}.`,
+    );
+  }
+  checks.boolean('deprecated', config.deprecated);
+  checks.boolean('excludeFromDocument', config.excludeFromDocument);
+  checks.textList('tags', config.tags);
   return methodDecorator((store, target, handler) => {
     store.mutateMethod(target, handler, (meta) => {
       if (meta.openapi === undefined) {
@@ -139,6 +154,10 @@ export function ApiOperation(config: ApiOperationConfig): SetuMethodDecorator {
  * @since 0.1.0
  */
 export function ApiResponse(config: ApiResponseConfig): SetuMethodDecorator {
+  checks.required.object('config', config);
+  checks.required.number('status', config.status, { min: 100, max: 599, integer: true });
+  checks.object('headers', config.headers);
+  checks.object('content', config.content);
   return methodDecorator((store, target, handler) => {
     store.mutateMethod(target, handler, (meta) => {
       if (meta.openapi === undefined) {

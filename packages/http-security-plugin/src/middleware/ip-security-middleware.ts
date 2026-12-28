@@ -21,15 +21,16 @@ import {
 import type { RequestOrigin } from '@setu-ts/common';
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import { MALFORMED, parseForwarded } from './forwarded-header.ts';
+import { readIpSecurityOptions } from './option-values.ts';
 import { ipv4ToNumber, parseClientAddress, parseIpLiteral } from './normalize-ip.ts';
 
 /** Options for IP security middleware. */
 export interface IpSecurityOptions {
-  /** Enable/disable IP resolution. Defaults to `true` when present. */
+  /** Enable/disable IP resolution. Defaults to `true` when present. A boolean. */
   readonly enabled?: boolean;
   /**
    * When `true`, read the client IP from the proxy header instead of
-   * `request.ip`. Requires a trusted reverse proxy. Default: `false`.
+   * `request.ip`. Requires a trusted reverse proxy. Default: `false`. A boolean.
    *
    * WARNING: on its own this trusts the header's LEFTMOST entry, which is safe
    * only behind a proxy that OVERWRITES the header. The standard nginx idiom
@@ -44,6 +45,7 @@ export interface IpSecurityOptions {
   readonly trustProxy?: boolean;
   /**
    * The header name to read when `trustProxy` is `true`. Default: `X-Forwarded-For`.
+   * An HTTP header name.
    *
    * With neither {@linkcode IpSecurityOptions.trustedProxies} nor
    * {@linkcode IpSecurityOptions.proxyHops} supplied, the LEFTMOST address is
@@ -76,6 +78,9 @@ export interface IpSecurityOptions {
    * Mutually exclusive with {@linkcode IpSecurityOptions.proxyHops}; supplying
    * both throws at middleware construction. Omitted, resolution stays leftmost,
    * unchanged from before 0.5.0.
+   * With `trustProxy: true`, leave the member out when it is not used:
+   * `undefined` is refused unless `proxyHops` has a value. Without either
+   * member, the header's leftmost entry is the client.
    * Each examined header entry must be an IP address (port stripped), or no client is resolved.
    *
    * @since 0.5.0
@@ -99,6 +104,8 @@ export interface IpSecurityOptions {
    * variable would otherwise do.
    *
    * Mutually exclusive with {@linkcode IpSecurityOptions.trustedProxies}.
+   * With `trustProxy: true`, leave the member out when it is not used:
+   * `undefined` is refused unless `trustedProxies` has a value.
    * Does not count or check the socket peer. Prefer `trustedProxies` for
    * proxies with stable addresses.
    * The selected entry and entries to its right must be IP addresses (ports stripped), or no client is resolved.
@@ -271,79 +278,25 @@ function compileIpv6Cidr(
  * @param options - IP security configuration
  * @returns A middleware function that resolves and publishes the client IP
  * @throws {TypeError} When `forwardedHeader` is invalid or conflicts with
- * `ipHeader`, or when `trustForwardedHost` is not a boolean, is `true` without
+ * `ipHeader`, when `trustForwardedHost` is not a boolean, is `true` without
  * `trustProxy: true` and `trustedProxies`, or is `true` with
- * `forwardedHeader: 'forwarded'`
+ * `forwardedHeader: 'forwarded'`, when `enabled` or `trustProxy` is not a
+ * boolean, when `ipHeader` is not an HTTP header name, or, with
+ * `trustProxy: true`, when `trustedProxies` is not a list, or when either is
+ * present as `undefined` and the other has no value
  * @throws {Error} Unless `enabled` is `false`: when `trustedProxies` and
  * `proxyHops` are both set, when `proxyHops` is not a non-negative integer, or
  * when a `trustedProxies` CIDR width is malformed
  */
 export function ipSecurityMiddleware(options: IpSecurityOptions = {}): MiddlewareFunction {
-  const forwardedHeader =
-    options.forwardedHeader === undefined ? 'x-forwarded' : options.forwardedHeader;
-  if (forwardedHeader !== 'x-forwarded' && forwardedHeader !== 'forwarded') {
-    throw new TypeError(
-      "ipSecurityMiddleware: forwardedHeader must be 'x-forwarded' or 'forwarded'.",
-    );
-  }
-  if (forwardedHeader === 'forwarded' && options.ipHeader !== undefined) {
-    throw new TypeError('ipSecurityMiddleware: forwardedHeader conflicts with ipHeader.');
-  }
-  // Only an absent option defaults: `null` is refused with the other non-booleans.
-  const trustForwardedHost: unknown =
-    options.trustForwardedHost === undefined ? false : options.trustForwardedHost;
-  // A truthiness test would read the string 'false' from untyped configuration
-  // as an opt-in and trust a client-written host.
-  if (typeof trustForwardedHost !== 'boolean') {
-    throw new TypeError(
-      `ipSecurityMiddleware: trustForwardedHost must be a boolean, received ` +
-        `${typeof trustForwardedHost}.`,
-    );
-  }
-  if (trustForwardedHost) {
-    if (forwardedHeader === 'forwarded') {
-      throw new TypeError(
-        "ipSecurityMiddleware: trustForwardedHost conflicts with forwardedHeader: 'forwarded', " +
-          "whose host= is read from the trusted proxy's own element.",
-      );
-    }
-    if (options.trustProxy !== true || options.trustedProxies === undefined) {
-      throw new TypeError(
-        'ipSecurityMiddleware: trustForwardedHost requires trustProxy: true and trustedProxies; ' +
-          'a forwarded host is believed only after a trusted socket peer.',
-      );
-    }
-  }
-  const enabled = options.enabled ?? true;
+  const settings = readIpSecurityOptions(options);
 
-  if (!enabled) {
+  if (!settings.enabled) {
     return (_ctx, next) => next();
   }
 
-  const trustProxy = options.trustProxy ?? false;
-  const ipHeader = options.ipHeader ?? 'X-Forwarded-For';
-  const trustedProxies = options.trustedProxies;
-  const proxyHops = options.proxyHops;
-
-  if (trustedProxies !== undefined && proxyHops !== undefined) {
-    throw new Error(
-      'ipSecurityMiddleware: `trustedProxies` and `proxyHops` are mutually ' +
-        'exclusive — they are two different answers to the same question ' +
-        '(which entry in the forwarded chain is the client). Supply one.',
-    );
-  }
-
-  // Refused here rather than per request: an out-of-domain hop count resolves
-  // `undefined` for every caller, which degrades the rate limiter to one shared
-  // `'anonymous'` bucket with no signal anywhere. `Number()` of an unset
-  // environment variable is `NaN`, so this is a plausible input rather than a
-  // hypothetical one.
-  if (proxyHops !== undefined && (!Number.isSafeInteger(proxyHops) || proxyHops < 0)) {
-    throw new Error(
-      `ipSecurityMiddleware: proxyHops must be a non-negative integer, ` +
-        `received ${String(proxyHops)}. 0 selects the rightmost entry.`,
-    );
-  }
+  const { trustProxy, forwardedHeader, ipHeader, trustedProxies, proxyHops, trustForwardedHost } =
+    settings;
 
   // Compiled once at registration, never per request.
   const trustedMatchers = trustedProxies?.map(compileTrustedProxy);

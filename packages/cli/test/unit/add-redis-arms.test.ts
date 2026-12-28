@@ -47,8 +47,8 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
     expect(spec.idempotencyArgs!(read)).toBe(
       `{ store: { type: 'redis', namespace: 'setu', client: nodeRedisClient(${read}) } }`,
     );
-    expect(spec.schedulerArgs!(read)).toBe(
-      `{ distributedLock: { enabled: true, storage: 'redis', client: nodeRedisClient(${read}) } }`,
+    expect(spec.schedulerArgs!(read, undefined, 'svc')).toBe(
+      `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'svc:', client: nodeRedisClient(${read}) } }`,
     );
     const backplane = spec.backplaneArgs!(read);
     expect(backplane).toContain(`client: nodeRedisClient(${read})`);
@@ -66,8 +66,8 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
     expect(spec.idempotencyArgs!(read)).toBe(
       `{ store: { type: 'redis', namespace: 'setu', url: ${read} } }`,
     );
-    expect(spec.schedulerArgs!(read)).toBe(
-      `{ distributedLock: { enabled: true, storage: 'redis', url: ${read} } }`,
+    expect(spec.schedulerArgs!(read, undefined, 'svc')).toBe(
+      `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'svc:', url: ${read} } }`,
     );
     expect(spec.queueClients).toContain('ioredis');
     // ioredis is the default client, so the spec carries no explicit `redisClient`.
@@ -137,7 +137,7 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
       plugin: 'scheduler',
       flag: '--lock',
       nodeRedis: /client: nodeRedisClient\(/,
-      ioredis: /storage: 'redis',\s+url: /,
+      ioredis: /storage: 'redis',\s+keyPrefix: 'svc:',\s+url: /,
     },
     {
       plugin: 'realtime-backplane',
@@ -640,5 +640,110 @@ describe('the messaging shapes of the arm flags', () => {
       expect(await h.run(argv), h.errors.join('\n')).toBe(2);
       expect(h.errors.join('\n')).toContain(message);
     }
+  });
+});
+
+describe('scheduler Redis key prefix', () => {
+  it.each(['ioredis', 'node-redis'] as const)(
+    'uses the project name for %s and leaves an existing config alone',
+    async (client) => {
+      const h = harness();
+      expect(
+        await h.run([
+          'new',
+          'svc',
+          '--template',
+          'microservice',
+          '--runtime',
+          'node',
+          '--broker',
+          'redis',
+          '--redis-client',
+          client,
+        ]),
+      ).toBe(0);
+      const manifest = '/work/svc/package.json';
+      await h.fs.writeFile(
+        manifest,
+        new TextEncoder().encode(
+          JSON.stringify({
+            ...JSON.parse(h.fs.read(manifest)),
+            name: '@teams/application',
+          }),
+        ),
+      );
+      const command = ['add', 'scheduler', '--lock', 'redis', '--dir', '/work/svc'];
+      expect(await h.run(command), h.errors.join('\n')).toBe(0);
+      const config = '/work/svc/setu.config.ts';
+      expect(h.fs.read(config)).toContain("keyPrefix: '@teams/application:'");
+      const withoutPrefix = h.fs.read(config).replace(/\s*keyPrefix: '@teams\/application:',/, '');
+      await h.fs.writeFile(config, new TextEncoder().encode(withoutPrefix));
+      const writes = h.fs.projectWrites.length;
+      expect(await h.run(command), h.errors.join('\n')).toBe(0);
+      expect(h.fs.read(config)).toBe(withoutPrefix);
+      expect(h.fs.projectWrites).toHaveLength(writes);
+    },
+  );
+
+  it.each(['ioredis', 'node-redis'] as const)(
+    'uses the workspace and member names for %s and re-runs without writes',
+    async (client) => {
+      const h = harness();
+      expect(
+        await h.run([
+          'new',
+          'ws',
+          '--workspace',
+          '--runtime',
+          'node',
+          '--broker',
+          'redis',
+          '--redis-client',
+          client,
+        ]),
+      ).toBe(0);
+      expect(
+        await h.run(['generate', 'app', 'svc', '--template', 'rest', '--dir', '/work/ws']),
+        h.errors.join('\n'),
+      ).toBe(0);
+      const command = ['add', 'scheduler', '--lock', 'redis', '--dir', '/work/ws/apps/svc'];
+      expect(await h.run(command), h.errors.join('\n')).toBe(0);
+      const config = h.fs.read('/work/ws/apps/svc/setu.config.ts');
+      expect(config).toContain("keyPrefix: 'ws:svc:'");
+      expect(config).toMatch(
+        client === 'node-redis' ? /client: nodeRedisClient\(/ : /url: .*REDIS_URL/,
+      );
+      const writes = h.fs.projectWrites.length;
+      expect(await h.run(command), h.errors.join('\n')).toBe(0);
+      expect(h.fs.projectWrites).toHaveLength(writes);
+    },
+  );
+
+  it('says what a member of a workspace on another broker needs for its Redis lock', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'ws', '--workspace', '--runtime', 'node', '--broker', 'nats'])).toBe(
+      0,
+    );
+    expect(
+      await h.run(['generate', 'app', 'svc', '--template', 'rest', '--dir', '/work/ws']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    const said = h.logs.length;
+    const command = ['add', 'scheduler', '--lock', 'redis', '--dir', '/work/ws/apps/svc'];
+    expect(await h.run(command), h.errors.join('\n')).toBe(0);
+    const output = h.logs.slice(said).join('\n');
+    expect(output).toContain('Start Redis: docker compose -f docker/compose.yaml up -d redis');
+    expect(output).toContain('Run that command in apps/svc.');
+    expect(output).toContain("The workspace's docker/compose.yaml and its cluster start no Redis");
+    expect(output).toContain('set REDIS_URL to it');
+    expect(output).toContain('k8s/secrets/svc/.env');
+    expect(h.fs.read('/work/ws/apps/svc/docker/compose.yaml')).toContain('redis:');
+    expect(h.fs.read('/work/ws/docker/compose.yaml')).not.toContain('redis');
+  });
+
+  it('escapes the name as a single-quoted string literal', () => {
+    expect(getBroker('redis')!.schedulerArgs!('endpoint', undefined, "a'b\\c")).toContain(
+      "keyPrefix: 'a\\'b\\\\c:'",
+    );
   });
 });

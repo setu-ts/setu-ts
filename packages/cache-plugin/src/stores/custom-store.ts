@@ -16,7 +16,8 @@
  *
  * @module
  */
-import type { ICacheStore } from '@setu-ts/common';
+import { callbackAnswers } from '@setu-ts/common';
+import type { ICacheStore, ILogger } from '@setu-ts/common';
 import type { CacheStore } from './cache-store.ts';
 import { classifyTtl } from '../utils/ttl.ts';
 
@@ -52,14 +53,17 @@ export class CustomStore implements CacheStore {
 
   /**
    * @param store - The application-built cache store to wrap
+   * @param logger - Reads the logger that hears of an unusable health answer
    */
-  constructor(store: ICacheStore) {
+  constructor(store: ICacheStore, logger?: () => ILogger | undefined) {
     this.#store = store;
     const probe = (store as ProbeableStore).isHealthy;
     if (typeof probe === 'function') {
       // Bound to the WRAPPED object: a store reading private state through
       // `this` must see its own.
-      this.isHealthy = (): Promise<boolean> => probe.call(store);
+      const answers = callbackAnswers('cache-plugin', 'isHealthy', logger);
+      this.isHealthy = async (): Promise<boolean> =>
+        answers.yesNo((await probe.call(store)) as unknown, false);
     }
     if (store.setNow !== undefined) {
       this.setNow = (key, value, ttlSeconds) => store.setNow!(key, value, ttlSeconds);

@@ -1,3 +1,4 @@
+import { active, everyMinute, row } from '../fixtures/recurring.ts';
 import { describe, expect, it } from 'vitest';
 import { RedisQueue } from '../../src/adapters/redis-queue.ts';
 import { FakeEvalRedisClient, FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
@@ -34,15 +35,10 @@ describe('Redis key prefix', () => {
         [reserved] = await queue.reserve('email', 1, 0);
         await queue.deadLetter('email', 'dead', 2000, reserved.claimToken);
         await queue.depths!('email');
-        await queue.storeRecurring({
-          id: 'rec',
-          name: 'email',
-          data: {},
-          cron: '* * * * *',
-          nextRunAtMs: 0,
-        });
-        expect(await queue.fetchRecurringDue(0)).toHaveLength(1);
-        await queue.advanceRecurring('rec', 1000);
+        await queue.storeRecurring('rec', everyMinute, row('rec', 'email').raw!, 0, 'epoch');
+        client.serverNowMs = 60_000;
+        expect((await queue.fetchRecurringDue(0, () => 'epoch', active)).due).toHaveLength(1);
+        await expect(queue.removeRecurring('rec')).resolves.toBe(true);
         const actual = new Set(
           client.calls
             .filter((call) => !['connect', 'quit'].includes(call.method))
@@ -77,9 +73,11 @@ describe('Redis key prefix', () => {
             'email:processing',
             'email:jobs',
             'email:dead',
-            'email:dead:jobs',
+            'email:dead-jobs',
             'recurring:due',
-            'recurring:jobs',
+            'schedules',
+            'schedules.due',
+            'schedules.epoch',
           ]
             .map((suffix) => namespace + suffix)
             .sort(),

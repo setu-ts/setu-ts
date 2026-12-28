@@ -38,7 +38,8 @@ export function registerImportRoutes(router: IRouterApi): void {
 - CSP `nonce: true` adds a fresh nonce to `script-src`. Read it with `cspNonceOf(ctx)` from
   @setu-ts/common.
 - Cross-origin handling is opt-in. With `credentials: true`, an unrestricted origin matcher admits
-  every browser origin; use an explicit list.
+  every browser origin; use an explicit list. `cors.origin: true` reflects; `'*'` is refused; a
+  matcher may be async. `cors.maxAge: -1` turns the preflight cache off.
 - CSRF checks unsafe methods against the request's own origin and `trustedOrigins`. `customHeader`
   requires a nonempty header. Use `csrf.exclude` for protocol endpoints and
   `acceptNullOriginSameOrigin: false` to refuse null origins.

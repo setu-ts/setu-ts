@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { EntityNotFoundError } from '@setu-ts/common';
+import { EntityNotFoundError, describeValueKind } from '@setu-ts/common';
 import type { WritePrecondition } from '@setu-ts/common';
 import { UnsupportedQueryFeatureError, VersionConflictError } from '../errors.ts';
 import { checkWriteData } from '../query/query-input.ts';
@@ -157,7 +157,7 @@ function checkedField(options: VersionedWriteOptions | undefined): string {
   const field = options?.field ?? DEFAULT_FIELD;
   if (typeof field !== 'string' || field === '') {
     throw new TypeError(
-      'updateVersioned/deleteVersioned: options.field must be a non-empty string',
+      `updateVersioned/deleteVersioned: options.field must be a non-empty string; received ${describeValueKind(field)}`,
     );
   }
   return field;

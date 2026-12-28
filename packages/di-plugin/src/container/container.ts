@@ -8,7 +8,7 @@ import type {
   ProviderOptions,
   ServiceScope,
 } from '@setu-ts/common';
-import { isPromiseLike, withDeadline } from '@setu-ts/common';
+import { isPromiseLike, optionChecks, withDeadline } from '@setu-ts/common';
 import { Compiler } from './compiler.ts';
 import type { ResolutionScope } from './compiler.ts';
 import {
@@ -20,6 +20,9 @@ import {
 } from './errors.ts';
 import { ProviderRegistry } from './provider-registry.ts';
 import type { ProviderEntry } from './provider-registry.ts';
+import { checkRegistration, readExternalResolver, readRequiredScope } from './registration.ts';
+
+const checks = optionChecks('di-plugin');
 
 /** Fixed bound for one asynchronous disposal. @since 0.11.0 */
 const DISPOSAL_TIMEOUT_MS = 5000;
@@ -79,6 +82,16 @@ export interface ContainerConfig {
   readonly reportDisposeError?: (error: unknown) => void;
 }
 
+/** Checks a root container's configuration when it is received. */
+function checkConfig(config: ContainerConfig): void {
+  checks.required.object('config', config);
+  readRequiredScope('defaultScope', config.defaultScope);
+  checks.boolean('autoRegister', config.autoRegister);
+  readExternalResolver(config.externalResolver);
+  checks.object('timing', config.timing);
+  checks.func('reportDisposeError', config.reportDisposeError);
+}
+
 /**
  * A lazily compiled container, open until its owner calls close().
  * @example
@@ -123,9 +136,13 @@ export class DiContainer implements IContainer, ResolutionScope {
    *
    * @param parent - Internal parent when constructing a scope
    *
+   * @throws {TypeError} When a member of `config` has the wrong type
+   *
    * @since 0.11.0
    */
   constructor(config: ContainerConfig, parent?: DiContainer) {
+    // A scope inherits the configuration its root was checked with.
+    if (parent === undefined) checkConfig(config);
     this.#config = config;
     this.#parent = parent;
     this.root = parent?.root ?? this;
@@ -174,12 +191,14 @@ export class DiContainer implements IContainer, ResolutionScope {
    * @param options - Lifetime and optional cleanup
    *
    * @returns Nothing
+   * @throws {TypeError} When the token, the provider or an option has the wrong type
    * @throws {ContainerClosedError} If this container is closed
    * @throws {Error} If the token already exists in this chain
    *
    * @since 0.11.0
    */
   register<T>(token: ContainerToken<T>, provider: Provider<T>, options?: ProviderOptions<T>): void {
+    checkRegistration(token, provider, options);
     if (this.#closed) throw new ContainerClosedError(token);
     if (this.#parent?.has(token)) {
       throw new Error(

@@ -119,6 +119,27 @@ describe('EventsPlugin handler factories', () => {
     expect(seen).toEqual(['x']);
   });
 
+  it('subscribes a function with a handle method that a factory returned, and refuses one without', async () => {
+    const seen: string[] = [];
+    const callable = Object.assign((): void => {}, {
+      handle: (event: typeof EVENT): void => {
+        seen.push(event.data.id);
+      },
+    });
+    const { ctx, services, onInit } = makeContext();
+    await EventsPlugin({ handlers: [{ type: 'OrderPlaced', handler: () => callable }] }).register!(
+      ctx,
+    );
+    for (const hook of onInit) hook();
+    await (services.get(CAPABILITIES.EVENTS) as IEventBus).publish(EVENT);
+    expect(seen).toEqual(['x']);
+
+    const refused = makeContext();
+    const bare = (): never => (() => undefined) as never;
+    await EventsPlugin({ handlers: [{ type: 'A', handler: bare }] }).register!(refused.ctx);
+    expect(() => refused.onInit.forEach((hook) => void hook())).toThrow("'handler.handle'");
+  });
+
   it('the health payload counts both instance and factory handlers', async () => {
     const { ctx, onInit, health } = makeContext();
     const instance: IEventHandler = { handle: () => {} };

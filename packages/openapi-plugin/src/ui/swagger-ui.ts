@@ -5,6 +5,9 @@
  *
  * @module
  */
+import { describeValueKind, optionChecks } from '@setu-ts/common';
+
+import { checks, checkObjects, checkString, requireString } from '../generators/read-options.ts';
 import { createIdempotencyKeyPlugin } from './swagger-idempotency-key.ts';
 import { createCsrfRequestInterceptor } from './swagger-interceptor.ts';
 
@@ -50,16 +53,18 @@ export const SWAGGER_ASSETS = [
   },
 ] as const;
 
+/** Refuses a `swagger` value that is neither a boolean nor an options object. */
+function requireSwaggerOptions(swagger: SwaggerOptions): void {
+  optionChecks('openapi-plugin', {
+    error: (message) => new TypeError(`${message} Or use true or false.`),
+  }).required.object('swagger', swagger);
+}
+
 /** Resolves and validates delivery options at plugin construction. @internal */
 export function resolveSwaggerAssets(
   swagger: boolean | SwaggerOptions,
 ): NonNullable<SwaggerOptions['assets']> {
-  if (
-    typeof swagger !== 'boolean' &&
-    (typeof swagger !== 'object' || swagger === null || Array.isArray(swagger))
-  ) {
-    throw new TypeError('OpenApiPlugin swagger must be a boolean or options object.');
-  }
+  if (typeof swagger !== 'boolean') requireSwaggerOptions(swagger);
   const assets =
     typeof swagger === 'boolean' || swagger.assets === undefined ? 'self' : swagger.assets;
   if (assets === 'self' || assets === 'cdn') return assets;
@@ -90,7 +95,8 @@ export function resolveSwaggerAssets(
     }
   }
   throw new TypeError(
-    'OpenApiPlugin swagger.assets must be self, cdn, or { baseUrl } with an absolute HTTP(S) URL or / path, without credentials, query or fragment.',
+    'OpenApiPlugin swagger.assets must be self, cdn, or { baseUrl } with an absolute HTTP(S) URL ' +
+      `or / path, without credentials, query or fragment; received ${describeValueKind(assets)}.`,
   );
 }
 
@@ -235,7 +241,7 @@ function htmlEscape(str: string): string {
  *
  * @param options - Options for the UI
  * @returns The complete HTML document
- * @throws {TypeError} If the asset mode or custom base URL is invalid
+ * @throws {TypeError} If an option has the wrong type, or the asset mode or custom base URL is invalid
  * @since 0.1.0
  */
 export function swaggerUiHtml(options: SwaggerUiOptions | string): string {
@@ -262,10 +268,11 @@ export function nonceAttribute(nonce: string | undefined): string {
  *
  * @param options - Options for the UI; any `nonce` is ignored
  * @returns The literal segments between the nonce sites
- * @throws {TypeError} If the asset mode or custom base URL is invalid
+ * @throws {TypeError} If an option has the wrong type, or the asset mode or custom base URL is invalid
  * @internal
  */
 export function swaggerUiPageParts(options: SwaggerUiOptions | string): readonly string[] {
+  if (typeof options !== 'string') checkPageOptions(options);
   const assets = resolveSwaggerAssets(
     typeof options === 'string'
       ? true
@@ -317,6 +324,22 @@ export function swaggerUiPageParts(options: SwaggerUiOptions | string): readonly
       slot.startsWith('<title>') ? `<title>${escapedTitle}</title>` : fills[slot]!,
     ),
   );
+}
+
+/** Checks the page's options; `assets` is checked where it is resolved. */
+function checkPageOptions(options: SwaggerUiOptions): void {
+  checks.required.object('options', options);
+  requireString('specUrl', options.specUrl);
+  checkString('title', options.title);
+  checks.path('endpoint', options.endpoint);
+  checkString('csrfTokenUrl', options.csrfTokenUrl);
+  checkString('nonce', options.nonce);
+  checkString('primaryName', options.primaryName);
+  checks.boolean('persistAuthorization', options.persistAuthorization);
+  checkObjects('urls', options.urls, (name, entry) => {
+    requireString(`${name}.name`, entry.name);
+    requireString(`${name}.url`, entry.url);
+  });
 }
 
 /**

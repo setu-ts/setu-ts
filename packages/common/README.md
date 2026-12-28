@@ -94,7 +94,14 @@ Three helpers two or more plugins share, so none imports another:
   `Accept-Encoding` (when a `contains` check is given, only a sidecar it allows; without one, every
   sidecar), `Vary: Accept-Encoding`, a stream above `maxBufferBytes` (1 MiB) when `fs.readStream`
   exists, and `text/*`, JavaScript and `application/json` types with `charset=utf-8`.
-  `static-plugin` and `react-router-plugin` both serve through it.
+  `static-plugin` and `react-router-plugin` both serve through it. A `cacheControl` callback may
+  return a promise.
+- `createStaticFileRoute(options)` builds a route handler from `StaticFileRouteOptions`. Its members
+  are `fs`, optional `logger`, `create`, `missing`, `notFound` and `malformed`. `create` receives
+  the filesystem, a `respond` function for a resolved file and a `contains` check, and returns a
+  handler for a decoded path. `missing` answers a path that is missing or cannot be reached;
+  `notFound` answers a path with control characters; `malformed` answers malformed URL encoding. A
+  filesystem failure that is not a missing path answers 500 and writes a log line.
 - `cspNonceOf(ctx)` returns the Content-Security-Policy nonce `http-security-plugin` published for
   the request (`CSP_NONCE_STATE_KEY`, a `CspNonceSlot`), or `undefined`. Reading it calls
   `markPerVisitorResponse(ctx)`: the response is sent `Cache-Control: private, no-store`
@@ -105,6 +112,10 @@ Three helpers two or more plugins share, so none imports another:
   pass it as `encryption.keyring`, or provide it from a plugin that lists
   `CAPABILITIES.FIELD_KEYRING` in its `provides` (`SecretsPlugin({ fieldKeys })` does).
   `assertFieldKeyIds` applies its key-id checks alone.
+
+`assertStorageKey(path)` throws an `Error` with a `400` status hint when a key is empty, only `/` or
+not a string, or has a `.` or `..` path segment. `storageKeyRefusal(path)` returns that `Error`, or
+`undefined` for a key that may be used.
 
 ```typescript
 import { cspNonceOf, type IRequestContext } from '@setu-ts/common';
@@ -302,11 +313,21 @@ A success never clears recorded failures. `now` is a monotonic millisecond clock
 or one mixing both arms, is refused by `breakerPolicyRangeError` (thrown by `createBreakerWindow`).
 The module imports nothing at run time and is also served alone as `@setu-ts/common/breaker-window`.
 
+## Option and callback checks
+
+`optionChecks(owner)` reads options as supplied. Optional checks return `undefined` for omitted
+values. Required checks also refuse `undefined`, and both refuse `null`. Lists and records are
+returned as frozen shallow copies. This example checks the duration options used by a breaker.
+
 ```typescript
 import { createBreakerWindow } from '@setu-ts/common/breaker-window';
+import { optionChecks } from '@setu-ts/common/checks';
 
+const checks = optionChecks('http-client');
+const timeout = checks.required.timerMs('timeout', 10_000);
+const resetTimeout = checks.timerMs('resetTimeout', undefined) ?? 5_000;
 const window = createBreakerWindow(
-  { failureRateThreshold: 50, minimumCalls: 20, timeout: 10_000, resetTimeout: 5_000 },
+  { failureRateThreshold: 50, minimumCalls: 20, timeout, resetTimeout },
   () => performance.now(),
 );
 window.recordSuccess();
@@ -314,6 +335,9 @@ if (window.recordFailure()) {
   // open the circuit
 }
 ```
+
+`callbackAnswers` checks callback results. `observeCallback` reports a background callback's throw
+or rejection once and drops reporting failures. `describeValueKind` labels an input for messages.
 
 ## Redaction
 
@@ -429,6 +453,7 @@ allowlist for baggage before forwarding it.
 | `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
 | `assertRealPathContained`             | function  |
+| `assertStorageKey`                    | function  |
 | `assertTransferList`                  | function  |
 | `attachConnectionErrorReporter`       | function  |
 | `attachPoolErrorListener`             | function  |
@@ -437,6 +462,7 @@ allowlist for baggage before forwarding it.
 | `brandErrorResponder`                 | function  |
 | `breakerPolicyRangeError`             | function  |
 | `cacheControlDirectives`              | function  |
+| `callbackAnswers`                     | function  |
 | `causeMessage`                        | function  |
 | `checkMessageHandler`                 | function  |
 | `checkMessageTopic`                   | function  |
@@ -460,12 +486,14 @@ allowlist for baggage before forwarding it.
 | `createRealtimeHandlerErrorReporter`  | function  |
 | `createRealtimeObservationCollector`  | function  |
 | `createRedactionService`              | function  |
+| `createStaticFileRoute`               | function  |
 | `createToken`                         | function  |
 | `cspNonceOf`                          | function  |
 | `deadlineRangeError`                  | function  |
 | `decodeCursor`                        | function  |
 | `decodeFrameData`                     | function  |
 | `describeError`                       | function  |
+| `describeValueKind`                   | function  |
 | `dispatchRealtimeFrame`               | function  |
 | `encodeCursor`                        | function  |
 | `encodeFrameData`                     | function  |
@@ -491,15 +519,19 @@ allowlist for baggage before forwarding it.
 | `ifNoneMatchMatches`                  | function  |
 | `installRequestIdentityGuard`         | function  |
 | `ipv6ToBigInt`                        | function  |
+| `isAbortRejection`                    | function  |
 | `isConnectionFault`                   | function  |
 | `isConnectionFaultCode`               | function  |
 | `isErr`                               | function  |
 | `isLexicallyContained`                | function  |
+| `isMissingFileError`                  | function  |
 | `isNone`                              | function  |
 | `isOk`                                | function  |
 | `isPromiseLike`                       | function  |
 | `isScopeType`                         | function  |
+| `isSecretNotFound`                    | function  |
 | `isSome`                              | function  |
+| `isUnreachablePathError`              | function  |
 | `isValidPublishId`                    | function  |
 | `isWebSocketUpgradeRequest`           | function  |
 | `isWorkerReadySignal`                 | function  |
@@ -516,8 +548,10 @@ allowlist for baggage before forwarding it.
 | `negotiateMediaType`                  | function  |
 | `none`                                | function  |
 | `normalizeIp`                         | function  |
+| `observeCallback`                     | function  |
 | `ok`                                  | function  |
 | `openGivenRedisClient`                | function  |
+| `optionChecks`                        | function  |
 | `parseAcceptHeader`                   | function  |
 | `parseBaggage`                        | function  |
 | `parseBatchSubscribeOptions`          | function  |
@@ -570,6 +604,7 @@ allowlist for baggage before forwarding it.
 | `some`                                | function  |
 | `sortFingerprint`                     | function  |
 | `splitWorkerEnv`                      | function  |
+| `storageKeyRefusal`                   | function  |
 | `tenantBindingMismatch`               | function  |
 | `toBackendFault`                      | function  |
 | `traceHeaders`                        | function  |
@@ -605,6 +640,7 @@ allowlist for baggage before forwarding it.
 | `BackendUnavailableError`             | class     |
 | `BatchConsumptionUnsupportedError`    | class     |
 | `DuplicateKeyError`                   | class     |
+| `DuplicateProcessorError`             | class     |
 | `EntityNotFoundError`                 | class     |
 | `InvalidCursorError`                  | class     |
 | `InvalidFieldValueError`              | class     |
@@ -624,6 +660,7 @@ allowlist for baggage before forwarding it.
 | `ResponseSchemaError`                 | class     |
 | `RouteRegistrationError`              | class     |
 | `ScheduledDeliveryUnsupportedError`   | class     |
+| `SecretNotFoundError`                 | class     |
 | `SerializationConflictError`          | class     |
 | `StorageObjectNotFoundError`          | class     |
 | `StorageOperationUnsupportedError`    | class     |
@@ -727,6 +764,7 @@ allowlist for baggage before forwarding it.
 | `CacheDiagnosticsResponse`            | interface |
 | `CacheDiagnosticsSnapshot`            | interface |
 | `CachedProbeOptions`                  | interface |
+| `CallbackAnswers`                     | interface |
 | `CapabilityServices`                  | interface |
 | `CircuitBreakerCountPolicy`           | interface |
 | `CircuitBreakerRatePolicy`            | interface |
@@ -962,7 +1000,9 @@ allowlist for baggage before forwarding it.
 | `NotificationListOptions`             | interface |
 | `NotificationMessage`                 | interface |
 | `NotificationPage`                    | interface |
+| `NumberRange`                         | interface |
 | `Ok`                                  | interface |
+| `OptionChecks`                        | interface |
 | `OutboundHttpDiagnosticsRecord`       | interface |
 | `OutboundHttpDiagnosticsResponse`     | interface |
 | `OutboundHttpDiagnosticsSnapshot`     | interface |
@@ -1005,6 +1045,7 @@ allowlist for baggage before forwarding it.
 | `RealtimeObservationCollectorInit`    | interface |
 | `ReconnectSupervisorOptions`          | interface |
 | `RecurringOptions`                    | interface |
+| `RecurringSchedule`                   | interface |
 | `RedactionContext`                    | interface |
 | `RedactionPolicy`                     | interface |
 | `RegisterOptions`                     | interface |
@@ -1059,6 +1100,7 @@ allowlist for baggage before forwarding it.
 | `SseChannel`                          | interface |
 | `SseMessage`                          | interface |
 | `StartOptions`                        | interface |
+| `StaticFileRouteOptions`              | interface |
 | `StatResult`                          | interface |
 | `StorageDiagnosticsRecord`            | interface |
 | `StorageDiagnosticsResponse`          | interface |
@@ -1309,12 +1351,25 @@ allowlist for baggage before forwarding it.
 | `createBreakerWindow`     | function  |
 | `IBreakerWindow`          | interface |
 
+### `@setu-ts/common/checks`
+
+| Export              | Kind      |
+| ------------------- | --------- |
+| `callbackAnswers`   | function  |
+| `describeValueKind` | function  |
+| `observeCallback`   | function  |
+| `optionChecks`      | function  |
+| `CallbackAnswers`   | interface |
+| `NumberRange`       | interface |
+| `OptionChecks`      | interface |
+
 ### `@setu-ts/common/response-cache`
 
 | Export                    | Kind      |
 | ------------------------- | --------- |
 | `ageSeconds`              | function  |
 | `assessStorable`          | function  |
+| `checkCacheKey`           | function  |
 | `freshnessSeconds`        | function  |
 | `headerDifference`        | function  |
 | `initialAgeSeconds`       | function  |
@@ -1323,16 +1378,21 @@ allowlist for baggage before forwarding it.
 | `mergeStoredHeaders`      | function  |
 | `requestCredential`       | function  |
 | `responseCacheKey`        | function  |
+| `responseCacheRules`      | function  |
 | `servableTo`              | function  |
 | `variantKey`              | function  |
 | `varyNames`               | function  |
+| `varyValues`              | function  |
 | `SINGLE_RESPONSE_HEADERS` | const     |
 | `RequestCredentialInput`  | interface |
 | `ResponseCacheKeyInput`   | interface |
+| `ResponseCacheOptions`    | interface |
+| `ResponseCacheRules`      | interface |
 | `ResponseJudgement`       | interface |
 | `ResponseScope`           | interface |
 | `StorableInput`           | interface |
 | `RequestCredential`       | type      |
+| `ResponseCacheVaryValue`  | type      |
 | `ResponseStoreRefusal`    | type      |
 | `StoredHeader`            | type      |
 
@@ -1368,8 +1428,8 @@ drifts.
 
 `isConnectionFault(error: unknown): boolean` walks up to five cause objects, stops at cycles, and
 recognises the eight node/net connection-fault codes plus measured ioredis 5 and node-redis 6 outage
-rejections (closed, offline, socket closed, connect timeout, socket timeout). It never mutates
-errors. Command errors such as WRONGTYPE remain unclassified.
+rejections (closed, offline, socket closed, destroyed, connect timeout, socket timeout). It never
+mutates errors. Command errors such as WRONGTYPE remain unclassified.
 
 `isConnectionFaultCode(code: unknown): boolean` returns true only for a string in the module-private
 set: `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EHOSTUNREACH`, `ENETUNREACH`, `ENOTFOUND`,
@@ -1453,16 +1513,18 @@ correctness; authorization still comes from the query's tenant predicates.
 `CursorValue` is what a keyset cursor carries for one sort or key field:
 
 - `string`, `number` or `Date`;
-- `null`, for a field that is null in the cursor row; a key column never carries it;
+- `boolean`, for a true/false sort field, or `null`, for a field that is null in the cursor row; a
+  key column never carries either;
 - `CursorExactTime` (`{ t: 'X', v }`), a time with every stored fractional second, as the database
   renders it;
 - `CursorMissing` (`{ t: 'U' }`), a field absent from the row.
 
-`keysetPredicate` takes the three scalars and throws `InvalidCursorError` for any other value.
-`keysetAfter(payload, orderBy, keyColumns, { nulls, nullable, distinguishesMissing? })` builds the
-"row after this one" comparison for every `CursorValue`, as legs of `KeysetClause`: `eq`, `gt` or
-`lt` with a value, or `is-null`, `not-null` or `is-missing`. `nulls` is `'lowest'` or `'highest'`,
-where the store sorts nulls. A backend translates the clauses into its own query language.
+`keysetPredicate` takes a `string`, `number` or `Date` and throws `InvalidCursorError` for any other
+value. `keysetAfter(payload, orderBy, keyColumns, { nulls, nullable, distinguishesMissing? })`
+builds the "row after this one" comparison for every `CursorValue`, as legs of `KeysetClause`: `eq`,
+`gt` or `lt` with a value (a boolean with `eq` only), or `is-null`, `not-null` or `is-missing`.
+`nulls` is `'lowest'` or `'highest'`, where the store sorts nulls. A backend translates the clauses
+into its own query language.
 `assertCursorKinds(payload, orderBy, keyColumns, { nullable, missing?, date?, scalar?, exactTime? })`
 throws `InvalidCursorError` for a value the store cannot compare on its field. `mintNextCursor`
 takes a sixth argument, `cursorValue(row, field)`, through which a backend returns an exact time or

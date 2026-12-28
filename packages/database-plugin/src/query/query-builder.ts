@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { UnknownPayloadFieldError } from '@setu-ts/common';
 import type { FilterExpression, NormalizedQuery, OrderDirection } from '@setu-ts/common';
 import type { CountOptions, FindOptions, PageOptions } from './find-options.ts';
 import { renderDiagnosticName } from '../errors/diagnostic-name.ts';
@@ -271,25 +272,54 @@ export function applyOrderBy<Entity extends Record<string, unknown>>(
   return [...entities].sort((a, b) => compareOrderedRows(a, b, fields));
 }
 
-/** The kind of plain objects and lists: `<` would compare their text, so two of them tie. */
-const UNORDERED = 4;
+/** Plain objects, lists and values that fail numeric coercion share a kind and tie. */
+const UNORDERED = 5;
+
+/**
+ * Byte views (`Uint8Array`, `DataView`, `Buffer`, …) are a kind of their own,
+ * between the class instances and the unordered values.
+ */
+const BYTES = 4;
 
 /**
  * The place of a value's kind in a sort: numbers, times and booleans, then text,
- * then an instance of a class, then a plain object or a list. `<` alone gives no
- * order across kinds: `1` and `2` both tie with `'a'`, and every number with
- * `NaN`, which comes first here.
+ * then a comparable class instance, then byte views, then an unordered value.
+ * `<` alone gives no order across kinds: `1` and `2` both tie with `'a'`, and
+ * every number with `NaN`, which comes first here.
  */
 function sortKind(value: NonNullable<unknown>): number {
   if (typeof value === 'string') return 2;
   if (Array.isArray(value) || isPlainObject(value)) return UNORDERED;
+  if (ArrayBuffer.isView(value)) return BYTES;
+  let numeric: number;
+  try {
+    // Like relational comparison, Number uses the number hint for primitive conversion.
+    numeric = Number(value);
+  } catch {
+    return UNORDERED;
+  }
   if (typeof value === 'object' && !(value instanceof Date)) return 3;
-  return Number.isNaN(Number(value)) ? 0 : 1;
+  return Number.isNaN(numeric) ? 0 : 1;
 }
 
 /**
- * Compare rows in memory sort order: numbers before text, and null and missing
- * after every value.
+ * Unsigned byte order over each view's own window (`byteOffset`, `byteLength`).
+ * When one value is a prefix of the other, the shorter one sorts first; equal
+ * bytes tie, so the next sort field decides.
+ */
+function compareBytes(a: ArrayBufferView, b: ArrayBufferView): number {
+  const left = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+  const right = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+  const shared = Math.min(left.length, right.length);
+  for (let index = 0; index < shared; index += 1) {
+    if (left[index] !== right[index]) return left[index]! - right[index]!;
+  }
+  return left.length - right.length;
+}
+
+/**
+ * Compare rows in memory sort order: numbers before text, byte views by their
+ * bytes, and null and missing after every value.
  * @example
  * compareOrderedRows({ rank: 1 }, { rank: null }, [['rank', 'desc']]); // -1
  * @since 0.15.0
@@ -307,8 +337,11 @@ export function compareOrderedRows(
     if (av === null || bv === null) return av === null ? 1 : -1;
     const kind = sortKind(av);
     let comparison = kind - sortKind(bv);
-    // Read only as values of one kind: `<` throws for `{ toString: 1 }`.
-    if (comparison === 0 && kind !== UNORDERED) comparison = av < bv ? -1 : av > bv ? 1 : 0;
+    // Compare only within one kind. Unordered values tie without another coercion.
+    if (comparison === 0 && kind !== UNORDERED) {
+      if (ArrayBuffer.isView(av) && ArrayBuffer.isView(bv)) comparison = compareBytes(av, bv);
+      else comparison = av < bv ? -1 : av > bv ? 1 : 0;
+    }
     if (comparison !== 0) return direction === 'desc' ? -comparison : comparison;
   }
   return 0;
@@ -385,10 +418,10 @@ function observedColumns(rows: readonly Record<string, unknown>[]): ReadonlySet<
 /**
  * Report a `select` or `orderBy` field that no stored row carries.
  *
- * The Drizzle and Prisma adapters reject an unknown column by name; the memory
- * adapter used to accept one silently, so a projection quietly lost a field
- * and a sort quietly returned rows unordered — a 200 in development and a 500
- * on the same call in production. Only `select` and `orderBy` are checked:
+ * Drizzle rejects unknown projection and sort columns by name, as Prisma does for projections.
+ * The memory adapter used to accept one silently, so a projection quietly lost a field
+ * and a sort quietly returned rows unordered. `findAll` and `findPage` now answer 400
+ * for one, as Drizzle does. Only `select` and `orderBy` are checked:
  * both are meaningless against a column no row has, whereas a `where` or
  * `filter` on one is an ordinary "no row matches" query, and the memory
  * adapter cannot tell an unknown column from one that is absent everywhere.
@@ -404,15 +437,15 @@ function observedColumns(rows: readonly Record<string, unknown>[]): ReadonlySet<
  * @param entity - Entity name, quoted in the diagnostic
  * @param rows - The rows currently visible for the entity
  * @param query - The normalized query whose `select` and `orderBy` are checked
- * @returns The error naming the entity, the clause and the offending field, or
- * `undefined` when every named field is known
+ * @returns The refusal naming the entity and field, with the clause and known columns
+ * in its cause, or `undefined` when no field is refused
  * @since 0.2.0
  */
 export function unknownColumnError(
   entity: string,
   rows: readonly Record<string, unknown>[],
   query: Pick<NormalizedQuery, 'orderBy' | 'select'>,
-): Error | undefined {
+): UnknownPayloadFieldError | undefined {
   const fields = [
     ...query.select.map((field) => ['select', Array.isArray(field) ? field[0] : field] as const),
     ...Object.keys(query.orderBy).map(
@@ -424,11 +457,26 @@ export function unknownColumnError(
   const known = observedColumns(rows);
   for (const [clause, field] of fields) {
     if (!known.has(field)) {
-      return new Error(
+      const cause = new Error(
         `Memory adapter: entity '${entity}' has no ${renderDiagnosticName(field)} column for ${clause}. ` +
-          `Known columns: ${[...known].sort().map(renderDiagnosticName).join(', ')}.`,
+          `Known columns: ${knownColumnsList(known)}.`,
       );
+      return new UnknownPayloadFieldError(entity, field, { cause });
     }
   }
   return undefined;
+}
+
+/** The most known columns the diagnostic lists before it says how many it left out. */
+const MAX_LISTED_COLUMNS = 20;
+
+/**
+ * The known columns of a refusal's cause, sorted: at most
+ * {@linkcode MAX_LISTED_COLUMNS} names, then ` and N more`.
+ */
+function knownColumnsList(known: ReadonlySet<string>): string {
+  const sorted = [...known].sort();
+  const listed = sorted.slice(0, MAX_LISTED_COLUMNS).map(renderDiagnosticName);
+  const more = sorted.length - listed.length;
+  return `${listed.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }

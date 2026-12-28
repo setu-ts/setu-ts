@@ -13,7 +13,7 @@ export const DEFAULT_PUBLISH_TIMEOUT_MS = 15_000;
  * @throws {RangeError} When the value is outside `0`–`2147483647` or not finite
  */
 export function resolvePublishTimeoutMs(value: number | undefined): number {
-  const resolved = value ?? DEFAULT_PUBLISH_TIMEOUT_MS;
+  const resolved = value === undefined ? DEFAULT_PUBLISH_TIMEOUT_MS : value;
   const refusal = deadlineRangeError('messaging-plugin: publishTimeoutMs', resolved);
   if (refusal !== null) {
     throw refusal;

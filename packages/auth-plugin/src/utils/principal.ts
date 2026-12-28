@@ -10,6 +10,7 @@
  */
 
 import type { IPrincipal } from '@setu-ts/common';
+import { describeValueKind } from '@setu-ts/common';
 import { InvalidPrincipalError } from '../errors.ts';
 
 /** The members of a principal that hold a list of names. */
@@ -21,7 +22,7 @@ function kindOf(value: unknown): string {
   if (value === undefined) return 'missing';
   if (value === '') return 'an empty string';
   if (Array.isArray(value)) return 'an array';
-  if (typeof value === 'object') return 'an object';
+  if (typeof value === 'object' || typeof value === 'function') return describeValueKind(value);
   return `a ${typeof value}`;
 }
 

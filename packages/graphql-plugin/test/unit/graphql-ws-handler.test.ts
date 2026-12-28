@@ -1131,7 +1131,7 @@ describe('createWsHandlers', () => {
     expect(conn.closed!.code).toBe(4403);
   });
 
-  it('onConnect throwing closes with 4403 and the error message', async () => {
+  it('onConnect throwing closes with 4403 and Forbidden', async () => {
     const service = createMockService(() => ({
       kind: 'single',
       status: 200,
@@ -1153,10 +1153,10 @@ describe('createWsHandlers', () => {
 
     expect(conn.closed).toBeDefined();
     expect(conn.closed!.code).toBe(4403);
-    expect(conn.closed!.reason).toContain('auth service down');
+    expect(conn.closed!.reason).toBe('Forbidden');
   });
 
-  it('onConnect returning a truthy value accepts the connection', async () => {
+  it('onConnect with no answer accepts the connection', async () => {
     const service = createMockService(() => ({
       kind: 'single',
       status: 200,
@@ -1598,4 +1598,151 @@ it('allows close before open and repeat close after init', async () => {
   handlers.onClose!(conn, { code: 1000 } as CloseEvent);
   handlers.onClose!(conn, { code: 1000 } as CloseEvent);
   expect(fake.activeTimerCount).toBe(0);
+});
+
+describe('onConnect answers and deadline', () => {
+  const service = createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } }));
+  it.each([true, undefined, false, null, 1, 'true'] as const)(
+    'accepts only true or no answer (%s)',
+    async (answer) => {
+      const { fake, runtime } = createFakeRuntime();
+      const handlers = createWsHandlers(
+        service,
+        { onConnect: () => Promise.resolve(answer as boolean | undefined) },
+        runtime,
+      );
+      const conn = createMockConnection();
+      await init(handlers, conn);
+      expect(fake.activeTimerCount).toBe(0);
+      if (answer === true || answer === undefined) {
+        expect(conn.sent.map(decodeFrame)).toEqual([{ type: GQL_CONNECTION_ACK }]);
+        expect(conn.closed).toBeUndefined();
+      } else {
+        expect(conn.closed).toEqual({ code: 4403, reason: 'Forbidden' });
+        expect(conn.sent).toEqual([]);
+      }
+    },
+  );
+
+  it('keeps the init timer armed until onConnect answers', async () => {
+    const { fake, runtime } = createFakeRuntime();
+    let answer!: (value: boolean) => void;
+    const handlers = createWsHandlers(
+      service,
+      {
+        onConnect: () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      },
+      runtime,
+    );
+    const conn = createMockConnection();
+    const pending = init(handlers, conn);
+    expect(conn.sent).toEqual([]);
+    fake.runTimers();
+    expect(conn.closed?.code).toBe(4408);
+    answer(true);
+    await pending;
+    expect(conn.sent).toEqual([]);
+
+    const accepted = createMockConnection();
+    const accepting = init(handlers, accepted);
+    answer(true);
+    await accepting;
+    fake.runTimers();
+    expect(accepted.sent.map(decodeFrame)).toEqual([{ type: GQL_CONNECTION_ACK }]);
+    expect(accepted.closed).toBeUndefined();
+  });
+
+  it('warns at most once per minute with the previous omitted count', async () => {
+    const { runtime } = createFakeRuntime();
+    let time = 0;
+    runtime.hrtime = () => time;
+    const warnings: string[] = [];
+    const handlers = createWsHandlers(
+      service,
+      { onConnect: () => Promise.reject(new Error('auth unavailable')) },
+      runtime,
+      null,
+      {
+        error: () => {},
+        warn: (message) => {
+          warnings.push(message);
+        },
+      },
+    );
+    for (time of [0, 1, 59_999, 60_000]) {
+      const conn = createMockConnection();
+      handlers.onOpen!(conn, mockContext);
+      await handlers.onMessage!(
+        conn,
+        encodeFrame({ type: GQL_CONNECTION_INIT, payload: { token: 'private' } }),
+      );
+      expect(conn.closed).toEqual({ code: 4403, reason: 'Forbidden' });
+    }
+    expect(warnings).toEqual([
+      'GraphQL onConnect failed: auth unavailable',
+      'GraphQL onConnect failed: auth unavailable (2 omitted)',
+    ]);
+  });
+});
+
+it('acknowledges in the same turn without onConnect, for a subscribe sent right behind the init', async () => {
+  const { runtime } = createFakeRuntime();
+  const handlers = createWsHandlers(
+    createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+    {},
+    runtime,
+  );
+  const conn = createMockConnection();
+  handlers.onOpen!(conn, mockContext);
+  const init = handlers.onMessage!(conn, encodeFrame({ type: GQL_CONNECTION_INIT }));
+  const subscribe = handlers.onMessage!(
+    conn,
+    encodeFrame({ type: GQL_SUBSCRIBE, id: '1', payload: { query: '{ hello }' } }),
+  );
+  await Promise.all([init, subscribe]);
+  expect(conn.closed).toBeUndefined();
+  expect(conn.sent.map((frame) => decodeFrame(frame)!.type)).toEqual([
+    GQL_CONNECTION_ACK,
+    GQL_NEXT,
+    GQL_COMPLETE,
+  ]);
+});
+
+it('warns once, by kind, when onConnect answers something other than a boolean', async () => {
+  const warnings: string[] = [];
+  const handlers = createWsHandlers(
+    createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+    { onConnect: () => 'private-answer' as unknown as boolean },
+    createFakeRuntime().runtime,
+    null,
+    { error: () => {}, warn: (message) => void warnings.push(message) },
+  );
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const conn = createMockConnection();
+    await init(handlers, conn);
+    expect(conn.closed).toEqual({ code: 4403, reason: 'Forbidden' });
+  }
+  expect(warnings).toEqual([expect.stringContaining('received a string')]);
+  expect(warnings[0]).not.toContain('private-answer');
+});
+
+it('calls onConnect on the transport options object', async () => {
+  class Options {
+    readonly #accept = true;
+    onConnect(): boolean {
+      return this.#accept;
+    }
+  }
+  const conn = createMockConnection();
+  const handlers = createWsHandlers(
+    createMockService(() => ({ kind: 'single', status: 200, result: { data: {} } })),
+    new Options(),
+    createFakeRuntime().runtime,
+  );
+  await init(handlers, conn);
+  expect(conn.sent.map(decodeFrame)).toEqual([{ type: GQL_CONNECTION_ACK }]);
+  expect(conn.closed).toBeUndefined();
 });

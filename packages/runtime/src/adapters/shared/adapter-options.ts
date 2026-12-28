@@ -1,8 +1,153 @@
 /**
- * Construction options shared by every HTTP adapter.
+ * Construction options shared by every HTTP adapter, and the readers that
+ * check them for `RuntimePlugin` and for each exported adapter constructor.
  *
  * @module
  */
+
+import { optionChecks } from '@setu-ts/common';
+import type { IHttpAdapter } from '@setu-ts/common';
+
+const checks = optionChecks('runtime');
+
+/** The largest port a listener can bind. */
+const MAX_PORT = 65_535;
+
+/**
+ * Reads the request-body cap for every place that accepts it: `RuntimePlugin`
+ * and each exported adapter constructor refuse the same values. `0` refuses
+ * every body; omitting the option leaves the read unbounded.
+ *
+ * @param value - The cap in bytes, or `undefined` for none
+ * @returns The checked cap
+ * @throws {TypeError} When the cap is not a number
+ * @throws {RangeError} When the cap is not a whole number from 0 up
+ * @since 0.15.0
+ */
+export function readMaxBodyBytes(value: number | undefined): number | undefined {
+  return checks.number('maxBodyBytes', value, {
+    min: 0,
+    max: Number.MAX_SAFE_INTEGER,
+    integer: true,
+  });
+}
+
+/**
+ * Reads {@linkcode HttpAdapterOptions.http2}: `true` for cleartext HTTP/2, or
+ * `{ key, cert }` for TLS, where each is a non-empty PEM text. The key itself
+ * is never echoed: this message can reach a log.
+ *
+ * @param value - The option as given
+ * @returns `true`, the checked TLS material, or `undefined` when omitted
+ * @throws {TypeError} For any other value
+ * @since 0.15.0
+ */
+export function readHttp2(
+  value: true | Http2TlsOptions | undefined,
+): true | Http2TlsOptions | undefined {
+  if (value === undefined || value === true) return value;
+  const key = value?.key;
+  const cert = value?.cert;
+  if (typeof key !== 'string' || key === '' || typeof cert !== 'string' || cert === '') {
+    throw new TypeError(
+      'runtime: http2 TLS options need a non-empty PEM `key` and `cert`; pass `true` ' +
+        'for cleartext HTTP/2.',
+    );
+  }
+  return { key, cert };
+}
+
+/**
+ * Reads the adapter options once, as `RuntimePlugin` and every exported
+ * adapter constructor receive them: an absent member stays absent.
+ *
+ * @param options - The options as given
+ * @returns The checked options
+ * @throws {TypeError} When a member has the wrong type
+ * @throws {RangeError} When `maxBodyBytes` is out of range
+ * @since 0.15.0
+ */
+export function readAdapterOptions(options: HttpAdapterOptions | undefined): HttpAdapterOptions {
+  checks.object('options', options);
+  const maxBodyBytes = readMaxBodyBytes(options?.maxBodyBytes);
+  const reportError = checks.func('reportError', options?.reportError);
+  const http2 = readHttp2(options?.http2);
+  return {
+    ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
+    ...(reportError === undefined ? {} : { reportError }),
+    ...(http2 === undefined ? {} : { http2 }),
+  };
+}
+
+/**
+ * Reads the arguments of `listen` for every adapter: a port from 0 to 65535
+ * and, when given, a hostname. Each adapter reads them before it serves.
+ *
+ * @param port - The port as given
+ * @param hostname - The hostname as given, if any
+ * @returns The checked port and hostname
+ * @throws {TypeError} When the port is not a number or the hostname is not text
+ * @throws {RangeError} When the port is not a whole number from 0 to 65535
+ * @since 0.15.0
+ */
+export function readListenArgs(
+  port: number,
+  hostname: string | undefined,
+): { readonly port: number; readonly hostname?: string } {
+  const checkedPort = checks.required.number('port', port, {
+    min: 0,
+    max: MAX_PORT,
+    integer: true,
+  });
+  const checkedHostname = checks.text('hostname', hostname);
+  return {
+    port: checkedPort,
+    ...(checkedHostname === undefined ? {} : { hostname: checkedHostname }),
+  };
+}
+
+/**
+ * Map of platform → HTTP adapter factory. Used internally for dependency
+ * injection.
+ *
+ * @since 0.15.0
+ */
+export interface HttpAdapterFactories {
+  /** Factory for Deno. */
+  deno?: (options?: HttpAdapterOptions) => IHttpAdapter;
+  /** Factory for Node.js. */
+  node?: (options?: HttpAdapterOptions) => IHttpAdapter;
+  /** Factory for Bun. */
+  bun?: (options?: HttpAdapterOptions) => IHttpAdapter;
+  /** Factory for Cloudflare Workers. */
+  'cloudflare-workers'?: (options?: HttpAdapterOptions) => IHttpAdapter;
+}
+
+/**
+ * Reads the HTTP adapter factories `RuntimePlugin` may be given: one function
+ * per platform name. An absent member stays absent.
+ *
+ * @param value - The factories as given
+ * @returns The checked factories, or `undefined` when left out
+ * @throws {TypeError} When the map is not an object or a member is not a function
+ * @since 0.15.0
+ */
+export function readHttpAdapterFactories(
+  value: HttpAdapterFactories | undefined,
+): HttpAdapterFactories | undefined {
+  const given = checks.object('httpAdapters', value);
+  if (given === undefined) return undefined;
+  const deno = checks.func('httpAdapters.deno', given.deno);
+  const node = checks.func('httpAdapters.node', given.node);
+  const bun = checks.func('httpAdapters.bun', given.bun);
+  const workers = checks.func('httpAdapters.cloudflare-workers', given['cloudflare-workers']);
+  return {
+    ...(deno === undefined ? {} : { deno }),
+    ...(node === undefined ? {} : { node }),
+    ...(bun === undefined ? {} : { bun }),
+    ...(workers === undefined ? {} : { 'cloudflare-workers': workers }),
+  };
+}
 
 /**
  * Options every {@linkcode IHttpAdapter} implementation in this package

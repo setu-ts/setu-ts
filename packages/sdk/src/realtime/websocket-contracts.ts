@@ -93,24 +93,24 @@ export interface RealtimeClientOptions<TIncoming = unknown> {
   /** Optional external signal that permanently closes the client. */
   readonly signal?: AbortSignal;
   /** Parses a non-heartbeat text frame. Defaults to `JSON.parse`. */
-  readonly parse?: (data: string) => TIncoming;
+  readonly parse?: (data: string) => TIncoming | Promise<TIncoming>;
   /** Receives parsed application messages in arrival order. */
-  readonly onMessage: (message: RealtimeMessage<TIncoming>) => void;
+  readonly onMessage: (message: RealtimeMessage<TIncoming>) => unknown | Promise<unknown>;
   /**
    * Receives binary frames as ArrayBuffers in arrival order with application messages.
    * If omitted, a binary frame is reported through `onError`.
    * @since 0.14.0
    */
-  readonly onBinary?: (data: ArrayBuffer) => void;
+  readonly onBinary?: (data: ArrayBuffer) => unknown | Promise<unknown>;
   /**
-   * Receives socket errors, a URL or transport factory that throws while connecting,
+   * Receives socket errors, a transport factory that throws while connecting,
    * text parsing errors, unsupported frames, failed Blob reads, binary frames
    * received without an `onBinary` handler, an `onMessage` or `onBinary` that
    * throws, and a heartbeat reply whose send fails.
    */
-  readonly onError?: (error: unknown) => void;
+  readonly onError?: (error: unknown) => unknown | Promise<unknown>;
   /** Receives lifecycle transitions. */
-  readonly onStateChange?: (state: RealtimeClientState) => void;
+  readonly onStateChange?: (state: RealtimeClientState) => unknown | Promise<unknown>;
 }
 
 /** A running realtime WebSocket client. */
@@ -147,8 +147,7 @@ export interface IRealtimeClient<TOutgoing = unknown> {
    * @param data - The payload; omitted from the frame when `undefined`
    * @param options - The request's deadline
    * @returns The acknowledgement's `data`
-   * @throws {Error} Synchronously, if `timeoutMs` is not a positive integer
-   *   within the timer limit
+   * @throws {RangeError} Through the promise, if `timeoutMs` is outside the timer range
    * @throws {TypeError} Through the promise, if `event` is empty — no gateway
    *   can hold it — or `data` cannot be serialized (a cycle, or a BigInt)
    * @throws {RealtimeAckTimeoutError} Through the promise, if no reply arrives
@@ -175,7 +174,7 @@ export interface IRealtimeClient<TOutgoing = unknown> {
    * @returns An unsubscribe function, safe to call more than once
    * @since 0.14.0
    */
-  on(event: string, handler: (data: unknown) => void): () => void;
+  on(event: string, handler: (data: unknown) => unknown | Promise<unknown>): () => void;
   /** Stops future reconnect attempts and closes the active socket. */
   close(code?: number, reason?: string): void;
 }

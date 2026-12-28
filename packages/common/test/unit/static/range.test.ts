@@ -214,3 +214,10 @@ describe('review regression — suffix range on an empty representation', () => 
     expect(parseRange('bytes=-2', 10)).toEqual({ start: 8, end: 9 });
   });
 });
+
+it.each([NaN, Infinity, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+  'refuses an invalid file size %s when parsing ranges',
+  (size) => {
+    expect(() => parseRange('bytes=0-', size)).toThrow(RangeError);
+  },
+);

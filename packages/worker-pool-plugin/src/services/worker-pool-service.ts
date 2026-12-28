@@ -31,7 +31,14 @@ const DEFAULT_MAX_QUEUE = 1024;
 /** Default task timeout in milliseconds (`0` disables). */
 const DEFAULT_TASK_TIMEOUT_MS = 30_000;
 
-const budgetLimits = new WeakMap<WorkerPoolService, number>();
+/** What a service works with, for the plugin's warnings and health report. */
+interface ServiceSettings {
+  readonly limit: number;
+  readonly host: IWorkerHost | undefined;
+  readonly sizing: SizingSnapshot;
+}
+
+const settings = new WeakMap<WorkerPoolService, ServiceSettings>();
 const unsettledErrorReporters = new WeakMap<
   WorkerPoolService,
   (taskModule: string, error: Error) => void
@@ -116,7 +123,18 @@ export function labelledStatsOf(service: WorkerPoolService): readonly LabelledPo
 
 /** Internal health accessor; deliberately absent from the public barrel. */
 export function budgetLimitOf(service: WorkerPoolService): number {
-  return budgetLimits.get(service)!;
+  return settings.get(service)!.limit;
+}
+
+/**
+ * Internal: the host and the sizing a service was built with, so that the
+ * plugin reports what the service uses. Absent from the public barrel.
+ *
+ * @param service - The service to read
+ * @returns Its host, `undefined` where there is none, and its sizing
+ */
+export function settingsOf(service: WorkerPoolService): ServiceSettings {
+  return settings.get(service)!;
 }
 
 /**
@@ -127,8 +145,8 @@ export function budgetLimitOf(service: WorkerPoolService): number {
  * Workers), the service still constructs — `run()` throws
  * {@linkcode WorkerPoolUnavailableError}, `stats()` returns `[]`, and
  * `shutdown()` resolves — so one codebase stays deployable everywhere.
- * Construction refuses an invalid `maxWorkers` with `RangeError`, just as
- * the plugin factory does.
+ * Construction checks every option exactly as the plugin factory does and
+ * refuses the same values with the same errors.
  *
  * @since 0.1.0
  */
@@ -165,7 +183,7 @@ export class WorkerPoolService implements IWorkerPool {
     this.host = options?.host ?? runtime.workers;
     const limit = resolveMaxWorkers(this.sizing, this.host?.availableParallelism() ?? 0);
     this.budget = new WorkerBudget(limit);
-    budgetLimits.set(this, limit);
+    settings.set(this, { limit, host: this.host, sizing: this.sizing });
   }
 
   /**

@@ -78,10 +78,20 @@ export interface NatsDeliveriesOptions {
 /** The longest time between two "still working" answers. */
 const MAX_WORKING_INTERVAL_MS = 10_000;
 
+/**
+ * The interval between two "still working" answers for one acknowledgement
+ * wait: a third of it, bounded above.
+ *
+ * @param ackWaitMs - The consumer's acknowledgement wait, in ms
+ */
+function workingIntervalMs(ackWaitMs: number): number {
+  return Math.max(1, Math.min(MAX_WORKING_INTERVAL_MS, ackWaitMs / 3));
+}
+
 /** @internal */
 export class NatsDeliveries {
   readonly #options: NatsDeliveriesOptions;
-  readonly #intervalMs: number;
+  #intervalMs: number;
   /** Messages received and not settled. */
   readonly #held = new Set<NatsDelivery>();
   readonly #waiting: NatsDelivery[] = [];
@@ -92,7 +102,25 @@ export class NatsDeliveries {
   /** @param options - The subscription's rules and seams */
   constructor(options: NatsDeliveriesOptions) {
     this.#options = options;
-    this.#intervalMs = Math.max(1, Math.min(MAX_WORKING_INTERVAL_MS, options.ackWaitMs / 3));
+    this.#intervalMs = workingIntervalMs(options.ackWaitMs);
+  }
+
+  /**
+   * Uses the acknowledgement wait of the consumer that exists now: recovering
+   * a lost consumer can find one whose wait is shorter than the one this
+   * started with.
+   *
+   * @param ackWaitMs - The consumer's acknowledgement wait, in ms
+   */
+  setAckWait(ackWaitMs: number): void {
+    const intervalMs = workingIntervalMs(ackWaitMs);
+    if (intervalMs === this.#intervalMs) return;
+    this.#intervalMs = intervalMs;
+    // A pending timer means a message is held here: restart it, so the next
+    // answer comes at the new interval. With none held, none is started.
+    if (this.#timer === undefined) return;
+    this.#options.clock.clearTimeout(this.#timer);
+    this.#timer = this.#options.clock.setTimeout(() => this.#tick(), intervalMs);
   }
 
   /**
@@ -212,22 +240,30 @@ export class NatsDeliveries {
   }
 
   /** Decides per message between another attempt, a stored copy, and skipping. */
-  async #fail(deliveries: readonly NatsDelivery[], error: unknown): Promise<void> {
+  async #fail(failed: readonly NatsDelivery[], error: unknown): Promise<void> {
     const { policy, logger } = this.#options;
     if (policy === null) {
-      logger?.error(`${this.#failed(deliveries)}; skipped: ${describeError(error)}`);
-      for (const delivery of deliveries) delivery.term();
+      logger?.error(`${this.#failed(failed)}; skipped: ${describeError(error)}`);
+      for (const delivery of failed) delivery.term();
       return;
     }
     const final =
       policy.retry &&
-      isFinalFailure(error, policy, (described) =>
+      (await isFinalFailure(error, policy, (described) =>
         logger?.error(
           describeLogText(
             `NATS retry classifier failed for topic ${this.#options.topic}: ${described}`,
           ),
         ),
+      ));
+    // Those forgotten while `isRetryable` was answering come again by themselves.
+    const deliveries = failed.filter((delivery) => this.#held.has(delivery));
+    if (deliveries.length < failed.length) {
+      const forgotten = failed.filter((delivery) => !deliveries.includes(delivery));
+      logger?.warn(
+        `${this.#failed(forgotten)}; the server delivers it again: ${describeError(error)}`,
       );
+    }
     const again: NatsDelivery[] = [];
     const spent: NatsDelivery[] = [];
     for (const delivery of deliveries) {

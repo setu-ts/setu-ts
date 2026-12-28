@@ -158,18 +158,18 @@ export interface LocalStorageProviderOptions {
 /** Options for {@linkcode S3Provider} (and `'b2'` preset). */
 export interface S3ProviderOptions {
   /** AWS region. */
-  region?: string;
+  region?: string | undefined;
   /** Bucket name. */
   bucket: string;
   /** AWS access key ID. */
-  accessKeyId?: string;
+  accessKeyId?: string | undefined;
   /** AWS secret access key. */
-  secretAccessKey?: string;
+  secretAccessKey?: string | undefined;
   /**
    * Custom S3-compatible endpoint (R2, MinIO, B2). For `'b2'`, `region`,
    * `endpoint` or an injected `client` is required.
    */
-  endpoint?: string;
+  endpoint?: string | undefined;
   /**
    * Bound on each backend call, in milliseconds, including the SDK's own
    * retries: a read that does not settle in time rejects with
@@ -187,7 +187,7 @@ export interface S3ProviderOptions {
    * @default 30000
    * @since 0.14.0
    */
-  requestTimeoutMs?: number;
+  requestTimeoutMs?: number | undefined;
   /**
    * An implementation of the S3 backend, bypassing the lazy SDK import.
    *
@@ -195,13 +195,13 @@ export interface S3ProviderOptions {
    * {@linkcode IS3Backend}. Injecting a real SDK client is refused at
    * `connect()` with the methods it lacks.
    */
-  client?: IS3Backend;
+  client?: IS3Backend | undefined;
 }
 
 /** Options for {@linkcode GcsProvider}. */
 export interface GcsProviderOptions {
   /** GCP project ID. */
-  projectId?: string;
+  projectId?: string | undefined;
   /** Bucket name. */
   bucket: string;
   /**
@@ -213,7 +213,7 @@ export interface GcsProviderOptions {
    *
    * @since 0.14.0
    */
-  endpoint?: string;
+  endpoint?: string | undefined;
   /**
    * Whether credentials are sent to a custom `endpoint` (the SDK sends none
    * unless told to). Set `false` only for an emulator that checks none.
@@ -221,7 +221,7 @@ export interface GcsProviderOptions {
    * @default true
    * @since 0.14.0
    */
-  endpointAuth?: boolean;
+  endpointAuth?: boolean | undefined;
   /**
    * Bound on each backend call, in milliseconds: a read that does not settle
    * in time rejects with `BackendUnavailableError` (`503`), a write with
@@ -236,19 +236,19 @@ export interface GcsProviderOptions {
    * @default 30000
    * @since 0.14.0
    */
-  requestTimeoutMs?: number;
+  requestTimeoutMs?: number | undefined;
   /** Injected structural client (bypasses lazy import). */
-  client?: IGcsClient;
+  client?: IGcsClient | undefined;
 }
 
 /** Options for {@linkcode AzureBlobProvider}. */
 export interface AzureBlobProviderOptions {
   /** Azure connection string (alternative to accountName + accountKey). */
-  connectionString?: string;
+  connectionString?: string | undefined;
   /** Azure storage account name. */
-  accountName?: string;
+  accountName?: string | undefined;
   /** Azure storage account key (required for SAS signing). */
-  accountKey?: string;
+  accountKey?: string | undefined;
   /**
    * Blob service URL for the `accountName` + `accountKey` form (a sovereign
    * cloud, a private endpoint, Azurite).
@@ -256,7 +256,7 @@ export interface AzureBlobProviderOptions {
    * @default `https://<accountName>.blob.core.windows.net`
    * @since 0.14.0
    */
-  endpoint?: string;
+  endpoint?: string | undefined;
   /**
    * Bound on each backend call, in milliseconds: a read that does not settle
    * in time rejects with `BackendUnavailableError` (`503`), a write with
@@ -266,14 +266,14 @@ export interface AzureBlobProviderOptions {
    * @default 30000
    * @since 0.14.0
    */
-  requestTimeoutMs?: number;
+  requestTimeoutMs?: number | undefined;
   /** Container name. */
   containerName: string;
   /**
    * Injected client — an SDK `BlobServiceClient` works as is (bypasses lazy
    * import).
    */
-  client?: IAzureBlobClient;
+  client?: IAzureBlobClient | undefined;
 }
 
 // ── Structural client facades (exported for injection) ────────────────────

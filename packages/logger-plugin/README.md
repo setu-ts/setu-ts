@@ -55,7 +55,7 @@ without a logger. Registering a logger selects it exclusively, including a no-op
 | `redact`               | `readonly string[]`                    | Secret-field patterns | Dot-paths to redact from metadata; pass `[]` to opt out of the secure defaults.                         |
 | `redaction`            | `RedactionPolicy \| IRedactionService` | —                     | Shared policy or service applied before log egress.                                                     |
 | `requestLogging`       | `boolean`                              | `false`               | Register request/response logging middleware.                                                           |
-| `slowRequestThreshold` | `number`                               | `5000`                | Requests slower than this (ms) log at `warn`.                                                           |
+| `slowRequestThreshold` | `number`                               | `5000`                | Requests slower than this (ms) log at `warn`. A finite number of at least `0`.                          |
 | `excludePaths`         | `readonly PathPattern[]`               | `[]`                  | Paths excluded from request logging. A string is an EXACT match; a `RegExp` is tested against the path. |
 | `pinoFactory`          | `PinoFactory`                          | —                     | Inject a pre-loaded Pino factory, skipping the import.                                                  |
 

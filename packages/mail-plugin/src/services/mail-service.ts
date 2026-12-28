@@ -8,6 +8,7 @@
 import {
   createCachedProbe,
   describeError,
+  describeValueKind,
   type ILogger,
   type IMailer,
   type MailEnvelope,
@@ -18,6 +19,7 @@ import {
   serializeError,
 } from '@setu-ts/common';
 import type { MailProvider, OutgoingMail } from '../interfaces/index.ts';
+import { checks } from '../option-checks.ts';
 import type { RenderedTemplate, TemplateEngine } from '../templates/template-engine.ts';
 
 /**
@@ -103,13 +105,19 @@ const MAX_ENVELOPE_LIST_LENGTH = 1000;
  * @throws {TypeError} When the list or an attachment is invalid
  */
 function resolveAttachments(value: unknown): ResolvedAttachment[] {
-  if (!Array.isArray(value)) throw new TypeError('Mail attachments must be an array');
+  if (!Array.isArray(value)) {
+    throw new TypeError(`Mail attachments must be an array; received ${describeValueKind(value)}`);
+  }
   return value.map((attachment: unknown, index): ResolvedAttachment => {
-    const refuse = (field: string): never => {
-      throw new TypeError(`Mail attachment ${index}: invalid ${field}`);
+    const refuse = (field: string, received: unknown): never => {
+      const kind = describeValueKind(attachment);
+      throw new TypeError(
+        `Mail attachment ${index}: invalid ${field}; received ` +
+          (kind === 'an object' ? describeValueKind(received) : kind),
+      );
     };
     if (attachment === null || typeof attachment !== 'object' || Array.isArray(attachment))
-      refuse('attachment');
+      refuse('attachment', attachment);
     const { filename, content, contentType, contentId } = attachment as Record<string, unknown>;
     if (
       typeof filename !== 'string' ||
@@ -122,15 +130,15 @@ function resolveAttachments(value: unknown): ResolvedAttachment[] {
         return code < 0x20 || (code >= 0x7f && code <= 0x9f);
       })
     )
-      refuse('filename');
-    if (!(content instanceof Uint8Array) && typeof content !== 'string') refuse('content');
+      refuse('filename', filename);
+    if (!(content instanceof Uint8Array) && typeof content !== 'string') refuse('content', content);
     if (
       contentType !== undefined &&
       (typeof contentType !== 'string' ||
         !CONTENT_TYPE.test(contentType) ||
         COMPOSITE_TYPE.test(contentType))
     )
-      refuse('contentType');
+      refuse('contentType', contentType);
     if (
       contentId !== undefined &&
       (typeof contentId !== 'string' ||
@@ -138,7 +146,7 @@ function resolveAttachments(value: unknown): ResolvedAttachment[] {
         contentId.length > 255 ||
         !CONTENT_ID.test(contentId))
     )
-      refuse('contentId');
+      refuse('contentId', contentId);
     return {
       filename: filename as string,
       content:
@@ -221,7 +229,7 @@ export class MailService implements IMailer {
   readonly #provider: MailProvider;
   readonly #templates: TemplateEngine;
   readonly #defaultFrom: string | undefined;
-  readonly #probe: (() => Promise<boolean>) | undefined;
+  readonly #probe: (() => Promise<boolean | undefined>) | undefined;
   readonly #interceptors: readonly MailInterceptor[];
   readonly #onEvent: ((event: MailEvent) => Promise<void>) | undefined;
   readonly #logger: ILogger | undefined;
@@ -231,14 +239,21 @@ export class MailService implements IMailer {
    * @param templates - The template engine (built from plugin options)
    * @param options - Default sender, interceptors, the event sink and the
    *   sink-failure logger
+   * @throws {TypeError} When `defaultFrom` is not non-empty text with clean
+   *   edges, `interceptors` is not a list of functions, or a present
+   *   `onEvent` is no function
    */
   constructor(provider: MailProvider, templates: TemplateEngine, options?: MailServiceOptions) {
     this.#provider = provider;
     this.#templates = templates;
-    this.#defaultFrom = options?.defaultFrom;
+    this.#defaultFrom = checks.text('defaultFrom', options?.defaultFrom);
     this.#probe = buildProbe(provider, options?.probeTiming);
-    this.#interceptors = options?.interceptors ?? [];
-    this.#onEvent = options?.onEvent;
+    // Checked at construction, so a directly built service refuses an
+    // interceptor or sink that can never run, instead of failing at the first
+    // send or losing every event. (`MailPlugin` validates its own `interceptors` option with its
+    // own messages before it builds this service.)
+    this.#interceptors = checks.functionList('interceptors', options?.interceptors) ?? [];
+    this.#onEvent = checks.func('onEvent', options?.onEvent);
     this.#logger = options?.logger;
   }
 
@@ -310,7 +325,8 @@ export class MailService implements IMailer {
    * a different fact from `undefined`, where it could not be asked.
    *
    * @returns `true` reachable, `false` contacted and unreachable, `undefined`
-   * when the configured provider exposes no side-effect-free probe
+   * when the configured provider exposes no side-effect-free probe or answers
+   * `undefined`
    * @since 0.6.0
    */
   isHealthy(): Promise<boolean | undefined> {
@@ -353,8 +369,9 @@ export class MailService implements IMailer {
    * @returns The provider message
    * @throws {Error} When no `from` can be resolved
    * @throws {TypeError} When `from` or a present `subject` is not a string, a
-   *   recipient field has the wrong shape, a list has holes, a recipient entry
-   *   is not a string, or an attachment is invalid
+   *   resolved `from` is blank, `to` names no address, a recipient field has
+   *   the wrong shape, a list has holes, a recipient entry is not a string, or
+   *   an attachment is invalid
    */
   #resolve(message: MailMessage): OutgoingMail {
     const from: unknown = message.from ?? this.#defaultFrom;
@@ -363,25 +380,28 @@ export class MailService implements IMailer {
     }
     // A `String` object, a number or an address object would reach the
     // provider as given while the envelope could only report the default.
-    if (typeof from !== 'string') throw new TypeError('Mail from must be a string');
+    if (typeof from !== 'string') {
+      throw new TypeError(`Mail from must be a string; received ${describeValueKind(from)}`);
+    }
+    if (from.trim() === '') throw new TypeError('Mail from must not be blank');
     const { attachments, ...envelope } = message;
     // An absent subject stays allowed (the provider decides); a present one
     // must be the text every provider and envelope show.
     const subject: unknown = envelope.subject;
     if (subject !== undefined && typeof subject !== 'string') {
-      throw new TypeError('Mail subject must be a string');
+      throw new TypeError(`Mail subject must be a string; received ${describeValueKind(subject)}`);
     }
     // Only a string or an array can be copied into a snapshot; anything else
     // (a `String` or `Set` object, a plain object) would reach the provider
     // uncopied while every envelope reported it as empty.
     const to: unknown = envelope.to;
     if (typeof to !== 'string' && !Array.isArray(to)) {
-      throw new TypeError('Mail to must be a string or a list');
+      throw new TypeError(`Mail to must be a string or a list; received ${describeValueKind(to)}`);
     }
     for (const field of ['cc', 'bcc'] as const) {
       const value: unknown = envelope[field];
       if (value !== undefined && !Array.isArray(value)) {
-        throw new TypeError(`Mail ${field} must be a list`);
+        throw new TypeError(`Mail ${field} must be a list; received ${describeValueKind(value)}`);
       }
     }
     // The snapshots keep the field types: a dense copy of a list is the same
@@ -402,8 +422,19 @@ export class MailService implements IMailer {
     for (const field of ['to', 'cc', 'bcc'] as const) {
       const list: unknown = lists[field];
       if (Array.isArray(list) && list.some((entry: unknown) => typeof entry !== 'string')) {
-        throw new TypeError(`Mail ${field} entries must be strings`);
+        const atFault = list.find((entry: unknown) => typeof entry !== 'string');
+        throw new TypeError(
+          `Mail ${field} entries must be strings; received ${describeValueKind(atFault)}`,
+        );
       }
+    }
+    const toList: unknown = lists.to;
+    if (
+      (typeof toList === 'string' && toList.trim() === '') ||
+      (Array.isArray(toList) &&
+        (toList.length === 0 || toList.every((entry) => entry.trim() === '')))
+    ) {
+      throw new TypeError('Mail to must name at least one address');
     }
     const listed = attachments === undefined ? undefined : snapshotList('attachments', attachments);
     // `from` goes last: the rest spread above read the field a second time,
@@ -854,19 +885,26 @@ function envelopeAttachments(
 function buildProbe(
   provider: MailProvider,
   timing: ProbeTiming | undefined,
-): (() => Promise<boolean>) | undefined {
+): (() => Promise<boolean | undefined>) | undefined {
   const isHealthy = provider.isHealthy;
   if (typeof isHealthy !== 'function') {
     return undefined;
   }
   // Bound call: a provider's probe reads its own transport, so it must be
-  // invoked on its owner.
-  const bound = (): Promise<boolean> => isHealthy.call(provider);
+  // invoked on its owner. Only an answer of exactly `true` is reachable;
+  // `undefined` stays "cannot tell"; anything else is `false`.
+  const bound = async (): Promise<boolean | undefined> => {
+    const answer: unknown = await isHealthy.call(provider);
+    if (answer === true) return true;
+    if (answer === undefined) return undefined;
+    return false;
+  };
   if (timing === undefined) {
     return bound;
   }
-  return createCachedProbe({
+  return createCachedProbe<boolean | undefined>({
     probe: bound,
+    fallback: false,
     ttlMs: PROBE_TTL_MS,
     timeoutMs: PROBE_TIMEOUT_MS,
     hrtime: timing.hrtime,

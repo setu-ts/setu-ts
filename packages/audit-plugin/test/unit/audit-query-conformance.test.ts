@@ -15,7 +15,12 @@ import { FakeAuditDbClient } from '../fixtures/fake-audit-db-client.ts';
 function memoryFs(): IFileSystem {
   const files: Record<string, string> = {};
   return {
-    readFile: (path: string) => Promise.resolve(new TextEncoder().encode(files[path] ?? '')),
+    readFile: (path: string) => {
+      const contents = files[path];
+      return contents === undefined
+        ? Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
+        : Promise.resolve(new TextEncoder().encode(contents));
+    },
     writeFile: (path: string, data: Uint8Array) => {
       files[path] = new TextDecoder().decode(data);
       return Promise.resolve();

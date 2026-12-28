@@ -89,7 +89,10 @@ describe('Pub/Sub consumer retry and dead-letter policy', () => {
     expect(() => harness({ consumerRetry: { isRetryable: () => false } })).toThrow(
       'requires deadLetterTopic',
     );
-    const h = harness({ deadLetterTopic: 'dead', consumerRetry: { isRetryable: () => false } });
+    const h = harness({
+      deadLetterTopic: 'dead',
+      consumerRetry: { isRetryable: () => Promise.resolve(false) },
+    });
     await h.broker.connect();
     await h.broker.subscribe('orders', () => {
       throw new Error('secret-canary');

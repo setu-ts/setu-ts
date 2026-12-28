@@ -80,7 +80,13 @@ describe('@setu-ts/common barrel', () => {
   it('should export scheduler types', () => {
     // Compile-time verification that scheduler types resolve from barrel
     const _scheduler: IScheduler = {} as IScheduler;
-    const _job: ScheduledJob<string> = { id: '', name: '', data: '', attempts: 0 };
+    const _job: ScheduledJob<string> = {
+      id: '',
+      name: '',
+      data: '',
+      attempts: 0,
+      signal: new AbortController().signal,
+    };
     const _handler: SchedulerJobHandler<string> = () => {};
     const _options: ScheduleOptions<string> = {};
     const _retry: RetryOptions = { limit: 1, delay: 100, backoff: 'fixed' };

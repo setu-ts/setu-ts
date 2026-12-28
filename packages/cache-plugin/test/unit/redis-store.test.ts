@@ -55,14 +55,12 @@ describe('RedisStore', () => {
       expect(store.isReady()).toBe(true);
     });
 
-    it('rejects invalid injected client at connect time', async () => {
-      const store = new RedisStore('', {
-        client: { invalid: true } as unknown as IRedisClient,
-      });
-      await expect(store.connect()).rejects.toThrow();
+    it('refuses an invalid injected client', () => {
+      const client = { invalid: true } as unknown as IRedisClient;
+      expect(() => new RedisStore('', { client })).toThrow('required structural shape');
     });
 
-    it('rejects a client missing ping at connect time, not at health poll', async () => {
+    it('refuses a client missing ping at once, not at the health poll', () => {
       const withoutPing = {
         get: async () => null,
         set: async () => null,
@@ -71,8 +69,7 @@ describe('RedisStore', () => {
         scan: async () => ['0', []],
         quit: async () => {},
       } as unknown as IRedisClient;
-      const store = new RedisStore('', { client: withoutPing });
-      await expect(store.connect()).rejects.toThrow(/ping/);
+      expect(() => new RedisStore('', { client: withoutPing })).toThrow(/ping/);
     });
 
     it('get returns null when key missing', async () => {

@@ -166,6 +166,20 @@ export class AttemptTimeout {
   }
 
   /**
+   * Whether this attempt's signal was aborted by the shutdown drain and not
+   * by its time limit: the signal carries the drain's reason. A signal that
+   * never aborted, or one whose deadline fired first, answers false.
+   */
+  get abortedByDrain(): boolean {
+    try {
+      return this.signal.reason instanceof QueueShutdownError;
+    } catch {
+      // A reason whose identity cannot be read stopped nothing recognisable.
+      return false;
+    }
+  }
+
+  /**
    * Disarms the deadline timer as the dispatch's backstop. The settle and the
    * fire normally own it, so nothing is armed here; the dispatch finally
    * clears it anyway, so no deadline timer can outlive the attempt.

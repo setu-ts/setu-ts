@@ -12,6 +12,8 @@
 // Static file serving utilities
 export { contentTypeFor } from './static/content-types.ts';
 export { assertRealPathContained, isLexicallyContained } from './static/path-containment.ts';
+export { createStaticFileRoute } from './static/file-route.ts';
+export type { StaticFileRouteOptions } from './static/file-route.ts';
 export { sendStaticFile } from './static/serve-file.ts';
 export type { SendStaticFileOptions } from './static/serve-file.ts';
 
@@ -582,6 +584,7 @@ export type {
   ProcessOptions,
   QueueRateLimit,
   RecurringOptions,
+  RecurringSchedule,
 } from './services/queue.ts';
 export type { ISecretManager } from './services/secrets.ts';
 export { assertFieldKeyIds, createFieldKeyring } from './services/field-keys.ts';
@@ -1041,9 +1044,12 @@ export {
 export type { BackendFault } from './errors/backend-fault.ts';
 // Storage object not found (M143r) — the 404-hinted error every storage backend throws
 export { StorageObjectNotFoundError } from './errors/storage-object-not-found.ts';
+// Whether a rejection is the answer to an abort, for work that is stopped by its signal
+export { isAbortRejection } from './abort-rejection.ts';
 // Background work and app services (M149): named refusals shared by the queue,
 // messaging and storage implementations
 export {
+  DuplicateProcessorError,
   JobPriorityUnsupportedError,
   JobStateUnavailableError,
   JobTimeoutError,
@@ -1109,3 +1115,10 @@ export type { CapabilityServices, UnboundCapability } from './capability-service
 export { ERROR_TYPE_BASE, DATABASE_PROBLEM_TYPES } from './errors/problem-types.ts';
 /** Options for joining an audit write to a transaction. @since 0.14.0 */
 export type { AuditLogOptions } from './services/audit.ts';
+
+export { callbackAnswers, describeValueKind, observeCallback, optionChecks } from './checks.ts';
+export type { CallbackAnswers, NumberRange, OptionChecks } from './checks.ts';
+export { isMissingFileError, isUnreachablePathError } from './errors/missing-file.ts';
+export { isSecretNotFound, SecretNotFoundError } from './errors/secret-not-found.ts';
+
+export { assertStorageKey, storageKeyRefusal } from './services/storage-key.ts';

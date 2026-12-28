@@ -7,11 +7,12 @@ import { INVALID_BREAKER_POLICIES } from '../fixtures/breaker-policies.ts';
 import { breakerPolicyRangeError } from '@setu-ts/common';
 
 it.each(INVALID_BREAKER_POLICIES)(
-  'refuses invalid default breaker %s at registration',
+  'refuses invalid default breaker %s at construction',
   (_label, policy) => {
-    const { ctx, registeredServices } = createFakeContext();
-    const plugin = ResiliencePlugin({ defaultCircuitBreaker: policy });
-    expect(() => plugin.register(ctx)).toThrow(breakerPolicyRangeError(policy)!);
+    const { registeredServices } = createFakeContext();
+    expect(() => ResiliencePlugin({ defaultCircuitBreaker: policy })).toThrow(
+      breakerPolicyRangeError(policy)!,
+    );
     expect(registeredServices.size).toBe(0);
   },
 );
@@ -78,10 +79,9 @@ describe('ResiliencePlugin', () => {
   });
 });
 
-it('refuses a defaultBulkhead with maxConcurrent below 1 at registration', () => {
-  const { ctx, registeredServices } = createFakeContext();
-  const plugin = ResiliencePlugin({ defaultBulkhead: { maxConcurrent: 0 } });
-  expect(() => plugin.register(ctx)).toThrow(
+it('refuses a defaultBulkhead with maxConcurrent below 1 at construction', () => {
+  const { registeredServices } = createFakeContext();
+  expect(() => ResiliencePlugin({ defaultBulkhead: { maxConcurrent: 0 } })).toThrow(
     'ResiliencePlugin.defaultBulkhead: maxConcurrent must be a safe integer of at least 1, or Infinity',
   );
   expect(registeredServices.size).toBe(0);
@@ -91,9 +91,10 @@ it.each([
   { limit: 0, delay: 0 },
   { limit: 1, delay: -1 },
   { limit: NaN, delay: 0 },
-])('M131b 3.12 rejects invalid defaultRetry during registration: %j', (policy) => {
-  const { ctx, registeredServices } = createFakeContext();
-  const plugin = ResiliencePlugin({ defaultRetry: { ...policy, backoff: 'fixed' } });
-  expect(() => plugin.register(ctx)).toThrow(RangeError);
+])('M131b 3.12 rejects invalid defaultRetry at construction: %j', (policy) => {
+  const { registeredServices } = createFakeContext();
+  expect(() => ResiliencePlugin({ defaultRetry: { ...policy, backoff: 'fixed' } })).toThrow(
+    RangeError,
+  );
   expect(registeredServices.size).toBe(0);
 });

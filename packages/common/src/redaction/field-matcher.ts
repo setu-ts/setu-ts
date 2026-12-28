@@ -1,5 +1,6 @@
 /** Internal compiled matcher for redaction field paths. */
 
+import { optionChecks } from '../checks.ts';
 import type { DataClassification } from './classification.ts';
 import type { FieldRedaction } from './policy.ts';
 import { createPathCache } from './path-cache.ts';
@@ -28,48 +29,48 @@ const PATH_CACHE_MAX_KEY_LENGTH = 256;
 /** Compiles dot-path patterns that support `*` and `**`. */
 export function createFieldMatcher(
   fields: Readonly<Record<string, DataClassification | FieldRedaction>>,
-  caseSensitive: boolean,
+  caseSensitive?: boolean,
 ): (path: string) => CompiledFieldPattern | undefined {
-  const patterns: readonly Pattern[] = Object.entries(fields).map(([path, value]) => {
-    const segments = path
-      .split('.')
-      .map((segment) => (caseSensitive ? segment : segment.toLowerCase()));
-    const score = specificity(segments);
-    const compiled = {
-      segments,
-      score,
-      kind:
-        score[1] === 0 && score[2] === 0
-          ? ('literal' as const)
-          : segments.length === 2 &&
-              segments[0] === '**' &&
-              segments[1] !== '*' &&
-              segments[1] !== '**'
-            ? ('suffix' as const)
-            : ('general' as const),
-      memoize: score[2]! <= -2,
-    };
-    if (typeof value === 'string') return { ...compiled, classification: value };
-    // Own properties only: an inherited `redactor` (from a polluted
-    // `Object.prototype` or an entry built with `Object.create`) must never
-    // replace a redactor the policy did not declare.
-    // An entry without its own string `classification` (reachable only from an
-    // untyped caller) is erased outright. Handing `undefined` to the class
-    // lookup would read `redactors['undefined']`, a key a policy may define.
-    if (!Object.hasOwn(value, 'classification') || typeof value.classification !== 'string') {
-      return { ...compiled, classification: '', redactor: eraseRedactor };
-    }
-    const classification = value.classification;
-    return Object.hasOwn(value, 'redactor') && value.redactor !== undefined
-      ? { ...compiled, classification, redactor: value.redactor }
-      : { ...compiled, classification };
-  });
+  const checks = optionChecks('common');
+  const exact = checks.boolean('caseSensitive', caseSensitive) ?? false;
+  const patterns: readonly Pattern[] = Object.entries(checks.required.record('fields', fields)).map(
+    ([path, value]) => {
+      const segments = path.split('.').map((segment) => (exact ? segment : segment.toLowerCase()));
+      const score = specificity(segments);
+      const compiled = {
+        segments,
+        score,
+        kind:
+          score[1] === 0 && score[2] === 0
+            ? ('literal' as const)
+            : segments.length === 2 &&
+                segments[0] === '**' &&
+                segments[1] !== '*' &&
+                segments[1] !== '**'
+              ? ('suffix' as const)
+              : ('general' as const),
+        memoize: score[2]! <= -2,
+      };
+      if (typeof value === 'string') return { ...compiled, classification: value };
+      // Own properties only: an inherited `redactor` (from a polluted
+      // `Object.prototype` or an entry built with `Object.create`) must never
+      // replace a redactor the policy did not declare.
+      // An entry without its own string `classification` (reachable only from an
+      // untyped caller) is erased outright. Handing `undefined` to the class
+      // lookup would read `redactors['undefined']`, a key a policy may define.
+      if (!Object.hasOwn(value, 'classification') || typeof value.classification !== 'string') {
+        return { ...compiled, classification: '', redactor: eraseRedactor };
+      }
+      const classification = value.classification;
+      return Object.hasOwn(value, 'redactor') && value.redactor !== undefined
+        ? { ...compiled, classification, redactor: value.redactor }
+        : { ...compiled, classification };
+    },
+  );
   const cache = createPathCache<Pattern | undefined>(PATH_CACHE_LIMIT, PATH_CACHE_MAX_KEY_LENGTH);
   return (path: string): CompiledFieldPattern | undefined => {
     if (cache.has(path)) return cache.get(path);
-    const segments = path
-      .split('.')
-      .map((segment) => (caseSensitive ? segment : segment.toLowerCase()));
+    const segments = path.split('.').map((segment) => (exact ? segment : segment.toLowerCase()));
     let selected: Pattern | undefined;
     for (const pattern of patterns) {
       if (

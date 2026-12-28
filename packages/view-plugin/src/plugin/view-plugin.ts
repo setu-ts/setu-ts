@@ -17,7 +17,7 @@
  * @since 0.6.0
  */
 import type { IPlugin, IPluginContext, IViewEngine } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, optionChecks } from '@setu-ts/common';
 
 import { ViewEngine } from '../engines/view-engine.ts';
 
@@ -27,17 +27,10 @@ import { VERSION } from '../version.ts';
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'view-plugin';
 
-/** Selects the engine the options' discriminated union describes. */
-function selectEngine(options: ViewPluginOptions): IViewEngine {
-  if (options.engine === 'custom') {
-    return options.view;
-  }
-  // `'hono-jsx'` and `'hono-html'` name the AUTHORING mode, not a rendering
-  // strategy — both return values funnel through the same normalization, so
-  // both get the same engine. The selected mode is reported by the health
-  // indicator; see ViewPluginOptions for why it is still declared.
-  return new ViewEngine();
-}
+const checks = optionChecks('view-plugin');
+
+/** Every name {@linkcode ViewPluginOptions.engine} accepts. */
+const ENGINES = ['hono-jsx', 'hono-html', 'custom'] as const;
 
 /**
  * Creates the ViewPlugin.
@@ -54,6 +47,9 @@ function selectEngine(options: ViewPluginOptions): IViewEngine {
  *
  * @param options - Engine selection; omit for the default `'hono-jsx'` arm
  * @returns The plugin instance
+ * @throws {TypeError} When `engine` is not one of `'hono-jsx'`, `'hono-html'`
+ *   or `'custom'`, or when `engine` is `'custom'` and `view.render` is not a
+ *   function; refused when `ViewPlugin()` is called
  * @example
  * ```typescript
  * import { createApplication } from '@setu-ts/kernel';
@@ -67,8 +63,21 @@ function selectEngine(options: ViewPluginOptions): IViewEngine {
  * @since 0.6.0
  */
 export function ViewPlugin(options: ViewPluginOptions = {}): IPlugin {
-  const engine = selectEngine(options);
-  const engineName = options.engine ?? 'hono-jsx';
+  options = checks.required.object('options', options);
+  // `'hono-jsx'` and `'hono-html'` name the AUTHORING mode, not a rendering
+  // strategy — both return values funnel through the same normalization, so
+  // both get the same engine. The selected mode is reported by the health
+  // indicator; see ViewPluginOptions for why it is still declared.
+  const engineName = checks.oneOf('engine', options.engine, ENGINES) ?? 'hono-jsx';
+  let engine: IViewEngine;
+  if (options.engine === 'custom') {
+    // The supplied engine is registered as it is, and `render` is called on
+    // it, so a method that reads `this` keeps working.
+    checks.required.func('view.render', options.view?.render);
+    engine = options.view;
+  } else {
+    engine = new ViewEngine();
+  }
   return {
     name: PLUGIN_NAME,
     version: VERSION,

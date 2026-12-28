@@ -64,53 +64,62 @@ ends all of that user's sessions on the cookie strategy too. See the auth plugin
 
 ### Revocation under concurrency
 
-On the store strategy, `destroy()` and `regenerate()` stay in force whatever request on that session
-was already in flight. A sign-out writes a marker, `revoked:<id>`, before it deletes the row; a
-regeneration writes `superseded:<old id>` (`revoked:<old id>` when it is a logout by `clear()` and
-`regenerate()`, so an in-flight regeneration on the old cookie is refused too). Every commit to a
-restored session writes its row and then reads the markers, and deletes its own write when one is
-present, so an in-flight request cannot put a signed-out session back. A refused commit sends no
-cookie. A regeneration whose source was signed out while it ran (a sign-in or step-up on another
-tab) is refused too, so it cannot carry the old session's data to a fresh id. A regeneration that
-stays in the store also writes a link, `successor:<old id>`, naming the new id, before its marker
-check (a regeneration refused there leaves a link to an id it deleted, which a sign-out revokes
-harmlessly), and a sign-out of the old id also revokes the id it names, along the whole chain: a
-sign-out that lands after a regeneration's marker check therefore still ends the regenerated
-session. Markers are written only for an id that had a row, so anonymous `POST /logout` traffic
-writes nothing; they expire one second after `maxAge` (for stores that round a TTL down), and a
-commit whose request loaded the session `maxAge` or more ago is refused, since no marker could still
-fence it (a regeneration or a `clear()` sign-out refused that way still revokes the old id). A
-commit that reaches its marker check that late, having passed the first check, cannot tell whether
-its session was signed out, so it ends the session (deleting its row under a `revoked` marker, which
-every commit and regeneration that checks its markers afterwards refuses (one that committed during
-the stall keeps its new id), without following its successor links; a stalled regeneration deletes
-only its new row). A failed regeneration's cleanup never touches the link. A link names one
-successor, which gives one limit: when two regenerations of one id both commit (a double-submitted
-sign-in, say), the later link replaces the earlier, and a sign-out that loaded the old id ends only
-the session the surviving link names. The other regenerated session stays valid until its row
-expires (under `rolling`, its own commits keep extending it). Both regenerations answered the same
-browser, which keeps whichever cookie reached it last; the sign-out's cleared cookie wins only if
-its response arrives after both. An application that must end every session of a user for certain
-sets `signIn.sessionStamp` (below).
+On the store strategy, a sign-out holds against every request that was already in flight.
 
-**Another limit.** A link lives one second past `maxAge` from the regeneration and is never renewed.
-Without `rolling` that is always enough: a regeneration keeps the session's expiry and only
-`rolling` moves it, so the regenerated session expires before its link. With `rolling: true`,
-rolling commits can keep the regenerated session alive past its link, so a single sign-out request
-that loaded the old id and runs longer than `maxAge` may no longer find the link and leave the
-regenerated session signed in; that request still clears its own browser's cookie. An application
-that must end every session of a user for certain sets `signIn.sessionStamp` in
-`@setu-ts/auth-plugin`: the stamp is read on every request, a session whose recorded stamp no longer
-matches is anonymous, and bumping the stamp on the user record is one write.
+**What signs out.** `destroy()`, and a `clear()`, `regenerate()` or `setPersistence()` that leaves
+no key of your own in a stored session.
+
+**How it holds.** A sign-out writes a marker, `revoked:<id>`, and deletes the row. A regeneration
+writes `superseded:<old id>` and a link, `successor:<old id>`, that names the new id.
+
+- A commit writes its row, then reads the markers. When it finds one it deletes its own write and
+  sends no cookie.
+- A regeneration that finishes after a sign-out is refused too, also when the sign-out happened
+  under the id another regeneration had given the session.
+- A sign-out follows the link, so it also ends a session that was regenerated while it ran.
+- A sign-out by `destroy()` or `clear()` with a cookie that a regeneration has already replaced ends
+  the renewed session, until that cookie expires. The request must commit its session, or throw
+  after `clear()` and `regenerate()`: one that form CSRF refuses or exempts does not.
+- Links are followed for at most 16 regenerations. An older cookie does not end the current session,
+  and a request that more than 16 regenerations overtook is refused when it regenerates.
+
+Markers and links expire one second after `maxAge`. A commit whose request loaded the session
+`maxAge` or more ago is refused; one that passes that limit while it writes ends the session, or for
+a regeneration only its new one. With `rememberMaxAge` set, both limits use it instead. A sign-out
+without a stored session writes nothing.
+
+**Parallel copies are not ended.** When requests regenerate one session at once (a double-clicked
+sign-in), each gets its own session. A sign-out ends one of them. The others stay valid until they
+expire, and their cookies can reach the browser after the sign-out. With three or more, one that
+regenerates after the sign-out can stay valid too. With `rolling: true`, a session in use can also
+outlive the link from its old id. To end all of a user's sessions, set `signIn.sessionStamp` in
+`@setu-ts/auth-plugin` and change the stamp on the user record.
+
+**When the store fails during a sign-out.** The sign-out throws and sends no cookie, so the browser
+keeps its own and the user can try again. Its remaining steps are still attempted:
+
+- The session ends when the store accepts either the delete or a write that overwrites the row.
+- A session a regeneration had moved to ends too, when the store can read the link to it.
+- When the store refuses the marker, a request already in flight can still keep the session.
+- When it refuses both the delete and the overwrite, the session stays valid until a sign-out
+  succeeds or its row expires. With `restoreRevocationCheck: true` a stored marker ends it too.
+
+A regeneration whose delete fails throws too, and ends only the old id, when the store accepts the
+overwrite. When a read fails before the renewal starts, the old session stays valid, unless the
+request is a sign-out. A request whose session cannot be loaded fails before its handler runs, so
+its session stays valid. The steps run one after another: when the store stops answering after the
+load, a sign-out waits for its timeout several times.
+
+A regeneration that fails can also replace the link an earlier one wrote. A sign-out with the old
+cookie then misses the session the earlier one moved to; one with that session's own cookie ends it.
 
 **The one window.** A request that _starts_ during a racing commit, between that commit's write and
 its marker check, can restore the row for one store round trip. Set `restoreRevocationCheck: true`
 to close it: every store-held restore then reads both markers beside the row (two extra keys per
 restore, twice for a request authenticated by `auth-plugin`'s session strategy). Use it where no
-request after a sign-out may be served signed in (a bank, an admin console). It closes this window
-only: the limits above (two simultaneous regenerations of one id, a sign-out outliving `maxAge`
-under `rolling`) still apply, so such an application also sets `signIn.sessionStamp` in
-`@setu-ts/auth-plugin` to end every session of a user for certain.
+request after a sign-out may be served signed in (a bank, an admin console). It also covers a
+session write the store applies only after a sign-out has finished. It does not end parallel copies:
+set `signIn.sessionStamp` for those.
 
 **Where the guarantee holds.** The store must be linearizable (a read sees every write that finished
 before it) and must not evict a live key:
@@ -124,18 +133,34 @@ before it) and must not evict a live key:
 | Cloudflare `KvSessionStore` (Workers KV)            | No: KV is eventually consistent, so a marker may be invisible elsewhere for seconds                            |
 | Your own `ISessionStore`                            | When it is linearizable and does not evict                                                                     |
 
-An evicted or not-yet-visible marker reverts that one revocation to an unfenced delete. Your own
-store sees ids of the form `revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside
-session ids, holding the payload `{ "__setu_marker": "revoked" }` (or `"superseded"`), or
-`{ "__setu_marker": "successor", "next": "<new id>" }` for a link. The cookie strategy has no row to
-revoke; `signIn.sessionStamp` (above) is its answer.
+Since 0.15.0 a commit whose row is gone is refused in most cases even when the store lost the
+marker, but only the stores marked Yes give the full guarantee. Your own store sees ids of the form
+`revoked:<uuid>`, `superseded:<uuid>` and `successor:<uuid>` beside session ids, holding the payload
+`{ "__setu_marker": "revoked" }` (or `"superseded"`, with `"next": "<new id>"` when a regeneration
+replaced the id), or `{ "__setu_marker": "successor", "next": "<new id>" }` for a link. A session id
+whose delete failed holds `"revoked"` or `"superseded"` too, without `next`, so do not use
+`__setu_marker` as a session key. The cookie strategy has no row to revoke; `signIn.sessionStamp`
+(above) is its answer.
+
+A connection failure of `read`, `write` or `destroy` in your own `ISessionStore` is recognised by
+`toBackendFault`. A failure known to come before anything was sent, such as a refused connection,
+throws `BackendUnavailableError` (`503`). Any other lost connection or timeout, `ETIMEDOUT`
+included, may follow a call that was applied and throws `BackendOutcomeUnknownError` (`504`); a
+stopped Redis behind ioredis is usually this one. The original error is the `cause`. Clients see
+these statuses when `errorHandler` is registered. An error that carries its own HTTP status, and one
+that is not recognised, is thrown unchanged. The plugin sets no time limit on the call, so set one
+in your driver.
+
+`store: 'cache'` on Redis answers `503` for every connection failure, lost and timed-out ones
+included. Errors from `isHealthy` and `close` are unchanged.
 
 ### Concurrent requests
 
 A store commit to a restored session writes this request's changes, not its whole payload
 (`storeCommit: 'changes'`, the default): it reads the current row, applies every key this request
 set or deleted (or its whole payload after `clear()`), and writes that. A key a concurrent request
-wrote survives, and a key it deleted stays deleted; a missing row refuses the commit. It is not a
+wrote survives, and a key it deleted stays deleted; a missing row refuses the commit (since 0.15.0
+also with `'snapshot'`, and for a `regenerate()` that no other `regenerate()` overtook). It is not a
 transaction: concurrent changes to one key keep the last writer's, and two commits that interleave
 between one's read and its write can still lose a key (one store round trip, where a whole-payload
 commit loses it for the whole request). A commit that moves the session to a new id (`regenerate()`,
@@ -155,13 +180,14 @@ SessionPlugin({ secret, store: myOwnStore }); // any ISessionStore
 **Anonymous sessions stay in the cookie** (M113e). On the store strategy, a session holding only the
 reserved keys — the form-CSRF token and the tenant binding — is sealed into the cookie and writes no
 store row, so a public page rendering a form does not add a row per visitor. The first write of any
-other key (signing in) moves the session into the store, and clearing every other key (signing out)
-deletes the row again, so a copy of the signed-in cookie restores nothing. Promotion to the store
-rotates the session id, so a copied anonymous cookie can never read the signed-in row. The reserved
-keys need no revocation, and the cookie is sealed under the same keys as every other one; under
-`mode: 'sign'` the browser can read its own CSRF token, which the form already shows it. Pending
-sign-in state from `auth-plugin` (state, nonce, PKCE verifier) is not a reserved key and still goes
-to the store.
+other key (signing in) moves the session into the store, and signing out deletes the row again, so a
+copy of the signed-in cookie restores nothing. A sign-out is `destroy()`, or a `clear()`,
+`regenerate()` or `setPersistence()` that leaves only reserved keys. Deleting the last key with
+`delete()` is not one: the session stays in the store, empty. Promotion to the store rotates the
+session id, so a copied anonymous cookie can never read the signed-in row. The reserved keys need no
+revocation, and the cookie is sealed under the same keys as every other one; under `mode: 'sign'`
+the browser can read its own CSRF token, which the form already shows it. Pending sign-in state from
+`auth-plugin` (state, nonce, PKCE verifier) is not a reserved key and still goes to the store.
 
 > **`store: 'cache'` shares a blast radius.** Sessions live in the same cache as your application
 > data, so a `cache.clear()` from anywhere logs everybody out. Keys are namespaced (`session:` by
@@ -258,7 +284,7 @@ its own new id and is not refused); on the cookie strategy the last response's c
 any payload. A request that throws saves nothing and keeps the old id. A session that never chooses
 keeps the `maxAge` cookie. `clear()` forgets the choice, so the next sign-in on that session starts
 again from `maxAge`. With `rememberMaxAge` set, sign-out markers live that long (one store row per
-sign-out or regeneration), so a sign-out still reaches every request on a remembered session.
+sign-out, two per regeneration), so a sign-out still reaches every request on a remembered session.
 
 ```typescript
 import { SessionPlugin, getSession } from '@setu-ts/session-plugin';
@@ -318,7 +344,9 @@ tenant is refused. No middleware can precede the handler's own write, so this is
 than fixed.
 
 When either the session or the request carries no tenant, nothing is compared, so an application
-without tenancy is inert. `false` restores the previous behaviour (no seal, no compare).
+without tenancy is inert. A cookie whose session is gone has no binding to compare either: a
+sign-out with a cookie that a `regenerate()` replaced ends the renewed session whatever the
+request's tenant. `false` restores the previous behaviour (no seal, no compare).
 
 ```typescript
 SessionPlugin({ secret, tenantBinding: true }); // default: seal the tenant on commit
@@ -690,4 +718,5 @@ MIT
 
 A cache-backed session inherits `CacheStoreUnavailableError` from Redis cache operations. With
 `errorHandler`, an outage answers 503 with value-free cache detail; the original driver failure
-stays in `cause`. Cookie-only sessions are unchanged.
+stays in `cause`. A connection failure in your own `ISessionStore` answers `503` when it was refused
+and `504` when the call may have been applied. Cookie-only sessions are unchanged.

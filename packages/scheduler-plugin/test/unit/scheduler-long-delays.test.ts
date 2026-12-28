@@ -163,7 +163,7 @@ describe('scheduler honours long waits', () => {
         expect(runtime.getPendingTimerCount()).toBe(0);
         await runtime.advanceTo(elapsed);
         // Cancellation settles the executor and releases its handler mutex.
-        expect(releases).toHaveBeenCalledWith('scheduler:job:cancel-backoff', expect.any(String));
+        expect(releases).toHaveBeenCalledWith('scheduler:run:cancel-backoff', expect.any(String));
         await runtime.advanceTo(100 * DAY_MS);
         expect(attempts).toEqual([1]);
         expect(runtime.getPendingTimerCount()).toBe(0);

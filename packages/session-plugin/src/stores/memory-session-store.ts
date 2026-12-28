@@ -7,6 +7,7 @@
  *
  * @module
  */
+import { optionChecks } from '@setu-ts/common';
 import type { ISessionStore, SessionData, TimerHandle } from '@setu-ts/common';
 
 /** Default interval between expiry sweeps. */
@@ -57,11 +58,19 @@ export class MemorySessionStore implements ISessionStore {
    * @param deps - Injected clock and timer functions
    */
   constructor(deps: MemorySessionStoreDeps) {
-    this.#deps = deps;
+    const checks = optionChecks('session-plugin');
+    const options = checks.required.object('deps', deps);
+    const sweepIntervalMs =
+      checks.timerMs('sweepIntervalMs', options.sweepIntervalMs) ?? DEFAULT_SWEEP_MS;
+    this.#deps = {
+      now: checks.required.func('now', options.now).bind(options),
+      setInterval: checks.required.func('setInterval', options.setInterval).bind(options),
+      clearInterval: checks.required.func('clearInterval', options.clearInterval).bind(options),
+    };
     // Expired entries are dropped lazily on read as well; the sweep exists so
     // that sessions nobody ever revisits do not accumulate for the process's
     // lifetime.
-    this.#timer = deps.setInterval(() => this.sweep(), deps.sweepIntervalMs ?? DEFAULT_SWEEP_MS);
+    this.#timer = this.#deps.setInterval(() => this.sweep(), sweepIntervalMs);
   }
 
   /** How many entries are currently held, expired ones included. */

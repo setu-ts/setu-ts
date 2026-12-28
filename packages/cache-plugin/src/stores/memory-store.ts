@@ -10,6 +10,7 @@ import type { TimerHandle } from '@setu-ts/common';
 import { CacheClosedError } from '../errors.ts';
 import type { Expiring } from '../utils/expiry-heap.ts';
 import { ExpiryHeap } from '../utils/expiry-heap.ts';
+import { checks, requiredText } from '../utils/option-checks.ts';
 import { classifyTtl } from '../utils/ttl.ts';
 import type { CacheStore } from './cache-store.ts';
 
@@ -55,7 +56,7 @@ export interface MemoryStoreTimers {
 
 /** What a {@linkcode MemoryStore} is built from. */
 export interface MemoryStoreOptions {
-  /** Maximum entry count (default 1000). */
+  /** Maximum entry count (default 1000); `Infinity` for none. */
   maxSize?: number | undefined;
   /**
    * Size limit in bytes (default 67,108,864, which is 64 MiB); `Infinity` for none.
@@ -70,6 +71,19 @@ export interface MemoryStoreOptions {
    * @since 0.15.0
    */
   timers?: MemoryStoreTimers | undefined;
+}
+
+/**
+ * Resolves and checks `maxSize`.
+ *
+ * @param value - The configured limit
+ * @returns The limit in entries
+ * @throws {TypeError} When it is no number
+ * @throws {RangeError} When it is neither a whole number from 1 nor `Infinity`
+ */
+export function resolveMaxSize(value: number | undefined): number {
+  const range = { min: 1, integer: true, infinity: true };
+  return checks.number('options.maxSize', value, range) ?? DEFAULT_MAX_SIZE;
 }
 
 /**
@@ -123,10 +137,16 @@ export class MemoryStore implements CacheStore {
    * @param prefix - Key prefix (accepted for interface parity; intentionally
    *   unused since each instance owns its own Map).
    * @param options - Limits, clock and timers
-   * @throws {RangeError} When `maxBytes` is neither a whole number from 1 nor `Infinity`
+   * @throws {TypeError} When `prefix` is no text, or an option has the wrong type
+   * @throws {RangeError} When `maxSize` or `maxBytes` is neither a whole number from 1 nor
+   *   `Infinity`
    */
-  constructor(_prefix: string, options?: MemoryStoreOptions) {
-    this.#maxSize = options?.maxSize ?? DEFAULT_MAX_SIZE;
+  constructor(prefix: string, options?: MemoryStoreOptions) {
+    requiredText('prefix', prefix);
+    checks.object('options', options);
+    checks.func('options.clock', options?.clock);
+    checks.object('options.timers', options?.timers);
+    this.#maxSize = resolveMaxSize(options?.maxSize);
     this.#maxBytes = resolveMaxBytes(options?.maxBytes);
     this.#clock = options?.clock ?? (() => performance.now());
     this.#timers = options?.timers;

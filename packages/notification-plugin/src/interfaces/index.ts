@@ -368,7 +368,7 @@ export interface FcmProviderOptions {
   /**
    * Overrides how access tokens are acquired — e.g. from a GCP metadata server
    * instead of a locally held key. When set, the three credential fields above
-   * are unused.
+   * are unused, though a `clientEmail` you pass must still be non-empty text.
    */
   tokenSource?: FcmTokenSource;
   http?: INotificationHttp;

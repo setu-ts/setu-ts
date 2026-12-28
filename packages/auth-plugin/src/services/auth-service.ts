@@ -17,6 +17,7 @@ import type { AuthEventSource } from '../events/auth-events.ts';
 import { AuthCheckError } from '../utils/auth-check.ts';
 import { isUnavailable } from '../errors.ts';
 import { checkedPrincipal } from '../utils/principal.ts';
+import { callStore } from '../utils/store-fault.ts';
 
 /** The application callback behind a built-in strategy, as an error names it. */
 const CALLBACKS: ReadonlyMap<string, string> = new Map([
@@ -150,6 +151,12 @@ export class AuthService implements IAuthService {
    * here as well would double every password sign-in.
    * @param request - Optional request for application tenant-scoped lookup
    * @throws {InvalidPrincipalError} When `local.verify` answers with an unusable user
+   * @throws A recognised outage of `local.verify`: `BackendUnavailableError` (503) when it
+   *   is known that nothing was sent, such as a refused connection;
+   *   `BackendOutcomeUnknownError` (504) for any other lost connection or timeout, because
+   *   the call may have been applied — the original error is the `cause`. An error
+   *   that carries its own HTTP status, and one that is not recognised, is rethrown
+   *   unchanged. No `sign-in-failed` event is emitted for a thrown error
    */
   async verifyCredentials(
     credentials: {
@@ -159,7 +166,9 @@ export class AuthService implements IAuthService {
     /** Request for application tenant-scoped lookup. @since 0.13.0 */ request?: IRequest,
   ): Promise<IPrincipal | null> {
     const principal = checkedPrincipal(
-      await this.localStrategy.verify(credentials.identifier, credentials.secret, request),
+      await callStore('auth-plugin: local.verify', () =>
+        this.localStrategy.verify(credentials.identifier, credentials.secret, request),
+      ),
       'local.verify',
     );
     // Success reports nothing here (see above): `signIn` reports it.
@@ -171,7 +180,8 @@ export class AuthService implements IAuthService {
     // `userId`: the server knows no identity independently of the submission.
     // An unconfigured `local` always refuses, and a configuration is not a
     // failed attempt, so that case reports nothing. A callback that threw
-    // never reaches here: its error propagates unchanged from the `await`.
+    // never reaches here: its error, classified by `callStore`, leaves the
+    // method at the `await`.
     // The emission is detached (the source owns the delivery), so the route
     // answers at once however slow the listeners are.
     if (this.localStrategy.configured && this.events !== undefined) {

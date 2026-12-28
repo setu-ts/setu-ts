@@ -19,7 +19,7 @@ function deferred() {
 class GatedReleaseLock extends MemoryLock {
   gate: Promise<void> | null = null;
   override async release(key: string, token: string): Promise<void> {
-    if (key.endsWith(':once') && this.gate !== null) await this.gate;
+    if (key.startsWith('scheduler:once:') && this.gate !== null) await this.gate;
     return super.release(key, token);
   }
 }
@@ -28,7 +28,7 @@ class GatedReleaseLock extends MemoryLock {
 class GatedAcquireLock extends MemoryLock {
   gate: Promise<void> | null = null;
   override async acquire(key: string, ttlMs: number): Promise<string | null> {
-    if (key.endsWith(':once') && this.gate !== null) await this.gate;
+    if (key.startsWith('scheduler:once:') && this.gate !== null) await this.gate;
     return super.acquire(key, ttlMs);
   }
 }
@@ -232,7 +232,9 @@ describe('resume re-claim races (M113m audit round 4)', () => {
     gate.resolve();
     await Promise.all([first, second]);
     await runtime.advanceTo(runtime.now() + 1_000);
-    expect(acquires.mock.calls.filter(([key]) => key.endsWith(':once'))).toHaveLength(1);
+    expect(acquires.mock.calls.filter(([key]) => key.startsWith('scheduler:once:'))).toHaveLength(
+      1,
+    );
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
@@ -266,7 +268,7 @@ describe('resume re-claim races (M113m audit round 4)', () => {
     expect(handler).not.toHaveBeenCalled();
     expect(runtime.getPendingTimerCount()).toBe(0);
     lock.gate = null;
-    expect(await lock.acquire('scheduler:job:job:once', 1_000)).not.toBeNull();
+    expect(await lock.acquire('scheduler:once:job', 1_000)).not.toBeNull();
   });
 
   it('G2: a job resumed after reconnecting is stopped by the next disconnect', async () => {

@@ -7,6 +7,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { describeValueKind } from '@setu-ts/common';
 import {
   defaultRateLimitKey,
   rateLimitMiddleware,
@@ -353,7 +354,9 @@ describe('rateLimitMiddleware', () => {
     it('rejects a negative, fractional, or over-ceiling max', () => {
       for (const max of [-1, 1.5, 1_000_000_000_000_000, Number.MAX_SAFE_INTEGER]) {
         expect(() => rateLimitMiddleware({ windowMs: 60000, max })).toThrow(
-          new RangeError('rateLimitMiddleware: max must be an integer from 0 to 999999999999999'),
+          new RangeError(
+            'rateLimitMiddleware: max must be an integer from 0 to 999999999999999; received a number',
+          ),
         );
       }
     });
@@ -370,9 +373,18 @@ describe('rateLimitMiddleware', () => {
     });
 
     it('rejects a non-positive or non-integer windowMs without echoing the value', () => {
-      const message =
-        'rateLimitMiddleware: windowMs must be a positive integer number of milliseconds';
-      for (const windowMs of [1500.5, 0.5, 1e20, Number.NaN, Number.POSITIVE_INFINITY, -1, 0]) {
+      // A number outside the rule shows only its kind, never its digits;
+      // `NaN`'s kind is itself.
+      const refused: readonly (readonly [number, string])[] = [
+        [1500.5, 'a number'],
+        [0.5, 'a number'],
+        [1e20, 'a number'],
+        [Number.NaN, 'NaN'],
+        [Number.POSITIVE_INFINITY, 'a number'],
+        [-1, 'a number'],
+        [0, 'a number'],
+      ];
+      for (const [windowMs, kind] of refused) {
         let caught: unknown;
         try {
           rateLimitMiddleware({ windowMs, max: 1 });
@@ -380,8 +392,12 @@ describe('rateLimitMiddleware', () => {
           caught = error;
         }
         expect(caught, String(windowMs)).toBeInstanceOf(RangeError);
-        expect((caught as Error).message, String(windowMs)).toBe(message);
-        expect((caught as Error).message, String(windowMs)).not.toContain(String(windowMs));
+        expect((caught as Error).message, String(windowMs)).toBe(
+          `rateLimitMiddleware: windowMs must be a positive integer number of milliseconds; received ${kind}`,
+        );
+        if (kind !== 'NaN') {
+          expect((caught as Error).message, String(windowMs)).not.toContain(String(windowMs));
+        }
       }
     });
 
@@ -435,6 +451,83 @@ describe('rateLimitMiddleware', () => {
       expect(() =>
         rateLimitMiddleware({ windowMs: 60000, max: 1, keyGenerator: (ctx) => ctx.id }),
       ).not.toThrow();
+    });
+  });
+
+  describe('build-time option kinds', () => {
+    // Every wrong kind is refused when the middleware is built, and the refusal
+    // names the kind. Only `undefined` means "left out"; `null` is refused.
+    it.each([
+      ['standardHeaders', null],
+      ['standardHeaders', 'true'],
+      ['standardHeaders', {}],
+      ['standardHeaders', [true]],
+      ['standardHeaders', Promise.resolve(true)],
+      ['message', null],
+      ['message', 429],
+      ['message', {}],
+      ['message', ['slow down']],
+      ['message', Promise.resolve('slow down')],
+      ['keyGenerator', null],
+      ['keyGenerator', 'k'],
+      ['keyGenerator', 42],
+      ['keyGenerator', {}],
+      ['keyGenerator', [() => 'k']],
+      ['keyGenerator', Promise.resolve(() => 'k')],
+    ])('refuses %s set to %j, naming the kind', (option, value) => {
+      let caught: unknown;
+      try {
+        rateLimitMiddleware({ windowMs: 60_000, max: 1, [option]: value } as never);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, `${option}: ${String(value)}`).toBeInstanceOf(TypeError);
+      const message = (caught as Error).message;
+      expect(message, `${option}: ${String(value)}`).toContain(`'${option}' must be`);
+      expect(message, `${option}: ${String(value)}`).toContain(
+        `received ${describeValueKind(value)}`,
+      );
+    });
+
+    it('keeps the working values working and drives a limiter through requests', async () => {
+      const runtime = createFakeRuntime();
+      // Left out, and left out explicitly.
+      expect(() => rateLimitMiddleware({ windowMs: 60_000, max: 1 })).not.toThrow();
+      expect(() =>
+        rateLimitMiddleware({
+          windowMs: 60_000,
+          max: 1,
+          standardHeaders: undefined,
+          message: undefined,
+          keyGenerator: undefined,
+        } as never),
+      ).not.toThrow();
+      // `false`, an empty message, an async keyGenerator.
+      const quiet = rateLimitMiddleware({ windowMs: 60_000, max: 1, standardHeaders: false });
+      const silent = rateLimitMiddleware({ windowMs: 60_000, max: 1, message: '' });
+      const keyed = rateLimitMiddleware({
+        windowMs: 60_000,
+        max: 10,
+        keyGenerator: async () => await Promise.resolve('user-1'),
+      });
+      // Drive them: the async-keyed limiter passes and writes the header
+      // fields, the quiet one omits them, and the empty message still spends
+      // its budget into a 429.
+      const keyedRequest = createContext(runtime, { ip: '1.2.3.4' });
+      await keyed(keyedRequest.ctx, () => Promise.resolve());
+      expect(keyedRequest.captured.status).toBe(200);
+      expect(keyedRequest.captured.headers.get('RateLimit')).toContain('r=9');
+
+      const quietRequest = createContext(runtime, { ip: '2.2.2.2' });
+      await quiet(quietRequest.ctx, () => Promise.resolve());
+      expect(quietRequest.captured.status).toBe(200);
+      expect(quietRequest.captured.headers.get('RateLimit')).toBeNull();
+
+      await silent(createContext(runtime, { ip: '3.3.3.3' }).ctx, () => Promise.resolve());
+      const spent = createContext(runtime, { ip: '3.3.3.3' });
+      await silent(spent.ctx, () => Promise.resolve());
+      expect(spent.captured.status).toBe(429);
+      expect(spent.captured.body).not.toMatchObject({ detail: 'Rate limit exceeded' });
     });
   });
 

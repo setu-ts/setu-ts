@@ -21,6 +21,8 @@ type Handler = (ctx: IRequestContext, run: number) => unknown;
 type Middleware = Parameters<IPluginContext['middleware']['add']>[0];
 
 const URL_ = 'http://localhost/page';
+/** The fixed start of the wall clock the cache reads; only `advance` moves it on. */
+const CLOCK_START = 1_700_000_000_000;
 const stops: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const stop of stops.splice(0)) await stop();
@@ -60,8 +62,7 @@ async function serve(
           ctx.services.register(CAPABILITIES.LOGGER, logger as never);
           // The wall clock the cache reads, which a test can move.
           const runtime: IRuntimeServices = ctx.runtime;
-          const now = runtime.now.bind(runtime);
-          vi.spyOn(runtime, 'now').mockImplementation(() => now() + clock);
+          vi.spyOn(runtime, 'now').mockImplementation(() => CLOCK_START + clock);
         },
       },
       CachePlugin(options.plugin),

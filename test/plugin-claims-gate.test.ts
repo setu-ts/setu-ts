@@ -339,8 +339,8 @@ describe('CLI page-segment claim table', () => {
     const openapi = await readFile('packages/openapi-plugin/src/plugin/openapi-plugin.ts', 'utf8');
     const graphql = await readFile('packages/graphql-plugin/src/plugin/graphql-plugin.ts', 'utf8');
     const mcp = await readFile('packages/mcp-plugin/src/options.ts', 'utf8');
-    const reactRouter = await readFile(
-      'packages/react-router-plugin/src/plugin/react-router-plugin.ts',
+    const staticAssets = await readFile(
+      'packages/react-router-plugin/src/assets/static-assets.ts',
       'utf8',
     );
     const manifest = await readFile(
@@ -352,12 +352,16 @@ describe('CLI page-segment claim table', () => {
     const derived: Record<string, readonly string[]> = {
       'health-plugin': ['health', 'live', 'ready'].map((key) =>
         firstSegment(
-          defaultPath(health, new RegExp(`^\\s*${key}: '([^']+)'`, 'm'), 'health-plugin.ts'),
+          defaultPath(
+            health,
+            new RegExp(`^\\s*${key}:\\s[^:]*\\? '([^']+)'`, 'm'),
+            'health-plugin.ts',
+          ),
         ),
       ),
       'metrics-plugin': [
         firstSegment(
-          defaultPath(metrics, /options\?\.endpoint \?\? '([^']+)'/, 'metrics-plugin.ts'),
+          defaultPath(metrics, /config\?\.endpoint\) \?\? '([^']+)'/, 'metrics-plugin.ts'),
         ),
       ],
       'openapi-plugin': [
@@ -365,7 +369,7 @@ describe('CLI page-segment claim table', () => {
         firstSegment(defaultPath(openapi, /specEndpoint = '([^']+)'/, 'openapi-plugin.ts')),
       ],
       'graphql-plugin': [
-        firstSegment(defaultPath(graphql, /options\.path \?\? '([^']+)'/, 'graphql-plugin.ts')),
+        firstSegment(defaultPath(graphql, /path: endpoint = '([^']+)'/, 'graphql-plugin.ts')),
       ],
       'mcp-plugin': [
         firstSegment(
@@ -374,11 +378,7 @@ describe('CLI page-segment claim table', () => {
       ],
       'react-router-plugin': [
         firstSegment(
-          defaultPath(
-            reactRouter,
-            /DEFAULT_ASSET_URL_PREFIX = '([^']+)'/,
-            'react-router-plugin.ts',
-          ),
+          defaultPath(staticAssets, /'assetUrlPrefix', value\) \?\? '([^']+)'/, 'static-assets.ts'),
         ),
         firstSegment(defaultPath(manifest, /manifestPath \|\| '([^']+)'/, 'page-route-matcher.ts')),
         firstSegment(

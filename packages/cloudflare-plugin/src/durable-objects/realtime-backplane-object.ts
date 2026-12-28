@@ -6,6 +6,7 @@
  * @since 0.2.0
  */
 
+import { optionChecks } from '@setu-ts/common';
 import type { IDurableObjectState, IDurableObjectWebSocket } from './do-facades.ts';
 import type { DurableObjectWebSocketHost } from './do-websocket-host.ts';
 import { createDefaultDurableObjectWebSocketHost } from './do-websocket-host.ts';
@@ -84,8 +85,11 @@ export class RealtimeBackplaneObjectCore {
    * @param options - Optional seams; the defaults are the deployment path
    */
   constructor(state: IDurableObjectState, options: RealtimeBackplaneObjectCoreOptions = {}) {
+    const checks = optionChecks('cloudflare-plugin');
+    const config = checks.required.object('options', options);
     this.#state = state;
-    this.#host = options.createPair ?? createDefaultDurableObjectWebSocketHost();
+    this.#host =
+      checks.object('createPair', config.createPair) ?? createDefaultDurableObjectWebSocketHost();
   }
 
   /**

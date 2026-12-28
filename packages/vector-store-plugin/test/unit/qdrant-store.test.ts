@@ -515,6 +515,12 @@ describe('qdrant filter translation', () => {
       "unsupported filter operator 'contains'",
     );
   });
+
+  it('names the kind of a refused operator', () => {
+    expect(() => translate({ field: 'tag', op: Promise.resolve(), value: 'x' } as never)).toThrow(
+      "qdrant: unsupported filter operator 'a promise'",
+    );
+  });
 });
 
 describe('QdrantVectorStore.isHealthy', () => {

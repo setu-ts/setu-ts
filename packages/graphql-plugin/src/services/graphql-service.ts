@@ -4,6 +4,8 @@
  * @module
  */
 
+import { callbackAnswers } from '@setu-ts/common/checks';
+import { checks, count, validationRules } from '../interfaces/option-checks.ts';
 import type {
   GraphqlExecutionOutcome,
   GraphqlExecutionResult,
@@ -19,18 +21,54 @@ import type {
 import type { GraphqlLogger } from '../interfaces/options.ts';
 import type { GraphqlRuntime, GraphqlSchemaLike } from '../interfaces/graphql-runtime.ts';
 import type { DefaultGraphqlContext, GraphqlContextInput } from '../interfaces/options.ts';
+import { parsePostBody } from '../http/request-parser.ts';
+import type { ParseError } from '../http/request-parser.ts';
 import { DocumentCache } from '../execution/document-cache.ts';
 import { executeGraphql, toInternalError } from '../execution/executor.ts';
 import { subscribeGraphql } from '../execution/subscribe.ts';
-import { maskErrors } from '../security/mask-errors.ts';
+import { formatMaskedErrors, maskErrors } from '../security/mask-errors.ts';
 import { createDepthLimitRule } from '../security/depth-limit.ts';
 import { createMaxNodesRule } from '../security/max-nodes.ts';
+
+type GraphqlServiceRequest = Omit<
+  GraphqlRequestParams,
+  'variables' | 'operationName' | 'extensions'
+> & {
+  operationName?: string | null;
+  variables?: Record<string, unknown> | null;
+  extensions?: Record<string, unknown> | null;
+};
+
+function parseRequest(
+  input: GraphqlServiceRequest,
+): GraphqlRequestParams | { error: GraphqlExecutionOutcome } {
+  try {
+    return parsePostBody(input);
+  } catch (error) {
+    const { message, code } = error as ParseError;
+    return { error: { status: 400, result: { errors: [{ message, extensions: { code } }] } } };
+  }
+}
 
 /** Options {@linkcode maskStream} forwards to {@linkcode maskErrors}. */
 interface MaskOptions {
   maskInternalErrors: boolean;
-  formatError?: (error: unknown) => unknown;
+  formatError?: ((error: unknown) => unknown | Promise<unknown>) | undefined;
+  formatAnswers: ReturnType<typeof callbackAnswers>;
   logger?: GraphqlLogger;
+}
+
+async function maskAndFormat(
+  result: Parameters<typeof maskErrors>[0],
+  options: Parameters<typeof maskStream>[1],
+): Promise<GraphqlExecutionResult> {
+  // Apply formatError after masking both internal and exposed errors.
+  const masked = maskErrors(result, options);
+  return (
+    options.formatError === undefined
+      ? masked
+      : await formatMaskedErrors(masked, options.formatError, options.formatAnswers, options.logger)
+  ) as GraphqlExecutionResult;
 }
 
 /**
@@ -138,8 +176,8 @@ function maskStream(
       }
     }
   };
-  // An application `formatError` (or a logger) that throws while a payload is
-  // masked ends the stream with a generic error on the wire; the operator is
+  // A failure while a payload is masked (a failing `formatError` is handled in
+  // `formatMaskedErrors`) ends the stream with a generic error on the wire; the operator is
   // told why, once.
   const reportFormatFailure = (error: unknown): void => {
     try {
@@ -165,13 +203,13 @@ function maskStream(
       if (released) return finished;
       let payload: GraphqlExecutionResult;
       try {
-        payload = maskErrors({ errors: [toInternalError(e)] }, options) as GraphqlExecutionResult;
+        payload = await maskAndFormat({ errors: [toInternalError(e)] }, options);
       } catch (formatFailure) {
         reportFormatFailure(formatFailure);
         throw formatFailure;
       } finally {
-        // Released even when masking itself throws (an application
-        // `formatError` or a logger that throws): the source must not leak.
+        // Released even when masking itself throws (a logger that throws): the
+        // source must not leak.
         await releaseQuietly();
       }
       // A consumer `return()` that arrived while the release was in flight
@@ -187,7 +225,9 @@ function maskStream(
       return finished;
     }
     try {
-      return { done: false, value: maskErrors(step.value, options) as GraphqlExecutionResult };
+      const value = await maskAndFormat(step.value, options);
+      // A consumer `return()` during an awaited `formatError` ends the stream.
+      return released ? finished : { done: false, value };
     } catch (error) {
       // Masking threw: the stream cannot continue, so release the source
       // before the failure reaches the consumer.
@@ -217,6 +257,93 @@ function maskStream(
   return masked;
 }
 
+/** Configuration for constructing a GraphQL service.
+ * @since 0.15.0
+ */
+export interface GraphqlServiceOptions {
+  /** Endpoint path. @since 0.15.0 */
+  endpoint: string;
+  /** Number of cached documents. Zero disables caching. @since 0.15.0 */
+  documentCacheSize: number;
+  /** Additional GraphQL validation rules. @since 0.15.0 */
+  validationRules?: unknown[];
+  /** Maximum field depth. Zero disables the limit. @since 0.15.0 */
+  maxDepth: number;
+  /**
+   * Field budget; `0` or omitted disables the rule. Optional rather than
+   * required because the plugin option it mirrors defaults to off, so a
+   * caller constructing this service directly should not have to opt out.
+   */
+  maxNodes?: number;
+  /**
+   * Lexical-token budget applied by the parser; `0` disables it. Optional
+   * for the same reason as `maxNodes` — the plugin option it mirrors has a
+   * default, and a caller constructing this service directly should not
+   * have to restate it.
+   */
+  maxTokens?: number;
+  /**
+   * Maximum nesting of `{` and `[`, checked before parse; `0` disables it.
+   * Optional for the same reason as `maxNodes`.
+   */
+  maxNestingDepth?: number;
+  /** Enables schema introspection. @since 0.15.0 */
+  introspection: boolean;
+  /** Masks internal errors. @since 0.15.0 */
+  maskInternalErrors: boolean;
+  /** Formats masked and exposed errors. @since 0.15.0 */
+  formatError?: (error: unknown) => unknown | Promise<unknown>;
+  /** Builds the resolver context. @since 0.15.0 */
+  buildContext?: (input: GraphqlContextInput) => unknown | Promise<unknown>;
+  /** Root resolver data. @since 0.15.0 */
+  rootValue?: unknown;
+  /**
+   * Sink for masked internal errors, formatter failures and failed subscription releases.
+   * Supplied by the plugin as an adapter over `IPluginContext.logger` (the
+   * error under an `error` key), or over `runtime.reportError` when no
+   * logger is registered; `IRequestContext` carries no logger, so this is the
+   * only path by which a masked error reaches an operator. It receives the
+   * raw thrown value: do not pass `IPluginContext.logger` itself.
+   */
+  logger?: GraphqlLogger;
+  /** Plugin-level registry (for WS subscription context). */
+  serviceRegistry: IServiceRegistry;
+}
+
+type ServiceValues = Omit<GraphqlServiceOptions, 'logger' | 'serviceRegistry'>;
+/** Validates service options before registration.
+ * @since 0.15.0
+ */
+export function readGraphqlServiceOptions(
+  options: ServiceValues,
+  endpointName = 'endpoint',
+  owner: object = options,
+): ServiceValues {
+  const endpoint = checks.required.path(endpointName, options.endpoint);
+  const documentCacheSize = checks.required.number('documentCacheSize', options.documentCacheSize, {
+    min: 0,
+    max: Number.MAX_SAFE_INTEGER,
+    integer: true,
+  });
+  const rules = validationRules(options.validationRules);
+  const formatError = checks.func('formatError', options.formatError);
+  const buildContext = checks.func('buildContext', options.buildContext);
+  return {
+    endpoint,
+    documentCacheSize,
+    maxDepth: count('maxDepth', options.maxDepth, NaN),
+    maxNodes: count('maxNodes', options.maxNodes, 0),
+    maxTokens: count('maxTokens', options.maxTokens, 15_000),
+    maxNestingDepth: count('maxNestingDepth', options.maxNestingDepth, 200),
+    introspection: checks.required.boolean('introspection', options.introspection),
+    maskInternalErrors: checks.required.boolean('maskInternalErrors', options.maskInternalErrors),
+    ...(rules === undefined ? {} : { validationRules: rules }),
+    ...(formatError === undefined ? {} : { formatError: formatError.bind(owner) }),
+    ...(buildContext === undefined ? {} : { buildContext: buildContext.bind(owner) }),
+    rootValue: options.rootValue,
+  };
+}
+
 /**
  * GraphQL service implementation.
  */
@@ -233,130 +360,32 @@ export class GraphqlService implements IGraphqlService {
   #maxNestingDepth: number;
   #introspection: boolean;
   #maskInternalErrors: boolean;
-  #formatError: (error: unknown) => unknown;
+  #formatError: ((error: unknown) => unknown | Promise<unknown>) | undefined;
+  readonly #formatAnswers = callbackAnswers('graphql-plugin', 'formatError');
+  readonly #contextAnswers = callbackAnswers('graphql-plugin', 'buildContext');
   #buildContext: ((input: GraphqlContextInput) => unknown | Promise<unknown>) | null;
   #rootValue?: unknown;
   #logger: GraphqlLogger | undefined;
   /** Plugin-level service registry for building context on the WS path. */
   #serviceRegistry: IServiceRegistry;
 
-  constructor(
-    runtime: GraphqlRuntime,
-    schema: GraphqlSchemaLike,
-    options: {
-      endpoint: string;
-      documentCacheSize: number;
-      validationRules?: unknown[];
-      maxDepth: number;
-      /**
-       * Field budget; `0` or omitted disables the rule. Optional rather than
-       * required because the plugin option it mirrors defaults to off, so a
-       * caller constructing this service directly should not have to opt out.
-       */
-      maxNodes?: number;
-      /**
-       * Lexical-token budget applied by the parser; `0` disables it. Optional
-       * for the same reason as `maxNodes` — the plugin option it mirrors has a
-       * default, and a caller constructing this service directly should not
-       * have to restate it.
-       */
-      maxTokens?: number;
-      /**
-       * Maximum nesting of `{` and `[`, checked before parse; `0` disables it.
-       * Optional for the same reason as `maxNodes`.
-       */
-      maxNestingDepth?: number;
-      introspection: boolean;
-      maskInternalErrors: boolean;
-      formatError?: (error: unknown) => unknown;
-      buildContext?: (input: GraphqlContextInput) => unknown | Promise<unknown>;
-      rootValue?: unknown;
-      /**
-       * Sink for masked internal errors, failed subscription releases and subscription payloads `formatError` could not format.
-       * Supplied by the plugin as an adapter over `IPluginContext.logger` (the
-       * error under an `error` key), or over `runtime.reportError` when no
-       * logger is registered; `IRequestContext` carries no logger, so this is the
-       * only path by which a masked error reaches an operator. It receives the
-       * raw thrown value: do not pass `IPluginContext.logger` itself.
-       */
-      logger?: GraphqlLogger;
-      /** Plugin-level registry (for WS subscription context). */
-      serviceRegistry: IServiceRegistry;
-    },
-  ) {
+  constructor(runtime: GraphqlRuntime, schema: GraphqlSchemaLike, options: GraphqlServiceOptions) {
     this.#runtime = runtime;
     this.#schema = schema;
-    this.#endpoint = options.endpoint;
-    this.#documentCache = new DocumentCache(options.documentCacheSize);
-    this.#customValidationRules = options.validationRules;
-    // Validated here for the same reason as `maxNodes` below: BOTH documented
-    // entry points are guarded even though the plugin factory passes
-    // `maxDepth ?? 10`. `NaN` is again the value that matters — every
-    // comparison against it is `false`, so `depth > NaN` never reports and the
-    // depth limit is silently INERT while reading as configured. `Infinity`
-    // and a negative or fractional value cannot bound anything either, and
-    // `Number(env.GRAPHQL_MAX_DEPTH)` of an unset variable is exactly `NaN`.
-    // `0` disables the rule deliberately and is accepted.
-    if (!Number.isSafeInteger(options.maxDepth) || options.maxDepth < 0) {
-      throw new Error(
-        `GraphqlService: maxDepth must be a non-negative integer, received ` +
-          `${String(options.maxDepth)}. Use 0 to disable the depth limit.`,
-      );
-    }
-    this.#maxDepth = options.maxDepth;
-    // Validated here rather than in the plugin factory so BOTH documented
-    // entry points are guarded: `GraphqlService` is barrel-exported and an
-    // application may construct it directly. `NaN` is the input that matters —
-    // every comparison against it is `false`, so `count > NaN` never reports and
-    // the breadth limit is silently INERT while reading as configured. That is
-    // what `Number(env.GRAPHQL_MAX_NODES)` yields for an unset or misspelled
-    // variable, so it is a plausible value rather than a hypothetical one.
-    // `0` disables the rule deliberately and is accepted.
-    if (
-      options.maxNodes !== undefined &&
-      (!Number.isSafeInteger(options.maxNodes) || options.maxNodes < 0)
-    ) {
-      throw new Error(
-        `GraphqlService: maxNodes must be a non-negative integer, received ` +
-          `${String(options.maxNodes)}. Use 0 (or omit it) to disable the ` +
-          `breadth limit.`,
-      );
-    }
-    this.#maxNodes = options.maxNodes ?? 0;
-    // Validated here for the same reason as `maxNodes`: BOTH documented entry
-    // points are guarded. `NaN` is again the value that matters — the parser's
-    // token count is compared against it, and a non-number cannot bound
-    // anything, so the limit would be silently INERT while reading as
-    // configured. `0` disables the limit deliberately and is accepted.
-    if (
-      options.maxTokens !== undefined &&
-      (!Number.isSafeInteger(options.maxTokens) || options.maxTokens < 0)
-    ) {
-      throw new Error(
-        `GraphqlService: maxTokens must be a non-negative integer, received ${String(options.maxTokens)}. Use 0 to disable the token limit.`,
-      );
-    }
-    this.#maxTokens = options.maxTokens ?? 15_000;
-    // Validated here for the same reason as `maxTokens`: BOTH documented entry
-    // points are guarded. `NaN` is again the value that matters — every
-    // comparison against it is `false`, so the limit would be silently INERT
-    // while reading as configured. `0` disables the limit deliberately and is
-    // accepted.
-    if (
-      options.maxNestingDepth !== undefined &&
-      (!Number.isSafeInteger(options.maxNestingDepth) || options.maxNestingDepth < 0)
-    ) {
-      throw new Error(
-        `GraphqlService: maxNestingDepth must be a non-negative integer, received ${String(options.maxNestingDepth)}. Use 0 to disable the nesting limit.`,
-      );
-    }
-    this.#maxNestingDepth = options.maxNestingDepth ?? 200;
-    this.#introspection = options.introspection;
-    this.#maskInternalErrors = options.maskInternalErrors;
-    // formatError is only used when masking errors; default to identity when not masking
-    this.#formatError = options.formatError ?? ((e: unknown) => e);
-    this.#buildContext = options.buildContext ?? null;
-    this.#rootValue = options.rootValue;
+    options = checks.required.object('options', options);
+    const values = readGraphqlServiceOptions(options);
+    this.#endpoint = values.endpoint;
+    this.#documentCache = new DocumentCache(values.documentCacheSize);
+    this.#customValidationRules = values.validationRules;
+    this.#maxDepth = values.maxDepth;
+    this.#maxNodes = values.maxNodes ?? 0;
+    this.#maxTokens = values.maxTokens ?? 15_000;
+    this.#maxNestingDepth = values.maxNestingDepth ?? 200;
+    this.#introspection = values.introspection;
+    this.#maskInternalErrors = values.maskInternalErrors;
+    this.#formatError = values.formatError;
+    this.#buildContext = values.buildContext ?? null;
+    this.#rootValue = values.rootValue;
     this.#logger = options.logger;
     this.#serviceRegistry = options.serviceRegistry;
 
@@ -403,15 +432,19 @@ export class GraphqlService implements IGraphqlService {
   }
 
   async execute(
-    params: GraphqlRequestParams,
+    input: GraphqlServiceRequest,
     requestContext?: IRequestContext,
     method?: 'GET' | 'POST',
   ): Promise<GraphqlExecutionOutcome> {
+    const params = parseRequest(input);
+    if ('error' in params) return params.error;
     // Build context
     let contextValue: unknown;
     const opContext: GraphqlOperationContext = requestContext ? { requestContext } : {};
     if (this.#buildContext !== null) {
-      contextValue = await this.#buildContext(this.#buildContextValue(opContext));
+      contextValue = this.#contextAnswers.sync(
+        await this.#buildContext(this.#buildContextValue(opContext)),
+      );
     } else {
       const ctxInput = this.#buildContextValue(opContext);
       // The HTTP path: `requestContext` present, `connection` absent. Members
@@ -434,10 +467,7 @@ export class GraphqlService implements IGraphqlService {
       contextValue = defaultContext;
     }
 
-    // An explicit method wins, normalized to fail closed like the derived one
-    // (a JavaScript caller can pass `'get'`, `'HEAD'` or `''`); otherwise it is
-    // derived from the request, so an app route forwarding a GET cannot run a
-    // mutation.
+    // An explicit method wins. Only POST can run a mutation.
     const operationMethod =
       method === undefined ? operationMethodOf(requestContext) : method === 'POST' ? 'POST' : 'GET';
 
@@ -460,9 +490,10 @@ export class GraphqlService implements IGraphqlService {
     const maskErrorsOptions = {
       maskInternalErrors: this.#maskInternalErrors,
       formatError: this.#formatError,
+      formatAnswers: this.#formatAnswers,
       ...(this.#logger && { logger: this.#logger }),
     };
-    const masked = maskErrors(outcome.result, maskErrorsOptions);
+    const masked = await maskAndFormat(outcome.result, maskErrorsOptions);
 
     return {
       status: outcome.status,
@@ -471,14 +502,18 @@ export class GraphqlService implements IGraphqlService {
   }
 
   async subscribe(
-    params: GraphqlRequestParams,
+    input: GraphqlServiceRequest,
     context?: GraphqlOperationContext,
   ): Promise<GraphqlSubscriptionOutcome> {
+    const params = parseRequest(input);
+    if ('error' in params) return { kind: 'error', ...params.error };
     // Build context
     let contextValue: unknown;
     const opContext = context ?? {};
     if (this.#buildContext !== null) {
-      contextValue = await this.#buildContext(this.#buildContextValue(opContext));
+      contextValue = this.#contextAnswers.sync(
+        await this.#buildContext(this.#buildContextValue(opContext)),
+      );
     } else {
       const ctxInput = this.#buildContextValue(opContext);
       // The WS path (X6-6): `requestContext` is NOT synthesized from the
@@ -538,15 +573,16 @@ export class GraphqlService implements IGraphqlService {
     const maskErrorsOptions = {
       maskInternalErrors: this.#maskInternalErrors,
       formatError: this.#formatError,
+      formatAnswers: this.#formatAnswers,
       ...(this.#logger && { logger: this.#logger }),
     };
 
     if (outcome.kind === 'error') {
-      const masked = maskErrors(outcome.result, maskErrorsOptions);
+      const masked = await maskAndFormat(outcome.result, maskErrorsOptions);
       return { kind: 'error', status: outcome.status, result: masked as GraphqlExecutionResult };
     }
     if (outcome.kind === 'single') {
-      const masked = maskErrors(outcome.result, maskErrorsOptions);
+      const masked = await maskAndFormat(outcome.result, maskErrorsOptions);
       return { kind: 'single', status: outcome.status, result: masked as GraphqlExecutionResult };
     }
 

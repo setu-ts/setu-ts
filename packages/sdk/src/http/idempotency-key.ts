@@ -8,6 +8,8 @@
  *
  * @module
  */
+
+import { callbackAnswers, optionChecks } from '@setu-ts/common/checks';
 import { drawHexBytes } from './random-hex.ts';
 
 /**
@@ -54,7 +56,7 @@ export interface ClientIdempotencyOptions {
    * Mints a key. Default: 32 hex characters from 16 `crypto.getRandomValues`
    * bytes. Its OUTPUT is validated on every call like a caller's key.
    */
-  readonly generateKey?: () => string;
+  readonly generateKey?: () => string | Promise<string>;
 }
 
 /** The resolved client-level idempotency configuration. */
@@ -64,7 +66,7 @@ export interface ResolvedClientIdempotencyOptions {
   /** The header the key is sent under. */
   readonly header: string;
   /** The key minter. */
-  readonly generateKey: () => string;
+  readonly generateKey: () => string | Promise<string>;
 }
 
 /**
@@ -141,7 +143,9 @@ function assertKeyGenerationAvailable(): void {
 export function resolveClientIdempotencyOptions(
   options: ClientIdempotencyOptions,
 ): ResolvedClientIdempotencyOptions {
-  const methods = options.methods ?? DEFAULT_IDEMPOTENCY_METHODS;
+  const checks = optionChecks('sdk');
+  options = checks.required.object('idempotency', options);
+  const methods = options.methods === undefined ? DEFAULT_IDEMPOTENCY_METHODS : options.methods;
   if (!Array.isArray(methods) || methods.length < 1 || methods.length > 16) {
     throw new RangeError('idempotency.methods must be 1 to 16 HTTP tokens');
   }
@@ -152,14 +156,16 @@ export function resolveClientIdempotencyOptions(
     }
     upper.add(method.toUpperCase());
   }
-  const header = options.header ?? IDEMPOTENCY_KEY_HEADER;
+  const header = options.header === undefined ? IDEMPOTENCY_KEY_HEADER : options.header;
   if (!validateIdempotencyHeaderName(header)) {
     throw new RangeError('idempotency.header must be an HTTP token');
   }
-  const generateKey = options.generateKey ?? generateIdempotencyKey;
-  if (typeof generateKey !== 'function') {
-    throw new TypeError('idempotency.generateKey must be a function');
-  }
-  if (options.generateKey === undefined) assertKeyGenerationAvailable();
+  const generate = checks.func('idempotency.generateKey', options.generateKey);
+  if (generate === undefined) assertKeyGenerationAvailable();
+  const answers = callbackAnswers('sdk', 'idempotency.generateKey');
+  const generateKey =
+    generate === undefined
+      ? generateIdempotencyKey
+      : async () => answers.text(await generate.call(options));
   return { methods: upper, header, generateKey };
 }

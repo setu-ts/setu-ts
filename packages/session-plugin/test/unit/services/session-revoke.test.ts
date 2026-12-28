@@ -176,9 +176,13 @@ describe('revocation markers', () => {
     store.calls.length = 0;
     expect(await service.commit(c.ctx, s)).toBe('written');
     expect(store.rows.get(`successor:${id}`)).toEqual({ __setu_marker: 'successor', next: s.id });
-    expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded' });
-    // After the pre-check: the link, then the marker.
-    expect(store.calls.slice(1, 3)).toEqual([`write:successor:${id}`, `write:superseded:${id}`]);
+    expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded', next: s.id });
+    // After the three reads: the link, then the marker, read before it is replaced.
+    expect(store.calls.slice(3, 6)).toEqual([
+      `write:successor:${id}`,
+      `read:superseded:${id}`,
+      `write:superseded:${id}`,
+    ]);
   });
 
   it('a failed link write still marks and deletes the old id, then rethrows', async () => {
@@ -191,7 +195,7 @@ describe('revocation markers', () => {
     store.failing = { step: 'write', key: (k) => k.startsWith('successor:') };
     await expect(service.commit(c.ctx, s)).rejects.toThrow('write failed');
     expect(store.rows.has(id)).toBe(false);
-    expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded' });
+    expect(store.rows.get(`superseded:${id}`)).toEqual({ __setu_marker: 'superseded', next: s.id });
     expect(store.rows.has(s.id)).toBe(false);
   });
 
@@ -256,7 +260,7 @@ describe('revocation markers', () => {
     expect(store.rows.has('other')).toBe(true);
   });
 
-  it('a sign-out follows the whole chain of regenerations', async () => {
+  it('a sign-out follows the links of several regenerations', async () => {
     const store = new ScriptedStore();
     const { service } = await makeService(store);
     const { cookie, id } = await signedIn(service);
@@ -341,7 +345,8 @@ describe('revocation markers', () => {
     store.failing = undefined;
     inflightSession.set('cart', 1);
     expect(await service.commit(inflight.ctx, inflightSession)).toBe('refused');
-    expect(store.rows.has(id)).toBe(false);
+    // The failed delete overwrote the row, so it holds no session.
+    expect(await store.read(id)).toEqual({ __setu_marker: 'revoked' });
   });
 
   it('writes no marker and deletes nothing for a new, cookie-held or never-written id', async () => {
@@ -378,12 +383,46 @@ describe('revocation markers', () => {
     expect(await service.commit(c.ctx, s)).toBe('written');
     expect(store.calls).toEqual([
       `read:revoked:${id}`,
+      `read:${id}`,
+      `read:successor:${id}`,
       `write:successor:${id}`,
+      `read:superseded:${id}`,
       `write:superseded:${id}`,
       `destroy:${id}`,
       `write:${s.id}`,
+      `read:successor:${id}`,
       `read:revoked:${id}`,
+      `read:${id}`,
     ]);
+  });
+
+  it('a regenerating commit after a sign-out of the renewed session writes no row', async () => {
+    const store = new ScriptedStore();
+    const { service } = await makeService(store);
+    const { cookie, id } = await signedIn(service);
+    const c = makeContext({ headers: { cookie } });
+    const s = await service.load(c.ctx);
+    const link = (next: string) => ({ __setu_marker: 'successor', next });
+    store.rows.delete(id);
+    store.rows.set(`successor:${id}`, link('second'));
+    store.rows.set('successor:second', link('third'));
+    store.rows.set('revoked:third', { __setu_marker: 'revoked' });
+    store.calls.length = 0;
+    s.regenerate();
+    expect(await service.commit(c.ctx, s)).toBe('refused');
+    expect(store.calls).not.toContain(`write:${s.id}`);
+  });
+
+  it('a regenerating commit is refused when the links form a loop', async () => {
+    const store = new ScriptedStore();
+    const { service } = await makeService(store);
+    const { cookie, id } = await signedIn(service);
+    const c = makeContext({ headers: { cookie } });
+    const s = await service.load(c.ctx);
+    store.rows.set(`successor:${id}`, { __setu_marker: 'successor', next: 'second' });
+    store.rows.set('successor:second', { __setu_marker: 'successor', next: 'second' });
+    s.regenerate();
+    expect(await service.commit(c.ctx, s)).toBe('refused');
   });
 
   it('revokeSuperseded writes a superseded marker for a store-held source only', async () => {
@@ -456,7 +495,7 @@ describe('the commit fence', () => {
     store.calls.length = 0;
     s.regenerate();
     expect(await service.commit(c.ctx, s)).toBe('refused');
-    expect(store.calls).toEqual([`read:revoked:${id}`]);
+    expect(store.calls).toEqual([`read:revoked:${id}`, `read:${id}`]);
   });
 
   it('logs one debug line on refusal, carrying no id', async () => {

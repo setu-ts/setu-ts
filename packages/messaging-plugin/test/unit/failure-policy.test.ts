@@ -10,7 +10,7 @@ import {
 import type { ResolvedConsumerRetry } from '../../src/brokers/consumer-retry.ts';
 import { IntegrationEventRejectedError } from '../../src/index.ts';
 
-const policy = (isRetryable?: (error: unknown) => boolean): ResolvedConsumerRetry => ({
+const policy = (isRetryable?: ResolvedConsumerRetry['isRetryable']): ResolvedConsumerRetry => ({
   retry: true,
   maxAttempts: 3,
   delaysMs: [10, 20],
@@ -28,26 +28,47 @@ describe('isFinalFailure', () => {
     detail: 'invalid',
   });
 
-  it.each<[string, unknown, ((error: unknown) => boolean) | undefined, boolean]>([
+  it.each<[string, unknown, ResolvedConsumerRetry['isRetryable'], boolean]>([
     ['a body that cannot be read', new UnreadableMessageError(new Error('x')), () => true, true],
     ['an event its contract refuses', rejected, () => true, true],
     ['an error nobody classifies', new Error('x'), undefined, false],
     ['one the application calls final', new Error('x'), () => false, true],
     ['one it calls retryable', new Error('x'), () => true, false],
-    ['a classifier that answers nothing', new Error('x'), (() => undefined) as never, false],
+    ['one it calls final later', new Error('x'), () => Promise.resolve(false), true],
+    ['one it calls retryable later', new Error('x'), () => Promise.resolve(true), false],
     ['a value that cannot be inspected', revoked.proxy, () => false, true],
-  ])('%s', (_label, error, isRetryable, final) => {
+  ])('%s', async (_label, error, isRetryable, final) => {
     const report = vi.fn();
-    expect(isFinalFailure(error, policy(isRetryable), report)).toBe(final);
+    expect(await isFinalFailure(error, policy(isRetryable), report)).toBe(final);
     expect(report).not.toHaveBeenCalled();
   });
 
-  it('counts the failure as retryable when the classifier throws, and reports that', () => {
+  it.each<[string, () => unknown]>([
+    ['nothing', () => undefined],
+    ['text', () => 'false'],
+    ['zero', () => 0],
+    ['nothing, later', () => Promise.resolve()],
+  ])('counts an answer of %s as retryable, and reports it once', async (_label, isRetryable) => {
+    const report = vi.fn();
+    const odd = policy(isRetryable as never);
+    expect(await isFinalFailure(new Error('x'), odd, report)).toBe(false);
+    expect(await isFinalFailure(new Error('x'), odd, report)).toBe(false);
+    expect(report).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('true or false'));
+  });
+
+  it('counts the failure as retryable when the classifier rejects, and reports that', async () => {
+    const report = vi.fn();
+    const broken = policy(() => Promise.reject(new Error('classifier')));
+    expect(await isFinalFailure(new Error('x'), broken, report)).toBe(false);
+    expect(report).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('classifier'));
+  });
+
+  it('counts the failure as retryable when the classifier throws, and reports that', async () => {
     const report = vi.fn();
     const broken = policy(() => {
       throw new Error('classifier');
     });
-    expect(isFinalFailure(new Error('x'), broken, report)).toBe(false);
+    expect(await isFinalFailure(new Error('x'), broken, report)).toBe(false);
     expect(report).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('classifier'));
   });
 });

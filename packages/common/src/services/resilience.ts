@@ -228,8 +228,8 @@ export interface RetryPolicy {
    */
   readonly maxDelay?: number;
   /**
-   * Decides whether a failed attempt is retried at all; a `false` answer
-   * ends the sequence and propagates the error. Defaults to retrying
+   * Decides whether a failed attempt is retried. A boolean or a promise of a
+   * boolean is accepted. Only `true` repeats the call. Defaults to retrying
    * everything except an aborted call and an error carrying a 4xx status
    * other than 408, 425 and 429. The `common` retry hint is read first — a
    * hinted 503 is not retried and a hinted 404 is — then a numeric
@@ -237,7 +237,7 @@ export interface RetryPolicy {
    *
    * @since 0.14.0
    */
-  readonly retryOn?: (error: unknown) => boolean;
+  readonly retryOn?: (error: unknown) => boolean | Promise<boolean>;
 }
 
 /**
@@ -245,7 +245,7 @@ export interface RetryPolicy {
  *
  * Both bounds take `Infinity` as "no limit". Any other value outside the
  * range below is refused with a `RangeError` at `wrap()` or `policy()`, and at plugin
- * registration for the plugin's `defaultBulkhead`.
+ * construction for the plugin's `defaultBulkhead`.
  *
  * @since 0.1.0
  */

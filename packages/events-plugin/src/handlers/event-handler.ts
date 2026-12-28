@@ -4,6 +4,9 @@
  * @module
  */
 import type { IDomainEvent, IEventBus, Unsubscribe } from '@setu-ts/common';
+import { optionChecks } from '@setu-ts/common';
+
+const checks = optionChecks('events-plugin');
 
 /**
  * Class-based event handler interface.
@@ -13,6 +16,25 @@ import type { IDomainEvent, IEventBus, Unsubscribe } from '@setu-ts/common';
  */
 export interface IEventHandler<T = unknown> {
   handle(event: IDomainEvent<T>): void | Promise<void>;
+}
+
+/**
+ * Checks a handler instance. Its method is still looked up for each event.
+ *
+ * @param name - The option's name, for the message
+ * @param handler - The handler as given
+ * @returns The same handler
+ * @throws {TypeError} When it has no `handle` method
+ * @since 0.15.0
+ * @internal
+ */
+export function checkEventHandler<T>(name: string, handler: IEventHandler<T>): IEventHandler<T> {
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof handler !== 'function') {
+    checks.required.object(name, handler);
+  }
+  checks.required.func(`${name}.handle`, handler.handle);
+  return handler;
 }
 
 /**
@@ -31,5 +53,6 @@ export function subscribeHandler<T>(
   type: string,
   handler: IEventHandler<T>,
 ): Unsubscribe {
+  checkEventHandler('handler', handler);
   return bus.subscribe<T>(type, (event) => handler.handle(event as IDomainEvent<T>));
 }

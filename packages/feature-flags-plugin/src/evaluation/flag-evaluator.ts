@@ -50,6 +50,22 @@ export function bucket(flag: string, userId: string): number {
 }
 
 /**
+ * The definition of a flag that is the map's own property. A flag named like
+ * an inherited member (`constructor`, `toString`) is unknown unless it is
+ * defined.
+ *
+ * @param flags - The checked flag map
+ * @param flag - Flag name
+ * @returns The definition, or `undefined` when the map does not define the flag
+ */
+export function ownFlag(
+  flags: Readonly<Record<string, FlagDefinition>>,
+  flag: string,
+): FlagDefinition | undefined {
+  return Object.hasOwn(flags, flag) ? flags[flag] : undefined;
+}
+
+/**
  * Evaluates whether a flag is enabled for the given context.
  *
  * Precedence:

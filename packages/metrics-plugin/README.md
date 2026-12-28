@@ -50,7 +50,10 @@ signups.inc(1);
 
 ## Instruments
 
-`counter`, `gauge`, `histogram`, and `summary`, all over a shared base.
+`counter`, `gauge`, `histogram`, and `summary`, all over a shared base. A recorded value is a finite
+number; a counter value is at least `0`. Bucket boundaries are finite numbers of at least `0`, or
+`Infinity`. Quantiles are from `0` to `1`. `maxSamples` is a whole number of at least `1`. `help` is
+any text.
 
 ## HTTP collectors
 
@@ -82,9 +85,7 @@ them, such as `@google-cloud/bigtable` 6. Exporting with 1.x loaded is refused a
 error naming the package. When npm refuses to add or upgrade this plugin in a project that already
 has such a library, run `npm install @opentelemetry/api@~1.10.0` first.
 
-OTLP omits non-finite points. A non-finite observation that leaves a counter total or histogram
-aggregate non-finite keeps that series out of later OTLP exports. A gauge can reappear after a
-finite update.
+OTLP omits non-finite points.
 
 Metric registration reserves the OpenMetrics family and the counter's `_total` sample name in every
 exposition format. Rename a metric if either name collides.

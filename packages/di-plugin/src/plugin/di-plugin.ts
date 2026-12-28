@@ -15,10 +15,17 @@ import type {
   IRuntimeServices,
   ServiceScope,
 } from '@setu-ts/common';
-import { CAPABILITIES, describeError, PLUGIN_PRIORITY, resolveProbeTiming } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  describeError,
+  optionChecks,
+  PLUGIN_PRIORITY,
+  resolveProbeTiming,
+} from '@setu-ts/common';
 
 import { DiContainer } from '../container/container.ts';
 import { tokenName } from '../container/errors.ts';
+import { readScope } from '../container/registration.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -44,6 +51,8 @@ export interface DiPluginOptions {
   readonly autoRegister?: boolean;
 }
 
+const checks = optionChecks('di-plugin');
+
 /** Default lifecycle scope when none is configured. */
 const DEFAULT_SCOPE: ServiceScope = 'singleton';
 
@@ -68,13 +77,15 @@ const PLUGIN_NAME = 'di-plugin';
  * @param options - Plugin configuration
  *
  * @returns The plugin instance
+ * @throws {TypeError} When an option has the wrong type
  * @throws {Error} During bootstrap for invalid dependency graphs; on close for disposal failures
  *
  * @since 0.1.0
  */
 export function DiPlugin(options?: DiPluginOptions): IPlugin {
-  const defaultScope = options?.defaultScope ?? DEFAULT_SCOPE;
-  const autoRegister = options?.autoRegister ?? true;
+  checks.object('options', options);
+  const defaultScope = readScope('defaultScope', options?.defaultScope) ?? DEFAULT_SCOPE;
+  const autoRegister = checks.boolean('autoRegister', options?.autoRegister) ?? true;
 
   return {
     name: PLUGIN_NAME,

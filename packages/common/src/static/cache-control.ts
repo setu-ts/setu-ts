@@ -4,6 +4,10 @@
  * @module
  */
 
+import { callbackAnswers, optionChecks } from '../checks.ts';
+
+const checks = optionChecks('common');
+
 /**
  * Heuristic pattern to detect content-hashed filenames (e.g.,
  * `index-a1b2c3d4.js`, `entry.client-A9acsx54.js`).
@@ -80,8 +84,11 @@ export function resolveCacheControl(requestPath: string, options: CacheControlOp
     return cacheControl;
   }
 
-  if (typeof cacheControl === 'function') {
-    return cacheControl(requestPath);
+  const callback = checks.func('cacheControl', cacheControl);
+  if (callback !== undefined) {
+    const answers = callbackAnswers('common', 'cacheControl');
+    const answer: unknown = answers.sync(callback(requestPath));
+    return typeof answer === 'string' ? answer : answers.text(answer);
   }
 
   // Default: immutable for hashed assets, mutable otherwise

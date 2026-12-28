@@ -221,3 +221,17 @@ describe('isInProcessFormData', () => {
     expect(isInProcessFormData(contentType)).toBe(expected);
   });
 });
+
+it('requires release to be a boolean and onEnd to be a function', () => {
+  expect(() => boundedBodyStream(null, { release: 1 as unknown as boolean })).toThrow(/'release'/);
+  expect(() => boundedBodyStream(null, { onEnd: 'no' as unknown as () => void })).toThrow(
+    /'onEnd'/,
+  );
+});
+
+it('rejects the read when the end callback rejects', async () => {
+  const error = new Error('end callback failed');
+  const stream = boundedBodyStream(null, { onEnd: () => Promise.reject(error) });
+  await expect(stream.getReader().read()).rejects.toBe(error);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});

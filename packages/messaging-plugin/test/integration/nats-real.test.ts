@@ -123,6 +123,40 @@ describe('M119a REAL NATS delivery bounds', { skip: natsUrl === undefined }, () 
     }
   });
 
+  it.each(['before', 'after'] as const)(
+    'a handler receives a reply during disconnect(), its inbox opened %s that began',
+    async (opened) => {
+      const f = await fixture();
+      try {
+        const { broker } = await f.boot();
+        const other = await f.boot();
+        const [price, orders] = [`${f.scope}.price`, `${f.scope}.orders`];
+        await other.broker.respond(price, () => 7);
+        const ask = () => broker.request(price, {}, { timeoutMs: 4000 });
+        if (opened === 'before') expect(await ask()).toBe(7);
+        const started = Promise.withResolvers<void>();
+        const gate = Promise.withResolvers<void>();
+        const outcomes: unknown[] = [];
+        await broker.subscribe(orders, async () => {
+          started.resolve();
+          await gate.promise;
+          outcomes.push(await ask().catch((error: Error) => error.message));
+        });
+        await other.broker.publish(orders, {});
+        await started.promise;
+        const disconnected = broker.disconnect();
+        gate.resolve();
+        await disconnected;
+        expect(outcomes).toEqual([7]);
+        const names = (await f.jsm.consumers.list(f.streamName).next()).map(({ name }) => name);
+        expect(names.filter((name) => name.startsWith('rr_2einbox_2e'))).toEqual([]);
+      } finally {
+        await f.close();
+      }
+    },
+    20000,
+  );
+
   it('recreates a deleted running inbox and removes it on app.stop()', async () => {
     const f = await fixture();
     try {
@@ -157,6 +191,43 @@ describe('M119a REAL NATS delivery bounds', { skip: natsUrl === undefined }, () 
       await f.close();
     }
   }, 40000);
+
+  it('a group receives again after its consumer was deleted, each message once', async () => {
+    const f = await fixture();
+    const topic = `${f.scope}.orders`;
+    const received: number[] = [];
+    try {
+      const receivers = [await f.boot(), await f.boot()];
+      for (const { broker } of receivers) {
+        await broker.subscribe<{ n: number }>(topic, ({ n }) => void received.push(n), {
+          queue: 'workers',
+        });
+      }
+      const { broker } = await f.boot();
+      await broker.publish(topic, { n: 0 });
+      await waitFor(() => received.length === 1, 'the first message');
+      const [consumer] = await f.jsm.consumers.list(f.streamName).next();
+      await f.jsm.consumers.delete(f.streamName, consumer!.name);
+      // What is published before the consumer exists again may be missed.
+      let next = 1;
+      const end = Date.now() + 10_000;
+      while (received.length < 2 && Date.now() < end) {
+        await broker.publish(topic, { n: next++ });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const from = next;
+      for (; next < from + 20; next++) await broker.publish(topic, { n: next });
+      const late = (): number[] => received.filter((n) => n >= from);
+      // The receivers may finish out of order, so the last one is not enough.
+      await waitFor(() => late().length >= 20, 'every message after the recovery');
+      expect(late().toSorted((a, b) => a - b)).toEqual(
+        Array.from({ length: 20 }, (_, index) => from + index),
+      );
+      expect(new Set(received).size).toBe(received.length);
+    } finally {
+      await f.close();
+    }
+  });
 
   it('adds an inactive threshold to a pre-created leaked durable', async () => {
     const f = await fixture();

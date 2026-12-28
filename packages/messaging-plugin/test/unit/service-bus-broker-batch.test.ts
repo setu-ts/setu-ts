@@ -188,7 +188,7 @@ describe('ServiceBusBroker.subscribeBatch', () => {
     const { transport, batches } = serviceBusTransport();
     const broker = new ServiceBusBroker(runtime, new JsonSerializer(), {
       client: transport,
-      consumerRetry: { maxAttempts: 10, isRetryable: () => false },
+      consumerRetry: { maxAttempts: 10, isRetryable: () => Promise.resolve(false) },
     });
     await broker.connect();
     const only = batchMsg({ n: 1 }, { deliveryCount: 0 });

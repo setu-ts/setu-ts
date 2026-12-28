@@ -15,7 +15,7 @@ import type { DeadlineOptions } from '@setu-ts/common';
 import {
   BackendOutcomeUnknownError,
   BackendUnavailableError,
-  deadlineRangeError,
+  optionChecks,
   toBackendFault,
   withDeadline,
 } from '@setu-ts/common';
@@ -52,6 +52,10 @@ export class StorageDeadlineError extends Error {
   override readonly name = 'StorageDeadlineError';
 }
 
+const requestTimeoutChecks = optionChecks('storage-plugin', {
+  error: (message) => new RangeError(message),
+});
+
 /**
  * Resolves and checks a provider's `requestTimeoutMs`.
  *
@@ -60,10 +64,10 @@ export class StorageDeadlineError extends Error {
  * @throws {RangeError} When the value is not a finite number in the timer range
  */
 export function resolveRequestTimeout(value: number | undefined): number {
-  const timeoutMs = value ?? DEFAULT_STORAGE_REQUEST_TIMEOUT_MS;
-  const refusal = deadlineRangeError('requestTimeoutMs', timeoutMs);
-  if (refusal !== null) throw refusal;
-  return timeoutMs;
+  return (
+    requestTimeoutChecks.number('requestTimeoutMs', value, { min: 0, max: 2_147_483_647 }) ??
+    DEFAULT_STORAGE_REQUEST_TIMEOUT_MS
+  );
 }
 
 /**

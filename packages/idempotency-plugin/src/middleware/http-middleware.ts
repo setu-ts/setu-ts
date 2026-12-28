@@ -56,8 +56,9 @@ async function extractKey(
 ): Promise<KeyExtraction> {
   const source = resolved.key;
   if (typeof source === 'function') {
-    const value = await source(ctx);
-    return value === undefined ? { state: 'missing' } : { state: 'value', value };
+    const value: unknown = await source(ctx);
+    if (value === undefined) return { state: 'missing' };
+    return typeof value === 'string' ? { state: 'value', value } : { state: 'invalid' };
   }
   if ('header' in source) {
     const value = ctx.request.headers.get(source.header);

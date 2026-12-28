@@ -15,6 +15,7 @@
 import { publishIdProblem } from '@setu-ts/common';
 
 import type { OutboxOptions, OutboxStoreEntry } from '../interfaces/index.ts';
+import { checks } from '../options.ts';
 import { MAX_CLAIM_LEASE_MS, MAX_CLOCK_SKEW_MS } from './record-codec.ts';
 
 /** The largest delay a runtime timer accepts. */
@@ -111,8 +112,9 @@ function resolveStores(options: OutboxOptions): ResolvedOutboxOptions['stores'] 
  * @throws {TypeError} When the store form or `background` is malformed
  */
 export function resolveOutboxOptions(options: OutboxOptions): ResolvedOutboxOptions {
-  const relay = options.relay ?? {};
-  const health = options.health ?? {};
+  checks.required.object('outbox', options);
+  const relay = checks.object('outbox.relay', options.relay) ?? {};
+  const health = checks.object('outbox.health', options.health) ?? {};
   if (options.background !== undefined && typeof options.background !== 'function') {
     throw new TypeError('outbox: background must be a function');
   }

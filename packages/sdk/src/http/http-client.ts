@@ -8,6 +8,9 @@
  * @internal
  */
 
+import { callbackAnswers } from '@setu-ts/common/checks';
+import { checks, endpoint, readHeaders, requestChecks, suppliedFetch } from './client-checks.ts';
+import { createDefaultClientTiming } from './timing.ts';
 import type {
   ClientOptions,
   ClientRequest,
@@ -67,22 +70,6 @@ function isEventStreamMediaType(contentType: string): boolean {
 }
 
 /**
- * Merges `init` into `target`, skipping undefined entries of a plain object
- * (a `HeadersInit` object may carry them at run time from JavaScript callers).
- */
-function mergeHeaders(target: Headers, init: HeadersInit): void {
-  if (init instanceof Headers) {
-    for (const [k, v] of init.entries()) target.set(k, v);
-  } else if (Array.isArray(init)) {
-    for (const [k, v] of init) target.set(k, v);
-  } else {
-    for (const [k, v] of Object.entries(init)) {
-      if (v !== undefined) target.set(k, v);
-    }
-  }
-}
-
-/**
  * Reads and parses a JSON response body.
  *
  * @returns The parsed value, or `undefined` for an empty body
@@ -97,6 +84,22 @@ async function readJsonBody<T>(response: Response): Promise<T | undefined> {
     // The server executed; a keyed non-safe method must not repeat it.
     throw markExecuted(new Error('Failed to parse JSON response body.'));
   }
+}
+
+/** Serializes the primitive representations accepted for query values. */
+function queryValue(value: unknown): string {
+  if (
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint' ||
+    value instanceof Date
+  ) {
+    return String(value);
+  }
+  throw new TypeError(
+    'ClientRequest.query entries must be strings, numbers, booleans, bigints or dates.',
+  );
 }
 
 /**
@@ -140,17 +143,7 @@ interface OriginLimiter {
   acquire: (signal?: AbortSignal) => Promise<void>;
 }
 
-/**
- * `ClientOptions` after `createClient()` has resolved every default.
- *
- * `timing` is REQUIRED here. It is optional on the public `ClientOptions` and
- * defaulted by `createClient()`, and the constructor previously bridged that gap
- * with `options.timing!` — a non-null assertion that made
- * `new HttpClient({ baseUrl, retry })` throw
- * `TypeError: Cannot read properties of undefined (reading 'sleep')` from inside
- * the retry loop instead of failing at the boundary. Naming the resolved shape
- * moves the guarantee into the type system.
- *
+/** HTTP client options with an explicitly supplied timing seam.
  * @internal
  */
 export type ResolvedClientOptions = ClientOptions & { readonly timing: IClientTiming };
@@ -161,7 +154,7 @@ export type ResolvedClientOptions = ClientOptions & { readonly timing: IClientTi
  * @internal
  */
 export class HttpClient implements IHttpClient {
-  #baseUrl: string;
+  #baseUrl: URL;
   #defaultHeaders: HeadersInit | undefined;
   /**
    * The fetch used for every request. When none is injected, this is a wrapper
@@ -180,35 +173,54 @@ export class HttpClient implements IHttpClient {
   #circuitBreaker: CircuitBreakerPolicy | undefined;
   #maxRequests: number | undefined;
   #windowMs: number | undefined;
-  #requestInterceptors: ((ctx: ClientRequestContext) => void | Promise<void>)[];
-  #responseInterceptors: ((
+  #requestInterceptors: readonly ((ctx: ClientRequestContext) => void | Promise<void>)[];
+  #responseInterceptors: readonly ((
     response: ClientResponse<unknown>,
     request: ClientRequestContext,
   ) => ClientResponse<unknown> | Promise<ClientResponse<unknown>>)[];
+  readonly #requestAnswers = callbackAnswers('sdk', 'requestInterceptors');
+  readonly #responseAnswers = callbackAnswers('sdk', 'responseInterceptors');
   #idempotency: ResolvedClientIdempotencyOptions | undefined;
 
   #breakers = new Map<string, OriginBreaker>();
   #limiters = new Map<string, OriginLimiter>();
 
-  constructor(options: ResolvedClientOptions) {
-    this.#baseUrl = options.baseUrl;
-    this.#defaultHeaders = options.headers;
-    this.#fetch = options.fetch ?? createDefaultFetch();
-    this.#timing = options.timing;
+  constructor(options: ClientOptions) {
+    options = checks.required.object('options', options);
+    this.#baseUrl = endpoint('baseUrl', options.baseUrl, ['http:', 'https:']).url;
+    this.#defaultHeaders = readHeaders(options.headers);
+    this.#fetch = suppliedFetch(options.fetch) ?? createDefaultFetch();
+    this.#timing = options.timing ?? createDefaultClientTiming();
     if (options.retry !== undefined) this.#retry = validateRetryPolicy(options.retry);
-    // Any falsy value (`null`, `false`, `0`, `''` from JavaScript or
-    // configuration) means no breaker, as it did before.
-    if (options.circuitBreaker) {
-      this.#circuitBreaker = snapshotBreakerPolicy(options.circuitBreaker);
+    const breaker: unknown = options.circuitBreaker;
+    if (
+      breaker !== undefined &&
+      breaker !== null &&
+      breaker !== false &&
+      breaker !== 0 &&
+      breaker !== ''
+    ) {
+      if (typeof breaker !== 'object' || Array.isArray(breaker)) {
+        throw new TypeError("sdk: 'circuitBreaker' must be a breaker policy or a disabled value.");
+      }
+      this.#circuitBreaker = snapshotBreakerPolicy(breaker as CircuitBreakerPolicy);
     }
-    this.#maxRequests = options.rateLimit?.maxRequests;
-    this.#windowMs = options.rateLimit?.windowMs;
-    this.#requestInterceptors = options.requestInterceptors ?? [];
-    this.#responseInterceptors = options.responseInterceptors ?? [];
+    const rateLimit = checks.object('rateLimit', options.rateLimit);
+    if (rateLimit !== undefined) {
+      this.#maxRequests = checks.required.number('rateLimit.maxRequests', rateLimit.maxRequests, {
+        min: 1,
+        integer: true,
+      });
+      this.#windowMs = checks.required.timerMs('rateLimit.windowMs', rateLimit.windowMs);
+    }
+    this.#requestInterceptors =
+      checks.functionList('requestInterceptors', options.requestInterceptors) ?? [];
+    this.#responseInterceptors =
+      checks.functionList('responseInterceptors', options.responseInterceptors) ?? [];
     if (options.idempotency !== undefined) {
       this.#idempotency = resolveClientIdempotencyOptions(options.idempotency);
       // A static default would key every request identically (M109b D20).
-      if (new Headers(options.headers).has(this.#idempotency.header)) {
+      if (new Headers(this.#defaultHeaders).has(this.#idempotency.header)) {
         throw new Error(
           `ClientOptions.headers must not set '${this.#idempotency.header}' while ` +
             'ClientOptions.idempotency is configured',
@@ -225,29 +237,57 @@ export class HttpClient implements IHttpClient {
     // absolute URL (`https://elsewhere/x`, or scheme-relative `//elsewhere/x`)
     // would leave `baseUrl`'s origin entirely — which is what makes the
     // per-origin breaker and rate limiter meaningful in the first place.
-    if (req.path.startsWith('/')) {
+    const path = req.path;
+    if (typeof path !== 'string') {
+      // The text says nothing about the value, as in every request refusal.
+      throw new TypeError('ClientRequest.path must be a string.');
+    }
+    const method = requestChecks.required.text('method', req.method);
+    if (!validateIdempotencyHeaderName(method)) {
+      throw new TypeError('ClientRequest.method must be an HTTP token.');
+    }
+    const binaryResponse = requestChecks.boolean('binaryResponse', req.binaryResponse);
+    if (path.startsWith('/')) {
       throw new Error('ClientRequest.path must be relative (no leading slash).');
     }
-    if (ABSOLUTE_URL.test(req.path)) {
-      throw new Error(`ClientRequest.path must be relative, received absolute URL: ${req.path}`);
+    if (ABSOLUTE_URL.test(path)) {
+      throw new Error('ClientRequest.path must be relative (no absolute URL).');
     }
-    const url = new URL(req.path, this.#baseUrl);
+    const originRule =
+      "ClientRequest.path must resolve to the base URL's origin without credentials.";
+    let url: URL;
+    try {
+      url = new URL(path, this.#baseUrl);
+    } catch {
+      throw new TypeError(originRule);
+    }
+    if (
+      url.protocol !== this.#baseUrl.protocol ||
+      url.hostname !== this.#baseUrl.hostname ||
+      url.port !== this.#baseUrl.port ||
+      url.username ||
+      url.password
+    ) {
+      throw new TypeError(originRule);
+    }
 
-    // Build query string.
-    if (req.query) {
-      for (const [key, value] of Object.entries(req.query)) {
-        if (value === undefined || value === null) continue;
-        if (Array.isArray(value)) {
-          for (const v of value) url.searchParams.append(key, String(v));
-        } else {
-          url.searchParams.set(key, String(value));
-        }
+    // Build the query string from the request values.
+    const query = req.query;
+    for (const [key, value] of Object.entries(query ?? {})) {
+      if (value === undefined || value === null) continue;
+      if (Array.isArray(value)) {
+        for (const entry of value) url.searchParams.append(key, queryValue(entry));
+      } else {
+        url.searchParams.set(key, queryValue(value));
       }
     }
 
     // Build headers: defaults → request-specific.
+    const requestHeaders = readHeaders(req.headers, true);
     const headers = new Headers(this.#defaultHeaders);
-    if (req.headers !== undefined) mergeHeaders(headers, req.headers);
+    if (requestHeaders !== undefined) {
+      for (const [key, value] of requestHeaders) headers.set(key, value);
+    }
 
     // Build request body.
     if (req.json !== undefined && req.multipart !== undefined) {
@@ -276,9 +316,7 @@ export class HttpClient implements IHttpClient {
       // Only the request's own headers may supply the key. A client default
       // under this name is never the key (it would key every request alike),
       // so it is removed for this request.
-      const requestHeaders = new Headers();
-      if (req.headers !== undefined) mergeHeaders(requestHeaders, req.headers);
-      const supplied = requestHeaders.get(requiredHeader);
+      const supplied = requestHeaders?.get(requiredHeader) ?? null;
       headers.delete(requiredHeader);
       keyed = true;
       if (req.idempotencyKey !== undefined) {
@@ -296,7 +334,7 @@ export class HttpClient implements IHttpClient {
         const generateKey = idempotency?.generateKey ?? generateIdempotencyKey;
         headers.set(
           requiredHeader,
-          validateIdempotencyKey(generateKey(), 'idempotency.generateKey()'),
+          validateIdempotencyKey(await generateKey(), 'idempotency.generateKey()'),
         );
       }
     } else if (req.idempotencyKey !== undefined) {
@@ -307,7 +345,7 @@ export class HttpClient implements IHttpClient {
         headerName,
         validateIdempotencyKey(req.idempotencyKey, 'ClientRequest.idempotencyKey'),
       );
-    } else if (idempotency !== undefined && idempotency.methods.has(req.method.toUpperCase())) {
+    } else if (idempotency !== undefined && idempotency.methods.has(method.toUpperCase())) {
       keyed = true;
       // A caller's own header is the key — a generated operation whose document
       // declares the header passes it this way — so nothing is generated.
@@ -318,7 +356,7 @@ export class HttpClient implements IHttpClient {
         setIdempotencyHeader(
           headers,
           idempotency.header,
-          validateIdempotencyKey(idempotency.generateKey(), 'idempotency.generateKey()'),
+          validateIdempotencyKey(await idempotency.generateKey(), 'idempotency.generateKey()'),
         );
       }
     }
@@ -326,7 +364,7 @@ export class HttpClient implements IHttpClient {
     // Run request interceptors.
     const requestContext: ClientRequestContext = { url, headers };
     for (const interceptor of this.#requestInterceptors) {
-      await interceptor(requestContext);
+      this.#requestAnswers.sync(await interceptor(requestContext));
     }
     // Again after the interceptors: a `Content-Type` one of them sets would
     // reach the wire without the boundary the runtime writes for `FormData`.
@@ -366,7 +404,7 @@ export class HttpClient implements IHttpClient {
 
       // Fetch.
       const fetchInit: RequestInit = {
-        method: req.method,
+        method,
         headers,
       };
       if (body !== undefined) {
@@ -398,11 +436,11 @@ export class HttpClient implements IHttpClient {
 
       // Parse response body.
       let data: TResponse | undefined;
-      if (req.binaryResponse === true) {
+      if (binaryResponse === true) {
         const emptyBody =
           response.status === 204 ||
           response.status === 205 ||
-          req.method.toUpperCase() === 'HEAD' ||
+          method.toUpperCase() === 'HEAD' ||
           response.headers.get('Content-Length') === '0';
         if (!emptyBody) {
           const ct = response.headers.get('Content-Type');
@@ -438,10 +476,9 @@ export class HttpClient implements IHttpClient {
       let result: ClientResponse<TResponse> = clientResponse as ClientResponse<TResponse>;
       for (const interceptor of this.#responseInterceptors) {
         try {
-          result = (await interceptor(
-            result as ClientResponse<unknown>,
-            requestContext,
-          )) as ClientResponse<TResponse>;
+          result = this.#responseAnswers.sync(
+            await interceptor(result as ClientResponse<unknown>, requestContext),
+          ) as ClientResponse<TResponse>;
         } catch (error) {
           // The server executed; a keyed non-safe method must not repeat it.
           throw markExecuted(error);
@@ -461,7 +498,6 @@ export class HttpClient implements IHttpClient {
     // Wrap with retry (retry calls `inner`, which is the base execute).
     if (this.#retry) {
       const retry = this.#retry;
-      const method = req.method;
       const timing = this.#timing;
       const signal = req.signal;
       const base = inner;

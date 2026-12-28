@@ -50,6 +50,17 @@ class RecordingQueue implements IQueue {
     this.recurring.push({ name, options });
     return Promise.resolve();
   }
+  removeRecurring(id: string): Promise<boolean> {
+    this.removed.push(id);
+    return Promise.resolve(true);
+  }
+
+  readonly removed: string[] = [];
+  readonly schedules = [{ id: 'r', name: 'nightly', cron: '0 0 * * *', nextRunAt: new Date(0) }];
+  listRecurring(): Promise<readonly (typeof this.schedules)[number][]> {
+    return Promise.resolve(this.schedules);
+  }
+
   getJob(name: string, id: string): Promise<JobStateRecord | null> {
     this.jobReads.push({ name, id });
     return Promise.resolve(null);
@@ -217,6 +228,16 @@ describe('TracedQueue', () => {
 
       await expect(inner.processors.get('orders')?.(jobOf({}))).rejects.toThrow('handler exploded');
     });
+  });
+
+  it('passes schedule removal and listing through without tracing', async () => {
+    const inner = new RecordingQueue();
+    const { service, spans } = fakeTelemetry();
+    const queue = new TracedQueue(inner, service);
+    await expect(queue.removeRecurring('r')).resolves.toBe(true);
+    expect(inner.removed).toEqual(['r']);
+    await expect(queue.listRecurring()).resolves.toBe(inner.schedules);
+    expect(spans).toEqual([]);
   });
 
   describe('addRecurring', () => {

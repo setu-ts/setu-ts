@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, SecretNotFoundError } from '@setu-ts/common';
 import type { IConfig, IServiceRegistry, ISecretManager } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../../src/index.ts';
 import { resolveSigningSecrets } from '../../src/signing/signing-secret.ts';
+import { UNUSABLE_ANSWERS } from '../fixtures/secret-answers.ts';
 
 const A = 'first-signing-secret-at-least-32-bytes-long';
 const B = 'second-signing-secret-at-least-32-bytes-long';
@@ -38,16 +39,42 @@ describe('resolveSigningSecrets', () => {
     await expect(resolveSigningSecrets({}, services, {}, undefined)).resolves.toEqual([A, B]);
   });
 
-  it('falls back to configuration, then the environment, when the manager has none or fails', async () => {
-    const failing = registry({
-      secrets: { get: () => Promise.reject(new Error('down')) },
-      config: { SIGNING_SECRET: A },
-    });
-    await expect(resolveSigningSecrets({}, failing, {}, undefined)).resolves.toEqual([A]);
-    const empty = registry({ secrets: { get: () => Promise.resolve('') } });
+  it('uses configuration, then the environment, with one warning for a missing secret', async () => {
+    const warnings: string[] = [];
+    const logger = { warn: (message: string) => void warnings.push(message) };
+    const get = (name: string) => Promise.reject(new SecretNotFoundError(name));
+    const configured = registry({ secrets: { get }, config: { LINKS_KEY: A } });
+    const options = { secretName: 'LINKS_KEY' };
     await expect(
-      resolveSigningSecrets({}, empty, { SIGNING_SECRET: B }, undefined),
+      resolveSigningSecrets(options, configured, {}, undefined, logger),
+    ).resolves.toEqual([A]);
+    await expect(
+      resolveSigningSecrets(
+        options,
+        registry({ secrets: { get } }),
+        { LINKS_KEY: B },
+        undefined,
+        logger,
+      ),
     ).resolves.toEqual([B]);
+    expect(warnings).toEqual([
+      "auth-plugin: the secrets manager has no secret 'LINKS_KEY'. Using configuration.",
+      "auth-plugin: the secrets manager has no secret 'LINKS_KEY'. Using the environment.",
+    ]);
+  });
+
+  it.each(UNUSABLE_ANSWERS)('stops for a manager that answers with %s', async (_name, get) => {
+    const services = registry({ secrets: { get }, config: { SIGNING_SECRET: A } });
+    const error = await Promise.resolve(
+      resolveSigningSecrets({}, services, { SIGNING_SECRET: A }, undefined),
+    ).catch((refused: unknown) => refused);
+    expect(error).toMatchObject({
+      message: expect.stringContaining("no usable value for 'SIGNING_SECRET'"),
+    });
+    expect(error).not.toHaveProperty('cause');
+  });
+
+  it('reads configuration, then the environment, without a manager', () => {
     expect(
       resolveSigningSecrets(
         {},
@@ -104,19 +131,9 @@ describe('resolveSigningSecrets', () => {
     ).rejects.toThrow(/shorter than 32/);
   });
 
-  it('refuses a secret that is neither a string nor a list, and survives a manager that throws synchronously', async () => {
+  it('refuses a secret that is neither a string nor a list', () => {
     expect(() =>
       resolveSigningSecrets({ secret: 7 as never }, registry({}), {}, undefined),
     ).toThrow(/must be a string or an array of strings/);
-    const throwing = registry({
-      secrets: {
-        get: () => {
-          throw new Error('manager down');
-        },
-      },
-    });
-    await expect(
-      resolveSigningSecrets({}, throwing, { SIGNING_SECRET: A }, undefined),
-    ).resolves.toEqual([A]);
   });
 });

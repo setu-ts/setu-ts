@@ -36,7 +36,7 @@ const FENCE_COUNTS: Readonly<Record<string, number>> = {
   'packages/cqrs-plugin': 2,
   'packages/di-plugin': 1,
   'packages/messaging-plugin': 2,
-  'packages/scheduler-plugin': 2,
+  'packages/scheduler-plugin': 1,
   'packages/storage-plugin': 2,
   'packages/mail-plugin': 2,
   'packages/notification-plugin': 2,

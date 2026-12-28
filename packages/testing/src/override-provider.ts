@@ -150,6 +150,8 @@ export function overrideProvider<T>(
       try {
         container.register(token, provider, options);
       } catch (cause) {
+        // A wrong provider or option is refused by name; that message stands.
+        if (cause instanceof TypeError) throw cause;
         throw new Error(
           `Cannot override provider '${name}': it was registered on the container before ` +
             `the override ran, so the application has already been built with the real ` +

@@ -1,15 +1,24 @@
 import { z } from 'zod';
 import type { FormFile } from '@setu-ts/common';
-import { withFormFileMetadata } from '@setu-ts/common';
+import { optionChecks, withFormFileMetadata } from '@setu-ts/common';
 import { isFormFileShape, PART_ESSENCE, UNSAFE_PART_TYPE } from './form-part.ts';
 
-/** Constraints on a parsed form file. @since 0.13.0 */
+/**
+ * Constraints on a parsed form file.
+ *
+ * @since 0.13.0
+ */
 export interface FormFileOptions {
-  /** Accepted client-claimed MIME essences (type/subtype or type/*). */
+  /**
+   * A non-empty list of accepted client-claimed MIME essences (type/subtype or
+   * type/*).
+   */
   readonly mimeTypes?: readonly string[];
   /** Maximum parsed byte length, a positive safe integer. */
   readonly maxBytes?: number;
 }
+
+const checks = optionChecks('validation-plugin');
 
 // RFC 9110 token characters, with a wildcard permitted only as the whole subtype.
 const MIME_ESSENCE = /^[!#$%&'+.^_`|~0-9a-z-]+\/(?:[!#$%&'+.^_`|~0-9a-z-]+|\*)$/i;
@@ -24,7 +33,9 @@ const MIME_ESSENCE = /^[!#$%&'+.^_`|~0-9a-z-]+\/(?:[!#$%&'+.^_`|~0-9a-z-]+|\*)$/
  * @since 0.13.0
  */
 export function formFile(options?: FormFileOptions): z.ZodCustom<FormFile, FormFile> {
-  const mimeTypes = options?.mimeTypes?.map((entry) => {
+  options = checks.object('options', options);
+  const listed = checks.textList('mimeTypes', options?.mimeTypes);
+  const mimeTypes = listed?.map((entry) => {
     if (typeof entry !== 'string' || !MIME_ESSENCE.test(entry)) {
       throw new TypeError(`Invalid mimeTypes entry: ${String(entry)}`);
     }

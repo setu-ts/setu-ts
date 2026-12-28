@@ -143,15 +143,19 @@ handler (0) builds from a throw after priority 10.
 
 ### CorsOptions
 
-| Option            | Type                                  | Default              | Description                       |
-| ----------------- | ------------------------------------- | -------------------- | --------------------------------- |
-| `enabled?`        | `boolean`                             | `true`               | Toggle CORS                       |
-| `origin?`         | `boolean \| string \| string[] \| fn` | `[]` (deny all)      | Origin matching configuration     |
-| `credentials?`    | `boolean`                             | `false`              | Allow credentials                 |
-| `methods?`        | `string[]`                            | all standard methods | Allowed methods for preflight     |
-| `allowedHeaders?` | `string[]`                            | echo the request     | Allowed headers for preflight     |
-| `exposedHeaders?` | `string[]`                            | `[]`                 | Exposed response headers          |
-| `maxAge?`         | `number`                              | —                    | Preflight cache max age (seconds) |
+| Option            | Type                                  | Default              | Description                                                                                               |
+| ----------------- | ------------------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------- |
+| `enabled?`        | `boolean`                             | `true`               | Toggle CORS                                                                                               |
+| `origin?`         | `boolean \| string \| string[] \| fn` | `[]` (deny all)      | Origin matching configuration                                                                             |
+| `credentials?`    | `boolean`                             | `false`              | Allow credentials                                                                                         |
+| `methods?`        | `string[]`                            | all standard methods | Allowed methods for preflight                                                                             |
+| `allowedHeaders?` | `string[]`                            | echo the request     | Allowed headers for preflight                                                                             |
+| `exposedHeaders?` | `string[]`                            | `[]`                 | Exposed response headers                                                                                  |
+| `maxAge?`         | `number`                              | —                    | Preflight cache max age (seconds); a whole number of at least `-1`; `-1` switches the preflight cache off |
+
+`origin: true` reflects the request origin. A text or list entry that holds `*` or `,` is refused. A
+matcher function may be asynchronous: `true` reflects the request origin and a non-empty text allows
+that origin; `false` denies it.
 
 **`allowedHeaders` omitted vs `[]`.** Omitting it echoes the preflight's own
 `Access-Control-Request-Headers` back and adds `Vary: Access-Control-Request-Headers`; an explicit
@@ -250,13 +254,14 @@ and set `maxBodyBytes` to the same value: a higher one admits an undeclared body
 | `trustForwardedHost?` | `boolean`                      | `false`           | Believe the rightmost `X-Forwarded-Host` (proxy must write it); since 0.13.0 |
 
 `trustedProxies` and `proxyHops` are **mutually exclusive** — supplying both throws at middleware
-construction. So does a `proxyHops` that is not a non-negative integer (`0` is the rightmost entry):
-without that guard a negative, a fraction, or the `NaN` that `Number()` yields for an unset
-environment variable resolves `undefined` for every caller, which silently degrades a rate limiter
-keyed on the client IP to one shared bucket. A `trustedProxies` entry whose CIDR width is not plain
-digits is refused the same way: `Number('')` is `0`, so `'10.0.0.1/'` would otherwise compile to a
-`/0` matcher that trusts every IPv4 address. Omit the slash to compare an entry literally, which is
-already how a bare address is handled.
+construction. So does a `proxyHops` that is not a non-negative integer (`0` is the rightmost entry),
+and, with `trustProxy: true`, a member set to `undefined` while the other has no value: without that
+guard a negative, a fraction, or the `NaN` that `Number()` yields for an unset environment variable
+resolves `undefined` for every caller, which silently degrades a rate limiter keyed on the client IP
+to one shared bucket. A `trustedProxies` entry whose CIDR width is not plain digits is refused the
+same way: `Number('')` is `0`, so `'10.0.0.1/'` would otherwise compile to a `/0` matcher that
+trusts every IPv4 address. Omit the slash to compare an entry literally, which is already how a bare
+address is handled.
 
 Node, Deno and Bun populate `IRequest.ip` with the **socket peer**, which behind a proxy is the
 proxy. Without `trustProxy`, that peer is published as `CLIENT_IP_STATE_KEY`. With `trustedProxies`,
@@ -365,6 +370,10 @@ export const officeOnly: MiddlewareFunction = async (ctx, next) => {
 | `crossOriginOpenerPolicy?`   | `string \| false`                         | `same-origin-allow-popups`            | Cross-Origin-Opener-Policy value   |
 | `crossOriginEmbedderPolicy?` | `string \| false`                         | — (none)                              | Cross-Origin-Embedder-Policy value |
 | `crossOriginResourcePolicy?` | `string \| false`                         | — (none)                              | Cross-Origin-Resource-Policy value |
+
+`crossOriginOpenerPolicy` takes `unsafe-none`, `same-origin-allow-popups`, `same-origin` or
+`noopener-allow-popups`; `crossOriginEmbedderPolicy` takes `unsafe-none`, `require-corp` or
+`credentialless`. Either may carry a `; report-to="..."` parameter.
 
 `Cross-Origin-Opener-Policy: same-origin-allow-popups` cuts a cross-origin opener's handle on the
 window. A popup the application opens keeps `window.opener` while it shows pages without a

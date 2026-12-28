@@ -38,7 +38,7 @@ export async function bridgeRequestToRR(
   // `RouterContextProvider` instance and rejects anything else with a 500.
   const loadContext = createLoadContext();
   applyDefaultLoadContext(ctx, loadContext);
-  populateLoadContext?.(ctx, loadContext);
+  await populateLoadContext?.(ctx, loadContext);
 
   // Buffer the body only for methods that carry one. A web `Request` throws
   // when constructed with a GET/HEAD method and a non-null body, so the body

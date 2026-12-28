@@ -34,7 +34,7 @@ function harness(urlPrefix: string): Harness {
     realPath: (path: string) => Promise.resolve(path),
     readFile: (path: string) => {
       const data = files.get(path);
-      if (!data) return Promise.reject(new Error('ENOENT'));
+      if (!data) return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
       return Promise.resolve(data);
     },
     stat: (path: string) => {
@@ -49,7 +49,7 @@ function harness(urlPrefix: string): Harness {
         return Promise.resolve({ isFile: false, isDirectory: true, size: 0 });
       }
       // A missing sidecar (.br/.gz) and a missing anything else: ENOENT.
-      return Promise.reject(new Error('ENOENT'));
+      return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
     },
     writeFile: () => Promise.resolve(),
     mkdir: () => Promise.resolve(),
@@ -150,7 +150,7 @@ describe('the cacheControl callback receives the full request path (R13)', () =>
       stat: (path: string) =>
         path === '/root/only.html'
           ? Promise.resolve({ isFile: true, isDirectory: false, size: 13 })
-          : Promise.reject(new Error('ENOENT')),
+          : Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })),
       writeFile: () => Promise.resolve(),
       mkdir: () => Promise.resolve(),
       readdir: () => Promise.resolve([]),

@@ -5,6 +5,8 @@
  * @module
  */
 
+import { describeValueKind } from '@setu-ts/common';
+
 /** Page size when `NotificationListOptions.limit` is absent. */
 export const DEFAULT_LIST_LIMIT = 20;
 
@@ -26,7 +28,7 @@ export function resolveListLimit(limit: number | undefined): number {
   if (limit === undefined) return DEFAULT_LIST_LIMIT;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT) {
     throw new RangeError(
-      `Notification list limit must be a whole number from 1 to ${MAX_LIST_LIMIT}`,
+      `Notification list limit must be a whole number from 1 to ${MAX_LIST_LIMIT}; received ${describeValueKind(limit)}`,
     );
   }
   return limit;

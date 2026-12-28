@@ -301,7 +301,10 @@ export interface IdempotentRouteOptions {
  * @since 0.9.0
  */
 export type IngressIdempotencyKeySource =
-  'auto' | 'job-id' | 'deduplication-header' | ((ctx: IngressContext) => string | undefined);
+  | 'auto'
+  | 'job-id'
+  | 'deduplication-header'
+  | ((ctx: IngressContext) => string | undefined | Promise<string | undefined>);
 
 /**
  * How an ingress work item is fingerprinted. The function's result is re-hashed.
@@ -325,7 +328,7 @@ export interface IdempotentIngressCommonOptions {
   /** Default `'payload'`. */
   readonly fingerprint?: IngressIdempotencyFingerprintSource;
   /** An extra scope segment (for example a tenant id read from the payload). Default: none. */
-  readonly scope?: (ctx: IngressContext) => string | undefined;
+  readonly scope?: (ctx: IngressContext) => string | Promise<string>;
   /** Default: the plugin's `ingressLeaseMs` (30,000). */
   readonly leaseMs?: number;
   /** Default: the plugin's `ttlMs` (86,400,000). */

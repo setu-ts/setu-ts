@@ -30,7 +30,7 @@ describe('static-plugin health indicator', () => {
   it('should report down when stat throws', async () => {
     const fs = {
       stat: (): { isFile: boolean; isDirectory: boolean; size: number } => {
-        throw new Error('ENOENT');
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       },
     };
 

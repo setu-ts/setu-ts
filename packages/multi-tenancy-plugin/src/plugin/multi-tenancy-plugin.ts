@@ -5,19 +5,24 @@
  */
 import {
   CAPABILITIES,
+  describeValueKind,
   type HealthCheckResult,
   type IPlugin,
   type IPluginContext,
   type ITenantRegistry,
   type ITenantResolver,
+  type ILogger,
   PLUGIN_PRIORITY,
   resolveRegistryEntry,
 } from '@setu-ts/common';
+import type { ITenantDataStore, ITenantIsolationStrategy } from '../interfaces/index.ts';
 import type {
-  ITenantDataStore,
-  ITenantIsolationStrategy,
+  HeaderResolverOptions,
+  JwtDecode,
   JwtResolverOptions,
   MultiTenancyPluginOptions,
+  PathResolverOptions,
+  SubdomainResolverOptions,
 } from '../interfaces/index.ts';
 import { SubdomainResolver } from '../resolvers/subdomain-resolver.ts';
 import { HeaderResolver } from '../resolvers/header-resolver.ts';
@@ -36,6 +41,17 @@ import {
 import { assertUsableRegistry, parseRegistryOptions } from '../registry/registry-options.ts';
 import { TenantCheck } from '../registry/tenant-check.ts';
 import { VERSION } from '../version.ts';
+import {
+  checkIsolationStrategy,
+  checks,
+  readCacheOptions,
+  readDataStore,
+  readHeaderOptions,
+  readJwtOptions,
+  readPathOptions,
+  readStatus,
+  readSubdomainOptions,
+} from '../option-values.ts';
 
 // ---------------------------------------------------------------------------
 // Resolver / strategy builders
@@ -44,11 +60,12 @@ import { VERSION } from '../version.ts';
 /** Build a resolver chain from the `resolver` option. */
 function buildResolverChain(
   config: MultiTenancyPluginOptions['resolver'],
-  subdomainOpts: { baseDomain?: string } | undefined,
-  headerOpts: { name?: string } | undefined,
-  pathOpts: { segment?: number } | undefined,
+  subdomainOpts: SubdomainResolverOptions | undefined,
+  headerOpts: HeaderResolverOptions | undefined,
+  pathOpts: PathResolverOptions | undefined,
   jwtOpts: JwtResolverOptions | undefined,
-  jwtDecode: ((token: string) => Record<string, unknown> | null) | undefined,
+  jwtDecode: JwtDecode | undefined,
+  logger: ILogger | undefined,
 ): ITenantResolver[] {
   if (Array.isArray(config)) {
     for (const [index, resolver] of config.entries()) {
@@ -68,7 +85,17 @@ function buildResolverChain(
     return [config];
   }
 
-  const optsWithDecode = jwtDecode != null ? { ...jwtOpts, decode: jwtDecode } : jwtOpts;
+  // Members are read by name: a spread would drop those of a class instance.
+  const claim = jwtOpts?.claim;
+  const headerName = jwtOpts?.headerName;
+  const optsWithDecode =
+    jwtOpts?.decode !== undefined
+      ? jwtOpts
+      : {
+          ...(claim !== undefined && { claim }),
+          ...(headerName !== undefined && { headerName }),
+          decode: jwtDecode,
+        };
 
   switch (config) {
     case 'subdomain':
@@ -83,11 +110,14 @@ function buildResolverChain(
           'JwtResolver requires either jwt.decode in options or CAPABILITIES.JWT registered.',
         );
       }
+      // The caller's own options object is kept when it carries `decode`, so
+      // the function is called on it.
       return [
         new JwtResolver(
           optsWithDecode as JwtResolverOptions & {
-            decode: (token: string) => Record<string, unknown> | null;
+            decode: JwtDecode;
           },
+          logger,
         ),
       ];
     }
@@ -109,19 +139,35 @@ function isResolver(value: unknown): value is ITenantResolver {
 
 /** Build the isolation strategy from the `database` option. */
 function buildStrategy(database: MultiTenancyPluginOptions['database']): ITenantIsolationStrategy {
-  if (database && typeof database === 'object' && 'kind' in database) {
-    return database;
+  if (typeof database === 'string') {
+    const kind = checks.required.oneOf('database', database, [
+      'column-per-tenant',
+      'schema-per-tenant',
+      'database-per-tenant',
+    ]);
+    switch (kind) {
+      case 'column-per-tenant':
+        return new ColumnPerTenant();
+      case 'schema-per-tenant':
+        return new SchemaPerTenant();
+      case 'database-per-tenant':
+        return new DatabasePerTenant();
+      default: {
+        const unreachable: never = kind;
+        throw new Error(`Unknown isolation strategy: ${String(unreachable)}`);
+      }
+    }
   }
-  switch (database) {
-    case 'column-per-tenant':
-      return new ColumnPerTenant();
-    case 'schema-per-tenant':
-      return new SchemaPerTenant();
-    case 'database-per-tenant':
-      return new DatabasePerTenant();
-    default:
-      return new ColumnPerTenant();
+  if (typeof database !== 'object' || database === null) {
+    throw new TypeError(
+      "multi-tenancy-plugin: 'database' must be one of 'column-per-tenant', " +
+        `'schema-per-tenant', 'database-per-tenant' or an isolation strategy instance; ` +
+        `received ${describeValueKind(database)}.`,
+    );
   }
+  // An instance is used as it is, once its kind and method are known.
+  checkIsolationStrategy('database', database);
+  return database;
 }
 
 /** The `ITenantDataStore` methods every store must provide (`useIsolation`/`close` are optional). */
@@ -168,17 +214,37 @@ function getResolverType(resolverConfig: MultiTenancyPluginOptions['resolver']):
  * Registers `IMultiTenancyService` under `CAPABILITIES.MULTI_TENANCY`,
  * auto-adds the tenant middleware at priority 40, and registers a
  * health indicator + lifecycle close.
+ *
+ * @param options - Plugin configuration
+ * @returns A configured IPlugin instance
+ * @throws {TypeError} When a resolver, cache, store or strategy option is not
+ *   of its documented form
+ * @throws {RangeError} When `path.segment`, `rejectionStatus` or
+ *   `middlewarePriority` is not a number in its range
  */
 export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin {
-  const {
-    dataStore: providedStore,
-    database = 'column-per-tenant',
-    middlewarePriority = 40,
-    jwt,
-    subdomain,
-    header,
-    path,
-  } = options;
+  // Every option is read once here, so a wrong value throws when the plugin is
+  // constructed. `resolver`, `tenants`, `tenantCache` and `unknownTenantStatus`
+  // are checked in `register()`, where the resolver chain is built and the
+  // registry is parsed.
+  checks.required.object('options', options);
+  const { resolver } = options;
+  // The resolver options are checked here and read again by the resolver that
+  // is built in `register()`, through the same readers.
+  readSubdomainOptions(options.subdomain);
+  readHeaderOptions(options.header);
+  readPathOptions(options.path);
+  const jwt = options.jwt;
+  // The object is kept as it was given, so its `decode` is called on it.
+  readJwtOptions(jwt);
+  const strategy = buildStrategy(
+    options.database === undefined ? 'column-per-tenant' : options.database,
+  );
+  const providedStore = readDataStore(options.dataStore);
+  const cache = readCacheOptions(options.cache);
+  const required = checks.boolean('required', options.required) ?? false;
+  const rejectionStatus = readStatus('rejectionStatus', options.rejectionStatus);
+  const middlewarePriority = checks.number('middlewarePriority', options.middlewarePriority) ?? 40;
 
   return {
     name: 'multi-tenancy-plugin',
@@ -189,10 +255,10 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
 
     register(ctx: IPluginContext) {
       // Resolve JWT decode function if needed.
-      let jwtDecode: ((token: string) => Record<string, unknown> | null) | undefined;
+      let jwtDecode: JwtDecode | undefined;
       const isJwtMode =
-        options.resolver === 'jwt' ||
-        (Array.isArray(options.resolver) && options.resolver.some((r) => r instanceof JwtResolver));
+        resolver === 'jwt' ||
+        (Array.isArray(resolver) && resolver.some((r) => r instanceof JwtResolver));
 
       if (isJwtMode && jwt?.decode == null) {
         if (ctx.services.has(CAPABILITIES.JWT)) {
@@ -205,7 +271,7 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
           }
         } else if (!jwt?.decode) {
           // Only fail fast when jwt resolver is configured but no decode available.
-          const needsJwtDecode = options.resolver === 'jwt';
+          const needsJwtDecode = resolver === 'jwt';
           if (needsJwtDecode) {
             throw new Error(
               'JwtResolver requires either jwt.decode in options or CAPABILITIES.JWT registered.',
@@ -216,12 +282,13 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
 
       // Build resolver chain.
       const resolvers = buildResolverChain(
-        options.resolver,
-        subdomain,
-        header,
-        path,
+        resolver,
+        options.subdomain,
+        options.header,
+        options.path,
         jwt,
         jwtDecode,
+        ctx.logger,
       );
 
       // An empty chain resolves no tenant for any request, forever — reject it
@@ -268,9 +335,6 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
           registryKind = 'custom';
         });
       }
-
-      // Build isolation strategy.
-      const strategy = buildStrategy(database);
 
       // X18-4: the unverified-claim caveat is stated where the choice takes
       // effect, not only in the resolver's JSDoc — a warning cannot be
@@ -353,7 +417,7 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
       // `TenantDataStoreNotReadyError` (unreachable on the HTTP path).
       const service = new MultiTenancyService({
         ...(immediateStore !== undefined && { store: immediateStore }),
-        ...(options.cache?.separator != null && { separator: options.cache.separator }),
+        ...(cache.separator !== undefined && { separator: cache.separator }),
         check: tenantCheck,
       });
 
@@ -388,11 +452,9 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
           resolvers,
           // Only the fields the middleware reads (not `tenants`, `dataStore`, …).
           options: {
-            ...(options.cache !== undefined && { cache: options.cache }),
-            ...(options.required !== undefined && { required: options.required }),
-            ...(options.rejectionStatus !== undefined && {
-              rejectionStatus: options.rejectionStatus,
-            }),
+            cache,
+            required,
+            ...(rejectionStatus !== undefined && { rejectionStatus }),
             ...(options.exclude !== undefined && { exclude: options.exclude }),
             unknownTenantStatus: parsedRegistry.unknownTenantStatus,
           },
@@ -413,7 +475,7 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
         Promise.resolve({
           status: 'up',
           data: {
-            resolver: getResolverType(options.resolver),
+            resolver: getResolverType(resolver),
             strategy: strategy.kind,
             store:
               resolvedStore === undefined

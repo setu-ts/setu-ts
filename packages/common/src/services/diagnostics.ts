@@ -148,7 +148,7 @@ export interface DiagnosticsNode {
   readonly method?: HttpMethod;
   /**
    * Global-middleware priority; execution positions use the stable priority
-   * sort. Always finite: a non-finite priority is omitted.
+   * sort. Always finite: the kernel refuses any other priority.
    */
   readonly priority?: number;
   /** Execution position (1-based); distinct from registration order. */

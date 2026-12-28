@@ -81,6 +81,8 @@ const fullQueue: IQueue = {
   addRecurring<T>(_n: string, _d: T, _o: RecurringOptions): Promise<void> {
     return Promise.resolve();
   },
+  removeRecurring: () => Promise.resolve(false),
+  listRecurring: () => Promise.resolve([]),
   getJob(_name: string, _id: string): Promise<JobStateRecord | null> {
     return Promise.resolve(null);
   },

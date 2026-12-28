@@ -8,6 +8,7 @@
  * @since 0.1.0
  */
 
+import { checks } from '../http/client-checks.ts';
 import { OpenApiCodegenError } from '../errors.ts';
 import { validateIdempotencyHeaderName } from '../http/idempotency-key.ts';
 import type {
@@ -48,10 +49,11 @@ interface ResolvedOptions {
 }
 
 function resolveOptions(options?: OpenApiCodegenOptions): ResolvedOptions {
+  options = checks.object('options', options);
   return {
-    factoryName: options?.factoryName ?? 'createApi',
-    sdkImport: options?.sdkImport ?? '@setu-ts/sdk',
-    apiTypeName: options?.apiTypeName ?? 'Api',
+    factoryName: checks.text('factoryName', options?.factoryName) ?? 'createApi',
+    sdkImport: checks.text('sdkImport', options?.sdkImport) ?? '@setu-ts/sdk',
+    apiTypeName: checks.text('apiTypeName', options?.apiTypeName) ?? 'Api',
   };
 }
 

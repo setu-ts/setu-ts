@@ -153,7 +153,7 @@ describe('Histogram', () => {
       throw new Error('Should have thrown');
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      expect(error.message.includes('negative bucket')).toEqual(true);
+      expect(error.message.includes('.buckets[')).toEqual(true);
     }
   });
 
@@ -576,21 +576,21 @@ describe('Histogram', () => {
     expect(histogram.buckets).toEqual([1, 5, 5]);
   });
 
-  it('counts NaN and values above every boundary in +Inf only', () => {
+  it('refuses a NaN observation and counts a value above every boundary in +Inf only', () => {
     const histogram = new Histogram('edge_histogram', {
       type: 'histogram',
       help: 'Edges',
       buckets: [1, 2],
     });
-    histogram.observe(Number.NaN);
+    expect(() => histogram.observe(Number.NaN)).toThrow("metrics-plugin: 'edge_histogram.observe'");
     histogram.observe(9);
     histogram.observe(1);
     expect([...histogram.getBucketCounts().entries()]).toEqual([
       [1, 1],
       [2, 1],
-      [Number.POSITIVE_INFINITY, 3],
+      [Number.POSITIVE_INFINITY, 2],
     ]);
-    expect(histogram.getCount()).toBe(3);
+    expect(histogram.getCount()).toBe(2);
   });
 
   it('returns a fresh map per read, in boundary order with +Inf last', () => {
@@ -622,7 +622,7 @@ describe('Histogram', () => {
           help: 'NaN',
           buckets: [5, Number.NaN, 1],
         }),
-    ).toThrow('Histogram "nan_histogram" cannot have a NaN bucket boundary');
+    ).toThrow("metrics-plugin: 'nan_histogram.buckets[1]'");
   });
 
   it('counts a configured Infinity boundary once, as the +Inf bucket', () => {

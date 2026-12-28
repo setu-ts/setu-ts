@@ -26,6 +26,9 @@
       "@setu-ts/common/breaker-window": [
         "../../packages/common/src/services/breaker-window.ts"
       ],
+      "@setu-ts/common/checks": [
+        "../../packages/common/src/checks.ts"
+      ],
       "@setu-ts/common/response-cache": [
         "../../packages/common/src/http/response-cache/index.ts"
       ],

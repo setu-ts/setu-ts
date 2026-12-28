@@ -82,7 +82,9 @@ existing bound. Boot validation reports controller-reachable and unrelated graph
 once per failing edge/cycle/captive pair, including class aliases.
 
 A factory declares its dependencies in `inject` and receives them as arguments:
-`{ useFactory: (clock: Clock) => new UnitOfWork(clock), inject: [Clock] }`.
+`{ useFactory: (clock: Clock) => new UnitOfWork(clock), inject: [Clock] }`. An `inject` entry may be
+`{ token, optional }`: `optional: true` passes `undefined` when the token is missing, and
+`optional: false` requires it.
 
 ## Options
 

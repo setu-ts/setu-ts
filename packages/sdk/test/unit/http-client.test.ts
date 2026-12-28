@@ -51,6 +51,35 @@ function buildClient(overrides: Partial<ClientOptions> = {}): {
 }
 
 describe('HttpClient', () => {
+  it('refuses a header name or value that is not text, without naming its kind', () => {
+    const late = Promise.resolve('token');
+    // A record value that is no text, and a list entry that is no name/value pair.
+    expect(() =>
+      createClient({ baseUrl: 'https://api.example.com', headers: { 'x-a': late } } as never),
+    ).toThrow("sdk: 'headers' must contain string names and values.");
+    expect(() =>
+      createClient({ baseUrl: 'https://api.example.com', headers: [late] } as never),
+    ).toThrow("sdk: 'headers' must contain name and value pairs.");
+    // The refusal comes at the wrong entry, before the rest of the list is read.
+    let read = 0;
+    const headers = Object.assign([], {
+      *[Symbol.iterator]() {
+        while (read < 10) {
+          read += 1;
+          yield 'x';
+        }
+      },
+    });
+    expect(() => createClient({ baseUrl: 'https://api.example.com', headers } as never)).toThrow(
+      "sdk: 'headers' must contain name and value pairs.",
+    );
+    expect(read).toBe(1);
+    // A list entry whose name is no text goes through the same read.
+    expect(() =>
+      createClient({ baseUrl: 'https://api.example.com', headers: [[late, 'v']] } as never),
+    ).toThrow("sdk: 'headers' must contain string names and values.");
+  });
+
   it('rejects non-finite and negative Retry-After caps at construction', () => {
     for (const maxRetryAfterMs of [Number.NaN, Number.POSITIVE_INFINITY, -1]) {
       expect(() =>
@@ -586,7 +615,7 @@ describe('HttpClient', () => {
     expect(res.data).toBeUndefined();
   });
 
-  it('rejects an absolute URL path so per-origin policy cannot be bypassed', async () => {
+  it('accepts only relative request paths', async () => {
     const { client, calls } = buildClient();
     for (const path of ['https://evil.example.com/steal', 'http://evil.example.com/x']) {
       await expect(client.request({ method: 'GET', path })).rejects.toThrow(/must be relative/);

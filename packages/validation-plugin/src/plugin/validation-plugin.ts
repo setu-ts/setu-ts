@@ -13,9 +13,9 @@ import type {
   IResponseSchemaService,
   IValidationService,
 } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, optionChecks, PLUGIN_PRIORITY } from '@setu-ts/common';
 
-import { ValidationService } from '../services/validation-service.ts';
+import { resolveSchemaPolicy, ValidationService } from '../services/validation-service.ts';
 import { ResponseSchemaService } from '../services/response-schema-service.ts';
 import type { ErrorFormat, ValidationErrorFormatter } from '../formatters/error-formatter.ts';
 import { resolveFormatter } from '../formatters/error-formatter.ts';
@@ -36,7 +36,7 @@ export interface ValidationPluginOptions {
   readonly errorFormat?: ErrorFormat | ValidationErrorFormatter;
 
   /**
-   * When true, strip properties the schema does not declare.
+   * A boolean. When true, strip properties the schema does not declare.
    *
    * Applied once per middleware at registration time by calling the schema's
    * own `.strip()` (Zod-style). A schema that does not expose `.strip()` — a
@@ -46,7 +46,7 @@ export interface ValidationPluginOptions {
   readonly whitelist?: boolean;
 
   /**
-   * When true, reject payloads carrying properties the schema does not declare.
+   * A boolean. When true, reject payloads carrying properties the schema does not declare.
    *
    * Applied once per middleware at registration time by calling the schema's
    * own `.strict()` (Zod-style), and takes precedence over
@@ -59,6 +59,8 @@ export interface ValidationPluginOptions {
 
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'validation-plugin';
+
+const checks = optionChecks(PLUGIN_NAME);
 
 /**
  * Creates the ValidationPlugin.
@@ -81,11 +83,23 @@ const PLUGIN_NAME = 'validation-plugin';
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
+ * @throws {TypeError} When `whitelist` or `forbidNonWhitelisted` is not a
+ *   boolean, or `errorFormat` is neither a built-in format name nor a
+ *   function; refused when `ValidationPlugin()` is called
  * @since 0.1.0
  */
 export function ValidationPlugin(options?: ValidationPluginOptions): IPlugin {
+  options = checks.object('options', options);
   // Hoist the formatter once at registration time.
   const formatter = resolveFormatter(options?.errorFormat);
+  // The options are read here, once; the registration below uses only what
+  // the checks returned.
+  const policy = resolveSchemaPolicy({
+    ...(options?.whitelist === undefined ? {} : { whitelist: options.whitelist }),
+    ...(options?.forbidNonWhitelisted === undefined
+      ? {}
+      : { forbidNonWhitelisted: options.forbidNonWhitelisted }),
+  });
 
   return {
     name: PLUGIN_NAME,
@@ -94,12 +108,7 @@ export function ValidationPlugin(options?: ValidationPluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.HIGH,
 
     register(ctx: IPluginContext): void {
-      const service = new ValidationService(formatter, {
-        ...(options?.whitelist !== undefined && { whitelist: options.whitelist }),
-        ...(options?.forbidNonWhitelisted !== undefined && {
-          forbidNonWhitelisted: options.forbidNonWhitelisted,
-        }),
-      });
+      const service = new ValidationService(formatter, policy);
       ctx.services.register<IValidationService>(CAPABILITIES.VALIDATION, service);
       ctx.services.register<IResponseSchemaService>(
         CAPABILITIES.RESPONSE_SCHEMA,

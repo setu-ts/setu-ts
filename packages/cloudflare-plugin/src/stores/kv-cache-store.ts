@@ -5,7 +5,9 @@
  * @module
  */
 
+import { optionChecks } from '@setu-ts/common';
 import type { ICacheStore } from '@setu-ts/common';
+import { checkCacheKey } from '@setu-ts/common/response-cache';
 import type { IKvNamespace } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import type { EnvelopeRead } from './kv-envelope.ts';
@@ -89,16 +91,31 @@ export class KvCacheStore implements ICacheStore {
    * @param kv - The KV namespace binding
    * @param clock - Wall clock; pass `IRuntimeServices`
    * @param options - Key prefix and default TTL
+   * @throws {TypeError} When `kv` or `clock` lacks a method, or `prefix` is no text with clean edges
    * @throws {RangeError} When `defaultTtlSeconds` is not a finite number of
    * seconds
    */
   constructor(kv: IKvNamespace, clock: CacheClock, options?: KvCacheStoreOptions) {
+    const checks = optionChecks('cloudflare-plugin');
+    // A function that carries the methods works and stays accepted.
+    if (typeof kv !== 'function') {
+      checks.required.object('kv', kv);
+    }
+    for (const method of ['get', 'put', 'delete', 'list'] as const) {
+      checks.required.func(`kv.${method}`, kv[method]);
+    }
+    if (typeof clock !== 'function') {
+      checks.required.object('clock', clock);
+    }
+    checks.required.func('clock.now', clock.now);
+    checks.object('options', options);
     if (options?.defaultTtlSeconds !== undefined) {
       assertFiniteTtl(options.defaultTtlSeconds);
     }
     this.#kv = kv;
     this.#clock = clock;
-    this.#prefix = options?.prefix;
+    // An empty prefix is no prefix.
+    this.#prefix = options?.prefix === '' ? undefined : checks.text('prefix', options?.prefix);
     this.#defaultTtlSeconds = options?.defaultTtlSeconds;
   }
 
@@ -108,6 +125,7 @@ export class KvCacheStore implements ICacheStore {
   }
 
   async get<T>(key: string): Promise<T | null> {
+    checkCacheKey(key);
     const read = await this.#read<T>(key);
 
     if (read.kind === 'expired') {
@@ -137,6 +155,7 @@ export class KvCacheStore implements ICacheStore {
    * a finite number of seconds
    */
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
+    checkCacheKey(key);
     // A supplied TTL is checked before the default is resolved: an explicit
     // `null` from a JavaScript caller is refused, not read as "omitted".
     if (ttlSeconds !== undefined) assertFiniteTtl(ttlSeconds);
@@ -161,6 +180,7 @@ export class KvCacheStore implements ICacheStore {
   }
 
   async delete(key: string): Promise<boolean> {
+    checkCacheKey(key);
     // KV's delete reports nothing about what it removed, so presence is read
     // first to honor the committed Promise<boolean>. One read, one delete:
     // going through `has` would issue a second delete for an expired entry.
@@ -170,6 +190,7 @@ export class KvCacheStore implements ICacheStore {
   }
 
   async has(key: string): Promise<boolean> {
+    checkCacheKey(key);
     const read = await this.#read(key);
 
     if (read.kind === 'expired') {

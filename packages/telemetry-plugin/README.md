@@ -91,12 +91,12 @@ await app.start({ port: 3000 });
 
 | Option                  | Type                                                       | Default                                       | Description                                                                                                                                                                                                                                           |
 | ----------------------- | ---------------------------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serviceName`           | `string`                                                   | `OTEL_SERVICE_NAME`, else `'unknown_service'` | The `service.name` of the spans. `@setu-ts/metrics-plugin` uses the same name for its OTLP export.                                                                                                                                                    |
+| `serviceName`           | `string`                                                   | `OTEL_SERVICE_NAME`, else `'unknown_service'` | The `service.name` of the spans. `@setu-ts/metrics-plugin` uses the same name for its OTLP export. `''` means no name.                                                                                                                                |
 | `serviceVersion`        | `string`                                                   | `'1.0.0'`                                     | Reported to the exporter.                                                                                                                                                                                                                             |
 | `exporter`              | `SpanExporterKind`                                         | —                                             | Absent means noop mode.                                                                                                                                                                                                                               |
 | `endpoint`              | `string`                                                   | —                                             | Required when `exporter: 'otlp'`.                                                                                                                                                                                                                     |
 | `headers`               | `Record<string, string>`                                   | —                                             | Sent with OTLP requests.                                                                                                                                                                                                                              |
-| `sampling`              | `SamplingConfig`                                           | —                                             | Sampling configuration.                                                                                                                                                                                                                               |
+| `sampling`              | `SamplingConfig`                                           | —                                             | Sampling configuration. `sampling.type` names the sampler; `sampling.ratio` is from `0` to `1`.                                                                                                                                                       |
 | `spanProcessor`         | `'simple' \| 'batch'`                                      | `'simple'`                                    | Use `'batch'` in production.                                                                                                                                                                                                                          |
 | `batch`                 | `BatchSpanProcessorConfig`                                 | the SDK's                                     | Limits of the batch processor; see [Batch limits](#batch-limits).                                                                                                                                                                                     |
 | `middleware`            | `boolean`                                                  | `true`                                        | Register the request-span middleware.                                                                                                                                                                                                                 |
@@ -172,10 +172,10 @@ put values in query parameters. Prisma on MySQL uses the mariadb driver, which t
 instrument.
 
 `instrumentations` takes a per-key object (`http`, `fetch`, `ioredis`, `redis`, `amqplib`,
-`kafkajs`, `pg`, `mysql2`, `mongodb`), each `true` or an `InstrumentationConfig` — not a bare
-`string[]`. It is **Node-gated**: on an unsupported runtime, or when the
-`@opentelemetry/instrumentation-*` package is absent, the instrumentation is a documented **no-op,
-never a throw**, so one codebase deploys everywhere.
+`kafkajs`, `pg`, `mysql2`, `mongodb`), each an `InstrumentationSwitch`: `true`, `false` or an
+`InstrumentationConfig` — not a bare `string[]`. It is **Node-gated**: on an unsupported runtime, or
+when the `@opentelemetry/instrumentation-*` package is absent, the instrumentation is a documented
+**no-op, never a throw**, so one codebase deploys everywhere.
 
 `redis` traces node-redis (`redis` v5 and v6), including a client wrapped in `fromNodeRedis` from
 `@setu-ts/common`: a `SET` sent through the adapter is recorded as a `redis-SET` span with
@@ -377,6 +377,7 @@ accepted entries through `ITelemetryService.activeBaggage` when the provider sup
 | `TraceDiagnosticsOptions`     | interface |
 | `TracerHost`                  | interface |
 | `InstrumentationKind`         | type      |
+| `InstrumentationSwitch`       | type      |
 | `SpanAttributeValue`          | type      |
 | `SpanExporterKind`            | type      |
 | `SpanKind`                    | type      |
