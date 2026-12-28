@@ -214,9 +214,9 @@ Pick one:
   browser client usually needs, because a `WebSocket` constructor can set no headers, so
   `connectionParams` is the only credential channel it has.
 - **Authenticate on the upgrade** and let the guard do the work, using a credential a browser CAN
-  put on an upgrade — a cookie, via `auth-plugin`'s session strategy (M73) — or a header when the
-  client is a server. `onConnect` then needs no token check, and `ctx.request.user` is already
-  populated when the handshake is decided.
+  put on an upgrade — a cookie, via `auth-plugin`'s session strategy — or a header when the client
+  is a server. `onConnect` then needs no token check, and `ctx.request.user` is already populated
+  when the handshake is decided.
 
 Do not read a guard's `401` on the socket path as a broken `onConnect`; it means the request never
 reached the handshake.

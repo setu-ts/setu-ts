@@ -228,7 +228,7 @@ new `ws.room('lobby')` reach the same connections, once each.
 | `scalingNotice`    | `boolean`                                                            | `true`      | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                                                                                                                                                                      |
 | `routes`           | `readonly WebSocketRouteEntry[]`                                     | —           | Declarative exact-path routes. Each entry is a `WebSocketRouteDefinition` (`{ path, handlers, options? }`) or a registry factory resolved at `onInit`.                                                                                                                                                              |
 | `behaviors`        | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —           | Plugin-level chain around raw and named message handlers. Raw frames use the route path and named events use `path#event`.                                                                                                                                                                                          |
-| `diagnostics`      | `RealtimeDiagnosticsOptions`                                         | —           | Opt-in realtime observations (M98l); see [Diagnostics](#diagnostics-m98l).                                                                                                                                                                                                                                          |
+| `diagnostics`      | `RealtimeDiagnosticsOptions`                                         | —           | Opt-in realtime observations; see [Diagnostics](#diagnostics).                                                                                                                                                                                                                                                      |
 
 **Cross-site handshakes are refused.** A browser attaches the user's cookies to a WebSocket
 handshake from any page, and the handshake is a `GET`, so no CSRF middleware sees it. Every
@@ -492,7 +492,7 @@ custom third-party adapter predating the seam. In that state the service still r
 health indicator reports `available: false`, so one codebase deploys everywhere; the failure
 surfaces at registration rather than at a peer's first connect.
 
-## Diagnostics (M98l)
+## Diagnostics
 
 `WebSocketPlugin({ diagnostics: { enabled: true, alias: 'chat' } })` counts, for the local
 diagnostics connector's `GET /v1/realtime` (`@setu-ts/diagnostics-plugin`), how many connections

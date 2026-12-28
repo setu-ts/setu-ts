@@ -1,9 +1,9 @@
 # @setu-ts/diagnostics-plugin
 
-The authenticated **local diagnostics connector** (M98b): connects a native devtool client to the
-kernel diagnostics (M98a) over a separate, runtime-owned authenticated IPv4 loopback HTTP listener.
-Deno and Node, with bounded polling only. No browser UI, no application-data reads, no
-application-control commands, and authentication is independent of any devtool subscription.
+The authenticated **local diagnostics connector**: connects a native devtool client to the kernel
+diagnostics over a separate, runtime-owned authenticated IPv4 loopback HTTP listener. Deno and Node,
+with bounded polling only. No browser UI, no application-data reads, no application-control
+commands, and authentication is independent of any devtool subscription.
 
 ## Trust model — read this first
 
@@ -157,18 +157,18 @@ non-loopback bind outright.
 ## Protocol
 
 Six signed GET operations — `/v1/status`, `/v1/snapshot`, `/v1/events?after=<N>&limit=<N>`, and the
-inspector operations `/v1/health` (M98d), `/v1/config` (M98e) and `/v1/queues?after=<N>&limit=<N>`
-(M98f) — over bounded polling. The status body carries an `inspectors` manifest (`health`,
-`configuration` and `queues` implemented; the rest reserved and `false` until their own operations
-ship); a client paired against a legacy three-field status body resolves it to all-`false`, and its
-`health()`, `configuration()`, `queues()` and `scheduler()` answer a typed `unsupported` without
-sending the request. Requests authenticate with `X-Setu-Session`, `X-Setu-Sequence` (strictly
-monotonic), `X-Setu-Instance`, and `X-Setu-Mac` (HMAC-SHA-256 over canonical newline-joined fields,
-verified via `subtle.verify`). Responses are signed over their exact bytes; the client verifies
-BEFORE parsing anything. Bodies are bounded (256 KiB), events are capped at 128 per read, and a
-fixed set of value-free error codes (`invalid-request`, `unauthorized`, `expired`,
-`unsupported-version`, `unavailable`, `rate-limited`) never reflects input. See
-`docs/diagnostics-protocol.md` in the repository for the complete wire specification and fixtures.
+inspector operations `/v1/health`, `/v1/config` and `/v1/queues?after=<N>&limit=<N>` — over bounded
+polling. The status body carries an `inspectors` manifest (`health`, `configuration` and `queues`
+implemented; the rest reserved and `false` until their own operations ship); a client paired against
+a legacy three-field status body resolves it to all-`false`, and its `health()`, `configuration()`,
+`queues()` and `scheduler()` answer a typed `unsupported` without sending the request. Requests
+authenticate with `X-Setu-Session`, `X-Setu-Sequence` (strictly monotonic), `X-Setu-Instance`, and
+`X-Setu-Mac` (HMAC-SHA-256 over canonical newline-joined fields, verified via `subtle.verify`).
+Responses are signed over their exact bytes; the client verifies BEFORE parsing anything. Bodies are
+bounded (256 KiB), events are capped at 128 per read, and a fixed set of value-free error codes
+(`invalid-request`, `unauthorized`, `expired`, `unsupported-version`, `unavailable`, `rate-limited`)
+never reflects input. See `docs/diagnostics-protocol.md` in the repository for the complete wire
+specification and fixtures.
 
 Bounds: at most 8 simultaneous handlers with one slot reserved against unpaired floods, an anonymous
 refusal budget of 5 requests/second (burst 10), a per-session budget of 20 requests/second (burst

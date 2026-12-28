@@ -364,10 +364,10 @@ export const secrets = SecretsPlugin({
 `EnvProvider` and `CredentialsFileProvider` are read-only: `rotate()` (and provider `set`) rejects
 with `ReadOnlySecretProviderError`, because environment variables cannot be mutated at runtime and
 the credentials file changes only through its editing script. The error is branded
-`501 Not Implemented` (X20-2): nothing is wrong with the caller — the configured provider cannot
-store or rotate secrets, permanently — so an application running `errorHandler` answers the write
-attempt with a `501` in its configured format instead of a masked `500`. Both public write paths
-inherit the refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
+`501 Not Implemented`: nothing is wrong with the caller — the configured provider cannot store or
+rotate secrets, permanently — so an application running `errorHandler` answers the write attempt
+with a `501` in its configured format instead of a masked `500`. Both public write paths inherit the
+refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
 `provider.set()`.
 
 ### What `set()` means per provider

@@ -135,7 +135,7 @@ the publisher's state from the start. See
 | `connectionErrorReporter` | `'redis'`                | logger-backed            | Receives built and injected connections' `'error'`/`'ready'` events (see above)                                                                                                                         |
 | `instance`                | `'custom'`               | —                        | The transport to register, used as-is                                                                                                                                                                   |
 | `localNotice`             | `'memory'`               | `true`                   | Logs one `info` line at registration when the transport is the process-local `'memory'`, naming `'redis'`/`'messaging'`. `false` suppresses it                                                          |
-| `diagnostics`             | all but `'custom'`       | omitted                  | Opt-in realtime observations (M98l); see below                                                                                                                                                          |
+| `diagnostics`             | all but `'custom'`       | omitted                  | Opt-in realtime observations; see below                                                                                                                                                                 |
 
 Options are checked in `RealtimeBackplanePlugin(...)` and `createBackplane(...)`: a value of the
 wrong type is a `TypeError` that names the option, and a time that is no number in its range a
@@ -143,7 +143,7 @@ wrong type is a `TypeError` that names the option, and a time that is no number 
 custom `instance` has `isHealthy()`, `true` is reported as reachable, no answer as `'unknown'`, and
 anything else as not reachable, with one `warn` for an answer that is no boolean.
 
-## Diagnostics (M98l)
+## Diagnostics
 
 Subscriber failures, both synchronous throws and returned promise rejections, are isolated and
 reported through the application logger. The first failure per handler warns, further failures debug
@@ -289,11 +289,11 @@ expose every indicator's data, so protect the health endpoints when they carry i
 `data` reports `{ transport, origin, reachable }`, where `reachable` is `true`, `false`, or
 `'unknown'`.
 
-**Bounded probe (M119b, V10-20).** The reachability check is now cached for 5 s and bounded at 2 s.
-A check that does not answer within the bound reports `reachable: 'unknown'` and the status stays
-`up`; previously the unbounded Redis `PING` outlived the health indicator's 5 s deadline and read
-`down`, taking the replica out of rotation for a paused Redis. A transport without a probe still
-reports `'unknown'`.
+**Bounded probe.** The reachability check is now cached for 5 s and bounded at 2 s. A check that
+does not answer within the bound reports `reachable: 'unknown'` and the status stays `up`;
+previously the unbounded Redis `PING` outlived the health indicator's 5 s deadline and read `down`,
+taking the replica out of rotation for a paused Redis. A transport without a probe still reports
+`'unknown'`.
 
 ## Exports
 

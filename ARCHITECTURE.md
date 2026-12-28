@@ -77,10 +77,10 @@ need and can replace any plugin through its capability contract. Runtime adapter
 Deno, Bun, and Cloudflare Workers.
 
 > **Runtime vs build toolchain.** Runtime support describes where the framework _runs_. The React
-> Router SSR plugin (M44) is web-standard at runtime — it runs wherever `Request`/`Response` do —
-> but its _frontend build_ uses the Node/npm toolchain (Vite) outside the Deno workspace, and is
-> never a dependency of a JSR-published package (see AI_GUIDELINES §12.2). CF Workers support for
-> React Router framework mode specifically carries additional constraints and is not implied by this
+> Router SSR plugin is web-standard at runtime — it runs wherever `Request`/`Response` do — but its
+> _frontend build_ uses the Node/npm toolchain (Vite) outside the Deno workspace, and is never a
+> dependency of a JSR-published package (see AI_GUIDELINES §12.2). CF Workers support for React
+> Router framework mode specifically carries additional constraints and is not implied by this
 > general support statement.
 
 A Setu-TS application can be as minimal as:
@@ -957,13 +957,13 @@ during its own `register()` call.
 
 ### Auto-Detection
 
-The RuntimePlugin also provides `CAPABILITIES.LOCAL_DIAGNOSTICS_LISTENER` (M98b): a runtime-owned
-factory that binds exactly one additional IPv4-loopback listener for the local diagnostics
-connector. The application's own `IHttpAdapter` is stateful and cannot serve a second handler, so
-this factory owns a private server through an injectable Deno serve or Node HTTP seam — and exposes
-no adapter, host, or handle to its consumer, which supplies only a normalized-request protocol
-handler. Bun, Workers and unknown platforms refuse every `listen` before any bind, and the plugin
-registers a close hook so shutdown and failed-startup paths release the port.
+The RuntimePlugin also provides `CAPABILITIES.LOCAL_DIAGNOSTICS_LISTENER`: a runtime-owned factory
+that binds exactly one additional IPv4-loopback listener for the local diagnostics connector. The
+application's own `IHttpAdapter` is stateful and cannot serve a second handler, so this factory owns
+a private server through an injectable Deno serve or Node HTTP seam — and exposes no adapter, host,
+or handle to its consumer, which supplies only a normalized-request protocol handler. Bun, Workers
+and unknown platforms refuse every `listen` before any bind, and the plugin registers a close hook
+so shutdown and failed-startup paths release the port.
 
 The `RuntimePlugin` auto-detects the runtime at startup:
 
@@ -1006,11 +1006,11 @@ Each runtime has its own implementation:
 - **BunHttpAdapter** — Uses `Bun.serve()`.
 - **CloudflareWorkersHttpAdapter** — Exports `fetch` only; `listen` throws.
 
-Node, Deno and Bun supply the socket peer to the shared mapping as `IRequest.ip` (M113n),
-normalizing IPv4-mapped IPv6. Workers and plain fetch calls have no peer. Behind a proxy the peer is
-the proxy; IP security checks it against `trustedProxies` before walking the forwarded chain, then
-publishes the client IP and public origin. Session cookies, CSRF and the React Router bridge read
-that origin through the common accessor.
+Node, Deno and Bun supply the socket peer to the shared mapping as `IRequest.ip`, normalizing
+IPv4-mapped IPv6. Workers and plain fetch calls have no peer. Behind a proxy the peer is the proxy;
+IP security checks it against `trustedProxies` before walking the forwarded chain, then publishes
+the client IP and public origin. Session cookies, CSRF and the React Router bridge read that origin
+through the common accessor.
 
 ### Why Only Runtime May Use Runtime-Specific APIs
 
@@ -1400,7 +1400,7 @@ graph TB
 service owns the backend-agnostic machinery (worker poll loop, retry with exponential backoff,
 cron-driven recurring scheduling) and delegates storage to an internal `QueueAdapter` transport
 seam. `MemoryQueue` and `RedisQueue` (ioredis-based delayed queue using Redis sorted sets) implement
-this seam in M15. `RabbitMqQueue` (implemented in M15b) uses polling via `basicGet` over a ready queue; delayed jobs and retries wait in shared delay queues of fixed length. `SqsQueue` (M54) uses
+this seam in M15. `RabbitMqQueue` (implemented in M15b) uses polling via `basicGet` over a ready queue; delayed jobs and retries wait in shared delay queues of fixed length. `SqsQueue` uses
 AWS SQS with visibility timeouts, attempts counted from SQS's `ApproximateReceiveCount`, and DLQ
 promotion when
 `maxAttempts` is reached. Since 0.14.0 the target comes from `deadLetterQueues[name]` or the queue's
@@ -1497,7 +1497,7 @@ single topic and reuses the same inject-or-lazy `@aws-sdk/client-sns` SDK seam a
 | **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                                                                                                                                                                                                                                                                                     |
 | **Public API**       | `TelemetryPlugin()`; `telemetryMiddleware`; `TELEMETRY_SPAN_KEY`; `NoopTelemetryService`; `InstrumentationsConfig`/`InstrumentationConfig`/`InstrumentationKind`/`SpanProcessorKind`                                                                                                                                                                                                              |
 | **Extension Points** | Custom exporters; injectable `tracerProviderFactory`; injectable per-instrumentation instances (`InstrumentationConfig.instrumentation`)                                                                                                                                                                                                                                                          |
-| **Rules**            | OpenTelemetry SDK is optional (injected or lazy-loaded via a bare specifier); noop default when no exporter; middleware priority 30; `TracerProviderFactory` injection seam for tests; auto-instrumentation (M24b) is runtime-gated (Node-only kinds `http`/`fetch`/`ioredis`/`amqplib`/`kafkajs`) and degrades to a documented no-op elsewhere; `spanProcessor: 'simple'` (default) or `'batch'` |
+| **Rules**            | OpenTelemetry SDK is optional (injected or lazy-loaded via a bare specifier); noop default when no exporter; middleware priority 30; `TracerProviderFactory` injection seam for tests; auto-instrumentation is runtime-gated (Node-only kinds `http`/`fetch`/`ioredis`/`amqplib`/`kafkajs`) and degrades to a documented no-op elsewhere; `spanProcessor: 'simple'` (default) or `'batch'` |
 
 #### @setu-ts/secrets-plugin
 
@@ -2427,9 +2427,9 @@ With **no** `errorHandler` registered, `respondWithError` falls back to the no-h
 `{ error, detail? }` — the framework's pre-formatter shape, written directly by the seam and **not**
 the same as the `default` formatter's `{ statusCode, message, details? }` body — so a site can never
 answer in a shape the application did not ask for. The unhandled-error `500` additionally logs the
-error through `CAPABILITIES.LOGGER` when a logger is registered (X11-2); the body stays opaque.
+error through `CAPABILITIES.LOGGER` when a logger is registered; the body stays opaque.
 `serializeError` (also in `common`) is the pure serializer the logger plugin uses to normalize a raw
-`Error` out of log metadata before redaction (X2-5) and the kernel, `exceptions`, `grpc-plugin`, and
+`Error` out of log metadata before redaction and the kernel, `exceptions`, `grpc-plugin`, and
 `notification-plugin` use to serialize a cause without importing one another.
 
 ### Plugin Error Handling
@@ -2536,7 +2536,7 @@ except that an unavailable API-key validator propagates its fixed 503 hint to `e
 - `requireAllPermissions(permissions)` — Require all specified permissions.
 - `publicRoute()` — Explicitly allow unauthenticated access (named `publicRoute`, not `public`).
 
-### Policies (Milestone 110a)
+### Policies
 
 Roles answer "does this principal hold this role, anywhere"; a **policy** answers "may this
 principal do this, to this target". `IAuthorizationService` is synchronous and takes a principal
@@ -2567,7 +2567,7 @@ on this layer — see Scoped Roles below. Non-HTTP ingress has no policy behavio
 `IngressContext` carries no principal, and a check that silently evaluated as anonymous would be
 worse than none; the imperative calls work there because the principal is an argument.
 
-### Scoped Roles (Milestone 110b)
+### Scoped Roles
 
 The RBAC layer below holds roles **globally**: "Ann is an approver". Scoped RBAC holds them **in a
 scope** — "Ann is an approver in the Acme tenant", or in one organisation, team or region. It
@@ -2630,7 +2630,7 @@ The `SecretsPlugin` provides secret management:
 - **HashiCorp Vault** — Retrieve secrets from Vault.
 - **Environment** — Retrieve secrets from environment variables (development).
 - **Encrypted credentials file** — Decrypt one AES-256-GCM file at start with a key from the
-  environment (M147).
+  environment.
 
 ### Plugin Responsibilities
 
@@ -2655,7 +2655,7 @@ All security plugins default to the most secure configuration:
 - Input validation: enabled by default.
 - Secret redaction in logs: enabled by default.
 
-### Diagnostics Capture Boundary (Milestone 98a)
+### Diagnostics Capture Boundary
 
 Kernel diagnostics are OFF unless `createApplication({ diagnostics })` is passed explicitly, and an
 omitted option allocates no collector, ring, or timer. When enabled, the security boundary is
@@ -2671,10 +2671,10 @@ which makes approving one a deliberate disclosure rather than a secret-detection
 plugin's `version` is the one field NOT gated that way — it is emitted whenever it passes a bounded
 semver grammar. Two trust limits are explicit: the projection is not a sandbox against malicious
 same-process code, and it cannot isolate deliberately blocking synchronous application code. Network
-authentication and transport for an external devtool are a separate milestone (M98b); this boundary
-is in-process only and registers no listener.
+authentication and transport for an external devtool are a separate milestone; this boundary is
+in-process only and registers no listener.
 
-### Health Observation Boundary (Milestone 98d)
+### Health Observation Boundary
 
 Health observations extend the M98a/M98b pattern to the health plugin.
 `HealthPlugin({ diagnostics })` is OFF unless the option is passed, and an omitted option registers
@@ -2700,7 +2700,7 @@ bounding it by the same 256 KiB response ceiling; an absent source answers `unsu
 source — or one whose projected DTO fails the exact validator — a value-free `collection-failed`,
 and neither changes the application's readiness.
 
-### Configuration Provenance Boundary (Milestone 98e)
+### Configuration Provenance Boundary
 
 Configuration provenance extends the same pattern to the config plugin.
 `ConfigPlugin({ diagnostics })` / `loadConfig(runtime, { diagnostics })` is OFF unless the option is
@@ -2720,7 +2720,7 @@ of it; configured sections perform exactly the same `IConfig.get` calls with dia
 and enabled. The connector consumes the source to serve `GET /v1/config` with the identical
 projection, validation, bounding, and failure isolation as `GET /v1/health`.
 
-### Queue Observation Boundary (Milestone 98f)
+### Queue Observation Boundary
 
 Queue observations apply the same pattern to background work, with two structural differences. The
 first is multiplicity: a queue plugin can be registered several times under derived names, and the
@@ -2760,7 +2760,7 @@ merge sequence never reads as complete coverage. A source is untrusted input —
 can contribute one — so its batch is validated key-by-key before it is merged, and a failing source
 is isolated as `collection-failed` without breaking the read.
 
-### Trace Observation Boundary (Milestone 98g)
+### Trace Observation Boundary
 
 Trace observations apply the pattern to the telemetry plugin, whose structural difference is the
 observation SEAM: spans are produced by OpenTelemetry, and the framework does not own a completed
@@ -2789,10 +2789,10 @@ root, or unknown — and no global clock is implied: `ageMs` is arrival age at o
 stays authoritative: unsampled spans never complete through a processor, and the batch reports the
 configured sampler so partial traces stay visible as partial.
 
-Cache observations (M98i) follow the queue pattern's multi-provider registration without its merge
-ring: each CachePlugin instance attaches a bounded collector to its OWN `CacheService` through a
-private field set by an internal, non-barrel attach function (the exported constructor is unchanged,
-and an unattached service does one field read beyond the pre-M98i path) and registers an
+Cache observations follow the queue pattern's multi-provider registration without its merge ring:
+each CachePlugin instance attaches a bounded collector to its OWN `CacheService` through a private
+field set by an internal, non-barrel attach function (the exported constructor is unchanged, and an
+unattached service does one field read beyond the pre-M98i path) and registers an
 `ICacheDiagnosticsSource` under `CAPABILITIES.CACHE_DIAGNOSTICS` with `{ multi: true }`. Only a
 fixed operation name, a primitive outcome code and at most two monotonic readings cross into the
 collector — the wrapper classifies a result (`=== null` for `get`, `=== true` for `has`/`delete`)
@@ -2806,8 +2806,8 @@ unhandled backend rejection stays unhandled with diagnostics on (a side branch o
 promise would have marked it handled and hidden it). Only one call in eight per operation is timed
 with a start reading — the per-call cost is one clock read plus one promise reaction.
 
-Scheduler execution observations (M98k) use the same multi-provider shape, attached to the plugin's
-OWN `SchedulerService` and threaded to the executor per dispatched fire. The service observes each
+Scheduler execution observations use the same multi-provider shape, attached to the plugin's OWN
+`SchedulerService` and threaded to the executor per dispatched fire. The service observes each
 approved job's timer fire at its entry — lateness measured once against the intended epoch fire time
 (`max(0, actualStart - intendedFire)`, never an absolute schedule) — and settles it at the
 skip-or-dispatch decision: contended (fire slot held elsewhere, a delay whose registration slot
@@ -2816,8 +2816,8 @@ dispatched with its settlement and monotonic duration. The executor observes han
 started, succeeded/failed, the retry count — reading clocks only when an observer was supplied, so
 an unapproved job allocates nothing and a lock loser produces NO attempt record. A skipped local
 fire is never a globally missed execution: no missed counter exists, and coverage is always
-`owned-instance`, never cluster completeness. Storage observations (M98m) reuse the cache pattern
-without change of shape: each StoragePlugin instance attaches a bounded collector to its OWN
+`owned-instance`, never cluster completeness. Storage observations reuse the cache pattern without
+change of shape: each StoragePlugin instance attaches a bounded collector to its OWN
 `StorageService` through a module-private `WeakMap` written by an internal, non-barrel attach
 function (the exported constructor is unchanged, and an unattached service does one `WeakMap` read
 beyond the pre-M98m path) and registers an `IStorageDiagnosticsSource` under
@@ -2838,7 +2838,7 @@ reach the collector, the wire, or the client. The caller receives a promise deri
 provider's, which re-rejects with the ORIGINAL reason, so an unhandled provider rejection stays
 unhandled with diagnostics on.
 
-### Authorization Decision Explanation Boundary (Milestone 98h)
+### Authorization Decision Explanation Boundary
 
 Authorization decision explanations apply the pattern to the first-party RBAC evaluator, with two
 structural differences that make the boundary stricter than every inspector before it.
@@ -2880,7 +2880,7 @@ The connector consumes the source to serve `GET /v1/authorization` with the iden
 validation, bounding, and failure isolation as every other inspector; the full wire shape is in
 `docs/diagnostics-protocol.md`.
 
-### Event Observation Boundary (Milestone 98j)
+### Event Observation Boundary
 
 Event observations apply the pattern to the events plugin, whose structural differences are the
 observation SEAM and the hot path. The seam is the existing dispatch: a module-private WeakMap
@@ -2906,7 +2906,7 @@ connector reads every source at bootstrap (more than 16 refuses startup; `s<N>` 
 over-budget body collapses to `collection-failed`), isolates a failing source as
 `collection-failed`, and answers duplicate aliases with a fixed no-source response.
 
-Realtime observations (M98l) apply the pattern to three packages at once — the WebSocket, SSE and
+Realtime observations apply the pattern to three packages at once — the WebSocket, SSE and
 realtime-backplane plugins — which is what put their collector in `@setu-ts/common`: the three need
 the identical collector and none may import another (the M47 frame-codec precedent), so
 `createRealtimeObservationCollector` exists once instead of three times. Each plugin attaches it to
@@ -2923,7 +2923,7 @@ over its OWN service's size getters at registration and calls it only inside an 
 Nothing resolves the capability on a read, so a replacement provider is never invoked, and `close`
 releases the reader.
 
-Outbound HTTP observations (M98n) are the one letter whose producer is not a plugin: the SDK is a
+Outbound HTTP observations are the one letter whose producer is not a plugin: the SDK is a
 browser-portable library whose only `common` imports are types. `createObservedFetch` therefore
 returns a fetch wrapper together with a small registration plugin that puts the helper's frozen,
 snapshot-only source under the multi token `CAPABILITIES.OUTBOUND_HTTP_DIAGNOSTICS` (written in the
@@ -3329,8 +3329,7 @@ graph TB
 > and calls `handleRequest` with a `Request` rebuilt from the already-mapped body — a path gRPC does
 > not claim falls through to route matching untouched. `IHttpAdapter.setRpcHandler` is deprecated
 > and consulted by nothing. Only the **server** shipped: gRPC/Connect clients are generated by the
-> consuming application's own toolchain, and the browser client story belongs to `@setu-ts/sdk`
-> (Milestone 35).
+> consuming application's own toolchain, and the browser client story belongs to `@setu-ts/sdk` .
 
 > The **GraphQL Plugin** shipped in Milestone 51 and is no longer a future extension point. Unlike
 > its two neighbours above it needs **no adapter seam at all**, and that negative result is the

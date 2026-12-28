@@ -180,8 +180,8 @@ await queue.add('send-email', { to: 'user@example.com' }, { delayMs: 5000 });
 await queue.add('process-data', { rows: 100 }, { maxAttempts: 5 });
 ```
 
-When the backend fails, `add()` says whether the job was stored (M131a). A refusal before any send —
-a refused or unresolvable connection, a closed or offline client, ioredis with its offline queue
+When the backend fails, `add()` says whether the job was stored. A refusal before any send — a
+refused or unresolvable connection, a closed or offline client, ioredis with its offline queue
 switched off — means the job was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503`
 with "The backend is unavailable.". A lost connection (`MaxRetriesPerRequestError`, "Connection is
 closed.", a reset) or an expired bound (`Command timed out`) answers `BackendOutcomeUnknownError`,

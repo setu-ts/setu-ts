@@ -467,7 +467,7 @@ The GCS and Azure probes read reachability, not authorization, because a least-p
 may lack the bucket or container permission the probe needs; a revoked credential shows as failing
 calls, not as readiness `down`.
 
-## Diagnostics (M98m)
+## Diagnostics
 
 `StoragePlugin({ diagnostics: { enabled: true, alias: 'primary' } })` counts successful and failed
 calls to `put`, `get`, `delete`, `exists`, `getSignedUrl` and `getStream` on the instance's

@@ -177,7 +177,7 @@ SessionPlugin({ secret, store: 'cache' }); // over CAPABILITIES.CACHE
 SessionPlugin({ secret, store: myOwnStore }); // any ISessionStore
 ```
 
-**Anonymous sessions stay in the cookie** (M113e). On the store strategy, a session holding only the
+**Anonymous sessions stay in the cookie**. On the store strategy, a session holding only the
 reserved keys — the form-CSRF token and the tenant binding — is sealed into the cookie and writes no
 store row, so a public page rendering a form does not add a row per visitor. The first write of any
 other key (signing in) moves the session into the store, and signing out deletes the row again, so a
@@ -472,8 +472,8 @@ session: whatever its handler writes to the session is not committed and no `Set
 (M113e, L4), so it cannot plant a session in a browser whose cookie no longer restores. **This holds
 even on a path listed in `csrf.exclude`**: the header-credential rule is checked first, so a
 bearer-to-cookie or API-key-to-cookie exchange login route with a new session issues no cookie and
-logs nothing (V10-14). For such a route set `exemptBearer: false`, which permits the exchange
-session to commit.
+logs nothing. For such a route set `exemptBearer: false`, which permits the exchange session to
+commit.
 
 API-key validators must return `null` for malformed or unknown keys. A thrown validation error now
 becomes 503 with `errorHandler()` instead of an anonymous 401. Check key format and return `null`
@@ -546,7 +546,7 @@ import { verifyCsrfToken } from '@setu-ts/session-plugin';
 await verifyCsrfToken(ctx); // throws CsrfTokenMismatchError
 ```
 
-## React Router (Milestone 44)
+## React Router
 
 The session reaches loaders and actions through the SSR plugin's existing `populateLoadContext` hook
 — no plugin imports another:
@@ -734,7 +734,7 @@ drifts.
 
 MIT
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 A cache-backed session inherits `CacheStoreUnavailableError` from Redis cache operations. With
 `errorHandler`, an outage answers 503 with value-free cache detail; the original driver failure

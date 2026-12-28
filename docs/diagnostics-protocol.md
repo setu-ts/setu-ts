@@ -193,7 +193,7 @@ while the matching session ID with an invalid MAC answers `unauthorized`. That c
 candidate session ID; it reveals nothing about whether the session is live or has ended (see the
 design security review, R7).
 
-## Session renewal (M98o)
+## Session renewal
 
 Renewal is opt-in. A renewable signed status body adds exactly:
 
@@ -214,17 +214,17 @@ safe-integer and inequality rules. The native client never parses an unsigned re
 `session()` obtains a fresh signed status lifetime, while `renew()` sends no renew request when the
 paired status did not advertise support.
 
-## Health observations (M98d)
+## Health observations
 
 `GET /v1/health` is the first inspector operation. The status body's `inspectors` manifest names
 every inspector the connector knows and whether it is implemented; the connector serves
-`health: true` (M98d), `configuration: true` (M98e), `queues: true` (M98f), `traces: true` (M98g),
-`cache: true` (M98i), `authorization: true` (M98h), `events: true` (M98j), `scheduler: true` (M98k),
-`realtime: true` (M98l), `storage: true` (M98m) and `outboundHttp: true` (M98n) — every key is now
-implemented. A client that reads a legacy M98b three-field status body (no `inspectors`) resolves
-the manifest to all-`false`, so its `health()`, `configuration()`, `queues()`, `traces()`,
-`cache()`, `authorization()`, `events()`, `scheduler()`, `realtime()`, `storage()` and
-`outboundHttp()` answer a typed `unsupported` without sending the request.
+`health: true`, `configuration: true`, `queues: true`, `traces: true`, `cache: true`,
+`authorization: true`, `events: true`, `scheduler: true`, `realtime: true`, `storage: true` and
+`outboundHttp: true` — every key is now implemented. A client that reads a legacy M98b three-field
+status body (no `inspectors`) resolves the manifest to all-`false`, so its `health()`,
+`configuration()`, `queues()`, `traces()`, `cache()`, `authorization()`, `events()`, `scheduler()`,
+`realtime()`, `storage()` and `outboundHttp()` answer a typed `unsupported` without sending the
+request.
 
 The answer is the health plugin's minimized `HealthDiagnosticsSnapshot` — the same frozen DTO the
 plugin registers under `CAPABILITIES.HEALTH_DIAGNOSTICS`, projected field-by-field:
@@ -260,7 +260,7 @@ indicator `data`, no error text, and no absolute time is admitted. The response 
 bounded exactly like every other operation: the MAC covers the exact body bytes, and the parsed
 `instanceId` must equal the authenticated header.
 
-## Configuration provenance (M98e)
+## Configuration provenance
 
 `GET /v1/config` serves the config plugin's value-free provenance snapshot — the same frozen DTO the
 plugin registers under `CAPABILITIES.CONFIG_DIAGNOSTICS`, projected field-by-field:
@@ -308,7 +308,7 @@ operation. The connector and the client run one exact validator, and it refuses 
 character in any alias (as the health and queue validators do), whoever registered the source; the
 connector also re-checks the instance binding on the projected copy it signs.
 
-## Queue observations (M98f)
+## Queue observations
 
 `GET /v1/queues?after=N&limit=N` pages minimized queue attempt observations and returns every queue
 source's status and latest depths in the same body. Every QueuePlugin instance contributes one
@@ -411,7 +411,7 @@ is untrusted input to the connector: its batch is validated key-by-key (aliases 
 with no control character) before anything is merged, and the merged frame runs the same exact
 validator the client runs before it is signed.
 
-## Cache observations (M98i)
+## Cache observations
 
 `GET /v1/cache` (no query) answers
 `{ version: 1, instanceId, state, sources: [{ sourceId, snapshot }] }` over every
@@ -444,7 +444,7 @@ Keys, prefixes, values, Redis URLs, factory results and errors never reach the c
 or the client. Only calls through the plugin's OWN `CacheService` are counted: direct store calls
 and a replacement service registered later are outside coverage.
 
-## Scheduler execution observations (M98k)
+## Scheduler execution observations
 
 `GET /v1/scheduler` (no query) answers
 `{ version: 1, instanceId, state, sources: [{ sourceId, snapshot }] }` over every
@@ -491,7 +491,7 @@ the collector, the wire, or the client. Only fires of and attempts by the plugin
 `SchedulerService` are observed — a replacement service registered under the scheduler token is
 outside coverage, and a read never acquires a lock, invokes a handler, or reads the job registry.
 
-## Storage observations (M98m)
+## Storage observations
 
 `GET /v1/storage` (no query) answers
 `{ version: 1, instanceId, state, sources: [{ sourceId, snapshot }] }` over every
@@ -529,7 +529,7 @@ path) and error text never reach the collector, the wire, or the client. Only ca
 plugin's OWN `StorageService` are counted: direct provider calls and a service constructed without
 the collector are outside coverage.
 
-## Trace observations (M98g)
+## Trace observations
 
 `GET /v1/traces?after=N&limit=N` pages minimized completed-span observations from the
 TelemetryPlugin's trace source — the ONE source registered under `CAPABILITIES.TRACE_DIAGNOSTICS`
@@ -563,7 +563,7 @@ identifiers grant no discovery or connection authority. With no trace source reg
 `state: 'unsupported'` with `coverage: 'unknown'`; a client whose negotiated manifest has
 `traces: false` answers that frozen batch, echoing its cursor, without sending the request.
 
-## Authorization decision explanations (M98h)
+## Authorization decision explanations
 
 `GET /v1/authorization?after=N&limit=N` pages minimized authorization-decision explanations from the
 AuthPlugin's source — the ONE source registered under `CAPABILITIES.AUTHORIZATION_DIAGNOSTICS` (the
@@ -602,7 +602,7 @@ guessed from booleans or status. With no source registered the batch is `state: 
 `coverage: 'unknown'`; a client whose negotiated manifest has `authorization: false` answers that
 frozen batch, echoing its cursor, without sending the request.
 
-## Event dispatch observations (M98j)
+## Event dispatch observations
 
 `GET /v1/event` serves the events plugin's aggregated dispatch-observation snapshot — a SNAPSHOT
 operation with no query, projected field-by-field from every source registered under the multi token
@@ -661,7 +661,7 @@ report the same alias or when the body would exceed the 256 KiB budget. `sourceI
 negotiated manifest has `events: false` answers a frozen `unsupported` response without sending the
 request.
 
-## Realtime lifecycle observations (M98l)
+## Realtime lifecycle observations
 
 `GET /v1/realtime` serves aggregate lifecycle counters and current-state gauges from every source
 registered under the multi token `CAPABILITIES.REALTIME_DIAGNOSTICS` — one per WebSocket, SSE and
@@ -730,7 +730,7 @@ priority (`ready`, `collection-failed`, `stale`, `no-data`, `disabled`; `unsuppo
 source). A client whose negotiated manifest has `realtime: false` answers a frozen `unsupported`
 response without sending the request.
 
-## Outbound HTTP attempt observations (M98n)
+## Outbound HTTP attempt observations
 
 `GET /v1/outbound-http` serves attempt counters from every source registered under the multi token
 `CAPABILITIES.OUTBOUND_HTTP_DIAGNOSTICS` — one per `createObservedFetch` helper whose `plugin` the

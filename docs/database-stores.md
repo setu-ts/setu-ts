@@ -226,13 +226,13 @@ take and requests wait a little instead. Raise `maxOpen` when the log says the p
 the
 [multi-tenancy-plugin README](https://github.com/setu-ts/setu-ts/tree/main/packages/multi-tenancy-plugin#isolation-strategies).
 
-The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore` (M128),
-so a tenant repository supports conditional writes and `updateVersioned`. Your `where` and the
-tenant column become one precondition; a `where` naming the tenant column, in its configured
-spelling, is refused; and there is no ownership-read fallback — a data source without conditional
-writes answers `conditional-write` instead. `DatabaseTenantDataStore` is also exported for an
-application that holds its own `IDatabaseService` and constructs the store directly; its optional
-second constructor argument names the column for a store used outside the multi-tenancy plugin.
+The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore`, so a
+tenant repository supports conditional writes and `updateVersioned`. Your `where` and the tenant
+column become one precondition; a `where` naming the tenant column, in its configured spelling, is
+refused; and there is no ownership-read fallback — a data source without conditional writes answers
+`conditional-write` instead. `DatabaseTenantDataStore` is also exported for an application that
+holds its own `IDatabaseService` and constructs the store directly; its optional second constructor
+argument names the column for a store used outside the multi-tenancy plugin.
 
 ## Tenant registry
 

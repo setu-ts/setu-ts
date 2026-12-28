@@ -358,7 +358,7 @@ interface IRequest {
   readonly ip?: string;
   user?: IPrincipal; // populated by auth middleware
   tenant?: ITenant; // populated by multi-tenancy middleware
-  locale?: string; // populated by the localization middleware (M103); replaceLocale() to override
+  locale?: string; // populated by the localization middleware; replaceLocale() to override
   signal?: AbortSignal; // fires on client disconnect
   readonly raw?: Request; // The undisturbed web-standard Request, preserved for WebSocket upgrade and gRPC dispatch after the middleware pipeline.
   readonly responseTrailers?: boolean; // set by the adapter: true only where the response can carry HTTP trailers (HTTP/2 on Node)
@@ -368,7 +368,7 @@ interface IRequest {
   text(): Promise<string>;
   bytes(): Promise<Uint8Array>;
   bodyStream?(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array>; // optional (0.15.0): bounded stream; an unread body can be taken once
-  formData?(): Promise<FormBody>; // optional (M94b): both form encodings, shared parseFormBody
+  formData?(): Promise<FormBody>; // optional: both form encodings, shared parseFormBody
 }
 ```
 

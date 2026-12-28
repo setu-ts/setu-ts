@@ -101,12 +101,11 @@ also `409`; InnoDB rolls the victim's whole transaction back, so a retry is safe
 
 <!-- version:history -->
 
-**Connection loss during an outage (M128).** The connection-loss signals measured during the
-`0.11.0` outage runs are classified by one rule: if the server said the statement did not run, or
-the driver refused before sending it, the answer is `DatabaseUnavailableError` (`503`); if the
-connection dropped under a statement in flight, with no answer, it is `DatabaseTimeoutError`
-(`504`), because a write's outcome is then unknown. Retry a write after a `504` only when it is
-idempotent.
+**Connection loss during an outage.** The connection-loss signals measured during the `0.11.0`
+outage runs are classified by one rule: if the server said the statement did not run, or the driver
+refused before sending it, the answer is `DatabaseUnavailableError` (`503`); if the connection
+dropped under a statement in flight, with no answer, it is `DatabaseTimeoutError` (`504`), because a
+write's outcome is then unknown. Retry a write after a `504` only when it is idempotent.
 
 <!-- version:history -->
 
@@ -128,11 +127,11 @@ the AWS SDK), a `503` can also follow a first attempt that was sent: repeat a wr
 when it is idempotent. When the driver marked its error as not worth repeating with `withRetryHint`,
 the `503` or `504` error carries the same mark.
 
-**A Drizzle transaction survives a lost connection (M128).** A pg client checked out for a
-transaction has no `'error'` listener of its own, so a backend killed mid-transaction used to exit
-the process. The plugin attaches one to every checked-out client of the pool behind your
-`drizzleInstance` (through pg-pool's `'acquire'`/`'release'` events) and logs the event at `warn`;
-the transaction's next statement answers `503`.
+**A Drizzle transaction survives a lost connection.** A pg client checked out for a transaction has
+no `'error'` listener of its own, so a backend killed mid-transaction used to exit the process. The
+plugin attaches one to every checked-out client of the pool behind your `drizzleInstance` (through
+pg-pool's `'acquire'`/`'release'` events) and logs the event at `warn`; the transaction's next
+statement answers `503`.
 
 <!-- version:history -->
 
@@ -153,8 +152,8 @@ length/type refusals require a repository entity and remain unclassified through
 native transaction work.
 
 Classified errors carry the scrubbed driver diagnostic as `cause` — the SQLSTATE and the failing
-statement stay reachable for the log (M90j) — and none serves driver text: the body's `detail` is a
-fixed sentence. MySQL's wrong-type (1366), truncated-value (1292, whose quoted text can be a stored
+statement stay reachable for the log — and none serves driver text: the body's `detail` is a fixed
+sentence. MySQL's wrong-type (1366), truncated-value (1292, whose quoted text can be a stored
 value), wrong-value (1525, and 1411 for a function), no-partition (1526), out-of-range expression
 (1690), character-set conversion (3854) and duplicate-entry (1062) causes are rebuilt from their
 code, without mysql2's `sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. A
@@ -334,7 +333,7 @@ Under the `default` format the same refusal reads
 `501` because the condition is permanent and the backend genuinely does not implement what the query
 asked for. This is the shape you meet when **switching backends**, which is what the portable
 contract is for: an application that works on MongoDB will answer `501` on an ordered endpoint under
-DynamoDB rather than the `500 Internal Server Error` it used to (M89b).
+DynamoDB rather than the `500 Internal Server Error` it used to.
 
 A cursor the backend cannot use is not one of these. A `?cursor=` token that is malformed, that was
 made under a different sort (a sort-fingerprint mismatch), whose decoded key-value list is the wrong
@@ -605,11 +604,10 @@ ledger probe caches reads for 5 seconds and bounds each read at 2 seconds:
 | Read rejected, timed out, or over 10,000 rows | `down`                                  | `{ state: 'unreadable' }`              |
 
 Additional names from a newer build add `unknown: count` to current data and preserve status, so old
-replicas stay ready during rolling deploys. Names never appear in health data. **Since M119b
-(V10-31)** the ledger is read only when the connection result is not `down` and its `data.reachable`
-is not `false` or `'unknown'`; otherwise the result is returned unchanged with
-`data.migrations.state: 'unknown'` added — an adapter with no reachability check (`reachable`
-omitted) is still checked.
+replicas stay ready during rolling deploys. Names never appear in health data. **Since M119b ** the
+ledger is read only when the connection result is not `down` and its `data.reachable` is not `false`
+or `'unknown'`; otherwise the result is returned unchanged with `data.migrations.state: 'unknown'`
+added — an adapter with no reachability check (`reachable` omitted) is still checked.
 
 A paused database therefore reads `degraded` within one ~2 s bound instead of `down` after two
 stacked bounds. Expected names must be unique non-empty strings, at most 10,000; `ledgerEntity`,
@@ -688,7 +686,7 @@ named connection, call `runMigrations('up', { database, ledger: createMigrationL
 from your own module. Workers emit no entry block: call the function from code holding platform
 bindings or use `wrangler d1 migrations`.
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 The database driver's existing unavailable-errno classification uses the shared
 `isConnectionFaultCode(code)` predicate from `@setu-ts/common`. The eight-code set is

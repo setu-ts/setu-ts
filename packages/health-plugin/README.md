@@ -40,7 +40,7 @@ await app.start({ port: 3000 });
 | ------------- | -------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `endpoints`   | `EndpointsOptions`         | `{ health: '/health', live: '/live', ready: '/ready' }` | Probe paths. Each starts with `/`. A member set to `undefined` registers no route; an omitted member uses its default. |
 | `indicators`  | `IHealthIndicator[]`       | `[]`                                                    | Indicators registered at startup.                                                                                      |
-| `diagnostics` | `HealthDiagnosticsOptions` | _(absent — disabled)_                                   | Opt-in minimized health observations (M98d).                                                                           |
+| `diagnostics` | `HealthDiagnosticsOptions` | _(absent — disabled)_                                   | Opt-in minimized health observations.                                                                                  |
 | `details`     | `boolean`                  | `false`                                                 | Include indicator data and latency in HTTP responses. Non-booleans throw at construction.                              |
 
 Indicators passed via `indicators` are registered **before** the `onInit` drain, so they are present
@@ -56,15 +56,14 @@ including runtime version and hostname. Set `HealthPlugin({ details: true })` to
 reports for a dashboard; protect those endpoints when their data is sensitive. The option affects
 only those HTTP bodies: `HealthService.check()`, `checkLive()` and `checkReady()` still return full
 reports, and the gRPC bridge is unchanged. Diagnostics are unaffected too, and record only their
-minimized observations, never indicator `data` (see
-[Health observations](#health-observations-m98d)).
+minimized observations, never indicator `data` (see [Health observations](#health-observations)).
 
 An indicator reports `'up'`, `'degraded'`, or `'down'`; the overall report takes the worst status
 among them. A result that is not one of those — not an object, or a `status` outside the three — is
 reported as `{ status: 'down', data: { reason: 'invalid-result' } }` and its value is never
 published, so an unrecognized status can never hide another indicator's `down`.
 
-## Health observations (M98d)
+## Health observations
 
 An opt-in `diagnostics` option exposes the health checks' outcomes as minimized observations through
 the M98b diagnostics connector (`GET /v1/health`). It never changes `/health`, `/live`, or `/ready`.
@@ -72,7 +71,7 @@ the M98b diagnostics connector (`GET /v1/health`). It never changes `/health`, `
 ```typescript
 import { HealthPlugin } from '@setu-ts/health-plugin';
 
-// Opt-in minimized health observations (M98d). The allowlist maps each
+// Opt-in minimized health observations. The allowlist maps each
 // registered indicator name to a safe display alias; unlisted indicators are
 // never retained. This never changes /health, /live, or /ready.
 HealthPlugin({

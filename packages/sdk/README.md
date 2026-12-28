@@ -637,7 +637,7 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `ClientResponseInterceptor`   | type        | Response interceptor signature           |
 | `IClientTiming`               | interface   | Timing seam (`now()`, `sleep()`)         |
 | `createDefaultClientTiming`   | factory     | Default timing over `performance.now()`  |
-| `createObservedFetch`         | factory     | Devtool outbound-attempt counters (M98n) |
+| `createObservedFetch`         | factory     | Devtool outbound-attempt counters        |
 | `ObservedFetch`               | interface   | `{ fetch, plugin }` returned by it       |
 | `ObservedFetchOptions`        | interface   | `{ alias, fetch?, timing? }`             |
 | `ClientRateLimitPolicy`       | type        | Sliding-window rate limiter config       |

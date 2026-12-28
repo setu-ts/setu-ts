@@ -12,8 +12,8 @@ the options table.
 | `'memory'`        | none                            | yes           | — (in-process; no backend)          |
 | `'redis-streams'` | `ioredis`                       | yes           | yes — Redis 7 (`redis-real` suites) |
 | `'rabbitmq'`      | `amqplib`                       | yes           | yes — RabbitMQ 4 (outage suite)     |
-| `'nats'`          | NATS JetStream client           | yes           | yes — `nats:2-alpine -js` (M90d)    |
-| `'kafka'`         | `kafkajs`                       | yes¹          | yes — `apache/kafka:4.0.0` (M90d)   |
+| `'nats'`          | NATS JetStream client           | yes           | yes — `nats:2-alpine -js`           |
+| `'kafka'`         | `kafkajs`                       | yes¹          | yes — `apache/kafka:4.0.0`          |
 | `'pubsub'`        | `@google-cloud/pubsub`          | yes²          | no — emulator suite is local-only   |
 | `'service-bus'`   | `@azure/service-bus`            | yes²          | no — emulator suite is local-only   |
 | `'custom'`        | injected `ICustomMessageBroker` | yes³          | — (whatever the adapter provides)   |
@@ -758,12 +758,11 @@ previous behaviour on Redis Streams).
 For a longer or unbounded wait on node-redis, raise that bound too:
 `fromNodeRedis(factory, { commandTimeoutMs: 0 })`.
 
-**What the client receives (M131a).** `PublishTimeoutError` answers `504 Gateway Timeout` with the
-detail "The backend did not answer; the request may have been applied." On Redis Streams a driver
-failure is classified the same way. A refusal before any send — a refused or unresolvable
-connection, a closed or offline client, ioredis with its offline queue switched off — means the
-message was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503` with "The backend is
-unavailable.".
+**What the client receives.** `PublishTimeoutError` answers `504 Gateway Timeout` with the detail
+"The backend did not answer; the request may have been applied." On Redis Streams a driver failure
+is classified the same way. A refusal before any send — a refused or unresolvable connection, a
+closed or offline client, ioredis with its offline queue switched off — means the message was not
+sent: `BackendUnavailableError` from `@setu-ts/common`, `503` with "The backend is unavailable.".
 
 RabbitMQ answers by what reached the broker. A publish on a channel or connection that was already
 gone sent nothing, and rejects with `BackendUnavailableError` (`503`). A message that was written
@@ -1258,7 +1257,7 @@ Pub/Sub treats any other numeric gRPC code, including 7 (permission denied) and 
 authorization response proves the server answered. A failure without a numeric code is `false`.
 Unknown reachability still reports `up`; changing readiness for unknown is outside this milestone.
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 Inbox parked rows and all six outbox reasons keep the indicator `up` and `/ready` at 200. Alert on
 inbox `data.parked` / `data.reasons` and outbox `data.reasons` (`oldest-pending-age`, `failed-rows`,

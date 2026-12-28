@@ -57,7 +57,7 @@ const url = await discovery.resolveUrl('billing', '/invoices'); // http://10.0.0
 service-account token from. So does any process outside a pod (a developer machine, a VM): without
 `token` the provider reads `/var/run/secrets/kubernetes.io/serviceaccount/token`, and since M119c a
 missing file is reported by one startup warning and a `DiscoveryUnavailableError` that name `token`
-and `apiServer` (V10-44), rather than a silent `down`.
+and `apiServer`, rather than a silent `down`.
 
 The `'dns'` arm needs `IRuntimeServices.dns`, which Cloudflare Workers does not supply — its network
 access is `fetch`, which resolves names internally and exposes no lookup surface. Configuring it
@@ -372,8 +372,8 @@ Registered as `service-discovery`. Since M70c it composes three facts:
 ## Errors
 
 `DiscoveryUnavailableError` is thrown when discovery cannot answer. Its **cold-outage** instance — a
-backend read failed and nothing is cached — carries a `503 Service Unavailable` status hint (M119g),
-so `errorHandler` answers a named 503 with the fixed detail "Service discovery is temporarily
+backend read failed and nothing is cached — carries a `503 Service Unavailable` status hint, so
+`errorHandler` answers a named 503 with the fixed detail "Service discovery is temporarily
 unavailable." rather than a masked 500. Configuration failures are not branded: the `'dns'` arm on a
 runtime with no resolver and the `'kubernetes'` arm with neither a token nor `IRuntimeServices.fs`
 are refused at startup, and a multi-port service with no `portName` fails its lookup with an
@@ -425,7 +425,7 @@ MIT
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 Provider reachability probes are invoked as methods, retaining their receiver. Healthy Kubernetes
 and Consul providers therefore report reachable and allow `/ready` to return 200. Since M113o, a

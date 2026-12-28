@@ -144,8 +144,8 @@ the SDK throws `RestError`/`ECONNRESET` after about six seconds — and the indi
 ```
 
 `unknown` rather than `down`: a probe that never reached the namespace has learned nothing about it,
-so it must not drain a replica whose data plane is publishing fine. Before this was corrected (V5-2)
-the same configuration answered `down` and `/ready` returned `503` while `publish` returned `200`. A
+so it must not drain a replica whose data plane is publishing fine. Before this was corrected the
+same configuration answered `down` and `/ready` returned `503` while `publish` returned `200`. A
 namespace that positively answers absent — a `404` or `410`, say — is still reported `down`, because
 that is an answer rather than a silence.
 
@@ -165,8 +165,7 @@ guidance is: **drive health transitions through real publishes or an open subscr
 polling `/health` alone.** A test that does neither learns nothing here, because with an empty
 evidence window every answer still falls through to the management probe — which is exactly why the
 outage suite's publishes are load-bearing. A publish against a stopped broker also holds the request
-for the SDK's full retry budget — shorten it with `retryOptions` (X28-6) if a test needs to fail
-fast.
+for the SDK's full retry budget — shorten it with `retryOptions` if a test needs to fail fast.
 
 ## AWS SQS
 
