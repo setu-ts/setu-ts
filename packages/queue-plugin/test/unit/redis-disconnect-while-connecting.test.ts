@@ -3,8 +3,8 @@
  * reject with an error that says so: the queue stays unready, holds no client,
  * keeps no listener of its own, and no client it owns stays open. A client the
  * application passed in is never quit or disconnected. A later `connect()`
- * works normally, and two overlapping connects without a disconnect still both
- * resolve as before.
+ * works, except on a factory's client that was ended while opening, and two
+ * overlapping connects without a disconnect still both resolve as before.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { fromNodeRedis } from '@setu-ts/common';
@@ -381,7 +381,17 @@ describe('RedisQueue disconnect while connecting', () => {
   });
 
   it.each([
-    ['a stored job', JSON.stringify({ id: 'j1', name: 'mail', data: {}, attempts: 1 })],
+    [
+      'a stored job',
+      JSON.stringify({
+        id: 'j1',
+        name: 'mail',
+        data: {},
+        attempts: 1,
+        maxAttempts: 3,
+        availableAtMs: 0,
+      }),
+    ],
     ['no job', null],
   ])(
     'a requeue that reads %s while the queue disconnects is refused by name',

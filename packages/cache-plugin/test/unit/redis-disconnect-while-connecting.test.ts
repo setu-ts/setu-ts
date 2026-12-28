@@ -3,8 +3,8 @@
  * reject with an error that says so: the store stays unready, holds no client,
  * keeps no listener of its own, and no client it owns stays open. A client the
  * application passed in is never quit or disconnected, and the client built
- * from the URL is not opened after the stop. A later `connect()` works
- * normally.
+ * from the URL is not opened after the stop. A later `connect()` works,
+ * except on a factory's client that was ended while opening.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { fromNodeRedis } from '@setu-ts/common';
