@@ -10,6 +10,7 @@
  * @module
  */
 
+import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
 import { OWN_COLUMNS_ONLY } from '../../query/field-names.ts';
 import {
   checkValueCount,
@@ -468,7 +469,7 @@ export class PrismaAdapter implements IDatabaseAdapter {
         throw new UnsupportedQueryFeatureError(
           'composite-key',
           'prisma',
-          `Prisma entity '${entity}' names compositeKeyName '${key.compositeKeyName}' without ` +
+          `Prisma entity '${entity}' names compositeKeyName ${renderDiagnosticName(key.compositeKeyName)} without ` +
             `keyColumns. Set entities.${entity}.keyColumns to the @@id columns in schema ` +
             `declaration order (for example ['tenantId', 'id']).`,
         );
@@ -1204,7 +1205,7 @@ function refusePrismaTimeKey(field: string): UnsupportedQueryFeatureError {
   return new UnsupportedQueryFeatureError(
     'cursor-pagination',
     'prisma',
-    `Key column '${field}' stores times finer than a millisecond, which Prisma cannot read. ` +
+    `Key column ${renderDiagnosticName(field)} stores times finer than a millisecond, which Prisma cannot read. ` +
       'Use a millisecond column (@db.Timestamptz(3) or @db.DateTime(3)) or another key.',
   );
 }
@@ -1850,8 +1851,8 @@ function isOneValue(value: object | null): boolean {
  */
 function isMark(value: object, method: 'ifUndefined' | '_getName'): boolean {
   if (PRISMA_RESERVED_NAME in value) return false;
-  const { [method]: known, toJSON } = value as Record<string, unknown>;
-  if (typeof known !== 'function' || typeof toJSON === 'function') return false;
+  const marker = value as Record<string, unknown>;
+  if (typeof marker[method] !== 'function' || typeof marker.toJSON === 'function') return false;
   for (const _name in value) return false;
   return true;
 }
@@ -2004,7 +2005,7 @@ function checkColumns(
 function refuseMisfit(entity: string, field: string, misfit: string | undefined): void {
   if (misfit !== undefined) {
     throw new InvalidFieldValueError(entity, {
-      cause: new Error(`Prisma field '${field}' ${misfit}`),
+      cause: new Error(`Prisma field ${renderDiagnosticName(field)} ${misfit}`),
     });
   }
 }
@@ -2049,6 +2050,7 @@ function checkedData(
   const copy = { ...data };
   assertUnreserved(entity, copy);
   checkOwnColumns(entity, fields, dropSkipped(copy));
+  const snapshot = dataSnapshot();
   let members = 0;
   const jsonMembers: [field: string, count: number][] = [];
   for (const [field, value] of Object.entries(copy)) {
@@ -2063,7 +2065,7 @@ function checkedData(
       if (type !== 'DateTime') return;
       refuseMisfit(entity, field, storedTimeMisfit(provider, columnType, valueForm(type, time)));
     };
-    if (json) jsonMembers.push([field, outerMembers(value)]);
+    if (json) jsonMembers.push([field, outerMembers(value, snapshot.members)]);
     const open: unknown[] = [value];
     const seen = new Set<unknown>();
     while (open.length > 0) {
@@ -2086,20 +2088,27 @@ function checkedData(
       if (!json) refuseMisfit(entity, field, timeMisfit(one));
       // Prisma reads a list before it looks for a `toJSON()`.
       if (Array.isArray(one)) {
-        for (const member of one) open.push(member);
+        for (const [, member] of snapshot.members(one)) open.push(member);
         continue;
       }
-      const { toJSON } = one as { toJSON?: unknown };
-      if (typeof toJSON === 'function') {
-        if (decimal) refuseMisfit(entity, field, digitMisfit(toJSON.call(one)));
-        else if (type === 'DateTime') checkStoredTime(isDate(one) ? one : toJSON.call(one));
+      if (isDate(one) && !decimal) {
+        checkStoredTime(one);
         continue;
       }
-      // Inherited fields too, as Prisma reads them.
-      for (const name in one) open.push((one as Record<string, unknown>)[name]);
+      if (snapshot.hasToJSON(one)) {
+        if (decimal) refuseMisfit(entity, field, digitMisfit(snapshot.answer(one)));
+        else if (type === 'DateTime') checkStoredTime(snapshot.answer(one));
+        continue;
+      }
+      for (const [, member] of snapshot.members(one)) open.push(member);
     }
-    checkDataShape(entity, field, value);
-    copy[field] = dataForm(type, value);
+    const checked = checkDataShape(entity, field, value, snapshot);
+    const prototype: unknown =
+      typeof value === 'object' && value !== null ? Object.getPrototypeOf(value) : null;
+    copy[field] =
+      Array.isArray(value) || prototype === null || prototype === Object.prototype
+        ? dataForm(type, checked)
+        : checked;
   }
   // The schema is read only when the lists of JSON decide.
   if (jsonMembers.reduce((sum, [, count]) => sum + count, members) > MAX_PRISMA_VALUES) {
@@ -2112,12 +2121,11 @@ function checkedData(
 }
 
 /** The members a list field is given: those of `value`, or of the lists of its operations. */
-function outerMembers(value: unknown): number {
+function outerMembers(value: unknown, entries: IDataSnapshot['members']): number {
   if (Array.isArray(value)) return value.length;
   if (typeof value !== 'object' || value === null || ArrayBuffer.isView(value)) return 0;
   let members = 0;
-  for (const name in value) {
-    const one: unknown = (value as Record<string, unknown>)[name];
+  for (const [, one] of entries(value)) {
     if (Array.isArray(one)) members += one.length;
   }
   return members;
@@ -2150,106 +2158,219 @@ function taggedDecimalMisfit(value: object): string | undefined {
  */
 type DataMode = 'plain' | 'raw' | 'answer';
 
-/** An object whose members are being checked. */
+type DataEntry = readonly [name: string, value: unknown];
+
+interface IDataCopy {
+  readonly value: Record<string, unknown> | unknown[];
+  depth: number;
+}
+
+interface IDataSnapshot {
+  readonly members: (value: object) => readonly DataEntry[];
+  readonly typeMarker: (value: object) => unknown;
+  readonly hasToJSON: (value: object) => boolean;
+  readonly answer: (value: object, name?: string) => unknown;
+  readonly copies: Record<DataMode, WeakMap<object, IDataCopy>>;
+}
+
+/** The first call to each hook supplies its answer for the whole write. */
+function dataSnapshot(): IDataSnapshot {
+  const properties = new WeakMap<object, DataEntry[]>();
+  const methods = new WeakMap<object, unknown>();
+  const answers = new WeakMap<object, unknown>();
+  const types = new WeakMap<object, unknown>();
+  const typeMarker = (value: object): unknown => {
+    if (!types.has(value)) types.set(value, (value as Record<string, unknown>)[PRISMA_TYPE_MARKER]);
+    return types.get(value);
+  };
+  const methodOf = (value: object): unknown => {
+    if (!methods.has(value)) methods.set(value, (value as { toJSON?: unknown }).toJSON);
+    return methods.get(value);
+  };
+  return {
+    members(value) {
+      const cached = properties.get(value);
+      if (cached !== undefined) return cached;
+      const entries: DataEntry[] = [];
+      if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index++)
+          entries.push([String(index), value[index]]);
+      } else {
+        for (const name in value) {
+          entries.push([
+            name,
+            name === PRISMA_TYPE_MARKER
+              ? typeMarker(value)
+              : name === 'toJSON'
+                ? methodOf(value)
+                : (value as Record<string, unknown>)[name],
+          ]);
+        }
+      }
+      properties.set(value, entries);
+      return entries;
+    },
+    typeMarker,
+    hasToJSON: (value) => typeof methodOf(value) === 'function',
+    answer(value, name) {
+      if (!answers.has(value)) {
+        const method = methodOf(value);
+        if (typeof method === 'function') {
+          answers.set(
+            value,
+            (name === undefined ? method.call(value) : method.call(value, name)) as unknown,
+          );
+        } else answers.set(value, value);
+      }
+      return answers.get(value);
+    },
+    copies: { plain: new WeakMap(), raw: new WeakMap(), answer: new WeakMap() },
+  };
+}
+
+/** Prisma serializes field references before processing objects or invoking hooks. */
+function isFieldReference(value: object): boolean {
+  const ref = value as Record<string, unknown>;
+  return (
+    typeof ref._toGraphQLInputType === 'function' &&
+    typeof ref.modelName === 'string' &&
+    typeof ref.name === 'string' &&
+    typeof ref.typeName === 'string' &&
+    (ref.isList === undefined || typeof ref.isList === 'boolean') &&
+    typeof ref.isEnum === 'boolean'
+  );
+}
+
+function isPrismaDataValue(value: object): boolean {
+  return isOneValue(value) || isMark(value, 'ifUndefined') || isFieldReference(value);
+}
+
+function isJsonHolder(value: unknown): value is object {
+  return (typeof value === 'object' && value !== null) || typeof value === 'function';
+}
+
+function jsonScalar(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) return value;
+  if (value instanceof Number) return Number(value);
+  if (value instanceof String) return String(value);
+  if (value instanceof Boolean) return Boolean.prototype.valueOf.call(value);
+  if (value instanceof BigInt) return BigInt.prototype.valueOf.call(value);
+  return value;
+}
+
+function* jsonEntries(
+  value: object,
+  typeMarker: IDataSnapshot['typeMarker'],
+): Generator<DataEntry> {
+  if (Array.isArray(value)) {
+    const length = value.length;
+    for (let index = 0; index < length; index++) yield [String(index), value[index]];
+    return;
+  }
+  for (const name of Object.keys(value)) {
+    yield [
+      name,
+      name === PRISMA_TYPE_MARKER ? typeMarker(value) : (value as Record<string, unknown>)[name],
+    ];
+  }
+}
+
 interface IOpenData {
-  readonly holder: object;
-  readonly holderMode: DataMode;
-  readonly members: readonly unknown[];
-  /** The names of the members, unless they are those of a list. */
-  readonly names?: readonly string[];
+  readonly copy: IDataCopy;
+  readonly entries: Iterator<DataEntry, undefined>;
   readonly mode: DataMode;
-  next: number;
-  /** The levels below this object, as far as they are known. */
   below: number;
 }
 
-/**
- * Refuses a field's value that nests more than {@linkcode MAX_DATA_DEPTH} objects
- * and lists, itself the first, and a `$type` or a reserved name that Prisma would
- * read as its own. The answer of a `toJSON()` takes the place of its object. Each
- * object is opened once per mode: one met again counts with the levels found
- * below it, and one that is still open contains itself, which is too deep.
- */
-function checkDataShape(entity: string, field: string, value: unknown): void {
+/** Copies the checked data and reuses each completed container's depth along shared paths. */
+function checkDataShape(
+  entity: string,
+  field: string,
+  value: unknown,
+  snapshot: IDataSnapshot,
+): unknown {
   const refuse = (rule: string): never => {
     throw new InvalidFieldValueError(entity, {
-      cause: new Error(`The value for Prisma field '${field}' ${rule}.`),
+      cause: new Error(`The value for Prisma field ${renderDiagnosticName(field)} ${rule}.`),
     });
   };
-  const checkAnswer = (one: object): void => {
-    if (Array.isArray(one)) return;
-    // Read as Prisma reads it, inherited or not.
-    const type = (one as Record<string, unknown>)[PRISMA_TYPE_MARKER];
+  const checkAnswer = (one: unknown): void => {
+    if (!isJsonHolder(one) || Array.isArray(one)) return;
+    const type = snapshot.typeMarker(one);
     if (typeof type === 'string' || PRISMA_RESERVED_NAME in one) {
       refuse('has a toJSON() whose answer holds a name Prisma keeps for itself');
     }
   };
-  const membersOf = (
-    one: object,
-    mode: DataMode,
-    name: string,
-  ): Pick<IOpenData, 'members' | 'names' | 'mode'> | undefined => {
-    if (ArrayBuffer.isView(one)) return undefined;
-    const { toJSON } = one as { toJSON?: unknown };
-    if (mode === 'plain') {
-      if (isDate(one) || isDecimal(one)) return undefined;
-      // Prisma reads a list before it looks for a `toJSON()`.
-      if (Array.isArray(one)) return { members: one, mode };
-      if (typeof toJSON === 'function') {
-        const answer: unknown = toJSON.call(one);
-        return typeof answer === 'object' && answer !== null
-          ? membersOf(answer, 'answer', name)
-          : undefined;
-      }
-      const type = (one as Record<string, unknown>)[PRISMA_TYPE_MARKER];
-      if (type === '') refuse('holds an object with an empty $type, which Prisma cannot store');
-      const names: string[] = [];
-      // Inherited fields too, as Prisma reads them.
-      for (const field in one) names.push(field);
-      const members = names.map((field) => (one as Record<string, unknown>)[field]);
-      return { members, names, mode: type ? 'raw' : 'plain' };
-    }
-    // `JSON.stringify` calls the `toJSON()` of each value it meets once, with its name.
-    if (mode === 'answer') checkAnswer(one);
-    const form: unknown = typeof toJSON === 'function' ? toJSON.call(one, name) : one;
-    if (typeof form !== 'object' || form === null || ArrayBuffer.isView(form)) return undefined;
-    if (mode === 'answer') checkAnswer(form);
-    if (Array.isArray(form)) return { members: form, mode };
-    return { members: Object.values(form), names: Object.keys(form), mode };
-  };
-  const levels = {
-    plain: new Map<object, number>(),
-    raw: new Map<object, number>(),
-    answer: new Map<object, number>(),
-  };
   const open: IOpenData[] = [];
-  const enter = (one: unknown, mode: DataMode, name: string): void => {
-    if (typeof one !== 'object' || one === null) return;
-    const known = levels[mode].get(one);
-    const inside = known === undefined ? membersOf(one, mode, name) : undefined;
-    if (known === undefined && inside === undefined) return;
-    if (open.length + (known ?? 1) > MAX_DATA_DEPTH) {
+  const enter = (one: unknown, mode: DataMode, name: string): unknown => {
+    let wrap = false;
+    if (mode === 'plain') {
+      if (typeof one !== 'object' || one === null || isPrismaDataValue(one)) return one;
+      if (!Array.isArray(one) && snapshot.hasToJSON(one)) {
+        one = snapshot.answer(one);
+        wrap = true;
+        mode = 'answer';
+      }
+    }
+    if (mode !== 'plain') {
+      if (mode === 'answer') checkAnswer(one);
+      else if (isJsonHolder(one)) assertUnreserved(entity, one);
+      if (isJsonHolder(one)) one = snapshot.answer(one, name);
+      if (mode === 'answer') checkAnswer(one);
+      else if (isJsonHolder(one)) assertUnreserved(entity, one);
+      one = jsonScalar(one);
+      if (typeof one === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
+      if (typeof one === 'number' && !Number.isFinite(one)) one = null;
+      if (typeof one === 'function' || typeof one === 'symbol') one = undefined;
+    }
+    const sent = (checked: unknown): unknown => (wrap ? { toJSON: () => checked } : checked);
+    if (typeof one !== 'object' || one === null) return sent(one);
+    const list = Array.isArray(one);
+    if (mode === 'plain' && !list) {
+      const type = snapshot.typeMarker(one);
+      if (type === '') refuse('holds an object with an empty $type, which Prisma cannot store');
+      if (type) mode = 'raw';
+    }
+    const known = snapshot.copies[mode].get(one);
+    if (open.length + (known?.depth ?? 1) > MAX_DATA_DEPTH) {
       refuse(`holds more than ${MAX_DATA_DEPTH} nested objects and lists`);
     }
     const parent = open.at(-1);
-    if (parent !== undefined) parent.below = Math.max(parent.below, known ?? 0);
-    if (inside === undefined) return;
-    levels[mode].set(one, Infinity);
-    open.push({ holder: one, holderMode: mode, ...inside, next: 0, below: 0 });
+    if (known !== undefined) {
+      if (parent !== undefined) parent.below = Math.max(parent.below, known.depth);
+      return sent(known.value);
+    }
+    const copy: IDataCopy = { value: list ? [] : {}, depth: Infinity };
+    const entries =
+      mode === 'plain' ? snapshot.members(one).values() : jsonEntries(one, snapshot.typeMarker);
+    snapshot.copies[mode].set(one, copy);
+    open.push({ copy, entries, mode, below: 0 });
+    return sent(copy.value);
   };
-  enter(value, 'plain', field);
+  const checked = enter(value, 'plain', field);
   for (let top = open.at(-1); top !== undefined; top = open.at(-1)) {
-    if (top.next < top.members.length) {
-      const index = top.next++;
-      enter(top.members[index], top.mode, top.names?.[index] ?? String(index));
+    const entry = top.entries.next();
+    if (!entry.done) {
+      const [name, member] = entry.value;
+      const result = enter(member, top.mode, name);
+      if (Array.isArray(top.copy.value)) {
+        top.copy.value.push(top.mode === 'plain' || result !== undefined ? result : null);
+      } else if (top.mode === 'plain' || result !== undefined) {
+        Object.defineProperty(top.copy.value, name, {
+          value: result,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
       continue;
     }
     open.pop();
-    const count = top.below + 1;
-    levels[top.holderMode].set(top.holder, count);
+    top.copy.depth = top.below + 1;
     const parent = open.at(-1);
-    if (parent !== undefined) parent.below = Math.max(parent.below, count);
+    if (parent !== undefined) parent.below = Math.max(parent.below, top.copy.depth);
   }
+  return checked;
 }
 
 /** Refuses an object with the name Prisma keeps for its own arguments. */
@@ -2364,7 +2485,7 @@ function pathOperator(
     throw new UnsupportedQueryFeatureError(
       'nested-path',
       'prisma',
-      `Nested filter path '${field.join('.')}' is not expressible on connector ` +
+      `Nested filter path ${renderDiagnosticName(field.join('.'))} is not expressible on connector ` +
         `'${provider ?? 'unknown'}'. Prisma offers JSON path filters on ` +
         'PostgreSQL, CockroachDB and MySQL only; pass `provider` if the ' +
         'connector could not be determined.',

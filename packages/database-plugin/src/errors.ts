@@ -793,6 +793,9 @@ export { SerializationConflictError } from '@setu-ts/common';
  * signal (RFC 9110), and the rate limiter's `Retry-After` (which does know
  * its reset point) is the deliberate asymmetry, recorded in `PUBLIC_API.md`.
  *
+ * Failed socket connects, MongoDB handshake failures, and cleared MongoDB pools
+ * are classified as unavailable.
+ *
  * @example
  * ```typescript
  * import { DatabaseUnavailableError } from '@setu-ts/database-plugin';
@@ -857,8 +860,8 @@ const TIMEOUT_PROBLEMS = {
 } as const;
 
 /**
- * The database did not answer within the driver's call bound, or did not
- * confirm the call (`504`).
+ * The call bound elapsed, the socket failed after a statement may have been sent,
+ * or the database did not confirm the call (`504`).
  * The outcome of a write is **unknown**: the statement may have run.
  * Any retry must be idempotent. The scrubbed driver error is retained as cause.
  *

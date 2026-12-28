@@ -14,7 +14,9 @@ import {
   BackendOutcomeUnknownError,
   BackendUnavailableError,
   httpStatusHintOf,
+  retryHintOf,
   toBackendFault,
+  withRetryHint,
 } from '../../src/index.ts';
 
 const SOURCE = 'queue-plugin: enqueue';
@@ -34,6 +36,29 @@ const O = BackendOutcomeUnknownError;
 
 /** The classification table: measured shape → the class it must produce, or pass-through. */
 const TABLE: ReadonlyArray<readonly [label: string, shape: unknown, expected: Outcome]> = [
+  ...[
+    'EHOSTUNREACH',
+    'ENETUNREACH',
+    'ECONNRESET',
+    'EPIPE',
+    'ETIMEDOUT',
+    'ECONNREFUSED',
+    'ENOTFOUND',
+    'EAI_AGAIN',
+  ].flatMap((code) =>
+    [undefined, 'connect', 'getaddrinfo', 'read', 'write'].map(
+      (syscall) =>
+        [
+          `${code} at ${syscall}`,
+          { code, syscall },
+          ['ECONNRESET', 'EPIPE', 'ETIMEDOUT'].includes(code) ||
+          (['EHOSTUNREACH', 'ENETUNREACH'].includes(code) &&
+            (syscall === 'read' || syscall === 'write'))
+            ? O
+            : U,
+        ] as const,
+    ),
+  ),
   // Refused before any send — 503.
   [
     'node-redis stopped: first-connect ECONNREFUSED (cause code)',
@@ -225,3 +250,26 @@ describe('toBackendFault (M131a §3.6)', () => {
     expect(toBackendFault(cyclic, SOURCE)).toBeUndefined();
   });
 });
+
+it.each([
+  ['ECONNREFUSED', U, 503],
+  ['EPIPE', O, 504],
+] as const)(
+  'keeps the first negative retry hint for %s and leaves status on the cause',
+  (code, ErrorClass, status) => {
+    const driver = withRetryHint(Object.assign(new Error('driver'), { code, status: 418 }), {
+      retryable: false,
+    });
+    const outer = Object.assign(new Error('outer', { cause: driver }), { code, status: 419 });
+    const wrapped = toBackendFault(outer, SOURCE);
+    expect(wrapped).toBeInstanceOf(ErrorClass);
+    expect(retryHintOf(wrapped)).toEqual({ retryable: false });
+    expect(httpStatusHintOf(wrapped)?.status).toBe(status);
+    expect(wrapped).not.toHaveProperty('status');
+    expect(wrapped?.cause).toBe(outer);
+    expect(wrapped?.cause).toHaveProperty('status', 419);
+    expect(toBackendFault(wrapped, SOURCE)).toBe(wrapped);
+    withRetryHint(outer, { retryable: true });
+    expect(retryHintOf(toBackendFault(outer, SOURCE))).toBeUndefined();
+  },
+);

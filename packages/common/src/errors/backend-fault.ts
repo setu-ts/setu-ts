@@ -52,6 +52,7 @@
  * @module
  */
 import { isConnectionFaultCode } from './connection-fault.ts';
+import { retryHintOf, withRetryHint } from './retry-hint.ts';
 import { withHttpStatusHint } from './status-hint.ts';
 
 /**
@@ -221,6 +222,11 @@ function classify(entry: Record<string, unknown>): BackendFaultKind | undefined 
   }
   const code = typeof entry.code === 'string' ? entry.code : entry.errno;
   if (typeof code === 'string' && IN_FLIGHT_CODES.has(code)) return 'outcome-unknown';
+  if (
+    (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') &&
+    (entry.syscall === 'read' || entry.syscall === 'write')
+  )
+    return 'outcome-unknown';
   if (name === 'MaxRetriesPerRequestError') return 'outcome-unknown';
   // @qdrant/js-client-rest 1.20.0 with its `timeout` option set, against a
   // server that never answers (measured, M135).
@@ -252,32 +258,36 @@ function classify(entry: Record<string, unknown>): BackendFaultKind | undefined 
 
 /**
  * Walks a thrown value's cause chain (bounded, cycle-safe) and returns the
- * first recognised classification.
+ * first recognised classification and retry hint.
  *
  * @param error - The thrown value, possibly wrapping a driver error as cause
- * @returns The classification, or `undefined` when no measured shape appears
+ * @returns The classification and whether the first hint forbids retry
  */
-function classifyChain(error: unknown): BackendFaultKind | undefined {
+function classifyChain(error: unknown): { kind: BackendFaultKind | undefined; noRetry: boolean } {
   const seen = new Set<object>();
   let current = error;
+  let kind: BackendFaultKind | undefined;
+  let hint: ReturnType<typeof retryHintOf>;
   for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
-    if (current === null || typeof current !== 'object' || seen.has(current)) return undefined;
+    if (current === null || typeof current !== 'object' || seen.has(current)) break;
     seen.add(current);
+    hint ??= retryHintOf(current);
     try {
       const entry = current as Record<string, unknown>;
-      const kind = classify(entry);
-      if (kind !== undefined) return kind;
+      kind ??= classify(entry);
+      if (kind !== undefined && hint !== undefined) break;
       current = entry.cause;
     } catch {
-      return undefined;
+      break;
     }
   }
-  return undefined;
+  return { kind, noRetry: hint?.retryable === false };
 }
 
 /**
  * Classifies a thrown driver error into a backend fault, keeping the original
- * as `cause`.
+ * as `cause`. The first retry hint in the chain decides whether to carry a
+ * refusal to retry onto the new fault.
  *
  * An already-wrapped fault is returned unchanged, so a call site that wraps
  * twice does not nest. An unrecognised shape returns `undefined`; the caller
@@ -295,8 +305,11 @@ export function toBackendFault(error: unknown, source: string): BackendFault | u
   if (error instanceof BackendUnavailableError || error instanceof BackendOutcomeUnknownError) {
     return error;
   }
-  const kind = classifyChain(error);
-  if (kind === 'unavailable') return new BackendUnavailableError(source, { cause: error });
-  if (kind === 'outcome-unknown') return new BackendOutcomeUnknownError(source, { cause: error });
-  return undefined;
+  const { kind, noRetry } = classifyChain(error);
+  if (kind === undefined) return undefined;
+  const fault =
+    kind === 'unavailable'
+      ? new BackendUnavailableError(source, { cause: error })
+      : new BackendOutcomeUnknownError(source, { cause: error });
+  return noRetry ? withRetryHint(fault, { retryable: false }) : fault;
 }

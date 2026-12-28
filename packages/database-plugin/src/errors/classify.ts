@@ -37,12 +37,12 @@ import type { DatabaseAdapterType } from '../interfaces/index.ts';
  * - `'conflict'` — the write was rejected because of concurrent work; the
  *   operation did not happen and **may be retried** (`409`).
  * - `'unavailable'` — the database, its pool, or its network is temporarily
- *   unreachable; the operation did not happen and **may be retried** (`503`).
+ *   unreachable, including a failed socket connect or MongoDB handshake (`503`).
  * - `'duplicate'` — the write would duplicate a primary key or a unique
  *   index; the operation did not happen and repeating it fails the same way
  *   (`409`).
  * - `'timeout'` — the driver call bound elapsed, or the connection was lost
- *   while a statement was in flight; either way a write's outcome is unknown
+ *   while a statement may have been in flight; a write's outcome is unknown
  *   and retries must be idempotent (`504`).
  * - `'foreign-key'` — the write refers to a missing record or removes a
  *   referenced record; the caller must change the write (`409`).
@@ -252,19 +252,22 @@ export function classifyDriverError(
   if (isUnconfirmedCall(error, adapterType, site)) return 'timeout';
   const candidates = membersAtSite(error, site);
 
+  const mongoLoss = mongoNetworkOutcome(candidates);
+
   // A code or label supplied by a driver is more authoritative than a
   // generic wrapper name or message. Search every cause first: an ORM may
   // wrap a SQLSTATE `40001` in an error named `TimeoutError`, and returning
   // 503 from that outer name would turn a retryable conflict into the wrong
   // caller contract.
   for (const members of candidates) {
-    const matched = classifyStructured(members, adapterType);
+    const matched = classifyStructured(members, adapterType, mongoLoss);
     if (matched !== null) return matched;
   }
   const hasStringCode = candidates.some(({ code }) => typeof code === 'string');
   for (const members of candidates) {
     const matched = classifyFallback(
       members,
+      mongoLoss,
       classifyPgTimeout(members.message, hasStringCode) ??
         classifyPgConnectionLoss(members.message, hasStringCode),
     );
@@ -436,14 +439,19 @@ export function isConnectionLostMidCall(
   if (classifyDriverError(error, adapterType, site) !== 'timeout') return false;
   const candidates = membersAtSite(error, site);
   const hasStringCode = candidates.some(({ code }) => typeof code === 'string');
-  return candidates.some(
-    ({ code, namespace, message, name, kind }) =>
-      code === MYSQL_CONNECTION_LOST ||
-      code === 'P1017' ||
-      kind === 'ConnectionClosed' ||
-      (name === 'TimeoutError' && (code === 'ECONNRESET' || code === 'EPIPE')) ||
-      (namespace === 'mysql-adapter' && code === MARIADB_SOCKET_CLOSED) ||
-      classifyPgConnectionLoss(message, hasStringCode) === 'timeout',
+  return (
+    mongoNetworkOutcome(candidates) === 'timeout' ||
+    candidates.some((members) => {
+      const { code, namespace, message, kind } = members;
+      return (
+        code === MYSQL_CONNECTION_LOST ||
+        code === 'P1017' ||
+        kind === 'ConnectionClosed' ||
+        socketOutcome(members) === 'timeout' ||
+        (namespace === 'mysql-adapter' && code === MARIADB_SOCKET_CLOSED) ||
+        classifyPgConnectionLoss(message, hasStringCode) === 'timeout'
+      );
+    })
   );
 }
 
@@ -487,17 +495,24 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'ER_TRUNCATED_WRONG_VALUE',
   'ER_WRONG_VALUE',
   'WARN_DATA_TRUNCATED',
+  'ER_JSON_DOCUMENT_TOO_DEEP',
 ]);
 
 /**
  * The numeric strings Prisma's MySQL adapter reports for a refused value
  * (`1265` data truncated, such as a value an `ENUM` lacks, `1366` wrong type
  * for a column, `1292` truncated wrong value, `1525` wrong
- * value for a temporal column), read only from that adapter's cause
+ * value for a temporal column, `3157` JSON document too deep), read only from that adapter's cause
  * (`namespace === 'mysql-adapter'`): a bare numeric string is not a
  * value-refusal signal in any other namespace.
  */
-const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1265', '1366', '1292', '1525']);
+const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  '1265',
+  '1366',
+  '1292',
+  '1525',
+  '3157',
+]);
 
 /**
  * DynamoDB's words for a key value of another type than the key's. It reports
@@ -551,7 +566,7 @@ export function isLockTimeout(
  * `22P02` invalid text representation, `22003` numeric value out of range,
  * `22007` invalid datetime format, `22008` datetime field overflow, `22021` a NUL
  * character in text) anywhere in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
- * length, range, wrong-type and wrong-value codes (`1265`/`1366`/`1292`/`1525` are
+ * length, range, wrong-type, wrong-value and JSON-depth codes (numeric codes are
  * read only from Prisma's MySQL adapter cause). Prisma client validation runs
  * before any SQL. The other class 22 codes count too, except division by zero (`22012`), a data fault the server
  * computes.
@@ -616,7 +631,6 @@ const MYSQL_STATEMENT_REFUSALS: ReadonlySet<string> = new Set([
   'ER_INVALID_JSON_TEXT',
   'ER_INVALID_JSON_TEXT_IN_PARAM',
   'ER_JSON_KEY_TOO_BIG',
-  'ER_JSON_DOCUMENT_TOO_DEEP',
 ]);
 
 /**
@@ -733,6 +747,17 @@ export function causeChain(error: unknown): object[] {
   return chain;
 }
 
+function socketStage(value: object): Pick<DriverErrorMembers, 'syscall' | 'aggregate'> {
+  try {
+    return {
+      syscall: (value as { syscall?: unknown }).syscall,
+      aggregate: value instanceof AggregateError,
+    };
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Reads the classifier members of every error in a cause chain.
  */
@@ -756,11 +781,47 @@ type DriverErrorMembers = {
   names?: readonly string[];
   labels: readonly unknown[] | undefined;
   message: unknown;
+  syscall?: unknown;
+  aggregate?: boolean;
   /** Prisma driver adapter codes can include numeric strings. */
   namespace?: 'mysql-adapter' | 'prisma-driver';
   /** Prisma's portable driver-adapter discriminant, independent of numeric code namespaces. */
   kind?: unknown;
 };
+
+function socketOutcome({
+  code,
+  syscall,
+  aggregate,
+}: DriverErrorMembers): 'timeout' | 'unavailable' | null {
+  if (!isConnectionFaultCode(code)) return null;
+  if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
+    return syscall === 'read' || syscall === 'write' ? 'timeout' : 'unavailable';
+  }
+  if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'ETIMEDOUT') {
+    return aggregate || syscall === 'connect' || syscall === 'getaddrinfo'
+      ? 'unavailable'
+      : 'timeout';
+  }
+  return 'unavailable';
+}
+
+function mongoNetworkOutcome(
+  candidates: readonly DriverErrorMembers[],
+): 'timeout' | 'unavailable' | undefined {
+  if (candidates.some(({ names }) => names?.includes('MongoPoolClearedError')))
+    return 'unavailable';
+  if (!candidates.some(({ names }) => names?.includes('MongoNetworkError'))) return undefined;
+  if (candidates.some(({ labels }) => labels?.includes('HandshakeError'))) return 'unavailable';
+  if (
+    candidates.some(
+      ({ names }) =>
+        names?.includes('MongoNetworkError') && !names.includes('MongoNetworkTimeoutError'),
+    )
+  )
+    return 'timeout';
+  return undefined;
+}
 
 /**
  * Classifies machine-readable driver signals.
@@ -769,9 +830,11 @@ type DriverErrorMembers = {
  * and messages from wrappers elsewhere in the cause chain.
  */
 function classifyStructured(
-  { code, labels, namespace, kind, name, message }: DriverErrorMembers,
+  members: DriverErrorMembers,
   adapterType: DatabaseAdapterType | undefined,
+  mongoLoss: 'timeout' | 'unavailable' | undefined,
 ): DriverErrorClass | null {
+  const { code, labels, namespace, kind, message } = members;
   if (kind === 'UniqueConstraintViolation') return 'duplicate';
   if (kind === 'TransactionWriteConflict') return 'conflict';
   if (kind === 'ForeignKeyConstraintViolation' || kind === 'RestrictViolation')
@@ -858,7 +921,8 @@ function classifyStructured(
     if (/^08[0-9A-Z]{3}$/.test(code)) return 'unavailable';
     // A bare net error (e.g. DynamoDB Local refusing a connection) carries
     // errno rather than the SDK's TimeoutError/NetworkingError name.
-    if (isConnectionFaultCode(code)) return name === 'TimeoutError' ? 'timeout' : 'unavailable';
+    const socket = socketOutcome(members);
+    if (socket !== null) return mongoLoss === 'unavailable' ? mongoLoss : socket;
   }
 
   // 3. MongoDB carries its conflict signal as an error LABEL, not a code —
@@ -874,6 +938,7 @@ function classifyStructured(
  */
 function classifyFallback(
   { names, name, message }: DriverErrorMembers,
+  mongoLoss: 'timeout' | 'unavailable' | undefined,
   pgTimeout: 'unavailable' | 'timeout' | null,
 ): DriverErrorClass | null {
   // Driver error names, for the signals no code is carried on. These are
@@ -881,11 +946,12 @@ function classifyFallback(
   //    not classes it could `instanceof`.
   for (const candidateName of names ?? (typeof name === 'string' ? [name] : [])) {
     const name = candidateName;
+    if (name === 'MongoNetworkError') return mongoLoss ?? 'timeout';
+    if (name === 'MongoNetworkTimeoutError' && mongoLoss === 'unavailable') return mongoLoss;
     if (name === 'MongoNetworkTimeoutError' || name === 'MongoOperationTimeoutError')
       return 'timeout';
     if (name === 'TransactionConflictException') return 'conflict'; // DynamoDB
     if (
-      name === 'MongoNetworkError' ||
       name === 'MongoServerSelectionError' ||
       name === 'MongoWaitQueueTimeoutError' ||
       name === 'MongoPoolClearedError'
@@ -919,7 +985,7 @@ function classifyFallback(
 }
 
 /**
- * Reads the four classifier members once, guarded, into locals.
+ * Reads the classifier members once, guarded, into locals.
  *
  * A `SyntaxError`-shaped getter on a hostile value reads as "no members"
  * rather than throwing into the error path.
@@ -938,8 +1004,10 @@ function safeMembers(value: object): DriverErrorMembers | undefined {
     if (refused !== undefined) {
       return { code: refused, name: undefined, message: candidate.message, labels: undefined };
     }
+    const code = candidate.code;
     return {
-      code: candidate.code,
+      code,
+      ...(isConnectionFaultCode(code) ? socketStage(value) : {}),
       name: names[0],
       names,
       message: candidate.message,

@@ -168,6 +168,8 @@ import { FIELD_FOR_COLUMN, ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/fie
 import {
   describeError,
   httpStatusHintOf,
+  retryHintOf,
+  withRetryHint,
   DuplicateKeyError,
   withHttpStatusHint,
 } from '@setu-ts/common';
@@ -194,6 +196,7 @@ import {
   UnsupportedRawQueryError,
 } from '../errors.ts';
 import {
+  causeChain,
   classifyDriverError,
   isConnectionLostMidCall,
   isLockTimeout,
@@ -277,6 +280,15 @@ function classifiedOrOriginal(
   const unconfirmed = kind === 'timeout' && isUnconfirmedCall(error, adapterType, site);
   const lock = kind === 'conflict' && isLockTimeout(error, adapterType, site);
   const saturated = kind === 'unavailable' && isPoolAcquireTimeout(error, site);
+  let hint: ReturnType<typeof retryHintOf>;
+  if (kind === 'timeout' || kind === 'unavailable') {
+    for (const member of causeChain(error)) {
+      hint = retryHintOf(member);
+      if (hint !== undefined) break;
+    }
+  }
+  const keepRetryRefusal = (fault: Error): Error =>
+    hint?.retryable === false ? withRetryHint(fault, { retryable: false }) : fault;
   error = scrubDriverError(error);
   if (kind === 'duplicate') return duplicateKeyError(error, entity);
   if (kind === 'foreign-key' || kind === 'not-null' || kind === 'check') {
@@ -293,22 +305,28 @@ function classifiedOrOriginal(
   }
   if (kind === 'timeout') {
     if (unconfirmed) {
-      return new DatabaseTimeoutError(
-        'The database did not confirm the call; the outcome is unknown.',
-        { cause: error, reason: 'unconfirmed' },
+      return keepRetryRefusal(
+        new DatabaseTimeoutError('The database did not confirm the call; the outcome is unknown.', {
+          cause: error,
+          reason: 'unconfirmed',
+        }),
       );
     }
     // M139f V12-50: a connection lost under a statement is also outcome-unknown
     // (504), but no bound fired, so the log must not say one did.
     if (lost) {
-      return new DatabaseTimeoutError(
-        'The database connection closed before the call completed; the outcome is unknown.',
-        { cause: error, reason: 'connection-lost' },
+      return keepRetryRefusal(
+        new DatabaseTimeoutError(
+          'The database connection closed before the call completed; the outcome is unknown.',
+          { cause: error, reason: 'connection-lost' },
+        ),
       );
     }
-    return new DatabaseTimeoutError('The database did not answer within the driver call bound.', {
-      cause: error,
-    });
+    return keepRetryRefusal(
+      new DatabaseTimeoutError('The database did not answer within the driver call bound.', {
+        cause: error,
+      }),
+    );
   }
   if (kind === 'conflict') {
     return new SerializationConflictError(
@@ -317,11 +335,13 @@ function classifiedOrOriginal(
     );
   }
   if (kind === 'unavailable') {
-    return new DatabaseUnavailableError(
-      saturated
-        ? 'The database connection pool had no free connection; nothing was sent.'
-        : 'The database is temporarily unavailable or could not be reached.',
-      { cause: error, reason: saturated ? 'pool-saturated' : 'unreachable' },
+    return keepRetryRefusal(
+      new DatabaseUnavailableError(
+        saturated
+          ? 'The database connection pool had no free connection; nothing was sent.'
+          : 'The database is temporarily unavailable or could not be reached.',
+        { cause: error, reason: saturated ? 'pool-saturated' : 'unreachable' },
+      ),
     );
   }
   return refused ?? error;

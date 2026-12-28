@@ -202,6 +202,123 @@ export const D1_COLUMN_CASES: Readonly<Record<string, (db: ID1Database) => Promi
     expect(await rows()).toEqual(before);
   },
 
+  ...Object.fromEntries(
+    (['create', 'update', 'updateWhere'] as const).flatMap((method) =>
+      [false, true].map((deferred) => [
+        `${method} refuses row number aliases in ${deferred ? 'a transaction' : 'a direct write'}`,
+        async (db: ID1Database): Promise<void> => {
+          const { adapter, members, rows } = await open(db);
+          const before = await rows();
+          const tx = deferred ? await adapter.beginTransaction() : undefined;
+          const source = tx?.createDataSource('Member') ?? members;
+          for (const name of [
+            'rowid',
+            'ROWID',
+            'RoWiD',
+            'oid',
+            'OID',
+            'oId',
+            '_rowid_',
+            '_ROWID_',
+            '_rOwId_',
+          ]) {
+            const data = { [name]: 9 };
+            const write =
+              method === 'create'
+                ? source.create({ ...data, id: 8, name: 'new' })
+                : method === 'update'
+                  ? source.update(1, data)
+                  : source.updateWhere!(1, { active: 1 }, data);
+            await expectUnknown(write, name);
+          }
+          await tx?.commit();
+          expect(await rows()).toEqual(before);
+        },
+      ]),
+    ),
+  ),
+
+  'actual rowid and OID columns can be written and are remembered per data source': async (db) => {
+    await db.prepare('DROP TABLE IF EXISTS named_row_numbers').run();
+    await db
+      .prepare('CREATE TABLE named_row_numbers (id INTEGER PRIMARY KEY, rowid TEXT, OID TEXT)')
+      .run();
+    const statements: string[] = [];
+    const binding: ID1Database = {
+      prepare(sql) {
+        statements.push(sql);
+        return db.prepare(sql);
+      },
+      batch: (batch) => db.batch(batch),
+    };
+    const adapter = new D1Adapter(binding);
+    await adapter.connect();
+    const source = adapter.createDataSource('named_row_numbers');
+    await source.create({ id: 1, ROWID: 'a', oid: 'b' });
+    await source.update(1, { rowid: 'c' });
+    await source.updateWhere!(1, { id: 1 }, { OID: 'd' });
+    expect(await source.findById(1)).toMatchObject({ id: 1, rowid: 'c', OID: 'd' });
+    expect(statements.filter((sql) => sql.startsWith('PRAGMA'))).toEqual([
+      'PRAGMA table_xinfo("named_row_numbers")',
+    ]);
+    const tx = await adapter.beginTransaction();
+    const deferred = tx.createDataSource('named_row_numbers');
+    await deferred.update(1, { rowid: 'e' });
+    await deferred.updateWhere!(1, { id: 1 }, { OID: 'f' });
+    await tx.commit();
+    expect(await source.findById(1)).toMatchObject({ id: 1, rowid: 'e', OID: 'f' });
+    expect(statements.filter((sql) => sql.startsWith('PRAGMA'))).toHaveLength(2);
+  },
+
+  'a column found after a refusal can be written by the same data source': async (db) => {
+    const { members } = await open(db);
+    await expectUnknown(members.update(1, { oid: 9 }), 'oid');
+    // D1 refuses to add a column of this name to an existing table.
+    await db.prepare('DROP TABLE app_members').run();
+    await db.prepare('CREATE TABLE app_members (id INTEGER PRIMARY KEY, OID TEXT)').run();
+    await db.prepare('INSERT INTO app_members (id) VALUES (1)').run();
+    await members.update(1, { oid: 'stored' });
+    expect(await members.findById(1)).toMatchObject({ id: 1, OID: 'stored' });
+  },
+
+  'the exact configured row number key works as a primary key': async (db) => {
+    await open(db);
+    const statements: string[] = [];
+    const adapter = new D1Adapter(
+      {
+        prepare(sql) {
+          statements.push(sql);
+          return db.prepare(sql);
+        },
+        batch: (batch) => db.batch(batch),
+      },
+      { tables: { Member: { table: 'app_members', primaryKey: 'rowid' } } },
+    );
+    await adapter.connect();
+    const members = adapter.createDataSource('Member');
+    expect(await members.create({ rowid: 9, name: 'new' })).toMatchObject({ id: 9 });
+    await expectUnknown(members.create({ ROWID: 10, name: 'new' }), 'ROWID');
+    expect(statements.some((sql) => sql.startsWith('PRAGMA'))).toBe(false);
+  },
+
+  'a normal write sends just the insert': async (db) => {
+    await open(db);
+    const statements: string[] = [];
+    const adapter = new D1Adapter({
+      prepare(sql) {
+        statements.push(sql);
+        return db.prepare(sql);
+      },
+      batch: (batch) => db.batch(batch),
+    });
+    await adapter.connect();
+    const source = adapter.createDataSource('app_members');
+    statements.length = 0;
+    await source.create({ id: 9, name: 'new' });
+    expect(statements).toHaveLength(1);
+    expect(statements[0]).toMatch(/^INSERT INTO/);
+  },
+
   'known columns keep their names in every result': async (db) => {
     const { members, places } = await open(db);
     expect(

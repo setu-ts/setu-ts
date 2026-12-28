@@ -168,6 +168,10 @@ describe('Prisma real MySQL repository', { skip: !process.env['MYSQL_URL'] }, ()
         await rows.create({ id: 'deep-json', version: 1, balance: 1, profile: value });
         expect(await rows.findById('marked-json')).toMatchObject({ profile: marked });
         expect(await rows.findById('deep-json')).toMatchObject({ profile: value });
+        await expect(
+          rows.create({ id: 'too-deep-json', version: 1, balance: 1, profile: { a: value } }),
+        ).rejects.toBeInstanceOf(InvalidFieldValueError);
+        expect(await rows.findById('too-deep-json')).toBeNull();
       } finally {
         await h.dispose();
       }

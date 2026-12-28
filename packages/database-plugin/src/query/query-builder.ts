@@ -280,6 +280,49 @@ const UNORDERED = 5;
  * between the class instances and the unordered values.
  */
 const BYTES = 4;
+const INSTANCE = 3;
+
+type SortPrimitive = string | number | bigint | boolean;
+
+function instancePrimitive(value: object): SortPrimitive | undefined {
+  const instance = value as Record<PropertyKey, unknown>;
+  try {
+    const convert = instance[Symbol.toPrimitive];
+    if (convert !== undefined && convert !== null) {
+      if (typeof convert !== 'function') return undefined;
+      return comparablePrimitive(convert.call(value, 'number') as unknown);
+    }
+    for (const name of ['valueOf', 'toString']) {
+      const method = instance[name];
+      if (typeof method !== 'function') continue;
+      const primitive: unknown = method.call(value);
+      if (
+        primitive === null ||
+        (typeof primitive !== 'object' && typeof primitive !== 'function')
+      ) {
+        return comparablePrimitive(primitive);
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function comparablePrimitive(value: unknown): SortPrimitive | undefined {
+  return typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'bigint' ||
+    typeof value === 'boolean'
+    ? value
+    : undefined;
+}
+
+function compareInstancePrimitives(left: SortPrimitive, right: SortPrimitive): number {
+  const leftKind = typeof left === 'string' ? 2 : Number.isNaN(left) ? 0 : 1;
+  const rightKind = typeof right === 'string' ? 2 : Number.isNaN(right) ? 0 : 1;
+  return leftKind - rightKind || (left < right ? -1 : left > right ? 1 : 0);
+}
 
 /**
  * The place of a value's kind in a sort: numbers, times and booleans, then text,
@@ -291,6 +334,7 @@ function sortKind(value: NonNullable<unknown>): number {
   if (typeof value === 'string') return 2;
   if (Array.isArray(value) || isPlainObject(value)) return UNORDERED;
   if (ArrayBuffer.isView(value)) return BYTES;
+  if (typeof value === 'object' && !(value instanceof Date)) return INSTANCE;
   let numeric: number;
   try {
     // Like relational comparison, Number uses the number hint for primitive conversion.
@@ -298,7 +342,6 @@ function sortKind(value: NonNullable<unknown>): number {
   } catch {
     return UNORDERED;
   }
-  if (typeof value === 'object' && !(value instanceof Date)) return 3;
   return Number.isNaN(numeric) ? 0 : 1;
 }
 
@@ -335,11 +378,17 @@ export function compareOrderedRows(
     if (av === bv) continue;
     if (av === undefined || bv === undefined) return av === undefined ? 1 : -1;
     if (av === null || bv === null) return av === null ? 1 : -1;
-    const kind = sortKind(av);
-    let comparison = kind - sortKind(bv);
+    const aKind = sortKind(av);
+    const bKind = sortKind(bv);
+    const left = aKind === INSTANCE ? instancePrimitive(av as object) : undefined;
+    const right = bKind === INSTANCE ? instancePrimitive(bv as object) : undefined;
+    const kind = aKind === INSTANCE && left === undefined ? UNORDERED : aKind;
+    let comparison = kind - (bKind === INSTANCE && right === undefined ? UNORDERED : bKind);
     // Compare only within one kind. Unordered values tie without another coercion.
     if (comparison === 0 && kind !== UNORDERED) {
       if (ArrayBuffer.isView(av) && ArrayBuffer.isView(bv)) comparison = compareBytes(av, bv);
+      else if (left !== undefined && right !== undefined)
+        comparison = compareInstancePrimitives(left, right);
       else comparison = av < bv ? -1 : av > bv ? 1 : 0;
     }
     if (comparison !== 0) return direction === 'desc' ? -comparison : comparison;
