@@ -105,12 +105,12 @@ error of an outage at `warn`, identical repeats at `debug`, the recovery at `inf
 `ioredis` printing every reconnect failure to `console.error`. Both pairs get reporting watches,
 removed on close. Set `connectionErrorReporter` to route them elsewhere. `close()` leaves the topic,
 and QUITs a pair the plugin built; a QUIT that fails or is not answered within 5 seconds falls back
-to `disconnect()`. An injected pair stays open for your application on every path, so close it
-yourself. The exception is `fromNodeRedis(() => ...)`: the plugin created that client, so it closes
-it. A cancelled, failed or timed-out open stops waiting, removes its own listeners and watches, and
-undoes a late subscription unless a newer open is using that subscriber. The caller's pending
-`connect()` can keep running. Retired owned clients keep a no-op error sink until their `end` event,
-when it is removed.
+to `disconnect()`, and a connection that is not ready is disconnected at once. An injected pair
+stays open for your application on every path, so close it yourself. The exception is
+`fromNodeRedis(() => ...)`: the plugin created that client, so it closes it. A cancelled, failed or
+timed-out open stops waiting, removes its own listeners and watches, and undoes a late subscription
+unless a newer open is using that subscriber. The caller's pending `connect()` can keep running.
+Retired owned clients keep a no-op error sink until their `end` event, when it is removed.
 
 **node-redis.** To use node-redis instead of ioredis, pass two adapters —
 `client: fromNodeRedis(base)` and `subscriber: fromNodeRedis(base.duplicate())`, where
