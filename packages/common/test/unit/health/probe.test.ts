@@ -252,6 +252,23 @@ describe('resolveProbeTiming', () => {
     return { runtime, state };
   };
 
+  it('keeps the outcome of the newest probe when an older one finishes last', async () => {
+    const { runtime, state } = fakeRuntime('cloudflare-workers');
+    const older = new Deferred();
+    let calls = 0;
+    const probe = createCachedProbe({
+      ...resolveProbeTiming(runtime),
+      probe: () => (++calls === 1 ? older.promise : Promise.resolve(true)),
+    });
+    const first = probe();
+    expect(await probe()).toBe(true);
+    older.resolve(false);
+    expect(await first).toBe(false);
+    state.now = 1;
+    expect(await probe()).toBe(true);
+    expect(calls).toBe(2);
+  });
+
   it.each(['cloudflare-workers', 'node'] as const)(
     'handles unfinished probes on %s',
     async (platform) => {

@@ -146,9 +146,10 @@ export default {
     const running = handler(request);
     if (!url.searchParams.has('early')) return running;
 
-    const early = new Promise<Response>((resolve) => {
-      setTimeout(() => resolve(new Response('ended early', { status: 202 })), 200);
-    });
+    // Answers once the provider holds the handler's own call.
+    const early = fetch(`${env.PROVIDER}${url.pathname}/reached`).then(
+      () => new Response('ended early', { status: 202 }),
+    );
     return Promise.race([running, early]);
   },
 };

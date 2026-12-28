@@ -395,6 +395,9 @@ When grants are resolved decides how fast a revocation takes effect:
 | `{ kind: 'cache', ttlMs, … }`   | Once per principal per `ttlMs`, shared in-flight | Within `ttlMs`                          |
 | `'sign-in'` (requires `signIn`) | Once, at sign-in, stored in the auth session     | At sign-out or when the session expires |
 
+On Cloudflare Workers only finished reads are shared, so overlapping requests may each read the
+grants once.
+
 `'sign-in'` stores grants under a private session key, never in the principal's claims, so a
 federated token carrying a claim of the same name grants nothing.
 

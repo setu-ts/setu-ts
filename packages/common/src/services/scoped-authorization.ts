@@ -87,7 +87,7 @@ export type GrantQuery =
  * grant is dropped, never coerced.
  *
  * The answer is SHARED between every credential of one principal: AuthPlugin
- * memoises, coalesces and caches it by the principal's id and `iss` claim. So
+ * memoises, coalesces (except on Workers) and caches it by the principal's id and `iss` claim. So
  * the principal a source receives carries only those two fields — no other
  * claims, roles or permissions, which come from the credential and can differ
  * between two tokens for the same user. Grants derived from the credential

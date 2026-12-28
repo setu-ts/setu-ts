@@ -45,6 +45,10 @@ let output = '';
 const provider = createServer((request, response) => {
   const [, kind, mode, ...operation] = (request.url ?? '').split('/');
   const current = cases.get(`/${kind}/${mode}`);
+  if (current !== undefined && operation[0] === 'reached') {
+    void current.firstHit.promise.then(() => response.writeHead(204).end());
+    return;
+  }
   if (current === undefined || current.endpoint !== operation.join('/')) {
     response.writeHead(404).end();
     return;
@@ -113,7 +117,6 @@ async function resetFirstRequest(path: string, authorization: string, firstHit: 
       }),
     ]);
     const closed = once(socket, 'close');
-    // A graceful close does not cancel the request in workerd.
     socket.resetAndDestroy();
     await closed;
   } finally {

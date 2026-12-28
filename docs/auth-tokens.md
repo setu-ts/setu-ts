@@ -62,14 +62,16 @@ AuthPlugin({
   keep the other sources' ids free of the separator.
 - **Rotation.** The key set is cached for `keySet.ttlMs` (default 10 minutes). A token naming an
   unknown `kid` triggers at most one refetch per `keySet.minRefreshIntervalMs` (default 60 s), and
-  concurrent refetches share one request, so forged `kid`s cannot turn requests into outbound
-  fetches. If fetching fails the last good set stays usable for `keySet.maxStaleMs` (default 24 h)
-  after it was last confirmed, then is dropped — a key the provider removed cannot authenticate
-  indefinitely while its endpoint is unreachable. While no usable set is held, a failed fetch is
-  tried again after 1 s, then 2 s, 4 s and so on, up to `keySet.minRefreshIntervalMs`. Each fetch is
-  bounded by `keySet.fetchTimeoutMs` (default 5 s), 64 KiB and 64 keys, and does not follow
-  redirects. `ttlMs` may not exceed `maxStaleMs`. Fetches in flight are aborted when the application
-  begins stopping.
+  concurrent refetches share one request, so unknown `kid`s cannot turn requests into outbound
+  fetches. On Cloudflare Workers requests do not wait for each other's fetches: while no usable set
+  is held, each overlapping request fetches for itself until one attempt finishes. If fetching fails
+  the last good set stays usable for `keySet.maxStaleMs` (default 24 h) after it was last confirmed,
+  then is dropped — a key the provider removed cannot authenticate indefinitely while its endpoint
+  is unreachable. While no usable set is held, a failed fetch is tried again after 1 s, then 2 s, 4
+  s and so on, up to `keySet.minRefreshIntervalMs`. Each fetch is bounded by `keySet.fetchTimeoutMs`
+  (default 5 s), 64 KiB and 64 keys, and does not follow redirects. `ttlMs` may not exceed
+  `maxStaleMs`. Fetches in flight are aborted when the application begins stopping, except on
+  Workers, where they end with their request or timeout.
 - **Health.** The `auth` indicator stays `up`; `data.current` is true only when every issuer's key
   set is current. `data.issuers` carries `stale`, `expired` and `unfetched` states. Shared issuer
   faults do not withdraw this replica from `/ready`. It reads cached state and performs no I/O, so

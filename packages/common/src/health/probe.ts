@@ -163,7 +163,8 @@ export function createCachedProbe<T = boolean>(options: CachedProbeOptions<T>): 
       clearTimeout(handle as ReturnType<typeof setTimeout>);
     });
 
-  let cached: { readonly value: T; readonly at: number } | null = null;
+  let cached: { readonly value: T; readonly at: number; readonly start: number } | null = null;
+  let starts = 0;
   let inFlight: Promise<T> | null = null;
 
   const runProbe = (): Promise<T> => {
@@ -192,8 +193,12 @@ export function createCachedProbe<T = boolean>(options: CachedProbeOptions<T>): 
     if (shareInFlight && inFlight !== null) {
       return inFlight;
     }
+    const start = ++starts;
     const pending = runProbe().then((value) => {
-      cached = { value, at: options.hrtime() };
+      // Unshared probes can finish out of order; the newest start wins.
+      if (cached === null || start > cached.start) {
+        cached = { value, at: options.hrtime(), start };
+      }
       if (shareInFlight) inFlight = null;
       return value;
     });

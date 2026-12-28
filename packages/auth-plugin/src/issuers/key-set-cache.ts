@@ -337,7 +337,8 @@ export class IssuerKeySet {
       return;
     }
     // The login route is unauthenticated, so it gets the key set's cooldown:
-    // during an outage a stream of logins cannot become a stream of fetches.
+    // once an attempt has failed, a stream of logins cannot become a stream of
+    // fetches. Until then, request-bound logins that overlap each fetch.
     const usable = this.#usableDiscovery(now);
     if (
       !this.#cooldownElapsed(
