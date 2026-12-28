@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { describeValueKind, optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks, guardLogger } from '@setu-ts/common';
 import { checkResolvedSessionConfig } from '../options.ts';
 import type {
   ILogger,
@@ -924,9 +924,9 @@ export class SessionService implements ISessionService {
   /** A refused commit: no cookie, one `debug` line carrying no id. */
   #refused(ctx: IRequestContext): SessionCommitOutcome {
     if (ctx.services.has(CAPABILITIES.LOGGER)) {
-      ctx.services
-        .get<ILogger>(CAPABILITIES.LOGGER)
-        .debug('session commit refused: the session was revoked or superseded during this request');
+      guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER)).debug(
+        'session commit refused: the session was revoked or superseded during this request',
+      );
     }
     return 'refused';
   }

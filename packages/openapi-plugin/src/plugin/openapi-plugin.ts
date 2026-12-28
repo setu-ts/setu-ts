@@ -6,6 +6,7 @@ import {
   observeCallback,
   OptionalDependencyUnavailableError,
   PLUGIN_PRIORITY,
+  guardLogger,
 } from '@setu-ts/common';
 import type {
   ICsrfTokenAccess,
@@ -275,7 +276,7 @@ export function OpenApiPlugin(options: OpenApiPluginOptions = {}): IPlugin {
       // registered logger's `warn` only when none was given. Without either,
       // warnings are discarded (the generator's default).
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
-        ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
+        ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
         : undefined;
       let reported = false;
       // Create the OpenAPI service

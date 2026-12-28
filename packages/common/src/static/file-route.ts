@@ -1,3 +1,4 @@
+import { guardLogger } from '../services/guarded-logger.ts';
 import { observeCallback, optionChecks } from '../checks.ts';
 import { respondWithError } from '../errors/error-responder.ts';
 import { isUnreachablePathError } from '../errors/missing-file.ts';
@@ -105,7 +106,9 @@ interface RouteLogger {
 /** The logger the route was given, or the one the application registered. */
 function loggerOf(ctx: IRequestContext, given: RouteLogger | undefined): RouteLogger | undefined {
   if (given !== undefined) return given;
-  return ctx.services.has(CAPABILITIES.LOGGER) ? ctx.services.get(CAPABILITIES.LOGGER) : undefined;
+  return ctx.services.has(CAPABILITIES.LOGGER)
+    ? guardLogger(ctx.services.get(CAPABILITIES.LOGGER))
+    : undefined;
 }
 
 /** The system's code for the failure, such as `EACCES`; never its message, which holds the path. */

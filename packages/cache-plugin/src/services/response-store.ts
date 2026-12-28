@@ -9,7 +9,7 @@
  * @internal
  */
 import type { ICacheStore, ILogger, IRequestContext, IRuntimeServices } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, guardLogger } from '@setu-ts/common';
 import { variantKey, varyNames } from '@setu-ts/common/response-cache';
 import { CacheStoreNotRegisteredError } from '../errors.ts';
 import type { CachedResponsePayload } from '../interfaces/index.ts';
@@ -274,6 +274,6 @@ export class ResponseStore {
 /** The application's logger as a warning function, if one is registered. */
 export function loggerOf(ctx: IRequestContext): Warn | undefined {
   if (!ctx.services.has(CAPABILITIES.LOGGER)) return undefined;
-  const logger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
+  const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
   return (message, meta) => logger.warn(message, meta);
 }

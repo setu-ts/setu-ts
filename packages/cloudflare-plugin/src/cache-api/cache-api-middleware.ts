@@ -21,6 +21,7 @@ import {
   parseCacheControl,
   PER_VISITOR_RESPONSE_STATE_KEY,
   TENANT_HEADERS_STATE_KEY,
+  guardLogger,
 } from '@setu-ts/common';
 import type {
   RequestCredential,
@@ -400,7 +401,7 @@ function warnOnce(ctx: IRequestContext, warned: Set<string>, message: string): v
 function writeLine(ctx: IRequestContext, write: (logger: ILogger) => void): void {
   try {
     if (ctx.services.has(CAPABILITIES.LOGGER)) {
-      write(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
+      write(guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER)));
     }
   } catch {
     // Nothing is left to report it to.

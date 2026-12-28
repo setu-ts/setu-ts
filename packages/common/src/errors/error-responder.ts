@@ -30,6 +30,7 @@
  *
  * @module
  */
+import { guardLogger } from '../services/guarded-logger.ts';
 import type { IResponse } from '../http.ts';
 import type { IServiceRegistry } from '../registry.ts';
 import type { ILogger } from '../services/logger.ts';
@@ -415,12 +416,13 @@ function reportUnserveableStatus(status: number, target: ErrorResponderTarget): 
   if (typeof services?.has !== 'function') return;
   try {
     if (!services.has(CAPABILITIES.LOGGER)) return;
-    services
-      .get<ILogger>(CAPABILITIES.LOGGER)
-      .error('An error response carried an unserveable status; answering 500 instead.', {
+    guardLogger(services.get<ILogger>(CAPABILITIES.LOGGER)).error(
+      'An error response carried an unserveable status; answering 500 instead.',
+      {
         status,
         clampedTo: CLAMPED_STATUS,
-      });
+      },
+    );
   } catch {
     // Reporting is best-effort: a throwing logger, or a malformed registry
     // whose `get` is not callable, must never turn the error response this

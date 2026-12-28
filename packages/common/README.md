@@ -12,8 +12,7 @@ reflect.
 Shared types, interfaces, and capability tokens for the Setu-TS framework.
 
 This package is the framework's contract layer: every other package depends on it, and it depends on
-nothing. It contains only interfaces, type aliases, constants, and pure zero-dependency type
-utilities — no runtime behavior beyond those.
+nothing. It contains interfaces, type aliases, constants and small shared helpers.
 
 ## Installation
 
@@ -550,6 +549,7 @@ allowlist for baggage before forwarding it.
 | `negotiateMediaType`                  | function  |
 | `none`                                | function  |
 | `normalizeIp`                         | function  |
+| `guardLogger`                         | function  |
 | `observeCallback`                     | function  |
 | `ok`                                  | function  |
 | `openGivenRedisClient`                | function  |

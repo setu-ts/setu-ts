@@ -1131,3 +1131,5 @@ export { isMissingFileError, isUnreachablePathError } from './errors/missing-fil
 export { isSecretNotFound, SecretNotFoundError } from './errors/secret-not-found.ts';
 
 export { assertStorageKey, storageKeyRefusal } from './services/storage-key.ts';
+
+export { guardLogger } from './services/guarded-logger.ts';

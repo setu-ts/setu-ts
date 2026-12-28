@@ -2,7 +2,7 @@
 import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import type { ILogger, LogLevel, LogMetadata } from '@setu-ts/common';
-import { guardLogger } from '../../src/context/guarded-logger.ts';
+import { guardLogger } from '../../src/services/guarded-logger.ts';
 
 const LEVELS: readonly LogLevel[] = ['fatal', 'error', 'warn', 'info', 'debug', 'trace'];
 
@@ -13,7 +13,8 @@ async function unhandledDuring(work: () => void): Promise<unknown[]> {
   process.on('unhandledRejection', record);
   try {
     work();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
   } finally {
     process.off('unhandledRejection', record);
   }
@@ -98,12 +99,12 @@ describe('guardLogger', () => {
   });
 
   it('contains a returned value whose `then` throws', () => {
-    const hostile = {
+    const returned = {
       get then(): never {
-        throw new Error('hostile');
+        throw new Error('returned');
       },
     };
-    expect(() => guardLogger(loggerOf(() => hostile)).info('line')).not.toThrow();
+    expect(() => guardLogger(loggerOf(() => returned)).info('line')).not.toThrow();
   });
 
   it('guards a child, with the bindings passed on', async () => {

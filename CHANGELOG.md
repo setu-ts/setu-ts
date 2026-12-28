@@ -424,6 +424,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **common** (#PENDING) — `guardLogger` wraps a logger you read from the registry, so that a line it
+  fails to write never reaches your code. `ctx.logger` is wrapped already.
 - **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for
   running handlers; a custom broker can add `drain(timeoutMs)`.
 - **cache-plugin** (#663) — `cachedResponseKey` (`CachedResponseKeyOptions`) gives the key of a
@@ -726,6 +728,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **exceptions, logger-plugin, session-plugin and other packages** (#PENDING) — A registered logger
+  that throws or rejects no longer fails a request, stops `start()` or ends the process through the
+  lines a package writes itself. `audit.log()` still reports a failed audit record.
 - **common, auth, notification, multi-tenancy** (#PENDING) — On Cloudflare Workers, issuer keys,
   role grants, health probes, FCM tokens and tenant lookups no longer wait for a call that another
   request started.

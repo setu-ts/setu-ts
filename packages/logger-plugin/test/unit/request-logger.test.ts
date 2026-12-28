@@ -544,7 +544,7 @@ describe('D6 request log contract', () => {
   }
 
   for (const mode of ['missing', 'unknown', 'throwing'] as const) {
-    it(`delegates debug filtering when the level is ${mode}`, async () => {
+    it(`uses the guarded level when the registered level is ${mode}`, async () => {
       const logger = new SharedRecordingLogger();
       Object.defineProperty(logger, 'level', {
         get() {
@@ -554,10 +554,14 @@ describe('D6 request log contract', () => {
       });
       const { ctx } = createFakeContext(logger);
       await createRequestLoggerMiddleware()(ctx, async () => {});
-      expect(logger.entries.map((entry) => [entry.level, entry.message])).toEqual([
-        ['debug', 'request received'],
-        ['info', 'request completed'],
-      ]);
+      expect(logger.entries.map((entry) => [entry.level, entry.message])).toEqual(
+        mode === 'throwing'
+          ? [['info', 'request completed']]
+          : [
+              ['debug', 'request received'],
+              ['info', 'request completed'],
+            ],
+      );
     });
   }
 

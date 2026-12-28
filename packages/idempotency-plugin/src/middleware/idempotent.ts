@@ -11,7 +11,7 @@ import type {
   IRequestContext,
   MiddlewareFunction,
 } from '@setu-ts/common';
-import { CAPABILITIES, withIdempotencyMetadata } from '@setu-ts/common';
+import { CAPABILITIES, withIdempotencyMetadata, guardLogger } from '@setu-ts/common';
 import { IDEMPOTENCY_DERIVED_KEY_STATE_KEY } from '../constants.ts';
 import { routeIdempotencyMetadata, validateRouteOptionShape } from '../core/options.ts';
 import { IdempotencyConfigurationError } from '../errors.ts';
@@ -73,7 +73,7 @@ export function idempotent(options?: IdempotentRouteOptions): MiddlewareFunction
           safeLog(
             () =>
               ctx.services.has(CAPABILITIES.LOGGER)
-                ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
+                ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
                 : undefined,
             'error',
             'idempotent(): middleware configuration failed',

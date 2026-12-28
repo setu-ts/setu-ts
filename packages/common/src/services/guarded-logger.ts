@@ -1,5 +1,5 @@
 /**
- * The kernel's guard around the registered logger.
+ * The shared guard around a registered logger.
  *
  * A logger can be registered by hand as well as by a plugin, and a log line
  * must never decide whether the application starts or a request succeeds. The
@@ -9,8 +9,9 @@
  *
  * @module
  */
-import { isPromiseLike } from '@setu-ts/common';
-import type { ILogger, LogLevel, LogMetadata } from '@setu-ts/common';
+import { isPromiseLike } from '../http.ts';
+import type { ILogger, LogMetadata } from './logger.ts';
+import type { LogLevel } from '../types.ts';
 
 /** The arguments of any of the six log methods. */
 type LogArguments = Parameters<ILogger['info']>;
@@ -93,7 +94,11 @@ class GuardedLogger implements ILogger {
  * a function is returned as it is
  * @returns The wrapper, the same one for the same logger
  * @since 0.15.0
- * @internal
+ * @example
+ * ```typescript
+ * const logger = guardLogger(services.get(CAPABILITIES.LOGGER));
+ * logger.info('Application ready');
+ * ```
  */
 export function guardLogger(logger: ILogger): ILogger {
   if (!isWrappable(logger)) return logger;

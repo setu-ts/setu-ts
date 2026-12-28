@@ -1,4 +1,4 @@
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, guardLogger } from '@setu-ts/common';
 import type {
   IAgentRunStore,
   IIdempotencyService,
@@ -99,7 +99,7 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
       await resolvedStore.verify();
       const ai = await loadAi();
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
-        ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
+        ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
         : undefined;
       service = new AgentRunService({
         store: resolvedStore,

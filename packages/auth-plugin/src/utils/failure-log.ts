@@ -7,7 +7,7 @@
  * @module
  */
 
-import { CAPABILITIES, isPromiseLike } from '@setu-ts/common';
+import { CAPABILITIES, guardLogger } from '@setu-ts/common';
 import type { ILogger, IRuntimeServices, IServiceRegistry } from '@setu-ts/common';
 import { causeClass, InvalidPrincipalError } from '../errors.ts';
 
@@ -37,7 +37,7 @@ export function reportAuthFailure(
   // Best-effort: a missing or failing logger must not change the answer.
   try {
     if (!services.has(CAPABILITIES.LOGGER)) return;
-    const logger = services.get<ILogger>(CAPABILITIES.LOGGER);
+    const logger = guardLogger(services.get<ILogger>(CAPABILITIES.LOGGER));
     const message =
       error instanceof InvalidPrincipalError
         ? error.message
@@ -53,8 +53,8 @@ export function reportAuthFailure(
     const last = causes.get(message);
     const repeat = last !== undefined && now - last < FAILURE_LOG_INTERVAL_MS;
     if (!repeat) causes.set(message, now);
-    const written = (repeat ? logger.debug(message) : logger.warn(message)) as unknown;
-    if (isPromiseLike(written)) Promise.resolve(written).catch(() => {});
+    if (repeat) logger.debug(message);
+    else logger.warn(message);
   } catch {
     // Nothing to do: the failure is already decided and answered.
   }

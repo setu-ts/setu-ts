@@ -17,7 +17,7 @@ import type {
   IServiceDiscovery,
   ITelemetryService,
 } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, PLUGIN_PRIORITY, guardLogger } from '@setu-ts/common';
 import { GrpcService } from '../services/grpc-service.ts';
 import type { GrpcPluginOptions } from '../interfaces/index.ts';
 import { resolveOptions } from './resolve-options.ts';
@@ -80,7 +80,7 @@ export function GrpcPlugin(options: GrpcPluginOptions = {}): IPlugin {
       const resolveLogger = (): ILogger | undefined => {
         try {
           return ctx.services.has(CAPABILITIES.LOGGER)
-            ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
+            ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
             : undefined;
         } catch {
           return undefined;

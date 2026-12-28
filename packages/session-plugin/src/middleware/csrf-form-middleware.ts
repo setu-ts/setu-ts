@@ -24,6 +24,7 @@ import {
   isPageNavigation,
   pageDataRequestOf,
   respondWithError,
+  guardLogger,
 } from '@setu-ts/common';
 
 import { CsrfTokenMismatchError } from '../errors.ts';
@@ -66,13 +67,14 @@ function isBrowserForm(ctx: IRequestContext): boolean {
 function warnAboutSignInForm(ctx: IRequestContext): void {
   try {
     if (!ctx.services.has(CAPABILITIES.LOGGER)) return;
-    ctx.services
-      .get<ILogger>(CAPABILITIES.LOGGER)
-      .warn('session-plugin: a sign-in form arrived without a session and was reloaded', {
+    guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER)).warn(
+      'session-plugin: a sign-in form arrived without a session and was reloaded',
+      {
         hint:
           'If signing in never works, the browser keeps no session cookie: it may block ' +
           'cookies, or the site is on plain HTTP while cookie.secure is true.',
-      });
+      },
+    );
   } catch {
     // The redirect matters more than the log line.
   }

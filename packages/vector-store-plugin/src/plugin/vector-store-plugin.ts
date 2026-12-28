@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { CAPABILITIES, createConnectionErrorReporter } from '@setu-ts/common';
+import { CAPABILITIES, createConnectionErrorReporter, guardLogger } from '@setu-ts/common';
 import type {
   ILogger,
   IPlugin,
@@ -104,7 +104,7 @@ export function VectorStorePlugin(options: VectorStorePluginOptions): IPlugin {
       // Optional: an adapter reports faults outside a call (a dropped pooled
       // connection) through it.
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
-        ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
+        ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
         : undefined;
       await adapter.open(ctx.runtime, logger);
       for (const { spec } of collections.values()) await adapter.ensureCollection(spec);
