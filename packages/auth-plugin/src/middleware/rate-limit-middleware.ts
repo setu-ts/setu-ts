@@ -21,6 +21,8 @@ import {
   CLIENT_IP_STATE_KEY,
   usablePrincipal,
   createPathMatcher,
+  describeValueKind,
+  optionChecks,
   respondWithError,
   withRateLimitMetadata,
 } from '@setu-ts/common';
@@ -28,6 +30,7 @@ import type { RateLimitStore } from '../stores/rate-limit-store.ts';
 import { MemoryRateLimitStore } from '../stores/rate-limit-store.ts';
 import { quotaProblemInit } from '../quota/refusal.ts';
 import { assertIpv6Prefix, clientNetwork, DEFAULT_IPV6_PREFIX } from '../utils/client-network.ts';
+import { textOption } from '../utils/options.ts';
 import { callStore } from '../utils/store-fault.ts';
 
 /**
@@ -58,7 +61,8 @@ export interface RateLimitOptions {
    *
    * It may answer the key or a promise of it (a promise since 0.15.0). An answer
    * that is not a non-empty string rejects the request with a `TypeError` before
-   * the store is asked.
+   * the store is asked. An option that is not a function is refused with a
+   * `TypeError` when the middleware is built; only `undefined` means the default.
    */
   readonly keyGenerator?: (ctx: IRequestContext) => string | Promise<string>;
   /**
@@ -73,11 +77,17 @@ export interface RateLimitOptions {
    * @since 0.15.0
    */
   readonly ipv6Prefix?: number;
-  /** Message returned in the 429 body. */
+  /**
+   * Message returned in the 429 body (default `'Rate limit exceeded'`). Any
+   * text is legal, the empty one included; a value that is not text is refused
+   * with a `TypeError` when the middleware is built.
+   */
   readonly message?: string;
   /**
    * Emit the `RateLimit` and `RateLimit-Policy` header fields of
-   * draft-ietf-httpapi-ratelimit-headers-11 (default: true).
+   * draft-ietf-httpapi-ratelimit-headers-11 (default: true). A value that is
+   * not a boolean is refused with a `TypeError` when the middleware is built;
+   * only `undefined` means the default.
    */
   readonly standardHeaders?: boolean;
   /**
@@ -184,40 +194,48 @@ export function serializeSfString(value: string): string {
 export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFunction {
   const { windowMs, max } = options;
   if (!Number.isSafeInteger(max) || max < 0 || max > MAX_SF_INTEGER) {
-    throw new RangeError('rateLimitMiddleware: max must be an integer from 0 to 999999999999999');
+    throw new RangeError(
+      `rateLimitMiddleware: max must be an integer from 0 to 999999999999999; received ${describeValueKind(max)}`,
+    );
   }
   // Redis `PEXPIRE` refuses a fractional value after `INCR` has already created
   // the key, leaving a counter that never expires.
   if (!Number.isSafeInteger(windowMs) || windowMs <= 0) {
     throw new RangeError(
-      'rateLimitMiddleware: windowMs must be a positive integer number of milliseconds',
+      `rateLimitMiddleware: windowMs must be a positive integer number of milliseconds; received ${describeValueKind(windowMs)}`,
     );
   }
   const policyName = options.policyName ?? 'default';
   if (!/^[\x20-\x7E]+$/.test(policyName)) {
     throw new TypeError('rateLimitMiddleware: policyName must be non-empty printable ASCII');
   }
+  // Checked here, once, so a wrong option refuses when the middleware is
+  // built, not at the first request. Only `undefined` means an option was
+  // left out; `null` is refused.
+  const checks = optionChecks('rateLimitMiddleware');
+  const keyGeneratorOption = checks.func('keyGenerator', options.keyGenerator);
+  const message =
+    textOption(options.message, 'message', 'rateLimitMiddleware') ?? 'Rate limit exceeded';
+  const standardHeaders = checks.boolean('standardHeaders', options.standardHeaders) ?? true;
   // Checked here, once, so a wrong length refuses when the middleware is built, not at the
   // first request.
   const ipv6Prefix =
     options.ipv6Prefix === undefined
       ? DEFAULT_IPV6_PREFIX
       : assertIpv6Prefix(options.ipv6Prefix, 'rateLimitMiddleware');
-  if (options.keyGenerator !== undefined && options.ipv6Prefix !== undefined) {
+  if (keyGeneratorOption !== undefined && options.ipv6Prefix !== undefined) {
     throw new TypeError(
       'rateLimitMiddleware: ipv6Prefix is not read beside keyGenerator; pass it to ' +
         'defaultRateLimitKey(ctx, ipv6Prefix) inside the generator instead',
     );
   }
   const keyGenerator: (ctx: IRequestContext) => string | Promise<string> =
-    options.keyGenerator ?? ((ctx) => defaultRateLimitKey(ctx, ipv6Prefix));
+    keyGeneratorOption ?? ((ctx) => defaultRateLimitKey(ctx, ipv6Prefix));
   // Every counter key carries the policy name and the window, so limiters that
   // share a store count separately unless they share both — a deliberate shared
   // budget. The name is length-prefixed so no name can end inside another's
   // namespace (V13-298).
   const keyNamespace = `p:${policyName.length}:${policyName}|w:${windowMs}|`;
-  const message = options.message ?? 'Rate limit exceeded';
-  const standardHeaders = options.standardHeaders ?? true;
   // Precomputed once at registration, never per request.
   //
   // `w` needs no sf-integer check of its own: `windowMs` is a safe integer, so

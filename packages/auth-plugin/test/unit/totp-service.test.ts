@@ -16,7 +16,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { IAuthSessionService, IRequestContext } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind } from '@setu-ts/common';
 import { TotpService } from '../../src/mfa/totp-service.ts';
 import { MemoryTotpStore } from '../../src/stores/totp-store.ts';
 import type { ITotpStore } from '../../src/stores/totp-store.ts';
@@ -82,6 +82,21 @@ async function enrolledAndConfirmed(
 }
 
 describe('TotpService', () => {
+  it.each([undefined, null, 429, {}, ['App'], Promise.resolve('App')])(
+    'refuses an issuer that is no text (%j), naming its kind',
+    (issuer) => {
+      expect(() => new TotpService({ store: {}, runtime: {}, issuer } as never)).toThrow(
+        new TypeError(
+          `TotpService: 'issuer' must be a string; received ${describeValueKind(issuer)}`,
+        ),
+      );
+    },
+  );
+
+  it('accepts an empty issuer', () => {
+    expect(() => new TotpService({ store: {}, runtime: {}, issuer: '' } as never)).not.toThrow();
+  });
+
   it('beginEnrolment produces a valid otpauth:// URI', async () => {
     const { service } = buildService(59_000);
     const { secret, uri } = await service.beginEnrolment('user1', 'alice@example.com');

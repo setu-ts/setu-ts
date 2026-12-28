@@ -61,6 +61,37 @@ function requireFunction(value: unknown, name: string): void {
 }
 
 /**
+ * Requires any text, the empty one included.
+ *
+ * @param value - The value as given
+ * @param name - The option, as the application writes it
+ * @param owner - The constructor or factory, named in the refusal
+ * @returns The text
+ * @throws {TypeError} When the value is not text, `undefined` included
+ */
+export function requireText(value: unknown, name: string, owner: string): string {
+  if (typeof value !== 'string') {
+    throw new TypeError(
+      `${owner}: '${name}' must be a string; received ${describeValueKind(value)}`,
+    );
+  }
+  return value;
+}
+
+/**
+ * {@linkcode requireText} for an option that only `undefined` leaves out.
+ *
+ * @param value - The value as given
+ * @param name - The option, as the application writes it
+ * @param owner - The constructor or factory, named in the refusal
+ * @returns The text, or `undefined` when the option is absent
+ * @throws {TypeError} When it is present but not text; `null` is refused
+ */
+export function textOption(value: unknown, name: string, owner: string): string | undefined {
+  return value === undefined ? undefined : requireText(value, name, owner);
+}
+
+/**
  * Checks the options every strategy reads, before an application exists.
  *
  * @param options - The plugin options
