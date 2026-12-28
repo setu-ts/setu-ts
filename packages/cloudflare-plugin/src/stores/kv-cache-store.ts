@@ -97,10 +97,17 @@ export class KvCacheStore implements ICacheStore {
    */
   constructor(kv: IKvNamespace, clock: CacheClock, options?: KvCacheStoreOptions) {
     const checks = optionChecks('cloudflare-plugin');
-    for (const method of ['get', 'put', 'delete', 'list'] as const) {
-      checks.required.func(`kv.${method}`, checks.required.object('kv', kv)[method]);
+    // A function that carries the methods works and stays accepted.
+    if (typeof kv !== 'function') {
+      checks.required.object('kv', kv);
     }
-    checks.required.func('clock.now', checks.required.object('clock', clock).now);
+    for (const method of ['get', 'put', 'delete', 'list'] as const) {
+      checks.required.func(`kv.${method}`, kv[method]);
+    }
+    if (typeof clock !== 'function') {
+      checks.required.object('clock', clock);
+    }
+    checks.required.func('clock.now', clock.now);
     checks.object('options', options);
     if (options?.defaultTtlSeconds !== undefined) {
       assertFiniteTtl(options.defaultTtlSeconds);

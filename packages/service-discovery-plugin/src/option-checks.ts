@@ -278,9 +278,9 @@ export interface CheckedCustomOptions {
 }
 
 /**
- * Checks custom options: `discovery` is a required object whose `resolve` and
- * `watch` are functions. The object itself is returned as supplied, so its
- * methods keep their receiver.
+ * Checks custom options: `discovery` is required, and its `resolve` and
+ * `watch` are functions. It is returned as supplied, so its methods keep their
+ * receiver.
  *
  * @param options - The custom arm
  * @returns The checked options, with the provider object as supplied
@@ -289,10 +289,11 @@ export interface CheckedCustomOptions {
  */
 export function readCustomOptions(options: CustomOptionInput): CheckedCustomOptions {
   const checked = checks.required.object('options', options);
-  const discovery = checks.required.object<DiscoveryProvider>(
-    'discovery',
-    checked.discovery as DiscoveryProvider | null | undefined,
-  );
+  const discovery = checked.discovery as DiscoveryProvider;
+  // A function that carries the methods works and stays accepted.
+  if (typeof discovery !== 'function' || !('resolve' in discovery)) {
+    checks.required.object('discovery', discovery);
+  }
   checks.required.func('discovery.resolve', discovery.resolve);
   checks.required.func('discovery.watch', discovery.watch);
   return { discovery };

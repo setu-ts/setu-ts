@@ -73,6 +73,15 @@ export interface ResolvedRoute {
   readonly guards: readonly WebSocketUpgradeGuard[] | undefined;
 }
 
+/** The members of {@linkcode WebSocketHandlers}. */
+const HANDLER_MEMBERS: readonly (keyof WebSocketHandlers)[] = [
+  'onOpen',
+  'onMessage',
+  'onClose',
+  'onError',
+  'events',
+];
+
 /**
  * Checks a route's path, handlers and options, and returns the values to
  * register. The service and {@linkcode WsRouteTable} both read a route
@@ -100,7 +109,10 @@ export function resolveRoute(
 ): ResolvedRoute {
   const at = (name: string): string => (where === '' ? name : `${where}.${name}`);
   const route = checks.required.path(at('path'), path);
-  handlers = checks.required.object(at('handlers'), handlers);
+  // Every member is optional, so a function counts only when it carries one of them.
+  if (typeof handlers !== 'function' || !HANDLER_MEMBERS.some((name) => name in handlers)) {
+    checks.required.object(at('handlers'), handlers);
+  }
   options = checks.object(at('options'), options);
   checks.func(at('handlers.onOpen'), handlers.onOpen);
   checks.func(at('handlers.onMessage'), handlers.onMessage);

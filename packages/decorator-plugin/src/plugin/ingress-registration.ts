@@ -401,7 +401,7 @@ function ingressBehaviors(
  * @param handler - The decorated method's name
  * @param index - The entry's index in the method's joined list
  * @returns The same behaviour
- * @throws {TypeError} When the result is no object with a `handle` method
+ * @throws {TypeError} When the result has no `handle` method
  */
 function checkedResolvedBehavior(
   behavior: IIngressBehavior,
@@ -410,7 +410,10 @@ function checkedResolvedBehavior(
   index: number,
 ): IIngressBehavior {
   const at = `${memberLabel(target, handler)} (@UseIngressBehaviors[${index}])`;
-  checks.required.object(at, behavior);
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof behavior !== 'function') {
+    checks.required.object(at, behavior);
+  }
   checks.required.func(`${at}.handle`, behavior.handle);
   return behavior;
 }

@@ -40,7 +40,13 @@ export function createTraceContextInterceptor(source: {
   readonly activeBaggage?: () => Readonly<Record<string, string>> | undefined;
 }): ClientRequestInterceptor {
   const checks = optionChecks('sdk');
-  source = checks.required.object('source', source);
+  // Both members are optional, so a function counts only when it carries one of them.
+  if (
+    typeof source !== 'function' ||
+    !('activeSpanContext' in source || 'activeBaggage' in source)
+  ) {
+    checks.required.object('source', source);
+  }
   const activeSpanContext = checks.func('activeSpanContext', source.activeSpanContext);
   const activeBaggage = checks.func('activeBaggage', source.activeBaggage);
   const spanAnswers = callbackAnswers('sdk', 'activeSpanContext');

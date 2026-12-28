@@ -706,7 +706,8 @@ applications that added a global copy should remove it; two copies remain correc
 strategy chain twice.
 
 When `jwt` is supplied without RS256 keys, registration resolves JWT_SECRET from the configured
-sources. A missing or under-32-byte HS256 key throws `AuthPluginConfigurationError` at registration.
+sources. An HS256 key that is missing, under 32 bytes, or neither text nor a `Uint8Array` throws
+`AuthPluginConfigurationError` at registration.
 
 ## Guides
 

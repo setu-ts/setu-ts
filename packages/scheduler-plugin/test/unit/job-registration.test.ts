@@ -369,6 +369,22 @@ describe('SchedulerPlugin({ behaviors }) registration arms', () => {
 
     expect(order).toEqual(['factory', 'instance']);
   });
+
+  it('runs a function with a handle method that a factory returned, and refuses one without', async () => {
+    const order: string[] = [];
+    const recording = recorder(order, 'callable');
+    const callable = Object.assign((): void => {}, {
+      handle: (ctx: IngressContext, next: () => Promise<void>) => recording.handle(ctx, next),
+    });
+    const { harness, scheduler, runtime } = await boot({ behaviors: [() => callable] });
+    await scheduler.every('echo', TICK_MS, () => {});
+    await runInitHooks(harness);
+    await runtime.advance(ONE_FIRE_MS);
+    expect(order).toEqual(['callable']);
+
+    const refused = await boot({ behaviors: [() => (() => undefined) as never] });
+    await expect(runInitHooks(refused.harness)).rejects.toThrow("'behaviors[0].handle'");
+  });
 });
 
 describe('SchedulerPlugin Workers refusal precedes any entry read (M86 §4.1)', () => {

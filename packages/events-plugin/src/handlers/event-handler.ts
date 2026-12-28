@@ -24,12 +24,15 @@ export interface IEventHandler<T = unknown> {
  * @param name - The option's name, for the message
  * @param handler - The handler as given
  * @returns The same handler
- * @throws {TypeError} When it is not an object with a `handle` method
+ * @throws {TypeError} When it has no `handle` method
  * @since 0.15.0
  * @internal
  */
 export function checkEventHandler<T>(name: string, handler: IEventHandler<T>): IEventHandler<T> {
-  checks.required.object(name, handler);
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof handler !== 'function') {
+    checks.required.object(name, handler);
+  }
   checks.required.func(`${name}.handle`, handler.handle);
   return handler;
 }

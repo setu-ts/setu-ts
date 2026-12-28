@@ -625,7 +625,10 @@ class Application implements IKernelApplication {
     }
     // Checked here, where the plugin is received, so `options.plugins` and
     // later `register()` calls refuse the same values before anything is kept.
-    checks.required.object('plugin', plugin);
+    // A function that carries a `register` method works and stays accepted.
+    if (typeof plugin !== 'function' || !('register' in plugin)) {
+      checks.required.object('plugin', plugin);
+    }
     checks.number('priority', plugin.priority);
     // A plugin without a `register` method can never run: refuse it here, at
     // registration, rather than at `start()`. Reading the member reaches an

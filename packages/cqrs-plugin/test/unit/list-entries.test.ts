@@ -103,6 +103,7 @@ function entryCases(
 const factoryResults: readonly EntryCase[] = [
   { label: '{}', make: () => ({}), named: 'RESULT.handle' },
   { label: 'null', make: () => null, named: 'RESULT' },
+  { label: 'a function without handle', make: () => () => undefined, named: 'RESULT.handle' },
   { label: 'a promise', make: () => Promise.resolve(), named: 'RESULT' },
 ];
 
@@ -187,6 +188,36 @@ describe('CqrsPlugin list options', () => {
 });
 
 describe('CqrsPlugin list entries that keep working', () => {
+  it('runs a behavior and a handler that are functions with a handle method, made by factories', async () => {
+    const seen: string[] = [];
+    const behavior = Object.assign((): void => {}, {
+      handle: (_request: CqrsCommand, next: () => Promise<unknown>) => {
+        seen.push('behavior');
+        return next();
+      },
+    });
+    const handler = Object.assign((): void => {}, {
+      handle: (command: CqrsCommand) => command.data,
+    });
+    const app = createApplication({
+      plugins: [
+        fakeRuntimePlugin(),
+        CqrsPlugin({
+          behaviors: [() => behavior],
+          commandHandlers: [{ type: 'work', handler: () => handler }],
+        }),
+      ],
+    });
+    await app.start();
+    try {
+      const bus = app.services.get<ICommandBus>(CAPABILITIES.COMMAND_BUS);
+      await expect(bus.execute({ type: 'work', data: 'done' })).resolves.toBe('done');
+      expect(seen).toEqual(['behavior']);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('runs a plain object behavior and handler through the bus', async () => {
     const app = createApplication({
       plugins: [

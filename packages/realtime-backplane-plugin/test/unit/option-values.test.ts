@@ -180,6 +180,23 @@ describe('given clients', () => {
     ).not.toThrow();
   });
 
+  it('takes a custom transport that is a function carrying the methods', async () => {
+    const instance = Object.assign((): void => {}, {
+      connect: vi.fn(() => Promise.resolve()),
+      publish: () => Promise.resolve(),
+      subscribe: () => (): void => {},
+      close: () => Promise.resolve(),
+    }) as unknown as IRealtimeBackplane;
+    const plugin = RealtimeBackplanePlugin({ transport: 'custom', instance });
+    const app = createApplication({ plugins: [RuntimePlugin(), plugin] });
+    await app.start();
+    await app.stop();
+    expect(instance.connect).toHaveBeenCalled();
+    expect(() =>
+      RealtimeBackplanePlugin({ transport: 'custom', instance: (() => {}) as never }),
+    ).toThrow("'instance.connect'");
+  });
+
   it('names the method a module or a custom transport lacks', () => {
     expect(() =>
       RealtimeBackplanePlugin({ transport: 'redis', url: 'redis://x', module: {} as never }),

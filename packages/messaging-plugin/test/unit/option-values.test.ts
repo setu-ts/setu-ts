@@ -368,6 +368,19 @@ describe('declared entries', () => {
     await expect(app.start()).rejects.toThrow("'behaviors[0].handle'");
   });
 
+  it('take a function with a handle method that a factory returned, and refuse one without', async () => {
+    const start = async (made: unknown): Promise<void> => {
+      const app = createApplication({
+        plugins: [RuntimePlugin(), MessagingPlugin({ behaviors: [() => made as never] })],
+      });
+      await app.start();
+      await app.stop();
+    };
+    const handle = (_ctx: unknown, next: () => Promise<void>): Promise<void> => next();
+    await expect(start(Object.assign((): void => {}, { handle }))).resolves.toBeUndefined();
+    await expect(start(() => undefined)).rejects.toThrow("'behaviors[0].handle'");
+  });
+
   it('take a class instance whose members are inherited', async () => {
     class Orders {
       seen: unknown[] = [];
@@ -493,6 +506,15 @@ describe.each(callers)('subscribing and asking on %s', (_name, make) => {
 describe('a custom broker', () => {
   const build = (instance: unknown): IPlugin =>
     MessagingPlugin({ broker: 'custom', instance: instance as ICustomMessageBroker });
+
+  it('may be a function that carries the methods', async () => {
+    const { instance } = customBroker({});
+    const app = createApplication({
+      plugins: [RuntimePlugin(), build(Object.assign((): void => {}, instance))],
+    });
+    await app.start();
+    await app.stop();
+  });
 
   it('has every method of the contract', () => {
     for (const { label, make } of refusedValues('object', ['undefined', 'null'])) {

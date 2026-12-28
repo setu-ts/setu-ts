@@ -35,6 +35,23 @@ describe('KvCacheStore', () => {
     expect(await cache.get<{ name: string }>('user:1')).toEqual({ name: 'ada' });
   });
 
+  it('takes a namespace and a clock that are functions carrying the methods', async () => {
+    const kv = new FakeKv();
+    const clock = new FakeClock();
+    const callableKv = Object.assign((): void => {}, {
+      get: kv.get.bind(kv),
+      put: kv.put.bind(kv),
+      delete: kv.delete.bind(kv),
+      list: kv.list.bind(kv),
+    });
+    const callableClock = Object.assign((): void => {}, { now: () => clock.now() });
+    const cache = new KvCacheStore(callableKv as never, callableClock);
+    await cache.set('user:1', 'ada');
+    expect(await cache.get('user:1')).toBe('ada');
+    expect(() => new KvCacheStore((() => {}) as never, clock)).toThrow("'kv.get'");
+    expect(() => new KvCacheStore(kv, (() => {}) as never)).toThrow("'clock.now'");
+  });
+
   it('misses on a key that was never written', async () => {
     const { cache } = store();
     expect(await cache.get('absent')).toBeNull();

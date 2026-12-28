@@ -4,6 +4,24 @@ import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { flushCloud, pubSubTransport } from '../fixtures/cloud-transports.ts';
 
+describe('a Pub/Sub client that is a function', () => {
+  it('is used when it carries the methods, and refused when it does not', async () => {
+    const h = pubSubTransport();
+    const client = Object.assign((): void => {}, h.transport);
+    const build = (given: unknown): GcpPubSubBroker =>
+      new GcpPubSubBroker(clockRuntime().runtime, new JsonSerializer(), {
+        client: given as typeof h.transport,
+        consumerRetry: false,
+      });
+    const broker = build(client);
+    await broker.connect();
+    await broker.subscribe('orders', () => {});
+    expect(h.opens).toHaveLength(1);
+    await broker.disconnect();
+    await expect(build(() => {}).connect()).rejects.toThrow("'client.publish'");
+  });
+});
+
 describe('Pub/Sub streaming-pull recovery', () => {
   it('cancels recovery when a stream closes before its initial open resolves', async () => {
     const h = pubSubTransport();

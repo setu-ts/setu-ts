@@ -321,6 +321,18 @@ describe('lists', () => {
       await expect(app.start()).rejects.toThrow('behaviors[1]');
     }
   });
+
+  it('takes a function with a handle method that a factory returned, and refuses one without', async () => {
+    const start = async (made: unknown): Promise<void> => {
+      const app = createApplication({
+        plugins: [RuntimePlugin(), QueuePlugin({ behaviors: [() => made as never] })],
+      });
+      await app.start();
+      await app.stop();
+    };
+    await expect(start(Object.assign((): void => {}, behavior))).resolves.toBeUndefined();
+    await expect(start(() => undefined)).rejects.toThrow("'behaviors[0].handle'");
+  });
 });
 
 /** An adapter that records what is stored. */

@@ -158,10 +158,13 @@ export function checkSubscription(
  * @param behavior - The entry
  * @param index - Its declared index
  * @returns The same entry
- * @throws {TypeError} When the entry is no object with a `handle` method
+ * @throws {TypeError} When the entry has no `handle` method
  */
 export function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehavior {
-  checks.required.object(`behaviors[${index}]`, behavior);
+  // A function that carries a `handle` method works and stays accepted.
+  if (typeof behavior !== 'function') {
+    checks.required.object(`behaviors[${index}]`, behavior);
+  }
   checks.required.func(`behaviors[${index}].handle`, behavior.handle);
   return behavior;
 }
@@ -189,10 +192,13 @@ export function readList<T>(name: string, value: readonly T[] | undefined): read
  *
  * @param instance - The broker as given
  * @returns Nothing
- * @throws {TypeError} When it is no object, or a method is missing or not a function
+ * @throws {TypeError} When a method is missing or not a function
  */
 export function checkCustomBroker(instance: ICustomMessageBroker): void {
-  checks.required.object('instance', instance);
+  // A function that carries the methods works and stays accepted.
+  if (typeof instance !== 'function' || !('connect' in instance)) {
+    checks.required.object('instance', instance);
+  }
   for (const method of BROKER_METHODS) checks.required.func(`instance.${method}`, instance[method]);
   for (const method of OPTIONAL_BROKER_METHODS) {
     checks.func(
@@ -208,16 +214,17 @@ export function checkCustomBroker(instance: ICustomMessageBroker): void {
  * @param client - The client as given
  * @param send - What the transport calls its publish method
  * @returns Nothing
- * @throws {TypeError} When it is no object, or a method is missing or not a function
+ * @throws {TypeError} When a method is missing or not a function
  */
 export function checkTransport(
   client: IPubSubTransport | IServiceBusTransport,
   send: 'publish' | 'send',
 ): void {
-  const given = checks.required.object(
-    'client',
-    client as object as Partial<Record<string, () => void>>,
-  );
+  const given = client as object as Partial<Record<string, () => void>>;
+  // A function that carries the methods works and stays accepted.
+  if (typeof given !== 'function') {
+    checks.required.object('client', given);
+  }
   for (const method of [send, 'open', 'createSubscription', 'deleteSubscription', 'close']) {
     checks.required.func(`client.${method}`, given[method]);
   }
