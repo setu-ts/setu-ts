@@ -19,3 +19,8 @@ export const LAST_AUDIT_KEY = 'last-audit';
 
 /** The invocation environment, registered per application before startup. */
 export const WORKER_ENV = serviceToken<CloudflareWorkerEnv>('example.worker-env');
+
+/** The platform's `waitUntil`, registered beside the environment when `worker.ts` passes it. */
+export const WORKER_WAIT_UNTIL = serviceToken<(promise: Promise<unknown>) => void>(
+  'example.worker-wait-until',
+);

@@ -12,7 +12,7 @@ import type {
   IRequestContext,
   MiddlewareFunction,
 } from '@setu-ts/common';
-import { appendVary, CAPABILITIES, callbackAnswers } from '@setu-ts/common';
+import { appendVary, CAPABILITIES, callbackAnswers, guardLogger } from '@setu-ts/common';
 import type { ILogger } from '@setu-ts/common';
 import type { CorsOrigin } from './option-values.ts';
 import { readCorsOptions } from './option-values.ts';
@@ -119,7 +119,7 @@ export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {
     if (typeof origin === 'function' && !loggerRead) {
       loggerRead = true;
       logger = ctx.services.has(CAPABILITIES.LOGGER)
-        ? ctx.services.get(CAPABILITIES.LOGGER)
+        ? guardLogger(ctx.services.get(CAPABILITIES.LOGGER))
         : undefined;
     }
     const allowedOrigin = await resolveOrigin(origin, options, requestOrigin, ctx, answers);

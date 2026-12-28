@@ -167,6 +167,138 @@ function refuseRegularFile(fs: FakeFs, refused: string): void {
   };
 }
 
+function nestedSecretProject(envFile: string, files: Readonly<Record<string, string>>): Harness {
+  return harness({
+    '/app/package.json': '{}',
+    '/app/setu.config.ts':
+      "import { createApplication } from '@setu-ts/kernel';\n" +
+      "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+      `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: '${envFile}' })] }); }\n`,
+    ...files,
+  });
+}
+
+describe('secret dotenv paths with nested ignore files', () => {
+  it.each([
+    ['a rule for another name', 'conf/app.env', '', { '/app/conf/.gitignore': '*.log\n' }],
+    [
+      'a later rule for the file',
+      'conf/app.env',
+      '',
+      { '/app/conf/.gitignore': '!app.env\napp.env\n' },
+    ],
+    [
+      'a deeper rule for the file',
+      'conf/deep/app.env',
+      '',
+      {
+        '/app/conf/.gitignore': '!deep/app.env\n',
+        '/app/conf/deep/.gitignore': 'app.env\n',
+      },
+    ],
+    [
+      'a rule in a folder Git skips',
+      'conf/app.env',
+      'conf/\n',
+      { '/app/conf/.gitignore': '!app.env\n' },
+    ],
+    ['a rule with different case', 'conf/app.env', '', { '/app/conf/.gitignore': '!App.env\n' }],
+  ] as const)('writes the credentials key with %s', async (_title, envFile, rootIgnore, rules) => {
+    const h = nestedSecretProject(envFile, { '/app/.gitignore': rootIgnore, ...rules });
+    expect(await h.run(['init']), h.err.join('\n')).toBe(0);
+    expect(assigned(h.fs, `/app/${envFile}`, 'SETU_CREDENTIALS_KEY')).toMatch(KEY_LINE);
+    expect(keyLines(h.out)).toEqual([]);
+    expect(h.fs.read('/app/.gitignore').split('\n')).toContain(envFile);
+  });
+
+  it.each([false, true])(
+    'uses manual setup for a visible dotenv file with dry run %s',
+    async (dryRun) => {
+      const h = nestedSecretProject('conf/app.env', {
+        '/app/conf/.gitignore': '!app.env\n',
+        '/app/conf/app.env': 'OTHER=kept\n',
+        '/app/.gitignore': 'node_modules\n',
+      });
+      expect(await h.run(['init', ...(dryRun ? ['--dry-run'] : [])]), h.err.join('\n')).toBe(0);
+      expect(h.out.join('\n')).toContain(
+        'Set SETU_CREDENTIALS_KEY in the environment: conf/.gitignore',
+      );
+      expect(keyLines(h.out)).toHaveLength(dryRun ? 0 : 1);
+      expect(h.fs.has(TARGET)).toBe(!dryRun);
+      expect(h.fs.read('/app/conf/app.env')).toBe('OTHER=kept\n');
+      expect(h.fs.has('/app/conf/app.env.example')).toBe(false);
+      expect(h.fs.projectWrites).not.toContain('/app/conf/app.env');
+      expect(h.fs.read('/app/.gitignore')).toBe('node_modules\n');
+      if (dryRun) {
+        expect(h.out.join('\n')).toContain('config/credentials.json');
+        expect(h.out.filter((line) => line.startsWith('would ')).join('\n')).not.toContain(
+          'conf/app.env',
+        );
+      }
+    },
+  );
+
+  it('checks a folder that a nearer ignore file restores', async () => {
+    const h = nestedSecretProject('conf/deep/app.env', {
+      '/app/.gitignore': 'conf/deep/\n',
+      '/app/conf/.gitignore': '!deep/\n',
+      '/app/conf/deep/.gitignore': '!app.env\n',
+    });
+    expect(await h.run(['init']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(
+      'Set SETU_CREDENTIALS_KEY in the environment: conf/deep/.gitignore',
+    );
+    expect(h.fs.has('/app/conf/deep/app.env')).toBe(false);
+    expect(keyLines(h.out)).toHaveLength(1);
+  });
+
+  it.each(['auth', 'session'] as const)('uses manual setup in add %s', async (plugin) => {
+    const h = nestedSecretProject('conf/app.env', { '/app/conf/.gitignore': '!app.env\n' });
+    const setting = plugin === 'auth' ? 'JWT_SECRET' : 'SESSION_SECRET';
+    expect(await h.cli(['add', plugin, '--yes']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain(`Set ${setting} in the environment: conf/.gitignore`);
+    expect(h.fs.has('/app/conf/app.env')).toBe(false);
+    expect(h.fs.has('/app/conf/app.env.example')).toBe(false);
+    expect(h.fs.read('/app/setu.config.ts')).not.toContain(
+      plugin === 'auth' ? 'AuthPlugin(' : 'SessionPlugin(',
+    );
+  });
+
+  it('names both settings when signed values need manual setup in a dry run', async () => {
+    const h = nestedSecretProject('conf/app.env', { '/app/conf/.gitignore': '!app.env\n' });
+    expect(await h.cli(['add', 'auth', '--signed-values', '--dry-run', '--yes'])).toBe(0);
+    const out = h.out.join('\n');
+    expect(out).toContain('Set JWT_SECRET in the environment: conf/.gitignore');
+    expect(out).toContain('Set SIGNING_SECRET in the environment: conf/.gitignore');
+    expect(out).toContain('signedValues was not added');
+    expect(h.out.filter((line) => line.startsWith('would ')).join('\n')).not.toContain(
+      'conf/app.env',
+    );
+    expect(h.fs.has('/app/conf/app.env')).toBe(false);
+  });
+
+  it.each(['link', 'size', 'encoding'])(
+    'refuses an unreadable nested ignore file: %s',
+    async (reason) => {
+      const path = '/app/conf/.gitignore';
+      const h = nestedSecretProject('conf/app.env', {
+        [path]: reason === 'size' ? '#'.repeat(1_048_577) : '# ignore rules\n',
+      });
+      if (reason === 'link') {
+        const realPath = h.fs.realPath!.bind(h.fs);
+        h.fs.realPath = (file) =>
+          file === path ? Promise.resolve('/app/other-ignore') : realPath(file);
+      }
+      if (reason === 'encoding') await h.fs.writeFile(path, Uint8Array.of(0xff));
+      expect(await h.run(['init'])).toBe(1);
+      expect(h.err.join('\n')).toContain('Cannot read conf/.gitignore');
+      expect(h.fs.has(TARGET)).toBe(false);
+      expect(h.fs.has('/app/conf/app.env')).toBe(false);
+      expect(keyLines(h.out)).toHaveLength(0);
+    },
+  );
+});
+
 describe('setu credentials init', () => {
   it('creates the file, writes the key into .env, and the file opens empty', async () => {
     const h = harness();
@@ -266,8 +398,9 @@ describe('setu credentials init', () => {
     const declared = harness({
       '/app/package.json': '{}',
       '/app/setu.config.ts':
+        "import { createApplication } from '@setu-ts/kernel';\n" +
         "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-        "export const config = ConfigPlugin({ envFilePath: 'config/secrets.env' });\n",
+        "export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: 'config/secrets.env' })] }); }\n",
     });
     expect(await declared.run(['init'])).toBe(0);
     expect(declared.out[0]).toBe(
@@ -522,8 +655,9 @@ describe('setu credentials init', () => {
     const files = {
       '/app/package.json': '{}',
       '/app/setu.config.ts':
+        "import { createApplication } from '@setu-ts/kernel';\n" +
         "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-        "export const config = ConfigPlugin({ envFilePath: 'config/secrets.env' });\n",
+        "export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: 'config/secrets.env' })] }); }\n",
     };
     for (const argv of [['init', '--dry-run'], ['init']]) {
       const h = harness(files);

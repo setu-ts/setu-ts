@@ -7,8 +7,8 @@ import { createApp } from '../../setu.config.ts';
 
 /**
  * Stops the tests when DATABASE_URL is not the test database `.env.test` names, or when
- * `setu add database` gave them one and the file names none. A variable exported in the
- * shell wins over the file, and these tests write records.
+ * `setu add database` configured them and the file names none. PostgreSQL addresses
+ * must name a database. A variable exported in the shell wins over the file.
  */
 function assertTestDatabase(): void {
   let text = '';
@@ -19,7 +19,7 @@ function assertTestDatabase(): void {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
   }
   const expected = parseEnv(text).DATABASE_URL;
-  if (!expected) {
+  if (expected === undefined || expected.trim() === '') {
     // `setu add database` writes this script when it gives the tests a database.
     if (!existsSync(fileURLToPath(new URL('./migrate.ts', import.meta.url).href))) return;
     // An unset DATABASE_URL is no protection: the application may have a default of its own.
@@ -32,9 +32,12 @@ function assertTestDatabase(): void {
     // ConfigPlugin fills references in from the environment, so the application can open
     // another database than the one this file seems to name.
     throw new Error(
-      'DATABASE_URL in .env.test refers to another variable. ' +
-        'Write the address in full, with %24 for a literal $.',
+      'DATABASE_URL in .env.test refers to another variable. Write the address in full, with %24 for a literal $.',
     );
+  }
+  const target = URL.parse(expected);
+  if (target !== null && /^postgres(?:ql)?:\/?$/.test(target.protocol + target.pathname)) {
+    throw new Error('Add the database name to DATABASE_URL in .env.test.');
   }
   if (process.env.DATABASE_URL === expected) return;
   const literal = expected.includes('$')

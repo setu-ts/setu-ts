@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — logger-plugin** (#671) — With `transport: 'pino'`, lines go through `console.log`, so
+  an application whose output nobody reads any more exits when it stops. On Node, a slow reader can
+  now miss the last lines at exit; an injected `pinoFactory` keeps its own output
+  ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
+- **BREAKING — database-plugin** (#661) — A condition with too many values is refused with
+  `InvalidQueryError` (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL,
+  where a path inside a document counts as one more value, and above 10,000 through Prisma
+  ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
+- **BREAKING — cli** (#660) — `setu check` reports a route file under `app/routes/` that
+  `app/routes.ts` does not read, as `setu.W010`, so `setu check --strict` fails on one
+  ([upgrade step](docs/upgrading.md#add-the-route-files-setuw010-names)).
+- **BREAKING — rest-starter, microservice-starter, full-stack-starter** (#659) — The OpenAPI
+  document of a token-only application changes: guarded routes name `bearerAuth` when the app and
+  its named documents leave the security options unset. The routes answer as before
+  ([upgrade step](docs/upgrading.md#check-the-bearerauth-sign-in-in-your-starters-openapi-document)).
 - **BREAKING — common, kernel, runtime, sdk and most plugins** (#669) — An option of the wrong type,
   such as `process.env` text, or out of range is refused with an error that names it
   ([upgrade step](docs/upgrading.md#pass-options-of-the-documented-type-not-processenv-text-or-null)).
@@ -16,6 +31,18 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#give-a-route-its-complete-middleware-list-when-you-register-it)).
 - **BREAKING — health-plugin** (#669) — `endpoints` keeps the default path of every member you leave
   out ([upgrade step](docs/upgrading.md#set-the-health-endpoints-you-do-not-want-to-undefined)).
+- **BREAKING — database-plugin** (#671) — A connection lost during a call answers `504`
+  (`DatabaseTimeoutError`) instead of `503`
+  ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
+- **BREAKING — database-plugin** (#671) — A PostgreSQL transaction whose result is unknown (`08007`)
+  answers `504` `database-unconfirmed` instead of `503` or `500`
+  ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
+- **BREAKING — database, cloudflare** (#671) — A `tenantColumn` or `blindIndex.column` that the
+  table lacks is refused with a `500` on Drizzle, Prisma and D1
+  ([upgrade step](docs/upgrading.md#correct-tenantcolumn-and-blindindexcolumn-names)).
+- **BREAKING — cloudflare-plugin** (#671) — A D1 write that names `rowid`, `oid` or `_rowid_` is
+  refused with a `400`
+  ([upgrade step](docs/upgrading.md#name-the-key-column-of-a-d1-table-not-rowid)).
 - **BREAKING — auth-plugin** (#667) — With `errorHandler`, a connection failure in your own
   refresh-token, passkey, quota or rate-limit store, `IAccessTokenRevocationStore.revoke`,
   `AccountDirectory`, or a callback the upgrade step lists answers `503` when it is known that
@@ -207,8 +234,9 @@ All notable changes to this project are documented here. The format follows
   at start, naming the server file to use, instead of failing every request
   ([upgrade step](docs/upgrading.md#serverbuild-and-serverbuildpath-are-checked-at-start)).
 - **BREAKING — cli** (#666) — Plugin commands, `setu commands` and `setu client` load no dotenv file
-  when `setu.config.ts` takes part of the application or its options from another file, or builds
-  them in a way the CLI cannot read; they say so on stderr
+  when the CLI cannot tell which one `setu.config.ts` loads, and say so on stderr. Examples: the
+  options come from another file, or no `envFilePath` is written and the file imports a package such
+  as `zod`
   ([upgrade step](docs/upgrading.md#when-plugin-commands-and-setu-commands-load-no-dotenv-file)).
 - **BREAKING — runtime** (#666) — On Deno 2.9 or newer (older with `--allow-run`), an application
   that stops on `SIGHUP` ends with that signal, so its exit status is 129 whatever code it passes to
@@ -239,9 +267,180 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — messaging-plugin** (#669) — Once the broker begins to stop, `subscribe`,
   `subscribeBatch` and `respond` reject on every broker of `MessagingPlugin`
   ([upgrade step](docs/upgrading.md#call-subscribe-while-the-application-starts)).
+- **BREAKING — messaging-plugin** (#671) — On `redis-streams`, `request()` needs `EXPIRE` and `DEL`:
+  it fails with `ReplyInboxUnavailableError` when Redis refuses `EXPIRE`
+  ([upgrade step](docs/upgrading.md#allow-expire-and-del-for-a-limited-redis-user)).
+- **BREAKING — database-plugin** (#661) — On Prisma, a warning at start asks for
+  `queryPlanCacheMaxSize: 100` or less on the client, and values are sent in the type of their field
+  ([upgrade step](docs/upgrading.md#create-the-prisma-client-with-queryplancachemaxsize-100)).
+- **BREAKING — database-plugin, common** (#661) — `where`, `orderBy`, `select` and a write condition
+  name up to 1,000 fields each; a `filter` holds up to 1,000 comparisons and groups and 10,000 path
+  names. More is refused with a 400. On Prisma some `in` values count as one more each
+  ([upgrade step](docs/upgrading.md#keep-a-filter-within-1000-conditions)).
+- **BREAKING — database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`,
+  MySQL `3024`) answers 504 `database-timeout` with reason `bound` instead of a masked 500
+  ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
+- **BREAKING — database-plugin, cloudflare-plugin** (#661) — `findPage` walks through null sort
+  values and times finer than a millisecond on every adapter that sorts by a field. On Prisma, when
+  the sort time is finer than that and other rows share its millisecond, a cursor whose row moved or
+  stopped matching is refused with `InvalidCursorError`
+  ([upgrade step](docs/upgrading.md#restart-an-old-prisma-cursor-on-invalidcursorerror)).
+- **BREAKING — database-plugin** (M152a, #654) — `prisma` and `@prisma/client` are optional peers at
+  `^7`, so npm refuses an install beside Prisma 8, which the plugin does not support
+  ([upgrade step](docs/upgrading.md#stay-on-prisma-7)).
+- **BREAKING — secrets-plugin** (M152a, #654) — `SecretsPlugin({ fieldKeys })` reads the keys at
+  start, so a missing or short key stops the start with an error naming it, not the first encrypted
+  request ([upgrade step](docs/upgrading.md#have-the-fieldkeys-secrets-ready-at-start)).
+- **BREAKING — database-plugin, cloudflare-plugin, common** (M152a, #654) — `update()` of a missing
+  record throws `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is
+  now exported by `@setu-ts/common`, not `@setu-ts/database-plugin`
+  ([upgrade step](docs/upgrading.md#import-entitynotfounderror-from-setu-tscommon)).
+- **BREAKING — database-plugin, common** (M152a, #654) — An applied MongoDB write whose write
+  concern was not met, or one that the server interrupted (`11601`, as `killOp` does), answers 504
+  `database-unconfirmed`, not a 503 saying it was not applied or a 500
+  ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
+- **BREAKING — cloudflare-plugin, database-plugin, common** (M152a, #654) — `updateWhere` and
+  `deleteWhere` work in D1 and memory-adapter transactions. A row that is another tenant's by the
+  commit is no longer written: the commit throws `SerializationConflictError` (409) and saves
+  nothing ([upgrade step](docs/upgrading.md#handle-a-409-at-the-commit-serializationconflicterror)).
+- **BREAKING — common, database-plugin** (M152a, #654) — The `detail` of
+  `SerializationConflictError`, `DatabaseUnavailableError` and `BackendUnavailableError` says only
+  what failed, no longer that the request was not applied or is safe to retry; status and problem
+  type stay
+  ([upgrade step](docs/upgrading.md#do-not-match-the-detail-of-a-409-or-503-databaseunavailableerror)).
+- **BREAKING — database-plugin** (M152a, #654) —
+  `createDatabaseTenantDataStore({ databases, minOpenMs })` keeps a tenant's service open at least
+  that long (default 100 ms), so more active tenants than `maxOpen` no longer reconnect until the
+  host runs out of ports; one warning a minute says to raise it
+  ([upgrade step](docs/upgrading.md#size-maxopen-for-the-tenants-active-together)).
+- **BREAKING — auth, common, audit** (M152a, #654) — `AuthenticationEvent.occurredAt` says when an
+  event happened, also in audit metadata; `signIn.events` (`AuthEventOptions`) sets the delivery
+  limits ([upgrade step](docs/upgrading.md#read-occurredat-from-authentication-events)).
+- **BREAKING — auth-plugin** (M152a, #654) — `RefreshTokenOptions.accessToken.expiresIn` defaults to
+  `'15m'`, and a value that is empty or under one second throws; without it, access tokens never
+  expired
+  ([upgrade step](docs/upgrading.md#end-the-access-tokens-issued-without-accesstokenexpiresin)).
+- **BREAKING — auth-plugin** (M152a, #654) — `RefreshTokenService` writes custom claims at the top
+  level of the access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under
+  `claims`
+  ([upgrade step](docs/upgrading.md#read-custom-claims-at-the-top-level-of-refreshtokenservice-tokens)).
+- **BREAKING — common, auth-plugin** (M152a, #654) — Account flows take `{ tenant }`
+  (`AccountFlowCallOptions`), bind it into every reset and verification token, and hand it to the
+  directory and `link` as an `AccountScope`; required while multi-tenancy is registered
+  ([upgrade step](docs/upgrading.md#state-the--tenant--in-every-account-flow-call)).
+- **BREAKING — kernel** (#648) — The "Server listening" log line names the bind address `host`, so
+  it no longer repeats the logger's own `hostname` field
+  ([upgrade step](docs/upgrading.md#the-server-listening-log-line-names-the-bind-address-host)).
+- **BREAKING — decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the
+  eviction fails and logs one `warn`, instead of failing a call whose write is stored
+  ([upgrade step](docs/upgrading.md#handle-a-failed-cacheevict-yourself-if-a-stale-entry-is-not-acceptable)).
+- **BREAKING — telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error
+  or records an exception, and a thrown error records its status
+  ([upgrade step](docs/upgrading.md#alert-on-5xx-server-spans-of-telemetry-plugin-not-on-4xx)).
+- **BREAKING — grpc-plugin** (M152c, #655) — A handler failure that is the caller's, such as
+  `NotFound`, or that the client caused by leaving, is logged at `warn` without a stack instead of
+  `error` ([upgrade step](docs/upgrading.md#watch-warn-for-grpc-errors-that-callers-cause)).
+- **BREAKING — grpc-plugin** (M152c, #655) — When an interceptor makes several requests for one
+  unary call, a refused one no longer sends the whole call again if another may have run: the caller
+  gets `Unavailable`. An interceptor's own error is no longer replaced by a resend when its cause is
+  the refusal
+  ([upgrade step](docs/upgrading.md#rethrow-a-refused-unavailable-grpc-call-in-client-interceptors)).
+- **BREAKING — runtime** (M152c, #655) — A request whose `Host`, HTTP/2 `:authority` or absolute
+  target is not a valid host, or that has two `Host` lines, answers 400 on Node, Deno and Bun,
+  instead of a 500 or another path or host. Bun ignores the host of an absolute target
+  ([upgrade step](docs/upgrading.md#send-one-valid-host-header)).
+- **BREAKING — runtime, websocket-plugin** (M152c, #655) — On Bun `maxMessageBytes` is the server's
+  own limit, so messages over 16 MiB work when it allows them, and one over the limit is refused
+  before it is buffered
+  ([upgrade step](docs/upgrading.md#expect-a-different-close-code-for-a-message-over-maxmessagebytes-on-bun)).
+- **BREAKING — openapi-plugin, sdk, kernel, common** (M152c, #655) — Documents name the version
+  header or media type of each operation whose version is known, and generated clients send it,
+  unless the route declares that header itself. `RouteInfo.versionSelector`, a
+  `RouteVersionSelector`, says where it is read
+  ([upgrade step](docs/upgrading.md#regenerate-clients-of-versioned-openapi-plugin-documents-routeversionselector)).
+- **BREAKING — openapi-plugin** (M152c, #655) — An anonymous object or array schema is a component
+  only when it is used twice or refers to itself. A copy of a schema with an id no longer gets a
+  second component among request bodies or responses. Some names change
+  ([upgrade step](docs/upgrading.md#regenerate-clients-after-the-openapi-plugin-component-fixes)).
+- **BREAKING — telemetry-plugin, metrics-plugin** (M152c, #655) — The default `service.name` is
+  `OTEL_SERVICE_NAME`, else `unknown_service`, instead of `hono-app`; metrics use the telemetry
+  plugin's name ([upgrade step](docs/upgrading.md#set-the-servicename-of-your-traces-and-metrics)).
+- **BREAKING — kernel, secrets-plugin, queue-plugin, logger-plugin, common** (M152b, #652) — A
+  logger that throws or rejects no longer stops `start()` or ends the process through the kernel's
+  own lines, `ctx.logger`, `SecretsPlugin`, `QueuePlugin`, `LoggerPlugin`'s custom transport or a
+  connection-error report. `ctx.logger` is now a guard around the registered logger
+  ([upgrade step](docs/upgrading.md#read-a-loggers-own-extra-members-from-the-registry-not-ctxlogger)).
+- **BREAKING — audit-plugin** (M152b, #652) — With `storage: 'log'`, `audit.log()` waits for the
+  logger and rejects when its method rejects, as it does when it throws
+  ([upgrade step](docs/upgrading.md#auditlog-rejects-when-an-async-logger-fails)).
+- **BREAKING — cli** (#648) — `setu add logger` registers `LoggerPlugin()` like the other
+  zero-configuration providers, and `setu check` reports an installed logger nothing registers
+  (`setu.W006`) ([upgrade step](docs/upgrading.md#setu-check-reports-a-logger-nothing-registers)).
+- **BREAKING — runtime** (#648) — `createGuardedFetch` rejects a network failure like `fetch`: a
+  `TypeError('fetch failed')` with the runtime's error, and its `code`, as `cause`
+  ([upgrade step](docs/upgrading.md#read-a-guarded-fetchs-network-error-from-cause)).
+- **BREAKING — cli** (#648) — `setu sync --dry-run` prints the findings the sync would leave and
+  exits with its code; before, it exited `0` without them
+  ([upgrade step](docs/upgrading.md#setu-sync---dry-run-fails-when-an-error-would-remain)).
+- **BREAKING — openapi-plugin** (#648) — A schema with an explicit id becomes a component under that
+  id even when one route uses it, so a regenerated client can gain or rename a type; one that an
+  `addSchema` schema also contains gets the next free name, such as `Line2`
+  ([upgrade step](docs/upgrading.md#regenerate-clients-when-openapi-plugin-schemas-carry-an-id)).
+- **BREAKING — messaging-plugin, common** (M152b, #652) — Each `redis-streams` subscription reads on
+  its own connection, so idle subscriptions no longer delay publishes and deliveries
+  ([upgrade step](docs/upgrading.md#allow-one-redis-connection-per-redis-streams-subscription)).
+- **BREAKING — queue-plugin** (M152b, #652) — `SqsQueue` refuses two job names on one queue URL, and
+  `.fifo` queues and topics, at construction
+  ([upgrade step](docs/upgrading.md#give-each-sqsqueue-job-name-its-own-standard-queue)).
+- **BREAKING — mail-plugin** (M152b, #652) — Each `IMailEventSource` listener has its own queue of
+  up to 10,000 events. A slow one delays only itself and is no longer skipped
+  ([upgrade step](docs/upgrading.md#imaileventsource-listeners-are-no-longer-skipped)).
+- **BREAKING — mail-plugin** (M152b, #652) — A mail outage answers `503` when the message was not
+  accepted and `504` when it may have gone out
+  ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
+- **BREAKING — notification-plugin** (M152b, #652) — An uncaught `notifier.send` failure answers
+  `503` when every channel failed with `BackendUnavailableError`, and `504` when only outages failed
+  but the notification may have gone out, instead of `500`
+  ([upgrade step](docs/upgrading.md#an-outage-in-notifiersend-answers-503-or-504)).
+- **BREAKING — notification-plugin** (M152b, #652) — `requestTimeoutMs` bounds a whole Twilio, FCM
+  or Slack send (default 15 seconds). A refused, lost or expired send fails with
+  `BackendUnavailableError` or `BackendOutcomeUnknownError`
+  ([upgrade step](docs/upgrading.md#requesttimeoutms-bounds-a-notification-send-at-15-seconds)).
+- **BREAKING — storage-plugin** (M152b, #652) — A Google Cloud Storage (`gcs`) download that answers
+  late no longer ends the process, and one cut or stalled mid-body ends with an error instead of
+  hanging ([upgrade step](docs/upgrading.md#a-stalled-gcs-download-stream-now-ends)).
+- **BREAKING — cloudflare-plugin** (M152b, #652) — `DurableObjectBackplane.publish()` never opens a
+  socket; only `connect()` does
+  ([upgrade step](docs/upgrading.md#call-connect-before-subscribing-to-the-durable-object-backplane)).
+- **BREAKING — queue-plugin, cloudflare-plugin** (M152b, #652) — `add()` refuses a `delayMs` that is
+  not a finite number, such as `NaN`
+  ([upgrade step](docs/upgrading.md#omit-delayms-instead-of-passing-nan)).
+- **BREAKING — queue-plugin** (M152b, #652) — A shutdown aborts running jobs one second before
+  `drainTimeoutMs` ends, so they can still be requeued
+  ([upgrade step](docs/upgrading.md#queue-jobs-are-aborted-before-draintimeoutms-ends)).
+- **BREAKING — messaging-plugin, realtime-backplane-plugin** (M152b, #652) — Kafka keeps the call
+  order of overlapping publishes with one `orderingKey`, and backplane frames carry one per instance
+  ([upgrade step](docs/upgrading.md#pubsub-limits-one-backplane-orderingkey-to-1-mb-a-second)).
+- **BREAKING — cli** (M152d) — `setu check` reports a workspace member that imports nothing from its
+  transport module (`setu.W009`), a barrel that registers an earlier layout's `.routes.ts` files
+  (`setu.E021`) and a class module's `index.ts` with no registrar (`setu.E022`); `setu sync` keeps
+  those barrels (upgrade steps: [1](docs/upgrading.md#repair-the-files-setue021-and-setue022-name),
+  [2](docs/upgrading.md#call-the-transport-module-where-setuw009-asks-for-it)).
+- **BREAKING — cli** (M152d) — A value on a flag that takes none (`--dry-run=true`) is refused with
+  exit `2`, as is `--dotenv .env.test`
+  ([upgrade step](docs/upgrading.md#write---dry-run-not---dry-runtrue-and-no-value-on-any-plain-flag)).
+- **BREAKING — auth-plugin** (M152a, #654) — A custom `RefreshTokenStore` must return the most
+  recently rotated record from `revokeFamily()` too, and refresh token ids are now up to 73
+  characters
+  ([upgrade step](docs/upgrading.md#return-the-previous-record-from-a-custom-revokefamily)).
+- **BREAKING — cli** (M152d) — `setu check` fails on a hand-written `.subscription.ts` or
+  `.responder.ts` file in `src/messaging/`, as these names now belong to generated handlers
+  ([upgrade step](docs/upgrading.md#register-or-rename-your-own-subscriptionts-and-responderts-files)).
 
 ### Added
 
+- **common** (#671) — `guardLogger` wraps a logger you read from the registry, so that a line it
+  fails to write never reaches your code. `ctx.logger` is wrapped already.
 - **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for
   running handlers; a custom broker can add `drain(timeoutMs)`.
 - **cache-plugin** (#663) — `cachedResponseKey` (`CachedResponseKeyOptions`) gives the key of a
@@ -304,17 +503,6 @@ All notable changes to this project are documented here. The format follows
   helpers `normalizeIp` and `ipv6ToBigInt`.
 - **database-plugin** (#661) — `InvalidQueryError` (400) answers a query option no adapter accepts,
   on every adapter, and rejects the promise the method returns.
-- **database-plugin** (#661) — A condition with too many values is refused with `InvalidQueryError`
-  (400): above 65,000 through Drizzle on PostgreSQL, CockroachDB and MySQL, where a path inside a
-  document counts as one more value, and above 10,000 through Prisma
-  ([upgrade step](docs/upgrading.md#keep-a-prisma-where-and-the-lists-of-a-write-within-10000-values)).
-- **database-plugin, common** (#661) — `where`, `orderBy`, `select` and a write condition name up to
-  1,000 fields each; a `filter` holds up to 1,000 comparisons and groups and 10,000 path names. More
-  is refused with a 400. On Prisma some `in` values count as one more each
-  ([upgrade step](docs/upgrading.md#keep-a-filter-within-1000-conditions)).
-- **database-plugin** (#661) — On Prisma, a warning at start asks for `queryPlanCacheMaxSize: 100`
-  or less on the client, and values are sent in the type of their field
-  ([upgrade step](docs/upgrading.md#create-the-prisma-client-with-queryplancachemaxsize-100)).
 - **database-plugin** (#661) — `CheckConstraintViolationError` (400, type `check-violation`) answers
   a refused CHECK constraint. The served detail names no constraint; the cause keeps its name.
 - **database-plugin** (#661) — `WhereOf<Entity>` and `FieldOf<Entity>` are the field types `where`,
@@ -325,8 +513,6 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#660) — `setu g module --page` refuses a page name whose first path segment a plugin
   serves, or one the project's starter can register, such as `health` or `graphql`, instead of
   generating a page that never opens.
-- **cli** (#660) — `setu check` reports a route file under `app/routes/` that `app/routes.ts` does
-  not read, as `setu.W010`, instead of leaving it silently unrouted.
 - **cli** (#660) — Generated full-stack forms use styled labels and inputs and a shared `Button`;
   while a submission is pending the button is disabled and shows a pending label, and the generated
   page test submits the rendered form through `submitForm` in `test/support/pages.ts`.
@@ -345,9 +531,6 @@ All notable changes to this project are documented here. The format follows
   which the server sends in place of the larger file. Not breaking: an existing project keeps its
   files
   ([upgrade step](docs/upgrading.md#viteconfigts-writes-compressed-copies-and-lists-first-load-packages)).
-- **rest-starter, microservice-starter, full-stack-starter** (#659) — Token-only apps using the
-  default bearer header document guarded routes as `bearerAuth` automatically when the app and its
-  named documents leave security options unset.
 - **cli** (#659) — `setu add auth` and `setu add openapi` wire bearer sign-in into eligible OpenAPI
   calls.
 - **cli** (#659) — `setu add auth` links to signed-in tests for projects with generated tests
@@ -364,31 +547,18 @@ All notable changes to this project are documented here. The format follows
 - **common** (M152c, #655) — `@setu-ts/common/body-stream`, for a custom `IRequest`:
   `boundedBodyStream` with `BodyStreamOptions`, `asBodyReadFailure`, `assertBodyChunk`,
   `bodyTakenError` and `isInProcessFormData`.
-- **openapi-plugin, sdk, kernel, common** (M152c, #655) — Documents name the version header or media
-  type of each operation whose version is known, and generated clients send it, unless the route
-  declares that header itself. `RouteInfo.versionSelector`, a `RouteVersionSelector`, says where it
-  is read.
 - **website** (M152c, #655) — Each problem type under `https://setu-ts.dev/errors` has a page that
   says what it means and what a client can do.
 - **common** (M152c, #655) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports
   it.
 - **telemetry-plugin, metrics-plugin** (M152c, #655) — An OTLP collector outage is logged as one
   `warn` and its end as one `info`.
-- **auth, common, audit** (M152a, #654) — `AuthenticationEvent.occurredAt` says when an event
-  happened, also in audit metadata; `signIn.events` (`AuthEventOptions`) sets the delivery limits.
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
-- **common, auth-plugin** (M152a, #654) — Account flows take `{ tenant }`
-  (`AccountFlowCallOptions`), bind it into every reset and verification token, and hand it to the
-  directory and `link` as an `AccountScope`; required while multi-tenancy is registered.
 - **auth-plugin** (M152a, #654) — `RedisRefreshTokenStore` (`RedisRefreshTokenStoreOptions`,
   `IRefreshTokenRedisClient`) keeps refresh-token families in Redis, one constant-size key each; a
   failed command is a 503 `RefreshTokenStoreUnavailableError`.
-- **database-plugin** (M152a, #654) — `createDatabaseTenantDataStore({ databases, minOpenMs })`
-  keeps a tenant's service open at least that long (default 100 ms), so more active tenants than
-  `maxOpen` no longer reconnect until the host runs out of ports; one warning a minute says to raise
-  it.
 - **auth-plugin** (M152a, #654) — `accounts.<flow>.mail.from` sets the sender of reset and
   verification mail.
 - **every package** (#650) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
@@ -396,10 +566,6 @@ All notable changes to this project are documented here. The format follows
   whose JSR job failed (`docs/releasing.md`, "The JSR mirror").
 - **notification-plugin, common** (M152b, #652) — A notification may carry `from: { email }`, the
   sender of its email channel: exactly one address, with or without a display name.
-- **notification-plugin** (M152b, #652) — `requestTimeoutMs` bounds a whole Twilio, FCM or Slack
-  send (default 15 seconds). A refused, lost or expired send fails with `BackendUnavailableError` or
-  `BackendOutcomeUnknownError`
-  ([upgrade step](docs/upgrading.md#requesttimeoutms-bounds-a-notification-send-at-15-seconds)).
 - **mail-plugin** (M152b, #652) — `events` sets the limits of mail event delivery
   (`MailEventOptions`: `maxPending`, `listenerTimeoutMs`, `drainTimeoutMs`).
 - **messaging-plugin** (M152b, #652) — `SubscriptionDefinition<T>` types its handler's message, and
@@ -417,10 +583,8 @@ All notable changes to this project are documented here. The format follows
   `--dimensions <n>`.
 - **cli** (M152d) — A project with a signing secret gets a committed `.env.test` with test-only
   values, which only its tests load, so a fresh clone's tests run. `setu workspace deploy` refuses
-  such a value.
-- **cli** (M152d) — `setu check` reports a workspace member that imports nothing from its transport
-  module (`setu.W009`), a barrel that registers an earlier layout's `.routes.ts` files (`setu.E021`)
-  and a class module's `index.ts` with no registrar (`setu.E022`); `setu sync` keeps those barrels.
+  such a value. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#commit-envtest-so-a-fresh-clones-tests-run)).
 - **cli** (M152d) — `deploy.healthcheck.timeout` in `setu.workspace.json` sets a member's Compose
   healthcheck timeout, and `deploy.dockerignore` adds rules to the root `.dockerignore`.
 - **cli** (M152d) — `workingDirectoryRefusal` from `@setu-ts/cli/node-version` returns the message
@@ -455,6 +619,16 @@ All notable changes to this project are documented here. The format follows
 - **scheduler-plugin** (#669) — `SchedulerLockUnavailableError` names a `delay` claim that failed;
   `SchedulerShutdownError` is the abort reason at a stop. A job takes `timeoutMs`, its handler gets
   `job.signal`, and the health data gains `overdue`.
+- **common** (#671) — `isPageNavigation` and `parsePagePath` tell a page load from an API call and
+  check a configured page; `pageDataRequestOf`, with `PageDataRequest` and
+  `PAGE_DATA_REQUEST_STATE_KEY`, names the page a React Router data request is for.
+- **static-plugin, react-router-plugin, common** (#671) — The `dotfiles` option (default `false`)
+  sets whether files whose path has a segment starting with a dot are served. `isHiddenPath` tells
+  whether a path has one; `.well-known` as the first segment does not count.
+- **session-plugin, cli** (#671) — `csrf.signInPage` sends a browser to the sign-in page with `303`,
+  not a 403, when it submits a form after its session ended; new full-stack projects set it. Not
+  breaking: without the option the answer stays 403
+  ([upgrade step](docs/upgrading.md#send-an-expired-form-to-the-sign-in-page-csrfsigninpage)).
 
 ### Changed
 
@@ -515,9 +689,6 @@ All notable changes to this project are documented here. The format follows
   whose `code` is `MESSAGE_TOO_LARGE`.
 - **cli** (#669) — `setu add scheduler --lock redis` works in a workspace member and writes
   `keyPrefix`.
-- **database-plugin** (#661) — A statement the database cancelled (PostgreSQL `57014`, MySQL `3024`)
-  answers 504 `database-timeout` with reason `bound` instead of a masked 500
-  ([upgrade step](docs/upgrading.md#handle-a-400-or-a-504-database-timeout-where-a-500-was-served)).
 - **cli** (#660) — `start:dev` restarts the full-stack server on edits under `src/` or
   `setu.config.ts` on Node and Bun, as Deno's already did, and so does Deno's `dev`; Workers keeps
   `wrangler dev`. Not breaking: an existing project keeps its files
@@ -539,60 +710,19 @@ All notable changes to this project are documented here. The format follows
   `DEV_HOST=0.0.0.0` to open it from another device or a container. It answers the host names Vite
   allows. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#copy-the-development-servers-address-into-devts)).
-- **decorator-plugin** (M152c, #655) — `@CacheEvict` returns the method's result when the eviction
-  fails and logs one `warn`, instead of failing a call whose write is stored.
-- **telemetry-plugin** (M152c, #655) — A 4xx no longer marks the server span as an error or records
-  an exception, and a thrown error records its status.
-- **grpc-plugin** (M152c, #655) — A handler failure that is the caller's, such as `NotFound`, or
-  that the client caused by leaving, is logged at `warn` without a stack instead of `error`.
-- **telemetry-plugin, metrics-plugin** (M152c, #655) — The default `service.name` is
-  `OTEL_SERVICE_NAME`, else `unknown_service`, instead of `hono-app`; metrics use the telemetry
-  plugin's name.
 - **database-plugin, vector-store-plugin** (M152a, #654) — The `drizzle-orm` peer range is
   `^0.45.2`, was exactly `0.45.2`, and a scaffold installs that range.
-- **database-plugin** (M152a, #654) — `prisma` and `@prisma/client` are optional peers at `^7`, so
-  npm refuses an install beside Prisma 8, which the plugin does not support.
-- **secrets-plugin** (M152a, #654) — `SecretsPlugin({ fieldKeys })` reads the keys at start, so a
-  missing or short key stops the start with an error naming it, not the first encrypted request.
-- **database-plugin, cloudflare-plugin, common** (M152a, #654) — `update()` of a missing record
-  throws `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is now
-  exported by `@setu-ts/common`, not `@setu-ts/database-plugin`.
-- **common, database-plugin** (M152a, #654) — The `detail` of `SerializationConflictError`,
-  `DatabaseUnavailableError` and `BackendUnavailableError` says only what failed, no longer that the
-  request was not applied or is safe to retry; status and problem type stay.
-- **auth-plugin** (M152a, #654) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`,
-  and a value that is empty or under one second throws; without it, access tokens never expired.
-- **mail-plugin** (M152b, #652) — Each `IMailEventSource` listener has its own queue of up to 10,000
-  events. A slow one delays only itself and is no longer skipped
-  ([upgrade step](docs/upgrading.md#imaileventsource-listeners-are-no-longer-skipped)).
-- **mail-plugin** (M152b, #652) — A mail outage answers `503` when the message was not accepted and
-  `504` when it may have gone out
-  ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
-- **notification-plugin** (M152b, #652) — An uncaught `notifier.send` failure answers `503` when
-  every channel failed with `BackendUnavailableError`, and `504` when only outages failed but the
-  notification may have gone out, instead of `500`
-  ([upgrade step](docs/upgrading.md#an-outage-in-notifiersend-answers-503-or-504)).
 - **queue-plugin** (M152b, #652) — `SqsDeadLetterTargetMissingError` shows only the path of the
   queue URL.
-- **queue-plugin** (M152b, #652) — `SqsQueue` refuses two job names on one queue URL, and `.fifo`
-  queues and topics, at construction
-  ([upgrade step](docs/upgrading.md#give-each-sqsqueue-job-name-its-own-standard-queue)).
-- **cloudflare-plugin** (M152b, #652) — `DurableObjectBackplane.publish()` never opens a socket;
-  only `connect()` does
-  ([upgrade step](docs/upgrading.md#call-connect-before-subscribing-to-the-durable-object-backplane)).
-- **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
-  repeats the logger's own `hostname` field.
-- **cli** (#648) — `setu add logger` registers `LoggerPlugin()` like the other zero-configuration
-  providers, and `setu check` reports an installed logger nothing registers (`setu.W006`).
 - **cli** (M152d) — Every mail registration `setu add mail` writes carries a sender read from
   `MAIL_FROM`, and `--provider ses` names the credentials it needs.
 - **cli** (M152d) — Workers scaffolds pin Wrangler `~4.172.1` with `compatibility_date` 2026-12-07,
-  and drop `enable_request_signal`, which that date turns on.
+  and drop `enable_request_signal`, which that date turns on. Not breaking: an existing project
+  keeps its files
+  ([upgrade step](docs/upgrading.md#move-wrangler-and-compatibility_date-together-on-workers)).
 - **cli** (M152d) — `adopt`, `agents`, `client`, `credentials init`, `devtool enable` and the
   workspace broker, rpc and ports commands take the project's write lock, and `new` locks the folder
   it fills.
-- **cli** (M152d) — A value on a flag that takes none (`--dry-run=true`) is refused with exit `2`,
-  as is `--dotenv .env.test`.
 - **cli** (M152d) — `setu add database` without `--type` keeps the Drizzle or Prisma setup a project
   has, and is refused when it has both.
 - **cli** (M152d) — `add`, `generate`, `sync`, `devtool enable` and the workspace broker, rpc and
@@ -603,6 +733,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
+  throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
+  a package writes itself. `audit.log()` still reports a failed audit record.
+- **common, auth, notification, multi-tenancy** (#671) — On Cloudflare Workers, issuer keys, role
+  grants, health probes, FCM tokens and tenant lookups no longer wait for a call that another
+  request started.
+- **auth-plugin** (#671) — On Cloudflare Workers, issuer key and discovery refreshes are handed to
+  the runtime's `waitUntil`.
+- **cli** (#671) — A generated Worker's startup can finish after the request that began it, and a
+  request that cannot wait for it lets the next one start the application again. Not breaking: an
+  existing project keeps its file
+  ([upgrade step](docs/upgrading.md#let-a-workers-startup-finish-with-waituntil)).
 - **common, static-plugin, react-router-plugin** (#669) — An `Accept-Encoding` quality of `0.`
   refuses that encoding, as `0` does.
 - **kernel** (#669) — An empty path in a group with an empty prefix is listed as `/`.
@@ -634,24 +776,72 @@ All notable changes to this project are documented here. The format follows
 - **common** (#669) — `toBackendFault` answers `BackendOutcomeUnknownError` (504) for a command that
   node-redis drops in `destroy()`, and `isConnectionFault` recognises it, so the Redis cache and
   rate-limit stores answer `503`.
+- **common, database-plugin** (#671) — A `503` or `504` error keeps the `{ retryable: false }` hint
+  of the driver error it wraps.
+- **common** (#671) — `toBackendFault` answers `504` for `EHOSTUNREACH` and `ENETUNREACH` on a read
+  or a write.
+- **database-plugin** (#671) — Prisma receives the `toJSON()` answers that were checked, and each
+  `toJSON()` is called once for a write.
+- **database-plugin** (#671) — JSON nested deeper than MySQL's 100 levels answers `400`.
+- **database-plugin** (#671) — The memory adapter sorts class instances that convert to numbers
+  before those that convert to text, whatever order they were stored in.
 - **common, database-plugin, cloudflare-plugin** (#667) — `findPage` pages through a sort by a
   true/false column. D1 refuses a cursor that holds a boolean with `InvalidCursorError`.
 - **database-plugin** (#667) — The memory adapter sorts class instances without text after text, and
   a transaction treats list keys as it treats plain-object keys.
 - **database-plugin** (#667) — The memory adapter sorts bytes by their bytes, and the error for an
   unknown field lists at most 20 known columns.
-- **database-plugin** (#667) — On D1, `findAll`, `find` and `create` of the tenant store answer a
-  tenant column the table lacks with `TenantColumnUnresolvedError`, as on Drizzle.
 - **database-plugin** (#667) — The Prisma adapter takes an object as a decimal only when it has the
   shape Prisma 7 checks for.
 - **cli** (#666) — `setu add database` for SQLite in a workspace member records the database files
   in the member's `deploy.dockerignore`, so the Bun and Deno images no longer copy them. A file that
-  a loaded dotenv file names is listed too, in a member and in a single project
+  a loaded dotenv file names is listed too. Not breaking: a member keeps its ignore files until the
+  command runs again
   ([upgrade step](docs/upgrading.md#keep-a-members-sqlite-files-out-of-its-image-with-deploydockerignore)).
-- **cli** (#666) — Commands that write keys and secrets read `envFilePath` from the parsed
-  configuration, so a path held in a `const` is followed. A value they cannot be sure of, such as
-  `'.env.' + name`, no longer sends a secret to a file the application does not load: the CLI names
-  the variable for you to set.
+- **cli** (#666) — Commands that write keys and secrets use `envFilePath` only where
+  `setu.config.ts` writes it out in the one call that loads it. For anything else, such as
+  `'.env.' + name` or plugins from another module, no secret goes to a file the application does not
+  load.
+- **messaging-plugin** (#671) — A stop ends a Redis Streams reply inbox at once and deletes its
+  stream, whatever `blockSizeMs` is.
+- **messaging-plugin** (#671) — On NATS, Pub/Sub and Kafka a reply inbox has a limited time to open,
+  after which the next request opens a new one. A stop waits at most 5 seconds for it, 10 on Kafka.
+- **messaging-plugin** (#671) — A Kafka client whose connect fails is disconnected, so the process
+  can end.
+- **queue, cache, scheduler** (#671) — A Redis `connect()` that a `disconnect()` overtakes rejects
+  with an error that says so, instead of reporting a connection. A `RedisQueue.requeue()` it
+  overtakes rejects with `RedisQueue is not connected`.
+- **cloudflare-plugin** (#671) — `cacheApiMiddleware` stores nothing for a request that arrives
+  inside a database transaction, and says so once.
+- **react-router-plugin, auth-plugin** (#671) — A redirect that middleware, a page policy or
+  `requireAuth({ signInPage })` answers now also works for a link click and a form sent by React
+  Router's client; before, the visitor saw an error page.
+- **react-router-plugin** (#671) — A file in `public/` answers under the plugin's `basename`, and a
+  production start warns when the build still loads its files from `/`.
+- **react-router-plugin** (#671) — A page response without a body no longer states a content type,
+  or a length of 0 for `HEAD`, that it was not given.
+- **cli** (#671) — `setu add mail` and `setu add vector-store` name the variables they did not write
+  to a dotenv file, and why. `setu add database` with Drizzle or Prisma says so when it creates the
+  tool's config and cannot tell which dotenv file the application loads.
+- **cli** (#671) — `setu add` and `setu credentials init` do not write a secret into a dotenv file
+  that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the variable
+  to set. A usable secret already there is kept.
+- **cli** (#671) — Generated tests stop when `DATABASE_URL` in `.env.test` is blank or is a
+  PostgreSQL address without a database name, which the driver would fill in from elsewhere.
+- **cli** (#671) — `setu add database` lists a SQLite file in the ignore files when its address is
+  an absolute path inside the project or is written `FILE:`.
+- **cli** (#671) — `setu adopt` names a nested `.env.test` that has to be moved by hand.
+- **cli** (#671) — A project file that takes the parser longer than 5 seconds no longer holds a
+  command: `setu check` reports it as `setu.E012`, or `setu.E018` for a page, and commands that plan
+  edits from the parsed file, such as `setu add`, `setu sync` and `setu generate`, stop first.
+- **cli** (#671) — On `SIGTERM`, a new full-stack project's `dev.ts` lets the application stop and
+  exits 0; Vite ended the process first. Not breaking: an existing project keeps its file
+  ([upgrade step](docs/upgrading.md#let-devts-finish-its-shutdown-on-sigterm)).
+- **cli** (#671) — On Node, the entry files of a new project call `flushOutput`, which waits up to 2
+  seconds for stdout before they exit, so a slow log reader still gets the last lines
+  ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
+- **cli** (#671) — The README of a full-stack workspace member explains `DEV_HOST` and
+  `server.allowedHosts`, as a standalone project's does.
 - **session-plugin** (#669) — A sign-out whose cookie names an id already replaced also ends the
   session it was replaced with, up to 16 `regenerate()` calls later, when the request commits its
   session, or throws after `clear()` and `regenerate()`.
@@ -687,11 +877,6 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (#661) — On Prisma, `findById` refuses a `String`, `Int` or `BigInt` key of
   the wrong type or range before the lookup, with `InvalidFieldValueError` (400). `create` sends the
   own fields of its data.
-- **database-plugin, cloudflare-plugin** (#661) — `findPage` walks through null sort values and
-  times finer than a millisecond on every adapter that sorts by a field. On Prisma, when the sort
-  time is finer than that and other rows share its millisecond, a cursor whose row moved or stopped
-  matching is refused with `InvalidCursorError`
-  ([upgrade step](docs/upgrading.md#restart-an-old-prisma-cursor-on-invalidcursorerror)).
 - **database-plugin** (#661) — On Drizzle, `where: { field: null }` matches the rows whose field is
   null (`IS NULL`); it matched none.
 - **database-plugin** (#661) — The memory adapter matches a `Date` by its instant in `where`, `eq`
@@ -714,35 +899,22 @@ All notable changes to this project are documented here. The format follows
 - **telemetry-plugin, metrics-plugin** (M152c, #655) — The optional OpenTelemetry peers accept the
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
   when they are installed together or after a plugin; exporting with a 1.x SDK is refused at start
-  by name.
+  by name. Not breaking: the version ranges only got wider
+  ([upgrade step](docs/upgrading.md#add-telemetry-plugin-or-metrics-plugin-beside-an-existing-bigtable-or-sentry)).
 - **metrics-plugin** (M152c, #655) — The built-in HTTP metrics carry exemplars.
 - **websocket-plugin** (M152c, #655) — A failing handler on a route or gateway without `onError` is
   logged.
 - **grpc-plugin** (M152c, #655) — A unary call that cannot connect to an instance is tried once
   more, on another pick.
-- **grpc-plugin** (M152c, #655) — When an interceptor makes several requests for one unary call, a
-  refused one no longer sends the whole call again if another may have run: the caller gets
-  `Unavailable`. An interceptor's own error is no longer replaced by a resend when its cause is the
-  refusal.
-- **runtime** (M152c, #655) — A request whose `Host`, HTTP/2 `:authority` or absolute target is not
-  a valid host, or that has two `Host` lines, answers 400 on Node, Deno and Bun, instead of a 500 or
-  another path or host. Bun ignores the host of an absolute target.
 - **runtime, grpc-plugin** (M152c, #655) — A logger whose method rejects no longer ends the process
   when a request is refused before routing, a WebSocket handshake fails or a gRPC handler fails.
 - **runtime** (M152c, #655) — While the application drains, Node and Bun close a kept-alive HTTP/1.1
   connection with its next response, and Deno asks the client to, so the client stops collecting
   503s.
-- **runtime, websocket-plugin** (M152c, #655) — On Bun `maxMessageBytes` is the server's own limit,
-  so messages over 16 MiB work when it allows them, and one over the limit is refused before it is
-  buffered.
 - **runtime** (M152c, #655) — On Deno a path character that `URL` encodes, such as `{` or `é`, reads
   encoded in `ctx.request.path`, as on Bun.
 - **openapi-plugin** (M152c, #655) — A document no longer holds a `$ref` to `#` when a schema that
   refers to itself is reached through a list or a second schema.
-- **openapi-plugin** (M152c, #655) — An anonymous object or array schema is a component only when it
-  is used twice (in one schema, among request bodies, among responses, or across both when
-  documented alike) or refers to itself. A copy of a schema with an id no longer gets a second
-  component among request bodies or responses. Some names change.
 - **openapi-plugin** (M152c, #655) — A path parameter declared as a plain `z.any()` or `z.unknown()`
   is documented as a string.
 - **openapi-plugin** (M152c, #655) — An object schema given as `params`, `query`, `headers` or an
@@ -776,9 +948,6 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin, auth-plugin** (M152a, #654) — A logger that throws or rejects no longer fails a
   repository call or ends the process through the lines of `DatabasePlugin`, the tenant pool and the
   account flows.
-- **cloudflare-plugin, database-plugin, common** (M152a, #654) — `updateWhere` and `deleteWhere`
-  work in D1 and memory-adapter transactions. A row that is another tenant's by the commit is no
-  longer written: the commit throws `SerializationConflictError` (409) and saves nothing.
 - **database-plugin** (M152a, #654) — A memory-adapter transaction writes only the columns it set,
   so it no longer undoes another request's change to another column of the row.
 - **database-plugin** (M152a, #654) — A memory-adapter transaction sees the row it created, not one
@@ -787,9 +956,6 @@ All notable changes to this project are documented here. The format follows
   answers `null`, as column isolation does, instead of throwing.
 - **database-plugin** (M152a, #654) — A Cosmos DB 404 with a non-zero substatus, such as a missing
   container (1003), throws on every call, instead of reading as a missing record.
-- **database-plugin, common** (M152a, #654) — An applied MongoDB write whose write concern was not
-  met, or one that the server interrupted (`11601`, as `killOp` does), answers 504
-  `database-unconfirmed`, not a 503 saying it was not applied or a 500.
 - **database-plugin** (M152a, #654) — A value MySQL refuses as truncated data (1265), such as an
   unknown `ENUM` value, answers 400 through Prisma too.
 - **database-plugin** (M152a, #654) — On MySQL through Drizzle, `update()` returns the row's newest
@@ -802,16 +968,8 @@ All notable changes to this project are documented here. The format follows
 - **auth-plugin** (M152a, #654) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own
   family, so a logout or a replayed token no longer blocks the process while a large store is
   scanned.
-- **auth-plugin** (M152a, #654) — `RefreshTokenService` writes custom claims at the top level of the
-  access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under `claims`.
-- **messaging-plugin, common** (M152b, #652) — Each `redis-streams` subscription reads on its own
-  connection, so idle subscriptions no longer delay publishes and deliveries
-  ([upgrade step](docs/upgrading.md#allow-one-redis-connection-per-redis-streams-subscription)).
 - **messaging-plugin, queue-plugin** (M152b, #652) — RabbitMQ publishes no longer wait on packet
   batching or declare the exchange with every message.
-- **messaging-plugin, realtime-backplane-plugin** (M152b, #652) — Kafka keeps the call order of
-  overlapping publishes with one `orderingKey`, and backplane frames carry one per instance
-  ([upgrade step](docs/upgrading.md#pubsub-limits-one-backplane-orderingkey-to-1-mb-a-second)).
 - **messaging-plugin** (M152b, #652) — A service that only consumes from Service Bus reports ready
   again after an outage, without a delivery.
 - **messaging-plugin** (M152b, #652) — `ServiceBusBroker` refuses `subscribe` and `subscribeBatch`
@@ -820,18 +978,10 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (M152b, #652) — A logger that throws or rejects no longer stops a broker's
   dead-lettering, recovery or shutdown, or ends the process. This covers a logger registered or
   passed in by hand.
-- **kernel, secrets-plugin, queue-plugin, logger-plugin, common** (M152b, #652) — A logger that
-  throws or rejects no longer stops `start()` or ends the process through the kernel's own lines,
-  `ctx.logger`, `SecretsPlugin`, `QueuePlugin`, `LoggerPlugin`'s custom transport or a
-  connection-error report. `ctx.logger` is now a guard around the registered logger
-  ([upgrade step](docs/upgrading.md#read-a-loggers-own-extra-members-from-the-registry-not-ctxlogger)).
 - **cache-plugin** (M152b, #652) — A logger that throws or rejects no longer stops `CachePlugin`
   from starting or ends the process.
 - **audit-plugin** (M152b, #652) — With `storage: 'log'`, the warning about a sign-in record that
   could not be written also goes to standard error, or the log channel on Workers.
-- **audit-plugin** (M152b, #652) — With `storage: 'log'`, `audit.log()` waits for the logger and
-  rejects when its method rejects, as it does when it throws
-  ([upgrade step](docs/upgrading.md#auditlog-rejects-when-an-async-logger-fails)).
 - **messaging-plugin** (M152b, #652) — `RedisStreamsBroker.disconnect()` always ends closed, so the
   broker can connect again after a `QUIT` that failed. The failure is still thrown.
 - **sse-plugin, cloudflare-plugin** (M152b, #652) — On Workers each SSE stream has its own link to
@@ -840,18 +990,12 @@ All notable changes to this project are documented here. The format follows
   count.
 - **common** (M152b, #652) — `toBackendFault` recognises a refused or lost connection of Deno's
   `fetch`, so an outage there answers `503` or `504`.
-- **queue-plugin** (M152b, #652) — A shutdown aborts running jobs one second before `drainTimeoutMs`
-  ends, so they can still be requeued
-  ([upgrade step](docs/upgrading.md#queue-jobs-are-aborted-before-draintimeoutms-ends)).
-- **queue-plugin, cloudflare-plugin** (M152b, #652) — `add()` refuses a `delayMs` that is not a
-  finite number, such as `NaN`
-  ([upgrade step](docs/upgrading.md#omit-delayms-instead-of-passing-nan)).
 - **queue-plugin** (M152b, #652) — A worker takes the next job as soon as a slot is free, instead of
   one job per poll interval.
 - **queue-plugin** (M152b, #652) — An SQS job stopped by a shutdown keeps its attempt, which needs
-  `sqs:SendMessage` on the queue
-  ([upgrade step](docs/upgrading.md#grant-an-sqs-consumer-sqssendmessage-on-its-own-queue)). An
-  unreadable redrive policy is read again.
+  `sqs:SendMessage` on the queue. Not breaking: without it, a stopped job spends an attempt, as
+  before ([upgrade step](docs/upgrading.md#grant-an-sqs-consumer-sqssendmessage-on-its-own-queue)).
+  An unreadable redrive policy is read again.
 - **queue-plugin** (M152b, #652) — On SQS and RabbitMQ, two messages with one job id settle apart.
   The first was refused with `StaleClaimError` and delivered again.
 - **queue-plugin** (M152b, #652) — With `requestTimeoutMs: 0`, a shutdown no longer waits forever
@@ -865,9 +1009,6 @@ All notable changes to this project are documented here. The format follows
   it does not know.
 - **queue-plugin** (M152b, #652) — Redis runs jobs added in the same millisecond in order, and the
   memory queue stays fast with a large backlog.
-- **storage-plugin** (M152b, #652) — A Google Cloud Storage (`gcs`) download that answers late no
-  longer ends the process, and one cut or stalled mid-body ends with an error instead of hanging
-  ([upgrade step](docs/upgrading.md#a-stalled-gcs-download-stream-now-ends)).
 - **storage-plugin** (M152b, #652) — A connection lost during an Azure download answers `503`, and
   an unclassified storage failure names the backend's status and code in the log.
 - **mail-plugin** (M152b, #652) — The SMTP health probe tries the host's other addresses, as a send
@@ -935,8 +1076,6 @@ All notable changes to this project are documented here. The format follows
   publish the broker refuses answers `504` too.
 - **messaging-plugin** (#648) — A refused Service Bus connection counts as an outage when the SDK
   reports it as `GeneralError`.
-- **runtime** (#648) — `createGuardedFetch` rejects a network failure like `fetch`: a
-  `TypeError('fetch failed')` with the runtime's error, and its `code`, as `cause`.
 - **runtime** (#648) — On Node, a request refused before routing (an encoded dot segment or a
   backslash in the path) answers a problem `400` and logs a warning, instead of an empty, silent
   `400`.
@@ -948,17 +1087,12 @@ All notable changes to this project are documented here. The format follows
   stacks; at 500 and above the stacks stay.
 - **cloudflare-plugin** (#648) — On D1, an empty create, a write of more than 100 values and a
   create without its key inside a transaction answer `400` instead of a masked `500`.
-- **openapi-plugin** (#648) — A schema with an explicit id becomes a component under that id even
-  when one route uses it, so a regenerated client can gain or rename a type; one that an `addSchema`
-  schema also contains gets the next free name, such as `Line2`.
 - **openapi-plugin** (#648) — A `.describe()` or `.meta()` copy of a component schema keeps its own
   description and flags beside the `$ref`, wherever it is used.
 - **cli** (#648) — `setu new --example` prints the setup, `.env` and demo steps the chosen example
   needs.
 - **cli** (#648) — A mistyped command with a flag suggests the command, and a mistyped `--example`
   the nearest example; an unknown or excluded example exits `2`.
-- **cli** (#648) — `setu sync --dry-run` prints the findings the sync would leave and exits with its
-  code; before, it exited `0` without them.
 - **kernel** (#648) — The raw-`#` route refusal names `%23` as the way to write a literal hash.
 - **cli** (#648) — `setu check --strict` labels a warning it counts as an error `error`, as `--json`
   does.
@@ -995,11 +1129,13 @@ All notable changes to this project are documented here. The format follows
 - **cli** (M152d) — `setu adopt` moves the project's own Docker files, ORM folders, `public/` and
   credentials file with the member, repeats its `.gitignore` rules there when one is anchored to
   something that moves, records the broker its config names, and refuses to replace a file under
-  `k8s/`.
+  `k8s/`. Not breaking: a workspace already made keeps its files
+  ([upgrade step](docs/upgrading.md#check-a-project-setu-adopt-converted-with-014)).
 - **cli** (M152d) — `setu adopt` keeps the project's `.dockerignore` rules working, those for a root
   `libs/` folder too (`libsDockerignore`). It copies no broker address that may hold a password, and
-  leaves a credentials file in a `.git`, `.setu-ts` or `node_modules` folder in place, unless a
-  folder around it moves.
+  leaves a credentials file in a `.git`, `.setu-ts` or `node_modules` folder in place. Not breaking:
+  a workspace already made keeps its files
+  ([upgrade step](docs/upgrading.md#restore-the-dockerignore-rules-setu-adopt-dropped)).
 - **cli** (M152d) — `setu workspace broker` and `rpc` no longer refuse a member whose queue is on a
   backend or connection of its own; the queue stays there.
 - **cli** (M152d) — `setu generate module` with a name its template uses, such as `form`, `card` or
@@ -1010,14 +1146,18 @@ All notable changes to this project are documented here. The format follows
   the factory returns.
 - **cli** (M152d) — The Node OpenTelemetry preload, `instrumentation.mjs`, hooks the `pg`, `mysql2`
   and `mongodb` drivers a project declares, resolves its hook from the project, and does nothing in
-  worker threads.
+  worker threads. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#refresh-instrumentationmjs)).
 - **cli** (M152d) — `setu add realtime-backplane --backplane messaging` writes the topic
-  `app.realtime`, which NATS accepts.
+  `app.realtime`, which NATS accepts. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#name-the-topic-of-a-messaging-backplane-on-nats)).
 - **cli** (M152d) — `setu add static` is refused on Workers, naming `[assets]`, and `setu add` stops
   before any write when `setu.config.ts` cannot be read.
 - **cli** (M152d) — `setu generate plugin` refuses a plugin name or capability an installed package,
   the starter or the application already uses.
-- **cli** (M152d) — The full-stack development server serves `public/`, as production does.
+- **cli** (M152d) — The full-stack development server serves `public/`, as production does. Not
+  breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#serve-public-from-the-full-stack-development-server)).
 - **cli** (M152d) — `setu check` no longer reports `setu.W005` for a function service without a
   `describe` export, or `setu.E006` and `setu.W006` for a `createApp` another module builds.
 - **cli** (M152d) — A terminal closed at a question ends the run with exit `129` after rolling back,
@@ -1041,11 +1181,13 @@ All notable changes to this project are documented here. The format follows
   found.
 - **cli** (M152d) — On Node and Bun, a workspace's `scripts/dev.mjs` starts nothing more once a
   service's command exits with an error or cannot start, stops waiting, and exits with that
-  service's code, or `1` when it has none. Closing the terminal stops the services on every runtime,
-  under `nohup` too.
+  service's code, or `1` when it has none. Closing the terminal stops the services, under `nohup`
+  too. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#copy-the-new-scriptsdevmjs)).
 - **cli** (M152d) — An optional field of `setu generate module --fields` accepts `null` in a request
   and a response. A database that returned `null` for one made a module with schemas answer `500`
-  after saving, and a PATCH could not clear it.
+  after saving, and a PATCH could not clear it. Not breaking: an existing project keeps its files
+  ([upgrade step](docs/upgrading.md#accept-null-in-optional---fields-fields)).
 
 ## [0.14.1] — 2026-12-24
 

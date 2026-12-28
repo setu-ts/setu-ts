@@ -299,6 +299,20 @@ export class StreamGroup {
       }, timeoutMs);
     });
     const finish = async (): Promise<void> => {
+      // The reply inbox reads on a connection that blocks for up to the block
+      // time: it is released at once, and the stream is removed in parallel,
+      // so a read that runs on cannot keep the stream. The passes that were
+      // still running are then waited for inside the deadline, and nothing
+      // makes the stream again: the subscription takes no further entry, so
+      // a read that ends after the delete creates nothing.
+      if (this.#deps.phase === null) {
+        await Promise.all([
+          this.#reader.close(),
+          this.#cleanUp(() => !expired && !this.#abandoned),
+        ]);
+        await Promise.all([this.#polling, this.#reclaiming]);
+        return;
+      }
       await Promise.all([this.#polling, this.#reclaiming]);
       await this.#cleanUp(() => !expired && !this.#abandoned);
     };

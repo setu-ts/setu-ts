@@ -7,7 +7,7 @@
  * @module
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { securityMetadataOf } from '@setu-ts/common';
+import { PAGE_DATA_REQUEST_STATE_KEY, securityMetadataOf } from '@setu-ts/common';
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
@@ -253,4 +253,46 @@ it('M139a redirects a bearer principal on a cookie-only page', async () => {
   } finally {
     await app.stop();
   }
+});
+
+describe('requireAuth({ signInPage }) on a page-data request', () => {
+  /** Method, the page the request is for (none for any other request), and the answer. */
+  const CASES: readonly (readonly [string, string | undefined, number, string | null])[] = [
+    ['GET', '/reports?tab=2', 302, '/login?returnTo=%2Freports%3Ftab%3D2'],
+    // The page itself, or its data request would reload it for ever.
+    ['GET', '/login', 401, null],
+    // An application route whose own address ends in `.data` is not published.
+    ['GET', undefined, 401, null],
+    ['POST', '/reports', 401, null],
+    ['HEAD', '/reports', 401, null],
+  ];
+  it.each(CASES)('%s for %s answers %s', async (method, path, status, location) => {
+    const app = createApplication({ plugins: [RuntimePlugin()] });
+    // What ReactRouterPlugin publishes.
+    app.middleware.add(
+      (ctx, next) => {
+        if (path !== undefined) ctx.state.set(PAGE_DATA_REQUEST_STATE_KEY, { path });
+        return next();
+      },
+      { priority: 255 },
+    );
+    app.router[method.toLowerCase() as 'get' | 'post' | 'head']('/*', {
+      middleware: [requireAuth({ signInPage: '/login' })],
+      handler: (ctx) => ctx.response.text('reached'),
+    });
+    await app.start();
+    try {
+      const response = await app.fetch(
+        new Request('http://localhost/reports.data', {
+          method,
+          headers: { 'sec-fetch-mode': 'cors', accept: '*/*' },
+        }),
+      );
+      expect(response.status).toBe(status);
+      expect(response.headers.get('location')).toBe(location);
+      await response.text();
+    } finally {
+      await app.stop();
+    }
+  });
 });

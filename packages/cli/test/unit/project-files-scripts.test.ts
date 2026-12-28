@@ -4,6 +4,7 @@ import {
   projectFiles,
   resolveHost,
 } from '../../src/templates/project-files.ts';
+import { withoutFlushWaitAndAsyncCatch } from '../../src/templates/entry-flush.ts';
 import { MINIMAL_HOST } from '../../src/templates/minimal.ts';
 import { REST_TEMPLATE } from '../../src/templates/rest.ts';
 import { CLASS_BASED_TEMPLATE } from '../../src/templates/class-based.ts';
@@ -138,9 +139,11 @@ it('keeps a single full-stack socket entry and leaves Workers deployment with Wr
       (file) => file.path === 'main.ts',
     )!.contents;
   });
-  expect(entries[0]).toBe(entries[1]);
+  // Node alone waits for stdout before it exits.
+  const node = withoutFlushWaitAndAsyncCatch(entries[0]!);
+  expect(node).toBe(entries[1]);
   expect(entries[2]).not.toContain('Listening on http://localhost:');
-  expect(entries[0]?.replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(entries[2]);
+  expect(node.replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(entries[2]);
   expect(entries[0]).toContain('Listening on http://localhost:');
   expect(entries[0]).toContain('createApp(undefined, undefined, { serverBuild })');
   const worker = projectFiles(

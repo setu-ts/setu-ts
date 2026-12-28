@@ -17,6 +17,9 @@ import { readdir, readFile } from 'node:fs/promises';
  *     heuristic.
  *   - Template placeholders — a copied TEMPLATE whose `<FILL: …>` blanks were
  *     never filled. Failed: an unfilled plan is not a plan.
+ *   - Compatibility statements — the "Exported surface" section must carry both
+ *     a `**Breaking for implementors:**` and a `**Breaking for applications:**`
+ *     statement, each either `none` or naming the minor that carries the break.
  *   - Non-canonical files at plans/ root — continuation / fix-round / hand-off
  *     prompts committed beside the one canonical plan (M10 shipped four).
  *
@@ -86,24 +89,65 @@ const UNRESOLVED_MARKERS: readonly { readonly label: string; readonly match: Reg
 const PLACEHOLDER = /<FILL[:>]|TODO\(plan\)/;
 
 /**
- * The compatibility statement every plan's "Exported surface" section must
+ * The compatibility statements every plan's "Exported surface" section must
  * carry, decided at PLAN time rather than discovered at cut time.
  *
  * From `0.9.0` a patch release is the norm and breaking changes are batched
  * into an occasional minor (ROADMAP "Versioning policy from 0.9.0"). Most of
  * the breaks the minors before it carried were REQUIRED members added to a
  * published interface — "breaking for implementors" — decided inside a
- * milestone with no release in view. So a plan states it: either `none`, or
+ * milestone with no release in view. But a change can also break an application's
+ * own code or behaviour — a renamed or removed option, a changed default, a
+ * new refusal, a different status code, a new required setting — and that is
+ * "breaking for applications". So a plan states both: each either `none`, or
  * what breaks AND the minor that will carry it, so the release that ships the
  * milestone is chosen when the break is designed. `verify-release` check 10
  * is the other half, at cut time.
  */
 const BREAKING_MARKER = /^\*\*Breaking for implementors:\*\*\s*(.*)$/i;
+const BREAKING_FOR_APPLICATIONS_MARKER = /^\*\*Breaking for applications:\*\*\s*(.*)$/i;
 const TARGET_MINOR = /\b\d+\.\d+\.0\b|\bnext minor\b|\ba minor\b/i;
 
 /** Remove `inline code spans` so a signature like `A | B` never trips a marker. */
 function stripInlineCode(line: string): string {
   return line.replace(/`[^`]*`/g, '');
+}
+
+/**
+ * Read and check one compatibility statement. The statement is a PARAGRAPH:
+ * `deno fmt` reflows prose, so the minor it names may sit on the line after
+ * the marker. Read to the next blank line or the other statement. A statement starting with `none`
+ * (as a whole word, any case) is accepted; anything else must name the minor
+ * that carries the break.
+ *
+ * @param file - The plan being linted, for the finding.
+ * @param text - The plan's full text.
+ * @param marker - The statement's marker, matched at the start of a trimmed line.
+ * @param missingMessage - The error for a plan carrying no such statement.
+ * @param noMinorMessage - The error for a statement naming a break but no minor.
+ * @returns The finding, or `null` when the statement is present and acceptable.
+ */
+function checkBreakingStatement(
+  file: string,
+  text: string,
+  marker: RegExp,
+  missingMessage: string,
+  noMinorMessage: string,
+): Finding | null {
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => marker.test(line.trim()));
+  if (start === -1) return { file, line: null, message: missingMessage };
+  const paragraph: string[] = [marker.exec(lines[start].trim())?.[1] ?? ''];
+  for (let i = start + 1; i < lines.length && lines[i].trim() !== ''; i += 1) {
+    if (BREAKING_MARKER.test(lines[i].trim())) break;
+    if (BREAKING_FOR_APPLICATIONS_MARKER.test(lines[i].trim())) break;
+    paragraph.push(lines[i].trim());
+  }
+  const value = paragraph.join(' ').trim();
+  if (!/^none\b/i.test(value) && !TARGET_MINOR.test(value)) {
+    return { file, line: start + 1, message: noMinorMessage };
+  }
+  return null;
 }
 
 export function lintText(file: string, text: string): { errors: Finding[]; warnings: Finding[] } {
@@ -145,40 +189,31 @@ export function lintText(file: string, text: string): { errors: Finding[]; warni
     }
   }
 
-  // The statement is a PARAGRAPH: `deno fmt` reflows prose, so the minor it
-  // names may sit on the line after the marker. Read to the next blank line.
-  const breakingStatement = (() => {
-    const lines = text.split('\n');
-    const start = lines.findIndex((line) => BREAKING_MARKER.test(line.trim()));
-    if (start === -1) return null;
-    const paragraph: string[] = [BREAKING_MARKER.exec(lines[start].trim())?.[1] ?? ''];
-    for (let i = start + 1; i < lines.length && lines[i].trim() !== ''; i += 1) {
-      paragraph.push(lines[i].trim());
-    }
-    return { line: start + 1, value: paragraph.join(' ').trim() };
-  })();
-
-  if (breakingStatement === null) {
-    errors.push({
+  for (const finding of [
+    checkBreakingStatement(
       file,
-      line: null,
-      message:
-        'missing compatibility statement: the "Exported surface" section must carry a line ' +
+      text,
+      BREAKING_MARKER,
+      'missing compatibility statement: the "Exported surface" section must carry a line ' +
         '`**Breaking for implementors:** none` or `**Breaking for implementors:** <what>, ships in ' +
         'minor <X.Y.0>` — the release that carries a break is chosen when the break is designed.',
-    });
-  } else if (
-    !/^none\b/i.test(breakingStatement.value) &&
-    !TARGET_MINOR.test(breakingStatement.value)
-  ) {
-    errors.push({
-      file,
-      line: breakingStatement.line,
-      message:
-        'the compatibility statement names a break but no minor release to carry it — add ' +
+      'the compatibility statement names a break but no minor release to carry it — add ' +
         '"ships in minor <X.Y.0>" (a patch may not carry a BREAKING entry; verify-release check 10 ' +
         'refuses one).',
-    });
+    ),
+    checkBreakingStatement(
+      file,
+      text,
+      BREAKING_FOR_APPLICATIONS_MARKER,
+      'missing compatibility statement: the "Exported surface" section must carry a line ' +
+        '`**Breaking for applications:** none` or `**Breaking for applications:** <what>, ships in ' +
+        'minor <X.Y.0>` — a renamed or removed option, a changed default, a new refusal, a ' +
+        'different status code or a new required setting all break an application.',
+      'the applications statement names a break but no minor release to carry it — add ' +
+        '"ships in minor <X.Y.0>", and plan its `BREAKING —` CHANGELOG entry and upgrade step.',
+    ),
+  ]) {
+    if (finding !== null) errors.push(finding);
   }
 
   return { errors, warnings };

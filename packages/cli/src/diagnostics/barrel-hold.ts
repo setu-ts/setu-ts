@@ -400,7 +400,12 @@ async function retainedModules(
     if (!reserveConfigParseBytes(budget, read.source))
       record({ path: AGGREGATE_MODULE_BARREL, cause: 'too-large' });
     else {
-      const parsed = parseFile(await loadConfigParser(), read.source);
+      const parsed = parseFile(
+        await loadConfigParser(),
+        read.source,
+        false,
+        AGGREGATE_MODULE_BARREL,
+      );
       if (parsed === undefined) record({ path: AGGREGATE_MODULE_BARREL, cause: 'unclassifiable' });
       else {
         // The registrar each import on disk pulls by value, keyed by its

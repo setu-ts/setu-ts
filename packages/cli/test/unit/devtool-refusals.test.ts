@@ -25,6 +25,7 @@ import { VERSION } from '../../src/version.ts';
 
 /** The config module a current CLI writes — the signature `enable` accepts. */
 const CURRENT_CONFIG =
+  "import { createApplication } from '@setu-ts/kernel';\n" +
   "import type { IApplication, IPlugin } from '@setu-ts/common';\n" +
   'export function createApp(\n' +
   '  _env?: Readonly<Record<string, unknown>>,\n' +
@@ -67,6 +68,7 @@ const started = new Set<string>();
 
 /** The zero-parameter factory every pre-M98c project carries. */
 const LEGACY_CONFIG =
+  "import { createApplication } from '@setu-ts/kernel';\n" +
   'export function createApp(): IApplication {\n  return createApplication({});\n}\n';
 
 interface Harness {
@@ -131,20 +133,18 @@ describe('devtool enable refuses by name and writes nothing', () => {
         name: 'starter factory',
         file: 'setu.config.ts',
         source:
+          "import { createRestApp } from '@setu-ts/rest-starter';\n" +
           'export async function createApp(\n' +
           '  env?: Readonly<Record<string, unknown>>,\n' +
           '): Promise<IApplication> {\n' +
-          '  return null as unknown as IApplication;\n' +
+          '  return await createRestApp({});\n' +
           '}\n',
         expected: 'async',
       },
       {
         name: 'legacy factory',
         file: 'setu.config.ts',
-        source:
-          'export function createApp(): IApplication {\n' +
-          '  return null as unknown as IApplication;\n' +
-          '}\n',
+        source: LEGACY_CONFIG,
         expected: 'SECOND parameter',
       },
       {
@@ -331,8 +331,8 @@ describe('devtool enable refuses by name and writes nothing', () => {
     const config =
       "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
       CURRENT_CONFIG.replace(
-        '  return createApplication(',
-        "  const env = ConfigPlugin({ envFilePath: ['.env.local', '.env'] });\n  return createApplication(",
+        'plugins: [',
+        "plugins: [ConfigPlugin({ envFilePath: ['.env.local', '.env'] }), ",
       );
     const h = workspaceHarness({
       '/ws/package.json': JSON.stringify({ devDependencies: { tsx: '^4.20.0' } }),

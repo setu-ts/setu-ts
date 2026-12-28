@@ -1051,8 +1051,9 @@ describe('runAdoptCommand', () => {
       harness({
         ...PROJECT,
         '/work/svc/setu.config.ts':
+          "import { createApplication } from '@setu-ts/kernel';\n" +
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-          `export const config = ConfigPlugin({ envFilePath: '${envFilePath}', envFileOptional: true });\n`,
+          `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: '${envFilePath}', envFileOptional: true })] }); }\n`,
         ...files,
       });
 
@@ -1123,8 +1124,9 @@ describe('runAdoptCommand', () => {
         const fs = createFakeFs({
           ...PROJECT,
           '/work/svc/setu.config.ts':
+            "import { createApplication } from '@setu-ts/kernel';\n" +
             "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-            `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
+            `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: '.env', envFileOptional: true })] }); }\n`,
           '/work/svc/.env': 'SECRET=1\n',
           '/work/svc/apps/svc/.gitignore': existing,
         });
@@ -1161,8 +1163,9 @@ describe('runAdoptCommand', () => {
       const fs = createFakeFs({
         ...PROJECT,
         '/work/svc/setu.config.ts':
+          "import { createApplication } from '@setu-ts/kernel';\n" +
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-          `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
+          `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: '.env', envFileOptional: true })] }); }\n`,
         '/work/svc/.env': 'SECRET=1\n',
         [target]: 'x'.repeat(64 * 1024 + 1),
       });
@@ -1227,6 +1230,14 @@ describe('runAdoptCommand', () => {
         'setu.config.ts names several dotenv files. Move those you have of .env.local into apps/svc by hand, and list .env.local, src/.env in apps/svc/.gitignore.',
       ],
       [
+        "['conf/.env.test', '.env.test', 'src/.env.test']",
+        'setu.config.ts names several dotenv files. Move those you have of conf/.env.test into apps/svc by hand.',
+      ],
+      [
+        "['conf/.env.test', '.env.local', 'src/.env.test']",
+        'setu.config.ts names several dotenv files. Move those you have of conf/.env.test, .env.local into apps/svc by hand, and list .env.local in apps/svc/.gitignore.',
+      ],
+      [
         "['src/.env', '.env.test']",
         'setu.config.ts names several dotenv files. List src/.env in apps/svc/.gitignore.',
       ],
@@ -1234,9 +1245,12 @@ describe('runAdoptCommand', () => {
       const h = harness({
         ...PROJECT,
         '/work/svc/setu.config.ts':
+          "import { createApplication } from '@setu-ts/kernel';\n" +
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-          `export const config = ConfigPlugin({ envFilePath: ${value} });\n`,
+          `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: ${value} })] }); }\n`,
         '/work/svc/.env.local': 'SECRET=1\n',
+        '/work/svc/conf/.env.test': 'ISOLATED=1\n',
+        '/work/svc/src/.env.test': 'ISOLATED=2\n',
         '/work/svc/src/.env': 'OTHER=1\n',
       });
 
@@ -1244,6 +1258,8 @@ describe('runAdoptCommand', () => {
 
       expect(h.fs.read('/work/svc/.env.local')).toBe('SECRET=1\n');
       expect(h.fs.read('/work/svc/apps/svc/src/.env')).toBe('OTHER=1\n');
+      expect(h.fs.read('/work/svc/conf/.env.test')).toBe('ISOLATED=1\n');
+      expect(h.fs.read('/work/svc/apps/svc/src/.env.test')).toBe('ISOLATED=2\n');
       expect(h.out.text()).toContain(note);
     });
 
@@ -1289,8 +1305,9 @@ describe('runAdoptCommand', () => {
       const fs = createFakeFs({
         ...PROJECT,
         '/work/svc/setu.config.ts':
+          "import { createApplication } from '@setu-ts/kernel';\n" +
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-          `export const config = ConfigPlugin({ envFilePath: 'src', envFileOptional: true });\n`,
+          `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: 'src', envFileOptional: true })] }); }\n`,
       });
       const plan = await planAdoption(fs, '/work/svc', 'apps/svc');
 
@@ -1304,8 +1321,9 @@ describe('runAdoptCommand', () => {
       const fs = createFakeFs({
         ...PROJECT,
         '/work/svc/setu.config.ts':
+          "import { createApplication } from '@setu-ts/kernel';\n" +
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-          `export const config = ConfigPlugin({ envFilePath: 'README.md', envFileOptional: true });\n`,
+          `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: 'README.md', envFileOptional: true })] }); }\n`,
       });
       const plan = await planAdoption(fs, '/work/svc', 'apps/svc');
 
@@ -1319,8 +1337,9 @@ describe('runAdoptCommand', () => {
       const fs = createFakeFs({
         ...PROJECT,
         '/work/svc/setu.config.ts':
+          "import { createApplication } from '@setu-ts/kernel';\n" +
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-          `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
+          `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: '.env', envFileOptional: true })] }); }\n`,
         '/work/svc/.env': 'SECRET=1\n',
       });
       const realPath = fs.realPath?.bind(fs);
@@ -1342,8 +1361,9 @@ describe('runAdoptCommand', () => {
       const fs = createFakeFs({
         ...PROJECT,
         '/work/svc/setu.config.ts':
+          "import { createApplication } from '@setu-ts/kernel';\n" +
           "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-          `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
+          `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: '.env', envFileOptional: true })] }); }\n`,
         '/work/svc/.env': 'SECRET=1\n',
       });
       const readFile = fs.readFile.bind(fs);
@@ -2605,7 +2625,9 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     expect(section).toContain('messaging: messagingOptions(config),');
     expect(section).toContain('queue: { ...queueOptions(config) },');
     expect(section).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
-    expect(section).toContain('csrf: { exclude: [...csrfExclusions()] },');
+    expect(section).toContain(
+      'csrf: { <its existing options>, exclude: [<its existing entries>, ...csrfExclusions()] },  // in the session option, when it has csrf',
+    );
     expect(section).toContain('serviceDiscovery: discoveryOptions(),');
     expect(section).toContain("import { discoveryOptions } from './src/discovery/services.ts';");
   });
@@ -2633,8 +2655,9 @@ describe('walkProjectFiles on a large folder', () => {
 const DOTENV_PROJECT: Readonly<Record<string, string>> = {
   ...PROJECT,
   '/work/svc/setu.config.ts':
+    "import { createApplication } from '@setu-ts/kernel';\n" +
     "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
-    `export const config = ConfigPlugin({ envFilePath: '.env', envFileOptional: true });\n`,
+    `export function createApp() { return createApplication({ plugins: [ConfigPlugin({ envFilePath: '.env', envFileOptional: true })] }); }\n`,
   '/work/svc/.env': 'SECRET=1\n',
   '/work/svc/.env.example': 'SECRET=\n',
 };

@@ -53,8 +53,8 @@ app.register(LoggerPlugin({
 
 ## Other options
 
-- `transport: "pino"` loads `pino`; `pinoFactory` injects a preloaded factory. `"noop"` discards
-  logs.
+- `transport: "pino"` loads `pino` and writes through `console.log`; `pinoFactory` injects a
+  preloaded factory, which decides where lines go. `"noop"` discards logs.
 - `ILogger` also has `fatal`, `error`, `warn`, `debug`, `trace` and `child` for shared bindings.
 - `createRequestLoggerMiddleware` attaches request logging explicitly when you need pipeline
   control.

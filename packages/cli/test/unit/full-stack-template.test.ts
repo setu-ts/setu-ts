@@ -111,7 +111,17 @@ it('X87-2 renders member app and Vite ports from discovery and preserves standal
     expect(dev).toContain("import { SERVICE_PORT, VITE_PORT } from './src/discovery/services.ts'");
     expect(dev).toContain('const port = SERVICE_PORT;');
     expect(dev).toContain('const vitePort = VITE_PORT;');
-    expect(member.find((file) => file.path === 'README.md')!.contents).toContain('ports come from');
+    const memberReadme = member.find((file) => file.path === 'README.md')!.contents;
+    expect(memberReadme).toContain('ports come from');
+    // Its own sentence first, then the paragraphs every full-stack project gets.
+    expect(memberReadme, runtime).toContain(
+      'Application and Vite ports come from `setu.workspace.json` through the generated discovery module.',
+    );
+    expect(
+      memberReadme.split('\nBoth ports answer only on this machine.').length - 1,
+      runtime,
+    ).toBe(1);
+    expect(memberReadme, runtime).not.toContain('`PORT` (3000)');
     const standalone = projectFiles('web', runtime, host).find(
       (file) => file.path === 'dev.ts',
     )!.contents;
@@ -863,7 +873,11 @@ describe('full-stack template | X85 rows (M130 §3.11)', () => {
       'cloudflare-workers',
       resolveHost(FULL_STACK_TEMPLATE, 'cloudflare-workers'),
     );
-    expect(workers.find((file) => file.path === 'README.md')!.contents).not.toContain('DEV_HOST');
+    const workersReadme = workers.find((file) => file.path === 'README.md')!.contents;
+    expect(workersReadme).not.toContain('DEV_HOST');
+    // Neither the port note nor the host paragraphs it shares with a member.
+    expect(workersReadme).not.toContain('Both ports answer only on this machine.');
+    expect(workersReadme).not.toContain('Application and Vite ports come from');
   });
 
   it('installs the stop loop before start, drains 20 s and exits 0 on a cancelled start', () => {
@@ -898,6 +912,34 @@ describe('full-stack template | X85 rows (M130 §3.11)', () => {
       // It reports and returns: closing Vite and exiting belong to the handler.
       expect(cancel).not.toContain('runtime.exit');
       expect(cancel).not.toContain('viteServer.close');
+    }
+  });
+
+  // On Node a piped stdout keeps buffering past exit(), so the Node render
+  // awaits the drain immediately before every exit; Deno and Bun stay
+  // byte-identical to what they have always been. A new exit without a wait
+  // fails the count, because the two stop matching.
+  it('awaits the stdout drain immediately before every exit of the Node dev.ts, and none elsewhere', () => {
+    for (const runtime of ['node', 'deno', 'bun'] as const) {
+      const dev = projectFiles('probe', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime)).find(
+        (file) => file.path === 'dev.ts',
+      )!.contents;
+      const exits = dev.match(/runtime\.exit\(/g) ?? [];
+      expect(exits.length, runtime).toBe(3);
+      if (runtime === 'node') {
+        const guarded = dev.match(/await flushOutput\(\);\n[ \t]*(?:return )?runtime\.exit\(/g);
+        expect(guarded ?? []).toHaveLength(exits.length);
+        expect(dev.match(/async function flushOutput\(\)/g)).toHaveLength(1);
+        expect(dev.indexOf('async function flushOutput()')).toBeLessThan(
+          dev.indexOf('await flushOutput();'),
+        );
+        // A second signal while the exit waits must not report the stop again.
+        expect(dev).toMatch(
+          /let stopRequested = false;\n\s*for \(const signal of [^\n]+\n[^\n]+=> \{\n\s*if \(stopRequested\) return;\n\s*stopRequested = true;\n/,
+        );
+      } else {
+        expect(dev, runtime).not.toMatch(/flushOutput|stopRequested/);
+      }
     }
   });
 });
@@ -1100,12 +1142,14 @@ describe('full-stack csrf exclusions', () => {
       runtime: 'deno',
       csrfExclude: 'csrfExclusions()',
     });
-    expect(args).toContain('csrf: { exclude: [...csrfExclusions()] },');
+    expect(args).toContain("csrf: { signInPage: '/login', exclude: [...csrfExclusions()] },");
     expect(args).not.toContain('\\');
   });
 
   it('excludes nothing when no exclusion is supplied', () => {
-    expect(FULL_STACK_TEMPLATE.appFactory!.args!({ runtime: 'deno' })).toContain('csrf: {},');
+    expect(FULL_STACK_TEMPLATE.appFactory!.args!({ runtime: 'deno' })).toContain(
+      "csrf: { signInPage: '/login' },",
+    );
   });
 });
 

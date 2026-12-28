@@ -21,10 +21,14 @@ const UNREADABLE_LINE =
   'Cannot read the envFilePath declaration from /app/setu.config.ts; no dotenv file was loaded.';
 
 /** A configuration that declares no `envFilePath`. */
-const CONFIG_ABSENT = ['export function createApp() {', '  return null;', '}', ''].join('\n');
+const CONFIG_ABSENT = [
+  "import { createApplication } from '@setu-ts/kernel';",
+  'export function createApp() { return createApplication({}); }',
+].join('\n');
 
 /** A configuration declaring two dotenv files, in that order. */
 const CONFIG_TWO_PATHS = [
+  "import { createApplication } from '@setu-ts/kernel';",
   "import { ConfigPlugin } from '@setu-ts/config-plugin';",
   'export function createApp() {',
   '  return createApplication({',
@@ -36,6 +40,7 @@ const CONFIG_TWO_PATHS = [
 
 /** A configuration whose `envFilePath` is a variable: unreadable by design. */
 const CONFIG_UNREADABLE = [
+  "import { createApplication } from '@setu-ts/kernel';",
   "import { ConfigPlugin } from '@setu-ts/config-plugin';",
   'const chosen = pickEnvFile();',
   'export function createApp() {',
@@ -120,6 +125,16 @@ const DOTENV_ROWS: readonly DotenvRow[] = [
     name: 'no configuration text falls back to .env on Node',
     files: { ...NODE_PROJECT, ...DOTENV_FILES },
     env: { FROM: 'dotenv-env' },
+  },
+  {
+    name: 'a file with no application reads nothing and says so once',
+    files: {
+      ...NODE_PROJECT,
+      [CONFIG]: 'export function createApp() { return null; }',
+      ...DOTENV_FILES,
+    },
+    env: {},
+    stderr: [UNREADABLE_LINE],
   },
   {
     name: 'an unreadable declaration reads nothing and says so once',

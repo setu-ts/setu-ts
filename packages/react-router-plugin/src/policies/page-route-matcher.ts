@@ -1,4 +1,5 @@
 import type { IRequestContext, RouteMiddlewareGroups } from '@setu-ts/common';
+import { pagePathOf } from '../handler/data-redirect.ts';
 import type { PageRouteSource } from '../interfaces/index.ts';
 
 const PAGE_MATCH_CACHE_LIMIT = 1_000;
@@ -174,12 +175,6 @@ function buildReader(classes: ReadonlyMap<MethodClass, ReadonlySet<string>>) {
   };
 }
 
-function normalizedPath(pathname: string): string {
-  return pathname.endsWith('/_.data')
-    ? pathname.replace(/_\.data$/, '')
-    : pathname.replace(/\.data$/, '');
-}
-
 function matchedIds(matches: ReturnType<PageRouteSource['matchRoutes']>): readonly string[] {
   return (
     matches?.map((match) => {
@@ -342,7 +337,7 @@ export function createPageRouteSelector(
     const pathname = new URL(ctx.request.url).pathname;
     if (pathname === prepared.manifestPath) return [];
     const plan = prepared.plans.get(methodClass)!;
-    const normalized = normalizedPath(pathname);
+    const normalized = pagePathOf(pathname);
     const cacheable =
       normalized.length <= PAGE_MATCH_CACHE_PATH_BYTES &&
       encoder.encode(normalized).byteLength <= PAGE_MATCH_CACHE_PATH_BYTES;

@@ -30,6 +30,7 @@ async function bundleWorker(): Promise<void> {
       '--platform=browser',
       '--tsconfig=../../tsconfig.apps.json',
       '--external:node:*',
+      '--external:cloudflare:*',
       `--outfile=${BUNDLE}`,
     ],
     { inherit: true },

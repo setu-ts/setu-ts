@@ -52,6 +52,7 @@ async function register(
       },
     },
     runtime: {
+      platform: () => 'node',
       env,
       hrtime: () => (clock += 1000),
       setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),

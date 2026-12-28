@@ -15,6 +15,15 @@ import { createApp } from './setu.config.ts';
 import { seedProducts } from './src/modules/products/products.seed.ts';
 import { frameworkPackages, workspaceLibraries } from './vite.config.ts';
 
+// On Node, exit() drops output still queued for a pipe, so give stdout up to 2 s to drain.
+async function flushOutput(): Promise<void> {
+  process.stdout.on('error', () => {});
+  await Promise.race([
+    new Promise<void>((resolve) => process.stdout.write('', () => resolve())),
+    new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+  ]).catch(() => {});
+}
+
 /**
  * Development server: React Router with hot module replacement.
  *
@@ -34,6 +43,7 @@ const hostname = runtime.env.DEV_HOST || '127.0.0.1';
 // A file module always has a directory; the fallback only satisfies the type.
 const root = import.meta.dirname ?? '.';
 
+const ownListeners = new Set(process.listeners('SIGTERM'));
 let server: vite.ViteDevServer | undefined;
 let listening = false;
 try {
@@ -69,10 +79,17 @@ try {
     );
     console.error('If the port is taken, choose another VITE_PORT in the environment.');
   } else console.error(`Startup failed: ${describeError(error)}`);
+  await flushOutput();
   runtime.exit(1);
 }
 
 const viteServer = server;
+// Vite answers SIGTERM by exiting the process before the application has stopped.
+// The stop listeners below close both. A SIGTERM listener that a Vite plugin adds
+// while Vite starts is removed too.
+for (const listener of process.listeners('SIGTERM')) {
+  if (!ownListeners.has(listener)) process.off('SIGTERM', listener);
+}
 
 // Allows what Vite allows on its own port: localhost, an IP address, or a name in
 // server.allowedHosts (vite.config.ts), where '.example.test' covers subdomains.
@@ -140,8 +157,11 @@ async function boot() {
   // Installed before start(), so a stop signal can cancel a start that never
   // finishes. The logger is resolved at signal time: it exists only after
   // createApp(), and a project without LoggerPlugin has none.
+  let stopRequested = false;
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     runtime.onSignal?.(signal, () => {
+      if (stopRequested) return;
+      stopRequested = true;
       const logger = app.services.has(CAPABILITIES.LOGGER)
         ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
         : undefined;
@@ -153,6 +173,7 @@ async function boot() {
         for (const failure of failures) {
           logger?.error('Graceful shutdown failed', { error: failure.reason });
         }
+        await flushOutput();
         runtime.exit(failures.length === 0 ? 0 : 1);
       });
     });
@@ -173,6 +194,7 @@ const startup = boot().catch(async (error: unknown) => {
   }
   console.error(`Startup failed: ${describeError(error)}`);
   await viteServer.close();
+  await flushOutput();
   return runtime.exit(1);
 });
 await startup;

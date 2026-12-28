@@ -27,6 +27,7 @@ import {
   COOKIE_DEPENDENT_RESPONSE_STATE_KEY,
   PER_VISITOR_RESPONSE_STATE_KEY,
   PRIVATE_NO_STORE,
+  guardLogger,
 } from '@setu-ts/common';
 
 import type { SessionCommitOutcome, SessionCommitPolicy } from './session-service.ts';
@@ -154,7 +155,7 @@ export class PublicDirectiveWarnings {
     if (this.#warned.has(key)) {
       return;
     }
-    const logger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
+    const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
     if (this.#warned.size >= WARNED_ROUTE_LIMIT) {
       if (!this.#suppressed) {
         this.#suppressed = true;

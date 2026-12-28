@@ -153,7 +153,7 @@ function registerContext(): IPluginContext {
     middleware: { add: (): void => undefined },
     health: { register: (): void => undefined },
     lifecycle: { onInit: (): void => undefined, onClose: (): void => undefined },
-    runtime: { uuid: (): string => 'u', hrtime: (): number => 0 },
+    runtime: { uuid: (): string => 'u', hrtime: (): number => 0, platform: (): string => 'node' },
     logger,
   } as unknown as IPluginContext;
 }

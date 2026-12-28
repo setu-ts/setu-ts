@@ -761,7 +761,8 @@ export interface IMessageBroker {
    * A responder registered with {@linkcode respond} on the same topic returns
    * the reply. The call rejects with a `RequestTimeoutError` when no reply
    * arrives within `options.timeoutMs`, and with a `RemoteHandlerError` when the
-   * responder throws.
+   * responder throws. A broker may also reject when its reply inbox cannot be
+   * opened.
    *
    * Request traffic rides a channel derived from `topic`, disjoint from plain
    * {@linkcode publish}/{@linkcode subscribe} on that same topic — a pub/sub

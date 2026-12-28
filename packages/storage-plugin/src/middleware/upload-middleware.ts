@@ -20,6 +20,7 @@ import {
   parseFormBody,
   respondWithError,
   withUploadMetadata,
+  guardLogger,
 } from '@setu-ts/common';
 import type { UploadedFile, UploadMiddlewareOptions } from '../interfaces/index.ts';
 
@@ -273,7 +274,7 @@ function logMalformedBody(ctx: IRequestContext, error: unknown): void {
     if (!ctx.services.has(CAPABILITIES.LOGGER)) {
       return;
     }
-    const logger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
+    const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
     const err = error instanceof Error ? error : new Error(String(error));
     logger.warn('Failed to parse multipart body', {
       error: err.message,

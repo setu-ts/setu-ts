@@ -32,7 +32,7 @@ import type { ICloudflareBindings } from '@setu-ts/cloudflare-plugin';
 const app = createApplication({
   plugins: [
     // Populates runtime.env with the Worker's string variables and secrets.
-    RuntimePlugin({ env }),
+    RuntimePlugin({ env, waitUntil }),
     CloudflarePlugin({
       env,
       waitUntil,
@@ -410,10 +410,11 @@ key, and a read option the D1 data source refuses (below). A `select`, a `count`
 over the limit, an invalid table or key column in the configuration and an unsupported operation
 keep their answer. SQLite ignores ASCII case in a column name, so a write that names one column
 twice, or a key column in other capitals than the mapping, is refused with
-`UnknownPayloadFieldError` (400); through `D1Adapter.fieldKey` the tenant column, stamped fields,
-encrypted fields and blind-index columns are held to their configured spelling too. Entity names are
-matched through `D1Adapter.entityKey` — the resolved table with ASCII `A`–`Z` lowercased, since
-SQLite folds only ASCII case in table names — so field encryption, data-change hooks and write
+`UnknownPayloadFieldError` (400), and so is `rowid`, `oid` or `_rowid_` when the table has no such
+column and it is not the configured key; through `D1Adapter.fieldKey` the tenant column, stamped
+fields, encrypted fields and blind-index columns are held to their configured spelling too. Entity
+names are matched through `D1Adapter.entityKey` — the resolved table with ASCII `A`–`Z` lowercased,
+since SQLite folds only ASCII case in table names — so field encryption, data-change hooks and write
 stamps configured for one name cover every name that reaches the same table. The cases: WITHOUT a
 `tables` mapping, `Post`, `post` and `POST` are one table; WITH
 `tables: { Post: { table: 'posts' } }`, `Post`, `posts` and `POSTS` are one table, while `post` and
@@ -772,6 +773,10 @@ app.router.get('/invoices/:id', {
   shared store: a hit in one colo says nothing about another, and a `delete` does not evict
   globally. It reports under `X-Cache-Api`, so it composes with `cache-plugin`'s `cacheMiddleware`
   (which reports under `X-Cache` and reads a store every colo shares) rather than colliding with it.
+- **Inside a database transaction that a middleware in front opened, nothing is stored.** One
+  warning says so. Put `cacheApiMiddleware` in front of the middleware that opens the transaction
+  (globally: a LOWER priority number). When every database instance has a name, their transactions
+  are not seen, so use that order yourself.
 - **The default key carries the resolved tenant and locale.** The key is a URL string the platform
   matches with no request headers, so `Vary` cannot separate entries here; `ctx.request.tenant` and
   `ctx.request.locale` are appended to the URL text as `setu-cache-tenant` and `setu-cache-locale`

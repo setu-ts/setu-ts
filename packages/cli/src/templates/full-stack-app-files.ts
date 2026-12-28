@@ -986,17 +986,11 @@ export const FULL_STACK_APP_FILES: readonly GeneratedFile[] = [
 ];
 
 /**
- * The \`dev.ts\` port note. Only a Node, Deno or Bun project has \`dev.ts\`, \`PORT\`
- * and \`VITE_PORT\`; a Workers project develops with \`wrangler dev\`.
+ * The paragraphs of the \`dev.ts\` port note that hold for a standalone project
+ * and for a workspace member alike: the ports answer only on this machine, and
+ * a host name outside \`localhost\` needs \`server.allowedHosts\`.
  */
-const DEVELOPMENT_PORTS = `
-## Development ports
-
-\`start:dev\` serves the application on \`PORT\` (3000) and runs Vite's dev server on \`VITE_PORT\`
-(5173), bound to 127.0.0.1. The page loads modules through the application port, and the HMR socket
-connects to Vite's port directly, so an edit updates in place. A second dev server on the same
-\`VITE_PORT\` fails to start; give each project its own.
-
+const DEVELOPMENT_HOSTS = `
 Both ports answer only on this machine. To open the application from a phone or a container, set
 \`DEV_HOST=0.0.0.0\`, on a network you trust. Reload the page there after an edit: the HMR socket
 stays on this machine. Sign-in and other forms fail there over plain HTTP, because the browser drops
@@ -1008,6 +1002,28 @@ A request for another host name than \`localhost\` or an IP address, such as
 a tunnel's or a Compose service's, is answered with 403 until \`server.allowedHosts\` in
 \`vite.config.ts\` names it.
 `;
+
+/**
+ * The \`dev.ts\` port note for a standalone project. Only a Node, Deno or Bun
+ * project has \`dev.ts\`, \`PORT\` and \`VITE_PORT\`; a Workers project develops with
+ * \`wrangler dev\`. It ends with the paragraphs a workspace member gets too
+ * (\`DEVELOPMENT_HOSTS\`).
+ */
+const DEVELOPMENT_PORTS = `
+## Development ports
+
+\`start:dev\` serves the application on \`PORT\` (3000) and runs Vite's dev server on \`VITE_PORT\`
+(5173), bound to 127.0.0.1. The page loads modules through the application port, and the HMR socket
+connects to Vite's port directly, so an edit updates in place. A second dev server on the same
+\`VITE_PORT\` fails to start; give each project its own.
+${DEVELOPMENT_HOSTS}`;
+
+/**
+ * A workspace member's own port sentence: its ports come from the workspace
+ * rather than from \`PORT\` and \`VITE_PORT\`.
+ */
+const MEMBER_DEVELOPMENT_PORTS =
+  '\n## Development ports\n\nApplication and Vite ports come from `setu.workspace.json` through the generated discovery module.\n';
 
 /**
  * The full-stack README sections: modules and the page boundary, calling the
@@ -1039,7 +1055,8 @@ export const FULL_STACK_README_SECTION = (
 
 Everything in \`build/client\` is served by the platform before the Worker runs, so those requests
 skip the application's middleware: no security headers and no authentication apply to them. Put only
-public files in \`public/\`.
+public files in \`public/\`. \`public/.assetsignore\` lists what the platform leaves out: names that
+start with a dot, except \`/.well-known\`.
 `;
   return `## Modules and pages
 
@@ -1167,5 +1184,5 @@ Client modules cannot import a Deno workspace library: the browser bundle has no
 
 Server source maps name files and lines but carry no source text; set \`SETU_SOURCE_MAPS=off\` to
 leave them out.
-${workers === '' ? (member ? '\n## Development ports\n\nApplication and Vite ports come from `setu.workspace.json` through the generated discovery module.\n' : DEVELOPMENT_PORTS) : workers}`;
+${workers === '' ? (member ? MEMBER_DEVELOPMENT_PORTS + DEVELOPMENT_HOSTS : DEVELOPMENT_PORTS) : workers}`;
 };

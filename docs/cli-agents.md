@@ -80,6 +80,8 @@ setu agents --dir ./services/orders
 
 - An `end` before `begin`, two `begin`s, or a `begin` with no `end` is refused rather than guessed
   at. A path that is not a regular file, or is over 1 MiB, is refused the same way.
+- When `setu.config.ts` takes longer than 5 seconds to parse, the command exits `1`, names the file
+  and writes nothing; with `--check` too.
 - A write prints one line per file — `created`, `updated` or `unchanged`, followed by the path; an
   unchanged brief is left untouched.
 

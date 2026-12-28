@@ -20,6 +20,7 @@ import type { IDatabaseAdapter, NormalizedQuery, PageResult } from '@setu-ts/com
 import {
   DatabaseTimeoutError,
   DatabaseUnavailableError,
+  TenantColumnUnresolvedError,
   UnsupportedQueryFeatureError,
 } from '../../src/errors.ts';
 import type { DataSource } from '../../src/repositories/base-repository.ts';
@@ -543,14 +544,14 @@ it('M119e resolves the internal entity field member without widening the portabl
       'memory',
     );
     const member = service as unknown as {
-      [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string | undefined;
+      [ENTITY_FIELD_RESOLVER]: (entity: string, name: string) => string;
     };
     expect(member[ENTITY_FIELD_RESOLVER]('User', 'tenant_id')).toBe(
       resolve === undefined ? 'tenant_id' : 'tenantId',
     );
-    expect(member[ENTITY_FIELD_RESOLVER]('User', 'absent')).toBe(
-      resolve === undefined ? 'absent' : undefined,
-    );
+    const absent = () => member[ENTITY_FIELD_RESOLVER]('User', 'absent');
+    if (resolve === undefined) expect(absent()).toBe('absent');
+    else expect(absent).toThrow(TenantColumnUnresolvedError);
   }
 });
 

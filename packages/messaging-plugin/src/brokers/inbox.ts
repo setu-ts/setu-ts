@@ -19,6 +19,9 @@ import type { ISubscription, MessageMetadata, SubscribeOptions } from '@setu-ts/
 /** Prefix of every reply-inbox topic {@link createTopicInbox} mints. */
 const TOPIC_INBOX_PREFIX = 'rr.inbox.';
 
+/** How long a reply inbox may take to open on NATS and Pub/Sub; Kafka adds twice its retry waits. */
+export const REPLY_INBOX_OPEN_TIMEOUT_MS = 30_000;
+
 /** One such address. It comes back in a request, so no other character may be in it. */
 const TOPIC_INBOX = /^rr\.inbox\.[\w-]{1,64}$/;
 

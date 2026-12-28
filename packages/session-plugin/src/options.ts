@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { optionChecks } from '@setu-ts/common';
+import { optionChecks, parsePagePath } from '@setu-ts/common';
 import type { ISessionStore } from '@setu-ts/common';
 
 import type { SessionMode } from './codec/crypto.ts';
@@ -124,6 +124,23 @@ export interface CsrfFormOptions {
    * priorities guarantee (300 then 325).
    */
   readonly exemptBearer?: boolean;
+  /**
+   * The sign-in page a browser is sent to, with `303`, when it submits a form
+   * after its session ended: a same-origin absolute path such as `'/login'`.
+   * Omitted (default), that form is answered `403` like every other refusal.
+   *
+   * It applies when the request restored no session, or authentication ended it
+   * in this request, and a browser sent the form: a form body with the
+   * `Sec-Fetch-Mode` or `Accept` header of a page load, or React Router's
+   * client. What was typed is lost. A wrong token in a live session, a `fetch`
+   * call and an API client's JSON request keep the `403`. The first form sent to
+   * the sign-in page's own address without a session logs one `warn`. The redirect shows that the session was
+   * missing, which the `403` hides. {@linkcode verifyCsrfToken} ignores this
+   * option and throws.
+   *
+   * @since 0.15.0
+   */
+  readonly signInPage?: string;
 }
 
 /**
@@ -395,6 +412,8 @@ export interface ResolvedCsrfConfig {
   readonly exemptBearer: boolean;
   /** Paths exempt from verification. @since 0.15.0 */
   readonly exclude?: CsrfFormOptions['exclude'];
+  /** The checked sign-in page. @since 0.15.0 */
+  readonly signInPage?: string;
 }
 
 /**
@@ -402,6 +421,8 @@ export interface ResolvedCsrfConfig {
  *
  * @param options - The caller's CSRF options
  * @returns The resolved configuration, with methods upper-cased for comparison
+ * @throws {TypeError} If an option has the wrong shape, or `signInPage` is not a
+ *   same-origin absolute path
  * @since 0.2.0
  */
 export function resolveCsrfConfig(options: CsrfFormOptions = {}): ResolvedCsrfConfig {
@@ -409,12 +430,17 @@ export function resolveCsrfConfig(options: CsrfFormOptions = {}): ResolvedCsrfCo
   const methods =
     checks.textList('csrf.ignoreMethods', checked.ignoreMethods) ?? DEFAULT_IGNORE_METHODS;
   const exclude = checks.pathPatterns('csrf.exclude', checked.exclude);
+  const signInPage = checked.signInPage;
+  if (signInPage !== undefined && parsePagePath(signInPage) === undefined) {
+    throw new TypeError("session-plugin: 'csrf.signInPage' must be a same-origin absolute path.");
+  }
   return {
     fieldName: checks.text('csrf.fieldName', checked.fieldName) ?? DEFAULT_CSRF_FIELD,
     headerName: checks.text('csrf.headerName', checked.headerName) ?? DEFAULT_CSRF_HEADER,
     ignoreMethods: new Set(methods.map((m) => m.toUpperCase())),
     exemptBearer: csrfExemptBearer.boolean('csrf.exemptBearer', checked.exemptBearer) ?? true,
     ...(exclude === undefined ? {} : { exclude }),
+    ...(signInPage === undefined ? {} : { signInPage }),
   };
 }
 

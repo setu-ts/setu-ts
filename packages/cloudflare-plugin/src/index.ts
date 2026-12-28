@@ -23,7 +23,7 @@
  *
  * const app = createApplication({
  *   plugins: [
- *     RuntimePlugin({ env }),
+ *     RuntimePlugin({ env, waitUntil }),
  *     CloudflarePlugin({ env, waitUntil, cache: { binding: 'CACHE_KV', prefix: 'cache:' } }),
  *   ],
  * });

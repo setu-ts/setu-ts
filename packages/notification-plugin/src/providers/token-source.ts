@@ -10,6 +10,7 @@
  * @module
  */
 
+import { resolveProbeTiming } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { FcmTokenSource, INotificationHttp } from '../interfaces/index.ts';
 import type { NotificationDeadline } from '../http/bounded-http.ts';
@@ -45,7 +46,7 @@ export interface ServiceAccountTokenSourceOptions {
   readonly runtime: IRuntimeServices;
   /** HTTP seam used for the token exchange. */
   readonly http: INotificationHttp;
-  /** Bound on one token exchange, which every sender waiting for it shares. */
+  /** Bound on one token exchange. */
   readonly deadline: NotificationDeadline;
 }
 
@@ -90,6 +91,7 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
   readonly #runtime: IRuntimeServices;
   readonly #http: INotificationHttp;
   readonly #deadline: NotificationDeadline;
+  readonly #requestBound: boolean;
   #signKey: CryptoKey | null = null;
   #cachedToken: string | null = null;
   #expiresAtMs = 0;
@@ -104,6 +106,7 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
     this.#runtime = options.runtime;
     this.#http = options.http;
     this.#deadline = options.deadline;
+    this.#requestBound = resolveProbeTiming(options.runtime).requestBound === true;
   }
 
   /**
@@ -119,6 +122,11 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
     if (this.#cachedToken !== null && this.#runtime.now() < this.#expiresAtMs) {
       return Promise.resolve(this.#cachedToken);
     }
+    // On Workers a refresh ends with the request that started it, so another
+    // request must not wait for it.
+    if (this.#requestBound) {
+      return this.#refresh();
+    }
     // Concurrent senders share one refresh. Without this, a burst of N
     // notifications on a cold cache costs N RSA signatures and N token
     // exchanges — all but one of them wasted.
@@ -132,7 +140,7 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
 
   /** Signs a fresh assertion and exchanges it for an access token. */
   async #refresh(): Promise<string> {
-    // The bound also ends the shared attempt, so one exchange that never answers
+    // The bound also ends a shared attempt, so one exchange that never answers
     // does not hold every later sender.
     const response = await boundedExchange(
       this.#deadline,

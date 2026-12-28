@@ -19,6 +19,7 @@ import {
   fallbackErrorStatus,
   optionChecks,
   upgradeIntentOf,
+  guardLogger,
 } from '@setu-ts/common';
 
 import { NoopLogger } from '../loggers/noop-logger.ts';
@@ -144,14 +145,8 @@ export function createRequestLoggerMiddleware(options?: RequestLoggerOptions): M
 
 /** Avoids building disabled arrival metadata; unknown levels defer to the logger. */
 function shouldLogReceived(logger: ILogger): boolean {
-  try {
-    const level = logger.level;
-    return level !== 'fatal' && level !== 'error' && level !== 'warn' && level !== 'info';
-  } catch {
-    // A legacy or application logger may expose no readable level. Its debug
-    // method remains responsible for filtering rather than losing the entry.
-    return true;
-  }
+  const level = logger.level;
+  return level !== 'fatal' && level !== 'error' && level !== 'warn' && level !== 'info';
 }
 
 /**
@@ -163,7 +158,7 @@ function shouldLogReceived(logger: ILogger): boolean {
  */
 function resolveLogger(ctx: IRequestContext): ILogger {
   if (ctx.services.has(CAPABILITIES.LOGGER)) {
-    return ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
+    return guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
   }
   // Fall back to a no-op logger so the middleware never throws when logging
   // is disabled.

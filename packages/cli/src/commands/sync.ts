@@ -17,6 +17,7 @@ import { managedFiles } from './workspace.ts';
 import { diagnoseProject } from '../diagnostics/diagnose.ts';
 import {
   refuseDuplicateNames,
+  refuseParseTimeout,
   renderCheckFindings,
   renderEditWarnings,
 } from '../diagnostics/render.ts';
@@ -285,6 +286,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
         const workspace = await findBriefWorkspace(deps.fs, dir, deps.warnAboutAncestorManifest);
         const diagnosis = await diagnoseProject(deps.fs, dir, installed);
         if (refuseDuplicateNames(diagnosis, deps.error)) return EXIT_ERROR;
+        if (refuseParseTimeout(diagnosis, deps.error)) return EXIT_ERROR;
         // Hand registrations are read from `setu.config.ts`; without it the scan cannot
         // tell which artifacts a barrel must leave out, and a rewrite could register one
         // twice. So nothing is written, whatever a silence entry says about E012.

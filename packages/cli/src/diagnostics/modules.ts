@@ -6,6 +6,7 @@ import type { Finding } from './diagnose.ts';
 import { MODULES_EXPORT } from '../schematics/module-barrel.ts';
 import { registerModuleSymbol } from '../seams/modules.ts';
 import {
+  ConfigParseTimeoutError,
   createConfigParseBudget,
   loadConfigParser,
   parseFile,
@@ -497,6 +498,9 @@ function decoratedClasses(
   });
 }
 
+/** How many slow files of one module are waited for before its scan stops. */
+const MAX_MODULE_TIMEOUTS = 2;
+
 /**
  * Reports each `@Injectable` service or `@Controller` controller in a class-based
  * module's directory whose class the module's `@Module({ … })` does not list
@@ -525,6 +529,8 @@ function decoratedClasses(
  * @param module - The admitted module's kebab name
  * @param parseBudget - The diagnosis's shared parse budget; a fresh one when absent
  * @param loader - Internal test seam for the parser
+ * @param onTimeout - Told of each artifact that takes too long to parse, so the
+ *   rest are still read, up to {@linkcode MAX_MODULE_TIMEOUTS}; without it the timeout is thrown
  * @returns One finding per unlisted decorated class, in file order
  */
 export async function moduleDeclarationFindings(
@@ -533,6 +539,7 @@ export async function moduleDeclarationFindings(
   module: string,
   parseBudget?: ConfigParseBudget,
   loader?: ConfigParserLoader,
+  onTimeout?: (cause: ConfigParseTimeoutError) => void,
 ): Promise<readonly Finding[]> {
   const moduleFile = `src/modules/${module}/${module}.module.ts`;
   const declaration = await readBarrel(fs, dir, joinPath(dir, moduleFile));
@@ -540,7 +547,7 @@ export async function moduleDeclarationFindings(
   const budget = parseBudget ?? createConfigParseBudget();
   const parser = await loadConfigParser(loader);
   const parsedDeclaration = reserveConfigParseBytes(budget, declaration.source)
-    ? parseFile(parser, declaration.source)
+    ? parseFile(parser, declaration.source, false, moduleFile)
     : undefined;
   if (parsedDeclaration === undefined) return [];
   const facts = moduleFacts(parsedDeclaration.program);
@@ -552,6 +559,7 @@ export async function moduleDeclarationFindings(
     return [];
   }
   const findings: Finding[] = [];
+  let timeouts = 0;
   // The scanned artifact files: an import resolves only when it names exactly
   // one of these, so every other source leaves the listing undecidable.
   const artifacts = new Set(
@@ -572,7 +580,15 @@ export async function moduleDeclarationFindings(
     const path = `${moduleDir}/${entry}`;
     const read = await readBarrel(fs, dir, joinPath(dir, path));
     if (read.kind !== 'source' || !reserveConfigParseBytes(budget, read.source)) continue;
-    const parsed = parseFile(parser, read.source);
+    let parsed: ReturnType<typeof parseFile>;
+    try {
+      parsed = parseFile(parser, read.source, false, path);
+    } catch (cause) {
+      if (onTimeout === undefined || !(cause instanceof ConfigParseTimeoutError)) throw cause;
+      onTimeout(cause);
+      // One module must not use up the time the others need.
+      if (++timeouts === MAX_MODULE_TIMEOUTS) break;
+    }
     if (parsed === undefined) continue;
     const artifact = decoratedClasses(parsed.program, service ? 'Injectable' : 'Controller');
     for (const artifactClass of artifact) {

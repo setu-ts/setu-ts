@@ -222,6 +222,7 @@ export function scrubDriverError(error: unknown): unknown {
   for (const node of links.keys()) {
     const clean = rebuilt.has(node) || !isError(node) ? undefined : rebuildOf(node);
     if (clean === undefined) continue;
+    keepSyscall(node, clean);
     rebuilt.add(clean);
     replacements.set(node, clean);
   }
@@ -406,10 +407,24 @@ function copyOf(node: object): Error {
   for (const symbol of ownSymbols(node)) {
     Object.defineProperty(copy, symbol, { value: safeRead(node, symbol), configurable: true });
   }
+  keepSyscall(node, copy);
   copy.name = nameOf(node);
   const stack = safeRead(node, 'stack');
   if (typeof stack === 'string') copy.stack = stack;
   return copy;
+}
+
+function keepSyscall(node: object, copy: Error): void {
+  if (Object.hasOwn(copy, 'syscall')) return;
+  const syscall = safeRead(node, 'syscall');
+  if (
+    syscall === 'connect' ||
+    syscall === 'getaddrinfo' ||
+    syscall === 'read' ||
+    syscall === 'write'
+  ) {
+    Object.defineProperty(copy, 'syscall', { value: syscall, enumerable: true });
+  }
 }
 
 /**

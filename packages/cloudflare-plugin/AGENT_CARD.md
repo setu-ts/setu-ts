@@ -41,9 +41,9 @@ export function registerCatalogRoutes(router: IRouterApi): void {
   `CAPABILITIES.STORAGE` (`IStorage`); named arms derive separate tokens.
 - KV and edge TTLs use seconds. KV: omitted means no expiry; nonfinite throws; ≤0 deletes.
 - The edge cache is per datacenter; without one, middleware passes through.
-- Edge hits skip the handler. Put per-route caching after guards. Per-visitor responses are never
-  stored, nor ones whose Vary names a request header beyond those in the README (Origin from CORS).
-  Pair `cacheApiKey` with `purgeCacheApi` to evict.
+- Edge hits skip the handler. Put per-route caching after guards. Never stored: per-visitor
+  responses, those with a Vary header not in the README (Origin from CORS), and any made inside a
+  database transaction. Pair `cacheApiKey` with `purgeCacheApi` to evict.
 - Pass the platform `waitUntil` so background work outlives the response.
 
 ## Other options

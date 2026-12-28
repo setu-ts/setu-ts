@@ -40,6 +40,8 @@ import type { D1Statement, D1Target } from './d1-sql.ts';
 import {
   assertD1Directions,
   buildCount,
+  foldName,
+  quoteIdentifier,
   buildDelete,
   buildDeleteWhere,
   buildInsert,
@@ -354,6 +356,41 @@ async function refusedD1Write<T>(
   }
 }
 
+/** Reads the declared column names from the resolved D1 table. */
+export async function readTableColumns(db: ID1Database, table: string): Promise<readonly string[]> {
+  const { results } = await prepareStatement(db, {
+    sql: `PRAGMA table_xinfo(${quoteIdentifier(table, 'table name')})`,
+    params: [],
+  }).all();
+  return results.flatMap(({ name }) => (typeof name === 'string' ? [name] : []));
+}
+
+/** SQLite resolves these names to the hidden row number unless a column shadows them. */
+const ROW_NUMBER_NAMES: ReadonlySet<string> = new Set(['rowid', 'oid', '_rowid_']);
+
+function rowNumberCheck(db: ID1Database, target: D1Target) {
+  const found = new Set<string>();
+  return (data: Readonly<Record<string, unknown>>): Promise<void> | undefined => {
+    const names = Object.keys(data).filter((name) => {
+      const folded = foldName(name);
+      return (
+        ROW_NUMBER_NAMES.has(folded) && !found.has(folded) && !target.primaryKey.includes(name)
+      );
+    });
+    if (names.length === 0) return undefined;
+    return readTableColumns(db, target.table).then((columns) => {
+      if (columns.length === 0) return;
+      for (const name of columns) {
+        const folded = foldName(name);
+        if (ROW_NUMBER_NAMES.has(folded)) found.add(folded);
+      }
+      for (const name of names) {
+        if (!found.has(foldName(name))) throw new UnknownPayloadFieldError(target.entity, name);
+      }
+    });
+  };
+}
+
 /**
  * Build a data source that executes every operation immediately against the
  * binding.
@@ -363,6 +400,7 @@ async function refusedD1Write<T>(
  * @returns A data source for that entity
  */
 export function createD1DataSource(db: ID1Database, target: D1Target): IDataSource {
+  const checkRowNumber = rowNumberCheck(db, target);
   return {
     async findAll(query: NormalizedQuery): Promise<Record<string, unknown>[]> {
       const result = await refusedD1Read(
@@ -379,6 +417,9 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
 
     async create(data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> {
       assertD1WriteData(target, data);
+      data = { ...data };
+      const check = checkRowNumber(data);
+      if (check !== undefined) await check;
       const row = await refusedD1Write(target, data, () =>
         prepareStatement(db, buildInsert(target, data)).first(),
       );
@@ -398,6 +439,8 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
       assertD1WriteData(target, data);
       data = { ...data };
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
+      const check = checkRowNumber(data);
+      if (check !== undefined) await check;
       const row = await refusedD1Write(target, data, () =>
         prepareStatement(db, buildUpdate(target, id, data)).first(),
       );
@@ -421,6 +464,8 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
       data = checked.data;
       assertD1WriteNames(target, data);
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
+      const check = checkRowNumber(data);
+      if (check !== undefined) await check;
       return await refusedD1Write(target, data, () =>
         refusedD1Read(
           target,
@@ -590,6 +635,7 @@ export function createD1TransactionDataSource(
   buffer: D1TransactionBuffer,
 ): IDataSource {
   const committed = createD1DataSource(db, target);
+  const checkRowNumber = rowNumberCheck(db, target);
 
   // Every member is `async` so a refusal REJECTS rather than throwing
   // synchronously. The declared return type is a promise, and a caller using
@@ -605,10 +651,12 @@ export function createD1TransactionDataSource(
       return await committed.findById(id);
     },
 
-    // eslint-disable-next-line require-await -- must reject, not throw synchronously
     async create(data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> {
       buffer.assertOpen();
       assertD1WriteData(target, data);
+      data = { ...data };
+      const check = checkRowNumber(data);
+      if (check !== undefined) await check;
       // A deferred INSERT cannot report a generated key back to a caller that
       // awaits create() before the flush. Rather than return a row whose id is
       // missing, or invent a client-side value that would be the wrong type for
@@ -648,6 +696,8 @@ export function createD1TransactionDataSource(
       data = { ...data };
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, data);
       buffer.assertOpen();
+      const check = checkRowNumber(data);
+      if (check !== undefined) await check;
       const current = await committed.findById(id);
       if (current === null) {
         throw new EntityNotFoundError(`The '${target.entity}' record does not exist.`, {
@@ -673,6 +723,8 @@ export function createD1TransactionDataSource(
       assertD1WriteNames(target, patch);
       assertPrimaryKeyUnchanged(target.table, target.primaryKey, id, patch);
       buffer.assertOpen();
+      const check = checkRowNumber(patch);
+      if (check !== undefined) await check;
       const current = await refusedD1Read(
         target,
         () => readFields({ where: condition }),

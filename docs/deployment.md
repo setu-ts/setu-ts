@@ -533,8 +533,8 @@ effect at import time. The handler goes through `IRuntimeServices.onSignal`, whi
 no signal can be caught (Windows, Cloudflare Workers), so the same block runs on Node, Deno and Bun.
 
 This is what a generated `main.ts` carries, and what to add to an entry you wrote. It is the Node
-and Bun entry; the generated Deno entry is the same without the `console.log('Listening on …')`
-line, because Deno's own `serve` prints it:
+entry. The Bun and Deno entries exit without this wait for stdout, and the Deno entry also leaves
+out the `console.log('Listening on …')` line, because Deno's own `serve` prints it:
 
 ```typescript
 import { createApp } from './setu.config.ts';
@@ -548,13 +548,25 @@ import type { ILogger } from '@setu-ts/common';
 // own instance: runtime services are a stateless facade over platform globals.
 const runtime = createRuntimeServices();
 
+// On Node, exit() drops output still queued for a pipe, so give stdout up to 2 s to drain.
+async function flushOutput(): Promise<void> {
+  process.stdout.on('error', () => {});
+  await Promise.race([
+    new Promise<void>((resolve) => process.stdout.write('', () => resolve())),
+    new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+  ]).catch(() => {});
+}
+
 // Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
   const app = await createApp();
 
   // Install before start() so a signal can cancel startup.
+  let stopRequested = false;
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     runtime.onSignal?.(signal, () => {
+      if (stopRequested) return;
+      stopRequested = true;
       const logger = app.services.has(CAPABILITIES.LOGGER)
         ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
         : undefined;
@@ -563,11 +575,13 @@ async function boot() {
         .then(async () => {
           // Let the startup catch report cancellation before exiting.
           await startup;
+          await flushOutput();
           runtime.exit(0);
         })
-        .catch((error: unknown) => {
+        .catch(async (error: unknown) => {
           if (logger !== undefined) logger.error('Graceful shutdown failed', { error });
           else console.error(`Graceful shutdown failed: ${describeError(error)}`);
+          await flushOutput();
           runtime.exit(1);
         });
     });
@@ -576,12 +590,13 @@ async function boot() {
   console.log(`Listening on http://localhost:${Number(runtime.env.PORT || '3000')}/`);
 }
 
-const startup = boot().catch((error: unknown) => {
+const startup = boot().catch(async (error: unknown) => {
   if (error instanceof StartCancelledError) {
     console.info('Startup cancelled by a stop signal.');
     return;
   }
   console.error(`Startup failed: ${describeError(error)}`);
+  await flushOutput();
   return runtime.exit(1);
 });
 await startup;
@@ -622,14 +637,15 @@ its deadline. An ordinary application 503 has no such guarantee.
 
    The waits run one after another, and every named instance has its own. The generated manifests
    give 45 s: 5 s before the signal, 30 s for these four, and 10 s for the shutdown and close hooks.
-   With more instances or longer waits, raise `terminationGracePeriodSeconds` or
+   On Node, up to 2 s of those 10 s go to a slow log reader, which the generated entry waits for
+   last. With more instances or longer waits, raise `terminationGracePeriodSeconds` or
    `stop_grace_period`. When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in
    its close hook for a connection it opened; count it under hooks. Other plugins can wait in their
-   hooks too, and those waits add up. For example: an OTLP collector that does not answer (up to 10
-   s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event
-   listener or an authentication event listener that hangs (twice `events.drainTimeoutMs` or
-   `signIn.events.drainTimeoutMs`, 10 s each by default), and a password reset whose account lookup
-   or mail hangs (10 s).
+   hooks too, and those waits add up. For example: a Kafka server that stops answering (about a
+   minute), an OTLP collector that does not answer (up to 10 s for traces and 20 s for metrics;
+   `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an authentication event
+   listener that hangs (twice `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each
+   by default), and a password reset whose account lookup or mail hangs (10 s).
 
 5. If the process has not exited after `terminationGracePeriodSeconds` (45 in the generated
    manifests; Kubernetes' own default is 30), it is killed.

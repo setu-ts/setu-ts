@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { IRequestContext } from '../../src/http.ts';
 import { ERROR_RESPONDER_STATE_KEY } from '../../src/errors/error-responder.ts';
 import { CLIENT_IP_STATE_KEY } from '../../src/state-keys.ts';
 import { validatedStateKey } from '../../src/services/validation.ts';
@@ -21,4 +22,14 @@ describe('state keys', () => {
 it('M139a pins the shared CSRF exemption key on the barrel', async () => {
   const { CSRF_EXEMPT_STATE_KEY } = await import('../../src/index.ts');
   expect(CSRF_EXEMPT_STATE_KEY).toBe('session-plugin:csrf-exempt');
+});
+
+it('pageDataRequestOf reads what react-router-plugin published', async () => {
+  const { PAGE_DATA_REQUEST_STATE_KEY, pageDataRequestOf } = await import('../../src/index.ts');
+  expect(PAGE_DATA_REQUEST_STATE_KEY).toBe('react-router-plugin:page-data-request');
+  const page = { path: '/reports' };
+  const context = (state: ReadonlyMap<string, unknown>) =>
+    ({ state }) as unknown as IRequestContext;
+  expect(pageDataRequestOf(context(new Map([[PAGE_DATA_REQUEST_STATE_KEY, page]])))).toBe(page);
+  expect(pageDataRequestOf(context(new Map()))).toBeUndefined();
 });

@@ -21,10 +21,10 @@ smoke task starts local Wrangler, reads and writes KV, and invokes the scheduled
 only when Wrangler is unavailable.
 
 `src/plugins/index.ts` is CLI-owned and registers both custom plugins through `GENERATED_PLUGINS`.
-Before startup, `setu.config.ts` registers the invocation environment under `WORKER_ENV`; the
-zero-argument `CloudflareRuntimePlugin` resolves it from that application registry.
-`src/modules/index.ts` and each feature index are also CLI-owned, activated with
-`registerModules(app.router, app.services)`.
+Before startup, `setu.config.ts` registers the invocation environment under `WORKER_ENV`, and the
+`waitUntil` that `worker.ts` passes under `WORKER_WAIT_UNTIL`; the zero-argument
+`CloudflareRuntimePlugin` resolves both from that application registry. `src/modules/index.ts` and
+each feature index are also CLI-owned, activated with `registerModules(app.router, app.services)`.
 
 Read the [example deep dive](../../docs/examples.md#cloudflare) for the concept and source
 walkthrough.

@@ -18,6 +18,7 @@ import {
   resolveRegistryEntry,
   optionChecks,
   serializeError,
+  guardLogger,
 } from '@setu-ts/common';
 import type { EventsPluginOptions } from '../interfaces/index.ts';
 import { InMemoryEventBus, readEventDispatch } from '../bus/in-memory-event-bus.ts';
@@ -136,7 +137,9 @@ export function EventsPlugin(options?: EventsPluginOptions): IPlugin {
     // eslint-disable-next-line require-await
     async register(ctx: IPluginContext): Promise<void> {
       // Resolve optional logger.
-      const logger = ctx.services.has('logger') ? ctx.services.get<ILogger>('logger') : undefined;
+      const logger = ctx.services.has(CAPABILITIES.LOGGER)
+        ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
+        : undefined;
 
       // Build default error handler if not provided.
       const defaultErrorHandler: (

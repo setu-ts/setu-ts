@@ -36,7 +36,7 @@ import { DuplicateKeyError } from '@setu-ts/common';
 import { requestTimeout } from '../request-bound.ts';
 import { boundDynamoClient } from './dynamo-client.ts';
 import { resolveDynamoTarget } from './dynamo-mapping.ts';
-import { classifyDriverError } from '../../errors/classify.ts';
+import { isUnreachableProbe } from '../../errors/classify.ts';
 import type { DynamoAdapterOptions } from '../../interfaces/index.ts';
 import {
   SerializationConflictError,
@@ -162,7 +162,7 @@ export class DynamoAdapter implements IDatabaseAdapter {
             ].includes(error.name)
           )
             return false;
-          if (classifyDriverError(error, 'dynamodb') === 'unavailable') return false;
+          if (isUnreachableProbe(error, 'dynamodb')) return false;
           throw error;
         }
       };

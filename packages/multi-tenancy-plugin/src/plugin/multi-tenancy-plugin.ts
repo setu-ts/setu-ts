@@ -311,7 +311,12 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
       ): ITenantRegistry =>
         cache === undefined
           ? registry
-          : new CachingTenantRegistry(registry, cache, () => ctx.runtime.hrtime());
+          : new CachingTenantRegistry(
+              registry,
+              cache,
+              () => ctx.runtime.hrtime(),
+              ctx.runtime.platform() === 'cloudflare-workers',
+            );
       const tenantCheck = new TenantCheck({
         configured: registryConfig.kind !== 'none',
         ...(registryConfig.kind === 'static' && { registry: registryConfig.registry }),

@@ -126,3 +126,26 @@ export function unwrapValue(node: AstNode | undefined): AstNode | undefined {
   }
   return current;
 }
+
+const VALUE_BEARING_TS: ReadonlySet<string> = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'TSTypeAssertion',
+  'TSInstantiationExpression',
+  'TSParameterProperty',
+  'TSModuleDeclaration',
+  'TSModuleBlock',
+  'TSEnumDeclaration',
+  'TSEnumBody',
+  'TSEnumMember',
+  'TSImportEqualsDeclaration',
+  'TSExternalModuleReference',
+  'TSQualifiedName',
+  'TSExportAssignment',
+]);
+
+/** Whether a node's whole subtree is type-level (members there are not uses). */
+export function isTypeOnlyNode(node: AstNode): boolean {
+  return node.type.startsWith('TS') && !VALUE_BEARING_TS.has(node.type);
+}

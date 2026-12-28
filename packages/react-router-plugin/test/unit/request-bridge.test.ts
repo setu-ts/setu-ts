@@ -32,6 +32,19 @@ describe('request-bridge', () => {
     await bridgeRequestToRR(ctx, handler, createFakeLoadContextFactory());
     expect(received).toBe('https://public.example/');
   });
+
+  it('sends the bytes of a response whose body is not a web stream', async () => {
+    const { ctx, respState } = buildCtx();
+    // A fetch polyfill's Response keeps its body in a stream type of its own.
+    const response = Object.defineProperty(new Response('page', { status: 201 }), 'body', {
+      value: {},
+    });
+    await bridgeRequestToRR(ctx, () => Promise.resolve(response), createFakeLoadContextFactory());
+    expect(respState.status).toBe(201);
+    expect(respState.streamed).toBe(false);
+    expect(new TextDecoder().decode(respState.sent)).toBe('page');
+  });
+
   // Build a minimal IRequestContext mock capturing response state.
   function buildCtx(overrides?: { method?: string; body?: Uint8Array }): {
     ctx: Parameters<typeof bridgeRequestToRR>[0];
@@ -40,6 +53,7 @@ describe('request-bridge', () => {
       headers: Map<string, string>;
       setCookies: string[];
       streamed: boolean;
+      sent: Uint8Array | undefined;
     };
   } {
     const controller = new AbortController();
@@ -48,6 +62,7 @@ describe('request-bridge', () => {
       headers: new Map<string, string>(),
       setCookies: [] as string[],
       streamed: false,
+      sent: undefined as Uint8Array | undefined,
     };
 
     const handlerResult: HandlerResult = {
@@ -94,7 +109,8 @@ describe('request-bridge', () => {
             }
             return this;
           },
-          send(_b?: Uint8Array | undefined) {
+          send(b?: Uint8Array | undefined) {
+            respState.sent = b;
             return handlerResult;
           },
           stream(_s: ReadableStream) {
@@ -332,10 +348,10 @@ describe('request-bridge', () => {
     expect(receivedSignal).toBeDefined();
     expect(receivedSignal!.aborted).toBe(false);
   });
-  it('sends an empty buffered body for a bodyless 204 response', async () => {
+  it('sends no body for a bodyless 204 response', async () => {
     const { ctx, respState } = buildCtx();
-    let sent: unknown;
-    ctx.response.send = (body) => {
+    let sent: readonly unknown[] | undefined;
+    ctx.response.send = (...body) => {
       sent = body;
       return { __handlerResult: true } as HandlerResult;
     };
@@ -345,7 +361,8 @@ describe('request-bridge', () => {
       createFakeLoadContextFactory(),
     );
     expect(respState.status).toBe(204);
-    expect(sent).toEqual(new Uint8Array());
+    // An empty byte array would be given a content type.
+    expect(sent).toEqual([]);
     expect(respState.streamed).toBe(false);
   });
 });

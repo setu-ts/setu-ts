@@ -1,5 +1,6 @@
 /** MYSQL_URL, like POSTGRES_URL, selects a shared backend and runs in isolation. */
 import { describe, expect, it } from 'vitest';
+import { InvalidFieldValueError } from '@setu-ts/common';
 import type { RowDataPacket } from 'mysql2/promise';
 import { mysqlHarness } from '../fixtures/mysql-harness.ts';
 import { mysqlConditionCells } from '../fixtures/mysql-condition-cells.ts';
@@ -13,6 +14,23 @@ it(
 );
 
 describe('Drizzle real MySQL repository', { skip: !process.env['MYSQL_URL'] }, () => {
+  it('stores JSON at the MySQL depth limit and refuses one level more', async () => {
+    const h = await mysqlHarness('drizzle');
+    try {
+      const rows = h.database.getRepository<Record<string, unknown>>('Row');
+      let value: Record<string, unknown> = {};
+      for (let level = 1; level < 100; level += 1) value = { a: value };
+      await rows.create({ id: 'deep-json', version: 1, balance: 1, profile: value });
+      expect(await rows.findById('deep-json')).toMatchObject({ profile: value });
+      await expect(
+        rows.create({ id: 'too-deep-json', version: 1, balance: 1, profile: { a: value } }),
+      ).rejects.toBeInstanceOf(InvalidFieldValueError);
+      expect(await rows.findById('too-deep-json')).toBeNull();
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('writes, reads, escapes literal contains, refuses NO_BACKSLASH_ESCAPES at connect, and pages without a limit', async () => {
     const h = await mysqlHarness('drizzle');
     try {

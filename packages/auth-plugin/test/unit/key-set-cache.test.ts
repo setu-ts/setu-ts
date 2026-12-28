@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { IssuerKeySet, MAX_KEYS, MAX_RESPONSE_BYTES } from '../../src/issuers/key-set-cache.ts';
 import { compileIssuers, discoveryUrlFor } from '../../src/issuers/trusted-issuer.ts';
 import type { IAuthHttp, TrustedIssuer } from '../../src/interfaces/index.ts';
@@ -517,4 +517,306 @@ describe('small RSA keys', () => {
     await t.keySet.keys();
     expect(t.weak).toEqual([]);
   });
+});
+
+const DISCOVERY = discoveryUrlFor('https://idp.test');
+const DOCUMENT = { issuer: 'https://idp.test', jwks_uri: JWKS };
+const KEY_RESPONSE = { status: 200, body: JSON.stringify({ keys: [KEY] }) };
+const DOCUMENT_RESPONSE = { status: 200, body: JSON.stringify(DOCUMENT) };
+const FAILED_RESPONSE = { status: 503, body: '' };
+
+function controlledIssuer(
+  path: 'jwksUri' | 'discovery',
+  platform: 'cloudflare-workers' | 'node',
+  minRefreshIntervalMs = 60_000,
+) {
+  const runtime = { ...createFakeRuntime(), platform: () => platform, setTimeout: () => 1 };
+  const endpoint = path === 'discovery' ? DISCOVERY : JWKS;
+  const requests: Array<ReturnType<typeof Promise.withResolvers<typeof KEY_RESPONSE>>> = [];
+  const failures: string[] = [];
+  const keySet = new IssuerKeySet(
+    issuer({
+      keys: path === 'discovery' ? { discovery: true } : { jwksUri: JWKS },
+      keySet: { ttlMs: 2000, minRefreshIntervalMs, maxStaleMs: 120_000 },
+    }),
+    runtime,
+    getOnly((url) => {
+      if (url !== endpoint) return Promise.resolve(KEY_RESPONSE);
+      const pending = Promise.withResolvers<typeof KEY_RESPONSE>();
+      requests.push(pending);
+      return pending.promise;
+    }),
+    {
+      weakKeys: () => {},
+      failed: (_issuer, reason) => failures.push(reason),
+      recovered: () => {},
+    },
+  );
+  const finish = (index: number) =>
+    requests[index].resolve(path === 'discovery' ? DOCUMENT_RESPONSE : KEY_RESPONSE);
+  return { runtime, keySet, requests, failures, finish };
+}
+
+describe.each(['jwksUri', 'discovery'] as const)('issuer reads through %s', (path) => {
+  const entries = path === 'discovery' ? (['keys', 'discovery'] as const) : (['keys'] as const);
+  describe.each(entries)('%s', (entry) => {
+    const expected = entry === 'keys' ? [KEY] : DOCUMENT;
+    const read = (cache: IssuerKeySet) => cache[entry]();
+
+    it.each(['cloudflare-workers', 'node'] as const)(
+      'handles an unfinished cold read on %s',
+      async (platform) => {
+        const t = controlledIssuer(path, platform);
+        const first = read(t.keySet);
+        expect(t.requests).toHaveLength(1);
+        const later = read(t.keySet);
+        expect(t.requests).toHaveLength(platform === 'node' ? 1 : 2);
+        if (platform === 'node') {
+          t.finish(0);
+          expect(await first).toEqual(expected);
+        } else {
+          t.finish(1);
+        }
+        expect(await later).toEqual(expected);
+      },
+    );
+
+    it('serves a stale result during another request’s unfinished refresh', async () => {
+      const t = controlledIssuer(path, 'cloudflare-workers');
+      const warm = read(t.keySet);
+      t.finish(0);
+      expect(await warm).toEqual(expected);
+      t.runtime.setHrtime(60_000);
+      void read(t.keySet);
+      expect(t.requests).toHaveLength(2);
+      const result = await Promise.race([
+        read(t.keySet),
+        new Promise((resolve) => setImmediate(() => resolve('still waiting'))),
+      ]);
+      expect(result).toEqual(expected);
+      expect(t.requests).toHaveLength(2);
+
+      t.runtime.setHrtime(120_001);
+      const afterExpiry = read(t.keySet);
+      expect(t.requests).toHaveLength(3);
+      t.finish(2);
+      expect(await afterExpiry).toEqual(expected);
+    });
+
+    it('counts overlapping failures once and retries after one second', async () => {
+      const t = controlledIssuer(path, 'cloudflare-workers');
+      const reads = Array.from({ length: 10 }, () => read(t.keySet));
+      expect(t.requests).toHaveLength(10);
+      t.runtime.setHrtime(25);
+      t.requests[0].resolve(FAILED_RESPONSE);
+      expect(await reads[0]).toBeNull();
+      t.runtime.setHrtime(300);
+      for (const request of t.requests.slice(1)) request.resolve(FAILED_RESPONSE);
+      expect(await Promise.all(reads)).toEqual(Array.from({ length: 10 }, () => null));
+      expect(t.failures).toEqual(['http-status']);
+      t.runtime.setHrtime(1024);
+      expect(await read(t.keySet)).toBeNull();
+      expect(t.requests).toHaveLength(10);
+      t.runtime.setHrtime(1025);
+      const retry = read(t.keySet);
+      expect(t.requests).toHaveLength(11);
+      t.finish(10);
+      expect(await retry).toEqual(expected);
+    });
+  });
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'hands a refresh to waitUntil only where it can be lost (%s)',
+    async (platform) => {
+      const t = controlledIssuer(path, platform);
+      const kept: Promise<unknown>[] = [];
+      Object.assign(t.runtime, { waitUntil: (work: Promise<unknown>) => void kept.push(work) });
+      const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
+      void read();
+      expect(kept).toHaveLength(platform === 'node' ? 0 : 1);
+      t.finish(0);
+      await Promise.all(kept);
+      expect(await read()).not.toBeNull();
+      expect(t.requests).toHaveLength(1);
+    },
+  );
+
+  it('hands waitUntil a promise that does not reject, and reads when it throws', async () => {
+    const t = controlledIssuer(path, 'cloudflare-workers');
+    const kept: Promise<unknown>[] = [];
+    Object.assign(t.runtime, {
+      waitUntil: (work: Promise<unknown>) => {
+        kept.push(work);
+        throw new Error('no request to extend');
+      },
+    });
+    const read = path === 'discovery' ? t.keySet.discovery() : t.keySet.keys();
+    t.requests[0].resolve(FAILED_RESPONSE);
+    expect(await read).toBeNull();
+    await expect(kept[0]).resolves.toBeUndefined();
+  });
+
+  it('reports nothing when a read fails beside one that answered', async () => {
+    const t = controlledIssuer(path, 'cloudflare-workers');
+    const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
+    const answered = read();
+    const failed = read();
+    t.finish(0);
+    const held = await answered;
+    expect(held).not.toBeNull();
+    t.requests[1].resolve(FAILED_RESPONSE);
+    expect(await failed).toEqual(held);
+    expect(t.failures).toEqual([]);
+    expect(t.keySet.lastDiscoveryFailure()).toBeNull();
+  });
+
+  it('keeps the newer answer when an older read finishes last', async () => {
+    const t = controlledIssuer(path, 'cloudflare-workers');
+    const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
+    const older = read();
+    t.runtime.setHrtime(200);
+    const newer = read();
+    t.finish(1);
+    const held = await newer;
+    expect(held).toEqual(path === 'discovery' ? DOCUMENT : [KEY]);
+    const stale = path === 'discovery' ? { ...DOCUMENT, jwks_uri: `${JWKS}/older` } : { keys: [] };
+    t.runtime.setHrtime(400);
+    t.requests[0].resolve({ status: 200, body: JSON.stringify(stale) });
+    expect(await older).toEqual(held);
+    expect(await read()).toEqual(held);
+    expect(t.requests).toHaveLength(2);
+  });
+
+  it.each([
+    ['cloudflare-workers', 2000],
+    ['node', 2500],
+  ] as const)('ages a slow answer on %s until %i ms', async (platform, until) => {
+    const t = controlledIssuer(path, platform, 100);
+    const read = () => (path === 'discovery' ? t.keySet.discovery() : t.keySet.keys());
+    const first = read();
+    t.runtime.setHrtime(500);
+    t.finish(0);
+    await first;
+    t.runtime.setHrtime(until - 1);
+    await read();
+    expect(t.requests).toHaveLength(1);
+    t.runtime.setHrtime(until);
+    void read();
+    expect(t.requests).toHaveLength(2);
+  });
+
+  it('keeps the successful refresh interval measured from the start on Node', async () => {
+    const t = controlledIssuer(path, 'node');
+    const warm = t.keySet.keys();
+    t.runtime.setHrtime(200);
+    t.finish(0);
+    expect(await warm).toEqual([KEY]);
+    t.runtime.setHrtime(60_000);
+    const retry = t.keySet.keys(true);
+    expect(t.requests).toHaveLength(2);
+    t.finish(1);
+    expect(await retry).toEqual([KEY]);
+  });
+
+  it('limits forced refreshes while usable keys are held', async () => {
+    const t = controlledIssuer(path, 'cloudflare-workers');
+    const warm = t.keySet.keys();
+    t.runtime.setHrtime(200);
+    t.finish(0);
+    expect(await warm).toEqual([KEY]);
+    t.runtime.setHrtime(60_199);
+    expect(
+      await Promise.race([
+        t.keySet.keys(true),
+        new Promise((resolve) => setImmediate(() => resolve('still waiting'))),
+      ]),
+    ).toEqual([KEY]);
+    expect(t.requests).toHaveLength(1);
+    t.runtime.setHrtime(60_200);
+    void t.keySet.keys(true);
+    expect(t.requests).toHaveLength(2);
+    for (let i = 0; i < 10; i++) {
+      expect(
+        await Promise.race([
+          t.keySet.keys(true),
+          new Promise((resolve) => setImmediate(() => resolve('still waiting'))),
+        ]),
+      ).toEqual([KEY]);
+    }
+    expect(t.requests).toHaveLength(2);
+    t.runtime.setHrtime(120_200);
+    const retry = t.keySet.keys(true);
+    expect(t.requests).toHaveLength(3);
+    t.finish(2);
+    expect(await retry).toEqual([KEY]);
+  });
+});
+
+it('keeps the key-set cooldown unchanged when request-bound discovery refuses a read', async () => {
+  const t = controlledIssuer('discovery', 'cloudflare-workers');
+  const signIn = t.keySet.discovery();
+  t.requests[0].resolve(FAILED_RESPONSE);
+  expect(await signIn).toBeNull();
+
+  t.runtime.setHrtime(999);
+  expect(await t.keySet.keys()).toBeNull();
+  expect(t.requests).toHaveLength(1);
+  expect(t.keySet.lastDiscoveryFailure()).toBe('http-status');
+
+  t.runtime.setHrtime(1000);
+  const retry = t.keySet.keys();
+  expect(t.requests).toHaveLength(2);
+  t.finish(1);
+  expect(await retry).toEqual([KEY]);
+  expect(t.failures).toEqual(['http-status']);
+});
+
+it('records one request-bound discovery failure across key and sign-in reads', async () => {
+  const t = controlledIssuer('discovery', 'cloudflare-workers');
+  const keys = t.keySet.keys();
+  const signIn = t.keySet.discovery();
+  expect(t.requests).toHaveLength(2);
+
+  t.requests[0].resolve(FAILED_RESPONSE);
+  expect(await keys).toBeNull();
+  t.requests[1].resolve(FAILED_RESPONSE);
+  expect(await signIn).toBeNull();
+  expect(t.keySet.lastDiscoveryFailure()).toBe('http-status');
+  expect(t.failures).toEqual(['http-status']);
+});
+
+it('orders request-bound key sets by when their own read started, not the discovery read', async () => {
+  const runtime = {
+    ...createFakeRuntime(),
+    platform: () => 'cloudflare-workers' as const,
+    setTimeout: () => 1,
+  };
+  const discoveries: Array<ReturnType<typeof Promise.withResolvers<typeof KEY_RESPONSE>>> = [];
+  const keyReads: Array<ReturnType<typeof Promise.withResolvers<typeof KEY_RESPONSE>>> = [];
+  const keySet = new IssuerKeySet(
+    issuer({ keys: { discovery: true } }),
+    runtime,
+    getOnly((url) => {
+      const pending = Promise.withResolvers<typeof KEY_RESPONSE>();
+      (url === DISCOVERY ? discoveries : keyReads).push(pending);
+      return pending.promise;
+    }),
+    { weakKeys: () => {}, failed: () => {}, recovered: () => {} },
+  );
+  const first = keySet.keys();
+  runtime.setHrtime(100);
+  const second = keySet.keys();
+
+  runtime.setHrtime(200);
+  discoveries[1].resolve(DOCUMENT_RESPONSE);
+  await vi.waitFor(() => expect(keyReads).toHaveLength(1));
+  runtime.setHrtime(400);
+  discoveries[0].resolve(DOCUMENT_RESPONSE);
+  await vi.waitFor(() => expect(keyReads).toHaveLength(2));
+
+  keyReads[0].resolve({ status: 200, body: JSON.stringify({ keys: [] }) });
+  expect(await second).toEqual([]);
+  keyReads[1].resolve(KEY_RESPONSE);
+  expect(await first).toEqual([KEY]);
+  expect(await keySet.keys()).toEqual([KEY]);
 });

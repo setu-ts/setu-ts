@@ -9,7 +9,7 @@
  */
 
 import type { AuthPluginOptions } from '../interfaces/index.ts';
-import { describeValueKind } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
 
 /** RFC 9110 §5.6.2 `token`: what a header name and an authentication scheme are. */
@@ -139,4 +139,42 @@ export function checkStrategyOptions(options: AuthPluginOptions): void {
       );
     }
   });
+}
+
+/**
+ * Requires an object that carries each method the owner calls, checked when the
+ * owner is built rather than at the first call.
+ *
+ * The object is kept as given: its methods are later called on it, and nothing
+ * is copied or bound.
+ *
+ * @param owner - The factory or constructor, named in the refusal
+ * @param label - The option, as the application writes it (`store`, `runtime`)
+ * @param value - The object as given; `undefined` and `null` are refused
+ * @param methods - The names of the methods the owner calls on it
+ * @returns The object, as given
+ * @throws {TypeError} When the value is not an object, or a named method is missing
+ */
+export function requireMethods<T extends object>(
+  owner: string,
+  label: string,
+  value: T | null | undefined,
+  methods: readonly string[],
+): T {
+  // Any object may carry the methods, so the methods decide, not its class.
+  if (
+    value === undefined ||
+    value === null ||
+    (typeof value !== 'object' && typeof value !== 'function')
+  ) {
+    throw new TypeError(
+      `${owner}: '${label}' must be an object; received ${describeValueKind(value)}`,
+    );
+  }
+  const checks = optionChecks(owner);
+  const holder = value as Readonly<Record<string, unknown>>;
+  for (const method of methods) {
+    checks.required.func(`${label}.${method}`, holder[method] as (() => unknown) | undefined);
+  }
+  return value;
 }

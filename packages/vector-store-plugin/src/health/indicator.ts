@@ -40,14 +40,15 @@ export function createVectorStoreIndicator(
 ): HealthIndicatorFn {
   const isHealthy = adapter.isHealthy;
   const timing = resolveProbeTiming(runtime);
-  let expireProbe: (() => void) | undefined;
+  // One entry per started probe: probes overlap when the runtime does not share
+  // them, so each cache timer must settle its own.
+  const starting: { expire?: () => void }[] = [];
   const reportedProbe = (): Promise<boolean | undefined> =>
     new Promise((resolve) => {
       let settled = false;
       const finish = (value: boolean | undefined, report: () => void): void => {
         if (settled) return;
         settled = true;
-        expireProbe = undefined;
         timing.clearTimer(timer);
         report();
         resolve(value);
@@ -56,7 +57,8 @@ export function createVectorStoreIndicator(
         finish(false, () =>
           reporter?.report(new Error(`did not answer within ${PROBE_TIMEOUT_MS} ms`)),
         );
-      expireProbe = expire;
+      const started = starting.shift();
+      if (started !== undefined) started.expire = expire;
       const timer = timing.setTimer(expire, PROBE_TIMEOUT_MS);
       Promise.resolve()
         .then(() => isHealthy!.call(adapter))
@@ -86,11 +88,14 @@ export function createVectorStoreIndicator(
           ...timing,
           // The cache arms its timer first. It must settle this wrapper too,
           // so a driver response between the two timer callbacks stays late.
-          setTimer: (callback, ms) =>
-            timing.setTimer(() => {
-              expireProbe?.();
+          setTimer: (callback, ms) => {
+            const started: { expire?: () => void } = {};
+            starting.push(started);
+            return timing.setTimer(() => {
+              started.expire?.();
               callback();
-            }, ms),
+            }, ms);
+          },
         });
   const closedResult = (): HealthCheckResult => ({
     status: 'down',

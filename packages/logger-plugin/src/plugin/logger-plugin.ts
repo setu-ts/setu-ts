@@ -78,7 +78,8 @@ export interface LoggerPluginOptions {
   readonly excludePaths?: readonly PathPattern[];
   /**
    * Inject a pre-loaded Pino factory for the pino transport, bypassing
-   * the `import('pino')` path. Useful for tests.
+   * the `import('pino')` path. Useful for tests. The factory also decides
+   * where lines go.
    *
    * @since 0.1.0
    */

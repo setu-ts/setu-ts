@@ -427,4 +427,169 @@ describe('createQuota', () => {
     for (const window of [0, -1, 0.5, NaN, Infinity, 2 ** 53])
       expect(() => createQuota({ ...options, window })).toThrow(TypeError);
   });
+
+  describe('store and runtime method checks', () => {
+    /** A complete store double; each case removes one method or replaces the whole value. */
+    const completeStore = (): Record<string, unknown> => ({
+      read: (): Promise<number> => Promise.resolve(0),
+      reserve: (): Promise<{ admitted: boolean; used: number }> =>
+        Promise.resolve({ admitted: true, used: 0 }),
+      adjust: (): Promise<void> => Promise.resolve(),
+    });
+
+    /** A complete runtime double; each case removes one method or replaces the whole value. */
+    const completeRuntime = (): Record<string, unknown> => ({
+      now: (): number => Date.UTC(2026, 0, 31),
+      hrtime: (): number => 0,
+      uuid: (): string => 'r-1',
+    });
+
+    it.each(['read', 'reserve', 'adjust'])(
+      'refuses a store whose %s is missing, when the quota is built',
+      (method) => {
+        const { options } = setup();
+        const store = completeStore();
+        delete store[method];
+        let caught: unknown;
+        try {
+          createQuota({ ...options, store: store as unknown as IQuotaStore });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, method).toBeInstanceOf(TypeError);
+        expect((caught as Error).message, method).toBe(
+          `createQuota: 'store.${method}' must be a function; received undefined. Supply a callback.`,
+        );
+      },
+    );
+
+    it.each(['now', 'hrtime', 'uuid'])(
+      'refuses a runtime whose %s is missing, when the quota is built',
+      (method) => {
+        const { options } = setup();
+        const runtime = completeRuntime();
+        delete runtime[method];
+        let caught: unknown;
+        try {
+          createQuota({ ...options, runtime: runtime as never });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, method).toBeInstanceOf(TypeError);
+        expect((caught as Error).message, method).toBe(
+          `createQuota: 'runtime.${method}' must be a function; received undefined. Supply a callback.`,
+        );
+      },
+    );
+
+    it.each([
+      ['null', null],
+      ['a list', [() => Promise.resolve(0)]],
+      ['text', 'ledger'],
+      ['a promise', Promise.resolve(completeStore())],
+    ])('refuses a store that is %s', (_label, store) => {
+      const { options } = setup();
+      let caught: unknown;
+      try {
+        createQuota({ ...options, store } as never);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, _label).toBeInstanceOf(TypeError);
+      expect((caught as Error).message, _label).toMatch(/'store(\.\w+)?' must be/);
+    });
+
+    it('refuses an empty store by naming the first method it lacks', () => {
+      const { options } = setup();
+      let caught: unknown;
+      try {
+        createQuota({ ...options, store: {} as IQuotaStore });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toMatch(
+        /'store\.[a-z]+' must be a function; received undefined/,
+      );
+    });
+
+    it.each([
+      ['null', null],
+      ['a list', [() => 0]],
+      ['text', 'runtime'],
+      ['a promise', Promise.resolve(completeRuntime())],
+    ])('refuses a runtime that is %s', (_label, runtime) => {
+      const { options } = setup();
+      let caught: unknown;
+      try {
+        createQuota({ ...options, runtime } as never);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, _label).toBeInstanceOf(TypeError);
+      expect((caught as Error).message, _label).toMatch(/'runtime(\.\w+)?' must be/);
+    });
+
+    it('refuses an empty runtime by naming the first method it lacks', () => {
+      const { options } = setup();
+      let caught: unknown;
+      try {
+        createQuota({ ...options, runtime: {} as never });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(TypeError);
+      expect((caught as Error).message).toMatch(
+        /'runtime\.[a-z]+' must be a function; received undefined/,
+      );
+    });
+
+    it('accepts any object that carries the methods', () => {
+      const { options } = setup();
+      const store = Object.assign(new Map(), completeStore()) as unknown as IQuotaStore;
+      const runtime = Object.assign(() => 0, completeRuntime());
+      expect(() => createQuota({ ...options, store, runtime: runtime as never })).not.toThrow();
+    });
+
+    it('drives reserve, settlement and usage through a store built by a class whose methods use this', async () => {
+      const runtime = createFakeRuntime(Date.UTC(2026, 0, 31, 23, 59, 59, 999));
+
+      class Ledger {
+        readonly usedByKey = new Map<string, number>();
+
+        read(key: string): Promise<number> {
+          return Promise.resolve(this.usedByKey.get(key) ?? 0);
+        }
+
+        reserve(
+          key: string,
+          _windowId: string,
+          amount: number,
+        ): Promise<{ admitted: boolean; used: number }> {
+          const used = (this.usedByKey.get(key) ?? 0) + amount;
+          this.usedByKey.set(key, used);
+          return Promise.resolve({ admitted: true, used });
+        }
+
+        adjust(key: string, _windowId: string, delta: number): Promise<void> {
+          const used = Math.max(0, (this.usedByKey.get(key) ?? 0) + delta);
+          this.usedByKey.set(key, used);
+          return Promise.resolve();
+        }
+      }
+
+      const store = new Ledger();
+      const quota = createQuota({ name: 'ledger', store, limit: 10, window: 'utc-day', runtime });
+      const receipt = await quota.reserve('tenant', 4);
+      await quota.settle(receipt, 6);
+      expect(await quota.usage('tenant')).toEqual({
+        used: 6,
+        limit: 10,
+        remaining: 4,
+        windowEndsAt: Date.UTC(2026, 1, 1),
+      });
+      // The methods ran on the instance itself: `this` saw the amounts.
+      expect(store.usedByKey.get('ledger:tenant')).toBe(6);
+    });
+  });
 });

@@ -118,6 +118,7 @@ async function registerIndicator(adapter: IDatabaseAdapter): Promise<{
       },
     },
     runtime: {
+      platform: () => 'node',
       hrtime: () => 0,
       setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
       clearTimeout: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),

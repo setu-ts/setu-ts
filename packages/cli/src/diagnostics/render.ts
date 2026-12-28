@@ -226,6 +226,7 @@ function lines(finding: Finding): readonly string[] {
         '  Restore a regular, readable file under 1 MiB; `setu sync` will not rewrite its barrel until then.',
       ];
     case 'config-unreadable':
+      if ('timedOut' in f) return [`Cannot read ${escapeName(f.path)}: ${f.reason}.`];
       return [
         `Cannot read ${escapeName(f.path)}: ${f.reason}, so its wiring cannot be checked.`,
         '  Restore a regular, readable setu.config.ts under 1 MiB.',
@@ -280,6 +281,7 @@ function lines(finding: Finding): readonly string[] {
         '  A page writes through its action and reads through its loader; `/api` routes are for callers outside the app. If this page calls an API it also publishes on purpose, silence setu.W007 in .setu-ts/check.json.',
       ];
     case 'page-unreadable':
+      if (f.reason !== undefined) return [`Cannot read ${escapeName(f.path)}: ${f.reason}.`];
       return [
         `Cannot read the imports of ${escapeName(f.path)}, so whether it imports kernel code by value cannot be checked.`,
         '  It is over 1 MiB, cannot be parsed or read, sits past 32 directory levels or 4096 directories, is reached through a symlink leaving app/, or app/ itself resolves outside the project (or the real path of the project cannot be resolved); the named file may be a shared module that is past the 512th, placed outside src/shared/ by a symlink, or under a src/shared/ that resolves outside the project. Fix that, or silence this finding in .setu-ts/check.json.',
@@ -365,6 +367,18 @@ function unresolvedImportRemedy(path: string): string {
   if (/^src\/modules\/[^/]+\/index\.ts$/.test(path))
     return "Run `setu sync` to rewrite it from the files present if it starts with setu's CLI-owned marker line, or point it at a file inside src/; sync leaves it as it is while a path it depends on cannot be read, and the setu.E013 or setu.E004 printed with it names that path.";
   return 'Run `setu sync` to rewrite it from the files present, or point it at a file inside src/; sync leaves it as it is while a path it depends on cannot be read, and the setu.E013 or setu.E004 printed with it names that path.';
+}
+
+/** Reports incomplete parse results when a command needs its diagnosis. */
+export function refuseParseTimeout(
+  diagnosis: ProjectDiagnosis,
+  error: (line: string) => void,
+): boolean {
+  const timedOut = diagnosis.findings.filter(
+    (finding) => finding.kind === 'config-unreadable' && 'timedOut' in finding,
+  );
+  for (const finding of timedOut) for (const line of lines(finding)) error(line);
+  return timedOut.length > 0;
 }
 
 /** Renders the generator's pre-write reports or its planned-barrel/module notices. */

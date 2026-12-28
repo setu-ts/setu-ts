@@ -23,7 +23,7 @@ import {
   CAPABILITIES,
   createCachedProbe,
   createCapabilityToken,
-  isPromiseLike,
+  guardLogger,
   PLUGIN_PRIORITY,
   resolveProbeTiming,
 } from '@setu-ts/common';
@@ -449,9 +449,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
         probe: () => service.isHealthy(),
         ttlMs: PROBE_TTL_MS,
         timeoutMs: PROBE_TIMEOUT_MS,
-        hrtime: () => ctx.runtime.hrtime(),
-        setTimer: (fn, ms) => ctx.runtime.setTimeout(fn, ms),
-        clearTimer: (handle) => ctx.runtime.clearTimeout(handle),
+        ...resolveProbeTiming(ctx.runtime),
       });
 
       // M95b §3.5: the adapter's OWN liveness probe, cached and bounded like
@@ -467,9 +465,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
         fallback: undefined,
         ttlMs: PROBE_TTL_MS,
         timeoutMs: PROBE_TIMEOUT_MS,
-        hrtime: () => ctx.runtime.hrtime(),
-        setTimer: (fn, ms) => ctx.runtime.setTimeout(fn, ms),
-        clearTimer: (handle) => ctx.runtime.clearTimeout(handle),
+        ...resolveProbeTiming(ctx.runtime),
       });
 
       // M101a review fix: a saturated pool reads `up` only while queries are
@@ -755,23 +751,7 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
  * @since 0.14.1
  */
 export function resolveLogger(services: IServiceRegistry): ConstructionLogger | undefined {
-  if (services.has('logger')) {
-    const logger = services.get<Record<string, unknown>>('logger');
-    const write = (level: 'warn' | 'debug', msg: string, meta?: Record<string, unknown>): void => {
-      try {
-        if (typeof logger?.[level] !== 'function') return;
-        // Called as a member, so `this` is the logger and its private fields
-        // resolve.
-        const result = (logger as unknown as ILogger)[level](msg, meta) as unknown;
-        if (isPromiseLike(result)) Promise.resolve(result).catch(() => {});
-      } catch {
-        // The logger is what failed, so there is nowhere left to report it.
-      }
-    };
-    return {
-      warn: (msg, meta) => write('warn', msg, meta),
-      debug: (msg, meta) => write('debug', msg, meta),
-    };
-  }
-  return undefined;
+  return services.has(CAPABILITIES.LOGGER)
+    ? guardLogger(services.get<ILogger>(CAPABILITIES.LOGGER))
+    : undefined;
 }

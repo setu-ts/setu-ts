@@ -10,16 +10,17 @@
  * silences every warning ID these calls can raise with `logOverride`, and
  * refuses a file Babel cannot parse before esbuild sees it.
  *
- * What this does not bound: esbuild errors have no ID and cannot be silenced;
- * output inflation inside esbuild (constant-folded enums are the known case);
- * and Babel's own backtracking on deeply ambiguous TypeScript. These are a known
- * limit, not a guarantee.
+ * Babel's time limit applies before a source reaches esbuild. Esbuild errors
+ * have no ID and cannot be silenced, and its output can still inflate, for
+ * example when it folds constant enums.
  *
  * @module
  */
 
 import {
   CONFIG_PARSER_OPTIONS,
+  ConfigParseTimeoutError,
+  type ConfigParseTimeoutReason,
   CONFIG_PARSER_PLUGINS,
   loadConfigParser,
 } from '../diagnostics/config-ast.ts';
@@ -104,10 +105,9 @@ const SCRIPT_PATH = /\.(?:js|cjs|jsx)$/;
  * Whether Babel parses one source without an error.
  *
  * This is the guard the callers run before esbuild sees a file: it refuses a
- * file Babel cannot parse and does nothing else. It does not bound esbuild's
- * own work — errors have no ID and cannot be silenced, output can inflate
- * inside esbuild (constant-folded enums), and Babel itself can backtrack on
- * deeply ambiguous TypeScript. Those are a known limit.
+ * file Babel cannot parse within the shared time limit. It does not bound
+ * esbuild's own work: errors have no ID and cannot be silenced, and output can
+ * inflate inside esbuild (constant-folded enums).
  *
  * It uses the parser options `setu check` already approved, plus `jsx` for a
  * `.tsx`/`.jsx` path only: a `.ts` file must not get `jsx`, or the type
@@ -121,12 +121,14 @@ const SCRIPT_PATH = /\.(?:js|cjs|jsx)$/;
  * @param path - The source's path, which selects the `jsx` plugin and source type
  * @param source - The source text
  * @param loader - Internal test seam; the default loads `@babel/parser` from the CLI
+ * @param onTimeout - Reports a timed-out file when the caller needs the reason
  * @returns True when the parse completes without throwing
  */
 export async function parsesCleanly(
   path: string,
   source: string,
   loader?: ConfigParserLoader,
+  onTimeout?: (path: string, reason: ConfigParseTimeoutReason) => void,
 ): Promise<boolean> {
   const parser = await loadConfigParser(loader);
   const plugins: NonNullable<ParserOptions['plugins']> = [
@@ -141,7 +143,8 @@ export async function parsesCleanly(
   try {
     parser.parse(source, { ...CONFIG_PARSER_OPTIONS, sourceType, plugins });
     return true;
-  } catch {
+  } catch (error) {
+    if (error instanceof ConfigParseTimeoutError) onTimeout?.(path, error.reason);
     return false;
   }
 }

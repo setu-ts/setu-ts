@@ -77,9 +77,8 @@ export function verificationsRepository(
  * and after a record write refused for pool saturation
  * (`DatabaseUnavailableError` with `reason: 'pool-saturated'`), which
  * pg-pool raises before the write is sent. Any other failed record
- * write may have been applied — a `DatabaseTimeoutError`, or an `'unreachable'`
- * refusal from a connection reset after the write was sent — and a lookup
- * cannot tell, so its files stay. The cost of that rule is a few unlisted
+ * write may have been applied, for example a `DatabaseTimeoutError` after a
+ * lost connection, and a lookup cannot tell, so its files stay. The cost of that rule is a few unlisted
  * files after such a failure, never a record naming files that are gone.
  */
 export async function createVerification(

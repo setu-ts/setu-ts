@@ -13,6 +13,10 @@ function documentedInterface(markdown: string, name: string): string {
   return fence[1];
 }
 
+/** The generated Node entry's own bound on its last log lines, which two guides show in full. */
+const GENERATED_FLUSH_WAIT =
+  /^ {4}new Promise<void>\(\(resolve\) => setTimeout\(resolve, 2_000\)\),$/;
+
 describe('curated guide source-derived contracts', () => {
   it('documents IRequest exactly, including readonly and mutable members', async () => {
     const source = await readFile('packages/common/src/http.ts', 'utf8');
@@ -98,7 +102,7 @@ describe('curated guide source-derived contracts', () => {
         const code = line.replace(/\/\/.*$/, '');
         if (
           /\b(?:process\.env|Deno\.|Bun\.|Date\.now\()/.test(code) ||
-          /new Promise[^\n]*\bsetTimeout\(/.test(code)
+          (/new Promise[^\n]*\bsetTimeout\(/.test(code) && !GENERATED_FLUSH_WAIT.test(code))
         ) {
           findings.push(`${guide}:${index + 1}:${line.trim()}`);
         }

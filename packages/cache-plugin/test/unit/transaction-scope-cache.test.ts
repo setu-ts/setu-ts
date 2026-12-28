@@ -172,6 +172,7 @@ function createFakeContext(): {
       register: (): void => {},
     },
     runtime: {
+      platform: () => 'node',
       env: {},
       hrtime: (): number => performance.now(),
       now: (): number => wall,

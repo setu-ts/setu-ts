@@ -37,6 +37,7 @@ import {
   resolveResponseStatus,
   ResponseSchemaError,
   serializeError,
+  guardLogger,
 } from '@setu-ts/common';
 
 import { HttpError } from '../errors/http-error.ts';
@@ -397,7 +398,7 @@ function logError(ctx: IRequestContext, error: HttpError, statusCode: number): v
     }
     return;
   }
-  const logger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
+  const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
   // Serialize the cause (X2-5): a raw `Error` in log metadata renders as `{}`
   // under `JSON.stringify` because `message`/`stack` are non-enumerable.
   logger[statusCode < 500 ? 'warn' : 'error'](message, {

@@ -61,7 +61,9 @@ describe('valued option dispatch', () => {
       }),
     ).toBe(0);
     expect(called).toBe(true);
-    expect(err.lines).toEqual([]);
+    expect(err.lines).toEqual([
+      'Cannot read the envFilePath declaration from /work/setu.config.ts; no dotenv file was loaded.',
+    ]);
   });
   it.each([
     ['template', ['new', 'app', '--template']],

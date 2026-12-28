@@ -11,12 +11,16 @@
 import type { ICliFileSystem } from '../utils/file-writer.ts';
 import { joinPath } from '../utils/file-writer.ts';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
-import { loadConfigParser, parseConfigAst } from '../diagnostics/config-ast.ts';
+import {
+  ConfigParseTimeoutError,
+  loadConfigParser,
+  parseConfigAst,
+} from '../diagnostics/config-ast.ts';
 import { composedElsewhere } from '../diagnostics/wiring.ts';
 import { lexImportSpecifiers } from '../utils/import-specifiers.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { omittedCapabilities, readAdoptedConfig } from './adopt-config.ts';
-import type { WorkspaceManifest, WorkspaceMember } from './manifest.ts';
+import { type WorkspaceManifest, type WorkspaceMember } from './manifest.ts';
 import { missingModuleCalls } from './rewire.ts';
 import { brokerSpec } from './transport.ts';
 
@@ -36,16 +40,17 @@ export interface MemberUnwiredFinding {
 const TRANSPORT_IMPORT = /(?:^|\/)src\/transport(?:\/index(?:\.[cm]?[jt]s)?)?$/;
 
 /**
- * Checks one member. A configuration the readers cannot classify, one that
- * delegates `createApp`, and one that composes no application answer nothing:
- * the lines could not be shown to be missing.
+ * Checks one member. A timeout reports an unreadable config. A config the
+ * wiring analysis cannot classify, one that delegates `createApp`, and one
+ * that composes no application leave the proposed lines unconfirmed.
  *
  * @param fs - The CLI's filesystem
  * @param dir - The member directory (absolute)
  * @param root - The workspace root (absolute)
  * @param manifest - The workspace manifest
  * @param member - The manifest's entry for the member
- * @returns The finding, or `undefined` when there is nothing to add
+ * @returns The finding, or `undefined` when no missing line can be confirmed
+ * @throws {ConfigParseTimeoutError} When the member config cannot be parsed in time
  */
 export async function findUnwiredMember(
   fs: ICliFileSystem,
@@ -57,6 +62,8 @@ export async function findUnwiredMember(
   const read = await readBarrel(fs, dir, joinPath(dir, 'setu.config.ts'));
   if (read.kind !== 'source') return undefined;
   const ast = await parseConfigAst(read.source);
+  if (ast.undecidable?.timeout !== undefined)
+    throw new ConfigParseTimeoutError(ast.undecidable.timeout, 'setu.config.ts');
   if (ast.undecidable !== undefined || composedElsewhere(ast) !== undefined) return undefined;
   if (!ast.calls.has('createApplication') && ast.starterCalls.length === 0) return undefined;
   const imports = lexImportSpecifiers(read.source);
@@ -71,7 +78,7 @@ export async function findUnwiredMember(
   const parser = await loadConfigParser();
   const omitted = omittedCapabilities(
     parser,
-    readAdoptedConfig(parser, read.source),
+    readAdoptedConfig(parser, read.source, 'setu.config.ts'),
     await detectPlugins(fs, dir),
     brokerSpec(manifest.broker, manifest.redisClient),
     manifest.brokerUrl,

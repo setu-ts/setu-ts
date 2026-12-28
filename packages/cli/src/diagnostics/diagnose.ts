@@ -45,7 +45,13 @@ import {
 import { renderModuleBarrel } from '../schematics/module-barrel.ts';
 import { exportsSymbol } from '../seams/seam-spec.ts';
 import { deriveNames } from '../utils/names.ts';
-import { createConfigParseBudget, parseConfigAst, type ConfigParseBudget } from './config-ast.ts';
+import {
+  ConfigParseTimeoutError,
+  createConfigParseBudget,
+  parseConfigAst,
+  type ConfigParseBudget,
+  type ConfigParseTimeoutReason,
+} from './config-ast.ts';
 import {
   findMissingModuleRegistrar,
   findRetiredRegistrations,
@@ -173,6 +179,12 @@ export type Finding =
       readonly path: string;
       readonly reason: UnreadableReason;
     }
+  | {
+      readonly kind: 'config-unreadable';
+      readonly path: string;
+      readonly reason: ConfigParseTimeoutReason;
+      readonly timedOut: true;
+    }
   | { readonly kind: 'check-config-invalid'; readonly path: string; readonly entry: string }
   | { readonly kind: 'mixed-layout'; readonly files: readonly string[] }
   | { readonly kind: 'unresolved-import'; readonly path: string; readonly specifier: string }
@@ -185,7 +197,11 @@ export type Finding =
       /** For a module under `src/shared/`: the page whose import reached it. */
       readonly via?: string;
     }
-  | { readonly kind: 'page-unreadable'; readonly path: string }
+  | {
+      readonly kind: 'page-unreadable';
+      readonly path: string;
+      readonly reason?: ConfigParseTimeoutReason;
+    }
   | {
       readonly kind: 'page-fetches-own-api';
       readonly path: string;
@@ -313,6 +329,14 @@ export async function diagnoseProject(
   shareImportOrigins(scanFs);
   const parseBudget = options?.parseBudget ?? createConfigParseBudget();
   const configAst = await parseConfigAst(config, parseBudget);
+  const configTimeout = configAst.undecidable?.timeout;
+  const timeouts = new Map<string, ConfigParseTimeoutReason>();
+  if (configTimeout !== undefined) timeouts.set('setu.config.ts', configTimeout);
+  const recordTimeout = (cause: unknown): readonly [] => {
+    if (!(cause instanceof ConfigParseTimeoutError) || cause.path === undefined) throw cause;
+    if (!timeouts.has(cause.path)) timeouts.set(cause.path, cause.reason);
+    return [];
+  };
   const mode = generatorMode(installed);
   const modules = await scanModules(fs, dir, mode);
   // Generate/add keep the placement view without index-less candidates: a module with no index
@@ -341,13 +365,26 @@ export async function diagnoseProject(
   // scan refuses rather than alias them; the diagnosis reports it as E016 and
   // carries an empty scan, so generate and sync refuse instead of writing a
   // barrel that would drop a file.
+  const emptyScan: ArtifactScanAll = {
+    artifacts: {},
+    skipped: [],
+    adopted: [],
+    manual: [],
+    unreadable: [],
+  };
+  let wiringReadable = configTimeout === undefined;
   const guarded = async (read: () => Promise<ArtifactScanAll>): Promise<ArtifactScanAll> => {
+    if (!wiringReadable) return emptyScan;
     try {
       return await read();
     } catch (cause) {
-      if (!(cause instanceof DuplicateArtifactNameError)) throw cause;
-      duplicates.push({ kind: 'duplicate-name', family: cause.family, paths: cause.paths });
-      return { artifacts: {}, skipped: [], adopted: [], manual: [], unreadable: [] };
+      if (cause instanceof DuplicateArtifactNameError)
+        duplicates.push({ kind: 'duplicate-name', family: cause.family, paths: cause.paths });
+      else {
+        recordTimeout(cause);
+        wiringReadable = false;
+      }
+      return emptyScan;
     }
   };
   const scan = await guarded(() =>
@@ -405,7 +442,8 @@ export async function diagnoseProject(
   addScan(scan);
   const legacy = await readLegacyHttpFiles(fs, dir);
   if (legacy.length > 0) findings.push({ kind: 'legacy-layout', files: legacy });
-  if (legacyRegistrarNotice(config).length > 0) findings.push({ kind: 'legacy-registrar' });
+  if (configTimeout === undefined && legacyRegistrarNotice(config).length > 0)
+    findings.push({ kind: 'legacy-registrar' });
   // Without the widened candidate rule, a same-named controller with no index was reported to
   // generate as a missing registrar. Preserve that pre-write report, in its
   // original position, without leaking the new check-only index.ts finding.
@@ -446,7 +484,9 @@ export async function diagnoseProject(
       finding.kind === 'artifact-unreadable' ? [finding.path] : [],
     ),
   );
-  const barrelFindings: Finding[] = [...(await diagnoseBarrels(fs, dir, specs, scan.artifacts))];
+  const barrelFindings: Finding[] = wiringReadable
+    ? [...(await diagnoseBarrels(fs, dir, specs, scan.artifacts))]
+    : [];
   const presentBarrels = new Set<string>();
   let hasSeams = false;
   for (const path of new Set([
@@ -464,7 +504,7 @@ export async function diagnoseProject(
   }
   const generateWiring: Finding[] = [];
   for (const [barrel, site] of wiringSites(installed, true, messagingSeam)) {
-    if (config === '') continue;
+    if (config === '' || configTimeout !== undefined) continue;
     const finding = wiringFinding(config, configAst, barrel, site.symbols, site.site);
     if (finding !== undefined) generateWiring.push(finding);
   }
@@ -472,13 +512,18 @@ export async function diagnoseProject(
   for (const [barrel, site] of wiringSites(installed, false, messagingSeam)) {
     if (!presentBarrels.has(barrel)) continue;
     wiredBarrels.push(barrel);
-    if (config === '') continue;
+    if (config === '' || configTimeout !== undefined) continue;
     const finding = wiringFinding(config, configAst, barrel, site.symbols, site.site);
     if (finding !== undefined) findings.push(finding);
   }
   // A class-based module index registers the module's function controllers,
   // so a class-based config needs registerModules beside MODULES.
-  if (mode === 'class-based' && config !== '' && presentBarrels.has('src/modules/index.ts')) {
+  if (
+    mode === 'class-based' &&
+    configTimeout === undefined &&
+    config !== '' &&
+    presentBarrels.has('src/modules/index.ts')
+  ) {
     const finding = wiringFinding(
       config,
       configAst,
@@ -499,7 +544,7 @@ export async function diagnoseProject(
     const symbol = moduleSymbol(module, mode);
     if (activation.kind !== 'source' || !moduleActive(activation.source, symbol, mode))
       findings.push({ kind: 'module-inactive', module, symbol, mode });
-    else if (config !== '' && options?.module === module) {
+    else if (wiringReadable && config !== '' && options?.module === module) {
       // A class-based config needs both: MODULES for the class controllers and
       // registerModules for each module's function controllers.
       const required: readonly (readonly [symbol: string, site: string])[] =
@@ -519,7 +564,14 @@ export async function diagnoseProject(
     // One push per finding: a crafted module can declare more unlisted classes
     // than one call's argument list can carry.
     if (mode === 'class-based')
-      for (const finding of await moduleDeclarationFindings(fs, dir, module, parseBudget))
+      for (const finding of await moduleDeclarationFindings(
+        fs,
+        dir,
+        module,
+        parseBudget,
+        undefined,
+        recordTimeout,
+      ).catch(recordTimeout))
         findings.push(finding);
     const internal = await guarded(() =>
       scanModuleArtifacts(scanFs, dir, module, mode, moduleScanOptions),
@@ -533,6 +585,7 @@ export async function diagnoseProject(
         generateFindings.push({ kind: 'artifact-unreadable', ...issue });
       }
     }
+    if (!wiringReadable) continue;
     moduleArtifacts.set(module, internal.artifacts);
     const moduleDir = `src/modules/${module}`;
     // A class-based index lists only the module's function controllers; its
@@ -622,7 +675,7 @@ export async function diagnoseProject(
       unreadableIssues.some(({ path }) => path.startsWith(`${finding.path}/`))
     )
       findings[index] = { ...finding, held: true };
-  for (const spec of specs) {
+  for (const spec of wiringReadable ? specs : []) {
     if (held.has(spec.barrel)) continue;
     if (presentBarrels.has(spec.barrel) || (scan.artifacts[spec.schematic]?.length ?? 0) > 0)
       managed.set(spec.barrel, { expected: spec.renderBarrel(scan.artifacts), force: false });
@@ -632,6 +685,7 @@ export async function diagnoseProject(
   // the shared hold rule: a path under the module that cannot be read holds
   // its index back, since the rewrite could drop a registrar it hides.
   for (const [module, artifacts] of moduleArtifacts) {
+    if (!wiringReadable) break;
     const path = `src/modules/${module}/index.ts`;
     if ((await planBarrel(fs, dir, barrelInput, path)).kind !== 'rewrite-index') continue;
     const read = await readBarrel(fs, dir, joinPath(dir, path));
@@ -655,7 +709,7 @@ export async function diagnoseProject(
       force: !exportsSymbol(read.source, registerModuleSymbol(deriveNames(module))),
     });
   }
-  if (mode === 'functional')
+  if (wiringReadable && mode === 'functional')
     for (const skipped of modules.skipped) {
       if (skipped.kind !== 'missing-export') continue;
       const path = `src/modules/${skipped.name}/index.ts`;
@@ -668,6 +722,7 @@ export async function diagnoseProject(
       // the rewrite and this module is in no other scan's report. The refusal
       // is pushed before the hold is decided, so the shared rule sees it.
       for (const issue of internal.unreadable) pushUnreadable(issue);
+      if (!wiringReadable) break;
       if ((await planBarrel(fs, dir, barrelInput, path)).kind !== 'rewrite-index') continue;
       managed.set(path, {
         expected: renderModuleIndex(mode, deriveNames(skipped.name), internal.artifacts),
@@ -678,11 +733,16 @@ export async function diagnoseProject(
   // are the modules `setu sync` would keep — the admitted ones plus the
   // functional indexes it restores — and a hold leaves it out of the plan, so
   // `setu sync` leaves the file byte-for-byte unchanged.
-  const aggregatePlan = await planBarrel(fs, dir, barrelInput, AGGREGATE_MODULE_BARREL, {
-    planned: new Set(managed.keys()),
-    parseBudget,
-  });
-  if (aggregatePlan.kind === 'rewrite-aggregate')
+  const aggregatePlan = wiringReadable
+    ? await planBarrel(fs, dir, barrelInput, AGGREGATE_MODULE_BARREL, {
+        planned: new Set(managed.keys()),
+        parseBudget,
+      }).catch((cause: unknown) => {
+        recordTimeout(cause);
+      })
+    : undefined;
+
+  if (aggregatePlan?.kind === 'rewrite-aggregate')
     managed.set('src/modules/index.ts', {
       expected:
         mode === 'class-based'
@@ -690,7 +750,7 @@ export async function diagnoseProject(
           : renderFunctionalModuleBarrel(aggregatePlan.modules),
       force: false,
     });
-  if (aggregatePlan.kind === 'hold')
+  if (aggregatePlan?.kind === 'hold')
     for (const reason of aggregatePlan.reasons)
       if (reason.path === AGGREGATE_MODULE_BARREL && isBarrelReadReason(reason.cause)) {
         // The hold is against the barrel's own bytes — the read or parse the
@@ -714,7 +774,11 @@ export async function diagnoseProject(
     // rewrite loses even when the file also has set drift.
     const comparison =
       read.kind === 'source'
-        ? await compareManagedFiles(read.source, expected, parseBudget)
+        ? await compareManagedFiles(read.source, expected, parseBudget, barrel).catch(
+            (cause: unknown) => {
+              recordTimeout(cause);
+            },
+          )
         : undefined;
     if (comparison !== undefined) {
       const losses = rewriteLosses(comparison);
@@ -772,8 +836,8 @@ export async function diagnoseProject(
     unlistedModules,
     listSeamSpecs().map((spec) => spec.suffix),
     parseBudget,
-    configRead.kind === 'unreadable' ? undefined : config,
-  ))
+    configRead.kind === 'unreadable' || configTimeout !== undefined ? undefined : config,
+  ).catch(recordTimeout))
     findings.push(finding);
   if (diagnosticLayout === 'mixed') {
     const mixed: Finding = { kind: 'mixed-layout', files: await flatArtifactFiles(fs, dir) };
@@ -786,20 +850,31 @@ export async function diagnoseProject(
   for (const finding of await unresolvedImports(fs, dir, modules.names, mode, config))
     findings.push(finding);
   // M130 §3.7: a page may import kernel types and token modules only.
-  const pages = await scanPageImports(fs, dir);
+  const pageTimeouts = new Map<string, ConfigParseTimeoutReason>();
+  const pages = await scanPageImports(
+    fs,
+    dir,
+    (path, reason) => void pageTimeouts.set(path, reason),
+  );
   for (const violation of pages.violations)
     findings.push({ kind: 'page-kernel-value-import', ...violation });
-  for (const path of pages.unreadable) findings.push({ kind: 'page-unreadable', path });
+  for (const path of pages.unreadable) {
+    const reason = pageTimeouts.get(path);
+    findings.push({ kind: 'page-unreadable', path, ...(reason === undefined ? {} : { reason }) });
+  }
   // M142 §3.12: a page writes through its action, not through the app's own /api.
   for (const call of pages.fetches) findings.push({ kind: 'page-fetches-own-api', ...call });
-  for (const path of await findUnlistedRouteFiles(fs, dir, parseBudget))
+  for (const path of await findUnlistedRouteFiles(fs, dir, parseBudget).catch(recordTimeout))
     findings.push({ kind: 'route-file-unlisted', path });
+  for (const [path, reason] of timeouts)
+    if (!pageTimeouts.has(path))
+      findings.push({ kind: 'config-unreadable', path, reason, timedOut: true });
   const elsewhere = composedElsewhere(configAst);
   if (configRead.kind === 'source') {
     for (const finding of duplicatePluginFindings(configAst)) findings.push(finding);
     for (const finding of unregisteredPluginFindings(configAst, installed)) findings.push(finding);
   }
-  const starter = composingStarter(config);
+  const starter = configTimeout === undefined ? composingStarter(config) : undefined;
   if (elsewhere !== undefined) {
     // What this file registers itself, and what a starter used here registers, an
     // optional arm when a call of the starter itself sets it or hides it. The rest

@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { optionChecks } from '@setu-ts/common';
+import { optionChecks, guardLogger } from '@setu-ts/common';
 import type { ILogger, IRequestContext, MiddlewareFunction, NextFunction } from '@setu-ts/common';
 import {
   CAPABILITIES,
@@ -115,11 +115,12 @@ export function sessionMiddleware(
       await service.revokeSuperseded(session).catch((fault: unknown) => {
         if (!ctx.services.has(CAPABILITIES.LOGGER)) return;
         try {
-          ctx.services
-            .get<ILogger>(CAPABILITIES.LOGGER)
-            .warn('Session revocation failed on an errored request', {
+          guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER)).warn(
+            'Session revocation failed on an errored request',
+            {
               error: describeError(fault),
-            });
+            },
+          );
         } catch {
           // The request's own error is rethrown below.
         }

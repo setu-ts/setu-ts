@@ -280,6 +280,7 @@ let lastParsedWiring: CachedParsedWiring | undefined;
  * @param loader - Internal parser-loader seam for tests
  * @param files - Filesystem and project root for following relative imports
  * @returns The wiring path and its per-symbol registration tests
+ * @throws {ConfigParseTimeoutError} When a registration source cannot be parsed in time
  */
 export async function wiringFacts(
   read: ProjectWiring,
@@ -289,7 +290,7 @@ export async function wiringFacts(
   let cached = lastParsedWiring;
   if (cached === undefined || cached.source !== read.source || cached.loader !== loader) {
     const parser = await loadConfigParser(loader);
-    const parsed = parseFile(parser, read.source);
+    const parsed = parseFile(parser, read.source, false, read.path);
     cached = {
       source: read.source,
       loader,

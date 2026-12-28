@@ -12,8 +12,7 @@ reflect.
 Shared types, interfaces, and capability tokens for the Setu-TS framework.
 
 This package is the framework's contract layer: every other package depends on it, and it depends on
-nothing. It contains only interfaces, type aliases, constants, and pure zero-dependency type
-utilities — no runtime behavior beyond those.
+nothing. It contains interfaces, type aliases, constants and small shared helpers.
 
 ## Installation
 
@@ -523,10 +522,12 @@ allowlist for baggage before forwarding it.
 | `isConnectionFault`                   | function  |
 | `isConnectionFaultCode`               | function  |
 | `isErr`                               | function  |
+| `isHiddenPath`                        | function  |
 | `isLexicallyContained`                | function  |
 | `isMissingFileError`                  | function  |
 | `isNone`                              | function  |
 | `isOk`                                | function  |
+| `isPageNavigation`                    | function  |
 | `isPromiseLike`                       | function  |
 | `isScopeType`                         | function  |
 | `isSecretNotFound`                    | function  |
@@ -548,10 +549,12 @@ allowlist for baggage before forwarding it.
 | `negotiateMediaType`                  | function  |
 | `none`                                | function  |
 | `normalizeIp`                         | function  |
+| `guardLogger`                         | function  |
 | `observeCallback`                     | function  |
 | `ok`                                  | function  |
 | `openGivenRedisClient`                | function  |
 | `optionChecks`                        | function  |
+| `pageDataRequestOf`                   | function  |
 | `parseAcceptHeader`                   | function  |
 | `parseBaggage`                        | function  |
 | `parseBatchSubscribeOptions`          | function  |
@@ -561,6 +564,7 @@ allowlist for baggage before forwarding it.
 | `parseEventFrame`                     | function  |
 | `parseFormBody`                       | function  |
 | `parseJsonBody`                       | function  |
+| `parsePagePath`                       | function  |
 | `parsePublishOptions`                 | function  |
 | `parseTraceparentToContext`           | function  |
 | `publicRequestUrl`                    | function  |
@@ -713,6 +717,7 @@ allowlist for baggage before forwarding it.
 | `NO_ACKNOWLEDGEMENT`                  | const     |
 | `ORDERING_KEY_HEADER`                 | const     |
 | `OUTBOX_RECORD_KIND`                  | const     |
+| `PAGE_DATA_REQUEST_STATE_KEY`         | const     |
 | `PER_VISITOR_RESPONSE_STATE_KEY`      | const     |
 | `PLUGIN_PRIORITY`                     | const     |
 | `PRIVATE_NO_STORE`                    | const     |
@@ -1009,6 +1014,7 @@ allowlist for baggage before forwarding it.
 | `OutboxKey`                           | interface |
 | `OutboxRecord`                        | interface |
 | `OutboxStoreStats`                    | interface |
+| `PageDataRequest`                     | interface |
 | `PageResult`                          | interface |
 | `ParsedBatchBounds`                   | interface |
 | `ParsedPublishOptions`                | interface |
@@ -1526,6 +1532,7 @@ builds the "row after this one" comparison for every `CursorValue`, as legs of `
 `nulls` is `'lowest'` or `'highest'`, where the store sorts nulls. A backend translates the clauses
 into its own query language.
 `assertCursorKinds(payload, orderBy, keyColumns, { nullable, missing?, date?, scalar?, exactTime? })`
-throws `InvalidCursorError` for a value the store cannot compare on its field. `mintNextCursor`
-takes a sixth argument, `cursorValue(row, field)`, through which a backend returns an exact time or
-a missing field, as a new object: one the row itself stores is refused.
+throws `InvalidCursorError` for a value the store cannot compare on its field, and a `TypeError`
+when `scalar` answers anything but `true` or `false`. `mintNextCursor` takes a sixth argument,
+`cursorValue(row, field)`, through which a backend returns an exact time or a missing field, as a
+new object: one the row itself stores is refused.

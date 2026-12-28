@@ -10,7 +10,7 @@
  * @module
  */
 
-import { optionChecks } from '@setu-ts/common';
+import { describeValueKind, optionChecks } from '@setu-ts/common';
 import type {
   IAdapterTransaction,
   IDatabaseAdapter,
@@ -29,7 +29,10 @@ import {
   D1TransactionBuffer,
   d1CommitError,
   prepareStatement,
+  readTableColumns,
 } from './d1-data-source.ts';
+
+const TABLE_COLUMNS: unique symbol = Symbol.for('setu.database.table-columns');
 
 /** The primary-key column assumed for an entity with no explicit mapping. */
 const DEFAULT_PRIMARY_KEY = 'id';
@@ -208,6 +211,11 @@ export class D1Adapter implements IDatabaseAdapter {
       );
     }
     this.#db = db;
+    (
+      this as unknown as {
+        [TABLE_COLUMNS]: (entity: string) => Promise<readonly string[]>;
+      }
+    )[TABLE_COLUMNS] = (entity) => readTableColumns(this.#db, this.resolveTarget(entity).table);
   }
 
   /**
@@ -279,9 +287,11 @@ export class D1Adapter implements IDatabaseAdapter {
   // eslint-disable-next-line require-await -- must reject, not throw synchronously
   async beginTransaction(options?: TransactionOptions): Promise<IAdapterTransaction> {
     this.assertReady();
-    if (options?.isolation !== undefined) {
+    const isolation = options?.isolation;
+    if (isolation !== undefined) {
+      const shown = typeof isolation === 'string' ? `'${isolation}'` : describeValueKind(isolation);
       throw new CloudflareUnsupportedError(
-        `D1 does not support '${options.isolation}' transaction isolation. ` +
+        `D1 does not support ${shown} transaction isolation. ` +
           'Its deferred batch transaction has no isolation-level surface.',
       );
     }

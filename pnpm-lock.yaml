@@ -2852,6 +2852,9 @@ importers:
       '@setu-ts/http-security-plugin':
         specifier: workspace:^
         version: link:../http-security-plugin
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../kernel
       '@setu-ts/logger-plugin':
         specifier: workspace:^
         version: link:../logger-plugin

@@ -6,7 +6,8 @@ import {
   FULL_STACK_README_SECTION,
 } from '../../../src/templates/full-stack-app-files.ts';
 import { fullStackModuleFiles } from '../../../src/templates/full-stack-module-files.ts';
-import { cliInvocation } from '../../../src/templates/project-files.ts';
+import { cliInvocation, resolveHost } from '../../../src/templates/project-files.ts';
+import { getTemplate } from '../../../src/templates/registry.ts';
 
 function contentsOf(path: string): string {
   const file = FULL_STACK_APP_FILES.find((candidate) => candidate.path === path);
@@ -136,6 +137,16 @@ describe('full-stack app files', () => {
     );
   });
 
+  it('gives only a Workers project a list of names the platform does not serve', () => {
+    for (const runtime of ['node', 'deno', 'bun', 'cloudflare-workers'] as const) {
+      const file = resolveHost(getTemplate('full-stack')!, runtime).files.find(
+        ({ path }) => path === 'public/.assetsignore',
+      );
+      const rules = file?.contents.split('\n').filter((line) => line && !line.startsWith('#'));
+      expect(rules).toEqual(runtime === 'cloudflare-workers' ? ['.*', '!/.well-known'] : undefined);
+    }
+  });
+
   it('documents who renders a route-middleware refusal', () => {
     const middleware = contentsOf('app/server/require-user.server.ts');
 
@@ -190,5 +201,57 @@ describe('full-stack app files', () => {
       file.path.endsWith('products.controller.ts'),
     )!.contents;
     expect(controller).toContain('For callers outside the app');
+  });
+});
+
+/** The two paragraphs of the port note a standalone project and a member share. */
+const SHARED_HOST_PARAGRAPHS = `
+Both ports answer only on this machine. To open the application from a phone or a container, set
+\`DEV_HOST=0.0.0.0\`, on a network you trust. Reload the page there after an edit: the HMR socket
+stays on this machine. Sign-in and other forms fail there over plain HTTP, because the browser drops
+the \`Secure\` session cookie: add \`cookie: { secure: 'auto' }\` to \`session\` in
+\`setu.config.ts\` to use them. Production reads that file too: behind an HTTPS proxy, set
+\`TRUSTED_PROXIES\` in its environment, or the cookie loses \`Secure\`.
+
+A request for another host name than \`localhost\` or an IP address, such as
+a tunnel's or a Compose service's, is answered with 403 until \`server.allowedHosts\` in
+\`vite.config.ts\` names it.
+`;
+
+describe('full-stack README | development ports', () => {
+  it('gives each server runtime member its own sentence and the shared host paragraphs once', () => {
+    for (const runtime of ['node', 'deno', 'bun'] as const) {
+      const section = FULL_STACK_README_SECTION('setu', runtime, true);
+      expect(section.split(SHARED_HOST_PARAGRAPHS).length - 1, runtime).toBe(1);
+      expect(section, runtime).toContain(
+        'Application and Vite ports come from `setu.workspace.json` through the generated discovery module.',
+      );
+      expect(section, runtime).not.toContain('`PORT` (3000)');
+      // The member's sentence comes first, the shared paragraphs follow it.
+      expect(section.indexOf('Application and Vite ports come from')).toBeLessThan(
+        section.indexOf('Both ports answer only'),
+      );
+    }
+  });
+
+  it('keeps the standalone note: its own paragraph, then the shared host paragraphs, once', () => {
+    for (const runtime of ['node', 'deno', 'bun'] as const) {
+      const section = FULL_STACK_README_SECTION('setu', runtime);
+      expect(section.split(SHARED_HOST_PARAGRAPHS).length - 1, runtime).toBe(1);
+      expect(section, runtime).toContain(
+        '## Development ports\n\n`start:dev` serves the application on `PORT` (3000)',
+      );
+      expect(section, runtime).not.toContain('Application and Vite ports come from');
+      expect(section.indexOf('`start:dev` serves the application on `PORT`')).toBeLessThan(
+        section.indexOf('Both ports answer only'),
+      );
+    }
+  });
+
+  it('gives a Workers project neither the port note nor the shared host paragraphs', () => {
+    const section = FULL_STACK_README_SECTION('npx setu', 'cloudflare-workers');
+    expect(section).not.toContain('## Development ports');
+    expect(section).not.toContain('Both ports answer only');
+    expect(section).not.toContain('Application and Vite ports come from');
   });
 });

@@ -421,7 +421,11 @@ does so at most once a minute per stream:
 - A stream without groups is left alone, so one that only `fanOut` subscriptions read needs
   `maxStreamLength`.
 - Trimming needs `call` on the client; `ioredis` and `fromNodeRedis` have it.
-- Reply inboxes expire an hour after their last use.
+- Reply inboxes expire an hour after their last use, and a stop deletes them. Both need `call` on
+  the client.
+- A Redis user limited by an ACL needs `EXPIRE` and `DEL` on `rr.inbox.*`. Without `EXPIRE`,
+  `request()` fails with `ReplyInboxUnavailableError`; without `DEL`, a stopped inbox stays until it
+  expires.
 
 **A client of your own.** The application closes a client it passes in; the plugin closes the
 connections it made from it. A client made by a factory, `fromNodeRedis(() => client)`, belongs to
@@ -917,7 +921,8 @@ disconnected the moment its join settles or fails. Until then the process stays 
 delivered in that window is left uncommitted for the group to redeliver. On a broker with Kafka's
 default `group.initial.rebalance.delay.ms` (3 s), stopping an application moments after it started
 takes a few seconds. Against a server that accepts the connection and never answers, a stop takes
-about 10 seconds, and with the default `retry` the process ends about a minute later.
+about 10 seconds. With the default `retry` the process ends within about a minute after that; a
+longer `initialRetryTime` makes it later.
 
 ## Fan-out subscriptions
 
@@ -1103,6 +1108,23 @@ partition leader on Kafka. On Kafka, Pub/Sub and Service Bus the requester's `re
 topic, so limit on the broker who may publish requests, and which topics a responder may write to.
 Kafka ignores a request whose address is not a valid topic name.
 
+A stop waits only a limited time for a reply inbox that is slow to open. On NATS, Pub/Sub and Kafka
+the opening has a limit too. On the other brokers, later requests wait for the same opening until
+their own `timeoutMs`.
+
+| Broker        | Longest time to open an inbox                     | Longest wait for it at stop |
+| ------------- | ------------------------------------------------- | --------------------------- |
+| NATS, Pub/Sub | 30 s                                              | 5 s                         |
+| Kafka         | 30 s plus twice the waits `retry` allows (48.6 s) | 10 s                        |
+| Service Bus   | no limit of its own                               | 5 s                         |
+| Redis Streams | no limit of its own                               | 2 s                         |
+| RabbitMQ      | no limit of its own                               | 1 s                         |
+
+When an opening reaches its limit, the waiting requests fail with `ReplyInboxUnavailableError`,
+unless their own `timeoutMs` ended them before, and the next request opens a new inbox. When the
+stop reaches its limit, `disconnect()` logs one line and continues. An inbox that opens later is
+closed; on Pub/Sub its subscription can stay on the service, which removes it after a day.
+
 Service Bus reply subscriptions use `autoDeleteOnIdleMs: 300000` (five idle minutes) so a crashed
 requester leaves no permanent inbox. A live receiver keeps it active, but a receive-side outage
 longer than that idle lifetime can expire it. A receive report of `MessagingEntityNotFound`, or a
@@ -1112,11 +1134,9 @@ request fails with `ReplyInboxUnavailableError` when the refusal arrives within 
 one surfaces as `RequestTimeoutError`), because the broker creates no topics.
 
 Requests already in flight may still time out. A request whose inbox is retired while it opens waits
-for the next one, and is refused after three in a row. `disconnect()` waits at most 5 s for
-reply-inbox cleanup still in flight, then logs one warning and continues; an inbox open that answers
-later is still closed. Transient receive errors retain the inbox, and clean shutdown still deletes
-it. `MessagingNotSupportedError` is also still exported but **deprecated** — it existed for the
-Kafka broker's former refusal and no broker throws it now.
+for the next one, and is refused after three in a row. Transient receive errors retain the inbox,
+and clean shutdown still deletes it. `MessagingNotSupportedError` is also still exported but
+**deprecated** — it existed for the Kafka broker's former refusal and no broker throws it now.
 
 ## Closing and connecting again
 

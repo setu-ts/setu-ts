@@ -24,6 +24,7 @@ import {
   isPromiseLike,
   parseCookie,
   replaceLocale,
+  guardLogger,
 } from '@setu-ts/common';
 
 import { validateSupportedLocales } from '../catalogue/validate.ts';
@@ -99,12 +100,10 @@ export function localeMiddleware(options: LocaleMiddlewareOptions): MiddlewareFu
     }
     if (!tenantLocaleWarned && ctx.services.has(CAPABILITIES.LOGGER)) {
       tenantLocaleWarned = true;
-      ctx.services
-        .get<ILogger>(CAPABILITIES.LOGGER)
-        .warn(
-          `localization-plugin: 'tenantLocale' must return a non-blank string; ` +
-            `received ${describeValueKind(answer)}. Using the default locale.`,
-        );
+      guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER)).warn(
+        `localization-plugin: 'tenantLocale' must return a non-blank string; ` +
+          `received ${describeValueKind(answer)}. Using the default locale.`,
+      );
     }
     return undefined;
   }

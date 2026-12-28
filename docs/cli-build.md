@@ -73,10 +73,11 @@ setu credentials init --dir apps/api --dry-run
 
 - It creates the encrypted file `SecretsPlugin({ provider: 'credentials-file' })` reads, at `--file`
   (default `config/credentials.json`), and prints the `SecretsPlugin` registration line.
-- The key goes into the project's dotenv file and is not printed, except in a project that loads no
-  dotenv file but `.env.test` (a Deno one with no `envFilePath`, for example) or whose `envFilePath`
-  the CLI finds it cannot read, where it is printed once; keep that output out of shared logs. Set
-  the key in your production secret store too.
+- The key goes into the project's dotenv file and is not printed. Outside Workers there are three
+  exceptions: the project loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`,
+  for example), the CLI finds it cannot read `envFilePath`, or a nested `.gitignore` brings the file
+  back into Git. Then it is printed once; keep that output out of shared logs. Set the key in your
+  production secret store too.
 - It never replaces a key or a file. To change values, use the editing script in the secrets-plugin
   README.
 
@@ -203,31 +204,33 @@ setu db:migrate -- --verbose --dry
   `.env.test`, which is committed. A new file is created owner-only (0600); an existing one keeps
   its mode. An empty `<key-name>=` row goes into the committed example beside it (`.env.example`,
   `.dev.vars.example`, or `config/secrets.env.example` for `envFilePath: 'config/secrets.env'`), and
-  the file is listed in `.gitignore` and, when present, `.dockerignore`.
+  the file is listed in `.gitignore` and, when present, `.dockerignore`. When a `.gitignore` in a
+  folder on its path brings the file back (`!app.env`), the key is printed instead, and the run
+  names that `.gitignore`.
 - In a workspace member whose configuration names a custom dotenv file, the path is recorded in
   `setu.workspace.json`, so the root `.dockerignore` lists `apps/<member>/<path>`. For a project at
   or under `apps/<name>`, an unreadable or invalid `setu.workspace.json` above it is refused.
 - The printed registration line names `keyName` only for a non-default variable; with `--dir` and a
   relative `--file`, a line says the path is relative to that directory, where the app must start.
-- A project that loads no dotenv file but `.env.test` (a Deno one with no `envFilePath`, or an
-  `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI cannot read, prints the
-  key once, only when it created the file, and names the variable to store it as —
-  `SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise.
-- The CLI reads `envFilePath` from the parsed configuration without running it: a plain relative
-  path or a list of them, written in the call or in a `const` of the same file. The call is
-  `ConfigPlugin`, `loadConfig` or a starter's `config` option, imported from its package. It does
-  not guess at anything else, such as a computed value (`file()`, `'.env.' + name`), an imported
-  one, options it cannot follow, calls that disagree, or a path like `./.env` or one outside the
-  project.
-- Only `setu.config.ts` is read. When `createApp`, its options or its plugin list come from another
-  file, the CLI does not guess either. Nor does it when the file names no `envFilePath` and loads a
-  package from outside the framework with `import()`. One plugin imported ready-made from another
-  file goes unnoticed: the CLI finds no `envFilePath` and uses `.env` on Bun and Node.
+- Outside Workers, a project that loads no dotenv file but `.env.test` (a Deno one with no
+  `envFilePath`, or an `envFilePath` that names only `.env.test`), or whose `envFilePath` the CLI
+  cannot read, prints the key once, only when it created the file, and names the variable to store
+  it as — `SETU_CREDENTIALS_KEY` unless `--key-name` says otherwise.
+- The CLI reads `setu.config.ts` without running it, and uses a path only where it is sure:
+  - The file has one `createApplication` or starter call, and the path is written out as text, or as
+    a list of texts, in the one call that loads it: `ConfigPlugin` or `loadConfig` inside
+    `createApplication`, or the starter's `config` option. Write `.env.local`, not `./.env.local`,
+    and stay inside the project.
+  - With no path written, it takes the runtime's default only when the application's options are
+    written out there, and the file imports only `@setu-ts` packages, `node:` modules and what a new
+    project's configuration imports. Another module could load a dotenv file itself.
+  - Otherwise it writes no value to a dotenv file: this command prints the key, and `setu add auth`
+    names the variable to set.
 - A dotenv file that already assigns the variable, commented out included, is refused with exit 1.
   An existing target is refused with exit 1.
-- The editing script reads the key from your shell, so load it from the dotenv file first
-  (`node --env-file=.env script.ts` on Node 22.18 or newer; add `--experimental-strip-types` on
-  22.15 to 22.17; `--env-file=.dev.vars` on Workers).
+- The editing script reads the key from your shell, so export a printed key or load the dotenv file
+  first (`node --env-file=.env script.ts` on Node 22.18 or newer; add `--experimental-strip-types`
+  on 22.15 to 22.17; `--env-file=.dev.vars` on Workers).
 - If the key is lost, the values cannot be recovered: delete the sealed file, remove the old key
   line from the dotenv file (commenting it out is refused too), and run `setu credentials init`
   again with the same `--file`, `--dir` and `--key-name`.
@@ -243,9 +246,10 @@ setu db:migrate -- --verbose --dry
   socket. Init and bootstrap hooks run, and the app is always stopped afterwards, including when a
   handler throws.
 - Before importing the configuration, `setu` loads the project's dotenv files — the paths
-  `envFilePath` declares, in order, or `.env` when it declares none; none on Workers, whose
-  `.dev.vars` Wrangler owns, and none on Deno when the configuration declares no dotenv file. When
-  it cannot read the declaration, as when `createApp` comes from another file, it says so on stderr
+  `envFilePath` declares, in order, or `.env` when it declares none and the CLI is sure of that;
+  none on Workers, whose `.dev.vars` Wrangler owns, and none on Deno when the configuration declares
+  no dotenv file. When it cannot read the declaration, as when `createApp` comes from another file,
+  or when the configuration names no path and imports a package such as `zod`, it says so on stderr
   and loads none. A variable already set in the shell wins over every file. On Bun only those files
   load, without the `.env.local`/`.env.<NODE_ENV>` auto-loading or `${VAR}` expansion Bun's own
   start applies.

@@ -70,6 +70,14 @@ export type StaticPluginOptions = {
   compressed?: boolean;
 
   /**
+   * Serve files whose path has a segment starting with a dot (default: false).
+   * Such a path otherwise answers as if the file were missing. A `.well-known`
+   * folder at the top of the served folder does not count.
+   * @since 0.15.0
+   */
+  dotfiles?: boolean;
+
+  /**
    * Maximum file size to read fully into memory (default: 1MB).
    * Files larger than this will use streaming when available. A value that
    * is not a finite, non-negative number (`NaN` from an unset variable) throws

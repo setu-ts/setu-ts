@@ -6,10 +6,12 @@
 
 import type { IAuthorizationService, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import {
-  acceptsMediaType,
   authenticationFailureInit,
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
+  isPageNavigation,
+  pageDataRequestOf,
+  parsePagePath,
   respondWithAuthorizationFailure,
   usablePrincipal,
   withSecurityMetadata,
@@ -120,43 +122,6 @@ const NAVIGATION_VARY = ['Accept', 'Sec-Fetch-Mode', 'X-Requested-With'] as cons
 const URL_BASE = 'http://localhost';
 
 /**
- * Whether a request is a browser page navigation (M124 §3.2).
- *
- * Only `GET` and `HEAD`: a redirect would turn a form `POST` into a `GET` and
- * drop its body. An `X-Requested-With: XMLHttpRequest` request is script, never
- * a navigation. `Sec-Fetch-Mode` decides when present —
- * a browser sends `navigate` for a page load and something else for `fetch()`.
- * Without it, `Accept` must NAME `text/html` or `application/xhtml+xml` with
- * `q > 0`; the bare any-type wildcard is not enough, because `curl` and most
- * HTTP clients send only that, and `q=0` means "not acceptable"
- * (RFC 9110 §12.4.2).
- *
- * @param method - The request method
- * @param headers - The request headers
- * @returns `true` for a navigation
- */
-function isNavigation(method: string, headers: Headers): boolean {
-  if (method !== 'GET' && method !== 'HEAD') {
-    return false;
-  }
-  if (headers.get('x-requested-with')?.trim().toLowerCase() === 'xmlhttprequest') {
-    return false;
-  }
-  const mode = headers.get('sec-fetch-mode');
-  if (mode !== null) {
-    return mode.trim().toLowerCase() === 'navigate';
-  }
-  const accept = headers.get('accept');
-  if (accept === null) {
-    return false;
-  }
-  return (
-    acceptsMediaType(accept, 'text/html', { explicit: true }) ||
-    acceptsMediaType(accept, 'application/xhtml+xml', { explicit: true })
-  );
-}
-
-/**
  * Validates `signInPage` once, when the guard is built.
  *
  * @param signInPage - The configured page
@@ -165,31 +130,13 @@ function isNavigation(method: string, headers: Headers): boolean {
  *   or when the URL parser would normalize it to a different one
  */
 function compileSignInPage(signInPage: unknown): URL {
-  /** Throws the one refusal every invalid page gets. */
-  const refuse = (): never => {
+  const page = parsePagePath(signInPage);
+  if (page === undefined) {
     throw new AuthPluginConfigurationError(
       `auth-plugin: requireAuth signInPage must be a same-origin absolute path, got '${String(
         signInPage,
       )}'`,
     );
-  };
-  // The empty fallback cannot equal a non-empty page, so only a value
-  // safeReturnTo keeps unchanged passes; '' is refused on its own, since it
-  // would equal that fallback.
-  if (
-    typeof signInPage !== 'string' ||
-    signInPage === '' ||
-    safeReturnTo(signInPage, '') !== signInPage
-  ) {
-    return refuse();
-  }
-  // The redirect is built from the PARSED page, so the parser must give back
-  // exactly the string that was checked: dot segments ('/x/..//evil.test',
-  // '/%2e%2e//evil.test') pass safeReturnTo but normalize to a
-  // protocol-relative `//evil.test` (M124 audit F2).
-  const page = new URL(signInPage, URL_BASE);
-  if (page.origin !== URL_BASE || page.pathname + page.search + page.hash !== signInPage) {
-    return refuse();
   }
   return page;
 }
@@ -411,13 +358,18 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
       refuseWithStrategies(ctx);
       return;
     }
-    const requested = new URL(ctx.request.url, URL_BASE);
+    // React Router's client asks for the data of a page it navigates to. The
+    // plugin that serves pages turns this redirect into one the client follows.
+    const { method, headers } = ctx.request;
+    const pageData = method === 'GET' ? pageDataRequestOf(ctx) : undefined;
+    // Only GET and HEAD: a redirect would turn a form POST into a GET and drop its body.
+    const loadsPage =
+      pageData !== undefined ||
+      ((method === 'GET' || method === 'HEAD') && isPageNavigation(headers));
+    const requested = new URL(pageData?.path ?? ctx.request.url, URL_BASE);
     // The sign-in page's own path is never redirected: a guarded sign-in page
     // would otherwise send the browser to itself forever.
-    if (
-      requested.pathname === page.pathname ||
-      !isNavigation(ctx.request.method, ctx.request.headers)
-    ) {
+    if (requested.pathname === page.pathname || !loadsPage) {
       refuseWithStrategies(ctx);
       return;
     }

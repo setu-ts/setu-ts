@@ -142,6 +142,7 @@ function toIpv4(url: string): string {
 
 function makeRuntime(): IRuntimeServices {
   return {
+    platform: () => 'node',
     hrtime: () => performance.now(),
     now: () => Date.now(),
     uuid: () => crypto.randomUUID(),

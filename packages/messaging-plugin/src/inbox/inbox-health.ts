@@ -19,7 +19,7 @@
  * @module
  */
 import type { HealthCheckResult, HealthIndicatorFn, IRuntimeServices } from '@setu-ts/common';
-import { createCachedProbe } from '@setu-ts/common';
+import { createCachedProbe, resolveProbeTiming } from '@setu-ts/common';
 
 import type { InboxService } from './inbox-service.ts';
 
@@ -57,9 +57,7 @@ export function createInboxHealthIndicator(
     fallback: 'timeout',
     ttlMs: STATS_TTL_MS,
     timeoutMs: STATS_TIMEOUT_MS,
-    hrtime: () => runtime.hrtime(),
-    setTimer: (fn, ms) => runtime.setTimeout(fn, ms),
-    clearTimer: (handle) => runtime.clearTimeout(handle),
+    ...resolveProbeTiming(runtime),
   });
 
   return async (): Promise<HealthCheckResult> => {

@@ -105,8 +105,8 @@ with `--example`. `--dir`, `--agents` and `--dry-run` still apply.
 | `bun`                | `main.ts` → `app.start()`     | `package.json` + `tsconfig.json` + ESLint + Prettier + `bunfig.toml`              | `bun run start`        |
 | `cloudflare-workers` | `src/index.ts` `fetch` export | `package.json` + `tsconfig.json` + ESLint + Prettier + `wrangler.toml` + `.npmrc` | `npm run dev`          |
 
-- `--runtime` picks the packaging, not the code: `setu.config.ts`, `main.ts` and `src/` hold the
-  same statements on every runtime (Node, Deno, Bun).
+- `--runtime` picks the packaging, not the code: `setu.config.ts` and `src/` hold the same
+  statements on Node, Deno and Bun alike. `main.ts` differs in how it starts and stops the process.
 - On Deno, run `deno install` before a `setu` command that loads the project; the CLI reads the
   project's packages from `node_modules` (`"nodeModulesDir": "auto"`).
 - The Node `start` script runs the build in `dist/`. Run the generated `build` script first; without
@@ -136,8 +136,8 @@ after you edit them it writes for the new runtime.
 - **Deno → Node or Bun:** the reverse — remove `deno.json` and add the manifests the matching target
   emits.
 - **To or from Workers:** the entry (`src/index.ts`) and `setu.config.ts` change, because Workers
-  passes its bindings to `RuntimePlugin({ env })`. Your routes, middleware and plugins under `src/`
-  stay the same.
+  passes its bindings and `waitUntil` to `RuntimePlugin({ env, waitUntil })`. Your routes,
+  middleware and plugins under `src/` stay the same.
 
 ## Choose a message broker and job queue
 
@@ -300,9 +300,10 @@ setu devtool enable                     # a standalone project that already exis
 - `setu.config.ts` is byte-identical between `node` and `bun`. On `deno` it keeps the line breaks
   the CLI renders, which differ where Prettier would rewrap them. Environment reads are written in
   the same Node form on all three.
-- `main.ts` and `src/` are byte-identical between `node` and `bun`. Deno's form uses `deno fmt` line
-  breaks and prints no `Listening on http://localhost:<port>/` line, because Deno prints its runtime
-  banner. `main.ts` reaches no `Deno` or `process` API, only `createRuntimeServices()`.
+- `src/` is byte-identical between `node` and `bun`. Deno's form uses `deno fmt` line breaks, and
+  its `main.ts` prints no `Listening on http://localhost:<port>/` line, because Deno prints its
+  runtime banner. `main.ts` uses `createRuntimeServices()` instead of `Deno` or `process`, except
+  that the Node one waits for `process.stdout` in `flushOutput` before it exits.
 - The `dist/main.js` check is in `start`, not a `prestart` hook, because package managers do not all
   run those hooks. Bun and Deno starts are unchanged.
 - Deno needs no runner and carries no `tsx`. Bun compiles TypeScript itself. Workers declares `tsx`

@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { CAPABILITIES, describeValueKind, isPromiseLike } from '@setu-ts/common';
+import { CAPABILITIES, describeValueKind, guardLogger } from '@setu-ts/common';
 import type {
   AccountFlowCallOptions,
   EmailVerificationOutcome,
@@ -461,10 +461,8 @@ export class AccountFlowsService implements IAccountFlows {
   #warn(message: string, metadata: { readonly stage: 'lookup' | 'send' | 'configuration' }): void {
     try {
       if (this.#deps.services.has(CAPABILITIES.LOGGER)) {
-        const logger = this.#deps.services.get(CAPABILITIES.LOGGER);
-        const result = logger.warn(`account flows: ${message}`, metadata) as unknown;
-        // An async logger can reject after this returns.
-        if (isPromiseLike(result)) Promise.resolve(result).catch(() => {});
+        const logger = guardLogger(this.#deps.services.get(CAPABILITIES.LOGGER));
+        logger.warn(`account flows: ${message}`, metadata);
       }
     } catch {
       // A failing logger must not turn a delivery failure into an unhandled rejection.

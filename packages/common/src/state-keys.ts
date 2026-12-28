@@ -33,9 +33,11 @@
  * | cookie-dependent response | `session-plugin`       | `session-plugin:cookie-dependent-response` |
  * | access decided            | `auth-plugin`          | `auth-plugin:access-decided`               |
  * | CSP nonce                 | `http-security-plugin` | `http-security-plugin:csp-nonce`           |
+ * | page data request         | `react-router-plugin`  | `react-router-plugin:page-data-request`    |
  *
  * @module
  */
+import type { IRequestContext } from './http.ts';
 
 /**
  * The `ctx.state` key under which `http-security-plugin`'s
@@ -175,3 +177,44 @@ export const CSP_NONCE_STATE_KEY = 'http-security-plugin:csp-nonce';
  * @since 0.15.0
  */
 export const TENANT_HEADERS_STATE_KEY = 'multi-tenancy-plugin:tenant-headers';
+
+/**
+ * The page a React Router data request is for, published by
+ * `react-router-plugin` and read through {@linkcode pageDataRequestOf}.
+ *
+ * React Router's client loads the data of `/reports` from `/reports.data`, and
+ * sends a form of that page there too.
+ *
+ * @since 0.15.0
+ */
+export interface PageDataRequest {
+  /** The path and query of the page, without `.data` and React Router's `_routes`. */
+  readonly path: string;
+}
+
+/**
+ * The `ctx.state` key of a {@linkcode PageDataRequest}. Read it through
+ * {@linkcode pageDataRequestOf}.
+ *
+ * @since 0.15.0
+ */
+export const PAGE_DATA_REQUEST_STATE_KEY = 'react-router-plugin:page-data-request';
+
+/**
+ * The page this request loads data for, or `undefined` when it is no page-data
+ * request. A request for an application route that itself ends in `.data` is none.
+ *
+ * A redirect answered to such a request reaches the browser: the plugin turns it
+ * into the answer React Router's client follows.
+ *
+ * @param ctx - The request context, in a middleware of priority 255 or later
+ * @returns The page's path
+ * @example
+ * ```typescript
+ * const page = pageDataRequestOf(ctx)?.path ?? new URL(ctx.request.url).pathname;
+ * ```
+ * @since 0.15.0
+ */
+export function pageDataRequestOf(ctx: IRequestContext): PageDataRequest | undefined {
+  return ctx.state.get(PAGE_DATA_REQUEST_STATE_KEY) as PageDataRequest | undefined;
+}

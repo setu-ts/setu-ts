@@ -38,7 +38,12 @@ import { describeError } from './describe-error.ts';
 import { isFailureHeader } from './failure-policy.ts';
 import { fanOutName, markFanOut, wantsFanOut } from './fan-out.ts';
 import { type DrainPhase, HandlerDrain } from './handler-drain.ts';
-import { createTopicInbox, isTopicInboxAddress, REPLY_INBOX_TRANSIENT } from './inbox.ts';
+import {
+  createTopicInbox,
+  isTopicInboxAddress,
+  REPLY_INBOX_OPEN_TIMEOUT_MS,
+  REPLY_INBOX_TRANSIENT,
+} from './inbox.ts';
 import type { InternalSubscribeOptions } from './inbox.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
 import { toJetStreamConsumerName } from './nats-consumer-name.ts';
@@ -92,6 +97,9 @@ const DEFAULT_ACK_WAIT_MS = 30_000;
 
 /** How long `disconnect()` waits for handlers that are still running. */
 const HANDLER_RELEASE_TIMEOUT_MS = 5_000;
+
+/** How long `disconnect()` waits for a reply inbox that is retiring. */
+const REPLY_INBOX_RETIRE_BOUND_MS = 5_000;
 
 /** How long the server may take to say which stream captures a subject. */
 const STREAM_LOOKUP_TIMEOUT_MS = 2_000;
@@ -418,6 +426,7 @@ export class NatsBroker implements MessageBrokerAdapter {
           this.#consumeMessages(topic, handler, options, null),
         uuid: () => this.#runtime.uuid(),
       }),
+      openTimeoutMs: REPLY_INBOX_OPEN_TIMEOUT_MS,
     });
     this.#supervisor = new ReconnectSupervisor({
       runtime,
@@ -458,9 +467,7 @@ export class NatsBroker implements MessageBrokerAdapter {
         }
         return false;
       },
-      hrtime: () => this.#runtime.hrtime(),
-      setTimer: (fn, ms) => this.#runtime.setTimeout(fn, ms),
-      clearTimer: (handle) => this.#runtime.clearTimeout(handle),
+      ...resolveProbeTiming(this.#runtime),
     });
   }
 
@@ -695,7 +702,7 @@ export class NatsBroker implements MessageBrokerAdapter {
       );
     }
     this.#ended++;
-    await this.#rr.close();
+    await this.#rr.close({ retireBoundMs: REPLY_INBOX_RETIRE_BOUND_MS });
     await Promise.all([...this.#activeConsumers].map((consumer) => consumer.close()));
     for (const consumer of consumers) consumer.abandon();
     for (const deliveries of this.#unsubscribed) deliveries.abandon();
@@ -1672,6 +1679,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    * @param message - The request payload
    * @param options - Reply timeout behavior
    * @returns The reply payload
+   * @throws {ReplyInboxUnavailableError} When the reply inbox does not open in time
    * @since 0.1.0
    */
   request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {

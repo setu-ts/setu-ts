@@ -10,7 +10,7 @@
 import { MESSAGING_BARREL, MESSAGING_BARREL_MARKER } from '../seams/messaging.ts';
 import { joinPath, type ICliFileSystem } from '../utils/file-writer.ts';
 import { readBarrel } from './barrel-drift.ts';
-import { parseConfigAst, type ConfigAst } from './config-ast.ts';
+import { ConfigParseTimeoutError, parseConfigAst, type ConfigAst } from './config-ast.ts';
 import { composedElsewhere } from './wiring.ts';
 
 /** The packages whose presence makes the configuration, not the manifest, decide. */
@@ -69,22 +69,29 @@ export async function readMessagingHost(
     };
   const unread =
     ast === undefined || ast.undecidable !== undefined || composedElsewhere(ast) !== undefined;
-  if (unread && CONFIGURED_SOURCES.some((pkg) => installed.has(pkg)))
+  if (
+    ast?.undecidable?.timeout !== undefined ||
+    (unread && CONFIGURED_SOURCES.some((pkg) => installed.has(pkg)))
+  )
     return { state: 'unreadable', starter: false, ownsBarrel };
   const served = ast?.workers !== true && installed.has('messaging-plugin');
   return { state: served ? 'served' : 'absent', starter: false, ownsBarrel };
 }
 
-/** Reads the configuration, then {@linkcode readMessagingHost}, for a caller with no diagnosis. */
+/** Reads messaging facts, with a named timeout when the caller supplies a config path. */
 export async function detectMessagingHost(
   fs: ICliFileSystem,
   dir: string,
   installed: ReadonlySet<string>,
+  pathOnTimeout?: string,
 ): Promise<MessagingHost> {
   const read = await readBarrel(fs, dir, joinPath(dir, 'setu.config.ts'));
   const ast =
     read.kind === 'unreadable'
       ? undefined
       : await parseConfigAst(read.kind === 'source' ? read.source : '');
+  const timeout = ast?.undecidable?.timeout;
+  if (timeout !== undefined && pathOnTimeout !== undefined)
+    throw new ConfigParseTimeoutError(timeout, pathOnTimeout);
   return await readMessagingHost(fs, dir, installed, ast);
 }

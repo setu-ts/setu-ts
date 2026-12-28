@@ -25,7 +25,7 @@ const diagnostics =
   '...(devtool?.diagnostics !== undefined ? { diagnostics: devtool.diagnostics } : {})';
 const signature =
   'devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions }';
-const config = `export function createApp(${signature}) { return createApplication({ plugins: [${plugins}], ${diagnostics} }); }`;
+const config = `import { createApplication } from '@setu-ts/kernel';\nexport function createApp(${signature}) { return createApplication({ plugins: [${plugins}], ${diagnostics} }); }`;
 const manifest: WorkspaceManifest = {
   version: 2,
   name: 'ws',

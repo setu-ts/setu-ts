@@ -220,7 +220,8 @@ describe('field encryption over a database that ignores the case of a column nam
         expect(await refusal(run)).toContain(name);
       }
     }
-    expect(db.executed.filter(({ sql }) => !sql.startsWith('SELECT'))).toHaveLength(1);
+    const sent = db.executed.map(({ sql }) => sql).filter((sql) => !sql.startsWith('SELECT'));
+    expect(sent).toEqual(['PRAGMA table_xinfo("docs")', expect.stringMatching(/^INSERT INTO/)]);
     expect(await repo.findAll({ where: { tenant_id: 'a', secret: 's' } })).toHaveLength(1);
   });
 });

@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IFileSystem, RouteHandler, StatResult } from '@setu-ts/common';
 import { createPublicFileHandler } from '../../../src/assets/static-assets.ts';
 import { ReactRouterPlugin } from '../../../src/plugin/react-router-plugin.ts';
@@ -284,6 +284,7 @@ describe('ReactRouterPlugin publicFiles wiring', () => {
             },
           },
           health: { register(): void {} },
+          middleware: { add(): void {} },
           lifecycle: { onClose(): void {} },
           router: routerApi,
         } as never);
@@ -307,6 +308,62 @@ describe('ReactRouterPlugin publicFiles wiring', () => {
         createLoadContext: createFakeLoadContextFactory(),
       }),
   };
+
+  it('serves a public file under the basename, and one put in a folder of that name', async () => {
+    const root = '/srv/app/build/client';
+    const harness = makeHarness({
+      [`${root}/robots.txt`]: encoder.encode('root'),
+      [`${root}/app/own.txt`]: encoder.encode('folder'),
+      [`${root}/both.txt`]: encoder.encode('root'),
+      [`${root}/app/both.txt`]: encoder.encode('folder'),
+    });
+    await harness.register({ ...baseOptions, basename: '/app/' });
+    const catchAll = harness.getHandlers.find((r) => r.pattern === '/app/*');
+    const read = async (path: string): Promise<string> => {
+      const response = buildMockResponse();
+      await (catchAll?.handler as RouteHandler)(buildMockCtx(path, response));
+      return new TextDecoder().decode(response.sentBody ?? new Uint8Array());
+    };
+    expect(await read('/app/robots.txt')).toBe('root');
+    expect(await read('/app/own.txt')).toBe('folder');
+    expect(await read('/app/both.txt')).toBe('root');
+    for (const path of ['/app/', '/app//srv/app/build/client/robots.txt', '/app/../robots.txt']) {
+      expect(await read(path), path).not.toBe('root');
+    }
+  });
+
+  const withPages = (build: () => unknown) => ({
+    ...baseOptions,
+    loadRequestHandler: async () => ({
+      ...(await baseOptions.loadRequestHandler('', '')),
+      pageRoutes: { build, matchRoutes: () => null },
+    }),
+  });
+  const withBuild = (publicPath: string) => withPages(() => ({ publicPath }));
+  it.each([
+    [{ ...withBuild('/'), basename: '/app' }, 1],
+    [{ ...withBuild('/app/'), basename: '/app' }, 0],
+    [withBuild('/'), 0],
+    [{ ...withBuild('/'), basename: '/app', mode: 'development' }, 0],
+    [{ ...withBuild('/'), basename: '/app', publicFiles: false }, 0],
+    [{ ...baseOptions, basename: '/app' }, 0],
+    [{ ...withPages(() => Promise.reject(new Error('Transform failed'))), basename: '/app' }, 0],
+  ])(
+    'warns once when the build loads files from outside the basename, case %#',
+    async (options, count) => {
+      const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      await makeHarness({}, warnings).register(options);
+      const aboutBase = warnings.filter(({ message }) => message.includes('loads its files from'));
+      expect(aboutBase).toHaveLength(count);
+      if (count > 0) expect(aboutBase[0]!.meta?.hint).toContain("base: '/app/'");
+    },
+  );
+
+  it('loads the build once at a production start under a basename', async () => {
+    const build = vi.fn(() => ({ publicPath: '/' }));
+    await makeHarness({}, []).register({ ...withPages(build), basename: '/app' });
+    expect(build).toHaveBeenCalledTimes(1);
+  });
 
   it('serves a build-root file ahead of the SSR catch-all by default', async () => {
     const harness = makeHarness({

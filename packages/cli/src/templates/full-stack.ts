@@ -87,7 +87,10 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
   // (M138), so a later change to its RPC style regenerates that module and leaves
   // this config alone. The call keeps the config inside the language the CLI's
   // own config reader classifies: no regex literal, no backslash.
-  const csrf = csrfExclude === undefined ? '{}' : `{ exclude: [...${csrfExclude}] }`;
+  const csrf =
+    csrfExclude === undefined
+      ? "{ signInPage: '/login' }"
+      : `{ signInPage: '/login', exclude: [...${csrfExclude}] }`;
 
   // The RETURN TYPE annotation is X5-2's whole fix, and it is load-bearing
   // rather than decorative. TypeScript does NOT apply excess-property checking
@@ -164,6 +167,7 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
         },
         session: {
           secret: config.getOrThrow<string>('SESSION_SECRET'),
+          // A form sent after the session ended goes to the sign-in page.
           csrf: ${csrf},
         },
         // Opted in by the scaffold, with the probe and scrape paths excluded so a
@@ -438,6 +442,16 @@ Import a page's generated types as \`import type { Route } from './+types/<file>
       appFactoryContext: { swaggerAssets: 'cdn' },
       removePackages: [],
       addPlugins: [],
+      // The rule the page plugin applies on the other runtimes, where it serves these files.
+      files: [
+        {
+          path: 'public/.assetsignore',
+          contents: `# Files the platform does not serve. The build copies this file into build/client.
+.*
+!/.well-known
+`,
+        },
+      ],
       wranglerToml: `
 # The client build is served as platform assets before the Worker runs, so a
 # file in it answers instead of an application route with the same path, and

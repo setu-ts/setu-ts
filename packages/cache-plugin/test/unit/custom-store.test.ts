@@ -132,6 +132,7 @@ function createFakeContext(): {
       register: () => {},
     },
     runtime: {
+      platform: () => 'node',
       env: {},
       hrtime: (): number => performance.now(),
       setTimeout: (fn: () => void, ms: number): unknown => setTimeout(fn, ms),

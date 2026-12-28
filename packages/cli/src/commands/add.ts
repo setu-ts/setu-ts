@@ -22,6 +22,9 @@ import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { devtoolRuntimeRefusal } from '../devtool/planner.ts';
 import {
+  ConfigParseTimeoutError,
+  loadConfigParser,
+  parseFile,
   parseConfigAst,
   type AuthSignedValuesState,
   type FactSource,
@@ -52,11 +55,28 @@ import {
   withControllerArtifact,
 } from '../seams/http.ts';
 import { renderModuleIndex } from '../seams/modules.ts';
+import {
+  identifierName,
+  isFunctionNode,
+  isNode,
+  isTypeOnlyNode,
+  nodeList,
+  stringValue,
+  unwrapValue,
+  type AstNode,
+} from '../diagnostics/ast.ts';
+import {
+  AST_METADATA,
+  indexConfigBindings,
+  localFunction,
+  outsideValueWrappers,
+} from '../diagnostics/config-bindings.ts';
 import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
 import {
   refuseHeldModule,
   refuseLegacyRegistrations,
+  refuseParseTimeout,
   renderHeldBarrel,
 } from '../diagnostics/render.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
@@ -88,14 +108,15 @@ import {
 } from '../utils/file-writer.ts';
 import {
   databaseFilePath,
-  planAddEnvVariable,
+  dotenvDestination,
+  planEnvVariableAt,
   planIgnoreEntries,
   planMemberDatabaseIgnores,
   planMemberEnvFileRecord,
   planSecretEnvFileGuards,
+  secretEnvIgnoreNotice,
   readProjectText,
   withEnvVariable,
-  resolveEnvFile,
 } from '../utils/env-planning.ts';
 import { assignedEnvValue } from '../utils/env-assignment.ts';
 import { planTestSecrets, sameButFormatted } from '../utils/test-secrets.ts';
@@ -114,6 +135,9 @@ import {
   APP_SUPPORT_PATH,
   MODULE_CONTEXT_PATH,
   renderModuleContextSupport,
+  postgresAddressNeedsDatabase,
+  TEST_DATABASE_NAME_REQUIRED,
+  TEST_DATABASE_REFERENCE,
   renderTestAppSupport,
   renderTestServer,
   renderTestServerWithoutDatabaseCheck,
@@ -2517,6 +2541,14 @@ interface BearerOpenApiEdit {
   readonly guidance: 'wired' | 'manual';
 }
 
+/** Reads the config facts used to plan an edit, stopping if the parse times out. */
+async function parseAddConfigAst(source: string): ReturnType<typeof parseConfigAst> {
+  const ast = await parseConfigAst(source);
+  const timeout = ast.undecidable?.timeout;
+  if (timeout !== undefined) throw new ConfigParseTimeoutError(timeout, CONFIG_MODULE);
+  return ast;
+}
+
 /** Plans the options on the same config text as the registration this run writes. */
 async function bearerOpenApiEdit(
   source: string,
@@ -2525,7 +2557,7 @@ async function bearerOpenApiEdit(
   authWillBePrinted: boolean,
 ): Promise<BearerOpenApiEdit | undefined> {
   if (bare !== 'auth-plugin' && bare !== 'openapi-plugin') return undefined;
-  const ast = await parseConfigAst(source);
+  const ast = await parseAddConfigAst(source);
   if (ast.starterCalls.length > 0 || composingStarter(source) !== undefined) return undefined;
   if (ast.openApiSecurity === 'set' || ast.openApiSecurity === 'absent') return undefined;
   const printed = authWillBePrinted && ast.authSignedValuesSource === 'none';
@@ -2540,7 +2572,7 @@ async function bearerOpenApiEdit(
           undefined,
         );
   // The edit is kept only when the parser finds the options in what it produced.
-  return edited === undefined || (await parseConfigAst(edited)).openApiSecurity !== 'set'
+  return edited === undefined || (await parseAddConfigAst(edited)).openApiSecurity !== 'set'
     ? { guidance: 'manual' }
     : { source: edited, guidance: 'wired' };
 }
@@ -3176,6 +3208,24 @@ export const BACKEND_PEERS: Readonly<
   },
 };
 
+/** `set A, B and C where the app reads them`. */
+function setWhereRead(names: readonly string[]): string {
+  const last = names.at(-1) ?? '';
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${last}` : last;
+  return `set ${list} where the app reads ${names.length > 1 ? 'them' : 'it'}`;
+}
+
+/** Says why no dotenv file received the variables, and names them for the developer to set. */
+function unwrittenVariablesLine(declaration: EnvFileDeclaration, names: readonly string[]): string {
+  const reason =
+    declaration.kind === 'absent'
+      ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
+      : declaration.kind === 'paths'
+        ? `${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests`
+        : `The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads`;
+  return `  ${reason}; ${setWhereRead(names)}.`;
+}
+
 /**
  * The environment variables each mail provider's printed options read, with the
  * local value `setu add mail` writes.
@@ -3250,7 +3300,7 @@ export const MAILPIT_BACKING: { readonly name: string; readonly compose: Compose
  */
 async function dotenvFile(configText: string | undefined): Promise<string | undefined> {
   if (configText === undefined) return '.env';
-  const declaration = await envFileDeclaration(configText);
+  const declaration = await envFileDeclaration(configText, CONFIG_MODULE);
   return declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
 }
 
@@ -4185,11 +4235,11 @@ async function rememberOfferings(
   } catch {
     // A project whose configuration cannot be read keeps the plugin's default.
   }
-  // A `maxAge` the CLI cannot read offers the plugin's default floor: the CLI
-  // cannot prove a higher one, and the interactive list only narrows what
-  // `--remember` accepts on the command line.
+  // When the parse finishes but cannot confirm `maxAge`, use the plugin's
+  // default floor. The interactive list only narrows what `--remember`
+  // accepts on the command line.
   const reading =
-    config === undefined ? undefined : (await parseConfigAst(config)).sessionOptions.maxAge;
+    config === undefined ? undefined : (await parseAddConfigAst(config)).sessionOptions.maxAge;
   const maxAge = reading?.kind === 'seconds' ? reading.seconds : SESSION_DEFAULT_MAX_AGE_SECONDS;
   const allowed = REMEMBER_PRESETS.filter((preset) => preset.seconds >= maxAge);
   return allowed.length === 0 ? [] : ['unset', ...allowed.map((preset) => String(preset.seconds))];
@@ -4642,11 +4692,24 @@ async function addRequests(
   const added: string[] = [];
   for (const [index, request] of requests.entries()) {
     deps.log(`@setu-ts/${packages[index]}:`);
-    const code = await addOne(request, deps, false, reportWorkspaceWarnings, backings, packages);
+    let timeout: ConfigParseTimeoutError | undefined;
+    const code = await addOne(
+      request,
+      deps,
+      false,
+      reportWorkspaceWarnings,
+      backings,
+      packages,
+    ).catch((cause: unknown) => {
+      if (!(cause instanceof ConfigParseTimeoutError)) throw cause;
+      timeout = cause;
+      return EXIT_ERROR;
+    });
     if (code !== EXIT_OK) {
       deps.error(
         `added ${added.join(', ') || 'none'}; stopped at ${packages[index]}; ${packages.slice(index + 1).join(', ') || 'none'} not attempted`,
       );
+      if (timeout !== undefined) deps.error(timeout.message);
       return code;
     }
     added.push(packages[index]!);
@@ -4789,6 +4852,12 @@ async function addOne(
     return EXIT_ERROR;
   }
 
+  const configPath = joinPath(dir, CONFIG_MODULE);
+  const initialConfig = await readProjectText(deps, configPath, CONFIG_MODULE);
+  if (initialConfig === null || configOverCap(initialConfig, configPath, deps)) return EXIT_ERROR;
+  const initialAst =
+    initialConfig === undefined ? undefined : await parseAddConfigAst(initialConfig);
+
   let runtime: TargetRuntime;
   try {
     runtime = await detectTargetRuntime(deps.fs, dir);
@@ -4893,15 +4962,6 @@ async function addOne(
     return EXIT_ERROR;
   }
   const searchDirs = await installSearchDirs(deps.fs, dir);
-  const configPath = joinPath(dir, 'setu.config.ts');
-  // A project may have no configuration. One that exists and cannot be read stops
-  // the run before any write: what this package needs there would be a guess.
-  const initialConfig = await readProjectText(deps, configPath, CONFIG_MODULE);
-  if (initialConfig === null) return EXIT_ERROR;
-  // The import lexer reads a setu.config.ts of at most CONFIG_LEXER_MAX_BYTES.
-  // Refuse an oversized one up front, before any write, so the cap is the bound
-  // every later reader of the config inherits rather than a shape that runs away.
-  if (configOverCap(initialConfig, configPath, deps)) return EXIT_ERROR;
   if (
     bare === 'react-router-plugin' &&
     (initialConfig === undefined ||
@@ -5307,15 +5367,32 @@ async function addOne(
   // config can have arbitrary composition and is not ours to rewrite.
   const installedAfter = new Set(await detectPlugins(deps.fs, dir));
   installedAfter.add(bare);
-  // The configuration is read once, before both the signing-secret planning and
-  // the wiring below. The transactional decision reads it too: a configured call
-  // already carrying `transactional` is the developer's own and is left alone.
   const configText = await readProjectText(deps, configPath, CONFIG_MODULE);
   if (configText === null) return EXIT_ERROR;
-  // The config is read again here, and the wiring below is planned and written
-  // from this snapshot, so the cap applies to it too: a file enlarged since the
-  // first read is refused rather than read past the bound.
   if (configOverCap(configText, configPath, deps)) return EXIT_ERROR;
+  const configAst =
+    configText === initialConfig
+      ? initialAst
+      : configText === undefined
+        ? undefined
+        : await parseAddConfigAst(configText);
+  let declaration: Promise<EnvFileDeclaration | undefined> | undefined;
+  const readDeclaration = (): Promise<EnvFileDeclaration | undefined> =>
+    (declaration ??=
+      configText === undefined
+        ? Promise.resolve(undefined)
+        : envFileDeclaration(configText, CONFIG_MODULE));
+  const envDestination = async (): Promise<string | undefined> =>
+    runtime === 'cloudflare-workers'
+      ? '.dev.vars'
+      : dotenvDestination(runtime, await readDeclaration());
+  const planVariable = async (
+    edits: GeneratedFile[],
+    variable: EnvVariable,
+    value: string | (() => string),
+    keepLocal = false,
+  ): ReturnType<typeof planEnvVariableAt> =>
+    planEnvVariableAt(deps, dir, await envDestination(), edits, variable, value, keepLocal);
   // The option facts this run's `--signed-values` and `--remember` decisions
   // read, parsed once from the configuration as it was read, before any edit.
   // Only a registration written directly — the starter's arm, a `plugins` list
@@ -5328,7 +5405,7 @@ async function addOne(
   // asks the same facts whether the registration is a direct call.
   const optionFacts =
     (bare === 'auth-plugin' || bare === 'session-plugin') && configText !== undefined
-      ? await parseConfigAst(configText)
+      ? configAst
       : undefined;
   // Where the config AST found an auth or session registration: a direct call
   // or one it cannot read means the wiring note never names the starter's arm.
@@ -5473,31 +5550,58 @@ async function addOne(
       description: 'Use a random signing secret of at least 32 characters.',
       generated: 'secret',
     };
-    const declaration = configText === undefined ? undefined : await envFileDeclaration(configText);
+    const candidate = await envDestination();
+    const existing =
+      candidate === undefined
+        ? undefined
+        : await readProjectText(deps, joinPath(dir, candidate), candidate);
+    if (existing === null) return EXIT_ERROR;
+    const secret = dotenvSecret(existing ?? '', variableName, runtime);
+    const secretBytes = secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
+    const guards =
+      candidate === undefined
+        ? undefined
+        : await planSecretEnvFileGuards(
+            deps,
+            dir,
+            edits,
+            candidate,
+            variableName,
+            existing !== undefined,
+            secretBytes >= 32,
+          );
+    if (guards?.ok === false) return EXIT_ERROR;
+    const blockedBy = guards?.blockedBy;
+    const keptExposedSecret = blockedBy !== undefined && secretBytes >= 32;
     const envEdits: GeneratedFile[] = [];
-    // The JWT secret this run generated, when it generated one: a generated
-    // SIGNING_SECRET is drawn until it differs from it, because AuthPlugin
-    // refuses a signing secret equal to the JWT secret.
+    // The signing secret must differ from the JWT secret this plan creates or keeps.
     let generatedJwt: string | undefined;
-    const env = await planAddEnvVariable(deps, dir, runtime, configText, envEdits, variable, () => {
-      const value = (deps.secret ?? generateSecret)();
-      generatedJwt = value;
-      return value;
-    });
+    const env =
+      blockedBy !== undefined && !keptExposedSecret
+        ? { ok: true, added: false }
+        : await planVariable(
+            envEdits,
+            variable,
+            () => {
+              const value = (deps.secret ?? generateSecret)();
+              generatedJwt = value;
+              return value;
+            },
+            keptExposedSecret,
+          );
     if (!env.ok) return EXIT_ERROR;
-    const { envFile } = env;
+    const envFile = blockedBy === undefined || keptExposedSecret ? candidate : undefined;
     if (envFile !== undefined) {
-      const existing = await readProjectText(deps, joinPath(dir, envFile), envFile);
-      if (existing === null) return EXIT_ERROR;
+      if (keptExposedSecret)
+        deps.log(
+          `${escapeName(blockedBy)} exposes ${escapeName(envFile)} to Git. The existing ${variableName} was kept.`,
+        );
       // The registration is written only for a value the app can load: one this
       // run generated, or one the file already holds at the 32-byte floor the
       // signing plugins refuse below. A commented-out, inline-emptied or short
       // value is not that value, and the call is printed instead. So is one whose
       // length the CLI cannot know: a `$`, a repeated assignment, or a file the
       // runtimes would not read alike.
-      const secret = dotenvSecret(existing ?? '', variableName, runtime);
-      const secretBytes =
-        secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
       const secretHeld = env.added || secretBytes >= 32;
       // A Deno start task without the read permission starts the app as if the
       // file were missing, so a call written beside it would stop at startup.
@@ -5523,7 +5627,7 @@ async function addOne(
             ? secret.value
             : undefined;
         let signingValue: string | undefined = '';
-        if (assignedEnvValue(existing ?? '', signingName) === undefined) {
+        if (!keptExposedSecret && assignedEnvValue(existing ?? '', signingName) === undefined) {
           signingValue = undefined;
           for (let draw = 0; draw < SIGNING_SECRET_DRAWS && signingValue === undefined; draw++) {
             const value = (deps.secret ?? generateSecret)();
@@ -5539,11 +5643,7 @@ async function addOne(
         } else {
           // Planned into the SAME edit list as the JWT row: both rows land in one
           // file, and a second list for the same path would write over the first.
-          const signing = await planAddEnvVariable(
-            deps,
-            dir,
-            runtime,
-            configText,
+          const signing = await planVariable(
             envEdits,
             {
               name: signingName,
@@ -5552,6 +5652,7 @@ async function addOne(
               generated: 'secret',
             },
             signingValue,
+            keptExposedSecret,
           );
           if (!signing.ok) return EXIT_ERROR;
           signingInFile =
@@ -5592,8 +5693,18 @@ async function addOne(
                 ? `SIGNING_SECRET entry ${shortEntry} in ${escapeName(envFile)} is shorter than 32 bytes: every entry of the rotation must be at least 32 bytes, so signedValues was not added. Change it, then run this again.`
                 : `SIGNING_SECRET entry ${equalEntry} in ${escapeName(envFile)} equals ${variableName}: a signing secret must differ from it, so signedValues was not added. Change one of them, then run this again.`;
           else if (!signingUsable) {
-            deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
-            signedValuesProblem = `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
+            if (blockedBy !== undefined) deps.log(secretEnvIgnoreNotice(signingName, blockedBy));
+            // Git can see an exposed file, so only what is wrong with a value already in it is said.
+            if (
+              blockedBy === undefined ||
+              !(signingSecret.kind === 'absent' || signingSecret.kind === 'value')
+            )
+              deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
+            signedValuesProblem =
+              `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.` +
+              (blockedBy === undefined
+                ? ''
+                : ` Once it is set, add signedValues: {} to ${refuses} yourself.`);
           } else if (start?.blocked === true)
             signedValuesProblem = `The start task in ${start.file} cannot read ${escapeName(envFile)}, so signedValues was not added.`;
           else if (!secretUsable)
@@ -5601,31 +5712,21 @@ async function addOne(
           else signedValuesUsable = true;
         }
       }
-      // The dotenv file is where the signing secret lives, so it gets every
-      // safeguard the shared planner owes one: the .gitignore entry with its
-      // line and the untrack hint, and the .dockerignore row keeping an image
-      // from copying it.
-      const guards = await planSecretEnvFileGuards(
-        deps,
-        dir,
-        edits,
-        envFile,
-        variableName,
-        existing !== undefined,
-      );
-      if (!guards.ok) return EXIT_ERROR;
-      // A dry run writes nothing, so it must never claim it added an entry; the
-      // planned "would create"/"would update" lines below carry the plan.
-      if (args.flags['dry-run'] !== true) for (const notice of guards.notices) deps.log(notice);
+      if (args.flags['dry-run'] !== true)
+        for (const notice of guards?.notices ?? []) deps.log(notice);
       edits.push(...envEdits);
     } else {
-      deps.log(secretEnvironmentLine(declaration, variableName));
+      const declaration =
+        blockedBy !== undefined || configText === undefined ? undefined : await readDeclaration();
+      deps.log(secretEnvironmentLine(declaration, variableName, blockedBy));
       if (signedValuesRequested) {
-        deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET'));
+        deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET', blockedBy));
         signedValuesProblem =
-          declaration?.kind === 'unreadable'
-            ? `The CLI could not tell which dotenv file ${CONFIG_MODULE} loads, so signedValues was not added.`
-            : "This project's config names no dotenv file for its secrets, so signedValues was not added.";
+          blockedBy !== undefined
+            ? `The nested ignore rule requires manual setup, so signedValues was not added.`
+            : declaration?.kind === 'unreadable'
+              ? `The CLI could not tell which dotenv file ${CONFIG_MODULE} loads, so signedValues was not added.`
+              : "This project's config names no dotenv file for its secrets, so signedValues was not added.";
       }
     }
     if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
@@ -5786,9 +5887,9 @@ async function addOne(
   // CloudflarePlugin call already carries a `messaging` key, decided by the
   // config AST's fact and never by a separate text scan.
   const cloudflareMessaging =
-    runtime === 'cloudflare-workers' && bare === 'messaging-plugin' && configText !== undefined
-      ? (await parseConfigAst(configText)).cloudflareMessaging
-      : false;
+    runtime === 'cloudflare-workers' &&
+    bare === 'messaging-plugin' &&
+    configAst?.cloudflareMessaging === true;
 
   let configSource: string | undefined;
   let openApiEdit: BearerOpenApiEdit | undefined;
@@ -5814,7 +5915,7 @@ async function addOne(
       // unconfirmed registration withholds every edit, so the merge is only
       // attempted where this command may write the configuration at all.
       const existingOpenApi =
-        bare === 'openapi-plugin' ? (await parseConfigAst(config)).openApiSecurity : 'absent';
+        bare === 'openapi-plugin' ? (configAst?.openApiSecurity ?? 'absent') : 'absent';
       const signedValuesEdit =
         signedValuesSeam === undefined ||
         configRetargeted ||
@@ -5923,13 +6024,17 @@ async function addOne(
         bare,
         configRetargeted,
         bare === 'auth-plugin' && imported === undefined && installing,
-      ).catch(() => undefined);
+      ).catch((cause: unknown): undefined => {
+        if (cause instanceof ConfigParseTimeoutError) throw cause;
+        return undefined;
+      });
       const contents = openApiEdit?.source ?? imported;
       if (contents !== undefined) edits.push({ path: configPath, contents });
       configWired = imported !== undefined;
       configSource = contents ?? config;
     }
-  } catch {
+  } catch (cause) {
+    if (cause instanceof ConfigParseTimeoutError) throw cause;
     // `setu add` remains useful for non-scaffolded projects: a wiring step that
     // throws leaves the text known, and the printed guidance takes over.
   }
@@ -5985,7 +6090,7 @@ async function addOne(
     !signedValuesLanded &&
     !configRetargeted &&
     configSource !== undefined
-      ? await parseConfigAst(configSource)
+      ? await parseAddConfigAst(configSource)
       : undefined;
   const signedValuesFact: AuthSignedValuesState = signedValuesAst?.authSignedValues ?? 'absent';
   const signedValuesSource: FactSource = signedValuesAst?.authSignedValuesSource ?? 'none';
@@ -6045,10 +6150,7 @@ async function addOne(
     // project with no configuration keeps the `.env` convention; a configuration
     // that loads no dotenv file but `.env.test`, or names it in a way the CLI
     // cannot read, gets no guess.
-    const declaration =
-      configText !== undefined
-        ? await envFileDeclaration(configText)
-        : ({ kind: 'paths', paths: ['.env'] } as const);
+    const declaration = (await readDeclaration()) ?? ({ kind: 'paths', paths: ['.env'] } as const);
     const envFile = declaration.kind === 'paths' ? localDotenvPath(declaration.paths) : undefined;
     const updated: string[] = [];
     const lacking: string[] = [];
@@ -6084,28 +6186,18 @@ async function addOne(
       deps.log(
         `  ${entry.variable} names the local emulator (${entry.localDefault}); leave it unset for the real service.`,
       );
-    const names = variables.map((row) => row.name).join(' and ');
+    const names = variables.map((row) => row.name);
     if (selected.connection.note !== undefined) deps.log(selected.connection.note);
     if (updated.length > 0) {
       const verb = args.flags['dry-run'] === true ? 'Would add' : 'Added';
       deps.log(`  ${verb} ${[...addedVariables].join(', ')} to ${updated.join(' and ')}.`);
     }
     if (lacking.length > 0) {
-      deps.log(
-        `  No ${lacking.join(' or ')} here; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
-      );
+      // With only the example file missing, the local file already names the variables.
+      const advice = lacking[0] === envFile ? `; ${setWhereRead(names)}` : '';
+      deps.log(`  No ${lacking.join(' or ')} here${advice}.`);
     }
-    if (envFile === undefined) {
-      const reason =
-        declaration.kind === 'absent'
-          ? `${CONFIG_MODULE} loads no dotenv file (no envFilePath)`
-          : declaration.kind === 'paths'
-            ? `${CONFIG_MODULE} loads no dotenv file but .env.test, which is for tests`
-            : `The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads`;
-      deps.log(
-        `  ${reason}; set ${names} where the app reads ${variables.length > 1 ? 'them' : 'it'}.`,
-      );
-    }
+    if (envFile === undefined) deps.log(unwrittenVariablesLine(declaration, names));
     const composePath = joinPath(dir, BROKER_COMPOSE_FILE);
     const existingCompose = await readProjectText(deps, composePath, BROKER_COMPOSE_FILE);
     if (existingCompose === null) return EXIT_ERROR;
@@ -6189,19 +6281,14 @@ async function addOne(
     }
   }
 
+  // The variables no dotenv file received: one line at the end names them.
+  const unwritten: string[] = [];
   // The variables the printed mail options read, so the pasted call has values to read.
   if (bare === 'mail-plugin' && runtime !== 'cloudflare-workers') {
     for (const variable of MAIL_ENV[backendArm] ?? []) {
-      const env = await planAddEnvVariable(
-        deps,
-        dir,
-        runtime,
-        configText,
-        edits,
-        variable,
-        variable.develop ?? '',
-      );
+      const env = await planVariable(edits, variable, variable.develop ?? '');
       if (!env.ok) return EXIT_ERROR;
+      if (env.envFile === undefined) unwritten.push(variable.name);
     }
     if (backendArm === 'smtp') {
       // The README claims follow the registration (§3.2): the Mailpit section
@@ -6256,16 +6343,9 @@ async function addOne(
       const env =
         runtime === 'cloudflare-workers'
           ? undefined
-          : await planAddEnvVariable(
-              deps,
-              dir,
-              runtime,
-              configText,
-              edits,
-              MAIL_FROM,
-              MAIL_FROM_PLACEHOLDER,
-            );
+          : await planVariable(edits, MAIL_FROM, MAIL_FROM_PLACEHOLDER);
       if (env?.ok === false) return EXIT_ERROR;
+      if (env !== undefined && env.envFile === undefined) unwritten.push(MAIL_FROM.name);
       const place =
         runtime === 'cloudflare-workers' ? 'MAIL_FROM under [vars] in wrangler.toml' : 'MAIL_FROM';
       if (senderless)
@@ -6305,11 +6385,7 @@ async function addOne(
       deps.log(`left ${VECTOR_STORE_MODULE_PATH} unchanged: already present.`);
     }
     const { variable, localDefault } = VECTOR_STORE_CONNECTION[backendArm];
-    const env = await planAddEnvVariable(
-      deps,
-      dir,
-      runtime,
-      configText,
+    const env = await planVariable(
       edits,
       {
         name: variable,
@@ -6322,6 +6398,7 @@ async function addOne(
       localDefault,
     );
     if (!env.ok) return EXIT_ERROR;
+    if (env.envFile === undefined) unwritten.push(variable);
     if (
       !(await planComposeService(
         deps,
@@ -6337,6 +6414,12 @@ async function addOne(
       return EXIT_ERROR;
   }
 
+  if (unwritten.length > 0) {
+    const declaration = await readDeclaration();
+    if (declaration !== undefined) deps.log(unwrittenVariablesLine(declaration, unwritten));
+  }
+
+  let defaultedConfig: { readonly name: string; readonly path: string } | undefined;
   if (bare === 'database-plugin' && runtime !== 'cloudflare-workers') {
     // The unit tests of a full-stack module take their context from one file.
     const contextPath = joinPath(dir, MODULE_CONTEXT_PATH);
@@ -6352,7 +6435,7 @@ async function addOne(
     }
     // The paths the configuration declares, `.env` when none is readable: the
     // rendered drizzle/prisma config reads exactly those files.
-    const declared = configText === undefined ? undefined : await envFileDeclaration(configText);
+    const declared = configText === undefined ? undefined : await readDeclaration();
     const envPaths = declared?.kind === 'paths' ? declared.paths : ['.env'];
     const config = databaseConfig(
       backendArm,
@@ -6361,14 +6444,10 @@ async function addOne(
       schemaDialect,
       envPaths,
       runtime,
-      (await resolveEnvFile(runtime, configText)) !== undefined,
+      (await envDestination()) !== undefined,
     );
     if (config !== undefined) {
-      const env = await planAddEnvVariable(
-        deps,
-        dir,
-        runtime,
-        configText,
+      const env = await planVariable(
         edits,
         {
           name: 'DATABASE_URL',
@@ -6420,6 +6499,13 @@ async function addOne(
       if (testValues === undefined) return EXIT_ERROR;
       // Both files that start the application for tests check the address first.
       const checking: string[] = [];
+      const supportParser = await loadConfigParser();
+      const editedSupport = (file: string): void =>
+        deps.log(
+          `  ${file} was edited, so it was left alone. Check the address before createApp(): throw ` +
+            'when .env.test names no DATABASE_URL, its address contains ${, or process.env.DATABASE_URL is another address. ' +
+            'A PostgreSQL address also needs a database name.',
+        );
       for (const [file, written, checked] of [
         [APP_SUPPORT_PATH, renderTestAppSupport(), renderTestAppSupport(true)],
         [TEST_SERVER_PATH, renderTestServerWithoutDatabaseCheck(), renderTestServer(runtime)],
@@ -6427,8 +6513,12 @@ async function addOne(
         const path = joinPath(dir, file);
         const current = await readExistingText(deps.fs, path);
         if (current === undefined) continue;
-        // A call, not a mention: the message below promises that these files stop.
-        if (/^[ \t]*assertTestDatabase\(\)/m.test(current)) {
+        const support = parseFile(supportParser, current, false, file);
+        if (support === undefined) {
+          editedSupport(file);
+          continue;
+        }
+        if (callsTestDatabaseCheck(support.program)) {
           checking.push(file);
           continue;
         }
@@ -6444,10 +6534,7 @@ async function addOne(
         if ([written, laidOut!.contents].some((text) => sameButFormatted(current, text))) {
           edits.push({ path, contents: checked });
           checking.push(file);
-        } else
-          deps.log(
-            `  ${file} was edited, so it was left alone and checks no address: throw there, before createApp(), when .env.test names no DATABASE_URL, its address contains \${, or process.env.DATABASE_URL is another address.`,
-          );
+        } else editedSupport(file);
       }
       const migratePath = joinPath(dir, MIGRATE_TEST_PATH);
       if ((await readExistingText(deps.fs, migratePath)) === undefined) {
@@ -6458,20 +6545,29 @@ async function addOne(
         });
       }
       const testAddress = parseNodeEnv(testValues)['DATABASE_URL'];
+      const noTestAddress = testAddress === undefined || testAddress.trim() === '';
       const stops =
-        checking.length === 0 ? '' : `: those that use ${checking.join(' or ')} stop with an error`;
-      deps.log(
-        !testAddress
-          ? configText !== undefined && configNamesEnvTest(configText)
+        checking.length === 0 || !noTestAddress
+          ? ''
+          : `: those that use ${checking.join(' or ')} stop with an error`;
+      if (noTestAddress)
+        deps.log(
+          configText !== undefined && configNamesEnvTest(configText)
             ? `  The tests have no database of their own while setu.config.ts names .env.test${stops}.`
-            : `  The tests have no database of their own until .env.test names one as DATABASE_URL${stops}. Then run db:migrate:test before them, and again after every new migration.`
-          : `  The tests have their own database, ${
-              // A project's own address may hold a real password.
-              testAddress === testUrl
-                ? `${testUrl} (DATABASE_URL in .env.test; change it there if your server is another)`
-                : 'the one .env.test names'
-            }. Run db:migrate:test before them, and again after every new migration.`,
-      );
+            : `  The tests have no database of their own until .env.test names one as DATABASE_URL${stops}. Then run db:migrate:test before them, and again after every new migration.`,
+        );
+      else if (testAddress.includes('${')) deps.log(`  ${TEST_DATABASE_REFERENCE}`);
+      else if (postgresAddressNeedsDatabase(testAddress))
+        deps.log(`  ${TEST_DATABASE_NAME_REQUIRED}`);
+      else
+        deps.log(
+          `  The tests have their own database, ${
+            // A project's own address may hold a real password.
+            testAddress === testUrl
+              ? `${testUrl} (DATABASE_URL in .env.test; change it there if your server is another)`
+              : 'the one .env.test names'
+          }. Run db:migrate:test before them, and again after every new migration.`,
+        );
       // A file database lives in the project: never committed, never copied into an image.
       // One path rule decides for every address this run knows: the local and test ones it
       // writes, the one .env.test names, and the one the project's dotenv file holds.
@@ -6479,16 +6575,16 @@ async function addOne(
       const unspelled: string[] = [];
       const unresolved: string[] = [];
       const keepOut = (address: string, from: string) => {
-        const file = databaseFilePath(address);
+        const file = databaseFilePath(address, dir);
         if (file.kind === 'inside') files.add(file.path);
         else if (file.kind === 'unwritable') unspelled.push(from);
         else if (file.kind === 'unresolved') unresolved.push(from);
       };
-      const localFile = databaseFilePath(config.localUrl);
+      const localFile = databaseFilePath(config.localUrl, dir);
       if (localFile.kind === 'inside') {
         files.add(localFile.path);
         // testUrl is a file: URL exactly when the local one is.
-        const testFile = databaseFilePath(testUrl);
+        const testFile = databaseFilePath(testUrl, dir);
         if (testFile.kind === 'inside') files.add(testFile.path);
         keepOut(testAddress ?? '', ENV_TEST_FILE);
         // The value a dotenv file already assigns counts, in every file the project
@@ -6576,6 +6672,7 @@ async function addOne(
       if (existingConfig === undefined) {
         createOnlyPaths.add(path);
         edits.push({ path, contents: config.contents });
+        if (declared?.kind === 'unreadable') defaultedConfig = { name: config.path, path };
       } else {
         // Create-only, so a re-add never rewrites it; say so, and say when it
         // disagrees with this run's dialect, since the install line follows the run.
@@ -6640,6 +6737,7 @@ async function addOne(
     // The example page is a controller, so it follows the controller rule: a
     // flat project keeps it in src/controllers/, a modular one in a module.
     const diagnosis = await diagnoseProject(deps.fs, dir, await detectPlugins(deps.fs, dir));
+    if (refuseParseTimeout(diagnosis, deps.error)) return EXIT_ERROR;
     const module = typeof moduleFlag === 'string' ? moduleFlag : undefined;
     if (module !== undefined && diagnosis.modules.length === 0) {
       deps.error(
@@ -6708,8 +6806,14 @@ async function addOne(
       const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));
       const same =
         read.kind === 'source' &&
-        (await compareManagedFiles(read.source, registration.contents, createConfigParseBudget()))
-          .kind === 'same';
+        (
+          await compareManagedFiles(
+            read.source,
+            registration.contents,
+            createConfigParseBudget(),
+            moduleIndexPath,
+          )
+        ).kind === 'same';
       if (read.kind !== 'source' || !same) {
         const plan = await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), moduleIndexPath);
         if (plan.kind === 'hold')
@@ -7322,6 +7426,11 @@ async function addOne(
       ? { original: originalConfig }
       : {}),
   }));
+  const printDefaultedDotenvNote = (path: string, dryRun: boolean): void => {
+    deps.log(
+      `  The CLI cannot tell which dotenv file ${CONFIG_MODULE} loads. ${path} ${dryRun ? 'would load' : 'loads'} .env. Change it if the application loads another file.`,
+    );
+  };
   if (args.flags['dry-run'] === true) {
     // The plan names what the real run would do, classified by the same
     // classifier the real write reports through (`reportDryRunPlan`), from the
@@ -7345,6 +7454,7 @@ async function addOne(
     }
     // The guidance comes from the same function the real run calls, with the
     // same options: the plan states each write it planned in the future tense.
+    if (defaultedConfig !== undefined) printDefaultedDotenvNote(defaultedConfig.name, true);
     reportAddGuidance(true);
     return EXIT_OK;
   }
@@ -7376,7 +7486,11 @@ async function addOne(
     deps.error(`Failed to update the project files: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
-  for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+  for (const outcome of outcomes) {
+    deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    if (outcome.path === defaultedConfig?.path && outcome.outcome === 'created')
+      printDefaultedDotenvNote(defaultedConfig.name, false);
+  }
   if (
     bigtableTelemetry &&
     [...addedPeers, ...movedPeers.map(({ name }) => name)].some((name) =>
@@ -7570,18 +7684,254 @@ async function startTaskBlocks(
     : { file: manifest.file, blocked: access === 'blocked' };
 }
 
+/** Finds a database guard before the code that builds the application. */
+function callsTestDatabaseCheck(program: AstNode): boolean {
+  const body = nodeList(program.body);
+  const functions = new Set<AstNode>();
+  const scope = indexConfigBindings(program, true);
+  for (const statement of body) {
+    if (statement.exportKind === 'type' || statement.source != null) continue;
+    if (
+      statement.type !== 'ExportNamedDeclaration' &&
+      statement.type !== 'ExportDefaultDeclaration'
+    )
+      continue;
+    const declaration = isNode(statement.declaration)
+      ? unwrapValue(statement.declaration)
+      : undefined;
+    if (declaration !== undefined && isFunctionNode(declaration)) functions.add(declaration);
+    const local =
+      declaration === undefined ? undefined : localFunction(scope.bindings.get(declaration));
+    if (local !== undefined) functions.add(local);
+    for (const entry of nodeList(declaration?.declarations)) {
+      const fn = isNode(entry.init) ? unwrapValue(entry.init) : undefined;
+      if (fn !== undefined && isFunctionNode(fn)) functions.add(fn);
+    }
+    for (const specifier of nodeList(statement.specifiers)) {
+      if (specifier.exportKind === 'type') continue;
+      const name = identifierName(specifier.local);
+      if (name === undefined) continue;
+      const fn = localFunction(scope.top.get(name));
+      if (fn !== undefined) functions.add(fn);
+    }
+  }
+  const supports = new Map<AstNode, TestSupportBody>([[program, testSupportBody(body, scope)]]);
+  for (const fn of scope.returns.keys()) {
+    if (!isNode(fn.body)) continue;
+    const statements = fn.body.type === 'BlockStatement' ? nodeList(fn.body.body) : [fn.body];
+    // A parameter's default value runs before the body.
+    supports.set(fn, testSupportBody([...nodeList(fn.params), ...statements], scope));
+  }
+  const top = supports.get(program)!;
+  const unguarded = testSupportBuilders(supports, true);
+  if (unguarded.has(program)) return false;
+  if (top.guarded) return true;
+  if ([...functions].some((fn) => unguarded.has(fn))) return false;
+  const builders = testSupportBuilders(supports, false);
+  return builders.has(program) || [...functions].some((fn) => builders.has(fn));
+}
+
+const TEST_APP_BUILDERS: ReadonlySet<string | undefined> = new Set([
+  'createApp',
+  'createTestHarness',
+]);
+
+interface TestSupportBody {
+  readonly builds: boolean;
+  readonly unguarded: boolean;
+  readonly guarded: boolean;
+  readonly calls: ReadonlyMap<AstNode, boolean>;
+}
+
+/** Whether a declaration or a `const` holds the function, so its references show each use. */
+function namedFunction(fn: AstNode, scope: ReturnType<typeof indexConfigBindings>): boolean {
+  if (fn.type === 'FunctionDeclaration')
+    return localFunction(scope.functionBindings.get(fn)) === fn;
+  const holder = scope.positions.get(fn)?.parent;
+  return (
+    holder?.type === 'VariableDeclarator' &&
+    isNode(holder.id) &&
+    localFunction(scope.bindings.get(holder.id)) === fn
+  );
+}
+
+/** The member a static access reads, as in `config.createApp` or `config?.['createApp']`. */
+function accessedMember(node: AstNode): string | undefined {
+  if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression')
+    return undefined;
+  return node.computed === true ? stringValue(node.property) : identifierName(node.property);
+}
+
+/** Whether the project's configuration module is the source of an import or export. */
+function namesConfigModule(specifier: string | undefined): boolean {
+  return /(?:^|\/)setu\.config(?:\.[cm]?[jt]s)?$/.test(specifier ?? '');
+}
+
+/**
+ * Whether the node hands on a builder: its name, a member of that name, a
+ * destructured property given another name, or the configuration module's default
+ * or whole export.
+ * A destructured `createApp` that keeps its name only declares it, unless the
+ * declaration is exported.
+ */
+function handsOnBuilder(node: AstNode, scope: ReturnType<typeof indexConfigBindings>): boolean {
+  if (
+    node.type === 'ExportAllDeclaration' ||
+    nodeList(node.specifiers).some((specifier) => specifier.type === 'ExportNamespaceSpecifier')
+  )
+    return namesConfigModule(stringValue(node.source));
+  const position = scope.positions.get(node);
+  const parent = position?.parent;
+  const pattern = (owner: AstNode | undefined): boolean =>
+    owner !== undefined && scope.positions.get(owner)?.parent.type === 'ObjectPattern';
+  if (node.type === 'ObjectProperty' && pattern(node)) {
+    const target =
+      isNode(node.value) && node.value.type === 'AssignmentPattern' ? node.value.left : node.value;
+    const key = node.computed === true ? stringValue(node.key) : identifierName(node.key);
+    if (!TEST_APP_BUILDERS.has(key)) return false;
+    // Property, pattern, declarator, declaration, export.
+    let holder = parent;
+    for (let step = 0; step < 3 && holder !== undefined; step++)
+      holder = scope.positions.get(holder)?.parent;
+    return identifierName(target) !== key || holder?.type === 'ExportNamedDeclaration';
+  }
+  const declares =
+    position?.key === 'params' ||
+    (parent?.type === 'ObjectProperty' && position?.key === 'value' && pattern(parent)) ||
+    (parent?.type === 'AssignmentPattern' && position?.key === 'left');
+  if (declares) return false;
+  const imported = scope.bindings.get(node)?.imported;
+  if (
+    namesConfigModule(imported?.specifier) &&
+    (imported?.imported === undefined || imported.imported === 'default')
+  ) {
+    // Reading named members of the module is judged by their names. A rest
+    // element takes the others too, and `call`, `apply` and `bind` use a default
+    // export as the function it is.
+    const use = outsideValueWrappers(node, scope);
+    if (use?.key === 'object') {
+      const member = accessedMember(use.parent);
+      return member === undefined || ['call', 'apply', 'bind'].includes(member);
+    }
+    const target = use?.key === 'init' ? use.parent.id : undefined;
+    return !(
+      isNode(target) &&
+      target.type === 'ObjectPattern' &&
+      nodeList(target.properties).every((property) => property.type === 'ObjectProperty')
+    );
+  }
+  return [accessedMember(node), identifierName(node), imported?.imported].some((name) =>
+    TEST_APP_BUILDERS.has(name),
+  );
+}
+
+/** Whether the child only declares or spells a name, and so reads no value. */
+function namesOnly(node: AstNode, key: string): boolean {
+  return (
+    key === 'exported' ||
+    (key === 'id' && identifierName(node.id) !== undefined) ||
+    ((key === 'property' || key === 'key') && node.computed !== true)
+  );
+}
+
+/** Finds all functions that can reach a builder, optionally before a guard. */
+function testSupportBuilders(
+  supports: ReadonlyMap<AstNode, TestSupportBody>,
+  beforeGuard: boolean,
+): ReadonlySet<AstNode> {
+  const callers = new Map<AstNode, AstNode[]>();
+  const pending: AstNode[] = [];
+  for (const [fn, support] of supports) {
+    if (beforeGuard ? support.unguarded : support.builds) pending.push(fn);
+    for (const [callee, guarded] of support.calls) {
+      if (beforeGuard && guarded) continue;
+      const uses = callers.get(callee);
+      if (uses === undefined) callers.set(callee, [fn]);
+      else uses.push(fn);
+    }
+  }
+  const reached = new Set(pending);
+  while (pending.length > 0)
+    for (const caller of callers.get(pending.pop()!) ?? []) {
+      if (reached.has(caller)) continue;
+      reached.add(caller);
+      pending.push(caller);
+    }
+  return reached;
+}
+
+/**
+ * Reads the statements in execution order. Every reference to a builder or to a
+ * local function counts as a call there, because whatever receives it may call
+ * it. A function that no name holds counts where it is written.
+ */
+function testSupportBody(
+  body: readonly AstNode[],
+  scope: ReturnType<typeof indexConfigBindings>,
+): TestSupportBody {
+  const calls = new Map<AstNode, boolean>();
+  let builds = false;
+  let unguarded = false;
+  let guarded = false;
+  let canReturn = false;
+  const call = (fn: AstNode): void => {
+    calls.set(fn, guarded && (calls.get(fn) ?? true));
+  };
+  for (const statement of body) {
+    if (statement.type === 'ImportDeclaration' || statement.exportKind === 'type') continue;
+    if (!canReturn && statement.type === 'ExpressionStatement' && isNode(statement.expression)) {
+      const expression = unwrapValue(statement.expression);
+      const check =
+        expression?.type === 'AwaitExpression' && isNode(expression.argument)
+          ? unwrapValue(expression.argument)
+          : expression;
+      if (
+        check?.type === 'CallExpression' &&
+        isNode(check.callee) &&
+        identifierName(unwrapValue(check.callee)) === 'assertTestDatabase'
+      )
+        guarded = true;
+    }
+    const pending = [statement];
+    while (pending.length > 0) {
+      const node = pending.pop()!;
+      if (isTypeOnlyNode(node) || node.exportKind === 'type') continue;
+      if (isFunctionNode(node) || node.type.endsWith('Method')) {
+        if (!namedFunction(node, scope)) call(node);
+        continue;
+      }
+      if (node.type === 'ReturnStatement') canReturn = true;
+      const local = localFunction(scope.bindings.get(node));
+      if (local !== undefined) call(local);
+      if (handsOnBuilder(node, scope)) {
+        builds = true;
+        if (!guarded) unguarded = true;
+      }
+      for (const [key, child] of Object.entries(node)) {
+        if (AST_METADATA.has(key) || namesOnly(node, key)) continue;
+        if (isNode(child)) pending.push(child);
+        else for (const entry of nodeList(child)) pending.push(entry);
+      }
+    }
+  }
+  return { builds, unguarded, guarded, calls };
+}
+
 /**
  * The line a run prints for a signing secret when the project loads no dotenv
  * file the CLI may write it in: where to set it instead, and why the CLI could not write it.
  *
  * @param declaration - What the configuration declares, when it could be read
  * @param variableName - The variable the line names
+ * @param blockedBy - A nested ignore file that exposes the dotenv file
  * @returns The message for the log sink
  */
 function secretEnvironmentLine(
   declaration: EnvFileDeclaration | undefined,
   variableName: string,
+  blockedBy: string | undefined,
 ): string {
+  if (blockedBy !== undefined) return secretEnvIgnoreNotice(variableName, blockedBy);
   return declaration?.kind === 'absent'
     ? `Set ${variableName} in the environment: this project's config declares no dotenv file, ` +
         "and its Deno start task loads none (ConfigPlugin({ envFilePath: '.env', envFileOptional: true }) adds one)."

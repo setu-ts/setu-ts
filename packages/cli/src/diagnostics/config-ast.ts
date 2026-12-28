@@ -1,4 +1,6 @@
 /** Parser-backed, non-executing analysis of setu.config.ts. @module */
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createContext, Script } from 'node:vm';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ParserOptions, ParseResult } from '@babel/parser';
 import { isRecognizedSpecifier, UNDECIDABLE_IDENTIFIERS } from '../devtool/sources.ts';
@@ -14,11 +16,94 @@ import {
   type AstNode,
 } from './ast.ts';
 import { findDelegatedCreateApp, type DelegatedCreateApp } from './delegated-create-app.ts';
+import { collectPatternNames, valueImports } from './import-bindings.ts';
+import { escapeName } from '../utils/names.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 
 /** The Babel surface this module uses; tests may inject it at the loader seam. */
 export interface ConfigParser {
   parse(input: string, options?: ParserOptions): ParseResult;
+}
+
+const PARSE_TIMEOUT_MS = 5_000;
+const TIMEOUT_BUDGET_MS = 20_000;
+const parseTimeBudget = new AsyncLocalStorage<{ remainingMs: number }>();
+
+/** Runs one CLI invocation with its own allowance for timed-out parses. */
+export function withConfigParseTimeBudget<T>(run: () => T, limitMs: number = TIMEOUT_BUDGET_MS): T {
+  return parseTimeBudget.run({ remainingMs: limitMs }, run);
+}
+
+const PARSE_TIMEOUT_REASON = 'took longer than 5 seconds to parse';
+const PARSE_BUDGET_REASON = 'the command’s 20-second parse timeout budget was exhausted';
+
+export type ConfigParseTimeoutReason = typeof PARSE_TIMEOUT_REASON | typeof PARSE_BUDGET_REASON;
+
+/** The parse could not finish within the time available to this command. */
+export class ConfigParseTimeoutError extends SyntaxError {
+  readonly reason: ConfigParseTimeoutReason;
+  readonly path: string | undefined;
+
+  constructor(reason: ConfigParseTimeoutReason = PARSE_TIMEOUT_REASON, path?: string) {
+    super(path === undefined ? reason : `Cannot read ${escapeName(path)}: ${reason}.`);
+    this.name = 'ConfigParseTimeoutError';
+    this.reason = reason;
+    this.path = path;
+  }
+}
+
+/** One context serves every parse: making a new one costs more than parsing a small file. */
+let parseRunner:
+  | { readonly script: Script; readonly context: { parse: (() => ParseResult) | undefined } }
+  | undefined;
+
+/**
+ * Runs one parse under the VM's time limit. The context only ever runs `parse()`; the parser itself
+ * belongs to the CLI's own realm, so parses share no state through the context.
+ */
+function runBounded(parse: () => ParseResult, timeout: number): ParseResult {
+  if (parseRunner === undefined) {
+    const context: { parse: (() => ParseResult) | undefined } = { parse: undefined };
+    createContext(context);
+    parseRunner = { script: new Script('parse()'), context };
+  }
+  const { script, context } = parseRunner;
+  const outer = context.parse;
+  context.parse = parse;
+  try {
+    return script.runInContext(context, { timeout }) as ParseResult;
+  } finally {
+    // The closure holds the project's source text, so it must not outlive its parse.
+    context.parse = outer;
+  }
+}
+
+/** Bounds each parse without passing project text to the VM as code. */
+export function wrapConfigParser(
+  parser: ConfigParser,
+  timeoutMs: number = PARSE_TIMEOUT_MS,
+): ConfigParser {
+  return {
+    parse(source, options): ParseResult {
+      const budget = parseTimeBudget.getStore();
+      const remaining = budget?.remainingMs ?? TIMEOUT_BUDGET_MS;
+      const timeout = Math.min(timeoutMs, Math.floor(remaining));
+      if (timeout < 1) throw new ConfigParseTimeoutError(PARSE_BUDGET_REASON);
+      const start = performance.now();
+      try {
+        return runBounded(() => parser.parse(source, options), timeout);
+      } catch (error) {
+        // The VM's timeout error comes from a different realm.
+        if ((error as { readonly code?: unknown } | null)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT')
+          throw error;
+        if (budget !== undefined)
+          budget.remainingMs -= Math.max(timeout, performance.now() - start);
+        throw new ConfigParseTimeoutError(
+          timeout < timeoutMs ? PARSE_BUDGET_REASON : PARSE_TIMEOUT_REASON,
+        );
+      }
+    },
+  };
 }
 
 /** Loads the parser without resolving it from the checked project. */
@@ -28,6 +113,7 @@ export type ConfigParserLoader = () => Promise<ConfigParser>;
 export interface ConfigUndecidable {
   readonly reason: string;
   readonly line: number;
+  readonly timeout?: ConfigParseTimeoutReason;
 }
 
 /** A createApp export whose wiring lives in another module. */
@@ -245,11 +331,18 @@ export function reserveConfigParseBytes(budget: ConfigParseBudget, source: strin
  * Loads Babel lazily from the CLI's own dependency tree.
  *
  * @param loader - Internal test seam; the default is the literal package import
+ * @param timeoutMs - Internal test seam for the per-file allowance
  * @returns The parser API used by config analysis
  */
-export async function loadConfigParser(loader?: ConfigParserLoader): Promise<ConfigParser> {
+export async function loadConfigParser(
+  loader?: ConfigParserLoader,
+  timeoutMs: number = PARSE_TIMEOUT_MS,
+): Promise<ConfigParser> {
   try {
-    return loader === undefined ? await import('@babel/parser') : await loader();
+    return wrapConfigParser(
+      loader === undefined ? await import('@babel/parser') : await loader(),
+      timeoutMs,
+    );
   } catch (error) {
     throw new OptionalDependencyUnavailableError('@babel/parser', {
       requiredBy: '@setu-ts/cli',
@@ -709,26 +802,16 @@ function walkNode(node: AstNode, context: WalkContext, state: WalkState): void {
   }
 }
 
-function patternBinds(node: unknown, name: string): boolean {
-  if (!isNode(node)) return false;
-  if (identifierName(node) === name) return true;
-  if (node.type === 'RestElement') return patternBinds(node.argument, name);
-  if (node.type === 'AssignmentPattern') return patternBinds(node.left, name);
-  if (node.type === 'ArrayPattern')
-    return nodeList(node.elements).some((entry) => patternBinds(entry, name));
-  if (node.type === 'ObjectPattern')
-    return nodeList(node.properties).some((entry) => patternBinds(entry, name));
-  if (node.type === 'ObjectProperty') return patternBinds(node.value, name);
-  return false;
-}
-
 function declarationBinds(node: unknown, name: string): boolean {
   if (!isNode(node)) return false;
   if (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration')
     return identifierName(node.id) === name;
   if (node.type === 'TSDeclareFunction') return identifierName(node.id) === name;
-  if (node.type === 'VariableDeclaration')
-    return nodeList(node.declarations).some((entry) => patternBinds(entry.id, name));
+  if (node.type === 'VariableDeclaration') {
+    const names = new Set<string>();
+    for (const entry of nodeList(node.declarations)) collectPatternNames(entry.id, names);
+    return names.has(name);
+  }
   return false;
 }
 
@@ -745,8 +828,12 @@ function topLevelDeclaresCreateApp(statement: AstNode): boolean {
   return false;
 }
 
-function exportedName(node: AstNode): string | undefined {
-  if (node.type !== 'ExportSpecifier') return undefined;
+function exportedName(node: AstNode, includeOtherForms: boolean): string | undefined {
+  if (
+    node.type !== 'ExportSpecifier' &&
+    !(includeOtherForms && node.type === 'ExportNamespaceSpecifier')
+  )
+    return undefined;
   return identifierName(node.exported) ?? stringValue(node.exported);
 }
 
@@ -755,11 +842,17 @@ function exportedName(node: AstNode): string | undefined {
  * rather than defining it. Imports are hoisted, so an `export { x as createApp }`
  * of an imported `x`, aliased or not and wherever the import sits, re-exports
  * that import's module. An explicit `createApp` export, or a local `createApp`,
- * wins over an `export *`, as it does at run time.
+ * wins over an `export *`. The dotenv reader also handles namespace exports
+ * and uses a default export when there is no named entry.
  */
-function findReexportedCreateApp(program: AstNode): ReexportedCreateApp | undefined {
+export function findReexportedCreateApp(
+  program: AstNode,
+  includeOtherForms = false,
+): ReexportedCreateApp | undefined {
   const body = nodeList(program.body);
-  const importedFrom = new Map<string, string>();
+  const importedFrom = new Map(
+    valueImports(program).map((entry) => [entry.local, entry.specifier]),
+  );
   let localCreateApp = false;
   for (const statement of body) {
     localCreateApp ||= topLevelDeclaresCreateApp(statement);
@@ -767,17 +860,11 @@ function findReexportedCreateApp(program: AstNode): ReexportedCreateApp | undefi
       statement.type === 'ExportNamedDeclaration' &&
       statement.exportKind !== 'type' &&
       nodeList(statement.specifiers).some(
-        (entry) => exportedName(entry) === 'createApp' && entry.exportKind !== 'type',
+        (entry) =>
+          exportedName(entry, includeOtherForms) === 'createApp' && entry.exportKind !== 'type',
       )
     )
       localCreateApp = true;
-    if (statement.type !== 'ImportDeclaration' || statement.importKind === 'type') continue;
-    const specifier = stringValue(statement.source);
-    if (specifier === undefined) continue;
-    for (const entry of nodeList(statement.specifiers)) {
-      const local = identifierName(entry.local);
-      if (local !== undefined && entry.importKind !== 'type') importedFrom.set(local, specifier);
-    }
   }
 
   let found: (ReexportedCreateApp & { readonly start: number }) | undefined;
@@ -793,10 +880,20 @@ function findReexportedCreateApp(program: AstNode): ReexportedCreateApp | undefi
       if (specifier !== undefined) record(specifier, statement);
       continue;
     }
+    if (includeOtherForms && !localCreateApp && statement.type === 'ExportDefaultDeclaration') {
+      const from = importedFrom.get(identifierName(statement.declaration) ?? '');
+      if (from !== undefined) record(from, statement);
+      continue;
+    }
     if (statement.type !== 'ExportNamedDeclaration' || statement.exportKind === 'type') continue;
     const source = stringValue(statement.source);
     for (const entry of nodeList(statement.specifiers)) {
-      if (exportedName(entry) !== 'createApp' || entry.exportKind === 'type') continue;
+      const name = exportedName(entry, includeOtherForms);
+      if (
+        (name !== 'createApp' && !(includeOtherForms && !localCreateApp && name === 'default')) ||
+        entry.exportKind === 'type'
+      )
+        continue;
       const from = source ?? importedFrom.get(identifierName(entry.local) ?? '');
       if (from !== undefined) record(from, statement);
     }
@@ -1243,19 +1340,21 @@ export interface ParsedFile {
 
 /**
  * Parses one source for a structural comparison or scan, where any failure is
- * one outcome: a syntax error, a stack overflow on deep nesting (`RangeError`)
- * or a result with no program reads as unparsable, and anything else is a
- * defect that propagates.
+ * one outcome: a syntax error, a parse timeout, a stack overflow on deep
+ * nesting, or a result with no program reads as unparsable. Callers that have
+ * a fallback for ordinary syntax errors can opt to report timeouts separately.
  *
  * @param parser - The loaded parser
  * @param source - The source, already counted against the parse budget
  * @param jsx - Whether the file may hold JSX, which a `.ts` file cannot
+ * @param pathOnTimeout - When set, report a timeout for this path instead of returning undefined
  * @returns The program and comments, or undefined when the source cannot be parsed
  */
 export function parseFile(
   parser: ConfigParser,
   source: string,
   jsx = false,
+  pathOnTimeout?: string,
 ): ParsedFile | undefined {
   try {
     const options = jsx
@@ -1269,12 +1368,14 @@ export function parseFile(
       ? { program: file.program, comments: nodeList(file.comments) }
       : undefined;
   } catch (error) {
+    if (error instanceof ConfigParseTimeoutError && pathOnTimeout !== undefined)
+      throw new ConfigParseTimeoutError(error.reason, pathOnTimeout);
     if (error instanceof SyntaxError || error instanceof RangeError) return undefined;
     throw error;
   }
 }
 
-function failedAst(reason: string, line: number): ConfigAst {
+function failedAst(reason: string, line: number, timeout?: ConfigParseTimeoutReason): ConfigAst {
   return {
     references: new Set(),
     calls: new Set(),
@@ -1292,7 +1393,7 @@ function failedAst(reason: string, line: number): ConfigAst {
     sessionOptions: unknownSessionOptions('unconfirmed'),
     tokenOnlyAuth: false,
     openApiSecurity: 'absent',
-    undecidable: { reason, line },
+    undecidable: { reason, line, ...(timeout === undefined ? {} : { timeout }) },
   };
 }
 
@@ -1307,16 +1408,16 @@ function starterOwnedPackages(state: WalkState): ReadonlySet<string> {
   return new Set(used.flatMap(({ arms }) => [...arms.keys()]));
 }
 
-function syntaxErrorLine(error: SyntaxError): number {
-  const loc = (error as SyntaxError & { readonly loc?: { readonly line?: unknown } }).loc;
-  return typeof loc?.line === 'number' ? loc.line : 1;
+function parseErrorLine(error: SyntaxError | RangeError, fallback: number): number {
+  const loc = (error as Error & { readonly loc?: { readonly line?: unknown } }).loc;
+  return typeof loc?.line === 'number' ? loc.line : fallback;
 }
 
 /**
  * Parses and analyses one config without executing it.
  *
- * The parse and every AST walk share one failure boundary so syntax and stack
- * failures become undecidable wiring data rather than a pass.
+ * Syntax and stack failures become undecidable wiring data. A timeout also
+ * marks the source unreadable so callers can report it or refuse an edit.
  *
  * @param source - The already bounded config source
  * @param budget - The diagnosis-wide byte budget
@@ -1385,8 +1486,9 @@ export async function parseConfigAst(
       ...(delegatedCreateApp === undefined ? {} : { delegatedCreateApp }),
     };
   } catch (error) {
+    if (error instanceof ConfigParseTimeoutError) return failedAst(error.reason, 1, error.reason);
     if (!(error instanceof SyntaxError) && !(error instanceof RangeError)) throw error;
-    const line = error instanceof SyntaxError ? syntaxErrorLine(error) : state.currentLine;
+    const line = parseErrorLine(error, state.currentLine);
     return failedAst(`could not parse: ${error.message}`, line);
   }
 }

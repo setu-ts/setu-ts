@@ -36,14 +36,21 @@ async function generateKeyPair(
 }
 
 /** A runtime whose clock the test drives, with real Web Crypto. */
-function createClockRuntime(startMs = 1_700_000_000_000): {
+function createClockRuntime(
+  startMs = 1_700_000_000_000,
+  platform: ReturnType<IRuntimeServices['platform']> = 'node',
+): {
   runtime: IRuntimeServices;
   advance(ms: number): void;
 } {
   let nowMs = startMs;
   return {
     runtime: {
+      platform: () => platform,
       now: (): number => nowMs,
+      hrtime: () => 0,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
       subtle: crypto.subtle,
     } as unknown as IRuntimeServices,
     advance(ms: number): void {
@@ -142,6 +149,47 @@ describe('ServiceAccountTokenSource', () => {
 
     expect(http.callsMatching('oauth2.googleapis.com').length).toBe(1);
   });
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'handles an unfinished exchange on %s',
+    async (platform) => {
+      const { pem } = await generateKeyPair();
+      const { runtime } = createClockRuntime(undefined, platform);
+      const response = {
+        ok: true,
+        status: 200,
+        text: '{"access_token":"token","expires_in":3600}',
+      };
+      const exchange = Promise.withResolvers<typeof response>();
+      const reached = Promise.withResolvers<void>();
+      const post = vi
+        .fn()
+        .mockImplementationOnce(() => {
+          reached.resolve();
+          return exchange.promise;
+        })
+        .mockResolvedValue(response);
+      const source = new ServiceAccountTokenSource({
+        clientEmail: 'fcm@example.test',
+        privateKey: pem,
+        runtime,
+        http: { post },
+        deadline: { timeoutMs: 0 },
+      });
+      const first = source.getAccessToken();
+      await reached.promise;
+      const later = source.getAccessToken();
+      if (platform === 'node') {
+        exchange.resolve(response);
+        expect(await first).toBe('token');
+      } else {
+        await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+      }
+      expect(await later).toBe('token');
+      expect(await source.getAccessToken()).toBe('token');
+      expect(post).toHaveBeenCalledTimes(platform === 'node' ? 1 : 2);
+    },
+  );
 
   it('collapses concurrent callers onto a single exchange', async () => {
     // A burst of notifications on a cold cache must not cost one RSA signature

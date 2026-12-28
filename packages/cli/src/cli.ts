@@ -5,6 +5,7 @@
  */
 
 import type { IFileSystem } from '@setu-ts/common';
+import { ConfigParseTimeoutError, withConfigParseTimeBudget } from './diagnostics/config-ast.ts';
 import { DuplicateArtifactNameError } from './utils/artifact-scanner.ts';
 import { parseArgs, stringFlag, type ParsedArgs } from './args.ts';
 import { escapeName, escapeTerminalControls, hasControlCharacter } from './utils/names.ts';
@@ -367,10 +368,13 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
     // command that never reads the interrupt takes no claim; the process
     // boundary ends the process at once for those.
     const run = (): Promise<number> =>
-      dispatchCommand(command, rest, { ...deps, warnAboutAncestorManifest });
+      withConfigParseTimeBudget(() =>
+        dispatchCommand(command, rest, { ...deps, warnAboutAncestorManifest }),
+      );
     return claimsInterrupt(command) ? await withInterruptClaim(deps.interrupt, run) : await run();
   } catch (cause) {
     if (
+      cause instanceof ConfigParseTimeoutError ||
       cause instanceof DuplicateArtifactNameError ||
       cause instanceof WorkspaceManifestReadError
     ) {

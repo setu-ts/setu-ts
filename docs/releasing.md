@@ -135,6 +135,9 @@ entries. An entry is one or two sentences, about 40 words; `check:docs` refuses 
   barrel that `Unreleased` does not name.
 - **A breaking change** goes under `### Breaking changes`, keeps the `BREAKING —` lead (the release
   shape check counts it), and, when it asks the reader to act, links its upgrade step.
+- **Every upgrade step needs a labelled entry.** `check:docs` refuses a step under `## Unreleased`
+  that no `BREAKING —` entry links. When a step asks for action but nothing that worked before stops
+  working, keep the entry in its own section and write "Not breaking" in it.
 - **Leave out** how the defect was found, review history, row ids, exact error messages and every
   edge case; they belong in the PR description.
 

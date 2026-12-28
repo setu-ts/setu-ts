@@ -33,6 +33,7 @@ import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
 import {
   refuseDuplicateNames,
+  refuseParseTimeout,
   refuseHeldModule,
   renderEditWarnings,
   renderGenerateFindings,
@@ -626,6 +627,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     module === undefined ? undefined : { module },
   );
   if (refuseDuplicateNames(diagnosis, deps.error)) return EXIT_ERROR;
+  if (refuseParseTimeout(diagnosis, deps.error)) return EXIT_ERROR;
 
   if (schematicName === 'job' && diagnosis.starter?.arms.has('queue-plugin') === true) {
     requiredPlugin = 'queue-plugin';
@@ -985,8 +987,14 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));
     const same =
       read.kind === 'source' &&
-      (await compareManagedFiles(read.source, renderedIndex.contents, createConfigParseBudget()))
-        .kind === 'same';
+      (
+        await compareManagedFiles(
+          read.source,
+          renderedIndex.contents,
+          createConfigParseBudget(),
+          moduleIndexPath,
+        )
+      ).kind === 'same';
     if (read.kind !== 'source' || !same) {
       const plan = await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), moduleIndexPath);
       if (plan.kind === 'hold') {
@@ -1268,14 +1276,13 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     // of letting the file appear wired when nothing registers it.
     // The switch rewrote the config's registration lines, so the wiring read
     // before the write is stale: read the project again.
-    renderGenerateFindings(
-      moduleSwitch === undefined ? diagnosis : await diagnoseProject(deps.fs, dir, installed),
-      deps.error,
-      {
-        generated: generated.map((file) => file.path),
-        ...(module === undefined ? {} : { module }),
-      },
-    );
+    const currentDiagnosis =
+      moduleSwitch === undefined ? diagnosis : await diagnoseProject(deps.fs, dir, installed);
+    if (refuseParseTimeout(currentDiagnosis, deps.error)) return EXIT_ERROR;
+    renderGenerateFindings(currentDiagnosis, deps.error, {
+      generated: generated.map((file) => file.path),
+      ...(module === undefined ? {} : { module }),
+    });
     // Only a `--module` run asks whether the module is active; a run that wrote
     // the activation barrel is covered by the wiring projection above, so the two
     // never print for the same run.

@@ -28,7 +28,7 @@ import type {
   SubscribeOptions,
   TimerHandle,
 } from '@setu-ts/common';
-import { PublishTimeoutError } from '../errors.ts';
+import { PublishTimeoutError, ReplyInboxUnavailableError } from '../errors.ts';
 import type { IRedisStreamsClient, RedisStreamsOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
 import { checkRedisStreamsOptions, checkSubscribeOptions } from '../options.ts';
@@ -315,9 +315,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
         await ping.call(client);
         return true;
       },
-      hrtime: () => this.#runtime.hrtime(),
-      setTimer: (fn, ms) => this.#runtime.setTimeout(fn, ms),
-      clearTimer: (handle) => this.#runtime.clearTimeout(handle),
+      ...resolveProbeTiming(this.#runtime),
     });
   }
 
@@ -424,10 +422,10 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     );
     this.#ended++;
     this.#inboxClosed = true;
-    // Bounded, as Redis may no longer answer an inbox that is opening. Closing an
-    // open one waits up to 5 s for its blocking read.
-    const readMs = Math.min(this.#blockSizeMs || SHUTDOWN_DRAIN_MS, SHUTDOWN_DRAIN_MS);
-    await this.#rr.close({ retireBoundMs: readMs + CLEANUP_MS }).catch(note);
+    // Bounded, as Redis may no longer answer an inbox that is opening. An
+    // open one is released without waiting for its read, so the bound covers
+    // only its removal and the passes that end with it.
+    await this.#rr.close({ retireBoundMs: 2 * CLEANUP_MS }).catch(note);
     if (this.#pollTimer !== undefined) this.#runtime.clearInterval(this.#pollTimer);
     this.#pollTimer = undefined;
     if (this.#reclaimTimer !== undefined) this.#runtime.clearInterval(this.#reclaimTimer);
@@ -710,54 +708,104 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     const stream = await this.#describeStream(client, topic);
     if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
     // Sent together: a stop between the two would leave the inbox stream for ever.
-    const [created] = await Promise.all([
-      createGroup(client, topic, groupId, '$'),
-      phase === null ? client.call?.('EXPIRE', topic, String(INBOX_EXPIRY_S)) : undefined,
-    ]);
-    if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
-    if (created && stream.length > 0) {
-      this.#logger?.info(
-        `Redis consumer group ${JSON.stringify(groupId)} of ${JSON.stringify(topic)} is new and starts at new ` +
-          `messages; it does not get the ${stream.length} already in the stream`,
-      );
+    const opening = createGroup(client, topic, groupId, '$');
+    const expiring =
+      phase === null && client.call !== undefined
+        ? client.call('EXPIRE', topic, String(INBOX_EXPIRY_S))
+        : undefined;
+    // Read below, but it may be refused before the group's answer is here.
+    expiring?.catch(() => {});
+    const created = await opening;
+    if (expiring !== undefined) {
+      try {
+        await expiring;
+      } catch (error) {
+        // The group exists by now, so the removal cannot race its creation.
+        // An inbox without an expiry would stay for ever, so it goes with the
+        // opening: a refusal of the command is this error, a connection that
+        // failed is the connection's own error.
+        this.#discardInbox(client, topic, phase, created);
+        if (toBackendFault(error, 'messaging-plugin: redis-streams broker') !== undefined) {
+          throw error;
+        }
+        throw new ReplyInboxUnavailableError(topic, {
+          reason:
+            'Redis refused EXPIRE, and an inbox without an expiry would stay for ever; allow EXPIRE and DEL for this user',
+          cause: error,
+        });
+      }
     }
-    if (this.#trimHandled && client.call === undefined && !this.#trimFailureReported) {
-      this.#trimFailureReported = true;
-      this.#logger?.warn(
-        'RedisStreamsBroker: the injected client has no call(), so handled messages stay in their streams',
-      );
+    // Whatever fails or is stopped from here leaves the group behind: a reply
+    // inbox takes its stream with it, and no other subscription removes one.
+    try {
+      if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
+      if (created && stream.length > 0) {
+        this.#logger?.info(
+          `Redis consumer group ${JSON.stringify(groupId)} of ${JSON.stringify(topic)} is new and starts at new ` +
+            `messages; it does not get the ${stream.length} already in the stream`,
+        );
+      }
+      if (this.#trimHandled && client.call === undefined && !this.#trimFailureReported) {
+        this.#trimFailureReported = true;
+        this.#logger?.warn(
+          'RedisStreamsBroker: the injected client has no call(), so handled messages stay in their streams',
+        );
+      }
+
+      const position = created ? undefined : await this.#groupPosition(client, topic, groupId);
+      if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
+
+      const group = new StreamGroup({
+        runtime: this.#runtime,
+        client,
+        topic,
+        groupId,
+        consumerId: this.#runtime.uuid(),
+        phase,
+        count: rules.count,
+        batch: rules.batch,
+        startId: position ?? stream.lastId,
+        policy: this.#retry,
+        deadLetterMaxLen: this.#deadLetterMaxLen,
+        consumerIdleSweepMs: this.#consumerIdleSweepMs,
+        logger: this.#logger,
+        openReader: (report) => this.#openReader(client, rules.blockMs, report),
+        parse: (entry) => this.#parseEntry(topic, entry),
+        handle: rules.handle,
+        track: (work) => (phase === null ? work : this.#running.track(phase, work)),
+        trim: () => this.#trim(client, topic),
+      });
+      this.#activeSubscriptions.add(group);
+      return {
+        unsubscribe: () =>
+          group.close(SHUTDOWN_DRAIN_MS).finally(() => {
+            this.#activeSubscriptions.delete(group);
+          }),
+      };
+    } catch (error) {
+      this.#discardInbox(client, topic, phase, created);
+      throw error;
     }
+  }
 
-    const position = created ? undefined : await this.#groupPosition(client, topic, groupId);
-    if (isStopped()) throw new Error('RedisStreamsBroker disconnected while subscribing');
-
-    const group = new StreamGroup({
-      runtime: this.#runtime,
-      client,
-      topic,
-      groupId,
-      consumerId: this.#runtime.uuid(),
-      phase,
-      count: rules.count,
-      batch: rules.batch,
-      startId: position ?? stream.lastId,
-      policy: this.#retry,
-      deadLetterMaxLen: this.#deadLetterMaxLen,
-      consumerIdleSweepMs: this.#consumerIdleSweepMs,
-      logger: this.#logger,
-      openReader: (report) => this.#openReader(client, rules.blockMs, report),
-      parse: (entry) => this.#parseEntry(topic, entry),
-      handle: rules.handle,
-      track: (work) => (phase === null ? work : this.#running.track(phase, work)),
-      trim: () => this.#trim(client, topic),
-    });
-    this.#activeSubscriptions.add(group);
-    return {
-      unsubscribe: () =>
-        group.close(SHUTDOWN_DRAIN_MS).finally(() => {
-          this.#activeSubscriptions.delete(group);
-        }),
-    };
+  /**
+   * Removes the stream of a reply inbox whose opening cannot go on, best
+   * effort: its own failure is ignored, and only an opening that made the
+   * group removes what it made. No other subscription removes a stream.
+   *
+   * @param client - The broker's client
+   * @param topic - The inbox stream
+   * @param phase - The opening's phase; `null` is the reply inbox
+   * @param created - Whether the opening made the group
+   */
+  #discardInbox(
+    client: IRedisStreamsClient,
+    topic: string,
+    phase: DrainPhase | null,
+    created: boolean,
+  ): void {
+    if (phase !== null || !created) return;
+    void client.call?.('DEL', topic).catch(() => {});
   }
 
   /**
@@ -1098,6 +1146,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
    * @param message - The request payload
    * @param options - Reply timeout behavior
    * @returns The reply payload
+   * @throws {ReplyInboxUnavailableError} When the reply inbox cannot have an expiry
    * @since 0.1.0
    */
   request<TReq, TRes>(topic: string, message: TReq, options?: RequestOptions): Promise<TRes> {

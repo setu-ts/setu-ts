@@ -15,6 +15,9 @@ import type {
 } from '../interfaces/index.ts';
 import { applyDefaultLoadContext, sealCspNonce } from './load-context.ts';
 
+/** Statuses whose responses never have a body, and which `Response` refuses one for. */
+const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
+
 /**
  * Bridges a kernel `IRequestContext` into a web `Request`, invokes the RR
  * handler, and maps the resulting web `Response` back onto `ctx.response`.
@@ -108,6 +111,19 @@ async function writeRRResponseToContext(
   // Handle body: stream if ReadableStream, else buffer.
   if (response.body instanceof ReadableStream) {
     return ctx.response.stream(response.body);
+  }
+
+  if (response.body === null) {
+    // `HEAD` asks what `GET` would answer: without a length from React Router,
+    // an empty stream keeps the runtime from stating a length of 0.
+    if (
+      ctx.request.method.toUpperCase() === 'HEAD' &&
+      !NULL_BODY_STATUSES.has(response.status) &&
+      !response.headers.has('content-length')
+    ) {
+      return ctx.response.stream(new Blob([]).stream());
+    }
+    return ctx.response.send();
   }
 
   // Buffer non-stream bodies.

@@ -211,6 +211,7 @@ describe('an adopted member', () => {
       "export { createApp } from './src/app.ts';\n",
       'export function createApp() {}\n',
       'export const createApp = (\n',
+      `${h.fs.read(CONFIG)}\nexport const load = (name: string) => import(name);\n`,
     ]) {
       await h.fs.writeFile(CONFIG, encoder.encode(config));
       await h.run(MEMBER, 'check');

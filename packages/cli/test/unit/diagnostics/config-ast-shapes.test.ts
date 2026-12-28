@@ -7,6 +7,9 @@ import {
   type ConfigParserLoader,
 } from '../../../src/diagnostics/config-ast.ts';
 
+import { indexConfigBindings } from '../../../src/diagnostics/config-bindings.ts';
+import { findDelegatedCreateApp } from '../../../src/diagnostics/delegated-create-app.ts';
+
 /** A loader whose parser returns the given file, for shapes Babel itself never produces. */
 function crafted(file: unknown): ConfigParserLoader {
   return () => Promise.resolve({ parse: (() => file) as unknown as ConfigParser['parse'] });
@@ -149,6 +152,14 @@ describe('parseConfigAst reference and binding positions', () => {
 });
 
 describe('parseConfigAst createApp built by another module', () => {
+  it.each([
+    'const build = kernel.createApplication;\nexport const createApp = () => build();',
+    'const { createApplication } = kernel;\nexport const createApp = () => createApplication();',
+  ])('does not take a builder read from its namespace for another module: %s', async (body) => {
+    const source = `import * as kernel from '@setu-ts/kernel';\n${body}`;
+    expect((await parseConfigAst(source)).delegatedCreateApp).toBeUndefined();
+  });
+
   const BUILD = "import { build } from './src/app.ts';\n";
   const delegated = async (source: string) => (await parseConfigAst(source)).delegatedCreateApp;
 
@@ -224,6 +235,67 @@ describe('parseConfigAst createApp built by another module', () => {
   ])('leaves a configuration that composes its own application alone: %s', async (source) => {
     expect(await delegated(source)).toBeUndefined();
   });
+
+  it.each([
+    'let app; function write() { app = build(); } export function createApp() { return app; }',
+    'let app = build(); export function createApp() { return (app &&= own()); }',
+    'let app; export function createApp() { return (app ||= build()); }',
+    'let app; export function createApp() { return (app = build()); }',
+    'let app; const get = () => app; export function createApp() { app ??= build(); return get(); }',
+    'let app; function put() { app = build(); } export { app as createApp };',
+  ])('follows assignments that supply the application: %s', async (body) => {
+    expect((await delegated(BUILD + body))?.reason).toContain('build() from ./src/app.ts');
+  });
+
+  it.each([
+    'function other(app) { app = build(); }',
+    'function other() { var app; function nested() { app = build(); } }',
+    'function other() { function app() {} app = build(); }',
+    'class Example { constructor(private app: unknown) { app = build(); } }',
+    'class Example { static { var app; app = build(); } }',
+    'function other() { class app {} app = build(); }',
+    'function other() { { const app = 1; app = build(); } }',
+    'function other() { try {} catch (app) { app = build(); } }',
+  ])('keeps assignments to shadowing names local: %s', async (body) => {
+    const source = BUILD + `let app = own(); ${body} export function createApp() { return app; }`;
+    expect(await delegated(source)).toBeUndefined();
+    expect((await delegated(source.replace('app = own()', 'app = build()')))?.reason).toContain(
+      'build()',
+    );
+  });
+
+  it('reads a shared assignment list only once across many returns', async () => {
+    const assignments = Array.from(
+      { length: 16_000 },
+      (_, i) => `function assign${i}(flag) { if (flag) app = own(); }\n`,
+    );
+    const source =
+      BUILD +
+      'let app;\n' +
+      assignments.join('') +
+      `export function createApp() { ${'if (flag) return app;'.repeat(9_000)} return build(); }`;
+    const parser = await loadConfigParser();
+    const parsed = parseFile(parser, source)!;
+    const index = indexConfigBindings(parsed.program);
+    const app = index.top.get('app')!;
+    let reads = 0;
+    const counted = {
+      ...app,
+      values: new Proxy(app.values, {
+        get(target, property): unknown {
+          if (typeof property === 'string' && /^[0-9]+$/.test(property)) reads++;
+          return Reflect.get(target, property);
+        },
+      }),
+    };
+    const bindings = new Map(index.bindings);
+    for (const [node, binding] of bindings) if (binding === app) bindings.set(node, counted);
+
+    expect(findDelegatedCreateApp(parsed.program, { ...index, bindings })?.reason).toContain(
+      'build() from ./src/app.ts',
+    );
+    expect(reads).toBe(assignments.length);
+  }, 15_000);
 
   it('reads a long chain of reused names once', async () => {
     const chain = Array.from({ length: 200 }, (_, i) => `const a${i + 1} = a${i} ?? a${i};`);

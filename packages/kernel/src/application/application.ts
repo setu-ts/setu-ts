@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN } from '@setu-ts/common';
+import { UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN, guardLogger } from '@setu-ts/common';
 import {
   CAPABILITIES,
   createRedactionService,
@@ -76,7 +76,6 @@ import { LifecycleManager } from '../lifecycle/lifecycle-manager.ts';
 import { createRequestContext } from '../context/request-context.ts';
 import { keepAlive, runDeferred, wrapDeferredStream } from '../context/deferred.ts';
 import type { StallWatch } from '../context/deferred.ts';
-import { guardLogger } from '../context/guarded-logger.ts';
 import type { RequestContextHandle } from '../context/request-context.ts';
 import { DispatchedRequest } from './dispatched-request.ts';
 import { StartCancelledError } from './start-cancelled-error.ts';

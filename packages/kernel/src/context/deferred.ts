@@ -5,9 +5,9 @@ import {
   isPromiseLike,
   resolveProbeTiming,
   withDeadline,
+  guardLogger,
 } from '@setu-ts/common';
 import type { ILogger, IRuntimeServices, IServiceRegistry } from '@setu-ts/common';
-import { guardLogger } from './guarded-logger.ts';
 
 /** Fixed bound for one asynchronous cleanup. @since 0.11.0 */
 const DEFERRED_CLEANUP_TIMEOUT_MS = 5000;

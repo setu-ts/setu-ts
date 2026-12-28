@@ -11,6 +11,13 @@
  */
 
 import { runtimeEnvRead, withNullishEnvReads } from './env-fallback.ts';
+import {
+  firstSignalLines,
+  flushWaitLine,
+  NODE_FLUSH_BLOCK,
+  stopRequestedLine,
+  withoutFlushWait,
+} from './entry-flush.ts';
 import type { TargetRuntime } from '../constants.ts';
 import type { EntryPort } from './project-files.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
@@ -440,7 +447,8 @@ export const FULL_STACK_CHECK_TASK: Readonly<Record<string, string>> = {
 /**
  * The development entry a full-stack project carries on Deno, Node and Bun, run
  * by its start:dev script, and on Deno also by `dev`. One body for all three:
- * it reaches the runtime only through `createRuntimeServices`.
+ * it reaches the runtime through `createRuntimeServices`, and `process` only for
+ * the SIGTERM listener Vite adds.
  *
  * Runs Vite in-process, hands its server build to the SSR plugin through
  * `createApp`'s `ssr` parameter, and proxies Vite's client URLs (all under
@@ -465,6 +473,9 @@ export function renderFullStackDevEntry(
   readonly path: string;
   readonly contents: string;
 } {
+  // Only the Node render carries the stdout-drain wait: Deno and Bun output
+  // stays byte-identical (entry-flush.ts).
+  const flushWait = targetRuntime === 'node';
   return {
     path: 'dev.ts',
     contents: `import * as vite from 'vite';
@@ -481,7 +492,7 @@ import { createRuntimeServices } from '@setu-ts/runtime';
 import { createApp } from './setu.config.ts';
 import { frameworkPackages, workspaceLibraries } from './vite.config.ts';${port === undefined ? '' : `\nimport { ${port.symbol}, VITE_PORT } from '${port.from}';`}
 
-/**
+${flushWait ? NODE_FLUSH_BLOCK : ''}/**
  * Development server: React Router with hot module replacement.
  *
  * Vite serves the route modules and the client graph; the application still
@@ -498,7 +509,7 @@ ${LISTEN_ADDRESS}
 // A file module always has a directory; the fallback only satisfies the type.
 const root = import.meta.dirname ?? '.';
 
-let server: vite.ViteDevServer | undefined;
+${OWN_LISTENERS}let server: vite.ViteDevServer | undefined;
 let listening = false;
 try {
   server = await vite.createServer({
@@ -531,11 +542,11 @@ try {
     );
     console.error('${port === undefined ? 'If the port is taken, choose another VITE_PORT in the environment.' : 'If the port is taken, choose another Vite port in setu.workspace.json.'}');
   } else console.error(\`Startup failed: \${describeError(error)}\`);
-  runtime.exit(1);
+${flushWait ? flushWaitLine(2) : ''}  runtime.exit(1);
 }
 
 const viteServer = server;
-
+${VITE_SIGNAL}
 ${HOST_RULE}// Re-read on every request, so an edited route is served without a restart.
 const loadServerBuild = async (): Promise<ServerBuild> =>
   (await viteServer.ssrLoadModule('virtual:react-router/server-build')) as ServerBuild;
@@ -576,9 +587,9 @@ ${HOST_CHECK}  app.router.get(\`\${BASE}*\`, async (ctx) => {
   // Installed before start(), so a stop signal can cancel a start that never
   // finishes. The logger is resolved at signal time: it exists only after
   // createApp(), and a project without LoggerPlugin has none.
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+${flushWait ? stopRequestedLine(2) : ''}  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     runtime.onSignal?.(signal, () => {
-      const logger = app.services.has(CAPABILITIES.LOGGER)
+${flushWait ? firstSignalLines(6) : ''}      const logger = app.services.has(CAPABILITIES.LOGGER)
         ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
         : undefined;
       // Both are stopped even when one fails; any failure exits 1, like main.ts.
@@ -589,7 +600,7 @@ ${HOST_CHECK}  app.router.get(\`\${BASE}*\`, async (ctx) => {
         for (const failure of failures) {
           logger?.error('Graceful shutdown failed', { error: failure.reason });
         }
-        runtime.exit(failures.length === 0 ? 0 : 1);
+${flushWait ? flushWaitLine(8) : ''}        runtime.exit(failures.length === 0 ? 0 : 1);
       });
     });
   }
@@ -606,7 +617,7 @@ const startup = boot().catch(async (error: unknown) => {
   }
   console.error(\`Startup failed: \${describeError(error)}\`);
   await viteServer.close();
-  return runtime.exit(1);
+${flushWait ? flushWaitLine(2) : ''}  return runtime.exit(1);
 });
 await startup;
 `,
@@ -616,6 +627,19 @@ await startup;
 /** The line of `dev.ts` that chooses the address the development server listens on. */
 const LISTEN_ADDRESS = `// This machine only. DEV_HOST=0.0.0.0 opens the port to a network you trust.
 const hostname = ${runtimeEnvRead('DEV_HOST', '127.0.0.1')};
+`;
+
+/** The line of `dev.ts` that notes the SIGTERM listeners present before Vite adds its own. */
+const OWN_LISTENERS = `const ownListeners = new Set(process.listeners('SIGTERM'));
+`;
+
+/** The lines of `dev.ts` that leave SIGTERM to its own stop listeners. */
+const VITE_SIGNAL = `// Vite answers SIGTERM by exiting the process before the application has stopped.
+// The stop listeners below close both. A SIGTERM listener that a Vite plugin adds
+// while Vite starts is removed too.
+for (const listener of process.listeners('SIGTERM')) {
+  if (!ownListeners.has(listener)) process.off('SIGTERM', listener);
+}
 `;
 
 /** The function of `dev.ts` that applies Vite's `server.allowedHosts` to a host name. */
@@ -650,7 +674,7 @@ const HOST_CHECK = `  app.middleware.add(
 
 /** Renders the start the way earlier releases wrote it, to recognise their files. */
 function withEarlierStart(source: string): string {
-  return [LISTEN_ADDRESS, HOST_RULE, HOST_CHECK]
+  return [LISTEN_ADDRESS, OWN_LISTENERS, VITE_SIGNAL, HOST_RULE, HOST_CHECK]
     .reduce((text, part) => text.replace(part, ''), source)
     .replace('app.start({ port, hostname, ', 'app.start({ port, ');
 }
@@ -749,9 +773,10 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 export function fullStackDevEntryVariants(
   runtime: TargetRuntime,
 ): readonly { path: string; contents: string }[] {
-  // Every release before the public files were served wrote the entry without them.
+  // Every release before the public files were served wrote the entry without
+  // them, and without the wait for stdout.
   const rendered = renderFullStackDevEntry(undefined, runtime, { publicFiles: false });
-  const current = { ...rendered, contents: withEarlierStart(rendered.contents) };
+  const current = { ...rendered, contents: withEarlierStart(withoutFlushWait(rendered.contents)) };
   const start = current.contents.indexOf('let server: vite.ViteDevServer | undefined;');
   const end =
     current.contents.indexOf('const viteServer = server;') + 'const viteServer = server;'.length;

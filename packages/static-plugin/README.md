@@ -42,17 +42,24 @@ await app.start({ port: 3000 });
 
 ## Options
 
-| Option           | Type                                                           | Default        | Description                                                                                                                                 |
-| ---------------- | -------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `root`           | `string`                                                       | (required)     | The filesystem directory to serve files from                                                                                                |
-| `urlPrefix`      | `string`                                                       | `'/'`          | URL prefix for static routes                                                                                                                |
-| `index`          | `string`                                                       | `'index.html'` | Index file to serve for directories. Set to `''` to disable                                                                                 |
-| `fallback`       | `string`                                                       | `undefined`    | Fallback file for SPA routing (served for an explicit positive-quality text/html range)                                                     |
-| `cacheControl`   | `string \| (requestPath: string) => string \| Promise<string>` | auto           | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** and may be asynchronous — see below |
-| `etag`           | `boolean`                                                      | `true`         | Enable ETag generation                                                                                                                      |
-| `ranges`         | `boolean`                                                      | `true`         | Enable Range request handling                                                                                                               |
-| `compressed`     | `boolean`                                                      | `true`         | Enable precompressed sidecar negotiation                                                                                                    |
-| `maxBufferBytes` | `number`                                                       | `1048576`      | Maximum file size to read fully into memory (1MB); a non-finite or negative value throws `RangeError` at start where a file system exists   |
+| Option           | Type                                                           | Default        | Description                                                                                                                                            |
+| ---------------- | -------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `root`           | `string`                                                       | (required)     | The filesystem directory to serve files from                                                                                                           |
+| `urlPrefix`      | `string`                                                       | `'/'`          | URL prefix for static routes                                                                                                                           |
+| `index`          | `string`                                                       | `'index.html'` | Index file to serve for directories. Set to `''` to disable                                                                                            |
+| `fallback`       | `string`                                                       | `undefined`    | Fallback file for SPA routing (served for an explicit positive-quality text/html range)                                                                |
+| `cacheControl`   | `string \| (requestPath: string) => string \| Promise<string>` | auto           | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** and may be asynchronous — see below            |
+| `etag`           | `boolean`                                                      | `true`         | Enable ETag generation                                                                                                                                 |
+| `ranges`         | `boolean`                                                      | `true`         | Enable Range request handling                                                                                                                          |
+| `compressed`     | `boolean`                                                      | `true`         | Enable precompressed sidecar negotiation                                                                                                               |
+| `dotfiles`       | `boolean`                                                      | `false`        | Serve paths with a segment starting with a dot. By default they answer as missing. A `.well-known` folder at the top of `root` does not count (0.15.0) |
+| `maxBufferBytes` | `number`                                                       | `1048576`      | Maximum file size to read fully into memory (1MB); a non-finite or negative value throws `RangeError` at start where a file system exists              |
+
+### Names that start with a dot
+
+A path with a segment that starts with a dot, such as `/.cache/page.html`, answers as if the file
+were missing. The `.well-known` folder at the top of `root` does not count, for `security.txt` and
+certificate checks. Set `dotfiles: true` to serve them all.
 
 ### A root `urlPrefix` claims the bare wildcard
 

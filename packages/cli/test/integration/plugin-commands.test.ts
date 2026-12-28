@@ -22,6 +22,11 @@ import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { parseArgs } from '../../src/args.ts';
 import { dispatchPluginCommand, runCommandsListing } from '../../src/commands/plugin-commands.ts';
 
+/** A configuration that names no dotenv file, so the project's `.env` is read. */
+const BARE_CONFIG = `import { createApplication } from '@setu-ts/kernel';
+export const createApp = () => createApplication({ plugins: [] });
+`;
+
 /** Records what each registered handler received. */
 const calls: string[] = [];
 
@@ -168,7 +173,7 @@ describe('plugin commands against a real kernel application', () => {
     const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
     await mkdir(`${workspace}.tmp`, { recursive: true });
     const dir = await mkdtemp(`${workspace}.tmp/plugin-commands-dotenv-`);
-    await writeFile(`${dir}/setu.config.ts`, 'export function createApp() {\n  return null;\n}\n');
+    await writeFile(`${dir}/setu.config.ts`, BARE_CONFIG);
     await writeFile(`${dir}/.env`, 'SETU_GAP5_PROBE=from-dotenv\n');
     // A pre-set value would win over the file, so the probe starts unset.
     const saved = process.env['SETU_GAP5_PROBE'];
@@ -220,7 +225,7 @@ describe('plugin commands against a real kernel application', () => {
     const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
     await mkdir(`${workspace}.tmp`, { recursive: true });
     const dir = await mkdtemp(`${workspace}.tmp/plugin-commands-symlink-`);
-    await writeFile(`${dir}/real-config.ts`, 'export function createApp() {\n  return null;\n}\n');
+    await writeFile(`${dir}/real-config.ts`, BARE_CONFIG);
     await symlink('real-config.ts', `${dir}/setu.config.ts`);
     const out = createRecorder();
     const err = createRecorder();
@@ -258,7 +263,7 @@ describe('plugin commands against a real kernel application', () => {
     const workspace = fileURLToPath(new URL('../../../../', import.meta.url));
     await mkdir(`${workspace}.tmp`, { recursive: true });
     const dir = await mkdtemp(`${workspace}.tmp/plugin-commands-dotenv-link-`);
-    await writeFile(`${dir}/setu.config.ts`, 'export function createApp() {\n  return null;\n}\n');
+    await writeFile(`${dir}/setu.config.ts`, BARE_CONFIG);
     await writeFile(`${dir}/real-dotenv`, 'SETU_GAP5_PROBE=from-link\n');
     await symlink('real-dotenv', `${dir}/.env`);
     // A pre-set value would win over the file, so the probe starts unset.
@@ -338,6 +343,7 @@ describe('plugin commands against a real kernel application', () => {
       `${dir}/setu.config.ts`,
       [
         "import { ConfigPlugin } from '@setu-ts/config-plugin';",
+        "import { createApplication } from '@setu-ts/kernel';",
         'export function createApp() {',
         '  return createApplication({',
         "    plugins: [ConfigPlugin({ envFilePath: ['cfg/secrets.env'] })],",

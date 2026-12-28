@@ -29,6 +29,22 @@ import { createFakeFs } from '../fixtures/fake-fs.ts';
 const POSTGRES = 'postgresql://postgres:postgres@127.0.0.1:5432/app_test';
 const SQLITE = 'file:./test.db';
 
+const TEST_ADDRESSES = [
+  [' ', '.env.test names no test database'],
+  ['postgres://localhost', 'Add the database name'],
+  ['postgres://localhost/', 'Add the database name'],
+  ['postgresql://u:p@db:5432', 'Add the database name'],
+  ['postgresql://u:hidden@db:5432', 'Add the database name'],
+  ['POSTGRES://localhost', 'Add the database name'],
+  ['postgres://localhost?sslmode=disable', 'Add the database name'],
+  ['postgres://localhost/app_test', undefined],
+  ['postgres:///app_test?host=/tmp', undefined],
+  ['mysql://localhost/app_test', undefined],
+  ['file:./test.db', undefined],
+  ['libsql://db-org.turso.io', undefined],
+  ['postgres://u:hidden@bad host/app_test', undefined],
+] as const;
+
 /** A scaffolded project in memory, with what its commands printed. */
 async function project(runtime = 'node', template = 'rest') {
   const fs = createFakeFs();
@@ -134,6 +150,222 @@ describe('setu add database and the test database', () => {
       expect(p.out.join('\n')).toContain(`: those that use ${other} stop with an error.`);
     }
   });
+
+  const buildApp = 'export async function build() { return createApp(); }';
+  it.each([
+    ['a direct call', `assertTestDatabase(); ${buildApp}`, true],
+    ['an awaited call', `await assertTestDatabase(); ${buildApp}`, true],
+    ['a conditional call', `if (process.env.CI) assertTestDatabase(); ${buildApp}`, false],
+    [
+      'a Worker harness that starts after the check',
+      'export async function startTestServer() { assertTestDatabase(); const harness = createTestHarness({ workers: [] }); return harness.listen(); }',
+      true,
+    ],
+    ['a parenthesized callee', `(assertTestDatabase)(); ${buildApp}`, true],
+    [
+      'a call in the exported builder',
+      'export async function build() { assertTestDatabase(); return await createApp(); }',
+      true,
+    ],
+    [
+      'a call in an unused function',
+      `function unused() { assertTestDatabase(); } ${buildApp}`,
+      false,
+    ],
+    [
+      'a return before the call',
+      'export async function build() { if (skip) return; assertTestDatabase(); return createApp(); }',
+      false,
+    ],
+    [
+      'a call after the app is built',
+      'export async function build() { const app = await createApp(); assertTestDatabase(); return app; }',
+      false,
+    ],
+    [
+      'a guard in another export',
+      'export function other() { assertTestDatabase(); } ' + buildApp,
+      false,
+    ],
+    [
+      'an imported builder alias',
+      "import { createApp as make } from '../setu.config.ts'; export function build() { assertTestDatabase(); return make(); }",
+      true,
+    ],
+    [
+      'a builder called as a member',
+      "import * as cfg from '../setu.config.ts'; export function build() { assertTestDatabase(); return cfg.createApp(); }",
+      true,
+    ],
+    [
+      'a builder called through local helpers',
+      "import { createApp as make } from '../setu.config.ts'; function first() { return second(); } function second() { return make(); } export function build() { assertTestDatabase(); return first(); }",
+      true,
+    ],
+    [
+      'an exported function builds before the module check',
+      "import * as cfg from '../setu.config.ts'; export function build() { return cfg.createApp(); } build(); assertTestDatabase();",
+      false,
+    ],
+    [
+      'a different exported builder omits the check',
+      "import { createApp as make } from '../setu.config.ts'; export function guarded() { assertTestDatabase(); return createApp(); } export function other() { return make(); }",
+      false,
+    ],
+    [
+      'an exported default builder omits the check',
+      "import { createApp as make } from '../setu.config.ts'; export function guarded() { assertTestDatabase(); return createApp(); } function other() { return make(); } export default other;",
+      false,
+    ],
+    [
+      'a check inside a try block',
+      "import { createApp as make } from '../setu.config.ts'; export function build() { try { assertTestDatabase(); } catch {} return make(); }",
+      false,
+    ],
+    ['a block comment', '/*\nassertTestDatabase();\n*/\n' + buildApp, false],
+    ['a line comment', '// assertTestDatabase();\n' + buildApp, false],
+    ['template text', 'const text = `\nassertTestDatabase();\n`; ' + buildApp, false],
+    ['a declaration', 'function assertTestDatabase() {} ' + buildApp, false],
+    ['an import', "import { assertTestDatabase } from './mine.ts'; " + buildApp, false],
+    ['an incomplete file', 'assertTestDatabase();\nconst =', false],
+  ] as const)(
+    'recognises an unconditional check before the app is built: %s',
+    async (_title, source, found) => {
+      const p = await project();
+      await p.write('.env.test', 'OTHER=1\n');
+      for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) await p.write(file, source);
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      for (const file of [APP_SUPPORT_PATH, TEST_SERVER_PATH]) {
+        expect(p.read(file)).toBe(source);
+        expect(p.out.join('\n').includes(`${file} was edited`)).toBe(!found);
+      }
+      expect(p.out.join('\n').includes('stop with an error')).toBe(found);
+    },
+  );
+
+  const guardedHelper =
+    "import { createApp } from '../setu.config.ts'; async function build() { return await createApp(); } " +
+    'export async function start() { assertTestDatabase(); return build(); } ';
+  it.each([
+    ['held in another exported name', 'export const raw = build;', false],
+    ['exported under another name', 'export { build as raw };', false],
+    ['held in an object', 'export const support = { build };', false],
+    ['called by a method', 'export const support = { raw() { return build(); } };', false],
+    ['called by a class', 'export class Support { raw() { return build(); } }', false],
+    ['handed to a function', 'export const raw = () => retry(build);', false],
+    ['called in a callback', 'export const raw = () => retry(() => build());', false],
+    ['wrapped once', 'export const raw = once(build);', false],
+    ['called where written', 'export const raw = () => (async () => build())();', false],
+    ['called by a test hook', 'beforeAll(() => build());', false],
+    ['called as a default value', 'export function raw(app = build()) { return app; }', false],
+    ['bypassed by the builder itself', 'export const raw = once(createApp);', false],
+    ['bypassed by exporting the builder', 'export { createApp };', false],
+    ['exported with the whole configuration', "export * from '../setu.config.ts';", false],
+    ['exported in a namespace', "export * as config from '../setu.config.ts';", false],
+    [
+      'held through the whole configuration',
+      "import * as config from '../setu.config.ts'; export const raw = () => boot(config);",
+      false,
+    ],
+    [
+      'imported as the default export',
+      "import app from '../setu.config.ts'; export const raw = () => app();",
+      false,
+    ],
+    [
+      'given another name while destructured',
+      "export async function raw() { const { createApp: make } = await import('../setu.config.ts'); return make(); }",
+      false,
+    ],
+    [
+      'reached through an optional member',
+      "import * as config from '../setu.config.ts'; export const raw = () => config?.createApp();",
+      false,
+    ],
+    [
+      'reads another member of the configuration',
+      "import * as config from '../setu.config.ts'; export const name = config.APP_NAME; export * from './other.ts';",
+      true,
+    ],
+    [
+      'bound from the default export',
+      "import build from '../setu.config.ts'; export const raw = build.bind(null);",
+      false,
+    ],
+    [
+      'left in a rest element',
+      "import * as config from '../setu.config.ts'; export const { host, ...builders } = config;",
+      false,
+    ],
+    [
+      'exported while destructured',
+      "export const { createTestHarness } = await import('../setu.config.ts');",
+      false,
+    ],
+    [
+      'reads a member through a default import or a type assertion',
+      "import app, * as config from '../setu.config.ts'; export const port = app.port; const { host } = app; export const name = (config as { NAME?: string }).NAME;",
+      true,
+    ],
+    ['named only in a type', 'export type App = Awaited<ReturnType<typeof build>>;', true],
+    [
+      'handed on after the check',
+      'export const raw = () => { assertTestDatabase(); return retry(() => build(), build); };',
+      true,
+    ],
+  ] as const)(
+    'counts every use of a helper that builds the app: %s',
+    async (_title, source, found) => {
+      const p = await project();
+      await p.write('.env.test', 'OTHER=1\n');
+      await p.write(APP_SUPPORT_PATH, guardedHelper + source);
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.out.join('\n').includes(`${APP_SUPPORT_PATH} was edited`)).toBe(!found);
+    },
+  );
+
+  it('accepts a builder destructured at the top level and used after the check', async () => {
+    const p = await project();
+    await p.write('.env.test', 'OTHER=1\n');
+    await p.write(
+      APP_SUPPORT_PATH,
+      "const { createApp } = await import('../setu.config.ts'); " +
+        'export async function start() { assertTestDatabase(); return await createApp(); }',
+    );
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.out.join('\n')).not.toContain(`${APP_SUPPORT_PATH} was edited`);
+  });
+
+  it('counts a default import held under the name createApp', async () => {
+    const p = await project();
+    await p.write('.env.test', 'OTHER=1\n');
+    await p.write(
+      APP_SUPPORT_PATH,
+      "import createApp from '../setu.config.ts'; export const raw = () => createApp(); " +
+        'export function start() { assertTestDatabase(); return createTestHarness(); }',
+    );
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.out.join('\n')).toContain(`${APP_SUPPORT_PATH} was edited`);
+  });
+
+  it.each(TEST_ADDRESSES.filter(([, reason]) => reason !== undefined))(
+    'reports a refused test address without promising a database: %s',
+    async (address, reason) => {
+      const p = await project();
+      const text = `DATABASE_URL=${JSON.stringify(address)}\n`;
+      await p.write('.env.test', text);
+      expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+      expect(p.read('.env.test')).toBe(text);
+      const out = p.out.join('\n');
+      expect(out).toContain(
+        reason === '.env.test names no test database' ? 'have no database of their own' : reason,
+      );
+      expect(out).not.toContain('The tests have their own database');
+      expect(out.includes('stop with an error')).toBe(address.trim() === '');
+      if (address.trim() !== '') expect(out).not.toContain(address);
+      expect(out).not.toContain('hidden');
+    },
+  );
 
   it('looks for the check once in a file of blank lines', async () => {
     const p = await project();
@@ -280,6 +512,18 @@ describe('setu add database and the test database', () => {
     }
   });
 
+  it('ignores an absolute SQLite address in the project dotenv file', async () => {
+    const p = await project();
+    await p.write('.env', 'DATABASE_URL=file:///work/svc/data/local-absolute.db\n');
+    expect(
+      await p.run(['add', 'database', '--dialect', 'sqlite', '--type', 'drizzle', '--yes']),
+    ).toBe(0);
+    for (const ignore of ['.gitignore', '.dockerignore'])
+      expect(p.read(ignore).split('\n')).toEqual(
+        expect.arrayContaining(['data/local-absolute.db', 'data/local-absolute.db-*']),
+      );
+  });
+
   it('gives each workspace member a test database of its own', async () => {
     const fs = createFakeFs();
     const out: string[] = [];
@@ -403,6 +647,19 @@ describe('a workspace member keeps its file database out of the image', () => {
       rootDockerignore: () => fs.read('/work/shop/.dockerignore'),
     };
   }
+
+  it('records an absolute SQLite address relative to its workspace member', async () => {
+    const m = await member();
+    await m.fs.writeFile(
+      `${m.dir}/.env`,
+      new TextEncoder().encode(`DATABASE_URL=file:${m.dir}/data/member-absolute.db\n`),
+    );
+    expect(await m.run(ADD, m.dir), m.out.join('\n')).toBe(0);
+    expect(m.readManifest().members[0]?.deploy?.dockerignore).toEqual(
+      expect.arrayContaining(['data/member-absolute.db', 'data/member-absolute.db-*']),
+    );
+    expect(m.rootDockerignore()).toContain('apps/api/data/member-absolute.db\n');
+  });
 
   it.each(['node', 'bun', 'deno'])(
     'records the files a %s member writes in the manifest and the root .dockerignore, and a re-run writes nothing',
@@ -695,9 +952,33 @@ describe('the generated files, run', () => {
     }
   });
 
-  it('leaves a project without a test database of its own as it was', async () => {
+  it.each(TEST_ADDRESSES)(
+    'checks a test database address before starting: %s',
+    async (address, refusal) => {
+      await files({
+        '.env.test': `DATABASE_URL=${JSON.stringify(address)}\n`,
+        'setu.config.ts': "export const createApp = () => { throw new Error('started'); };\n",
+        'test/support/server.ts': renderTestServer('node'),
+        'run.ts':
+          "import { startTestServer } from './test/support/server.ts';\nawait startTestServer();\n",
+        [MIGRATE_TEST_PATH]: '// test migration entry\n',
+      });
+      const result = node('run.ts', { DATABASE_URL: address });
+      expect(result.code).toBe(1);
+      expect(result.text).toContain(refusal ?? 'Error: started');
+      expect(result.text.includes('Error: started')).toBe(refusal === undefined);
+      if (refusal !== undefined && address.trim() !== '')
+        expect(result.text).not.toContain(address);
+      expect(result.text).not.toContain('hidden');
+    },
+  );
+
+  it.each([
+    ['an unset address', 'SESSION_SECRET=x\n'],
+    ['a blank address', 'DATABASE_URL=" "\n'],
+  ])('allows %s in a project without a migration script', async (_title, text) => {
     await files({
-      '.env.test': 'SESSION_SECRET=x\n',
+      '.env.test': text,
       'setu.config.ts': "export const createApp = () => { throw new Error('started'); };\n",
       'test/support/server.ts': renderTestServer('node'),
       'run.ts':

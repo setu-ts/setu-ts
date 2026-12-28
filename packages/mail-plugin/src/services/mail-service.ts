@@ -907,8 +907,10 @@ function buildProbe(
     fallback: false,
     ttlMs: PROBE_TTL_MS,
     timeoutMs: PROBE_TIMEOUT_MS,
-    hrtime: timing.hrtime,
-    setTimer: timing.setTimer,
-    clearTimer: timing.clearTimer,
+    ...timing,
+    // Called on the clock itself: a class-based one keeps them on its prototype and may read `this`.
+    hrtime: () => timing.hrtime(),
+    setTimer: (fn, ms) => timing.setTimer(fn, ms),
+    clearTimer: (handle) => timing.clearTimer(handle),
   });
 }

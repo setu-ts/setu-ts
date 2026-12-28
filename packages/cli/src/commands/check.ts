@@ -24,6 +24,7 @@ import { escapeName } from '../utils/names.ts';
 import { memberPath } from '../utils/member-path.ts';
 import { isFileSystemFailure, isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
+import { ConfigParseTimeoutError } from '../diagnostics/config-ast.ts';
 import { diagnoseProject, type Finding } from '../diagnostics/diagnose.ts';
 import { readSilence } from '../diagnostics/silence.ts';
 import { renderCheckFindings } from '../diagnostics/render.ts';
@@ -380,20 +381,53 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
       const installed = await detectPlugins(deps.fs, dir);
       const diagnosis = await diagnoseProject(deps.fs, dir, installed);
       const workspace = await findBriefWorkspace(deps.fs, dir, deps.warnAboutAncestorManifest);
-      const brief = await briefStaleFindings(deps.fs, dir, async () => {
-        const facts = await gatherFacts(deps.fs, dir);
-        return workspace === undefined ? renderBrief(facts) : renderBrief(facts, true);
-      });
+      const configTimedOut = diagnosis.findings.some(
+        (finding) =>
+          finding.kind === 'config-unreadable' &&
+          finding.path === 'setu.config.ts' &&
+          'timedOut' in finding,
+      );
+      const brief = configTimedOut
+        ? NO_BRIEF_FINDINGS
+        : await briefStaleFindings(deps.fs, dir, async () => {
+            const facts = await gatherFacts(deps.fs, dir);
+            return workspace === undefined ? renderBrief(facts) : renderBrief(facts, true);
+          }).catch((error: unknown): BriefCheck => {
+            if (!(error instanceof ConfigParseTimeoutError)) throw error;
+            return {
+              findings: [
+                {
+                  kind: 'config-unreadable',
+                  path: error.path ?? 'setu.config.ts',
+                  reason: error.reason,
+                  timedOut: true,
+                },
+              ],
+            };
+          });
       // An unreadable AGENTS.md is refused by name and fails the run; the rest
       // of the project is still checked, as for a member whose .env is a link.
       if (brief.refusal !== undefined) deps.error(brief.refusal);
       const entry = workspace?.manifest.members.find(
         ({ name }) => memberPath(joinPath(workspace.root, MEMBERS_DIR, name)) === memberPath(dir),
       );
-      const unwired =
-        workspace === undefined || entry === undefined
+      const configUnreadable = diagnosis.findings.some(
+        (finding) => finding.kind === 'config-unreadable' && finding.path === 'setu.config.ts',
+      );
+      const unwired: Finding | undefined =
+        workspace === undefined || entry === undefined || configUnreadable
           ? undefined
-          : await findUnwiredMember(deps.fs, dir, workspace.root, workspace.manifest, entry);
+          : await findUnwiredMember(deps.fs, dir, workspace.root, workspace.manifest, entry).catch(
+              (error: unknown): Finding => {
+                if (!(error instanceof ConfigParseTimeoutError)) throw error;
+                return {
+                  kind: 'config-unreadable',
+                  path: error.path ?? 'setu.config.ts',
+                  reason: error.reason,
+                  timedOut: true,
+                };
+              },
+            );
       const findings = [
         ...diagnosis.findings,
         ...(unwired === undefined ? [] : [unwired]),

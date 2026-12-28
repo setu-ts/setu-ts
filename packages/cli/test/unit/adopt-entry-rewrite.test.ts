@@ -3,6 +3,7 @@ import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { parseArgs } from '../../src/args.ts';
 import { runAdoptCommand } from '../../src/commands/adopt.ts';
 import type { TargetRuntime } from '../../src/constants.ts';
+import { withoutFlushWaitAndAsyncCatch } from '../../src/templates/entry-flush.ts';
 import { projectFiles, resolveHost } from '../../src/templates/project-files.ts';
 import { formatForTarget } from '../../src/utils/prettier-format.ts';
 import { DISCOVERY_SPECIFIER, SERVICE_PORT_EXPORT } from '../../src/workspace/discovery-module.ts';
@@ -192,6 +193,29 @@ describe('rewriteEntryPort', () => {
     expect(rewritten).toContain(
       `await app.start({ port: ${SERVICE_PORT_EXPORT}, drainTimeoutMs: 10_000 });`,
     );
+  });
+
+  // The stdout-drain wait changed the Node render; this rewrite keys on the
+  // start line, which the render with the wait and the one before it both
+  // carry. A start line a developer edited is not the shape this rewrites.
+  it('rewrites the entries rendered before and after the stdout-drain wait alike, and refuses an edited start line', () => {
+    for (const entry of [
+      standaloneEntry('node'),
+      withoutFlushWaitAndAsyncCatch(standaloneEntry('node')),
+    ]) {
+      const rewritten = rewriteEntryPort(entry, SERVICE_PORT_EXPORT, DISCOVERY_SPECIFIER);
+      expect(rewritten).toBeDefined();
+      expect(rewritten).toContain(
+        `await app.start({ port: ${SERVICE_PORT_EXPORT}, drainTimeoutMs: 10_000 });`,
+      );
+    }
+    expect(
+      rewriteEntryPort(
+        standaloneEntry('node').replace('drainTimeoutMs: 10_000', 'drainTimeoutMs: 9_000'),
+        SERVICE_PORT_EXPORT,
+        DISCOVERY_SPECIFIER,
+      ),
+    ).toBeUndefined();
   });
 
   it('rewrites the legacy literal entry too', () => {

@@ -292,7 +292,7 @@ async function configString(
   name: string,
   absent?: string,
 ): Promise<string | undefined> {
-  const file = parseFile(await loadConfigParser(), existing);
+  const file = parseFile(await loadConfigParser(), existing, false, 'drizzle.config.ts');
   if (file === undefined || mentionsModule(file.program)) return undefined;
   const body = nodeList(field(file.program, 'body'));
   const declared = body.find((statement) => statement.type === 'ExportDefaultDeclaration');

@@ -21,6 +21,7 @@
  */
 import type { IFileSystem } from '@setu-ts/common';
 import {
+  ConfigParseTimeoutError,
   loadConfigParser,
   parseFile,
   reserveConfigParseBytes,
@@ -331,8 +332,9 @@ async function parseProgram(
   if (parseBudget !== undefined && !reserveConfigParseBytes(parseBudget, read.source))
     return undefined;
   try {
-    return parseFile(await loadConfigParser(), read.source, !path.endsWith('.ts'))?.program;
-  } catch {
+    return parseFile(await loadConfigParser(), read.source, !path.endsWith('.ts'), path)?.program;
+  } catch (error) {
+    if (error instanceof ConfigParseTimeoutError) throw error;
     return undefined;
   }
 }

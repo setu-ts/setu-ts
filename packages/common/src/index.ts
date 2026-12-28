@@ -2,8 +2,8 @@
  * @module
  *
  * Shared types, interfaces, and capability tokens for the Setu-TS
- * framework. This package has zero dependencies and no runtime behavior
- * beyond constants and pure type utilities.
+ * framework, with the small helpers that several packages share. This
+ * package has zero dependencies.
  *
  * Every export here is public API and documented in PUBLIC_API.md
  * (AI_GUIDELINES §10).
@@ -11,7 +11,11 @@
 
 // Static file serving utilities
 export { contentTypeFor } from './static/content-types.ts';
-export { assertRealPathContained, isLexicallyContained } from './static/path-containment.ts';
+export {
+  assertRealPathContained,
+  isHiddenPath,
+  isLexicallyContained,
+} from './static/path-containment.ts';
 export { createStaticFileRoute } from './static/file-route.ts';
 export type { StaticFileRouteOptions } from './static/file-route.ts';
 export { sendStaticFile } from './static/serve-file.ts';
@@ -179,10 +183,12 @@ export {
   CSRF_EXEMPT_STATE_KEY,
   CSP_NONCE_STATE_KEY,
   TENANT_HEADERS_STATE_KEY,
+  PAGE_DATA_REQUEST_STATE_KEY,
+  pageDataRequestOf,
   SESSION_STATE_KEY,
   SESSION_TENANT_BINDING_STATE_KEY,
 } from './state-keys.ts';
-export type { AuthenticationFailure } from './state-keys.ts';
+export type { AuthenticationFailure, PageDataRequest } from './state-keys.ts';
 export { usablePrincipal } from './usable-principal.ts';
 export { publicRequestUrl, requestOriginOf } from './request-origin.ts';
 export type { RequestOrigin } from './request-origin.ts';
@@ -275,6 +281,9 @@ export {
   withRateLimitMetadata,
   rateLimitMetadataOf,
 } from './http.ts';
+
+// Browser page loads and the application's own pages
+export { isPageNavigation, parsePagePath } from './http/navigation.ts';
 
 // Shared content negotiation
 export {
@@ -1122,3 +1131,5 @@ export { isMissingFileError, isUnreachablePathError } from './errors/missing-fil
 export { isSecretNotFound, SecretNotFoundError } from './errors/secret-not-found.ts';
 
 export { assertStorageKey, storageKeyRefusal } from './services/storage-key.ts';
+
+export { guardLogger } from './services/guarded-logger.ts';

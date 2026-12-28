@@ -11,6 +11,7 @@ import {
   renderDevEntry,
 } from '../../src/devtool/dev-entry.ts';
 import { TARGET_RUNTIMES } from '../../src/constants.ts';
+import { withoutFlushWaitAndAsyncCatch } from '../../src/templates/entry-flush.ts';
 import { formatForTarget } from '../../src/utils/prettier-format.ts';
 import { devtoolRuntimeRefusal } from '../../src/devtool/planner.ts';
 import { SERVICE_PORT_EXPORT, DISCOVERY_SPECIFIER } from '../../src/workspace/discovery-module.ts';
@@ -224,6 +225,65 @@ describe('renderDevEntry', () => {
   });
 });
 
+// On Node a piped stdout keeps buffering past exit(), so the Node entry awaits
+// the drain immediately before every exit — after the failure was logged or the
+// application stopped — and no other runtime's render carries any of it. A new
+// exit without a wait fails the count, because the two stop matching.
+describe('the devtool entry stdout drain', () => {
+  for (const member of [false, true]) {
+    it(`awaits the drain immediately before every exit on the Node ${member ? 'member' : 'standalone'} entry`, () => {
+      const entry = renderDevEntry(
+        {
+          devtoolPort: 4919,
+          ...(member ? { port: { symbol: SERVICE_PORT_EXPORT, from: DISCOVERY_SPECIFIER } } : {}),
+        },
+        'node',
+      );
+      const exits = entry.match(/runtime\.exit\(/g) ?? [];
+      expect(exits.length).toBeGreaterThan(0);
+      const guarded = entry.match(/await flushOutput\(\);\n[ \t]*(?:return )?runtime\.exit\(/g);
+      expect(guarded ?? []).toHaveLength(exits.length);
+      expect(entry.match(/async function flushOutput\(\)/g)).toHaveLength(1);
+      expect(entry.indexOf('async function flushOutput()')).toBeLessThan(
+        entry.indexOf('await flushOutput();'),
+      );
+    });
+  }
+
+  it('renders no drain on Deno and Bun', () => {
+    for (const runtime of ['deno', 'bun'] as const) {
+      const entry = renderDevEntry({ devtoolPort: 4919 }, runtime);
+      expect(entry, runtime).not.toContain('flushOutput');
+    }
+  });
+
+  for (const member of [false, true]) {
+    it(`recognizes the Node ${member ? 'member' : 'standalone'} entry as the releases before the drain wait wrote it, and still refuses a hand edit`, () => {
+      const entry = renderDevEntry(
+        {
+          devtoolPort: 4919,
+          ...(member ? { port: { symbol: SERVICE_PORT_EXPORT, from: DISCOVERY_SPECIFIER } } : {}),
+        },
+        'node',
+      );
+      const earlier = withoutFlushWaitAndAsyncCatch(entry);
+      expect(earlier).not.toBe(entry);
+      expect(earlier).not.toContain('flushOutput');
+      // The callbacks carried no async before this change, and neither does
+      // the file on disk.
+      expect(earlier).not.toContain('catch(async (error: unknown) => {');
+      // The pre-wait render is a complete CLI-owned rendering: `devtool enable`
+      // and port reallocation keep accepting it.
+      expect(isDevEntry(earlier, 4919, member)).toBe(true);
+      expect(devEntryVariants(4919, member)).toContain(earlier);
+      // One hand-edited line is not the CLI's own file.
+      expect(
+        isDevEntry(earlier.replace('const sessionId', 'const sessionIdLater'), 4919, member),
+      ).toBe(false);
+    });
+  }
+});
+
 describe('renderDevEntry under the scaffold formatter', () => {
   // `setu new` runs every planned file of an npm-manifest target through
   // Prettier with the options the scaffold writes into .prettierrc.json, and
@@ -369,7 +429,12 @@ for (const runtime of ['deno', 'node'] as const) {
   it(`catches creation and startup failures for ${runtime}`, () => {
     const entry = renderDevEntry({ devtoolPort: 4919 }, runtime);
     expect(entry).toContain('async function boot()');
-    expect(entry).toContain('const startup = boot().catch((error: unknown) => {');
+    // Node awaits the stdout drain inside the catch, so its callback is async.
+    expect(entry).toContain(
+      runtime === 'node'
+        ? 'const startup = boot().catch(async (error: unknown) => {'
+        : 'const startup = boot().catch((error: unknown) => {',
+    );
     expect(entry).toContain(
       // Each runtime carries the message in the layout its project's formatter
       // produces: `deno fmt` for Deno, Prettier for the npm-manifest targets.

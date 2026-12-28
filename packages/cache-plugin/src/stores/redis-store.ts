@@ -199,6 +199,11 @@ async function resolveClient(
   return client;
 }
 
+/** What a `connect()` that a `disconnect()` overtook rejects with. */
+function disconnectedWhileConnecting(): Error {
+  return new Error('RedisStore was disconnected while it was connecting');
+}
+
 /**
  * Redis-backed cache store implementation.
  *
@@ -218,6 +223,8 @@ export class RedisStore implements CacheStore {
   #reporter: ConnectionErrorReporter | undefined;
   #commandTimeoutMs: number;
   #ready = false;
+  /** How often `disconnect()` ran, so a waiting `connect()` sees that one overtook it. */
+  #disconnects = 0;
 
   /**
    * @param prefix - Key prefix for scoping `clear()` to this instance's keys.
@@ -253,8 +260,12 @@ export class RedisStore implements CacheStore {
     this.#reporter = options?.connectionErrorReporter;
   }
 
+  /**
+   * @throws {Error} When `disconnect()` was called while it was connecting
+   */
   async connect(): Promise<void> {
     let own: ConnectionWatch | undefined;
+    const disconnects = this.#disconnects;
     const client = await resolveClient(
       this.#url,
       this.#injectedClient,
@@ -267,6 +278,16 @@ export class RedisStore implements CacheStore {
         this.#watch = own = watch;
       },
     );
+    // Nothing is opened; a given client, a factory's too, stays usable for a later `connect()`.
+    if (this.#disconnects !== disconnects) {
+      try {
+        if (this.#injectedClient === undefined) await closeOwnedRedisClient(client, false);
+      } finally {
+        own?.detach();
+        if (own !== undefined && this.#watch === own) this.#watch = undefined;
+      }
+      throw disconnectedWhileConnecting();
+    }
     this.#client = client;
     try {
       // A given client may be open already. The one built here is lazy, so its status is `wait`.
@@ -283,8 +304,10 @@ export class RedisStore implements CacheStore {
       // with its own, which must stay attached (audit R3-2).
       own?.detach();
       if (own !== undefined && this.#watch === own) this.#watch = undefined;
+      if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
       throw error;
     }
+    if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
     this.#ready = true;
   }
 
@@ -294,6 +317,7 @@ export class RedisStore implements CacheStore {
    * application, which closes it.
    */
   async disconnect(): Promise<void> {
+    this.#disconnects++;
     // Detached only after QUIT, in a finally: an ioredis client with no
     // 'error' listener prints QUIT's EPIPE on an unreachable server to the
     // console (M131a re-audit N-4), and a shared injected client must not report

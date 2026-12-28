@@ -500,7 +500,7 @@ describe('runAppCommand', () => {
       const config = h.fs.read('/ws/apps/web/setu.config.ts');
       expect(config).toContain('const app = await createFullStackAppFromConfig(');
       expect(config).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
-      expect(config).toContain('csrf: { exclude: [...csrfExclusions()] },');
+      expect(config).toContain("csrf: { signInPage: '/login', exclude: [...csrfExclusions()] },");
       const module = h.fs.read('/ws/apps/web/src/transport/index.ts');
       expect(module).toContain(
         "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",

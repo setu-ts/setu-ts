@@ -152,8 +152,9 @@ or a chain past those limits adds nothing (each direct import of the config is s
 the direct imports alone spend the file lookups), and only the name rule applies: register such an
 artifact under its name, or keep it out of the scanned folder. A config that loads a module with
 `import()` is matched as text with its comments blanked, and there a static value import of the
-artifact's names, its default export or a namespace counts, used or not. A config the parser cannot
-read is matched as raw text by the name rule alone.
+artifact's names, its default export or a namespace counts, used or not. A config with a syntax
+error is matched as raw text by the name rule alone; one that takes longer than 5 seconds to parse
+is setu.E012, and this rule does not run.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints
@@ -373,15 +374,23 @@ importing a barrel alone does not wire it. A use under an import alias counts:
 
 ### setu.E012
 
-Restore `setu.config.ts` to a regular, readable file under 1 MiB.
+Make the file the finding names a regular, readable file under 1 MiB that parses within 5 seconds.
 
 What `setu check` saw: `Cannot read setu.config.ts: <reason>, so its wiring cannot be checked.` with
 `Restore a regular, readable setu.config.ts under 1 MiB.` under it. The reason names the refusal: a
 directory, a special file, a committed link (which the check refuses without following), over 1 MiB,
 or no permission. A dangling link reads as absent, which is setu.W002 instead.
 
-While the config cannot be read, no wiring finding is checked, so the findings a run reports beside
-it come from the scans that do not need the config.
+`Cannot read <path>: took longer than 5 seconds to parse.` can name `setu.config.ts` or another file
+the check parses; a page or shared module gets setu.E018 instead. Deeply nested `<T>(…)` type
+assertions cause it, and so do generic arrow functions nested in default values; split the
+expression into named parts. Once such files have used 20 seconds, the rest are reported unread with
+`the command’s 20-second parse timeout budget was exhausted`: repair the first ones and run the
+check again.
+
+While the config, or a file it imports, cannot be read, wiring findings are not checked, so the
+findings a run reports beside it come from the scans that do not need the config. When
+`setu.config.ts` takes too long to parse, the `AGENTS.md` section (setu.W008) is not checked either.
 
 ### setu.E019
 
@@ -412,7 +421,7 @@ instead of guessing.
 Constructs that stop classification include the guarded names (`Object`, `globalThis`, `eval`,
 `Function`, `require` and their list-mates), a computed member access whose key is not a string or
 number literal, any `import(`, an import from anything but a relative path or a `@setu-ts/*`
-package, and source the parser cannot read.
+package, and a syntax error.
 
 Another module composes the application when `setu.config.ts` re-exports `createApp`, exports an
 imported function under that name or as the default, or returns the result of calling one; an import
@@ -520,8 +529,9 @@ A shared import that resolves to no file prints only the import line, with no fi
 
 ### setu.E018
 
-Fix what makes the page or shared module unreadable — a parse error, the size or depth limits, or a
-link leaving `app/` or `src/shared/` — or silence this finding when the layout is deliberate.
+Fix what makes the page or shared module unreadable — a parse error, a parse longer than 5 seconds,
+the size or depth limits, or a link leaving `app/` or `src/shared/` — or silence this finding when
+the layout is deliberate.
 
 What `setu check` saw:
 `Cannot read the imports of <path>, so whether it imports kernel code by value cannot be checked.`
@@ -529,7 +539,8 @@ followed by the refusal list: over 1 MiB, cannot be parsed or read, past 32 dire
 directories, reached through a symlink leaving `app/`, or an `app/` that resolves outside the
 project (or a project whose real path cannot be resolved); for a shared module, past the 512th,
 placed outside `src/shared/` by a symlink, deeper than 32 directories below it, or a `src/shared/`
-that resolves outside the project.
+that resolves outside the project. For a slow file it is
+`Cannot read <path>: took longer than 5 seconds to parse.`; see setu.E012 for what causes it.
 
 Until it is readable, the page's kernel imports are unchecked, so the scan reports this instead of
 guessing.

@@ -8,6 +8,7 @@
 import { optionChecks } from '@setu-ts/common/checks';
 import type {
   HealthCheckResult,
+  ILogger,
   IPlugin,
   IPluginContext,
   ISsrService,
@@ -24,6 +25,7 @@ import {
   readPublicCacheControl,
 } from '../assets/static-assets.ts';
 import { SsrService } from '../services/ssr-service.ts';
+import { dataRedirectMiddleware } from '../handler/data-redirect.ts';
 import {
   assertSsrRuntime,
   loadRequestHandler,
@@ -44,6 +46,28 @@ const DEFAULT_MODE = 'production';
 
 /** All HTTP verbs for the catch-all. */
 const ALL_VERBS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const;
+
+/**
+ * Warns when pages live under a `basename` but the build asks for its files at
+ * `/`: the plugin answers only addresses under the `basename`, so a public file
+ * referred to as `/logo.svg` is a 404.
+ */
+function warnAboutBase(basename: string, startBuild: unknown, logger: ILogger | undefined): void {
+  // Only a production start has loaded a build; development would have to build the pages first.
+  if (basename === '/' || logger === undefined) return;
+  if ((startBuild as { publicPath?: unknown } | undefined)?.publicPath !== '/') return;
+  logger.warn(
+    `react-router: pages are served under '${basename}', but the build loads its files from '/'. ` +
+      'Files from public/ answer under the basename only.',
+    {
+      basename,
+      hint: `Set base: '${basename.replace(/\/+$/, '')}/' in vite.config.ts and build again.`,
+    },
+  );
+}
+
+/** Outside the session (260), both CSRF checks (270, 325) and authentication (300), which may redirect. */
+const DATA_REDIRECT_PRIORITY = 255;
 
 /**
  * Joins a prefix with `/*`, handling trailing slashes safely.
@@ -154,6 +178,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       : (checks.path('basename', options.basename) ?? DEFAULT_BASENAME);
   const assetsDir = checks.text('assetsDir', options.assetsDir);
   const assetUrlPrefix = readAssetUrlPrefix(options.assetUrlPrefix);
+  const dotfiles = checks.boolean('dotfiles', options.dotfiles);
   const publicFiles = options.publicFiles;
   const publicFileOptions =
     typeof publicFiles === 'boolean' ? undefined : checks.object('publicFiles', publicFiles);
@@ -209,6 +234,11 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
       const catchAllPattern = joinWildcard(basename);
       const renderRoute: RouteHandler = (routeCtx) => ssrService.render(routeCtx);
 
+      ctx.middleware.add(dataRedirectMiddleware(basename, ctx.router, catchAllPattern), {
+        priority: DATA_REDIRECT_PRIORITY,
+        name: 'react-router-data-redirect',
+      });
+
       // M70n X5-5: Vite copies `public/` into the client-build ROOT — the
       // PARENT of the assets dir — outside `assetUrlPrefix`, so `/robots.txt`
       // and `/favicon.ico` would otherwise reach this SSR catch-all and answer
@@ -240,10 +270,13 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
             },
           );
         } else {
+          warnAboutBase(basename, startBuild, ctx.logger);
           const servePublicFile = buildPublicFileHandler({
             fs: runtime.fs,
             assetsDir: publicRoot,
+            basename,
             cacheControl,
+            dotfiles,
             logger: ctx.logger,
           });
           if (middlewareGroups === undefined) {
@@ -307,6 +340,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
             fs: runtime.fs,
             assetsDir,
             assetUrlPrefix,
+            dotfiles,
             logger: ctx.logger,
           });
           ctx.router.get(assetRoutePattern, assetHandler);

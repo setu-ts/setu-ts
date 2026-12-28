@@ -398,13 +398,25 @@ import type { ILogger } from '@setu-ts/common';
 // own instance: runtime services are a stateless facade over platform globals.
 const runtime = createRuntimeServices();
 
+// On Node, exit() drops output still queued for a pipe, so give stdout up to 2 s to drain.
+async function flushOutput(): Promise<void> {
+  process.stdout.on('error', () => {});
+  await Promise.race([
+    new Promise<void>((resolve) => process.stdout.write('', () => resolve())),
+    new Promise<void>((resolve) => setTimeout(resolve, 2_000)),
+  ]).catch(() => {});
+}
+
 // Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
   const app = await createApp();
 
   // Install before start() so a signal can cancel startup.
+  let stopRequested = false;
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
     runtime.onSignal?.(signal, () => {
+      if (stopRequested) return;
+      stopRequested = true;
       const logger = app.services.has(CAPABILITIES.LOGGER)
         ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
         : undefined;
@@ -413,11 +425,13 @@ async function boot() {
         .then(async () => {
           // Let the startup catch report cancellation before exiting.
           await startup;
+          await flushOutput();
           runtime.exit(0);
         })
-        .catch((error: unknown) => {
+        .catch(async (error: unknown) => {
           if (logger !== undefined) logger.error('Graceful shutdown failed', { error });
           else console.error(`Graceful shutdown failed: ${describeError(error)}`);
+          await flushOutput();
           runtime.exit(1);
         });
     });
@@ -426,12 +440,13 @@ async function boot() {
   console.log(`Listening on http://localhost:${Number(runtime.env.PORT || '3000')}/`);
 }
 
-const startup = boot().catch((error: unknown) => {
+const startup = boot().catch(async (error: unknown) => {
   if (error instanceof StartCancelledError) {
     console.info('Startup cancelled by a stop signal.');
     return;
   }
   console.error(`Startup failed: ${describeError(error)}`);
+  await flushOutput();
   return runtime.exit(1);
 });
 await startup;
@@ -466,10 +481,11 @@ import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';
+import { waitUntil } from 'cloudflare:workers';
 
 async function boot(env: Record<string, unknown>): Promise<IKernelApplication> {
   const app = createApplication({
-    plugins: [RuntimePlugin({ env }), CloudflarePlugin({ env })],
+    plugins: [RuntimePlugin({ env, waitUntil }), CloudflarePlugin({ env })],
   });
   app.router.get('/', (ctx) => ctx.response.json({ message: 'Hello from Workers!' }));
   await app.start();
@@ -478,9 +494,9 @@ async function boot(env: Record<string, unknown>): Promise<IKernelApplication> {
 
 // Start once, on the first request, and share that start across concurrent
 // requests. Two cases rebuild instead of reusing:
-// - A FAILED start is forgotten rather than cached, so a transient problem at
-//   cold start is retried on the next request instead of breaking the isolate
-//   for its whole life.
+// - A start that failed, or that a request could not wait for, is forgotten, so
+//   the next request retries it instead of the isolate failing for its whole
+//   life.
 // - A NEW `env` object means the bindings changed. Cloudflare may keep running
 //   an isolate across a bindings-only deploy, and an application built from the
 //   old `env` would keep using the old bindings. While bindings are unchanged,
@@ -491,17 +507,19 @@ let bootedEnv: Record<string, unknown> | undefined;
 function ensureBooted(env: Record<string, unknown>): Promise<IKernelApplication> {
   if (booted === undefined || bootedEnv !== env) {
     const previous = booted;
-    const attempt = boot(env).catch((error: unknown) => {
-      if (booted === attempt) booted = undefined;
-      throw error;
-    });
-    booted = attempt;
+    booted = boot(env);
     bootedEnv = env;
+    // The start may outlive the request that began it.
+    waitUntil(booted.catch(() => undefined));
     // Release the superseded application's resources; a failure here must not
     // affect the new one.
     void previous?.then((app) => app.stop()).catch(() => {});
   }
-  return booted;
+  const attempt = booted;
+  return attempt.catch((error: unknown) => {
+    if (booted === attempt) booted = undefined;
+    throw error;
+  });
 }
 
 export default {

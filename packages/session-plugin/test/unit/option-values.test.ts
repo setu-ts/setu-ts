@@ -98,6 +98,7 @@ const csrf = {
   ignoreMethods: { kind: 'textList', accept: ['undefined'], control: [] },
   exclude: { kind: 'pathPatterns', accept: ['undefined'], control: ['/health', /^\/api/] },
   exemptBearer: boolean,
+  signInPage: { kind: 'path', accept: ['undefined'], control: '/login' },
 } satisfies Record<keyof Required<CsrfFormOptions>, Case>;
 cases<CsrfFormOptions>('Standalone CSRF options', csrf, (key, value) =>
   csrfFormMiddleware({ [key]: value }),

@@ -551,8 +551,9 @@ app.router.get('/account', { middleware: [signedIn], handler });
 A request is a navigation when it is a `GET` or `HEAD`, is not `X-Requested-With: XMLHttpRequest`,
 and carries `Sec-Fetch-Mode: navigate` — or, from a client that sends no `Sec-Fetch-Mode`, an
 `Accept` naming `text/html` or `application/xhtml+xml` with positive quality. A bare `*/*` is not
-enough: `curl` and most HTTP clients send it. A `POST` is never redirected, because the redirect
-would turn it into a `GET` and drop its body.
+enough: `curl` and most HTTP clients send it. A `GET` for the data of a React Router page counts too
+(0.15.0): a click on a link to `/reports` leads to the sign-in page, with `/reports` as `returnTo`.
+A `POST` is never redirected, because the redirect would turn it into a `GET` and drop its body.
 
 - **`signInPage`** must be a same-origin absolute path (`safeReturnTo` keeps it unchanged); anything
   else throws `AuthPluginConfigurationError` when the guard is built. Its own query and fragment are

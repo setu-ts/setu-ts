@@ -1,5 +1,6 @@
 /** What the options of the Workers response cache and the KV store accept. */
 import { describe, expect, it, vi } from 'vitest';
+import { CAPABILITIES } from '@setu-ts/common';
 import { createTestContext } from '@setu-ts/testing';
 import { refusedValues } from '../../../../common/test/fixtures/odd-values.ts';
 import { cacheApiKey, purgeCacheApi } from '../../../src/cache-api/cache-api-key.ts';
@@ -89,7 +90,10 @@ describe('the values of the Workers response cache', () => {
     async (answer) => {
       const warn = vi.fn();
       const logger = { warn, debug: vi.fn() };
-      const services = { has: () => true, get: () => logger } as never;
+      const services = {
+        has: (token: string) => token === CAPABILITIES.LOGGER,
+        get: () => logger,
+      } as never;
       const middleware = cacheApiMiddleware({
         cache: new FakeCacheApi(),
         bypass: () => answer as never,

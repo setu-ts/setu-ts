@@ -11,17 +11,17 @@
  * generator against the very backend it is checking. This module provides the
  * one pure helper every such `isHealthy` is built through: it caches the last
  * outcome for a TTL, coalesces concurrent callers into a single in-flight
- * probe, bounds each probe with a timeout (a timeout counting as
- * unreachable), and never lets a rejecting probe escape — a throw is `false`.
+ * probe (except on Cloudflare Workers), bounds each probe with a timeout (a
+ * timeout counting as unreachable), and never lets a rejecting probe escape —
+ * a throw is `false`.
  *
  * The TTL is an interval, so it is measured on a **monotonic** clock that the
  * caller injects (`IRuntimeServices.hrtime()`); a wall clock would be wrong
  * here, and `Date.now()` is banned outside `packages/runtime` regardless.
  * The per-probe timeout runs on an injected timer surface for the same reason
  * — `IRuntimeServices.setTimeout`/`clearTimeout`, so a custom runtime's timers
- * are honoured rather than bypassed (the class M51b fixed when transports
- * reached for global timers). Both default to the ambient Web-standard
- * functions for a caller that has no runtime to hand.
+ * are honoured. The timer pair defaults to the ambient Web-standard functions
+ * for a caller that has no runtime to hand.
  *
  * @since 0.1.0
  */
@@ -94,6 +94,13 @@ export interface CachedProbeOptions<T = boolean> {
    * @default the ambient `clearTimeout`
    */
   readonly clearTimer?: (handle: TimerHandle) => void;
+  /**
+   * I/O ends with the request that started it, so only finished outcomes are
+   * shared. Supplied by spreading {@linkcode resolveProbeTiming}.
+   *
+   * @since 0.15.0
+   */
+  readonly requestBound?: boolean;
 }
 
 /**
@@ -103,9 +110,8 @@ export interface CachedProbeOptions<T = boolean> {
  * `options.probe` — `true` when the backend is reachable — but only issues a
  * fresh probe when the cached outcome has aged past `ttlMs` (measured on the
  * injected monotonic `hrtime`). Concurrent callers during a single in-flight
- * probe share one probe call. Each probe is bounded by `timeoutMs`; a probe
- * that exceeds the window, rejects, or throws synchronously resolves `false`
- * — the attempt never rejects.
+ * probe share one call unless `requestBound` is set. A probe that exceeds
+ * `timeoutMs`, rejects, or throws synchronously resolves the fallback.
  *
  * @param options - Probe, cache TTL, timeout and monotonic clock
  * @returns An async function resolving the backend's reachability
@@ -114,7 +120,7 @@ export interface CachedProbeOptions<T = boolean> {
  * ```typescript
  * const isHealthy = createCachedProbe({
  *   probe: () => client.ping().then(() => true, () => false),
- *   hrtime: () => runtime.hrtime(),
+ *   ...resolveProbeTiming(runtime),
  * });
  * ```
  * @since 0.1.0
@@ -143,6 +149,7 @@ export function createCachedProbe<T = boolean>(options: CachedProbeOptions<T>): 
       min: Number.MIN_VALUE,
       max: 2_147_483_647,
     }) ?? 2000;
+  const shareInFlight = !options.requestBound;
   // `false` is the documented default and the only outcome this helper can
   // name without knowing `T`. The cast is confined to this line and the
   // overloads above are what make it sound: a caller may only omit `fallback`
@@ -162,7 +169,8 @@ export function createCachedProbe<T = boolean>(options: CachedProbeOptions<T>): 
       clearTimeout(handle as ReturnType<typeof setTimeout>);
     });
 
-  let cached: { readonly value: T; readonly at: number } | null = null;
+  let cached: { readonly value: T; readonly at: number; readonly start: number } | null = null;
+  let starts = 0;
   let inFlight: Promise<T> | null = null;
 
   const runProbe = (): Promise<T> => {
@@ -188,15 +196,20 @@ export function createCachedProbe<T = boolean>(options: CachedProbeOptions<T>): 
     if (cached !== null && now - cached.at < ttlMs) {
       return Promise.resolve(cached.value);
     }
-    if (inFlight !== null) {
+    if (shareInFlight && inFlight !== null) {
       return inFlight;
     }
-    inFlight = runProbe().then((value) => {
-      cached = { value, at: options.hrtime() };
-      inFlight = null;
+    const start = ++starts;
+    const pending = runProbe().then((value) => {
+      // Unshared probes can finish out of order; the newest start wins.
+      if (cached === null || start > cached.start) {
+        cached = { value, at: options.hrtime(), start };
+      }
+      if (shareInFlight) inFlight = null;
       return value;
     });
-    return inFlight;
+    if (shareInFlight) inFlight = pending;
+    return pending;
   };
 }
 
@@ -221,18 +234,26 @@ export interface ProbeTiming {
    * runtime's `clearTimeout`.
    */
   readonly clearTimer: (handle: TimerHandle) => void;
+  /**
+   * I/O ends with the request that started it, so an unfinished call must not
+   * be shared between requests.
+   *
+   * @since 0.15.0
+   */
+  readonly requestBound?: boolean;
 }
 
 /**
- * Resolves a probe's monotonic clock and timer surface from an injected
+ * Resolves the probe timing and request lifetime from an injected
  * {@linkcode IRuntimeServices}.
  *
- * Every member is bound to the runtime the caller passes. There is NO ambient
+ * Every member comes from the runtime the caller passes. There is NO ambient
  * `performance.now()`/`Date.now()` fallback: all time access outside
  * `packages/runtime` must go through `IRuntimeServices` (AI_GUIDELINES §4.1 /
  * §4.2), so a caller with no runtime to inject has no clock the probe may
- * lawfully read. Pass the result straight into {@linkcode createCachedProbe}:
- * `hrtime` measures the TTL, and the timer pair bounds each probe.
+ * lawfully read. Spread the result into {@linkcode createCachedProbe}:
+ * `hrtime` measures the TTL, the timer pair bounds each probe, and
+ * `requestBound` is `true` on Cloudflare Workers.
  *
  * @param runtime - The runtime services (e.g. `ctx.runtime` on a plugin
  *   context, non-optional by contract)
@@ -252,5 +273,6 @@ export function resolveProbeTiming(runtime: IRuntimeServices): ProbeTiming {
     hrtime: runtime.hrtime.bind(runtime),
     setTimer: runtime.setTimeout.bind(runtime),
     clearTimer: runtime.clearTimeout.bind(runtime),
+    requestBound: runtime.platform() === 'cloudflare-workers',
   };
 }
