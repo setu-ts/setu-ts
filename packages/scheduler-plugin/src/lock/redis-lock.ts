@@ -179,6 +179,11 @@ async function resolveClient(
   return client as unknown as IRedisLockClient;
 }
 
+/** What a `connect()` that a `disconnect()` overtook rejects with. */
+function disconnectedWhileConnecting(): Error {
+  return new Error('RedisLock was disconnected while it was connecting');
+}
+
 interface IUncertainClaim {
   token: string;
   expiresAt: number;
@@ -202,6 +207,8 @@ export class RedisLock implements IDistributedLock {
   #timing: ProbeTiming;
   #uncertain = new Map<string, IUncertainClaim>();
   #stopping = false;
+  /** How often `disconnect()` ran, so a waiting `connect()` sees that one overtook it. */
+  #disconnects = 0;
 
   /**
    * @param options - Connection, client and command-bound options
@@ -219,12 +226,16 @@ export class RedisLock implements IDistributedLock {
 
   /**
    * Connect to the Redis backend.
+   *
+   * @throws {Error} When `disconnect()` was called while it was connecting
    */
   async connect(): Promise<void> {
     if (this.#connected) {
       return;
     }
-    this.#client = await resolveClient(
+    const disconnects = this.#disconnects;
+    let own: ConnectionWatch | undefined;
+    const client = await resolveClient(
       this.#options.url,
       this.#options.client,
       this.#options.connectionErrorReporter,
@@ -233,9 +244,22 @@ export class RedisLock implements IDistributedLock {
         // A watch left by an earlier or concurrent attempt is replaced, not
         // stacked: each attempt would otherwise add a listener pair (N-3).
         this.#watch?.detach();
-        this.#watch = watch;
+        this.#watch = own = watch;
       },
     );
+    // A client built here is connecting already, so it is ended.
+    if (this.#disconnects !== disconnects) {
+      try {
+        if (this.#options.client === undefined || closesGivenRedisClient(client)) {
+          await closeOwnedRedisClient(client, false);
+        }
+      } finally {
+        own?.detach();
+        if (own !== undefined && this.#watch === own) this.#watch = undefined;
+      }
+      throw disconnectedWhileConnecting();
+    }
+    this.#client = client;
     this.#stopping = false;
     this.#connected = true;
   }
@@ -244,6 +268,7 @@ export class RedisLock implements IDistributedLock {
    * Disconnect from the Redis backend.
    */
   async disconnect(): Promise<void> {
+    this.#disconnects++;
     this.#stopping = true;
     for (const claim of this.#uncertain.values()) claim.stop.abort();
     this.#uncertain.clear();

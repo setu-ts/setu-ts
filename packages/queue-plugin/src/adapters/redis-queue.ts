@@ -280,6 +280,11 @@ async function resolveClient(
   return { client, watch: watchConnection(client, reporter) };
 }
 
+/** What a `connect()` that a `disconnect()` overtook rejects with. */
+function disconnectedWhileConnecting(): Error {
+  return new Error('RedisQueue was disconnected while it was connecting');
+}
+
 /**
  * The client states that mean the connection was lost (ioredis's vocabulary,
  * which `fromNodeRedis` reports too). `wait` and `connecting` are absent on
@@ -322,6 +327,8 @@ export class RedisQueue implements QueueAdapter {
   #client: IRedisQueueClient | null = null;
   readonly #schedules: RedisSchedules;
   #scheduleConnection = 0;
+  /** How often `disconnect()` ran, so a waiting `connect()` sees that one overtook it. */
+  #disconnects = 0;
   /** The reporter and reconnect counter on `#client`; detached on disconnect. */
   #watch: ConnectionWatch | undefined;
   #url: string;
@@ -423,11 +430,15 @@ export class RedisQueue implements QueueAdapter {
     return this.#key(name, 'record:');
   }
 
+  /**
+   * @throws {Error} When `disconnect()` was called while it was connecting
+   */
   async connect(): Promise<void> {
     if (this.#ready) {
       return;
     }
     const generation = ++this.#scheduleConnection;
+    const disconnects = this.#disconnects;
     const resolved = await resolveClient(
       this.#url,
       this.#injectedClient,
@@ -435,6 +446,17 @@ export class RedisQueue implements QueueAdapter {
       this.#commandTimeoutMs,
     );
     const { client, watch } = resolved;
+    // Before the check below, which a second `connect()` triggers too and which stays silent.
+    if (this.#disconnects !== disconnects) {
+      try {
+        if (this.#injectedClient === undefined || closesGivenRedisClient(client)) {
+          await closeOwnedRedisClient(client, false);
+        }
+      } finally {
+        watch.detach();
+      }
+      throw disconnectedWhileConnecting();
+    }
     if (generation !== this.#scheduleConnection) {
       watch.detach();
       return;
@@ -466,8 +488,11 @@ export class RedisQueue implements QueueAdapter {
       // with its own, which must stay attached (audit R3-2).
       watch.detach();
       if (this.#watch === watch) this.#watch = undefined;
+      if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
       throw error;
     }
+    // That `disconnect()` has already let go of the client and the watch.
+    if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
     if (generation !== this.#scheduleConnection) return;
     this.#ready = true;
     this.#installProbe();
@@ -531,6 +556,7 @@ export class RedisQueue implements QueueAdapter {
   }
 
   async disconnect(): Promise<void> {
+    this.#disconnects++;
     this.#scheduleConnection++;
     // Detached only after QUIT, in a finally: an ioredis client with no
     // 'error' listener prints QUIT's EPIPE on an unreachable server to the
