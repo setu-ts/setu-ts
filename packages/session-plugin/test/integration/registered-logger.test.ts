@@ -1,3 +1,4 @@
+import { expect } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin, createNodeRuntimeServices } from '@setu-ts/runtime';
 import { getSession, MemorySessionStore, SessionPlugin } from '../../src/index.ts';
@@ -130,6 +131,17 @@ containsLoggerFailure(
         }),
       ],
     });
+    // Outside the session, so it sees the error the client's answer comes from.
+    app.middleware.add(
+      async (ctx, next) => {
+        try {
+          await next();
+        } catch (error) {
+          ctx.response.status(500).text(String(error));
+        }
+      },
+      { priority: 1 },
+    );
     app.router.get('/seed', (ctx) => {
       getSession(ctx).set('name', 'value');
       return ctx.response.text('seeded');
@@ -144,7 +156,8 @@ containsLoggerFailure(
       const seed = await app.inject({ method: 'GET', url: '/seed' });
       const cookie = seed.headers.get('set-cookie')!.split(';')[0]!;
       const response = await app.inject({ method: 'GET', url: '/line', headers: { cookie } });
-      return [response.statusCode, response.json<{ title: string }>().title];
+      expect(response.body).toBe('Error: request failed');
+      return [response.statusCode, response.body];
     } finally {
       await app.stop();
       store.close();

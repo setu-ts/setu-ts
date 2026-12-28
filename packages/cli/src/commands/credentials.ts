@@ -25,7 +25,7 @@ import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.t
 import { escapeName } from '../utils/names.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import {
-  planAddEnvVariable,
+  planEnvVariableAt,
   planMemberEnvFileRecord,
   planSecretEnvFileGuards,
   secretEnvIgnoreNotice,
@@ -318,15 +318,7 @@ async function credentialsUnlocked(
       let workspaceRows: readonly GeneratedFile[] = [];
       if (envFile !== undefined) {
         const rows: GeneratedFile[] = [];
-        const dotenv = await planAddEnvVariable(
-          deps,
-          dir,
-          runtime,
-          config ?? undefined,
-          rows,
-          keyVariable(keyName),
-          '',
-        );
+        const dotenv = await planEnvVariableAt(deps, dir, envFile, rows, keyVariable(keyName), '');
         if (!dotenv.ok) return EXIT_ERROR;
         planned.push(...rows, ...guardEdits);
         if (memberEnvFile !== undefined && workspace !== undefined) {
@@ -365,15 +357,7 @@ async function credentialsUnlocked(
     const notices = guards?.notices ?? [];
     let workspaceEdits: readonly GeneratedFile[] = [];
     if (envFile !== undefined) {
-      const planned = await planAddEnvVariable(
-        deps,
-        dir,
-        runtime,
-        config ?? undefined,
-        edits,
-        keyVariable(keyName),
-        key,
-      );
+      const planned = await planEnvVariableAt(deps, dir, envFile, edits, keyVariable(keyName), key);
       if (!planned.ok) return EXIT_ERROR;
       edits.push(...guardEdits);
       // A custom name in a workspace member is recorded so the managed root

@@ -116,7 +116,7 @@ function stripInlineCode(line: string): string {
 /**
  * Read and check one compatibility statement. The statement is a PARAGRAPH:
  * `deno fmt` reflows prose, so the minor it names may sit on the line after
- * the marker. Read to the next blank line. A statement starting with `none`
+ * the marker. Read to the next blank line or the other statement. A statement starting with `none`
  * (as a whole word, any case) is accepted; anything else must name the minor
  * that carries the break.
  *
@@ -139,6 +139,8 @@ function checkBreakingStatement(
   if (start === -1) return { file, line: null, message: missingMessage };
   const paragraph: string[] = [marker.exec(lines[start].trim())?.[1] ?? ''];
   for (let i = start + 1; i < lines.length && lines[i].trim() !== ''; i += 1) {
+    if (BREAKING_MARKER.test(lines[i].trim())) break;
+    if (BREAKING_FOR_APPLICATIONS_MARKER.test(lines[i].trim())) break;
     paragraph.push(lines[i].trim());
   }
   const value = paragraph.join(' ').trim();

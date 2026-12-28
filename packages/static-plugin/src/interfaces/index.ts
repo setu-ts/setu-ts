@@ -71,8 +71,8 @@ export type StaticPluginOptions = {
 
   /**
    * Serve files whose path has a segment starting with a dot (default: false).
-   * Such a path otherwise answers as if the file were missing, except below
-   * `.well-known/` at the top of the served folder.
+   * Such a path otherwise answers as if the file were missing. A `.well-known`
+   * folder at the top of the served folder does not count.
    * @since 0.15.0
    */
   dotfiles?: boolean;

@@ -155,40 +155,20 @@ type EnvVariablePlan =
   | { readonly ok: false };
 
 /**
- * Plans the local/example pair through the same dotenv resolution for every add arm.
+ * Plans a variable's row in the dotenv file and its example.
  *
  * @param deps - The filesystem and error sink
  * @param dir - The project directory
- * @param runtime - The project's target runtime
- * @param config - The project's `setu.config.ts` text, when it has one
+ * @param envFile - The resolved dotenv file, or `undefined` when the project loads none
  * @param edits - The planned files, extended in place so a second variable in the
  *   same run extends the first one's text instead of replacing it
  * @param variable - The variable to write
  * @param value - Its local value, or the generator that makes one
+ * @param keepLocal - Whether to leave the local file alone and plan only the example
  * @returns `ok` with the file the value landed in (`undefined` when the project
  *   loads no dotenv file) and whether the local file gained the row, or `false`
  *   after reporting an unreadable file
  */
-export async function planAddEnvVariable(
-  deps: IEnvPlanningDependencies,
-  dir: string,
-  runtime: TargetRuntime,
-  config: string | undefined,
-  edits: GeneratedFile[],
-  variable: EnvVariable,
-  value: string | (() => string),
-): Promise<EnvVariablePlan> {
-  return planEnvVariableAt(
-    deps,
-    dir,
-    await resolveEnvFile(runtime, config),
-    edits,
-    variable,
-    value,
-  );
-}
-
-/** Plans the variable at a previously resolved destination. */
 export async function planEnvVariableAt(
   deps: IEnvPlanningDependencies,
   dir: string,

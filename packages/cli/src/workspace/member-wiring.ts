@@ -20,7 +20,7 @@ import { composedElsewhere } from '../diagnostics/wiring.ts';
 import { lexImportSpecifiers } from '../utils/import-specifiers.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { omittedCapabilities, readAdoptedConfig } from './adopt-config.ts';
-import { MEMBERS_DIR, type WorkspaceManifest, type WorkspaceMember } from './manifest.ts';
+import { type WorkspaceManifest, type WorkspaceMember } from './manifest.ts';
 import { missingModuleCalls } from './rewire.ts';
 import { brokerSpec } from './transport.ts';
 
@@ -59,12 +59,11 @@ export async function findUnwiredMember(
   manifest: WorkspaceManifest,
   member: WorkspaceMember,
 ): Promise<MemberUnwiredFinding | undefined> {
-  const path = joinPath(MEMBERS_DIR, member.name, 'setu.config.ts');
   const read = await readBarrel(fs, dir, joinPath(dir, 'setu.config.ts'));
   if (read.kind !== 'source') return undefined;
   const ast = await parseConfigAst(read.source);
   if (ast.undecidable?.timeout !== undefined)
-    throw new ConfigParseTimeoutError(ast.undecidable.timeout, path);
+    throw new ConfigParseTimeoutError(ast.undecidable.timeout, 'setu.config.ts');
   if (ast.undecidable !== undefined || composedElsewhere(ast) !== undefined) return undefined;
   if (!ast.calls.has('createApplication') && ast.starterCalls.length === 0) return undefined;
   const imports = lexImportSpecifiers(read.source);
@@ -79,7 +78,7 @@ export async function findUnwiredMember(
   const parser = await loadConfigParser();
   const omitted = omittedCapabilities(
     parser,
-    readAdoptedConfig(parser, read.source, path),
+    readAdoptedConfig(parser, read.source, 'setu.config.ts'),
     await detectPlugins(fs, dir),
     brokerSpec(manifest.broker, manifest.redisClient),
     manifest.brokerUrl,

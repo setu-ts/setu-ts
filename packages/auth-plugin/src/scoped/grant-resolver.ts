@@ -340,7 +340,8 @@ export class GrantResolver {
           : await this.#collect(keyed, query, this.#sharedSources);
       if (outcome.ok && timing.kind === 'cache') {
         // Request-bound reads can finish out of order, so they age from their
-        // start, and one that started before the held answer's read is not stored.
+        // start, and one that started before the held answer's read is not stored
+        // (at an equal clock value, the last to finish is).
         const expiresAt =
           (this.#deps.requestBound ? startedAt : this.#deps.hrtime()) + timing.ttlMs;
         const held = this.#cache.get(key);

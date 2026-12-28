@@ -126,6 +126,25 @@ describe('MailService.isHealthy', () => {
     expect(provider.probeCalls).toBe(1);
   });
 
+  it('uses a timing whose members are on its prototype', async () => {
+    class Timing {
+      hrtime(): number {
+        return 0;
+      }
+      setTimer(fn: () => void, ms: number): unknown {
+        return setTimeout(fn, ms);
+      }
+      clearTimer(handle: unknown): void {
+        clearTimeout(handle as number);
+      }
+    }
+    const service = new MailService(new ProbingProvider(true), new TemplateEngine(), {
+      defaultFrom: 'x@y.com',
+      probeTiming: new Timing(),
+    });
+    expect(await service.isHealthy()).toBe(true);
+  });
+
   it('re-probes once the cache TTL has elapsed', async () => {
     // The other half: coalescing must not become a permanently stale answer.
     const provider = new ProbingProvider(true);

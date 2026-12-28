@@ -235,8 +235,8 @@ export interface ReactRouterCommonOptions {
   /**
    * Serve files whose path has a segment starting with a dot, from both
    * {@linkcode ReactRouterCommonOptions.assetUrlPrefix} and the client-build
-   * root. Default `false`: such a path answers as if the file were missing,
-   * except below `.well-known/` at the top of the served folder.
+   * root. Default `false`: such a path answers as if the file were missing. A
+   * `.well-known` folder at the top of the served folder does not count.
    *
    * @since 0.15.0
    */

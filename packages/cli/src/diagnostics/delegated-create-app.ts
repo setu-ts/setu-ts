@@ -113,10 +113,9 @@ function originOf(value: Value, scope: ConfigBindings): Origin | undefined {
           packages.set(specifier, pkg);
         }
         const exportName = imported.imported ?? member;
-        if (
-          exportName === undefined ||
-          APPLICATION_BUILDERS.get(pkg)?.includes(exportName) !== true
-        )
+        const builders = APPLICATION_BUILDERS.get(pkg);
+        // Without a member name, a namespace of a builder package may still be the builder's.
+        if (builders === undefined || (exportName !== undefined && !builders.includes(exportName)))
           return { name: imported.local, specifier, node, called };
       }
       if (bound !== undefined && (!called || direct)) pending.push(bound);

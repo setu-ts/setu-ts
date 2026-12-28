@@ -45,7 +45,7 @@ function utf8Length(value: string): number {
  * ends with its request (Cloudflare Workers) each request looks up for itself
  * and only cached hits are shared. Those lookups can finish out of order, so a
  * hit ages from the start of its lookup, and one that started before the held
- * hit's lookup is not stored.
+ * hit's lookup is not stored (at an equal clock value, the last to finish is).
  */
 export class CachingTenantRegistry implements ITenantRegistry {
   readonly #inner: ITenantRegistry;

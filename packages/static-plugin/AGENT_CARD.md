@@ -46,8 +46,8 @@ export const frontend = StaticPlugin({
 - A missing file answers 404; an unreadable file answers 500 and writes a log line, for GET and
   HEAD.
 - `etag`, `ranges` and `compressed` default to `true`; compression negotiates `.br`/`.gz` sidecars.
-- `dotfiles` defaults to `false`: a path with a segment starting with a dot answers as missing,
-  except below `.well-known/` at the top of `root`.
+- `dotfiles` defaults to `false`: a path with a segment starting with a dot answers as missing, but
+  a top-level `.well-known` does not count.
 - `maxBufferBytes` defaults to 1048576 bytes; larger files stream when the filesystem supports it. A
   non-finite or negative value throws a RangeError at start where a filesystem exists.
 - A sidecar whose real path leaves `root` is ignored and the original served; such an index or

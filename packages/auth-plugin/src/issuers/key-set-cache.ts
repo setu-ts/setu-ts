@@ -15,7 +15,8 @@
  * Workers), requests share only finished answers: each one without a usable
  * answer reads for itself until one attempt finishes. Such reads can finish out
  * of order, so an answer ages from the start of its read, and one that started
- * before the held answer's read is not stored.
+ * before the held answer's read is not stored (at an equal clock value, the last
+ * to finish is).
  *
  * @module
  */

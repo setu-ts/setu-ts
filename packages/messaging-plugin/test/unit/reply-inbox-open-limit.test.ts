@@ -237,7 +237,7 @@ describe('a reply inbox whose open never settles', () => {
 
 describe('the open limit a Kafka broker gives its reply inbox', () => {
   it.each([
-    { label: 'defaults', retry: undefined, expected: 39_300 },
+    { label: 'defaults', retry: undefined, expected: 48_600 },
     { label: 'retries 0', retry: { retries: 0 }, expected: 30_000 },
     {
       label: 'retries beyond the walk',
@@ -245,18 +245,18 @@ describe('the open limit a Kafka broker gives its reply inbox', () => {
       expected: 2_147_483_647,
     },
     { label: 'initialRetryTime 0', retry: { initialRetryTime: 0 }, expected: 30_000 },
-    { label: 'multiplier 1', retry: { multiplier: 1 }, expected: 31_500 },
+    { label: 'multiplier 1', retry: { multiplier: 1 }, expected: 33_000 },
     {
       label: 'initialRetryTime above maxRetryTime',
       retry: { initialRetryTime: 60_000, maxRetryTime: 30_000 },
-      expected: 210_000,
+      expected: 390_000,
     },
     {
       label: 'a fractional multiplier',
       retry: { retries: 3, initialRetryTime: 1, multiplier: 1.5 },
-      expected: 30_005,
+      expected: 30_010,
     },
-    { label: 'maxRetryTime 0', retry: { maxRetryTime: 0 }, expected: 30_300 },
+    { label: 'maxRetryTime 0', retry: { maxRetryTime: 0 }, expected: 30_600 },
   ] as const)('$label gives $expected ms', ({ retry, expected }) => {
     expect(replyInboxOpenTimeoutMs(resolveSubscribeRetry(retry))).toBe(expected);
   });

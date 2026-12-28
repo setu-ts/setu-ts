@@ -425,8 +425,9 @@ const MAX_OPEN_TIMEOUT_MS = 2_147_483_647;
 
 /**
  * How long a reply inbox may take to open: every wait the subscribe-retry
- * budget allows, plus {@link REPLY_INBOX_OPEN_TIMEOUT_MS}. `retries` has no
- * upper limit, so 1,000 waits are walked and the rest count as `maxRetryTime`.
+ * budget allows, twice, plus {@link REPLY_INBOX_OPEN_TIMEOUT_MS}. The subscribe
+ * and then the group's first offset read each retry on that budget. `retries` has
+ * no upper limit, so 1,000 waits are walked and the rest count as `maxRetryTime`.
  *
  * @param budget - The validated subscribe-retry budget
  * @returns The limit in whole milliseconds, at most what a timer accepts
@@ -440,7 +441,7 @@ export function replyInboxOpenTimeoutMs(budget: SubscribeRetryBudget): number {
     wait = Math.min(wait * budget.multiplier, budget.maxRetryTime);
   }
   total += (budget.retries - walked) * budget.maxRetryTime;
-  return Math.min(Math.ceil(total) + REPLY_INBOX_OPEN_TIMEOUT_MS, MAX_OPEN_TIMEOUT_MS);
+  return Math.min(Math.ceil(2 * total) + REPLY_INBOX_OPEN_TIMEOUT_MS, MAX_OPEN_TIMEOUT_MS);
 }
 
 /**

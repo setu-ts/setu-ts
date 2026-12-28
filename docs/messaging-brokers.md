@@ -1112,13 +1112,13 @@ A stop waits only a limited time for a reply inbox that is slow to open. On NATS
 the opening has a limit too. On the other brokers, later requests wait for the same opening until
 their own `timeoutMs`.
 
-| Broker        | Longest time to open an inbox               | Longest wait for it at stop |
-| ------------- | ------------------------------------------- | --------------------------- |
-| NATS, Pub/Sub | 30 s                                        | 5 s                         |
-| Kafka         | 30 s plus the waits `retry` allows (39.3 s) | 10 s                        |
-| Service Bus   | no limit of its own                         | 5 s                         |
-| Redis Streams | no limit of its own                         | 2 s                         |
-| RabbitMQ      | no limit of its own                         | 1 s                         |
+| Broker        | Longest time to open an inbox                     | Longest wait for it at stop |
+| ------------- | ------------------------------------------------- | --------------------------- |
+| NATS, Pub/Sub | 30 s                                              | 5 s                         |
+| Kafka         | 30 s plus twice the waits `retry` allows (48.6 s) | 10 s                        |
+| Service Bus   | no limit of its own                               | 5 s                         |
+| Redis Streams | no limit of its own                               | 2 s                         |
+| RabbitMQ      | no limit of its own                               | 1 s                         |
 
 When an opening reaches its limit, the waiting requests fail with `ReplyInboxUnavailableError`,
 unless their own `timeoutMs` ended them before, and the next request opens a new inbox. When the

@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IFileSystem, RouteHandler, StatResult } from '@setu-ts/common';
 import { createPublicFileHandler } from '../../../src/assets/static-assets.ts';
 import { ReactRouterPlugin } from '../../../src/plugin/react-router-plugin.ts';
@@ -358,6 +358,12 @@ describe('ReactRouterPlugin publicFiles wiring', () => {
       if (count > 0) expect(aboutBase[0]!.meta?.hint).toContain("base: '/app/'");
     },
   );
+
+  it('loads the build once at a production start under a basename', async () => {
+    const build = vi.fn(() => ({ publicPath: '/' }));
+    await makeHarness({}, []).register({ ...withPages(build), basename: '/app' });
+    expect(build).toHaveBeenCalledTimes(1);
+  });
 
   it('serves a build-root file ahead of the SSR catch-all by default', async () => {
     const harness = makeHarness({

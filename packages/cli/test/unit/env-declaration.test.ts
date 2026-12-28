@@ -530,7 +530,8 @@ describe('generated projects keep being read', () => {
               found.set(specifier, names);
             }
           }
-    expect(configurations).toBeGreaterThan(50);
+    // The other combinations are refused; a new refusal changes the count.
+    expect(configurations).toBe(63);
     const sorted = (entries: Iterable<readonly [string, Iterable<string>]>) =>
       Object.fromEntries([...entries].map(([module, names]) => [module, [...names].sort()]));
     expect(sorted(found)).toEqual(sorted(GENERATED_IMPORTS));

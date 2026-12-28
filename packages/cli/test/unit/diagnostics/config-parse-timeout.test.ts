@@ -331,6 +331,21 @@ describe('config parser timeout', () => {
     expect(p.fs.projectWrites.some((path) => path.includes('credentials'))).toBe(true);
   });
 
+  it('writes the credentials key where the first read of the config said', async () => {
+    const p = project({});
+    const config = `${DIR}/setu.config.ts`;
+    await p.fs.writeFile(config, new TextEncoder().encode(p.fs.read(config) + heldSource));
+    let reads = 0;
+    parseControl.canHold = () => parseControl.inDeclaration && ++reads > 1;
+    try {
+      expect(await p.run(['credentials', 'init'])).toBe(0);
+      expect(p.output.join('\n')).toContain('Wrote SETU_CREDENTIALS_KEY to .env');
+      expect(p.fs.read(`${DIR}/.env`)).toMatch(/^SETU_CREDENTIALS_KEY=\S+$/m);
+    } finally {
+      parseControl.canHold = () => true;
+    }
+  });
+
   it('keeps the findings of a module whose other files parse in time', async () => {
     const folder = `${DIR}/src/modules/users`;
     const service = (name: string): string =>

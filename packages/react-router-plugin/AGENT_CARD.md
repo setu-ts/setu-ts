@@ -40,7 +40,7 @@ export async function loader({ context }: { context: RouterLoadContext }) {
 - The build and runtime load lazily at startup; `serverBuildPath` must be absolute or a file URL.
 - Without `assetsDir` no asset route is mounted; `assetUrlPrefix` defaults to `/assets/`.
 - `dotfiles` defaults to false: a file path with a segment starting with a dot is left to the pages,
-  except below `/.well-known/`.
+  but a top-level `.well-known` does not count.
 - `publicFiles` defaults to true: root files revalidate (`{ cacheControl }` overrides) and answer
   HEAD requests.
 - `basename` must match the frontend config; specific kernel routes beat the SSR catch-all.

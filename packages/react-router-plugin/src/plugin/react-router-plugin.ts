@@ -17,7 +17,7 @@ import type {
 } from '@setu-ts/common';
 // IRuntimeServices type used via ctx.runtime (non-optional property)
 import { CAPABILITIES, describeError, PLUGIN_PRIORITY } from '@setu-ts/common';
-import type { ReactRouterPluginOptions, SsrRuntime } from '../interfaces/index.ts';
+import type { ReactRouterPluginOptions } from '../interfaces/index.ts';
 import {
   buildPublicFileHandler,
   buildAssetHandler,
@@ -52,18 +52,10 @@ const ALL_VERBS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] a
  * `/`: the plugin answers only addresses under the `basename`, so a public file
  * referred to as `/logo.svg` is a 404.
  */
-async function warnAboutBase(
-  basename: string,
-  ssrRuntime: SsrRuntime,
-  mode: string,
-  logger: ILogger | undefined,
-): Promise<void> {
-  // Development would have to build the pages first to know.
-  if (basename === '/' || mode !== 'production' || logger === undefined) return;
-  // A build that cannot load has no files to warn about; it must not stop the start.
-  const load = async (): Promise<unknown> => await ssrRuntime.pageRoutes?.build();
-  const build = (await load().catch(() => undefined)) as { publicPath?: unknown } | undefined;
-  if (build?.publicPath !== '/') return;
+function warnAboutBase(basename: string, startBuild: unknown, logger: ILogger | undefined): void {
+  // Only a production start has loaded a build; development would have to build the pages first.
+  if (basename === '/' || logger === undefined) return;
+  if ((startBuild as { publicPath?: unknown } | undefined)?.publicPath !== '/') return;
   logger.warn(
     `react-router: pages are served under '${basename}', but the build loads its files from '/'. ` +
       'Files from public/ answer under the basename only.',
@@ -278,7 +270,7 @@ export function ReactRouterPlugin(options: ReactRouterPluginOptions): IPlugin {
             },
           );
         } else {
-          await warnAboutBase(basename, ssrRuntime, mode, ctx.logger);
+          warnAboutBase(basename, startBuild, ctx.logger);
           const servePublicFile = buildPublicFileHandler({
             fs: runtime.fs,
             assetsDir: publicRoot,

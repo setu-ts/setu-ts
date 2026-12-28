@@ -165,6 +165,9 @@ describe('plan-lint compatibility statement', () => {
     expect(
       messages(plan(implementorsBreak + ' Ships in minor 0.9.0.', applicationsBreak)),
     ).toHaveLength(1);
+    // The same with no blank line between the two.
+    const adjacent = `${implementorsBreak}\n${applicationsBreak} Ships in minor 0.9.0.`;
+    expect(messages(plan(adjacent, ''))).toHaveLength(1);
   });
 
   // A release branch and `main` hold no `plans/` directory, so there is no template to read there.

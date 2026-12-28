@@ -152,6 +152,14 @@ describe('parseConfigAst reference and binding positions', () => {
 });
 
 describe('parseConfigAst createApp built by another module', () => {
+  it.each([
+    'const build = kernel.createApplication;\nexport const createApp = () => build();',
+    'const { createApplication } = kernel;\nexport const createApp = () => createApplication();',
+  ])('does not take a builder read from its namespace for another module: %s', async (body) => {
+    const source = `import * as kernel from '@setu-ts/kernel';\n${body}`;
+    expect((await parseConfigAst(source)).delegatedCreateApp).toBeUndefined();
+  });
+
   const BUILD = "import { build } from './src/app.ts';\n";
   const delegated = async (source: string) => (await parseConfigAst(source)).delegatedCreateApp;
 
