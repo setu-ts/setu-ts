@@ -106,13 +106,13 @@ describe('HealthPlugin indicator entries', () => {
 describe('HealthPlugin indicator entries that keep working', () => {
   it('runs a function with a check method that a factory returned', async () => {
     let runs = 0;
-    const callable = Object.assign(function callable(): void {}, {
+    const callable = Object.assign(function probe(): void {}, {
       check: () => {
         runs += 1;
         return Promise.resolve({ status: 'up' as const });
       },
     });
-    expect(await healthCheckNames({ indicators: [() => callable] })).toEqual(['callable', 'self']);
+    expect(await healthCheckNames({ indicators: [() => callable] })).toEqual(['probe', 'self']);
     expect(runs).toBeGreaterThan(0);
   });
 
