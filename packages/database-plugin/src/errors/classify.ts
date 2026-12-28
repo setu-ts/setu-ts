@@ -108,6 +108,12 @@ const SQLITE_UNIQUE_ANCHOR = 'UNIQUE constraint failed:';
 const PG_CANNOT_CONNECT_NOW = '57P03';
 
 /**
+ * SQLSTATE `08007` — `transaction_resolution_unknown`: whether the transaction
+ * committed was never reported, so the write may have been applied.
+ */
+const PG_RESOLUTION_UNKNOWN = '08007';
+
+/**
  * The message anchor for node-postgres pool exhaustion, which carries **no
  * code**: when `connectionTimeoutMillis` elapses the pool rejects with this
  * exact text. Pinned by the live-Drizzle guarded suite, which fails if the
@@ -477,15 +483,16 @@ export function isUnreachableProbe(error: unknown, adapterType: DatabaseAdapterT
 }
 
 /**
- * Whether MongoDB left a call unconfirmed: it applied a write without meeting
- * the write concern (`MongoWriteConcernError`), or interrupted the call
- * (`11601`). A write may be stored either way.
+ * Whether the backend left a call unconfirmed, so the write may have been
+ * applied. MongoDB: it applied the write without meeting the write concern
+ * (`MongoWriteConcernError`), or interrupted the call (`11601`). PostgreSQL:
+ * SQLSTATE `08007`, whether the transaction committed was never reported.
  *
  * Internal.
  *
  * @param error - The thrown value
  * @param adapterType - The adapter that threw; the number is read only for MongoDB
- * @returns `true` when the outcome is unknown for one of these two reasons
+ * @returns `true` when the outcome is unknown for one of these reasons
  */
 export function isUnconfirmedCall(
   error: unknown,
@@ -495,7 +502,8 @@ export function isUnconfirmedCall(
   return membersAtSite(error, site).some(
     ({ code, names }) =>
       names?.includes('MongoWriteConcernError') === true ||
-      (adapterType === 'mongodb' && code === MONGO_INTERRUPTED),
+      (adapterType === 'mongodb' && code === MONGO_INTERRUPTED) ||
+      code === PG_RESOLUTION_UNKNOWN,
   );
 }
 
@@ -949,7 +957,8 @@ function classifyStructured(
     if (code === 'ER_LOCK_DEADLOCK') return 'conflict';
     if (code === '40001' || code === '40P01') return 'conflict';
     // SQLSTATE class 08 (connection exception): exactly five characters, so an
-    // application code such as `08-PHONE-INVALID` is not read as one.
+    // application code such as `08-PHONE-INVALID` is not read as one. `08007`
+    // never reaches this rule: the classifier asks `isUnconfirmedCall` first.
     if (/^08[0-9A-Z]{3}$/.test(code)) return 'unavailable';
     // A bare net error (e.g. DynamoDB Local refusing a connection) carries
     // errno rather than the SDK's TimeoutError/NetworkingError name.

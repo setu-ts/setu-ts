@@ -435,8 +435,9 @@ function duplicateKeyError(cause: unknown, entity: string | undefined): Duplicat
  * and the backends that detect it at commit (D1's atomic `batch()`, a Cosmos
  * transactional batch, the memory and Bigtable deferred writes) apply nothing
  * when they refuse. A MongoDB commit the server applied without meeting the
- * write concern, or interrupted, is the one unknown outcome mapped here: its
- * `504` says exactly that.
+ * write concern, or interrupted, and a PostgreSQL commit that answered
+ * `08007` (transaction resolution unknown) are the unknown outcomes mapped
+ * here: their `504` says exactly that.
  */
 function verdictAtCommitOrOriginal(error: unknown, adapterType: DatabaseAdapterType): unknown {
   if (error instanceof TransactionRollbackOnlyError) return error;

@@ -4097,12 +4097,12 @@ including hinted errors, while bound values in a Drizzle cause are scrubbed. Out
 Drizzle cause when handling them.
 
 At commit, duplicate, serialization/lock conflict, FK and NOT NULL verdicts are mapped. A MongoDB
-commit that missed its write concern or was interrupted (`11601`) is `DatabaseTimeoutError` with
-reason `unconfirmed`, with or without a label. Any other `UnknownTransactionCommitResult` prevents
-mapping, and other unavailable/timeout commit rejections are scrubbed and rethrown without
-classification because acknowledgement may have been lost after the write ran.
-DynamoDB/Cosmos/Bigtable precondition failures at commit remain conflicts when their atomic
-primitive rejected the write.
+commit that missed its write concern or was interrupted (`11601`), with or without a label, and a
+PostgreSQL commit that answered `08007` are `DatabaseTimeoutError` with reason `unconfirmed`. Any
+other `UnknownTransactionCommitResult` prevents mapping, and other unavailable/timeout commit
+rejections are scrubbed and rethrown without classification because acknowledgement may have been
+lost after the write ran. DynamoDB/Cosmos/Bigtable precondition failures at commit remain conflicts
+when their atomic primitive rejected the write.
 
 **Refused values.** Repository calls map `22001` (length), `22003` (range), `22P02`, `22007`,
 `22008`, `22021` (a character the encoding cannot hold), mysql2

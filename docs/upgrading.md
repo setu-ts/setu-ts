@@ -833,11 +833,12 @@ the tenant store answers `null` for it under every isolation strategy.
 
 ### Handle `database-unconfirmed` like a timeout
 
-**Who:** MongoDB applications that retry on a 503, or list the database problem types.
+**Who:** MongoDB and PostgreSQL applications that retry on a 503, or list the database problem
+types.
 
-An applied write whose write concern was not met, or one that the server interrupted (`11601`), now
-answers 504 with the type `database-unconfirmed`: it may have been stored, so check before you
-repeat it.
+An applied write whose write concern was not met, one that the server interrupted (`11601`), or a
+PostgreSQL transaction whose result is unknown (`08007`) now answers 504 with the type
+`database-unconfirmed`: it may have been stored, so check before you repeat it.
 
 ### Handle a 409 at the commit (`SerializationConflictError`)
 
