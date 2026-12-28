@@ -12,6 +12,19 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Handle `DatabaseTimeoutError` for a lost connection
+
+**Who:** apps that retry or alert on `DatabaseUnavailableError` or a `503`.
+
+- Handle `DatabaseTimeoutError` with reason `connection-lost` as well.
+- After it, repeat a write only if the write is idempotent.
+
+### Name the key column of a D1 table, not `rowid`
+
+**Who:** apps on D1 that write `rowid`, `oid` or `_rowid_`.
+
+- Write the key column by its own name.
+
 ### Read an auth or session store error from `cause`
 
 **Who:** applications with their own session, TOTP, refresh-token, passkey, quota or rate-limit

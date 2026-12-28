@@ -456,6 +456,27 @@ export function isConnectionLostMidCall(
 }
 
 /**
+ * Whether a readiness probe's failure means the service was not reached: it was
+ * unavailable, or the connection was lost under the probe. A driver's own
+ * `TimeoutError` says only that no answer came, so it is not that, whatever
+ * socket code it carries.
+ *
+ * Internal.
+ *
+ * @param error - The thrown value
+ * @param adapterType - The adapter that threw, as for `classifyDriverError`
+ * @returns `true` when the probe answers `false` rather than rejecting
+ */
+export function isUnreachableProbe(error: unknown, adapterType: DatabaseAdapterType): boolean {
+  if (classifyDriverError(error, adapterType) === 'unavailable') return true;
+  if (
+    causeChainMembers(error).some(({ names, name }) => (names ?? [name]).includes('TimeoutError'))
+  )
+    return false;
+  return isConnectionLostMidCall(error, adapterType);
+}
+
+/**
  * Whether MongoDB left a call unconfirmed: it applied a write without meeting
  * the write concern (`MongoWriteConcernError`), or interrupted the call
  * (`11601`). A write may be stored either way.

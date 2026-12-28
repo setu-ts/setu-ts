@@ -24,7 +24,7 @@ named database types and their titles. The table and each entry are frozen at ru
 | `database-unavailable` / Database Unavailable         | 503    | `DatabaseUnavailableError`, `reason: 'unreachable'`      | The database or its connection could not serve the call. Back off and retry when it is available; see the network-signal limitation below before retrying writes.                                                                                                                     |
 | `database-pool-saturated` / Database Pool Saturated   | 503    | `DatabaseUnavailableError`, `reason: 'pool-saturated'`   | pg-pool timed out waiting for a client, mysql2's pool refused (`POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT`), or the per-tenant pool's bounded acquire wait ran out. The call was not applied; earlier writes outside its transaction stay. Back off, then retry the whole transaction as is. |
 | `database-timeout` / Database Timeout                 | 504    | `DatabaseTimeoutError`, `reason: 'bound'`                | A driver or SDK call timed out, or the database cancelled a statement. A write may have run. Its outcome is unknown: retry only idempotently or reconcile the stored result first.                                                                                                    |
-| `database-connection-lost` / Database Connection Lost | 504    | `DatabaseTimeoutError`, `reason: 'connection-lost'`      | The connection closed before the call completed. The write outcome is unknown: retry only idempotently or reconcile it first.                                                                                                                                                         |
+| `database-connection-lost` / Database Connection Lost | 504    | `DatabaseTimeoutError`, `reason: 'connection-lost'`      | The connection closed before the call completed (`ECONNRESET`, `EPIPE`, `ETIMEDOUT`, `MongoNetworkError`). The write outcome is unknown: retry only idempotently or reconcile it first.                                                                                               |
 | `database-unconfirmed` / Database Unconfirmed         | 504    | `DatabaseTimeoutError`, `reason: 'unconfirmed'`          | MongoDB did not meet the write concern, or interrupted the call. The write may already be stored: read it back or retry only idempotently. Since 0.15.0.                                                                                                                              |
 
 `DuplicateKeyError`, `InvalidFieldValueError` and `SerializationConflictError` come from
@@ -51,10 +51,8 @@ These types do not cause an automatic retry. Bound attempts in the caller and us
 transient failures. A timeout response does not undo an already committed write. No classified
 database error adds `Retry-After`.
 
-**Network-signal limitation:** bare `ECONNRESET`, `EPIPE` and `MongoNetworkError` still map to 503
-even when a connection was lost during a write. This includes bare Cosmos socket errors. In that
-case the status cannot establish that nothing was applied; retry only idempotently. DynamoDB's SDK
-renames these socket failures to `TimeoutError`, which maps to 504. See the
+**Lost connections:** a connection lost during a call maps to 504, because a write may have been
+applied; a connection that was never made maps to 503. See the
 [database driver signal table](./database-errors-health.md#what-a-driver-condition-returns-to-the-client).
 
 PostgreSQL statement cancellation (`57014`) and MySQL query timeout (`ER_QUERY_TIMEOUT`) use

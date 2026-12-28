@@ -404,10 +404,11 @@ key, and a read option the D1 data source refuses (below). A `select`, a `count`
 over the limit, an invalid table or key column in the configuration and an unsupported operation
 keep their answer. SQLite ignores ASCII case in a column name, so a write that names one column
 twice, or a key column in other capitals than the mapping, is refused with
-`UnknownPayloadFieldError` (400); through `D1Adapter.fieldKey` the tenant column, stamped fields,
-encrypted fields and blind-index columns are held to their configured spelling too. Entity names are
-matched through `D1Adapter.entityKey` — the resolved table with ASCII `A`–`Z` lowercased, since
-SQLite folds only ASCII case in table names — so field encryption, data-change hooks and write
+`UnknownPayloadFieldError` (400), and so is `rowid`, `oid` or `_rowid_` when the table has no such
+column and it is not the configured key; through `D1Adapter.fieldKey` the tenant column, stamped
+fields, encrypted fields and blind-index columns are held to their configured spelling too. Entity
+names are matched through `D1Adapter.entityKey` — the resolved table with ASCII `A`–`Z` lowercased,
+since SQLite folds only ASCII case in table names — so field encryption, data-change hooks and write
 stamps configured for one name cover every name that reaches the same table. The cases: WITHOUT a
 `tables` mapping, `Post`, `post` and `POST` are one table; WITH
 `tables: { Post: { table: 'posts' } }`, `Post`, `posts` and `POSTS` are one table, while `post` and

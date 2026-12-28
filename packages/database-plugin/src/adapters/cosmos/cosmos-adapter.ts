@@ -23,7 +23,7 @@
 import { serializeError } from '@setu-ts/common';
 import { requestTimeout } from '../request-bound.ts';
 import { boundCosmosDatabase } from './cosmos-client.ts';
-import { classifyDriverError } from '../../errors/classify.ts';
+import { isUnreachableProbe } from '../../errors/classify.ts';
 import { isDatabaseTimeout } from '../request-bound.ts';
 import type {
   IAdapterTransaction,
@@ -239,12 +239,7 @@ export class CosmosAdapter implements IDatabaseAdapter {
         typeof error === 'object' && error !== null
           ? (error as { code?: unknown }).code
           : undefined;
-      if (
-        code === 401 ||
-        code === 403 ||
-        code === 404 ||
-        classifyDriverError(error, 'cosmos') === 'unavailable'
-      )
+      if (code === 401 || code === 403 || code === 404 || isUnreachableProbe(error, 'cosmos'))
         return false;
       throw error;
     }
