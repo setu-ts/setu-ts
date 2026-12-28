@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { describeValueKind, optionChecks } from '@setu-ts/common';
+import { describeValueKind, observeRefusedInput, optionChecks } from '@setu-ts/common';
 import type { AddJobOptions, ProcessOptions } from '@setu-ts/common';
 
 /** The checks for this package's own options. */
@@ -91,13 +91,14 @@ export function checkAddOptions(
     integer: true,
   });
   const headers = checks.record<string>('options.headers', given?.headers);
-  // Every wrong header is described, so that no refused promise is left unread.
-  const [wrong] = Object.entries<unknown>(headers ?? {})
-    .filter(([, value]) => typeof value !== 'string')
-    .map(([name, value]) => [name, describeValueKind(value)]);
+  const wrong = Object.entries<unknown>(headers ?? {}).find(
+    ([, value]) => typeof value !== 'string',
+  );
   if (wrong !== undefined) {
+    observeRefusedInput(headers);
     throw new TypeError(
-      `queue-plugin: 'options.headers.${wrong[0]}' must be text; received ${wrong[1]}`,
+      `queue-plugin: 'options.headers.${wrong[0]}' must be text; ` +
+        `received ${describeValueKind(wrong[1])}`,
     );
   }
   return { maxAttempts, headers };
