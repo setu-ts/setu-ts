@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import type { IOpenApiService, IServiceRegistry } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
@@ -623,6 +625,71 @@ describe('project client generation', () => {
         }),
       ),
     ).rejects.toMatchObject({ message: 'the document declares no paths' });
+  });
+  it('compiles when a property name holds a character TypeScript refuses in a name', async () => {
+    const h = harness();
+    const file = await generateClientFile(
+      {
+        openapi: '3.1.0',
+        paths: {
+          '/items': {
+            get: {
+              operationId: 'listItems',
+              responses: {
+                '200': {
+                  description: 'OK',
+                  content: {
+                    'application/json': {
+                      schema: {
+                        type: 'object',
+                        properties: { 'k\u2E2Fz': { type: 'string' }, über: { type: 'string' } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {},
+      'node',
+      '/app',
+      OUTPUT,
+      h.error,
+      async (name) =>
+        name === '@setu-ts/sdk'
+          ? { generateOpenApiClient, OpenApiCodegenError }
+          : {
+              ...(await import('prettier')),
+              resolveConfigFile: () => Promise.resolve(null),
+              resolveConfig: () => Promise.resolve(null),
+            },
+    );
+    expect(file.contents).toContain("'k\\u2e2fz'?: string;");
+    expect(file.contents).toContain('über?: string;');
+    const path = resolve(import.meta.dirname, 'generated-client.ts');
+    const config = ts.getParsedCommandLineOfConfigFile(
+      resolve(import.meta.dirname, '../../../../tsconfig.check.json'),
+      { types: ['node'] },
+      { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} },
+    )!;
+    const host = ts.createCompilerHost(config.options);
+    const { fileExists, getSourceFile } = host;
+    host.fileExists = (name) => name === path || fileExists(name);
+    host.getSourceFile = (name, options, ...rest) =>
+      name === path
+        ? ts.createSourceFile(name, file.contents, options)
+        : getSourceFile(name, options, ...rest);
+    const program = ts.createProgram([path], config.options, host);
+    const source = program.getSourceFile(path);
+    const problems = [
+      ...program.getSyntacticDiagnostics(source),
+      ...program.getSemanticDiagnostics(source),
+    ];
+    expect(problems.map((one) => ts.flattenDiagnosticMessageText(one.messageText, ' '))).toEqual(
+      [],
+    );
   });
   it('falls back to the CLI Prettier only when the project has none', async () => {
     const h = harness({}, (name) =>
