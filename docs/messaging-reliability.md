@@ -908,8 +908,10 @@ export function scheduled(controller: IScheduledController): Promise<void> {
 ```
 
 Cron Triggers fire at most once a minute, so call `outbox.dispatch()` after each transaction for
-latency and keep the cron for reliability. This composition is driven at unit level (the shipped
-`D1Adapter` over real SQLite, `WorkersCron` and `createScheduledHandler`) in
+latency and keep the cron for reliability. A `sweep()` called from a request finishes after the
+response when its promise is handed to the runtime: `waitUntil(outbox.sweep());`. Awaiting it in a
+Cron Trigger stays right. This composition is driven at unit level (the shipped `D1Adapter` over
+real SQLite, `WorkersCron` and `createScheduledHandler`) in
 `test/integration/outbox-workers.test.ts`; it has NOT been driven on real workerd.
 
 ### A custom store

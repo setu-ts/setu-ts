@@ -442,3 +442,247 @@ describe('createCircuitBreaker', () => {
     await expect(cb.execute(() => Promise.resolve('ok'))).resolves.toBe('ok');
   });
 });
+
+describe('createCircuitBreaker — the single probe and its replacement', () => {
+  /** Lets a call reach its gated function before the test drives the next step. */
+  async function flush(): Promise<void> {
+    for (let n = 0; n < 10; n++) await Promise.resolve();
+  }
+
+  const timing = (timeNow: () => number): IClientTiming => ({
+    now: timeNow,
+    sleep: () => Promise.resolve(),
+  });
+
+  it('refuses a second call while the probe is young, and admits the next one at resetTimeout', async () => {
+    let timeNow = 0;
+    const cb = createCircuitBreaker(
+      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      timing(() => timeNow),
+      () => 'failure',
+    );
+    const down = () => Promise.reject(new Error('down'));
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    await expect(cb.execute(down)).rejects.toThrow('down');
+
+    timeNow = 600;
+    let releaseFirst: (v: string) => void = () => {};
+    const first = cb.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseFirst = resolve;
+        }),
+    );
+    await flush();
+
+    await expect(cb.execute(() => Promise.resolve('second'))).rejects.toThrow(
+      'Circuit breaker half-open; probe in flight',
+    );
+
+    // At the probe age the call becomes the new probe; a third call is refused again.
+    timeNow = 600 + 500;
+    let releaseSecond: (v: string) => void = () => {};
+    const second = cb.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseSecond = resolve;
+        }),
+    );
+    await flush();
+    await expect(cb.execute(() => Promise.resolve('third'))).rejects.toThrow(
+      'Circuit breaker half-open; probe in flight',
+    );
+
+    releaseFirst('late');
+    releaseSecond('new');
+    expect(await first).toBe('late');
+    expect(await second).toBe('new');
+    // The new probe closed the circuit.
+    expect(await cb.execute(() => Promise.resolve('closed'))).toBe('closed');
+  });
+
+  it('a replaced probe that succeeds later leaves the circuit probeable only through the new probe', async () => {
+    let timeNow = 0;
+    const cb = createCircuitBreaker(
+      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      timing(() => timeNow),
+      () => 'failure',
+    );
+    const down = () => Promise.reject(new Error('down'));
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    timeNow = 600;
+
+    const releases: ((v: string) => void)[] = [];
+    const gated = () =>
+      new Promise<string>((resolve) => {
+        releases.push(resolve);
+      });
+    const first = cb.execute(gated);
+    await flush();
+    timeNow = 1100;
+    const second = cb.execute(gated);
+    await flush();
+
+    releases[0]!('late');
+    expect(await first).toBe('late');
+    // Still half-open: a further call is refused while the new probe runs.
+    await expect(cb.execute(() => Promise.resolve('third'))).rejects.toThrow(
+      'Circuit breaker half-open; probe in flight',
+    );
+
+    releases[1]!('new');
+    expect(await second).toBe('new');
+    expect(await cb.execute(() => Promise.resolve('closed'))).toBe('closed');
+  });
+
+  it('a replaced probe that fails later leaves the circuit closed with an empty window', async () => {
+    let timeNow = 0;
+    const cb = createCircuitBreaker(
+      { threshold: 3, timeout: 5000, resetTimeout: 500 },
+      timing(() => timeNow),
+      () => 'failure',
+    );
+    const down = () => Promise.reject(new Error('down'));
+    for (let n = 0; n < 3; n++) await expect(cb.execute(down)).rejects.toThrow('down');
+    timeNow = 600;
+
+    const resolvers: ((v: string) => void)[] = [];
+    const rejectors: ((error: unknown) => void)[] = [];
+    const gated = () =>
+      new Promise<string>((resolve, reject) => {
+        resolvers.push(resolve);
+        rejectors.push(reject);
+      });
+    const first = cb.execute(gated);
+    await flush();
+    timeNow = 1100;
+    const second = cb.execute(gated);
+    await flush();
+
+    // The new probe closes the circuit first.
+    resolvers[1]!('recovered');
+    expect(await second).toBe('recovered');
+
+    // The replaced probe fails afterwards: the circuit stays closed and the
+    // window stays empty — threshold - 1 fresh failures do not trip it.
+    rejectors[0]!(new Error('late'));
+    await expect(first).rejects.toThrow('late');
+    for (let n = 0; n < 2; n++) await expect(cb.execute(down)).rejects.toThrow('down');
+    expect(await cb.execute(() => Promise.resolve('still closed'))).toBe('still closed');
+  });
+
+  it('a replaced probe that succeeds later leaves the circuit open for the full cooldown', async () => {
+    let timeNow = 0;
+    const cb = createCircuitBreaker(
+      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      timing(() => timeNow),
+      () => 'failure',
+    );
+    const down = () => Promise.reject(new Error('down'));
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    timeNow = 600;
+
+    const resolvers: ((v: string) => void)[] = [];
+    const rejectors: ((error: unknown) => void)[] = [];
+    const gated = () =>
+      new Promise<string>((resolve, reject) => {
+        resolvers.push(resolve);
+        rejectors.push(reject);
+      });
+    const first = cb.execute(gated);
+    await flush();
+    timeNow = 1100;
+    const second = cb.execute(gated);
+    await flush();
+
+    // The new probe fails and reopens, restarting the cooldown from here.
+    rejectors[1]!(new Error('still down'));
+    await expect(second).rejects.toThrow('still down');
+
+    // The replaced probe succeeds afterwards: the circuit stays open until
+    // the restarted cooldown has fully elapsed.
+    resolvers[0]!('late');
+    expect(await first).toBe('late');
+    timeNow = 1100 + 500 - 1;
+    await expect(cb.execute(() => Promise.resolve('early'))).rejects.toThrow(
+      'Circuit breaker open for origin; 1 failures in window',
+    );
+    timeNow = 1100 + 500;
+    expect(await cb.execute(() => Promise.resolve('probed'))).toBe('probed');
+  });
+
+  it('with resetTimeout 0, a concurrent call is refused until the probe is timeout old', async () => {
+    let timeNow = 0;
+    const cb = createCircuitBreaker(
+      { threshold: 1, timeout: 700, resetTimeout: 0 },
+      timing(() => timeNow),
+      () => 'failure',
+    );
+    await expect(cb.execute(() => Promise.reject(new Error('down')))).rejects.toThrow('down');
+
+    let releaseFirst: (v: string) => void = () => {};
+    const first = cb.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseFirst = resolve;
+        }),
+    );
+    await flush();
+
+    timeNow = 699;
+    await expect(cb.execute(() => Promise.resolve('second'))).rejects.toThrow(
+      'Circuit breaker half-open; probe in flight',
+    );
+
+    // At `timeout` the call replaces the probe.
+    timeNow = 700;
+    let releaseSecond: (v: string) => void = () => {};
+    const second = cb.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseSecond = resolve;
+        }),
+    );
+    await flush();
+    timeNow = 701;
+    await expect(cb.execute(() => Promise.resolve('third'))).rejects.toThrow(
+      'Circuit breaker half-open; probe in flight',
+    );
+
+    releaseFirst('late');
+    releaseSecond('new');
+    expect(await first).toBe('late');
+    expect(await second).toBe('new');
+  });
+
+  it('each caller receives its own result while probes overlap', async () => {
+    let timeNow = 0;
+    const cb = createCircuitBreaker(
+      { threshold: 2, timeout: 5000, resetTimeout: 500 },
+      timing(() => timeNow),
+      () => 'failure',
+    );
+    const down = () => Promise.reject(new Error('down'));
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    timeNow = 600;
+
+    const releases: ((v: string) => void)[] = [];
+    const gated = () =>
+      new Promise<string>((resolve) => {
+        releases.push(resolve);
+      });
+    const first = cb.execute(gated);
+    await flush();
+    timeNow = 1100;
+    const second = cb.execute(gated);
+    await flush();
+
+    releases[1]!('second-answer');
+    releases[0]!('first-answer');
+    expect(await second).toBe('second-answer');
+    expect(await first).toBe('first-answer');
+  });
+});

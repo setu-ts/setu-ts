@@ -20337,8 +20337,10 @@ failure; a 4xx is a call the origin answered (a success on the rate arm); a call
 recorded. A guarded outbound refusal (`OutboundRequestRefusedError`) follows its reason: `redirect`
 and `response-too-large` are a failure when the origin answered a 5xx and a call it answered
 otherwise; the other reasons are not recorded. Only a half-open probe's success closes the circuit;
-a failed probe reopens it and restarts `resetTimeout`. The open-circuit message reports the failures
-in the window when it opened.
+a failed probe reopens it and restarts `resetTimeout`. While a probe runs, other calls are refused
+until it is older than `resetTimeout` — or, with `resetTimeout: 0`, older than the rolling
+`timeout`; the next call then becomes the new probe, and a replaced probe changes nothing when it
+settles. The open-circuit message reports the failures in the window when it opened.
 
 ### Authentication interceptors
 

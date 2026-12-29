@@ -14,6 +14,11 @@ function clock(start = 0): { now: number; hrtime: () => number } {
 
 const boom = () => Promise.reject(new Error('boom'));
 
+/** Lets a call reach its gated function before the test drives the next step. */
+async function flush(): Promise<void> {
+  for (let n = 0; n < 10; n++) await Promise.resolve();
+}
+
 async function expectReject(promise: Promise<unknown>): Promise<unknown> {
   try {
     await promise;
@@ -143,6 +148,233 @@ describe('CircuitBreaker', () => {
     release('done');
     expect(await first).toBe('done');
     expect(breaker.state).toBe('closed');
+  });
+
+  it('refuses a second call while the trial is young, and admits the next one at resetTimeout', async () => {
+    const c = clock();
+    const breaker = new CircuitBreaker(POLICY, c.hrtime);
+    for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
+    c.now = 5000;
+
+    let releaseTrial: (v: string) => void = () => {};
+    const first = breaker.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseTrial = resolve;
+        }),
+    );
+    await flush();
+
+    // Younger than resetTimeout: refused.
+    const refused = await expectReject(breaker.execute(() => Promise.resolve('second')));
+    expect(refused instanceof CircuitOpenError).toBe(true);
+
+    // At the trial age, the call becomes the new trial; a third call is refused again.
+    c.now = 5000 + POLICY.resetTimeout;
+    let releaseSecond: (v: string) => void = () => {};
+    const second = breaker.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseSecond = resolve;
+        }),
+    );
+    await flush();
+    const stillRefused = await expectReject(breaker.execute(() => Promise.resolve('third')));
+    expect(stillRefused instanceof CircuitOpenError).toBe(true);
+
+    releaseTrial('late');
+    releaseSecond('new');
+    expect(await first).toBe('late');
+    expect(await second).toBe('new');
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('a replaced trial that succeeds later leaves the circuit half-open while the new one runs', async () => {
+    const c = clock();
+    const breaker = new CircuitBreaker(POLICY, c.hrtime);
+    for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
+    c.now = 5000;
+
+    const releases: ((v: string) => void)[] = [];
+    const gated = () =>
+      new Promise<string>((resolve) => {
+        releases.push(resolve);
+      });
+
+    const first = breaker.execute(gated);
+    await flush();
+    c.now = 5000 + POLICY.resetTimeout;
+    const second = breaker.execute(gated);
+    await flush();
+    expect(releases.length).toBe(2);
+
+    // The replaced trial settles with success while the new one still runs.
+    releases[0]!('late');
+    expect(await first).toBe('late');
+    expect(breaker.state).toBe('half-open');
+    const refused = await expectReject(breaker.execute(() => Promise.resolve('third')));
+    expect(refused instanceof CircuitOpenError).toBe(true);
+
+    releases[1]!('new');
+    expect(await second).toBe('new');
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('a replaced trial that fails later leaves the circuit closed with an empty window', async () => {
+    const c = clock();
+    const breaker = new CircuitBreaker(POLICY, c.hrtime);
+    for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
+    c.now = 5000;
+
+    const resolvers: ((v: string) => void)[] = [];
+    const rejectors: ((error: unknown) => void)[] = [];
+    const gated = () =>
+      new Promise<string>((resolve, reject) => {
+        resolvers.push(resolve);
+        rejectors.push(reject);
+      });
+
+    const first = breaker.execute(gated);
+    await flush();
+    c.now = 5000 + POLICY.resetTimeout;
+    const second = breaker.execute(gated);
+    await flush();
+
+    // The new trial closes the circuit first.
+    resolvers[1]!('recovered');
+    expect(await second).toBe('recovered');
+    expect(breaker.state).toBe('closed');
+
+    // The replaced trial fails afterwards: nothing changes. The window stays
+    // empty — threshold - 1 fresh failures do not trip it.
+    rejectors[0]!(new Error('late'));
+    await expect(first).rejects.toThrow('late');
+    expect(breaker.state).toBe('closed');
+    for (let i = 0; i < POLICY.threshold - 1; i++) await expectReject(breaker.execute(boom));
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('a replaced trial that succeeds later leaves the circuit open for the full cooldown', async () => {
+    const c = clock();
+    const breaker = new CircuitBreaker(POLICY, c.hrtime);
+    for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
+    c.now = 5000;
+
+    const resolvers: ((v: string) => void)[] = [];
+    const rejectors: ((error: unknown) => void)[] = [];
+    const gated = () =>
+      new Promise<string>((resolve, reject) => {
+        resolvers.push(resolve);
+        rejectors.push(reject);
+      });
+
+    const first = breaker.execute(gated);
+    await flush();
+    c.now = 5000 + POLICY.resetTimeout;
+    const second = breaker.execute(gated);
+    await flush();
+
+    // The new trial fails and re-opens, restarting the cooldown from here.
+    rejectors[1]!(new Error('still down'));
+    await expect(second).rejects.toThrow('still down');
+    expect(breaker.state).toBe('open');
+
+    // The replaced trial succeeds afterwards: the circuit stays open until the
+    // restarted cooldown has fully elapsed.
+    resolvers[0]!('late');
+    expect(await first).toBe('late');
+    c.now = 5000 + POLICY.resetTimeout * 2 - 1;
+    const refused = await expectReject(breaker.execute(() => Promise.resolve('x')));
+    expect(refused instanceof CircuitOpenError).toBe(true);
+    c.now = 5000 + POLICY.resetTimeout * 2;
+    expect(breaker.state).toBe('half-open');
+  });
+
+  it('a trial that nobody replaced still counts when it ends after its age', async () => {
+    const c = clock();
+    const breaker = new CircuitBreaker(POLICY, c.hrtime);
+    for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
+    c.now = 5000;
+
+    let release: (v: string) => void = () => {};
+    const trial = breaker.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await flush();
+    // The trial grows older than resetTimeout, with no replacement admitted.
+    c.now = 5000 + POLICY.resetTimeout + 10;
+
+    release('late-but-current');
+    expect(await trial).toBe('late-but-current');
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('with resetTimeout 0, a concurrent call is refused until the trial is timeout old', async () => {
+    const policy: CircuitBreakerPolicy = { threshold: 1, timeout: 700, resetTimeout: 0 };
+    const c = clock();
+    const breaker = new CircuitBreaker(policy, c.hrtime);
+    await expectReject(breaker.execute(boom));
+
+    let release: (v: string) => void = () => {};
+    const trial = breaker.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          release = resolve;
+        }),
+    );
+    await flush();
+
+    // Younger than `timeout`: refused.
+    c.now = 699;
+    const refused = await expectReject(breaker.execute(() => Promise.resolve('second')));
+    expect(refused instanceof CircuitOpenError).toBe(true);
+
+    // At `timeout` the call replaces the trial.
+    c.now = 700;
+    let releaseSecond: (v: string) => void = () => {};
+    const second = breaker.execute(
+      () =>
+        new Promise<string>((resolve) => {
+          releaseSecond = resolve;
+        }),
+    );
+    await flush();
+    c.now = 701;
+    const thirdRefused = await expectReject(breaker.execute(() => Promise.resolve('third')));
+    expect(thirdRefused instanceof CircuitOpenError).toBe(true);
+
+    release('late');
+    releaseSecond('new');
+    expect(await trial).toBe('late');
+    expect(await second).toBe('new');
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('each caller receives its own result while trials overlap', async () => {
+    const c = clock();
+    const breaker = new CircuitBreaker(POLICY, c.hrtime);
+    for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
+    c.now = 5000;
+
+    const releases: ((v: string) => void)[] = [];
+    const gated = () =>
+      new Promise<string>((resolve) => {
+        releases.push(resolve);
+      });
+
+    const first = breaker.execute(gated);
+    await flush();
+    c.now = 5000 + POLICY.resetTimeout;
+    const second = breaker.execute(gated);
+    await flush();
+
+    releases[1]!('second-answer');
+    releases[0]!('first-answer');
+    expect(await second).toBe('second-answer');
+    expect(await first).toBe('first-answer');
   });
 });
 

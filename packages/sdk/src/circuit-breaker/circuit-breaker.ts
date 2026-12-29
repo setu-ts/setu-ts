@@ -22,7 +22,11 @@
  *   A call admitted while closed that succeeds after the circuit tripped leaves
  *   it open.
  * - In half-open, only one probe is in flight at a time (`halfOpenInFlight`), so
- *   a queue of waiting callers cannot stampede a fragile dependency.
+ *   a queue of waiting callers cannot stampede a fragile dependency. A probe
+ *   older than `resetTimeout` (or, with `resetTimeout: 0`, the rolling
+ *   `timeout`) hands that single slot over: the next call becomes the new
+ *   probe. A replaced probe changes nothing when it settles — its caller still
+ *   receives its own result or error.
  * - A FAILED probe reopens the circuit and RESTARTS the cooldown. Without the
  *   restart, `openedAt` would stay in the past, every subsequent call would
  *   satisfy the cooldown check, and the breaker would probe a dead dependency on
@@ -56,6 +60,16 @@ export function createCircuitBreaker(
   let trippedWith = 0;
   /** Whether a half-open probe is currently in flight. */
   let halfOpenInFlight = false;
+  /**
+   * How old a probe may grow before the next call becomes the new probe:
+   * `resetTimeout`, or — when that is `0` — the rolling `timeout`, which the
+   * policy range keeps above 0.
+   */
+  const probeAgeMs = policy.resetTimeout > 0 ? policy.resetTimeout : policy.timeout;
+  /** The number of the most recently admitted probe. */
+  let probe = 0;
+  /** When that probe was admitted. */
+  let probeStartedAt = 0;
 
   const execute = async <T>(fn: () => Promise<T>): Promise<T> => {
     const now = timing.now();
@@ -64,6 +78,10 @@ export function createCircuitBreaker(
     // the settlement handlers: a concurrent caller may flip `halfOpenInFlight`
     // between this gate and `fn()` settling.
     let probing = false;
+    // This call's probe number. Only the probe that is still the newest one
+    // changes breaker state when it settles; a replaced probe settles beside
+    // the newer one and hands its caller the plain result or error.
+    let admittedProbe = 0;
 
     if (openedAt !== null) {
       if (now - openedAt < policy.resetTimeout) {
@@ -71,39 +89,42 @@ export function createCircuitBreaker(
           `Circuit breaker open for origin; ${trippedWith} failures in window`,
         );
       }
-      if (halfOpenInFlight) {
+      if (halfOpenInFlight && now - probeStartedAt < probeAgeMs) {
         throw new ClientCircuitOpenError('Circuit breaker half-open; probe in flight');
       }
+      probe += 1;
+      admittedProbe = probe;
+      probeStartedAt = now;
       halfOpenInFlight = true;
       probing = true;
     }
 
     try {
       const result = await fn();
-      if (probing) {
+      if (probing && admittedProbe === probe) {
         // A successful probe closes the circuit and empties the window.
         halfOpenInFlight = false;
         window.reset();
         openedAt = null;
-      } else {
+      } else if (!probing) {
         window.recordSuccess();
       }
       return result;
     } catch (error) {
-      if (probing) halfOpenInFlight = false;
+      if (probing && admittedProbe === probe) halfOpenInFlight = false;
 
       const outcome = classify(error);
       if (outcome === 'failure') {
         // Timestamp the failure when it actually happened, not when the call
         // started — a slow request must not have its failure age prematurely.
         const at = timing.now();
-        if (probing) {
+        if (probing && admittedProbe === probe) {
           // Failed probe: reopen and restart the cooldown.
           window.reset();
           window.recordFailure();
           openedAt = at;
           trippedWith = 1;
-        } else if (window.recordFailure()) {
+        } else if (!probing && window.recordFailure()) {
           openedAt = at;
           trippedWith = window.failures;
         }

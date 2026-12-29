@@ -657,6 +657,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   /**
    * The database arm: leases the tenant's own connected service and runs the
    * plain operation on it, releasing the lease when the operation settles.
+   * The whole run — the lease wait, the operation and the release that frees
+   * the slot — is handed to `waitUntil`, so the slot frees once the work ends
+   * even when the request that made it has ended first.
    */
   async #databaseRun<E>(
     tenantId: string,
@@ -671,12 +674,17 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     // The database arm is only reachable once `useIsolation` accepted the
     // strategy, and every acceptance path requires the `databases` option, so
     // the pool is present whenever this runs.
-    const { service, release } = await this.#databases!.acquire(tenantId);
-    try {
-      return await operation(service.getRepository(entity) as TenantRepository);
-    } finally {
-      release();
-    }
+    const databases = this.#databases as TenantDatabases;
+    const run = (async (): Promise<E> => {
+      const { service, release } = await databases.acquire(tenantId);
+      try {
+        return await operation(service.getRepository(entity) as TenantRepository);
+      } finally {
+        release();
+      }
+    })();
+    databases.keepAlive(run);
+    return await run;
   }
 
   /**

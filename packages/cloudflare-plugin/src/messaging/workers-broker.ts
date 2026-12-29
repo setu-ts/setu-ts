@@ -247,8 +247,8 @@ export class WorkersBroker implements IMessageBroker {
   readonly #correlation: RequestCorrelation;
   readonly #telemetry: (() => ITelemetryService | undefined) | undefined;
 
-  /** The in-flight or settled inbox open, so overlapping requests share one. */
-  #inboxInit: Promise<ReplyInbox> | null = null;
+  /** The stored inbox, once one request's open has finished; `null` before. */
+  #inbox: ReplyInbox | null = null;
   /** Bumped by `disconnect()`, so an open finishing afterwards is retired. */
   #generation = 0;
 
@@ -287,10 +287,11 @@ export class WorkersBroker implements IMessageBroker {
   }
 
   /**
-   * Closes the reply inbox, rejects every in-flight request, and drops every
-   * subscription.
+   * Closes the stored reply inbox, rejects every in-flight request, and drops
+   * every subscription. An open another request is still running closes its
+   * own inbox when it finishes, so this does not wait for it.
    *
-   * @returns Resolves once the inbox is closed
+   * @returns Resolves once the stored inbox is closed
    */
   async disconnect(): Promise<void> {
     this.#generation += 1;
@@ -301,19 +302,10 @@ export class WorkersBroker implements IMessageBroker {
     this.#batchSubscribers.clear();
     this.#responders.clear();
 
-    // Await an in-flight open before tearing down. Reading a resolved handle
-    // alone would miss a `disconnect()` landing while the upgrade is still in
-    // flight, leaving a live socket nothing owns.
-    const init = this.#inboxInit;
-    this.#inboxInit = null;
-    if (init === null) return;
-    try {
-      const inbox = await init;
-      await inbox.close();
-    } catch {
-      // The open itself failed, so there is no socket to release.
-      return;
-    }
+    const stored = this.#inbox;
+    this.#inbox = null;
+    if (stored === null) return;
+    await stored.close();
   }
 
   /**
@@ -946,19 +938,24 @@ export class WorkersBroker implements IMessageBroker {
   }
 
   /**
-   * Lazily opens the per-instance reply inbox exactly once.
+   * Returns the stored reply inbox, opening one for this request until
+   * another request's open has stored one.
    *
-   * The binding is passed in rather than read off the field: `request` has
-   * already narrowed it through `#requireReplyInbox`, so re-checking here would
-   * be a branch no input can reach.
+   * Each request runs its own open until one is stored, so a request never
+   * waits for another request's I/O. An open that finishes beside a stored
+   * inbox closes its own and answers with the stored one. An open that
+   * finishes after `disconnect()` ran closes its own and refuses its request.
    *
    * @param binding - The reply-inbox namespace, already narrowed
    */
-  #openInbox(binding: ReplyInboxBinding): Promise<ReplyInbox> {
-    // A FAILED open must not be cached: memoizing it unconditionally meant a
-    // first request against an unreachable object left every later request
-    // failing with that same stale error forever.
-    this.#inboxInit ??= openReplyInbox({
+  async #openInbox(binding: ReplyInboxBinding): Promise<ReplyInbox> {
+    const stored = this.#inbox;
+    if (stored !== null) return stored;
+    const generation = this.#generation;
+    // The open that `onClosed` below answers for: assigned once the inbox
+    // exists, so a drop that arrives later can be matched to it.
+    const opened: { inbox?: ReplyInbox } = {};
+    const inbox = await openReplyInbox({
       namespace: binding.namespace,
       binding: binding.binding,
       uuid: () => this.#runtime.uuid(),
@@ -966,20 +963,31 @@ export class WorkersBroker implements IMessageBroker {
         this.#onReply(raw);
       },
       onClosed: () => {
-        // The socket is the only path a reply can take, so a drop dooms every
-        // in-flight request. Failing them now beats each waiting out its full
-        // budget for a reply that can no longer be routed.
-        this.#inboxInit = null;
+        // Only the STORED inbox carries replies; its socket is the only path a
+        // reply can take, so a drop dooms every in-flight request. An unused
+        // inbox closing changes nothing. Cleared before the stored one, so a
+        // closing inbox never rejects requests of its replacement.
+        const own = opened.inbox;
+        if (own === undefined || this.#inbox !== own) return;
+        this.#inbox = null;
         this.#correlation.rejectAll(
           new Error('The Cloudflare reply inbox closed before a reply was received.'),
         );
       },
-    }).catch((error: unknown) => {
-      this.#inboxInit = null;
-      throw error;
     });
-
-    return this.#inboxInit;
+    opened.inbox = inbox;
+    const first = this.#inbox;
+    if (first !== null) {
+      // Another request's open stored one first: use it, and release this one.
+      await inbox.close();
+      return first;
+    }
+    if (generation !== this.#generation) {
+      await inbox.close();
+      throw new Error('The Cloudflare message broker disconnected before a reply was received.');
+    }
+    this.#inbox = inbox;
+    return inbox;
   }
 }
 

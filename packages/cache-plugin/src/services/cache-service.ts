@@ -76,6 +76,19 @@ export interface CacheSwrRuntime {
    */
   openTransactions?: (() => readonly object[]) | undefined;
   /**
+   * Where I/O ends with the request that started it (Cloudflare Workers): work after a transaction
+   * is kept per request instead of in one shared queue. Set by the plugin from the platform.
+   *
+   * @internal
+   */
+  requestBound?: boolean | undefined;
+  /**
+   * The request the caller runs in, `undefined` outside one. Read only with `requestBound`.
+   *
+   * @internal
+   */
+  currentRequest?: (() => object | undefined) | undefined;
+  /**
    * The longest wait for another caller's load, in milliseconds. Default `5000`.
    *
    * @since 0.15.0
@@ -248,7 +261,10 @@ export class CacheService implements ICacheService {
       clearTimer: runtime?.clearTimer,
       context: runtime?.loadContext,
     };
-    this.#afterTransaction = new SettledWorkQueue(runtime?.waitUntil);
+    this.#afterTransaction = new SettledWorkQueue(
+      runtime?.waitUntil,
+      runtime?.requestBound === true,
+    );
   }
 
   /**
@@ -502,13 +518,14 @@ export class CacheService implements ICacheService {
     change: () => Promise<unknown>,
   ): void {
     this.#dropPendingSets(prefixed);
+    const line = this.#workLine();
     this.#runtime?.onSettled?.(() => {
       endTickets(this.#backend, prefixed, true);
       this.#afterTransaction.add(async () => {
         // A load inside another transaction may have been queued behind this since.
         endTickets(this.#backend, prefixed, true);
         await this.#attempt(operation, change);
-      });
+      }, line);
     });
   }
 
@@ -516,6 +533,7 @@ export class CacheService implements ICacheService {
   #setAfterCommit(prefixed: string, value: unknown, ttl: number | undefined): boolean {
     const json = jsonOf(value);
     const pending: PendingSet = { json, live: true };
+    const line = this.#workLine();
     const waits = this.#runtime?.onSettled?.((committed) => {
       if (!committed || !pending.live) return;
       // A change made after the commit is newer than this value.
@@ -527,7 +545,7 @@ export class CacheService implements ICacheService {
           this.#change(prefixed, () => this.#writeStored(prefixed, stored, ttl), true),
         );
         releaseTicket(this.#backend, prefixed, ticket);
-      });
+      }, line);
     });
     if (waits !== true) return false;
     this.#dropPendingSets(prefixed);
@@ -542,12 +560,13 @@ export class CacheService implements ICacheService {
   #afterCommit(prefixed: string, write: (ticket: WriteTicket) => Promise<unknown>): boolean {
     const ticket = takeTicket(this.#backend, prefixed);
     const release = (): void => releaseTicket(this.#backend, prefixed, ticket);
+    const line = this.#workLine();
     const waits = this.#runtime?.onSettled?.((committed) => {
       if (!committed) return release();
       this.#afterTransaction.add(async () => {
         if (ticket.current) await write(ticket);
         release();
-      });
+      }, line);
     });
     if (waits !== true) release();
     return waits === true;
@@ -576,6 +595,16 @@ export class CacheService implements ICacheService {
 
   #openTransactions(): readonly object[] {
     return this.#runtime?.openTransactions?.() ?? [];
+  }
+
+  /**
+   * What queued work is lined up by where requests are kept apart: the caller's request, so work
+   * after two transactions of one request keeps its order. Outside a request (a queue job, a Cron
+   * Trigger) it is the first transaction open in the caller's context, which keeps the same state
+   * object until it ends.
+   */
+  #workLine(): object | undefined {
+    return this.#runtime?.currentRequest?.() ?? this.#openTransactions()[0];
   }
 
   /**
@@ -628,6 +657,7 @@ export class CacheService implements ICacheService {
    */
   #loadInTransaction<T>(request: LoadRequest<T>): Promise<T> | undefined {
     const { prefixed, factory, lifetime } = request;
+    const line = this.#workLine();
     let committed: boolean | undefined;
     let loaded: { readonly value: T } | 'nothing' | undefined;
     // Runs at both events, in whichever order they come; the second one decides.
@@ -641,7 +671,7 @@ export class CacheService implements ICacheService {
             await this.#attempt('set', () => this.#storeLoaded(prefixed, value, lifetime));
           }
           releaseTicket(this.#backend, prefixed, ticket);
-        });
+        }, line);
       }
     };
     const waits = this.#runtime?.onSettled?.((outcome) => {

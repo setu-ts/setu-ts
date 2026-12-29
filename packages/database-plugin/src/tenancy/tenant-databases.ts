@@ -30,6 +30,7 @@ import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import { DatabaseUnavailableError, TenantIdRefusedError } from '../errors.ts';
 import type { DatabasePluginOptions, IDatabaseService } from '../interfaces/index.ts';
 import type { DataChangeHooks } from '../services/data-change-hooks.ts';
+import { keepAlive } from '../services/keep-alive.ts';
 import { constructDatabaseService, type ConstructionLogger } from '../plugin/database-plugin.ts';
 
 /**
@@ -406,24 +407,30 @@ export class TenantDatabases {
   #startBuild(group: TenantGroup): void {
     for (const waiter of group.waiters) this.#clearDeadline(waiter);
     group.build = this.#build(group.tenantId);
-    void group.build.then(
-      (entry) => {
-        this.#building.delete(group.tenantId);
-        if (this.#closed) {
-          // `close()` waits for the build and closes its service itself.
-          this.#settle(group, (waiter) => waiter.result.reject(closedError()));
-          return;
-        }
-        // The entry opens already leased to every waiter, in one synchronous
-        // step, so no eviction can come between the build and its leases.
-        this.#settle(group, (waiter) => waiter.result.resolve(this.#lease(entry)));
-        this.#serve();
-      },
-      (error: unknown) => {
-        this.#building.delete(group.tenantId);
-        this.#settle(group, (waiter) => waiter.result.reject(error));
-        this.#serve();
-      },
+    // The build and the step that settles its waiters are handed to
+    // `waitUntil` together, so a build admitted from a queue keeps going
+    // after the request that queued it has ended.
+    keepAlive(
+      this.#runtime,
+      group.build.then(
+        (entry) => {
+          this.#building.delete(group.tenantId);
+          if (this.#closed) {
+            // `close()` waits for the build and closes its service itself.
+            this.#settle(group, (waiter) => waiter.result.reject(closedError()));
+            return;
+          }
+          // The entry opens already leased to every waiter, in one synchronous
+          // step, so no eviction can come between the build and its leases.
+          this.#settle(group, (waiter) => waiter.result.resolve(this.#lease(entry)));
+          this.#serve();
+        },
+        (error: unknown) => {
+          this.#building.delete(group.tenantId);
+          this.#settle(group, (waiter) => waiter.result.reject(error));
+          this.#serve();
+        },
+      ),
     );
   }
 
@@ -496,6 +503,18 @@ export class TenantDatabases {
       }
       throw error;
     }
+  }
+
+  /**
+   * Lets request-bound work finish after its request, where the runtime can.
+   * Internal: the tenant data store's database arm hands its whole
+   * lease-run over through this, so the slot it holds frees once the work
+   * ends even when its request has ended first.
+   *
+   * @param work - Work that must finish even though its request has ended
+   */
+  keepAlive(work: Promise<unknown>): void {
+    keepAlive(this.#runtime, work);
   }
 
   /**
@@ -646,6 +665,8 @@ export class TenantDatabases {
   #closeAndTrack(entry: TenantDatabaseEntry, now: number): void {
     const closing = this.#closeEntry(entry);
     this.#closing.set(closing, now);
+    // A background close outlives the request that triggered the eviction.
+    keepAlive(this.#runtime, closing);
     void closing.then(() => {
       this.#closing.delete(closing);
       this.#closeSettledAt = this.#runtime.hrtime();

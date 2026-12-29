@@ -96,12 +96,16 @@ export class CosmosAdapter implements IDatabaseAdapter {
    */
   #generation = 0;
   readonly #timeout: number;
+  readonly #requestBound: boolean;
   #rawDatabase: ICosmosDatabase | null = null;
 
   /**
    * Creates the adapter.
    *
    * @param options - The `'cosmos'` arm options
+   * @param requestBound - Whether I/O ends with the request that started it
+   *   (Cloudflare Workers). Internal: the plugin passes it from the runtime,
+   *   an application-built adapter can leave it out.
    * @throws {Error} When neither `client` nor an `endpoint`/`key` pair is
    *   supplied, or when `database` is absent. A typed caller cannot reach
    *   this — {@linkcode CosmosAdapterOptions} is a union whose arms each
@@ -109,7 +113,7 @@ export class CosmosAdapter implements IDatabaseAdapter {
    *   untyped carry, so the runtime guard is the backstop for that cast
    *   rather than dead code.
    */
-  constructor(options: CosmosAdapterOptions) {
+  constructor(options: CosmosAdapterOptions, requestBound?: boolean) {
     if (
       options.client === undefined &&
       (options.endpoint === undefined || options.key === undefined)
@@ -127,6 +131,7 @@ export class CosmosAdapter implements IDatabaseAdapter {
     this.#options = options;
     this.#timeout = requestTimeout(options.requestTimeoutMs);
     this.#mapping = options.containers;
+    this.#requestBound = requestBound === true;
   }
 
   /**
@@ -199,7 +204,7 @@ export class CosmosAdapter implements IDatabaseAdapter {
     this.#client = client;
     this.#database = database;
     this.#rawDatabase = rawDatabase;
-    this.#partitionKeys = new PartitionKeyResolver(database);
+    this.#partitionKeys = new PartitionKeyResolver(database, this.#requestBound);
     this.#connected = true;
   }
 

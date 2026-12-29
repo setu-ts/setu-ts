@@ -192,6 +192,11 @@ With `@setu-ts/database-plugin`, the cache knows whether the calling code runs i
   written at once. A transaction that a handler opens and does not await may still be open when
   `cacheMiddleware` stores the response.
 - A write after the commit that fails is logged and does not reach the caller.
+- **On Cloudflare Workers** the writes that follow transactions keep their order within one request.
+  When two requests change the same key at almost the same time, the older value can stay until its
+  TTL ends or the key changes again, with or without a transaction. Use a short TTL where that
+  matters. Outside a request, such as in a queue job or a Cron Trigger, the order is kept within one
+  transaction.
 - **`setNow`** writes at once, and a rollback does not undo it. Use it for state that is no copy of
   database rows. A `delete` or `clear` earlier in the same transaction still runs again at its end,
   and then removes the value.
