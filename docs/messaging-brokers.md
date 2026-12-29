@@ -88,12 +88,12 @@ message is tried again and, once its attempts are used up, kept where you can in
 
 `consumerRetry` changes the attempts and delays. With it on, a message that cannot be read, or that
 `onIntegrationEvent` refuses, is kept there without another attempt, which could not help. Pub/Sub
-without `deadLetterTopic` has no such place and delivers it again. `isRetryable` is not asked about
-those two. It is asked once for a failed batch, and when it throws, rejects or answers no boolean,
-that is logged (no boolean: once) and the failure counts as one to retry. A `fanOut` subscription
-does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor does one without a `queue` on
-RabbitMQ: the failure is logged and the message skipped. Handlers must be idempotent, because every
-broker except memory can deliver a message twice.
+without `deadLetterTopic`, or with `fanOut`, has no such place and delivers it again. `isRetryable`
+is not asked about those two. It is asked once for a failed batch, and when it throws, rejects or
+answers no boolean, that is logged (no boolean: once) and the failure counts as one to retry. A
+`fanOut` subscription does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor does one
+without a `queue` on RabbitMQ: the failure is logged and the message skipped. Handlers must be
+idempotent, because every broker except memory can deliver a message twice.
 
 A message near a size limit of the broker may be too large with the headers about its failure. Its
 copy then lacks headers, and the log line that reports it says so:

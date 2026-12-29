@@ -784,8 +784,8 @@ All notable changes to this project are documented here. The format follows
 - **auth-plugin** (PR pending) — `verify()` rejects a token that is not text as malformed, and
   `decode()` returns `null` for it.
 - **resilience-plugin, sdk** (PR pending) — While a half-open trial runs, other calls are refused
-  until it is older than `resetTimeout`; then the next call becomes the new trial. A replaced trial
-  that succeeds still closes the breaker.
+  until it is older than `resetTimeout` (`timeout` when that is 0); then the next call becomes the
+  new trial. A replaced trial that succeeds closes a breaker that is still half-open.
 - **resilience-plugin** (PR pending) — A queued bulkhead call that is admitted continues after its
   response, through the runtime's `waitUntil`.
 - **resilience-plugin, database-plugin** (PR pending) — On Cloudflare Workers, a call waiting for a

@@ -149,7 +149,7 @@ export class CircuitBreaker implements ICircuitBreaker {
    * it is still half-open, so a healthy dependency slower than `#trialAgeMs`
    * recovers under steady traffic. Each
    * trial carries a number: only the newest one re-opens the circuit when it
-   * fails, and closing retires every trial still running.
+   * fails, and closing keeps every trial still running from re-opening it.
    */
   async #runTrial<T>(fn: ResilientCall<T>, signal: AbortSignal | undefined): Promise<T> {
     const trial = ++this.#trial;

@@ -20,7 +20,7 @@ import { cacheServiceInternals, DEFAULT_JOIN_TIMEOUT_MS } from './cache-service.
 import type { LoadOutcome, LoadWaiting, WriteTicket } from './load-registry.ts';
 import { releaseTicket, shareLoad, takeTicket } from './load-registry.ts';
 import type { Warn } from './write-attempts.ts';
-import { UNAVAILABLE, WriteAttempts } from './write-attempts.ts';
+import { NOTHING_WRITTEN, UNAVAILABLE, WriteAttempts } from './write-attempts.ts';
 
 /** The most `Vary` names a response may be stored under. */
 const MAX_VARY_NAMES = 10;
@@ -249,7 +249,7 @@ export class ResponseStore {
       const stored = await this.#read(() => this.#store.get<unknown>(key), true);
       if (stored === UNAVAILABLE) {
         if (varyNames(payload.vary).length !== 0) placed = undefined;
-        return UNAVAILABLE;
+        return NOTHING_WRITTEN;
       }
       const index = readIndex(stored);
       const names = [...new Set([...own, ...(index?.names ?? [])])].sort();
@@ -257,7 +257,7 @@ export class ResponseStore {
       // Also when it is gone: the key was deleted, maybe by another process.
       const changed = index?.generation !== known?.generation;
       if (placed === undefined || changed || tickets.some((ticket) => !ticket.current))
-        return undefined;
+        return NOTHING_WRITTEN;
       const { variants, at } = placed;
       if (variants === undefined) {
         await this.#write(at, payload, freshSeconds);

@@ -8,6 +8,9 @@ import { CacheStoreUnavailableError } from '../errors.ts';
 /** A cache read could not reach the store. */
 export const UNAVAILABLE: unique symbol = Symbol('unavailable cache read');
 
+/** A write that stopped before it wrote; it says nothing about the store. */
+export const NOTHING_WRITTEN: unique symbol = Symbol('nothing written');
+
 /** Reports one problem to the application's logger. */
 export type Warn = (message: string, meta: Record<string, unknown>) => void;
 
@@ -47,7 +50,7 @@ export class WriteAttempts {
    * Runs one write.
    *
    * @param operation - The store operation, for the log line
-   * @param work - The write; `UNAVAILABLE` when it stopped before writing
+   * @param work - The write; `NOTHING_WRITTEN` when it stopped before writing
    * @param warn - Where the line goes
    * @returns Whether it succeeded; never rejects
    */
@@ -57,7 +60,7 @@ export class WriteAttempts {
     warn: Warn | undefined,
   ): Promise<boolean> {
     try {
-      if ((await work()) === UNAVAILABLE) return false;
+      if ((await work()) === NOTHING_WRITTEN) return false;
       this.succeeded();
       return true;
     } catch (error) {

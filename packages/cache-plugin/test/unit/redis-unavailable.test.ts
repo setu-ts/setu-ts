@@ -287,6 +287,35 @@ describe('cache read outages', () => {
     }
   });
 
+  it('does not end a write outage when the key was deleted before its placement', async () => {
+    const { app, cache, get, request, set, warn } = harness();
+    app.router.get('/response', {
+      middleware: [cacheMiddleware()],
+      handler: async (ctx) => {
+        // The first read of this request is the middleware's own look-up of the response.
+        const looked = String(get.mock.calls[before]?.[0]).replace('cache:default:', '');
+        await cache().delete(looked);
+        return ctx.response.text('page');
+      },
+    });
+    let before = 0;
+    await app.start();
+    try {
+      set.mockRejectedValue(refused);
+      const loaded = () => Promise.resolve('loaded');
+      await expect(cache().getOrSet('a', loaded)).resolves.toBe('loaded');
+      set.mockClear();
+      before = get.mock.calls.length;
+      expect((await request('/response')).headers.get('x-cache')).toBe('MISS');
+      expect(set).not.toHaveBeenCalled();
+      await expect(cache().getOrSet('b', loaded)).resolves.toBe('loaded');
+      const lines = warn.mock.calls.map(([message]) => String(message).split(';')[0]);
+      expect(lines).toEqual(['Cache write failed']);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('skips a second read and the write for a stale-window miss in both transaction states', async () => {
     const { client } = createFakeIoredis();
     const get = vi.spyOn(client, 'get').mockRejectedValue(refused);

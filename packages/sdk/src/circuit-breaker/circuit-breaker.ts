@@ -83,7 +83,7 @@ export function createCircuitBreaker(
     let probing = false;
     // This call's probe number. Only the newest probe reopens the circuit when
     // it fails; any probe closes a circuit that is still half-open, and closing
-    // retires every probe still running.
+    // keeps every probe still running from reopening it.
     let admittedProbe = 0;
 
     if (openedAt !== null) {

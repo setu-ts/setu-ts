@@ -173,9 +173,9 @@ Delete `options` from hand-built `IPluginContext` objects in tests.
 ### 1. Prepare on a release branch
 
 Cut a `release/vX.Y.Z` branch from `develop` in an isolated worktree. `main` holds only the last
-release. From `0.9.0`, a patch is normal; a minor carries batched breaking changes. Read the
-shipping CHANGELOG section: a `BREAKING` entry requires a minor. `release:verify` refuses a breaking
-patch or a quiet minor unless `--allow-quiet-minor` is deliberate.
+release. From `0.9.0`, a patch is normal; a minor carries new features and any unavoidable breaking
+change. Read the shipping CHANGELOG section: a `BREAKING` entry requires a minor. `release:verify`
+refuses a breaking patch or a quiet minor unless `--allow-quiet-minor` is deliberate.
 
 ```fish
 pnpm run release:bump 0.9.0 --dry-run

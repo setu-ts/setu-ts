@@ -105,8 +105,8 @@ building production-ready applications with our plugin-first, runtime-independen
 ## Version Upgrades
 
 - [Versioning policy](./versioning.md)
-  - Minor bumps carry breaking changes; patches carry fixes and additions
-  - How breaking changes are batched
+  - When a minor may break something; patches carry fixes and additions
+  - What 1.0 freezes
 
 - [Upgrading Setu-TS](./upgrading.md)
   - Reader-side steps, version by version
