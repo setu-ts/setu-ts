@@ -334,9 +334,9 @@ export interface ISecretEnvFileGuards {
   /** The nested ignore file that re-includes the dotenv file, when setup is manual. */
   readonly blockedBy?: string;
   /**
-   * The lines saying what the planned edits do, and the untrack hint, in order. The caller prints
-   * them when it chooses: `setu add` at once, `setu credentials init` only after
-   * its write succeeded.
+   * The lines saying what the planned edits do, and the untrack hint, in order.
+   * The caller prints them when it chooses: `setu add` at once, `setu credentials
+   * init` only after its write succeeded.
    */
   readonly notices: readonly string[];
 }
