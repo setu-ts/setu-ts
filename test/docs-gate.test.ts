@@ -398,6 +398,11 @@ describe('documentation gate — internal planning codes', () => {
     ['X3-7', 'X3-7'],
     ['X51-1', 'X51-1'],
     ['X100-2', 'X100-2'],
+    ['X95b-1', 'X95b-1'],
+    ['`M44`', 'M44'],
+    ['**M44**', 'M44'],
+    ['pre-M70a', 'M70a'],
+    ['[M44](https://example.com)', 'M44'],
     ['H-70c-4', 'H-70c-4'],
   ])('reports a refused code in prose, a heading and a table', (text, code) => {
     expect(findInternalCodes('docs/guide.md', [text])).toEqual([{ line: 1, code }]);
@@ -442,6 +447,14 @@ describe('documentation gate — internal planning codes', () => {
     'M44x7z',
     'https://example.com/docs/M44',
     '[guide](https://setu-ts.dev/docs/M44)',
+    '[guide]: ./M44.md',
+    '<a href="#M44">guide</a>',
+    '<path d="M12 2L2 7" />',
+    'a Cortex-M33 board',
+    'a Tesla M60 card',
+    '| MongoDB Atlas | M10 |',
+    'an M10 cluster',
+    'GitHub milestone 12',
   ])('accepts ordinary text that only resembles a code', (text) => {
     expect(findInternalCodes('docs/guide.md', [text])).toEqual([]);
   });
@@ -455,6 +468,7 @@ describe('documentation gate — internal planning codes', () => {
     'packages/starters/rest-starter/README.md',
     'apps/README.md',
     'apps/minimal/README.md',
+    'apps/grpc-workspace/apps/billing/README.md',
     './docs/programmatic-api.md',
   ])('reads a path a reader of the published docs opens', (file) => {
     expect(isInternalCodeCheckedPath(file)).toBe(true);
@@ -475,6 +489,8 @@ describe('documentation gate — internal planning codes', () => {
     'docs/sub/guide.md',
     'packages/common/src/notes.md',
     'compat/notes.md',
+    'SECURITY.md',
+    'packages/cli/skills/setu-check/SKILL.md',
     't.md',
   ])('leaves a path the published reader never opens alone', (file) => {
     expect(isInternalCodeCheckedPath(file)).toBe(false);

@@ -994,7 +994,28 @@ export function findSectionsAboveInstallation(
  * does a lower-case "milestone 2". A code inside a longer word never matches.
  */
 const INTERNAL_CODE_PATTERN =
-  /(?<![A-Za-z0-9])(?:M(?:1[0-9][0-9]|[1-9][0-9])(?:[a-z][0-9]?)?|(?:Milestones? +[0-9]{1,3}|milestones? +[1-9][0-9]{1,2})(?:[a-z][0-9]?)?|V[0-9]{1,2}-[0-9]{1,3}|X[0-9]{1,3}-[0-9]{1,2}|H-[0-9]{1,3}(?:[a-z][0-9]?)?-[0-9]{1,3})(?![A-Za-z0-9])/g;
+  /(?<![A-Za-z0-9])(?:M(?:1[0-9][0-9]|[1-9][0-9])(?:[a-z][0-9]?)?|(?:Milestones? +[0-9]{1,3}|milestones? +[1-9][0-9]{1,2})(?:[a-z][0-9]?)?|V[0-9]{1,2}-[0-9]{1,3}|X[0-9]{1,3}[a-z]?-[0-9]{1,2}|H-[0-9]{1,3}(?:[a-z][0-9]?)?-[0-9]{1,3})(?![A-Za-z0-9])/g;
+
+/**
+ * Ordinary text with the shape of a code, removed from a line before it is
+ * searched: an SVG path, a processor or graphics card, a MongoDB Atlas tier and
+ * a GitHub milestone. Add an entry here when a document needs another one.
+ */
+const ORDINARY_TEXT_LIKE_CODES: readonly RegExp[] = [
+  /\bd="[^"]*"/g,
+  /\b(?:Cortex-|Tesla )M[0-9]+\b/g,
+  /\bAtlas\b(?:[^A-Za-z0-9]|tier)*M[0-9]+\b/g,
+  /\bM[0-9]+ (?:cluster|tier)s?\b/g,
+  /\bGitHub milestones? [0-9]+\b/g,
+];
+
+/** Link targets and URLs, in the forms Markdown and HTML write them. */
+const LINK_TARGETS: readonly RegExp[] = [
+  /(?<=\])\([^)]*\)/g,
+  /(?<=^\s*\[[^\]]+\]:\s*)\S+/g,
+  /\b(?:href|src)="[^"]*"/g,
+  /https?:\/\/\S+/g,
+];
 
 /**
  * Files the internal-code rule leaves out although their folder or role is
@@ -1010,11 +1031,12 @@ export const INTERNAL_CODES_LEFT_OUT: readonly string[] = [
 
 /**
  * Whether {@linkcode findInternalCodes} reads a document: `PUBLIC_API.md`,
- * `ARCHITECTURE.md`, `README.md`, and the Markdown files directly in `docs/`,
- * `packages/<name>/`, `packages/starters/<name>/`, `apps/` and `apps/<name>/`,
- * except {@linkcode INTERNAL_CODES_LEFT_OUT}. Left out with everything else:
- * `plans/`, `ROADMAP.md`, `CLAUDE.md`, `AI_GUIDELINES.md`, `AGENTS.md`,
- * `CONTRIBUTING.md`, test fixtures and nested paths.
+ * `ARCHITECTURE.md`, `README.md`, the Markdown files directly in `docs/`,
+ * `packages/<name>/` and `packages/starters/<name>/`, and every one under
+ * `apps/`, except {@linkcode INTERNAL_CODES_LEFT_OUT}. Everything else is left
+ * out: `ROADMAP.md`, `CLAUDE.md`, `AI_GUIDELINES.md`, `AGENTS.md`,
+ * `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `compat/`, `plans/`,
+ * test fixtures and the CLI's skill files.
  *
  * @param file - Repository-relative path, with or without a leading `./`
  * @returns `true` when the document is read for internal codes
@@ -1027,8 +1049,7 @@ export function isInternalCodeCheckedPath(file: string): boolean {
     /^docs\/[^/]+\.md$/.test(path) ||
     /^packages\/(?!starters\/)[^/]+\/[^/]+\.md$/.test(path) ||
     /^packages\/starters\/[^/]+\/[^/]+\.md$/.test(path) ||
-    /^apps\/[^/]+\.md$/.test(path) ||
-    /^apps\/[^/]+\/[^/]+\.md$/.test(path)
+    /^apps\/(?:[^/]+\/)*[^/]+\.md$/.test(path)
   );
 }
 
@@ -1036,7 +1057,8 @@ export function isInternalCodeCheckedPath(file: string): boolean {
  * Finds the internal planning codes a document names.
  *
  * Prose, headings, tables and code fences are all read, because a reader sees
- * all of them. Link targets and `https` URLs are not.
+ * all of them, one line at a time. Link targets, URLs and
+ * {@linkcode ORDINARY_TEXT_LIKE_CODES} are not.
  *
  * @param file - Repository-relative path; an unchecked path yields nothing
  * @param lines - The document's lines
@@ -1049,7 +1071,10 @@ export function findInternalCodes(
   if (!isInternalCodeCheckedPath(file)) return [];
   const hits: { line: number; code: string }[] = [];
   for (const [index, rawLine] of lines.entries()) {
-    const line = rawLine.replace(/\]\([^)]*\)/g, ']').replace(/https?:\/\/\S+/g, ' ');
+    const line = [...LINK_TARGETS, ...ORDINARY_TEXT_LIKE_CODES].reduce(
+      (text, pattern) => text.replace(pattern, ' '),
+      rawLine,
+    );
     for (const match of line.matchAll(INTERNAL_CODE_PATTERN)) {
       hits.push({ line: index + 1, code: match[0] });
     }
