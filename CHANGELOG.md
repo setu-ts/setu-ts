@@ -34,8 +34,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (#671) — A connection lost during a call answers `504`
   (`DatabaseTimeoutError`) instead of `503`
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
-- **BREAKING — database-plugin** (#671) — A PostgreSQL transaction whose result is unknown (`08007`)
-  answers `504` `database-unconfirmed` instead of `503` or `500`
+- **BREAKING — database-plugin** (#671, PR pending) — A connection error that leaves the outcome
+  unknown answers `504` `database-unconfirmed` instead of `503` or `500`: on PostgreSQL every class
+  `08` code except `08001`, `08003` and `08004`, on Bigtable gRPC `14` unless nothing was sent
   ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
 - **BREAKING — database, cloudflare** (#671) — A `tenantColumn` or `blindIndex.column` that the
   table lacks is refused with a `500` on Drizzle, Prisma and D1
@@ -733,6 +734,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **database-plugin** (PR pending) — The DynamoDB `endpoint` accepts an `http://` address on any
+  host, such as `http://dynamodb-local:8000` in Docker Compose. Plain `http://` is not encrypted.
+- **database-plugin** (PR pending) — mysql2's query timeout (`PROTOCOL_SEQUENCE_TIMEOUT`) answers
+  `504` instead of `500`.
+- **database-plugin** (PR pending) — Errors that name a field of a query show at most a short,
+  escaped form of it.
+- **auth-plugin** (PR pending) — The key set of an issuer refreshes from the discovery document
+  already held while a new discovery read fails, and a recovery is logged only once discovery works.
+- **auth-plugin** (PR pending) — `TotpService` names a missing or incomplete `runtime` when it is
+  created.
+- **common** (PR pending) — `createPathMatcher` accepts a frozen `RegExp` and leaves the `lastIndex`
+  of yours as it is.
+- **queue-plugin** (PR pending) — A Redis connection error after the queue disconnects goes to the
+  log, not to the console.
+- **common, queue, cache, scheduler, messaging** (PR pending) — Connecting again with a client from
+  `fromNodeRedis` that the plugin already closed is refused instead of appearing to work.
+- **multi-tenancy, auth** (PR pending) — A tenant or grant lookup slower than its cache lifetime no
+  longer pushes a current entry out of a full cache.
 - **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
   throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
   a package writes itself. `audit.log()` still reports a failed audit record.

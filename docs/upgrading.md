@@ -916,12 +916,15 @@ the tenant store answers `null` for it under every isolation strategy.
 
 ### Handle `database-unconfirmed` like a timeout
 
-**Who:** MongoDB and PostgreSQL applications that retry on a 503, or list the database problem
-types.
+**Who:** MongoDB, PostgreSQL and Bigtable applications that retry on a 503, or list the database
+problem types.
 
-An applied write whose write concern was not met, one that the server interrupted (`11601`), or a
-PostgreSQL transaction whose result is unknown (`08007`) now answers 504 with the type
-`database-unconfirmed`: it may have been stored, so check before you repeat it.
+These now answer 504 with the type `database-unconfirmed`. The write may have been stored, so check
+before you repeat it.
+
+- **MongoDB:** the write concern was not met, or the server interrupted the write (`11601`).
+- **PostgreSQL:** a connection error of class `08`, except `08001`, `08003` and `08004`.
+- **Bigtable:** gRPC `14`, unless the client says that nothing was sent.
 
 ### Handle a 409 at the commit (`SerializationConflictError`)
 

@@ -961,6 +961,48 @@ describe('presence and exact time cursors', () => {
     ).toThrow(InvalidCursorError);
   });
 
+  it('refuses a nullable answer that is not true or false, naming the callback', () => {
+    const payload = { ...base, orderedValues: ['a'] };
+    const sort = { rank: 'asc' } as const;
+    const kinds = (nullable: (field: string) => boolean) => () =>
+      assertCursorKinds(payload, sort, ['id'], { nullable });
+    const legs = (nullable: (field: string) => boolean) => () =>
+      keysetAfter(payload, sort, ['id'], { nulls: 'lowest', nullable });
+    for (const answer of ['no', 1, undefined, Promise.resolve(true)]) {
+      for (const run of [kinds, legs]) {
+        let caught: unknown;
+        try {
+          run((): boolean => answer as unknown as boolean)();
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, String(answer)).toBeInstanceOf(TypeError);
+        expect((caught as Error).message, String(answer)).toContain(
+          `'nullable()' must be a boolean; received ${describeValueKind(answer)}`,
+        );
+      }
+    }
+    // `true` and `false` keep today's answers in both functions.
+    expect(kinds((): boolean => true)).not.toThrow();
+    expect(kinds((): boolean => false)).not.toThrow();
+    expect(legs((): boolean => true)).not.toThrow();
+    expect(legs((): boolean => false)).not.toThrow();
+  });
+
+  it('never asks nullable for a key column', () => {
+    let calls = 0;
+    const nullable = (): boolean => {
+      calls += 1;
+      return true;
+    };
+    const payload = { ...base, orderedValues: [1] };
+    expect(() => assertCursorKinds(payload, { id: 'asc' }, ['id'], { nullable })).not.toThrow();
+    expect(() =>
+      keysetAfter(payload, { id: 'asc' }, ['id'], { nulls: 'lowest', nullable }),
+    ).not.toThrow();
+    expect(calls).toBe(0);
+  });
+
   it('lets true and false answer for a text, a number, a boolean and a Date value', () => {
     const at = new Date(0);
     let calls = 0;

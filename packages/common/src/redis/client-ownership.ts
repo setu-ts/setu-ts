@@ -57,6 +57,12 @@ export function closesGivenRedisClient(client: object): boolean {
  * for the connection the application started. A client without a `status` is
  * opened when it has a `connect` method.
  *
+ * One exception: a client a factory made, which the receiving component closes,
+ * is refused through its own `connect()` when its status is `'end'` — the state
+ * a `disconnect()` leaves it in — so a later `connect()` of the component
+ * rejects instead of resolving over a client that can never open again. A
+ * client the application made itself is never reopened, whatever its status.
+ *
  * @param client - The client given through a plugin's options
  * @returns A promise that settles once a needed `connect()` has settled
  * @throws Whatever the client's own `connect()` rejects with
@@ -65,8 +71,15 @@ export function closesGivenRedisClient(client: object): boolean {
 export async function openGivenRedisClient(client: object): Promise<void> {
   const { status, connect } = client as OpenableRedisClient;
   if (typeof connect !== 'function') return;
-  if (status !== undefined && status !== 'wait') return;
-  await (connect as () => Promise<unknown>).call(client);
+  if (status === undefined || status === 'wait') {
+    await (connect as () => Promise<unknown>).call(client);
+    return;
+  }
+  // The component's `disconnect()` ended this one; its own `connect()` rejects
+  // with "The client is closed", which is the answer the component reports.
+  if (closesGivenRedisClient(client) && status === 'end') {
+    await (connect as () => Promise<unknown>).call(client);
+  }
 }
 
 /**

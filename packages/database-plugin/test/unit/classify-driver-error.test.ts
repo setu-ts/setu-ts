@@ -353,8 +353,7 @@ describe('classifyDriverError — conflict signals (409)', () => {
 });
 
 describe('classifyDriverError — unavailable signals (503)', () => {
-  it('PostgreSQL SQLSTATE class 08', () => {
-    expect(classifyDriverError({ code: '08006' })).toBe('unavailable');
+  it('an application code is not a five-character SQLSTATE class 08 code', () => {
     // Class 08 is a five-character SQLSTATE; an application code is not one.
     for (const code of ['08-PHONE-INVALID', '080', '08abc']) {
       expect(classifyDriverError({ code })).toBeNull();
@@ -402,10 +401,6 @@ describe('classifyDriverError — unavailable signals (503)', () => {
     expect(classifyDriverError({ name: 'NetworkingError' })).toBe('unavailable');
   });
 
-  it('Bigtable gRPC UNAVAILABLE (14)', () => {
-    expect(classifyDriverError({ code: 14 }, 'bigtable')).toBe('unavailable');
-  });
-
   it('Cosmos DB 429 and 503', () => {
     expect(classifyDriverError({ code: 429 }, 'cosmos')).toBe('unavailable');
     expect(classifyDriverError({ code: 503 }, 'cosmos')).toBe('unavailable');
@@ -430,16 +425,76 @@ describe('PostgreSQL transactions whose resolution is unknown', () => {
     }
   });
 
-  it('every other class 08 code stays unavailable', () => {
-    for (const code of ['08000', '08001', '08003', '08004', '08006', '08P01']) {
-      expect(classifyDriverError({ code })).toBe('unavailable');
-      expect(isUnconfirmedCall({ code })).toBe(false);
-    }
-  });
-
   it('an application code such as 08007-X is not read', () => {
     expect(classifyDriverError({ code: '08007-X' })).toBeNull();
     expect(isUnconfirmedCall({ code: '08007-X' })).toBe(false);
+  });
+});
+
+describe('classifyDriverError — outcome-unknown answers (504)', () => {
+  // A class 08 code can arrive after a write was sent, so every code of the
+  // class except the three that mean no connection existed is outcome
+  // unknown. The three stay "not applied" (503).
+  it.each([
+    ['08000', 'timeout', true],
+    ['08001', 'unavailable', false],
+    ['08003', 'unavailable', false],
+    ['08004', 'unavailable', false],
+    ['08006', 'timeout', true],
+    ['08P01', 'timeout', true],
+    ['08S01', 'timeout', true],
+    ['08007', 'timeout', true],
+  ] as const)('SQLSTATE %s answers %s, unconfirmed %j', (code, kind, unconfirmed) => {
+    expect(classifyDriverError({ code })).toBe(kind);
+    expect(isUnconfirmedCall({ code })).toBe(unconfirmed);
+  });
+
+  // Measured with the real client: these texts say nothing was sent, so the
+  // call stayed unavailable. Each also stands without its `14 UNAVAILABLE: `
+  // prefix, and the anchor is at the start either way.
+  it.each([
+    ['14 UNAVAILABLE: No connection established. ChannelCredentials'],
+    ['14 UNAVAILABLE: Name resolution failed for target'],
+    ['14 UNAVAILABLE: Stream refused by server'],
+    ['No connection established.'],
+    ['Name resolution failed for target'],
+    ['Stream refused by server'],
+  ] as const)('Bigtable gRPC 14 with nothing-sent text %j stays unavailable', (message) => {
+    const error = { code: 14, message };
+    expect(classifyDriverError(error, 'bigtable')).toBe('unavailable');
+    expect(isUnconfirmedCall(error, 'bigtable')).toBe(false);
+  });
+
+  // A dropped connection, any other text and no text leave the outcome
+  // unknown: the write may have reached the server.
+  it.each([
+    ['14 UNAVAILABLE: Connection dropped'],
+    ['14 UNAVAILABLE: something else entirely'],
+    ['other text without the prefix'],
+  ] as const)('Bigtable gRPC 14 with other text %j is unconfirmed', (message) => {
+    const error = { code: 14, message };
+    expect(classifyDriverError(error, 'bigtable')).toBe('timeout');
+    expect(isUnconfirmedCall(error, 'bigtable')).toBe(true);
+  });
+
+  it('Bigtable gRPC 14 with no text is unconfirmed', () => {
+    expect(classifyDriverError({ code: 14 }, 'bigtable')).toBe('timeout');
+    expect(isUnconfirmedCall({ code: 14 }, 'bigtable')).toBe(true);
+  });
+
+  it('gRPC 14 is read only in the Bigtable namespace', () => {
+    expect(classifyDriverError({ code: 14 })).toBeNull();
+    expect(classifyDriverError({ code: 14 }, 'drizzle')).toBeNull();
+    expect(isUnconfirmedCall({ code: 14 })).toBe(false);
+  });
+
+  it('mysql2 PROTOCOL_SEQUENCE_TIMEOUT is a bound, not a lost connection', () => {
+    // The driver gave up waiting for an answer; the statement may have run,
+    // so the class is the same but the reason is the bound, not a lost call.
+    const error = { code: 'PROTOCOL_SEQUENCE_TIMEOUT', fatal: false };
+    expect(classifyDriverError(error)).toBe('timeout');
+    expect(isUnconfirmedCall(error)).toBe(false);
+    expect(isConnectionLostMidCall(error)).toBe(false);
   });
 });
 

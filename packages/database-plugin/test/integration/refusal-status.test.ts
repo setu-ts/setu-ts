@@ -496,6 +496,7 @@ interface StubAdapterOptions {
   beginRejection?: unknown;
   rawRejection?: unknown;
   rollbackRejection?: unknown;
+  commitRejection?: unknown;
 }
 
 function stubAdapter(options: StubAdapterOptions): IDatabaseAdapter {
@@ -511,7 +512,10 @@ function stubAdapter(options: StubAdapterOptions): IDatabaseAdapter {
           // work runs and hits the refusing data source; commit/rollback are
           // inert — the framework rolls back in the same catch that classifies.
           Promise.resolve({
-            commit: () => Promise.resolve(),
+            commit: () =>
+              options.commitRejection === undefined
+                ? Promise.resolve()
+                : Promise.reject(options.commitRejection),
             rollback: () =>
               options.rollbackRejection === undefined
                 ? Promise.resolve()
@@ -641,11 +645,12 @@ describe('driver conditions answer their classified status (X38-1/X35-2)', () =>
     }
   });
 
-  it('masks a commit failure whose outcome is unknown', async () => {
-    // A lost commit acknowledgement can follow a successful write. Even a
-    // recognizable Bigtable gRPC code must not advertise the retry-safe
-    // contract. This uses the built-in Bigtable arm so code 14 reaches the
-    // classifier-enabled path rather than the unclassified custom arm.
+  it('answers a commit acknowledgement lost over Bigtable gRPC 14 as 504 unconfirmed', async () => {
+    // A lost commit acknowledgement can follow a successful write, and the
+    // gRPC code alone says nothing was refused, so the answer is the
+    // unconfirmed 504 rather than a masked 500. This uses the built-in
+    // Bigtable arm so code 14 reaches the classifier-enabled path rather than
+    // the unclassified custom arm.
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
@@ -678,16 +683,54 @@ describe('driver conditions answer their classified status (X38-1/X35-2)', () =>
     await app.start();
     try {
       const response = await app.inject({ method: 'POST', url: 'http://localhost/commit-only' });
-      expect(response.statusCode).toBe(500);
+      expect(response.statusCode).toBe(504);
       expect(response.json()).toEqual({
-        type: 'about:blank',
-        title: 'Internal Server Error',
-        status: 500,
-        detail: 'Internal Server Error',
+        type: 'https://setu-ts.dev/errors/database-unconfirmed',
+        title: 'Database Unconfirmed',
+        status: 504,
+        detail: 'The database did not confirm the call.',
         instance: '/commit-only',
       });
       // The driver `details` text stays out of the body.
       expect(JSON.stringify(response.json())).not.toContain('UNAVAILABLE');
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('answers a commit that fails with SQLSTATE 08006 as 504 unconfirmed', async () => {
+    // A commit acknowledgement lost over a connection exception can follow a
+    // write the server applied, so the served status is the unconfirmed 504.
+    const app = bootStubApp(stubAdapter({ commitRejection: { code: '08006' } }));
+    await app.start();
+    try {
+      const response = await app.inject({ method: 'POST', url: 'http://localhost/pool' });
+      expect(response.statusCode).toBe(504);
+      expect(response.json()).toEqual({
+        type: 'https://setu-ts.dev/errors/database-unconfirmed',
+        title: 'Database Unconfirmed',
+        status: 504,
+        detail: 'The database did not confirm the call.',
+        instance: '/pool',
+      });
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('answers transaction work that throws SQLSTATE 08006 as 504 unconfirmed', async () => {
+    const app = bootStubApp(stubAdapter({ source: refusingDataSource({ code: '08006' }) }));
+    await app.start();
+    try {
+      const response = await app.inject({ method: 'POST', url: 'http://localhost/tx' });
+      expect(response.statusCode).toBe(504);
+      expect(response.json()).toEqual({
+        type: 'https://setu-ts.dev/errors/database-unconfirmed',
+        title: 'Database Unconfirmed',
+        status: 504,
+        detail: 'The database did not confirm the call.',
+        instance: '/tx',
+      });
     } finally {
       await app.stop();
     }

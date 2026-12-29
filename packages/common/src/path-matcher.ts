@@ -70,7 +70,10 @@ export function createPathMatcher(
     if (typeof entry === 'string') {
       literals.add(entry);
     } else {
-      expressions.push(entry);
+      // A copy, not the caller's expression: a frozen expression cannot take
+      // the `lastIndex` reset below, and the caller's own `lastIndex` stays
+      // what it was.
+      expressions.push(new RegExp(entry));
     }
   }
 

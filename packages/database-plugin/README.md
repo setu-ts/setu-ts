@@ -676,17 +676,20 @@ export const database = DatabasePlugin({
   type: 'dynamodb',
   options: {
     region: 'us-east-1',
-    // `endpoint` addresses the local emulator in development and tests; absent
-    // in production, where the SDK's own endpoint resolution applies.
+    // `endpoint` can be any http:// or https:// address, such as DynamoDB
+    // Local; absent in production, where the SDK's own endpoint resolution
+    // applies. Plain http:// is not encrypted, so use https:// outside a
+    // local or private network.
     entities: { Order: { partitionKey: 'tenantId', sortKey: 'orderId' } },
   },
 });
 ```
 
 `DynamoAdapterOptions` is a **union of two arms**: one requires `region` (with an optional
-`endpoint` — the emulator address — and `credentials`), the other requires `client`, an
-already-constructed client behind the structural `IDynamoClient` facade. Supplying neither is a
-compile error rather than a `connect()` throw; when `client` is present the lazy
+`endpoint` and `credentials`), the other requires `client`, an already-constructed client behind the
+structural `IDynamoClient` facade. `endpoint` can be any `http://` or `https://` address. Plain
+`http://` is not encrypted, so use `https://` outside a local or private network. Supplying neither
+is a compile error rather than a `connect()` throw; when `client` is present the lazy
 `import('@aws-sdk/client-dynamodb')` never runs. The adapter owns marshalling and deliberately does
 not use `lib-dynamodb`'s `DocumentClient`: DynamoDB has no date type, so the encoding of a `Date`
 comparison is the mapping's decision, and a DynamoDB `N` is an arbitrary-precision decimal that

@@ -3581,8 +3581,9 @@ app.register(
     type: 'dynamodb',
     options: {
       region: 'us-east-1',
-      // `endpoint` addresses the local emulator in development and tests; absent
-      // in production, where the SDK's own endpoint resolution applies.
+      // `endpoint` can be any http:// or https:// address, such as DynamoDB
+      // Local; absent in production, where the SDK's own endpoint resolution
+      // applies.
       entities: { Order: { partitionKey: 'tenantId', sortKey: 'orderId' } },
     },
   }),
@@ -3590,15 +3591,16 @@ app.register(
 ```
 
 `DynamoAdapterOptions` is the DynamoDB-specific option bag, and it is a **union of two arms**: one
-requires `region` (with an optional `endpoint` — the emulator address — and `credentials`), the
-other requires `client`, an already-constructed client behind the structural `IDynamoClient` facade.
-Supplying neither is a compile error rather than a `connect()` throw — the guarantee every other
-built-in arm gives. `DynamoAdapterOptionsBase` is the half both arms share (`entities`,
-`maxPageFetches`). When `client` is present the lazy `import('@aws-sdk/client-dynamodb')` never
-runs. The adapter owns marshalling and deliberately does **not** use `lib-dynamodb`'s
-`DocumentClient`: automatic marshalling would hide two facts the adapter must decide — DynamoDB has
-no date type, so the encoding of a `Date` comparison is the mapping's decision, and a DynamoDB `N`
-is an arbitrary-precision decimal that `Number()` degrades.
+requires `region` (with an optional `endpoint` and `credentials`), the other requires `client`, an
+already-constructed client behind the structural `IDynamoClient` facade. `endpoint` can be any
+`http://` or `https://` address. Plain `http://` is not encrypted, so use `https://` outside a local
+or private network. Supplying neither is a compile error rather than a `connect()` throw — the
+guarantee every other built-in arm gives. `DynamoAdapterOptionsBase` is the half both arms share
+(`entities`, `maxPageFetches`). When `client` is present the lazy
+`import('@aws-sdk/client-dynamodb')` never runs. The adapter owns marshalling and deliberately does
+**not** use `lib-dynamodb`'s `DocumentClient`: automatic marshalling would hide two facts the
+adapter must decide — DynamoDB has no date type, so the encoding of a `Date` comparison is the
+mapping's decision, and a DynamoDB `N` is an arbitrary-precision decimal that `Number()` degrades.
 
 `entities` is the per-entity mapping
 (`{ table?, partitionKey, sortKey?, indexes?, dateAttributes? }`); an unmapped entity uses its own
@@ -4078,10 +4080,14 @@ conflict. Cosmos `code: 'TimeoutError'`, Bigtable `DEADLINE_EXCEEDED` (4), Prism
 `P1008`/`SocketTimeout` and MongoDB network/operation timeout classes select `bound`.
 `P1017`/`ConnectionClosed`, `PROTOCOL_CONNECTION_LOST`, namespaced mariadb `45009`, the pg
 terminated-connection message, `MongoNetworkError` and a socket error that is not a failed connect
-select `connection-lost`. Portable Prisma kinds are read even without originalCode. The `bound`
-reason serves the fixed detail "The database did not answer in time."; `connection-lost` serves "The
-database connection closed before the call completed." A write may have run: retry only
-idempotently.
+select `connection-lost`; mysql2's per-query bound `PROTOCOL_SEQUENCE_TIMEOUT` selects `bound`.
+Portable Prisma kinds are read even without originalCode. The `bound` reason serves the fixed detail
+"The database did not answer in time."; `connection-lost` serves "The database connection closed
+before the call completed." A write may have run: retry only idempotently. PostgreSQL
+connection-exception SQLSTATEs that can arrive after a statement was sent (every five-character
+class `08` code except `08001`/`08003`/`08004`) and a Bigtable gRPC `14` whose detail does not say
+nothing was sent answer `unconfirmed` (504); the three no-connection codes and a nothing-sent
+Bigtable detail stay 503.
 
 Since 0.15.0 `ECONNRESET`, `EPIPE`, `ETIMEDOUT` and `MongoNetworkError` map to 504, unless the
 connection was never made (`syscall` `connect` or `getaddrinfo`, an `AggregateError`, or MongoDB's
@@ -4102,11 +4108,13 @@ Drizzle cause when handling them.
 
 At commit, duplicate, serialization/lock conflict, FK and NOT NULL verdicts are mapped. A MongoDB
 commit that missed its write concern or was interrupted (`11601`), with or without a label, and a
-PostgreSQL commit that answered `08007` are `DatabaseTimeoutError` with reason `unconfirmed`. Any
-other `UnknownTransactionCommitResult` prevents mapping, and other unavailable/timeout commit
-rejections are scrubbed and rethrown without classification because acknowledgement may have been
-lost after the write ran. DynamoDB/Cosmos/Bigtable precondition failures at commit remain conflicts
-when their atomic primitive rejected the write.
+commit that answered an outcome-unknown signal (a PostgreSQL class `08` SQLSTATE except
+`08001`/`08003`/`08004`, or a Bigtable acknowledgement lost over gRPC `14`) are
+`DatabaseTimeoutError` with reason `unconfirmed`. Any other `UnknownTransactionCommitResult`
+prevents mapping, and other unavailable/timeout commit rejections are scrubbed and rethrown without
+classification because acknowledgement may have been lost after the write ran.
+DynamoDB/Cosmos/Bigtable precondition failures at commit remain conflicts when their atomic
+primitive rejected the write.
 
 **Refused values.** Repository calls map `22001` (length), `22003` (range), `22P02`, `22007`,
 `22008`, `22021` (a character the encoding cannot hold), mysql2

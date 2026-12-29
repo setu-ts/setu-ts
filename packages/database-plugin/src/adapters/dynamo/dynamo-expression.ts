@@ -39,6 +39,7 @@ import type { DynamoAttributeMap, DynamoAttributeValue } from './dynamo-client-t
 import type { DynamoDateEncoding } from './dynamo-mapping.ts';
 import { marshalDynamoValue } from './dynamo-marshal.ts';
 import { UnsupportedQueryFeatureError } from '../../errors.ts';
+import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
 
 /** The adapter name every expression-builder refusal carries. */
 const ADAPTER = 'dynamodb';
@@ -216,7 +217,7 @@ function comparisonValue(
     throw new UnsupportedQueryFeatureError(
       'date-encoding',
       ADAPTER,
-      `A Date filter on attribute '${path}' requires a declared encoding; DynamoDB has no date ` +
+      `A Date filter on attribute ${renderDiagnosticName(path)} requires a declared encoding; DynamoDB has no date ` +
         `type, so declare the attribute under the mapping's 'dateAttributes' option ` +
         `('iso' | 'epochMs').`,
     );

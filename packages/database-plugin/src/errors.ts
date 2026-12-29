@@ -889,8 +889,10 @@ export class DatabaseTimeoutError extends Error {
 
   /**
    * The unanswered-call condition. `'unconfirmed'` (since 0.15.0): MongoDB did
-   * not meet the write concern or interrupted the call, or PostgreSQL answered
-   * `08007` (transaction resolution unknown). See docs/problem-types.md.
+   * not meet the write concern or interrupted the call, PostgreSQL answered an
+   * outcome-unknown connection-exception code (`08007` and the rest of class
+   * `08` except `08001`/`08003`/`08004`), or Bigtable lost the acknowledgement
+   * (gRPC `14` without a nothing-sent detail). See docs/problem-types.md.
    * @since 0.14.0
    */
   readonly reason: 'bound' | 'connection-lost' | 'unconfirmed';

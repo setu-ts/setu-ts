@@ -355,6 +355,109 @@ describe('CachingTenantRegistry', () => {
       void cache.lookup('acme');
       expect(lookups).toHaveLength(2);
     });
+
+    it('returns an answer that expired while its lookup ran, without storing it', async () => {
+      const c = clock();
+      const lookups: ReturnType<typeof Promise.withResolvers<Option<ITenant>>>[] = [];
+      const cache = new CachingTenantRegistry(
+        {
+          lookup: () => {
+            const lookup = Promise.withResolvers<Option<ITenant>>();
+            lookups.push(lookup);
+            return lookup.promise;
+          },
+        },
+        { ...LIMITS, maxEntries: 1 },
+        c.now,
+        true,
+      );
+      // The slow read starts first and finishes last, out of order; its answer
+      // ages from its own start.
+      const slow = cache.lookup('other');
+      c.advance(100);
+      // A second read starts later, finishes at once, and fills the one slot
+      // with a live entry.
+      const warm = cache.lookup('acme');
+      lookups[1].resolve(some({ id: 'acme' }));
+      await warm;
+      expect(cache.size).toBe(1);
+      // The slow read outlasts its whole lifetime: its answer is already past
+      // its expiry when it arrives.
+      c.advance(LIMITS.ttlMs - 90);
+      lookups[0].resolve(some({ id: 'other' }));
+      const answer = await slow;
+      expect(answer.present && answer.value.id).toBe('other');
+      // The live entry survived: 'acme' is served without a new registry read,
+      // and the expired answer holds no slot.
+      expect(cache.size).toBe(1);
+      const held = cache.lookup('acme');
+      expect(lookups).toHaveLength(2);
+      expect(cache.size).toBe(1);
+      expect((await held).present).toBe(true);
+    });
+
+    it('stores an answer whose read finished just inside the lifetime', async () => {
+      const c = clock();
+      const lookups: ReturnType<typeof Promise.withResolvers<Option<ITenant>>>[] = [];
+      const cache = new CachingTenantRegistry(
+        {
+          lookup: () => {
+            const lookup = Promise.withResolvers<Option<ITenant>>();
+            lookups.push(lookup);
+            return lookup.promise;
+          },
+        },
+        { ...LIMITS, maxEntries: 1 },
+        c.now,
+        true,
+      );
+      const slow = cache.lookup('other');
+      c.advance(100);
+      const warm = cache.lookup('acme');
+      lookups[1].resolve(some({ id: 'acme' }));
+      await warm;
+      expect(cache.size).toBe(1);
+      // One millisecond inside the lifetime: the answer is still fresh enough
+      // to hold the slot.
+      c.advance(LIMITS.ttlMs - 101);
+      lookups[0].resolve(some({ id: 'other' }));
+      const answer = await slow;
+      expect(answer.present && answer.value.id).toBe('other');
+      expect(cache.size).toBe(1);
+      await cache.lookup('other');
+      expect(lookups).toHaveLength(2);
+    });
+  });
+
+  it('on Node a slow hit is stored fresh, whatever the read took', async () => {
+    const c = clock();
+    const lookups: ReturnType<typeof Promise.withResolvers<Option<ITenant>>>[] = [];
+    const cache = new CachingTenantRegistry(
+      {
+        lookup: () => {
+          const lookup = Promise.withResolvers<Option<ITenant>>();
+          lookups.push(lookup);
+          return lookup.promise;
+        },
+      },
+      { ...LIMITS, maxEntries: 1 },
+      c.now,
+    );
+    const slow = cache.lookup('other');
+    c.advance(100);
+    const warm = cache.lookup('acme');
+    lookups[1].resolve(some({ id: 'acme' }));
+    await warm;
+    const slowId = 'other';
+    void slowId;
+    c.advance(LIMITS.ttlMs - 90);
+    lookups[0].resolve(some({ id: 'other' }));
+    const answer = await slow;
+    expect(answer.present && answer.value.id).toBe('other');
+    // Aged from the store time, the hit is fresh and holds the only slot.
+    expect(cache.size).toBe(1);
+    await cache.lookup('other');
+    expect(lookups).toHaveLength(2);
   });
 
   it('the in-flight entry is removed when a lookup rejects', async () => {
