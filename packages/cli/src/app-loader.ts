@@ -2,7 +2,7 @@
  * Loading the target project's application factory.
  *
  * This is the one place the CLI imports user code. It resolves
- * `setu.config.ts` (or `--config <path>`), imports it for real through `tsx`
+ * `setu.config.ts` (or `--config <path>`), imports it for real
  * (`utils/ts-loader.ts`), and validates that it exports the factory the contract requires
  * — each failure naming the resolved path and what was expected.
  *
@@ -445,7 +445,7 @@ export async function denoInstallRefusal(
  *
  * @param dir - The project root (absolute)
  * @param config - The `--config` override, when supplied
- * @param load - The module loader; defaults to a real import through `tsx`
+ * @param load - The module loader; defaults to `importProjectModule`
  * @param purpose - The caller whose boot failure is explained
  * @returns The unstarted application
  * @throws {Error} If the module cannot be imported, exports no

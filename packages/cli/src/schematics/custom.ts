@@ -16,7 +16,7 @@ export const CUSTOM_SCHEMATIC_DIR = '.setu-ts/schematics';
  * Loads an ES module by absolute URL.
  *
  * This is the seam unit tests replace. The default implementation performs a
- * REAL import (through `tsx`), so the production path is the one exercised by
+ * REAL import (`utils/ts-loader.ts`), so the production path is the one exercised by
  * `test/integration/custom-schematic-real-import.test.ts`.
  *
  * @param url - Absolute module URL to import
@@ -29,7 +29,7 @@ export type ModuleLoader = (url: string, root?: string) => Promise<Record<string
 
 /**
  * The default {@linkcode ModuleLoader}: a real import of the project's
- * TypeScript through `tsx`, with the project's own configuration.
+ * TypeScript (`utils/ts-loader.ts`), with the project's own configuration.
  *
  * @param url - Absolute module URL to import
  * @returns The module's exports
@@ -70,7 +70,7 @@ export function customSchematicUrl(dir: string, name: string): string {
  *
  * @param dir - The project root the CLI is operating on (absolute)
  * @param name - The schematic name, without the `.ts` extension
- * @param load - The module loader; defaults to a real import through `tsx`
+ * @param load - The module loader; defaults to `importProjectModule`
  * @returns The loaded schematic function
  * @throws {Error} If the module cannot be imported, or exports no `schematic`
  * function — the message names the expected path and export

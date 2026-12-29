@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — cli** (PR pending) — When Deno runs `setu generate custom` or loads a `--config`
+  module, relative imports need their file extension, as Deno requires
+  ([upgrade step](docs/upgrading.md#write-full-import-paths-for-setu-generate-custom-on-deno)).
 - **BREAKING — logger-plugin** (#671) — With `transport: 'pino'`, lines go through `console.log`, so
   an application whose output nobody reads any more exits when it stops. On Node, a slow reader can
   now miss the last lines at exit; an injected `pinoFactory` keeps its own output
@@ -753,6 +756,8 @@ All notable changes to this project are documented here. The format follows
   `fromNodeRedis` that the plugin already closed is refused instead of appearing to work.
 - **multi-tenancy, auth** (PR pending) — A tenant or grant lookup slower than its cache lifetime no
   longer pushes a current entry out of a full cache.
+- **cli** (PR pending) — On Deno, `setu client` and plugin commands start a project that logs with
+  pino. They failed with "PinoLogger requires Pino" although it was installed.
 - **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
   throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
   a package writes itself. `audit.log()` still reports a failed audit record.

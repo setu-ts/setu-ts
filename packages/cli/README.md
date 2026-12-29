@@ -18,7 +18,8 @@ npm create @setu-ts my-app                 # the same as setu new my-app
 ```
 
 It loads a project's TypeScript — `setu.config.ts` for plugin commands, a custom schematic — through
-`tsx`, resolving the project's own imports from its `node_modules`. A Deno project sets
+`tsx`, resolving the project's own imports from its `node_modules`. When Deno runs the CLI in a
+project with its own `deno.json` or `deno.jsonc`, Deno imports it directly. A Deno project sets
 `nodeModulesDir: "auto"` so `deno install` creates that directory; run it once before
 `setu <plugin-command>`.
 
