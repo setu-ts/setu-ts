@@ -152,19 +152,16 @@ The lock now calls `set(key, value, 'PX', ttl, 'NX')`; the flags were in the ord
 
 **Who:** applications with `broker: 'nats'`.
 
-- Remove `nats` and install both new packages, with your own package manager:
+- Replace the package:
 
 ```bash
 pnpm remove nats
 pnpm add @nats-io/transport-node @nats-io/jetstream
 ```
 
-- In a workspace, change the `package.json` or `deno.json` of each member that uses NATS, and the
-  root `package.json` if it lists `nats`; `setu sync` does not do it.
-- If you pass your own `client`, open it with `connect` from `@nats-io/transport-node`. A 2.x
-  connection, or a wrapper with `jetstream()`, is refused at start.
-- Take `headersFactory` from the same package.
-- If you read NATS errors from `cause`, check `name`; the codes of 2.x, such as `TIMEOUT`, are gone.
+- In a workspace, do this in each member that uses NATS, and in the root if it lists `nats`.
+- If you pass your own `client`, open it with the new package, and take `headersFactory` from there
+  too:
 
 ```typescript
 import { connect, headers } from '@nats-io/transport-node';
@@ -172,6 +169,8 @@ import { connect, headers } from '@nats-io/transport-node';
 const client = await connect({ servers: 'nats://localhost:4222' });
 MessagingPlugin({ broker: 'nats', client, headersFactory: headers });
 ```
+
+- If you read NATS errors from `cause`, check `name`. The 2.x codes, such as `TIMEOUT`, are gone.
 
 ### Raise `amqplib` to 2.4.5 or a later 2.x
 

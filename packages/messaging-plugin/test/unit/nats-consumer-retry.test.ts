@@ -204,16 +204,17 @@ describe('a message near the size limit', () => {
   const text = JSON.stringify('x'.repeat(200));
   const fail = (): Promise<void> => Promise.reject(new Error('boom'));
 
-  it.each(['maxPayload', 'maxMessageSize'] as const)(
+  it.each(['maxPayload', 'maxMessageSize', 'maxHeaderSize'] as const)(
     'of the %s is dead-lettered without the headers about its failure',
     async (limit) => {
       await start({ consumerRetry: { maxAttempts: 2, delaysMs: [100] } });
       await broker!.subscribe('orders.eu', fail, queue);
       server.store('orders.eu', text);
       server.store('orders.eu', text, { 'x-setu-ordering-key': 'a', 'X-Setu-Attempts': '99' });
-      server[limit] = text.length;
+      const body = limit === 'maxHeaderSize' ? 0 : text.length;
+      server[limit] = body;
       await clock.advance(50);
-      server[limit] = text.length + 'NATS/1.0\r\nx-setu-ordering-key: a\r\n\r\n'.length;
+      server[limit] = body + 'NATS/1.0\r\nx-setu-ordering-key: a\r\n\r\n'.length;
       await clock.advance(1000);
       expect(server.dead().map((copy) => [copy.text, copy.headers])).toEqual([
         [text, {}],

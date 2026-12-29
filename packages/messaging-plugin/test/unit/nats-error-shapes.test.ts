@@ -43,6 +43,11 @@ it.each([
     refusal(10054, 400, 'message size exceeds maximum allowed'),
   ],
   [
+    'oversize headers',
+    natsErrors.maxHeaderSize(),
+    refusal(10097, 400, 'header size exceeds maximum allowed of 64k'),
+  ],
+  [
     'an unavailable JetStream',
     natsErrors.unavailable(),
     refusal(10008, 503, 'JetStream unavailable'),

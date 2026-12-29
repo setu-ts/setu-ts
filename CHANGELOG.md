@@ -9,8 +9,9 @@ All notable changes to this project are documented here. The format follows
 ### Breaking changes
 
 - **BREAKING — messaging-plugin, cli** (PR pending) — The NATS broker uses `@nats-io/transport-node`
-  and `@nats-io/jetstream` 3.5 or a later 3.x instead of `nats` 2.x, and refuses an injected 2.x
-  connection ([upgrade step](docs/upgrading.md#replace-the-nats-package-with-the-nats-3x-packages)).
+  and `@nats-io/jetstream` (3.5 or a later 3.x) instead of `nats` 2.x, and refuses a 2.x connection
+  you pass in
+  ([upgrade step](docs/upgrading.md#replace-the-nats-package-with-the-nats-3x-packages)).
 - **BREAKING — logger-plugin** (#671) — With `transport: 'pino'`, lines go through `console.log`, so
   an application whose output nobody reads any more exits when it stops. On Node, a slow reader can
   now miss the last lines at exit; an injected `pinoFactory` keeps its own output
@@ -805,10 +806,12 @@ All notable changes to this project are documented here. The format follows
   `setu.config.ts` writes it out in the one call that loads it. For anything else, such as
   `'.env.' + name` or plugins from another module, no secret goes to a file the application does not
   load.
-- **messaging-plugin** (PR pending) — A NATS connection attempt that the server does not answer
-  closes its socket when it ends, so the process can exit.
-- **messaging-plugin** (PR pending) — A request whose reply inbox does not open in time on NATS,
-  Pub/Sub or Kafka answers `503` instead of `500`; the request was not sent.
+- **messaging-plugin** (PR pending) — A NATS connection attempt that gets no answer closes its
+  socket, so the process can exit.
+- **messaging-plugin** (PR pending) — A request on NATS, Pub/Sub or Kafka answers `503` instead of
+  `500` when its reply inbox does not open in time. The request was not sent.
+- **messaging-plugin** (PR pending) — A NATS message with very large headers is dead-lettered with
+  fewer headers.
 - **messaging-plugin** (#671) — A stop ends a Redis Streams reply inbox at once and deletes its
   stream, whatever `blockSizeMs` is.
 - **messaging-plugin** (#671) — On NATS, Pub/Sub and Kafka a reply inbox has a limited time to open,

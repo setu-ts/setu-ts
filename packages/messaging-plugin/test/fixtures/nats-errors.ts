@@ -32,6 +32,7 @@ export const natsErrors = {
   fetchExpiry: (): Error => named('InvalidArgumentError', "'expires' must be at least 1000ms"),
   invalidArgument: (): Error => named('InvalidArgumentError', 'invalid argument'),
   maxMessageSize: (): Error => api(10054, 400, 'message size exceeds maximum allowed'),
+  maxHeaderSize: (): Error => api(10097, 400, 'header size exceeds maximum allowed of 64k'),
   unavailable: (): Error => api(10008, 503, 'JetStream unavailable'),
   wrappedUnavailable: (): Error =>
     named(

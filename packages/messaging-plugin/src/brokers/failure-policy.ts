@@ -136,8 +136,8 @@ export function deadLetterHeaders(
 /** How the broker clients name a message over a size limit, as `code` or `type`. */
 const TOO_LARGE = new Set(['MESSAGE_TOO_LARGE', 'RECORD_LIST_TOO_LARGE']);
 
-/** JetStream's error code for a message over the stream's `max_msg_size`. */
-const OVER_MAX_MSG_SIZE = 10054;
+/** JetStream's error codes for a message over the stream's `max_msg_size`, and for too large headers. */
+const JETSTREAM_TOO_LARGE: ReadonlySet<unknown> = new Set([10054, 10097]);
 
 /**
  * Reports whether a broker or its client refused a message for its size.
@@ -151,7 +151,7 @@ export function isTooLarge(error: unknown): boolean {
     ({ name, message, code, type }) =>
       (typeof code === 'string' && TOO_LARGE.has(code)) ||
       (typeof type === 'string' && TOO_LARGE.has(type)) ||
-      (name === 'JetStreamApiError' && code === OVER_MAX_MSG_SIZE) ||
+      (name === 'JetStreamApiError' && JETSTREAM_TOO_LARGE.has(code)) ||
       (name === 'InvalidArgumentError' && message === "'payload' max_payload size exceeded"),
   );
 }

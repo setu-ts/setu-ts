@@ -213,6 +213,8 @@ export class FakeJetStream {
   maxPayload = Number.POSITIVE_INFINITY;
   /** The stream's `max_msg_size`, counted the same way. */
   maxMessageSize = Number.POSITIVE_INFINITY;
+  /** The server's limit for the headers alone. */
+  maxHeaderSize = Number.POSITIVE_INFINITY;
   /** Makes the client refuse to read the headers of a delivery, as for a name with a space. */
   unreadableHeaders = false;
   /** Subjects whose publish never finds a stream. */
@@ -248,9 +250,11 @@ export class FakeJetStream {
     const block = Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`);
     // Without a header the client writes no block at all.
     const text = block.length === 0 ? '' : `NATS/1.0\r\n${block.join('')}\r\n`;
-    const size = data.length + new TextEncoder().encode(text).length;
+    const headerSize = new TextEncoder().encode(text).length;
+    const size = data.length + headerSize;
     if (size > this.maxPayload) return natsErrors.maxPayload();
     if (size > this.maxMessageSize) return natsErrors.maxMessageSize();
+    if (headerSize > this.maxHeaderSize) return natsErrors.maxHeaderSize();
     return undefined;
   }
 
