@@ -2653,10 +2653,10 @@ rather than publishing the answer the probe had cached a moment earlier. That ga
 2-second bound, built on `createCachedProbe` — and an adapter whose readiness performs I/O cannot
 hang `/health` past the bound. Repeated polls cost at most one readiness read per TTL; gating on
 `isHealthy()` instead read the adapter on the one path deliberately outside that bound, and cost two
-reads per poll. The consequence is the ordinary TTL trade-off, and it is the same one the `cache`
-and `secrets` indicators make: closing the database reads `down` on the very next poll, while an
-adapter that loses readiness on its own — a pool that ends itself — is served from the cache for up
-to the TTL before the indicator reports it.
+reads per poll. The consequence is the ordinary TTL trade-off, which the `cache` and `secrets`
+indicators also make for reachability: closing the database reads `down` on the very next poll,
+while an adapter that loses readiness on its own — a pool that ends itself — is served from the
+cache for up to the TTL before the indicator reports it.
 
 Drizzle publishes a `DatabasePoolCapacity` snapshot (`{ total, idle, waiting }`) under
 `data.capacity` from an explicit `DrizzleAdapterOptions.poolStats` callback, or by default from
@@ -7278,8 +7278,7 @@ register SSR routes. The plugin owns all HTTP verbs at the configured `basename`
 ```typescript
 import { CAPABILITIES, ISsrService } from '@setu-ts/common';
 
-<!-- version:history -->
-
+// version:history
 // The plugin handles SSR automatically at the catch-all.
 // Any route that NAMES its path beats the catch-all, in either registration order:
 // the kernel ranks candidates by static segments (descending), then wildcards

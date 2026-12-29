@@ -83,11 +83,11 @@ any more.
 
 ## Out-of-scope defects recorded (not changed on this branch)
 
-The `configuration-literal` sites **outside** the six in-scope packages that nonetheless hide a real
-backend behind a decorative status were recorded in the smoke register (`smoke/DEFECTS.md`, which is
-deliberately not tracked in git — hence a plain reference rather than a link) rather than fixed on
-that branch. **All five are now closed**, and the table is kept as the record of what the audit
-found:
+The `configuration-literal` sites **outside** the six packages this audit first covered that
+nonetheless hide a real backend behind a decorative status were recorded in the smoke register
+(`smoke/DEFECTS.md`, which is deliberately not tracked in git — hence a plain reference rather than
+a link) rather than fixed on that branch. **All five are now closed**, and the table is kept as the
+record of what the audit found:
 
 <!-- version:history -->
 

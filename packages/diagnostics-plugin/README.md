@@ -98,13 +98,11 @@ import { createApplication, type KernelDiagnosticsOptions } from '@setu-ts/kerne
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { DiagnosticsPlugin } from '@setu-ts/diagnostics-plugin';
 
-<!-- version:history -->
-
 // setu.config.ts — no devtool import anywhere in the production graph.
 //
 // The composition is the SECOND parameter deliberately — and it is spelled
 // `devtool`, because this is the exact shape `setu new --devtool` and
-// `setu devtool enable` emit since 0.8.0. `setu commands` builds the
+// `setu devtool enable` emit. `setu commands` builds the
 // application to discover plugin-contributed verbs, and it calls this factory
 // with its own inert discovery env as the FIRST positional argument on every
 // target (`app-loader.ts`) — so a single-parameter `createApp(extra?)` would

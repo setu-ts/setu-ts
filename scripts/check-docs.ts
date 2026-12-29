@@ -1004,8 +1004,8 @@ const INTERNAL_CODE_PATTERN =
 const ORDINARY_TEXT_LIKE_CODES: readonly RegExp[] = [
   /\bd="[^"]*"/g,
   /\b(?:Cortex-|Tesla )M[0-9]+\b/g,
-  /\bAtlas\b(?:[^A-Za-z0-9]|tier)*M[0-9]+\b/g,
-  /\bM[0-9]+ (?:cluster|tier)s?\b/g,
+  /\bAtlas\b(?:[^A-Za-z0-9]|tier)*M(?:[1-6]0|80|[1-47]00|140)\b/g,
+  /\bM(?:[1-6]0|80|[1-47]00|140) (?:cluster|tier)s?\b/g,
   /\bGitHub milestones? [0-9]+\b/g,
 ];
 
@@ -1014,7 +1014,7 @@ const LINK_TARGETS: readonly RegExp[] = [
   /(?<=\])\([^)]*\)/g,
   /(?<=^\s*\[[^\]]+\]:\s*)\S+/g,
   /\b(?:href|src)="[^"]*"/g,
-  /https?:\/\/\S+/g,
+  /https?:\/\/[^\s|<>]+/g,
 ];
 
 /**
@@ -1034,7 +1034,7 @@ export const INTERNAL_CODES_LEFT_OUT: readonly string[] = [
  * `ARCHITECTURE.md`, `README.md`, the Markdown files directly in `docs/`,
  * `packages/<name>/` and `packages/starters/<name>/`, and every one under
  * `apps/`, except {@linkcode INTERNAL_CODES_LEFT_OUT}. Everything else is left
- * out: `ROADMAP.md`, `CLAUDE.md`, `AI_GUIDELINES.md`, `AGENTS.md`,
+ * out, for example `ROADMAP.md`, `CLAUDE.md`, `AI_GUIDELINES.md`, `AGENTS.md`,
  * `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `compat/`, `plans/`,
  * test fixtures and the CLI's skill files.
  *
