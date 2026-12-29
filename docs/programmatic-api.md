@@ -265,6 +265,63 @@ app.middleware.add(myMiddleware, { priority: 25 });
 
 Default priority is 500. Lower numbers run first.
 
+### Hono middleware
+
+Do not pass Hono middleware to a Setu-TS route: it expects Hono's own context, so the request
+answers `500`. Use the Setu-TS equivalent:
+
+| Instead of Hono's               | Use                                                                    |
+| ------------------------------- | ---------------------------------------------------------------------- |
+| `cors`, `csrf`, `secureHeaders` | `HttpSecurityPlugin` from `@setu-ts/http-security-plugin`              |
+| `bodyLimit`                     | `requestSizeMiddleware` from the same package                          |
+| `bearerAuth`, `jwt`             | `AuthPlugin` and `requireAuth` from `@setu-ts/auth-plugin`             |
+| `cache`                         | `cacheMiddleware` from `@setu-ts/cache-plugin`                         |
+| `logger`                        | `LoggerPlugin({ requestLogging: true })` from `@setu-ts/logger-plugin` |
+
+To keep an existing Hono app, run `npm install hono` and mount the whole app on a route. Its own
+middleware then works inside it:
+
+```typescript
+import type { IRequestContext, IRouterApi } from '@setu-ts/common';
+import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+
+const legacy = new Hono().basePath('/legacy');
+legacy.get('/hello', (c) => c.json({ hello: 'world' }));
+// Setu-TS answers every error that is not Hono's own.
+legacy.onError((error) => {
+  if (error instanceof HTTPException) return error.getResponse();
+  throw error;
+});
+
+async function runLegacy(ctx: IRequestContext) {
+  const { method, url, headers } = ctx.request;
+  const init: RequestInit & { duplex?: 'half' } = { method, headers, signal: ctx.signal };
+  if (method !== 'GET' && method !== 'HEAD') {
+    init.body = ctx.request.bodyStream!();
+    init.duplex = 'half';
+  }
+  const response = await legacy.fetch(new Request(url, init));
+  ctx.response.status(response.status);
+  response.headers.forEach((value, name) => ctx.response.appendHeader(name, value));
+  return response.body ? ctx.response.stream(response.body) : ctx.response.send();
+}
+
+export function registerLegacy(router: IRouterApi): void {
+  for (const path of ['/legacy', '/legacy/*']) {
+    router.get(path, runLegacy);
+    router.post(path, runLegacy);
+    router.put(path, runLegacy);
+    router.patch(path, runLegacy);
+    router.delete(path, runLegacy);
+  }
+}
+```
+
+Call `registerLegacy(app.router)` before `app.start()`. Setu-TS middleware runs first, and the
+server's body limit applies. Test it with `app.fetch()`, because `app.inject()` cannot read a
+streamed response.
+
 ## Lifecycle Hooks
 
 ### `onRegister(handler)`

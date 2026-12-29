@@ -172,7 +172,9 @@ raw `cause` yourself. On Prisma, a `P2010` (raw statement) or `P2039` (model que
 message embeds the driver's, is rebuilt when the driver error is one of the listed codes or a
 PostgreSQL data exception (SQLSTATE class 22). Prisma's own duplicate error, `P2002`, is not
 rebuilt: on MySQL its `meta.driverAdapterError` keeps the server's `Duplicate entry '<value>' …`
-text, which the framework's logger does not write either.
+text, which the framework's logger does not write either. Outside `db.transaction`, an error from
+`getDrizzleDatabase(...)` or a raw driver call is logged as the driver wrote it. The clean-up
+follows nested causes five levels deep and is not a general log filter.
 
 A database reports a refused input and bad stored data with the same codes. On a repository call, a
 refused-value code that comes from a stored row or from a trigger therefore also answers `400`

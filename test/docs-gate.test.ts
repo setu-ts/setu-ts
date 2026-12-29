@@ -33,11 +33,13 @@ import {
   checkRequiredGuides,
   checkVersionClaims,
   collectMarkdown,
+  findInternalCodes,
   findLongChangelogEntries,
   findLongUpgradeSteps,
   findUnlabelledUpgradeSteps,
   findMalformedTableRows,
   findSwallowedHeadings,
+  isInternalCodeCheckedPath,
   POST_ALPHA_MINOR_LINES,
   postAlphaLineArm,
   publicApiAnchors,
@@ -369,6 +371,149 @@ describe('documentation gate — table of contents', () => {
 
   it('does not require a contents entry in a file with no contents section', () => {
     expect(checkDocument('t.md', '# T\n\n## A\n\n## B\n').length).toBe(0);
+  });
+});
+
+describe('documentation gate — internal planning codes', () => {
+  /**
+   * A published document is read by people who never saw the planning tree,
+   * so a code it names is a reference they cannot follow. Every family the
+   * rule knows is reported with the text it matched, in prose, in a heading
+   * and in a table row alike. The titles here carry no code deliberately.
+   */
+  it.each([
+    ['M44', 'M44'],
+    ['M16b', 'M16b'],
+    ['M111e2', 'M111e2'],
+    ['M98f', 'M98f'],
+    ['M99', 'M99'],
+    ['M100', 'M100'],
+    ['M199', 'M199'],
+    ['Milestone 4', 'Milestone 4'],
+    ['Milestone 44', 'Milestone 44'],
+    ['Milestone 16b', 'Milestone 16b'],
+    ['milestones 111e', 'milestones 111e'],
+    ['V9-50', 'V9-50'],
+    ['V13-226', 'V13-226'],
+    ['X3-7', 'X3-7'],
+    ['X51-1', 'X51-1'],
+    ['X100-2', 'X100-2'],
+    ['H-70c-4', 'H-70c-4'],
+  ])('reports a refused code in prose, a heading and a table', (text, code) => {
+    expect(findInternalCodes('docs/guide.md', [text])).toEqual([{ line: 1, code }]);
+    expect(findInternalCodes('docs/guide.md', [`## Notes on ${text}`])).toEqual([
+      { line: 1, code },
+    ]);
+    expect(
+      findInternalCodes('docs/guide.md', [
+        '| Area | Ref |',
+        '| --- | --- |',
+        `| router | ${text} |`,
+      ]),
+    ).toEqual([{ line: 3, code }]);
+  });
+
+  /**
+   * The accepted table is every shape the rule must leave alone: a shorter or
+   * longer number, a version, an engine name, a header, a hash and protocol
+   * family, a Prisma code, an RFC, a lower-case anchor, a code inside a
+   * longer word, and anything sitting inside a URL or a link target.
+   */
+  it.each([
+    'M4',
+    'M4 Pro',
+    'M365',
+    'M1234',
+    'milestone 2 of your project',
+    'X509-based',
+    'version 0.14.0 shipped it',
+    'the v8 engine',
+    'X25519',
+    'X509',
+    'X-Request-Id',
+    'XX000',
+    'HTTP-404',
+    'SHA-256',
+    'P2002',
+    'RFC 9457',
+    '#queue-m98f',
+    '[anchor link](#queue-m98f)',
+    'ITEM12',
+    'M44x7z',
+    'https://example.com/docs/M44',
+    '[guide](https://setu-ts.dev/docs/M44)',
+  ])('accepts ordinary text that only resembles a code', (text) => {
+    expect(findInternalCodes('docs/guide.md', [text])).toEqual([]);
+  });
+
+  it.each([
+    'PUBLIC_API.md',
+    'ARCHITECTURE.md',
+    'README.md',
+    'docs/programmatic-api.md',
+    'packages/database-plugin/README.md',
+    'packages/starters/rest-starter/README.md',
+    'apps/README.md',
+    'apps/minimal/README.md',
+    './docs/programmatic-api.md',
+  ])('reads a path a reader of the published docs opens', (file) => {
+    expect(isInternalCodeCheckedPath(file)).toBe(true);
+    expect(findInternalCodes(file, ['M44'])).toEqual([{ line: 1, code: 'M44' }]);
+  });
+
+  it.each([
+    'CHANGELOG.md',
+    'docs/releasing.md',
+    'docs/local-ci.md',
+    'ROADMAP.md',
+    'CLAUDE.md',
+    'AI_GUIDELINES.md',
+    'AGENTS.md',
+    'CONTRIBUTING.md',
+    'plans/milestone-1.md',
+    'test/fixtures/example.md',
+    'docs/sub/guide.md',
+    'packages/common/src/notes.md',
+    'compat/notes.md',
+    't.md',
+  ])('leaves a path the published reader never opens alone', (file) => {
+    expect(isInternalCodeCheckedPath(file)).toBe(false);
+    expect(findInternalCodes(file, ['M44'])).toEqual([]);
+  });
+
+  it('reports the line a code sits on, not the first line', () => {
+    const findings = findInternalCodes('docs/guide.md', [
+      '# Guide',
+      '',
+      'The guarantee shipped in M98f.',
+    ]);
+    expect(findings).toEqual([{ line: 3, code: 'M98f' }]);
+  });
+
+  it('reads a code inside a code fence', () => {
+    const lines = ['```typescript', 'const followUp = "M16b";', '```'];
+    expect(findInternalCodes('docs/guide.md', lines)).toEqual([{ line: 2, code: 'M16b' }]);
+  });
+
+  it('reports two codes on one line', () => {
+    const findings = findInternalCodes('docs/guide.md', ['Covered by M44 and re-checked as X3-7.']);
+    expect(findings).toEqual([
+      { line: 1, code: 'M44' },
+      { line: 1, code: 'X3-7' },
+    ]);
+  });
+
+  it('the finding reaches checkDocument, with the remedy', () => {
+    const source = '# Guide\n\nThe guarantee is M44.\n';
+    const findings = checkDocument('docs/guide.md', source);
+    expect(findings.length).toBe(1);
+    expect(findings[0]?.line).toBe(3);
+    expect(findings[0]?.message).toContain('M44');
+    expect(findings[0]?.message).toContain(
+      'Readers do not know internal codes. Remove it, or give the release version instead.',
+    );
+    // A scratch path no published reader opens is not checked.
+    expect(checkDocument('t.md', source)).toEqual([]);
   });
 });
 

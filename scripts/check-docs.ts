@@ -39,6 +39,10 @@
  *   - **Unlabelled upgrade step** — every `### ` step under `## Unreleased` in
  *     `docs/upgrading.md` must be linked from an Unreleased `CHANGELOG.md`
  *     entry that is labelled `BREAKING —` or says `Not breaking`.
+ *   - **Internal planning code** — a milestone number or a review-line code
+ *     (`M44`, `V13-226`, `H-70c-4`) named in a reader-facing document. The
+ *     published docs are read by people outside the project, who cannot
+ *     decipher an internal code; it must go, or name the release version.
  *
  * Fence tracking follows CommonMark rather than toggling on every ``` line: a
  * fence is closed only by a line of the SAME character, at least as long as the
@@ -982,6 +986,78 @@ export function findSectionsAboveInstallation(
 }
 
 /**
+ * The internal planning codes the published documents must not name: a
+ * milestone (`M44`, `M16b`, `M111e2`, `Milestone 4`) or a register row
+ * (`V9-50`, `X51-1`, `H-70c-4`).
+ *
+ * `M` takes 10–99 and 100–199 only, so `M4` and `M365` stay ordinary text, as
+ * does a lower-case "milestone 2". A code inside a longer word never matches.
+ */
+const INTERNAL_CODE_PATTERN =
+  /(?<![A-Za-z0-9])(?:M(?:1[0-9][0-9]|[1-9][0-9])(?:[a-z][0-9]?)?|(?:Milestones? +[0-9]{1,3}|milestones? +[1-9][0-9]{1,2})(?:[a-z][0-9]?)?|V[0-9]{1,2}-[0-9]{1,3}|X[0-9]{1,3}-[0-9]{1,2}|H-[0-9]{1,3}(?:[a-z][0-9]?)?-[0-9]{1,3})(?![A-Za-z0-9])/g;
+
+/**
+ * Files the internal-code rule leaves out although their folder or role is
+ * public: the change record and the two contributor runbooks, whose readers
+ * know the codes. Every other unchecked path is left out by
+ * {@linkcode isInternalCodeCheckedPath}.
+ */
+export const INTERNAL_CODES_LEFT_OUT: readonly string[] = [
+  'CHANGELOG.md',
+  'docs/releasing.md',
+  'docs/local-ci.md',
+];
+
+/**
+ * Whether {@linkcode findInternalCodes} reads a document: `PUBLIC_API.md`,
+ * `ARCHITECTURE.md`, `README.md`, and the Markdown files directly in `docs/`,
+ * `packages/<name>/`, `packages/starters/<name>/`, `apps/` and `apps/<name>/`,
+ * except {@linkcode INTERNAL_CODES_LEFT_OUT}. Left out with everything else:
+ * `plans/`, `ROADMAP.md`, `CLAUDE.md`, `AI_GUIDELINES.md`, `AGENTS.md`,
+ * `CONTRIBUTING.md`, test fixtures and nested paths.
+ *
+ * @param file - Repository-relative path, with or without a leading `./`
+ * @returns `true` when the document is read for internal codes
+ */
+export function isInternalCodeCheckedPath(file: string): boolean {
+  const path = file.startsWith('./') ? file.slice(2) : file;
+  if (INTERNAL_CODES_LEFT_OUT.includes(path)) return false;
+  if (path === 'PUBLIC_API.md' || path === 'ARCHITECTURE.md' || path === 'README.md') return true;
+  return (
+    /^docs\/[^/]+\.md$/.test(path) ||
+    /^packages\/(?!starters\/)[^/]+\/[^/]+\.md$/.test(path) ||
+    /^packages\/starters\/[^/]+\/[^/]+\.md$/.test(path) ||
+    /^apps\/[^/]+\.md$/.test(path) ||
+    /^apps\/[^/]+\/[^/]+\.md$/.test(path)
+  );
+}
+
+/**
+ * Finds the internal planning codes a document names.
+ *
+ * Prose, headings, tables and code fences are all read, because a reader sees
+ * all of them. Link targets and `https` URLs are not.
+ *
+ * @param file - Repository-relative path; an unchecked path yields nothing
+ * @param lines - The document's lines
+ * @returns One entry per code, in document order, with its 1-based line
+ */
+export function findInternalCodes(
+  file: string,
+  lines: readonly string[],
+): readonly { readonly line: number; readonly code: string }[] {
+  if (!isInternalCodeCheckedPath(file)) return [];
+  const hits: { line: number; code: string }[] = [];
+  for (const [index, rawLine] of lines.entries()) {
+    const line = rawLine.replace(/\]\([^)]*\)/g, ']').replace(/https?:\/\/\S+/g, ' ');
+    for (const match of line.matchAll(INTERNAL_CODE_PATTERN)) {
+      hits.push({ line: index + 1, code: match[0] });
+    }
+  }
+  return hits;
+}
+
+/**
  * Runs every per-document check over one document.
  *
  * @param file - Path used in findings
@@ -1124,6 +1200,17 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
           'below them.',
       });
     }
+  }
+
+  // Internal planning codes, code fences included.
+  for (const { line, code } of findInternalCodes(file, lines)) {
+    findings.push({
+      file,
+      line,
+      message:
+        `\`${code}\` is an internal planning code. Readers do not know internal codes. ` +
+        `Remove it, or give the release version instead.`,
+    });
   }
 
   const hasToc = headings.some((h) => /^table of contents$/i.test(h.text.trim()));
