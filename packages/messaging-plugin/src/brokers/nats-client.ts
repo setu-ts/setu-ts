@@ -16,8 +16,6 @@ export function validateClient(client: unknown): client is INatsConnection {
   );
 }
 
-const REQUIRED_BY = '@setu-ts/messaging-plugin';
-
 /** Resolves a core connection and the JetStream operations that use it. */
 export async function resolveClient(
   url: string,
@@ -30,7 +28,7 @@ export async function resolveClient(
       transport = await import('@nats-io/transport-node');
     } catch (cause) {
       throw new OptionalDependencyUnavailableError('@nats-io/transport-node', {
-        requiredBy: REQUIRED_BY,
+        requiredBy: '@setu-ts/messaging-plugin',
         cause,
       });
     }
@@ -53,7 +51,7 @@ export async function resolveClient(
     js = await import('@nats-io/jetstream');
   } catch (cause) {
     throw new OptionalDependencyUnavailableError('@nats-io/jetstream', {
-      requiredBy: REQUIRED_BY,
+      requiredBy: '@setu-ts/messaging-plugin',
       cause,
     });
   }
