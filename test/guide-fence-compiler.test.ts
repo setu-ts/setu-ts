@@ -97,9 +97,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // The Hono middleware section adds one fence: it imports `@setu-ts/common`
     // beside `hono`, so it compiles as a fragment through the committed `ctx`
     // prelude rather than being excluded.
-    total: 42,
-    ts: 42,
-    compile: 42,
+    total: 43,
+    ts: 43,
+    compile: 43,
     external: 0,
     pseudocode: 0,
     skipped: 0,
