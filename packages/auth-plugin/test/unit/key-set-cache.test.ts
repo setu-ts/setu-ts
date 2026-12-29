@@ -970,6 +970,18 @@ describe('a held discovery document beside a failing discovery read', () => {
     expect(t.keyReads()).toBe(reads);
   });
 
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'starts no key-set read when close() meets an answered discovery read (%s)',
+    async (platform) => {
+      const t = heldDiscovery(platform);
+      const parked = t.keySet.keys();
+      t.resolveDiscovery(0, DOCUMENT_RESPONSE);
+      t.keySet.close();
+      expect(await parked).toBeNull();
+      expect(t.keyReads()).toBe(0);
+    },
+  );
+
   it('never reports recovered when two overlapping discovery reads fail (Workers)', async () => {
     const t = heldDiscovery('cloudflare-workers');
     const first = t.keySet.discovery();

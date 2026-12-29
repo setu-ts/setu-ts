@@ -155,6 +155,20 @@ describe('the hint for a dotenv file Git may already track', () => {
     expect(lines.filter((line) => line === hint)).toHaveLength(1);
   });
 
+  it('is not printed when the same run declares the file and creates it', async () => {
+    const shop = await project('deno');
+    const bare = shop
+      .read('setu.config.ts')
+      .split('\n')
+      .filter((line) => !line.includes('ConfigPlugin'))
+      .join('\n');
+    await shop.write('setu.config.ts', bare);
+    await shop.remove('.env');
+    const lines = await shop.run(['add', 'config', 'mail', 'session', '--provider', 'smtp']);
+    expect(shop.read('.env')).toMatch(/^SESSION_SECRET=/m);
+    expect(lines).not.toContain(hint);
+  });
+
   it('is not printed in a dry run', async () => {
     const shop = await project();
     const lines = await shop.run(['add', 'session', '--dry-run']);

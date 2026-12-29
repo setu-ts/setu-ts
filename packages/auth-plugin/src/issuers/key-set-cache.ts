@@ -261,6 +261,8 @@ export class IssuerKeySet {
           reported = true;
           this.#report.failed(this.#issuer.name, reason);
         }));
+      // Stopped while the discovery read was answering: no further read may start.
+      if (this.#closed) return;
       const readAt = this.#runtime.hrtime();
       const document = await this.#fetchJson(jwksUri);
       const keys = document.keys;

@@ -38,7 +38,8 @@ error of an outage at `warn`, identical repeats at `debug`, the recovery at `inf
 - The adapter leaves an injected client open — close it yourself when your application stops. It
   closes only `fromNodeRedis(() => ...)`, whose client it created.
 - The adapter opens an injected client only while its `status` is `'wait'`, or when the client has a
-  `connect` method and no `status`.
+  `connect` method and no `status`. A client from `fromNodeRedis(() => ...)` that the plugin has
+  closed cannot be opened again: `connect()` rejects.
 
 **node-redis.** To use node-redis instead of ioredis, pass
 `QueuePlugin({ adapter: 'redis', client: fromNodeRedis(createClient({ url })) })` (`fromNodeRedis`

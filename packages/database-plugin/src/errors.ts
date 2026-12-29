@@ -308,10 +308,9 @@ export class OuterWriteInTransactionError extends Error {
  *   `501 "Query feature 'mapping' is not supported by the 'bigtable' database
  *   adapter."` — which is a lie twice over, since the deployment is
  *   misconfigured and no query feature is missing.
- * - `'endpoint'` — a malformed endpoint URL, and the refusal of a plaintext
- *   HTTP endpoint to a remote host. Both are raised from the client loader at
- *   `connect()`, so they fail `app.start()` and cannot reach a response at
- *   all; they are listed here so the split reads completely.
+ * - `'endpoint'` — an endpoint that is not a valid URL. It is raised from the
+ *   client loader at `connect()`, so it fails `app.start()` and cannot reach a
+ *   response; it is listed here so the split reads completely.
  * - `'date-encoding'` — an attribute missing from the `dateAttributes`
  *   declaration: configuration, surfaced by a query.
  * - `'transaction'` — a duplicate key or an over-limit batch in the caller's

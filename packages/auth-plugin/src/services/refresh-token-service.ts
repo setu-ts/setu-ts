@@ -192,7 +192,8 @@ export class RefreshTokenService {
    * @throws {TypeError} When `resolvePrincipal` or `sessionStamp` is not a function,
    *   or `accessToken.expiresIn`, `refreshTokenExpiresIn` or
    *   `refreshTokenFamilyMaxAge` is not a duration of at least one second, or
-   *   `runtime` is not an object carrying `now`, `uuid` and `randomBytes`
+   *   `runtime` is not an object carrying `now`, `uuid` and `randomBytes`,
+   *   or lacks `subtle.digest` while `sessionStamp` is given
    * @throws {AuthPluginConfigurationError} When `accessToken.audience` or
    *   `accessToken.issuer` is present but blank or not text
    */
@@ -216,6 +217,10 @@ export class RefreshTokenService {
       'uuid',
       'randomBytes',
     ]);
+    // Only a session stamp is digested; without one, `subtle` is never called.
+    if (this.sessionStamp !== undefined) {
+      requireMethods('RefreshTokenService', 'runtime.subtle', options.runtime.subtle, ['digest']);
+    }
     // Always set and always parsed: a token without `exp` would never end.
     const audience = optionalText(options.accessToken?.audience, 'accessToken.audience');
     const issuer = optionalText(options.accessToken?.issuer, 'accessToken.issuer');

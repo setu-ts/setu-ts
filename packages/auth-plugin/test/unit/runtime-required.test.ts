@@ -101,6 +101,19 @@ describe('the runtime an exported auth class keeps', () => {
     });
   }
 
+  it('RefreshTokenService needs subtle.digest only with a session stamp', () => {
+    const build = (sessionStamp?: () => string) => () =>
+      new auth.RefreshTokenService({
+        jwt: {} as never,
+        store: {} as never,
+        runtime: { now: noop, uuid: noop, randomBytes: noop } as never,
+        resolvePrincipal: (stored) => stored,
+        ...(sessionStamp === undefined ? {} : { sessionStamp }),
+      });
+    expect(build()).not.toThrow();
+    expect(build(() => 'stamp')).toThrow("RefreshTokenService: 'runtime.subtle'");
+  });
+
   it.each([
     ['PasswordHasher', ['importKey', 'deriveBits']],
     ['TotpService', ['importKey', 'sign', 'digest']],

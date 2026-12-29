@@ -4681,6 +4681,10 @@ async function addRequests(
   }
   const backings = await batchComposeBackings(requests, packages, batchRuntime, deps.fs, batchDir);
   const unhintedEnvFiles = new Set<string>();
+  // The planning pass cannot note a missing `.env` that no config declares yet:
+  // `config` declares it in the write pass, and another package may create it.
+  const dotenv = await readExistingText(deps.fs, joinPath(batchDir, '.env')).catch(() => null);
+  if (dotenv === undefined) unhintedEnvFiles.add('.env');
   for (const request of requests) {
     const code = await addOne(
       { ...request, flags: { ...request.flags, 'dry-run': true } },
