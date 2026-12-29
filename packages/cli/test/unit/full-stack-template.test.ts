@@ -691,6 +691,8 @@ describe('full-stack template | manifest contributions', () => {
 
     expect(deno?.['jsx']).toBe('react-jsx');
     expect(deno?.['jsxImportSource']).toBe('react');
+    // The login route reads `import.meta.env`, which `vite/client` declares.
+    expect(deno?.['types']).toEqual(['vite/client']);
     // This template registers no decorator plugin and emits no decorated class,
     // so it must NOT inherit the option the decorator-hosting templates need.
     expect(deno?.['experimentalDecorators']).toBeUndefined();

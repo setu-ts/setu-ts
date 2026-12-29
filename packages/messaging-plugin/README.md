@@ -299,7 +299,7 @@ transport actually assigns — read the delivered metadata, not a per-broker gue
 
 | `broker`          | `messageId`                                  | `timestamp`                                |
 | ----------------- | -------------------------------------------- | ------------------------------------------ |
-| `'memory'`        | `runtime.uuid()`                             | publish time (`runtime.now()`)             |
+| `'memory'`        | `deduplicationId`, or `runtime.uuid()`       | publish time (`runtime.now()`)             |
 | `'redis-streams'` | stream entry id                              | entry timestamp                            |
 | `'rabbitmq'`      | `properties.messageId` / assigned on publish | publish time / `properties.timestamp`      |
 | `'nats'`          | JetStream stream sequence                    | `info.timestampNanos` (server assign time) |

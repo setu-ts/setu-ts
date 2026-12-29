@@ -47,7 +47,7 @@ export class WriteAttempts {
    * Runs one write.
    *
    * @param operation - The store operation, for the log line
-   * @param work - The write
+   * @param work - The write; `UNAVAILABLE` when it stopped before writing
    * @param warn - Where the line goes
    * @returns Whether it succeeded; never rejects
    */
@@ -57,7 +57,7 @@ export class WriteAttempts {
     warn: Warn | undefined,
   ): Promise<boolean> {
     try {
-      await work();
+      if ((await work()) === UNAVAILABLE) return false;
       this.succeeded();
       return true;
     } catch (error) {

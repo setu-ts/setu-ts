@@ -1534,11 +1534,11 @@ of them a `name`.
 
 [README](packages/cli/README.md)
 
-| Aspect               | Detail                                                                                                                                                                                                                                                                                |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | CLI tool with generators                                                                                                                                                                                                                                                              |
-| **Responsibilities** | Project scaffolding; monorepo workspaces; code generation; plugin-aware generators                                                                                                                                                                                                    |
-| **Rules**            | `--dry-run` writes nothing. Generation reads the project's manifest and never boots the app — only plugin commands and `setu client` boot it. A workspace hosts Node, Deno or Bun, never Cloudflare Workers (each Worker is its own deploy unit). CLI-owned files carry marker lines. |
+| Aspect               | Detail                                                                                                                                                                                                                                                                                                               |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | CLI tool with generators                                                                                                                                                                                                                                                                                             |
+| **Responsibilities** | Project scaffolding; monorepo workspaces; code generation; plugin-aware generators                                                                                                                                                                                                                                   |
+| **Rules**            | `--dry-run` writes nothing. Generation reads the project's manifest and never boots the app — only plugin commands, `setu commands`, `setu client` and `setu types` boot it. A workspace hosts Node, Deno or Bun, never Cloudflare Workers (each Worker is its own deploy unit). CLI-owned files carry marker lines. |
 
 #### @setu-ts/create
 

@@ -266,6 +266,27 @@ describe('cache read outages', () => {
     }
   });
 
+  it('does not end a write outage when a placement stops at its read', async () => {
+    const { app, cache, get, request, set, warn } = harness();
+    app.router.get('/response', {
+      middleware: [cacheMiddleware()],
+      handler: (ctx) => ctx.response.text('page'),
+    });
+    await app.start();
+    try {
+      set.mockRejectedValue(refused);
+      const loaded = () => Promise.resolve('loaded');
+      await expect(cache().getOrSet('a', loaded)).resolves.toBe('loaded');
+      get.mockResolvedValueOnce(null).mockRejectedValueOnce(refused);
+      expect((await request('/response')).headers.get('x-cache')).toBe('MISS');
+      await expect(cache().getOrSet('b', loaded)).resolves.toBe('loaded');
+      const lines = warn.mock.calls.map(([message]) => String(message).split(';')[0]);
+      expect(lines).toEqual(['Cache write failed', 'Cache read failed']);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('skips a second read and the write for a stale-window miss in both transaction states', async () => {
     const { client } = createFakeIoredis();
     const get = vi.spyOn(client, 'get').mockRejectedValue(refused);

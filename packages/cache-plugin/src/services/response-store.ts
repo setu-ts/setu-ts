@@ -249,18 +249,19 @@ export class ResponseStore {
       const stored = await this.#read(() => this.#store.get<unknown>(key), true);
       if (stored === UNAVAILABLE) {
         if (varyNames(payload.vary).length !== 0) placed = undefined;
-        return;
+        return UNAVAILABLE;
       }
       const index = readIndex(stored);
       const names = [...new Set([...own, ...(index?.names ?? [])])].sort();
       placed = await this.#belongs(key, names, index, headers);
       // Also when it is gone: the key was deleted, maybe by another process.
       const changed = index?.generation !== known?.generation;
-      if (placed === undefined || changed || tickets.some((ticket) => !ticket.current)) return;
+      if (placed === undefined || changed || tickets.some((ticket) => !ticket.current))
+        return undefined;
       const { variants, at } = placed;
       if (variants === undefined) {
         await this.#write(at, payload, freshSeconds);
-        return;
+        return undefined;
       }
       const now = this.now();
       const expiresAt = Math.max(
@@ -273,6 +274,7 @@ export class ResponseStore {
         this.#write(key, renewed, (expiresAt - now) / 1000),
         this.#write(at, payload, freshSeconds),
       ]);
+      return undefined;
     });
     return placed;
   }

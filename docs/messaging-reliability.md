@@ -254,8 +254,9 @@ a `+05:30` host — so one event would mean a different instant on every consume
 
 The rejection follows the broker's own failure path. With `consumerRetry` on, the default, the
 message goes to the broker's [dead-letter place](messaging-brokers.md#failing-messages) without
-another attempt. Pub/Sub without `deadLetterTopic` delivers it again. A `fanOut` subscription, or
-one without a `queue` on RabbitMQ, logs it and skips it. The in-memory broker reports it through
+another attempt. Pub/Sub delivers it again when there is no `deadLetterTopic` or the subscription
+uses `fanOut`. On RabbitMQ, Redis Streams, Kafka and NATS, a `fanOut` subscription logs it and skips
+it, and so does one without a `queue` on RabbitMQ. The in-memory broker reports it through
 `onDispatchError` and drops it.
 
 Because a rejection here is deterministic — the same envelope fails the same way on every delivery —
@@ -1076,8 +1077,8 @@ skipped. A parse rejection parks at once — redelivery cannot fix it.
 The count is a lower bound (two concurrent failures can record one increment), so parking comes one
 attempt late, never early. On every external broker (Pub/Sub: with a `deadLetterTopic`)
 `consumerRetry` (default 5 attempts) also applies, and whichever budget runs out first wins: set
-`maxAttempts` at or below `consumerRetry.maxAttempts`, or set `consumerRetry: false`, or the broker
-dead-letters the delivery before it is ever parked.
+`maxAttempts` at or below `consumerRetry.maxAttempts`, or set `consumerRetry: false` (Redis Streams
+has no `false`), or the broker dead-letters the delivery before it is ever parked.
 
 On Service Bus the subscription's platform `maxDeliveryCount` still applies even with
 `consumerRetry: false`: set it above the inbox `maxAttempts`. With `consumerRetry` on, each

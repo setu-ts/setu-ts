@@ -399,6 +399,17 @@ describe('parameter names that are Object.prototype members', () => {
     expect(router.match('GET', '/x/1/2')?.params).toEqual({ id: '1' });
   });
 
+  it('matches the shorter path with a pattern that ends in two wildcards', () => {
+    const router = new Router();
+    const wildcards = () => ({ __handlerResult: true }) as never;
+    const named = () => ({ __handlerResult: true }) as never;
+    router.get('/a/*/*', wildcards);
+    expect(router.match('GET', '/a/b')?.definition?.handler).toBe(wildcards);
+    router.get('/a/:name', named);
+    expect(router.match('GET', '/a/b')?.definition?.handler).toBe(named);
+    expect(router.match('GET', '/a/b/c')?.definition?.handler).toBe(wildcards);
+  });
+
   it('leaves an omitted optional parameter out of params', () => {
     const router = new Router();
     router.get('/u/:id?', () => ({ __handlerResult: true }) as never);

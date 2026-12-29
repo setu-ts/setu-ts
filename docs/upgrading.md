@@ -68,6 +68,8 @@ Give the command another name, such as `app:types`.
   [Hono's migration guide](https://github.com/honojs/hono/blob/main/docs/MIGRATION.md).
 - Use `/files/*` in place of `/files/*/:name?`. Registration now refuses an optional parameter
   directly after a wildcard segment.
+- A path that ends in two wildcards, such as `/a/*/*`, now also matches `/a/b`. Add a route for
+  `/a/:name` if another handler should answer it.
 
 ### Write full import paths for `setu generate custom` on Deno
 

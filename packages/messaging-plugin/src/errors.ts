@@ -388,7 +388,7 @@ export class JetStreamUnavailableError extends Error {
       has('PermissionViolationError')
         ? 'The NATS server does not allow this user to use JetStream. To connect, allow the user to ' +
             'publish to `$JS.API.>` and to subscribe to its reply inbox (`_INBOX.>` by default).'
-        : has('JetStreamNotEnabled')
+        : has('JetStreamNotEnabled') || has('NoResponders')
           ? 'The NATS server has no JetStream enabled, which the nats broker ' +
             'requires. Start the server with the `-js` flag (or set `jetstream` ' +
             'in its configuration).'

@@ -782,30 +782,25 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **messaging-plugin** (PR pending) — `JetStreamUnavailableError` no longer blames a missing
-  JetStream when the NATS connection is reconnecting, draining or closed
+  JetStream when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (PR pending) — `verify()` rejects a token that is not text as malformed, and
   `decode()` returns `null` for it.
 - **resilience-plugin, sdk** (PR pending) — While a half-open trial runs, other calls are refused
-  until it is older than `resetTimeout` — with `resetTimeout: 0`, older than the rolling `timeout`.
-  The next call then becomes the new trial; a replaced trial still closes the breaker when it
-  succeeds first.
-- **resilience-plugin** (PR pending) — A bulkhead call hands its whole run, queue wait included, to
-  the runtime's `waitUntil`, so a queued call that is admitted continues after its response.
+  until it is older than `resetTimeout`; then the next call becomes the new trial. A replaced trial
+  that succeeds still closes the breaker.
+- **resilience-plugin** (PR pending) — A queued bulkhead call that is admitted continues after its
+  response, through the runtime's `waitUntil`.
 - **resilience-plugin, database-plugin** (PR pending) — On Cloudflare Workers, a call waiting for a
   bulkhead slot, and a request waiting for a tenant database that is being opened, wait for it as on
   other runtimes instead of ending with an error.
-- **service-discovery-plugin** (PR pending) — On Cloudflare Workers, a cold name is read by each
-  request until one answer is stored, and a warm name is served while its refresh runs. Overlapping
-  reads are numbered: one that started before the read whose answer is stored leaves that answer,
-  the failure mark, the backoff and the reporter in place.
+- **service-discovery-plugin** (PR pending) — On Cloudflare Workers, a request no longer waits for
+  another request's lookup, and an older answer does not replace a newer one.
 - **cloudflare-plugin** (PR pending) — On Workers, each request opens its own reply inbox until one
-  is stored. An open that finishes beside a stored inbox closes its own and answers with it, one
-  that finishes after `disconnect()` closes its own and refuses, and only the stored inbox's drop
-  rejects the requests waiting on it.
-- **database-plugin** (PR pending) — The per-tenant database pool hands its builds, leases and
-  background closes to the runtime's `waitUntil`, so a slot frees once its work ends even when the
-  request has ended first; on Cloudflare Workers the Cosmos partition key is stored resolved instead
-  of as a shared read, with the mismatch check still running for every entity.
+  is stored; extra ones are closed.
+- **database-plugin** (PR pending) — The per-tenant database pool frees a slot once its work ends,
+  also when the request ended first.
+- **database-plugin** (PR pending) — On Cloudflare Workers, a Cosmos request no longer waits for
+  another request's partition key read.
 - **vector-store-plugin** (PR pending) — On Cloudflare Workers, each versioned Qdrant write reads
   the server version for itself until the answer "new enough" is held.
 - **cache-plugin** (PR pending) — On Cloudflare Workers, cache work that follows a transaction runs

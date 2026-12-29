@@ -60,7 +60,6 @@
     "npm:esbuild@0.28": "0.28.2",
     "npm:esbuild@0.28.2": "0.28.2",
     "npm:graphql@16": "16.14.2",
-    "npm:hono@^4.12.30": "4.13.13",
     "npm:hono@^5.0.6": "5.0.6",
     "npm:ioredis@5": "5.11.1",
     "npm:ipaddr.js@^2.5.0": "2.5.0",
@@ -2695,9 +2694,6 @@
     },
     "heap-js@2.7.1": {
       "integrity": "sha512-EQfezRg0NCZGNlhlDR3Evrw1FVL2G3LhU7EgPoxufQKruNBSYA8MiRPHeWbU+36o+Fhel0wMwM+sLEiBAlNLJA=="
-    },
-    "hono@4.13.13": {
-      "integrity": "sha512-CQ46U0ZkAGmbT/4UxdzzGJpacP2IeKgY4a5/tOI9AABbpOMfK739wfDXmv1usCk+3RkKj1hQy4/fjhiwa2xlrA=="
     },
     "hono@5.0.6": {
       "integrity": "sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ=="

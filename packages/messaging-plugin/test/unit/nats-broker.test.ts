@@ -906,6 +906,10 @@ describe('NatsBroker', () => {
     expect(cause.name).toBe('JetStreamNotEnabled');
   });
 
+  it('names a missing JetStream when only the unanswered request says so', () => {
+    expect(new JetStreamUnavailableError(natsErrors.noResponders()).message).toContain('-js');
+  });
+
   it('names a missing permission instead of a missing JetStream', () => {
     const cause = natsErrors.permission();
     const error = new JetStreamUnavailableError(cause);

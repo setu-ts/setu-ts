@@ -100,8 +100,9 @@ function orderStorage(ctx: IRequestContext) {
 ```
 
 Use the generated `Order` type in the service. Keep `parse` and `parsePatch` and add the storage
-methods to the object they are returned with. The repository raises a 404 when an update finds no
-row. See [Database errors](database-errors-health.md) for error handling.
+methods to the object they are returned with. The repository throws `EntityNotFoundError` when an
+update finds no row; `update` above turns it into `undefined`, which the generated `/api` route
+answers with 404. See [Database errors](database-errors-health.md) for error handling.
 
 ## One intent of an action
 
