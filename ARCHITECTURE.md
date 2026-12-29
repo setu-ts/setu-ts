@@ -338,7 +338,7 @@ graph TB
         App[Application Instance]
     end
 
-    subgraph Kernel
+    subgraph KernelLayer[Kernel]
         Kernel[Plugin Kernel]
         Registry[Plugin Registry]
         Services[Service Registry]
