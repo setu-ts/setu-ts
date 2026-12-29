@@ -314,6 +314,7 @@ export function registerLegacy(router: IRouterApi): void {
     router.put(path, runLegacy);
     router.patch(path, runLegacy);
     router.delete(path, runLegacy);
+    router.options(path, runLegacy);
   }
 }
 ```
