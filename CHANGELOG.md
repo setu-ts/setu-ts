@@ -36,7 +36,8 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
 - **BREAKING — database-plugin** (#671, PR pending) — A connection error that leaves the outcome
   unknown answers `504` `database-unconfirmed` instead of `503` or `500`: on PostgreSQL every class
-  `08` code except `08001`, `08003` and `08004`, on Bigtable gRPC `14` unless nothing was sent
+  `08` code except `08001`, `08003` and `08004`, on Bigtable gRPC `14` unless nothing was sent.
+  Reads answer the same, as they do for a lost connection
   ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
 - **BREAKING — database, cloudflare** (#671) — A `tenantColumn` or `blindIndex.column` that the
   table lacks is refused with a `500` on Drizzle, Prisma and D1
@@ -742,12 +743,12 @@ All notable changes to this project are documented here. The format follows
   escaped form of it.
 - **auth-plugin** (PR pending) — The key set of an issuer refreshes from the discovery document
   already held while a new discovery read fails, and a recovery is logged only once discovery works.
-- **auth-plugin** (PR pending) — `TotpService` names a missing or incomplete `runtime` when it is
-  created.
-- **common** (PR pending) — `createPathMatcher` accepts a frozen `RegExp` and leaves the `lastIndex`
-  of yours as it is.
-- **queue-plugin** (PR pending) — A Redis connection error after the queue disconnects goes to the
-  log, not to the console.
+- **auth-plugin** (PR pending) — `TotpService`, `PasswordHasher`, `RefreshTokenService` and the
+  stores that take a `runtime` name a missing or incomplete one when created, not at first use.
+- **common, session-plugin** (PR pending) — `createPathMatcher` and `csrf.exclude` accept a frozen
+  `RegExp` and leave the `lastIndex` of yours as it is.
+- **queue-plugin, messaging-plugin** (PR pending) — A Redis connection error after the queue or
+  broker disconnects goes to the log, not to the console.
 - **common, queue, cache, scheduler, messaging** (PR pending) — Connecting again with a client from
   `fromNodeRedis` that the plugin already closed is refused instead of appearing to work.
 - **multi-tenancy, auth** (PR pending) — A tenant or grant lookup slower than its cache lifetime no

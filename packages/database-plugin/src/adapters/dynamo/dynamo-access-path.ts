@@ -368,7 +368,7 @@ function resolveOrderBy(
     throw new UnsupportedQueryFeatureError(
       'orderBy',
       ADAPTER,
-      `DynamoDB adapter cannot order entity '${entity}' by '${rejected}'; only the resolved access path's sort key '${
+      `DynamoDB adapter cannot order entity '${entity}' by ${rejected}; only the resolved access path's sort key '${
         orderable ?? '(none)'
       }' is orderable.`,
     );

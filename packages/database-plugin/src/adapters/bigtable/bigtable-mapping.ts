@@ -351,7 +351,7 @@ export function tryColumnAddress(
 export function columnAddress(target: BigtableTarget, field: string): BigtableColumnAddress {
   const address = tryColumnAddress(target, field);
   if (address !== null) return address;
-  requireColumnIdentifier(target.entity, `field ${renderDiagnosticName(field)}`, field);
+  requireColumnIdentifier(target.entity, 'field', field);
   // Unreachable: `requireColumnIdentifier` throws for exactly the inputs that
   // made `tryColumnAddress` answer `null`. Present so the function's declared
   // return type holds without a cast.

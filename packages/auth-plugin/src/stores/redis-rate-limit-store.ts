@@ -19,7 +19,7 @@ import {
 import type { ConnectionWatch } from '@setu-ts/common';
 import type { ConnectionErrorReporter, IRuntimeServices } from '@setu-ts/common';
 import { RateLimitStoreUnavailableError } from '../errors.ts';
-import { textOption } from '../utils/options.ts';
+import { requireMethods, textOption } from '../utils/options.ts';
 import type { RateLimitResult, RateLimitStore } from './rate-limit-store.ts';
 
 /**
@@ -150,7 +150,8 @@ export class RedisRateLimitStore implements RateLimitStore {
    * constructing this costs no connection.
    *
    * @param options - Connection, injected client, runtime clock, key namespace
-   * @throws {TypeError} When `url` or `keyPrefix` is given but not text, `null` included
+   * @throws {TypeError} When `url` or `keyPrefix` is given but not text, `null` included,
+   *   or `runtime` is not an object with a `now` method
    */
   constructor(options: {
     url?: string | undefined;
@@ -191,7 +192,7 @@ export class RedisRateLimitStore implements RateLimitStore {
     this.#commandTimeoutMs = resolveCommandTimeoutMs(options.commandTimeoutMs);
     this.#url = textOption(options.url, 'url', 'RedisRateLimitStore') ?? 'redis://localhost:6379';
     this.#injectedClient = options.client;
-    this.#runtime = options.runtime;
+    this.#runtime = requireMethods('RedisRateLimitStore', 'runtime', options.runtime, ['now']);
     this.#keyPrefix =
       textOption(options.keyPrefix, 'keyPrefix', 'RedisRateLimitStore') ??
       DEFAULT_RATE_LIMIT_KEY_PREFIX;

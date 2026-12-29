@@ -84,10 +84,11 @@ describe('createPathMatcher', () => {
   });
 
   it('leaves the caller-owned expression untouched, including its lastIndex', () => {
-    const pattern = Object.freeze(/\/live/g);
+    const pattern = /\/live/g;
+    pattern.lastIndex = 3;
     const isExcluded = createPathMatcher([pattern]);
     expect(isExcluded('/live')).toBe(true);
-    expect(pattern.lastIndex).toBe(0);
+    expect(pattern.lastIndex).toBe(3);
   });
 
   it('keeps the flags of a frozen expression — `i` still ignores case', () => {

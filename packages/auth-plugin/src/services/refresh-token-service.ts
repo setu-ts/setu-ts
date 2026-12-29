@@ -17,7 +17,7 @@ import type { IAccessTokenRevocationStore } from '../stores/access-token-revocat
 import { isScopeToken } from '../resource-server/claims.ts';
 import { InvalidPrincipalError } from '../errors.ts';
 import { checkedSnapshot, principalProblem } from '../utils/principal.ts';
-import { optionalText } from '../utils/options.ts';
+import { optionalText, requireMethods } from '../utils/options.ts';
 import { storeAnswer } from '../utils/store-answer.ts';
 import { callStore } from '../utils/store-fault.ts';
 import { DEFAULT_TOKEN_LIFETIME } from './jwt-service.ts';
@@ -191,7 +191,8 @@ export class RefreshTokenService {
    * @param options - Service options; `resolvePrincipal` is required
    * @throws {TypeError} When `resolvePrincipal` or `sessionStamp` is not a function,
    *   or `accessToken.expiresIn`, `refreshTokenExpiresIn` or
-   *   `refreshTokenFamilyMaxAge` is not a duration of at least one second
+   *   `refreshTokenFamilyMaxAge` is not a duration of at least one second, or
+   *   `runtime` is not an object carrying `now`, `uuid` and `randomBytes`
    * @throws {AuthPluginConfigurationError} When `accessToken.audience` or
    *   `accessToken.issuer` is present but blank or not text
    */
@@ -210,7 +211,11 @@ export class RefreshTokenService {
     this.sessionStamp = options.sessionStamp;
     this.jwt = options.jwt;
     this.store = options.store;
-    this.runtime = options.runtime;
+    this.runtime = requireMethods('RefreshTokenService', 'runtime', options.runtime, [
+      'now',
+      'uuid',
+      'randomBytes',
+    ]);
     // Always set and always parsed: a token without `exp` would never end.
     const audience = optionalText(options.accessToken?.audience, 'accessToken.audience');
     const issuer = optionalText(options.accessToken?.issuer, 'accessToken.issuer');

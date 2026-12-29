@@ -838,6 +838,7 @@ function heldDiscovery(platform: 'cloudflare-workers' | 'node', configuredJwksUr
   };
   const discoveries: Array<ReturnType<typeof Promise.withResolvers<typeof KEY_RESPONSE>>> = [];
   let keyResponse: { status: number; body: string } = KEY_RESPONSE;
+  let keyReads = 0;
   const log: string[] = [];
   const keySet = new IssuerKeySet(
     issuer({
@@ -849,7 +850,10 @@ function heldDiscovery(platform: 'cloudflare-workers' | 'node', configuredJwksUr
       // The key-set endpoint answers at once; a discovery read is held. With a
       // configured `jwksUri` the issuer has no discovery URL, so its read is
       // held too.
-      if (url === JWKS) return Promise.resolve(keyResponse);
+      if (url === JWKS) {
+        keyReads++;
+        return Promise.resolve(keyResponse);
+      }
       const pending = Promise.withResolvers<typeof KEY_RESPONSE>();
       discoveries.push(pending);
       return pending.promise;
@@ -865,6 +869,7 @@ function heldDiscovery(platform: 'cloudflare-workers' | 'node', configuredJwksUr
     keySet,
     discoveries,
     log,
+    keyReads: () => keyReads,
     resolveDiscovery: (index: number, response: { status: number; body: string }) =>
       discoveries[index].resolve(response),
     serveKeys: (response: { status: number; body: string }) => {
@@ -935,6 +940,35 @@ describe('a held discovery document beside a failing discovery read', () => {
       expect(t.log).toEqual(['recovered', 'failed:http-status', 'recovered']);
     },
   );
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'reports one unchanging reason while both reads keep failing (%s)',
+    async (platform) => {
+      const t = heldDiscovery(platform);
+      await warmHeld(t);
+      // Different reasons for the two reads, as a real outage can give.
+      t.serveKeys({ status: 200, body: '[]' });
+      for (const [index, at] of [60_000, 120_000].entries()) {
+        t.runtime.setHrtime(at);
+        const refreshed = t.keySet.keys();
+        t.resolveDiscovery(index + 1, FAILED_RESPONSE);
+        expect(await refreshed).toEqual([KEY]);
+      }
+      // One reason, repeated: the state-change reporter warns for the first only.
+      expect(t.log).toEqual(['recovered', 'failed:http-status', 'failed:http-status']);
+    },
+  );
+
+  it('starts no key-set read after close() ended the discovery read', async () => {
+    const t = heldDiscovery('node');
+    await warmHeld(t);
+    t.runtime.setHrtime(60_000);
+    const parked = t.keySet.keys();
+    const reads = t.keyReads();
+    t.keySet.close();
+    expect(await parked).toEqual([KEY]);
+    expect(t.keyReads()).toBe(reads);
+  });
 
   it('never reports recovered when two overlapping discovery reads fail (Workers)', async () => {
     const t = heldDiscovery('cloudflare-workers');

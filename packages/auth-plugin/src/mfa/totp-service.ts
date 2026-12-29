@@ -142,14 +142,20 @@ export class TotpService {
    *
    * @param options - The enrolment store, the runtime services, and the issuer
    * @throws {TypeError} When `issuer` is not text, `undefined` and `null`
-   *   included, the store lacks a method this service calls, or `runtime` is
-   *   not an object carrying `now` and `randomBytes`
+   *   included, the store lacks a method this service calls, or `runtime`
+   *   lacks `now`, `randomBytes`, `subtle.importKey`, `subtle.sign` or
+   *   `subtle.digest`
    */
   constructor(options: TotpServiceOptions) {
     this.#store = requireMethods('TotpService', 'store', options.store, STORE_METHODS);
     this.#runtime = requireMethods('TotpService', 'runtime', options.runtime, [
       'now',
       'randomBytes',
+    ]);
+    requireMethods('TotpService', 'runtime.subtle', options.runtime.subtle, [
+      'importKey',
+      'sign',
+      'digest',
     ]);
     this.#issuer = requireText(options.issuer, 'issuer', 'TotpService');
   }

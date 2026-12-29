@@ -8,7 +8,7 @@
  */
 
 /* eslint-disable no-console -- captures console.error to prove ioredis wrote nothing there. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionErrorReporter } from '@setu-ts/common';
 import { RedisQueue } from '../../src/adapters/redis-queue.ts';
 
@@ -33,8 +33,6 @@ async function turns(count: number): Promise<void> {
   }
 }
 
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 describe('a Redis client RedisQueue built, after disconnect()', () => {
   it('reports a later connection error instead of printing it', async () => {
     // Loaded before the test, so the queue builds its client within the first
@@ -52,7 +50,10 @@ describe('a Redis client RedisQueue built, after disconnect()', () => {
       void queue.connect().catch(() => undefined);
       await turns(5);
       await queue.disconnect();
-      await wait(300);
+      // Either outcome ends the wait; only the report is right.
+      await vi.waitFor(() => expect(errors.length + printed.length).toBeGreaterThan(0), {
+        timeout: 5_000,
+      });
       expect(printed).toEqual([]);
       expect(errors.length).toBeGreaterThan(0);
     } finally {

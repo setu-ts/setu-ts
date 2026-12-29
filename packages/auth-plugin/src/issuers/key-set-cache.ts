@@ -253,8 +253,14 @@ export class IssuerKeySet {
     const startedAt = this.#runtime.hrtime();
     const attemptAt = this.#attemptAt(previousAttemptAt, startedAt, this.#usable() !== null);
     this.#lastAttemptAt = attemptAt;
+    let reported = false;
     try {
-      const jwksUri = this.#issuer.jwksUri ?? (await this.#discover());
+      const jwksUri =
+        this.#issuer.jwksUri ??
+        (await this.#discover((reason) => {
+          reported = true;
+          this.#report.failed(this.#issuer.name, reason);
+        }));
       const readAt = this.#runtime.hrtime();
       const document = await this.#fetchJson(jwksUri);
       const keys = document.keys;
@@ -296,7 +302,9 @@ export class IssuerKeySet {
       // The wait follows the failure: a provider that hangs until the timeout
       // would otherwise be asked again at once.
       this.#lastAttemptAt = this.#runtime.hrtime();
-      this.#report.failed(this.#issuer.name, reason);
+      // One report per refresh. Two reasons in turn would each read as a new
+      // state, so an outage of the provider would warn on every refresh.
+      if (!reported) this.#report.failed(this.#issuer.name, reason);
     }
   }
 
@@ -412,22 +420,20 @@ export class IssuerKeySet {
   /**
    * Reads `jwks_uri` from the discovery document, fetching it when absent or
    * past the key-set TTL. The whole document is kept for later readers.
+   *
+   * @param heldAfter - Told why the read failed when a held document answers instead
    */
-  async #discover(): Promise<string> {
+  async #discover(heldAfter: (reason: string) => void): Promise<string> {
     try {
       await this.#ensureDiscovery();
     } catch (error) {
       // A held document still answers: the key set refreshes from its
       // `jwks_uri` although this discovery read failed. Only an unusable
       // document rethrows, which also keeps every cooldown refusal a
-      // rethrow, so the caller reports it as before.
-      if (!this.#discoveryUsable(this.#runtime.hrtime())) throw error;
-      // The caller no longer sees this failure, so it is reported here, once,
-      // with its own code.
-      this.#report.failed(
-        this.#issuer.name,
-        error instanceof RefreshError ? error.message : 'discovery-fetch-failed',
-      );
+      // rethrow, so the caller reports it as before. After `close()` no
+      // further read may start.
+      if (this.#closed || !this.#discoveryUsable(this.#runtime.hrtime())) throw error;
+      heldAfter(error instanceof RefreshError ? error.message : 'discovery-fetch-failed');
     }
     const jwksUri = this.#discovery?.jwks_uri;
     if (typeof jwksUri !== 'string' || !isAcceptableFetchUrl(jwksUri)) {
