@@ -4,7 +4,7 @@ A [Setu-TS](https://setu-ts.dev/) project targeting `node`.
 
 ## After cloning
 
-Run `pnpm install` at the root of the Setu-TS repository to install dependencies.
+Run `npm install` to install dependencies.
 
 Copy `.env.example` to `.env` and fill in your local values.
 

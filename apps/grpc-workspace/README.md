@@ -5,6 +5,9 @@ Two members of a Setu workspace calling each other over gRPC: `billing` serves
 and calls it with a Connect client. The contract is one `.proto` in the `libs/contracts` library.
 Everything else is what the CLI generated, with the differences listed below.
 
+Run `pnpm install` at the root of the Setu-TS repository first. The generated READMEs name
+`npm install`, which cannot install this copy's `workspace:` dependencies.
+
 ```bash
 pnpm --dir apps/grpc-workspace run smoke   # both members as separate processes, real RPCs
 pnpm --dir apps/grpc-workspace run start   # the generated dev runner: billing, then orders

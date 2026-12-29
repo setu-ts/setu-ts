@@ -25,8 +25,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
 in minutes.
 
 Such a step matched only the field's first value: `*/90 * * * *` ran every hour, and `0 */90 * * *`
-once a day. Write that value to keep it: `0`, or `1` for the day of the month and the month. For
-another interval in the scheduler, use `every`.
+once a day. Write that value to keep it: `0`, or `1` for the day of the month and the month. For a
+range such as `10-20/90`, write its start. For another interval in the scheduler, use `every`.
 
 ### Rename `timezone` to `timeZone` in job options
 

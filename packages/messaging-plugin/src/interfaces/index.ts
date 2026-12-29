@@ -1760,10 +1760,9 @@ export interface InboxOptions {
   /**
    * Park a delivery after this many handler failures (1–1000), acknowledging
    * it so a Kafka partition or a NATS consumer is no longer blocked. Absent
-   * (the default), a failure is rethrown and the broker's own retry budget
-   * applies — RabbitMQ and Redis Streams retry and dead-letter, while NATS
-   * redelivers without limit and Kafka blocks the partition, so set it there.
-   * On RabbitMQ and Redis Streams both budgets apply and the smaller wins:
+   * (the default), a failure is rethrown and the broker's `consumerRetry`
+   * retries and dead-letters it (Pub/Sub: with a `deadLetterTopic`).
+   * With both, both budgets apply and the smaller wins:
    * keep it below `consumerRetry.maxAttempts` (or disable `consumerRetry`),
    * because two failures at once can count as one, or the broker dead-letters before the inbox parks.
    */

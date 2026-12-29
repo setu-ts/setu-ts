@@ -1029,11 +1029,11 @@ reports retain full data; probe HTTP status rules stay the same.
 
 The three endpoints aggregate the registered indicators differently:
 
-| Endpoint  | `200` when                  | `503` when                                                   |
-| --------- | --------------------------- | ------------------------------------------------------------ |
-| `/live`   | the process responds at all | (never — liveness is always `200` while the process answers) |
-| `/ready`  | **every** indicator is `up` | any indicator is `down` **or `degraded`**                    |
-| `/health` | no indicator is `down`      | any indicator is `down`                                      |
+| Endpoint  | `200` when                                        | `503` when                                                   |
+| --------- | ------------------------------------------------- | ------------------------------------------------------------ |
+| `/live`   | the process responds at all                       | (never — liveness is always `200` while the process answers) |
+| `/ready`  | **every** indicator included in readiness is `up` | any of those is `down` **or `degraded`**                     |
+| `/health` | no indicator is `down`                            | any indicator is `down`                                      |
 
 <!-- version:history -->
 
