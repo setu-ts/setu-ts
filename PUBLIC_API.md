@@ -4590,7 +4590,8 @@ error, never a silent `403`. Grants come from `sources`, UNIONED: `{ kind: 'stat
 `RegistryFactory` resolved at `onInit`, which is how `createDatabaseGrantSource` plugs in); one
 source that rejects, throws or exceeds `sourceTimeoutMs` DENIES the whole check (fail closed),
 logged with the source name, the scope TYPE and the error class only — never an id, a principal or a
-message. A grant applies in its own scope and, through `inheritsFrom(scope, signal)`, in every scope
+message. A static grant whose role is not defined gives no access and is named in one warning at
+start. A grant applies in its own scope and, through `inheritsFrom(scope, signal)`, in every scope
 that inherits from it (child requests inherit parent grants, never the reverse); the walk is
 depth-first with cycle refusal and the `maxScopeDepth` / `maxScopeNodes` bounds, any of which
 denies. A `null`-scope grant is global unless `grantableIn[role]` restricts the role to `scopeTypes`
@@ -5812,8 +5813,9 @@ address is normalized: an IPv4-mapped address becomes dotted IPv4, and an IPv6 a
 in canonical lowercase compressed form; a trusted literal is normalized the same way before
 comparison. `proxyHops` and the leftmost default retain their header-only selection and do not check
 the peer. Prefer `trustedProxies` for stable proxy addresses. `trustedProxies` and `proxyHops` are
-mutually exclusive; `proxyHops` must be a non-negative safe integer. With `trustProxy: true`, a
-member set to `undefined` while the other has no value throws a `TypeError`: leave it out. Never
+mutually exclusive; `proxyHops` must be a non-negative safe integer. The first request logs the
+`trustedProxies` entries that are no IP address or CIDR range. With `trustProxy: true`, a member set
+to `undefined` while the other has no value throws a `TypeError`: leave it out. Never
 short-circuits.
 
 `IpSecurityOptions.forwardedHeader?: 'x-forwarded' | 'forwarded'` defaults to `'x-forwarded'`.
@@ -5863,10 +5865,12 @@ address only, and the public origin stays the request URL.
 
 ## CachePlugin() (`@setu-ts/cache-plugin`)
 
-`RedisStore.get/set/delete/has/clear` wrap recognised connection faults in
-`CacheStoreUnavailableError`, preserving the original as `cause`. With the exceptions
-`errorHandler`, this returns 503 and the fixed detail `The cache is temporarily unavailable.` Other
-errors propagate unchanged. Inspect `cause` for driver diagnostics.
+Start the application with Redis reachable. During an outage, `getOrSet`, `@Cacheable` and
+`cacheMiddleware` run the loader or handler and skip caching if a read throws
+`CacheStoreUnavailableError`. A custom store can opt in by throwing this class. Set
+`whenUnavailable: 'refuse'` to propagate the error and return 503 through `errorHandler`. Direct
+calls to `get`, `set`, `setNow`, `delete`, `has` and `clear` propagate store errors. Other read
+errors and errors from the loader or handler propagate.
 
 Provides caching with multiple stores (Memory, Redis, Noop) and a transparent response-caching
 middleware. `CacheService.getOrSet()` loads a value once for all concurrent callers.
@@ -5896,7 +5900,7 @@ Registers `ICacheStore` under `CAPABILITIES.CACHE`.
 | `CacheDiagnosticsOptions`      | `src/interfaces/index.ts`            | Opt-in cache operation counters                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `cachedResponseKey`            | `src/utils/cache-key.ts`             | The key a response is stored under, for `cache.delete()` (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `CachedResponseKeyOptions`     | `src/utils/cache-key.ts`             | `{ method?, tenantId?, locale?, vary? }` (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `CacheStoreUnavailableError`   | `src/errors.ts`                      | A Redis outage, answered as 503                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `CacheStoreUnavailableError`   | `src/errors.ts`                      | A cache outage, answered as 503 when the error propagates                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `CacheClosedError`             | `src/errors.ts`                      | `set` or `clear` on a store that is not open (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `RecursiveCacheLoadError`      | `src/errors.ts`                      | A `getOrSet` loader asked for its own key (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `CacheStoreNotRegisteredError` | `src/errors.ts`                      | `cacheMiddleware` names a cache nobody registered (since 0.15.0)                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -5920,6 +5924,9 @@ app.register(
 // Named multi-cache instance
 app.register(CachePlugin({ name: 'session', options: { maxSize: 500 } }));
 ```
+
+Set `CachePluginOptions.whenUnavailable` to `'load'` (the default) or `'refuse'` (since 0.15.0). The
+application logger warns once at startup about options the selected store ignores.
 
 ### Programmatic API
 
@@ -5970,6 +5977,10 @@ Rules of `getOrSet` (since 0.15.0 unless noted):
 - A `set`, `delete` or `clear` ends the running loads of the key: they answer and do not write. This
   holds inside one process, not between processes that share a Redis.
 - A loader that asks for its own key gets `RecursiveCacheLoadError`.
+- `has()` returns `true` for a stored `null`; `get()` and `getOrSet()` treat it as a miss.
+- When the store is unavailable during a read, the loader still runs and returns its result without
+  caching. Use `whenUnavailable: 'refuse'` to propagate the read error; while the store hangs,
+  simultaneous calls for one key can then wait one after another.
 
 <!-- version:history -->
 
@@ -6046,11 +6057,12 @@ still reports the outage.
 <!-- version:history -->
 
 **Command bound.** Since 0.9.0 the Redis store's `options.commandTimeoutMs` (default `15000`, `0`
-disables) is the ioredis `commandTimeout` on the client it builds. A paused or partitioned Redis
-keeps its socket open, so a command used to wait forever; it now rejects inside the bound, is
-counted `failed` in the cache observations, and the `cache` indicator reports `down`. Not applied to
-an injected client. A value outside `0`–`2147483647` throws `RangeError` when `CachePlugin(...)` is
-called.
+disables) bounds a command on the client the store builds. Lower it to reduce the wait on an
+unresponsive Redis. Configure an injected client separately. The failed read counts in diagnostics,
+and the `cache` indicator has its own probe. A value outside `0`–`2147483647` throws `RangeError`
+when `CachePlugin(...)` is called.
+
+End a custom Redis key prefix with `:` to scope `clear()`. A prefix of `app` also matches `app2:…`.
 
 ### Cache diagnostics
 
@@ -6087,7 +6099,9 @@ Stores complete responses to `GET` and `HEAD` requests and answers later request
 running the handler. Any other method runs the route untouched.
 
 `X-Cache` is `MISS`, `HIT` or `COALESCED` (the response of an equal request that was running). A
-stored response carries `Age`, and a matching `If-None-Match` gets a `304` (since 0.15.0).
+stored response carries `Age`, and a matching `If-None-Match` gets a `304` (since 0.15.0). When a
+read cannot reach the store, the handler answers with `MISS` without caching. During an outage, only
+eligible responses with no `Vary` names can be passed to waiting requests.
 
 ```typescript
 import { cacheMiddleware } from '@setu-ts/cache-plugin';
@@ -6097,7 +6111,7 @@ app.router.get('/users/:id', {
     cacheMiddleware({
       ttlSeconds: 3600,
       key: (ctx) => `user:${ctx.params.id}`,
-      bypass: (ctx) => ctx.request.query.refresh === 'true',
+      bypass: (ctx) => ctx.query.refresh === 'true',
     }),
   ],
   handler: async (ctx) => {
@@ -6129,6 +6143,9 @@ stores refuse an option of the wrong type with a `TypeError` that names it, and 
 range with a `RangeError`; for some numbers a wrong type is a `RangeError` too. A cache key is text
 that is not blank. An answer of `key` or `vary` of the wrong type fails the request; an answer of
 `bypass` that is no boolean skips the cache and is logged once.
+
+Send a 404 response from the handler to cache it with `cacheableStatuses: [200, 404]`. A thrown
+`notFound()` is handled outside the cache.
 
 **Who may be answered (since 0.15.0).** A request is credentialed when it carries one of those
 headers or cookies, has a signed-in principal, or a guard decided about it (`markAccessDecided`).
@@ -10896,11 +10913,12 @@ the adapter reports one warning through the logger.
 
 `RedisQueueOptions.keyPrefix` and the flat `QueuePluginOptions.keyPrefix` default to `queue:`,
 preserving existing keys; a plugin registered with a `name` derives its own instead: `queue@<name>:`
-without `keyPrefix` (Redis), `he.queue@<name>:` without `prefix` (RabbitMQ). Every Redis key,
-including recurring and dead-letter keys, uses this prefix. Use a distinct prefix per application on
-a shared Redis. It must be a non-empty string of at most 128 characters with no control characters;
-invalid values throw `RangeError` at adapter or Redis plugin construction. The RabbitMQ-only
-`prefix` option does not configure Redis.
+without `keyPrefix` (Redis), `he.queue@<name>:` without `prefix` (RabbitMQ). An option the selected
+adapter does not use is ignored and logged once at start. Every Redis key, including recurring and
+dead-letter keys, uses this prefix. Use a distinct prefix per application on a shared Redis. It must
+be a non-empty string of at most 128 characters with no control characters; invalid values throw
+`RangeError` at adapter or Redis plugin construction. The RabbitMQ-only `prefix` option does not
+configure Redis.
 
 <!-- version:history -->
 
@@ -11130,8 +11148,9 @@ await queue.addRecurring('daily-report', { type: 'summary' }, { cron: '0 9 * * *
 ```
 
 A cron field is a comma-separated list of items. Each item is `*`, a number, a range, `*/step` or
-`range/step`; `1-5,10` is valid. An item with any other character is refused. The schedule is stored
-once per `id` (`RecurringOptions.id`, default the job name); RabbitMQ and SQS reject the call with
+`range/step`; `1-5,10` is valid. An item with any other character, or a step larger than the field's
+number of values (60 for minutes), is refused. The schedule is stored once per `id`
+(`RecurringOptions.id`, default the job name); RabbitMQ and SQS reject the call with
 `RecurringNotSupportedError`.
 
 ### Failure Reporting
@@ -11443,9 +11462,10 @@ app.register(
 to `'UTC'`. A value the runtime's `Intl` does not recognise, an offset such as `'+01:00'`, or `null`
 throws a `RangeError` from the factory; the same value on a job rejects its registration (a `jobs`
 entry rejects `start()` with an `Error` naming the entry, carrying the `RangeError` as `cause`). The
-option was `timezone` before 0.14.0: an options object that still has that key, whatever its value,
-throws
-`SchedulerPlugin: the 'timezone' option was renamed to 'timeZone' in 0.14.0; pass timeZone instead`.
+option was `timezone` before 0.14.0: plugin options, and since 0.15.0 job options, that still have
+that key, whatever its value, throw
+`Scheduler plugin and job options: 'timezone' was renamed to 'timeZone' in 0.14.0. Pass timeZone instead.`
+A declared job's error is the `cause` of the startup error.
 
 **Daylight saving.** A fixed-time job — neither the minute nor the hour field starts with `*` —
 fires for the times the clock skips at the instant of the jump (`30 2 * * *` in `Europe/Berlin` on
@@ -11570,7 +11590,8 @@ per scheduler instance.
 
 Cron expressions use the standard 5 fields (`minute hour day-of-month month day-of-week`). A field
 is a comma-separated list of items: `*`, a number, a range, `*/step` or `range/step`; `1-5,10` is
-valid. An item with any other character is refused. An invalid field or expression throws.
+valid. An item with any other character, or a step larger than the field's number of values (60 for
+minutes), is refused. An invalid field or expression throws.
 
 ### Retry Behavior
 
@@ -13435,7 +13456,7 @@ app.router.get('/search', async (ctx) => {
   });
 
   const start = Date.now();
-  const results = await search(ctx.request.query);
+  const results = await search(ctx.query);
   histogram.observe((Date.now() - start) / 1000, { query_type: 'full-text' });
 
   return ctx.response.json(results);

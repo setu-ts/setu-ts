@@ -375,7 +375,8 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // M142: the pages guide; every TypeScript fence compiles.
   // M143l: +2 compiling fences — the `PagePolicy` `intent` example and the
   // invite form that names its intent beside the CSRF token.
-  'docs/pages.md': { total: 10, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 0 },
+  // +1 compiling: storing a page's records in PostgreSQL.
+  'docs/pages.md': { total: 11, ts: 11, compile: 11, external: 0, pseudocode: 0, skipped: 0 },
   'docs/cli-generate.md': { total: 9, ts: 3, compile: 3, external: 0, pseudocode: 0, skipped: 6 },
 };
 
@@ -459,9 +460,10 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The Hono middleware section in docs/programmatic-api.md (+1 compiling fence,
   // a fragment through the `ctx` prelude; `hono` resolves through the snippet
   // tsconfig's paths, the way the other third-party imports do).
-  total: 539,
-  ts: 374,
-  compile: 332,
+  // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
+  total: 540,
+  ts: 375,
+  compile: 333,
   external: 33,
   pseudocode: 0,
   skipped: 165,

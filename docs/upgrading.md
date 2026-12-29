@@ -12,6 +12,28 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Choose `whenUnavailable` for cache reads
+
+**Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.
+
+- Allow for loaders and handlers to call the source during a cache outage.
+- Set `CachePlugin({ whenUnavailable: 'refuse' })` to keep returning 503 through `errorHandler`.
+
+### Replace a cron step larger than its field, such as `*/90`
+
+**Who:** Apps with a queue or scheduler cron job whose step is larger than its field, such as `*/90`
+in minutes.
+
+Such a step never meant "every 90 minutes": the job ran every hour. Write `0 * * * *` to keep that.
+For another interval in the scheduler, use `every`.
+
+### Rename `timezone` to `timeZone` in job options
+
+**Who:** Apps that still pass `timezone` in the options of a scheduler job.
+
+The key was ignored, so the job ran in the scheduler's own zone. Rename it to `timeZone` on cron
+jobs, and remove it from `every` and `delay` jobs.
+
 ### Update `hono` to 5
 
 **Who:** Apps that declare `hono` in `package.json` or register routes like `/files/*/:name?`.

@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — cache-plugin, decorator-plugin** (PR pending) — `getOrSet`, `@Cacheable` and
+  `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
+  source. Set `whenUnavailable: 'refuse'` to keep the 503
+  ([upgrade step](docs/upgrading.md#choose-whenunavailable-for-cache-reads)).
+- **BREAKING — queue-plugin, scheduler-plugin** (PR pending) — A cron step larger than its field,
+  such as `*/90` in minutes, is refused; it ran every hour
+  ([upgrade step](docs/upgrading.md#replace-a-cron-step-larger-than-its-field-such-as-90)).
+- **BREAKING — scheduler-plugin** (PR pending) — A job whose options contain `timezone`, the name of
+  `timeZone` before 0.14.0, is refused; the key was ignored
+  ([upgrade step](docs/upgrading.md#rename-timezone-to-timezone-in-job-options)).
 - **BREAKING — kernel, cli, localization-plugin, mail-plugin, view-plugin** (PR pending) — Update
   your direct `hono` dependency to `^5.0.6` to install one copy. Use `/files/*` in place of
   `/files/*/:name?`, which registration now refuses
@@ -641,6 +651,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **cache-plugin, queue-plugin** (PR pending) — One warning at start names the options that the
+  selected cache store or queue adapter ignores.
+- **auth-plugin** (PR pending) — One warning at start names the roles of static grants that give no
+  access because the role is not defined.
+- **http-security-plugin** (PR pending) — The first request logs the `trustedProxies` entries that
+  are no IP address or CIDR range.
+- **cli** (PR pending) — A generated page shows a service refusal in its form, clears the form after
+  a save and limits text to 200 characters.
+- **cli** (PR pending) — In new full-stack projects the header shows the project name, error pages
+  link home, the login fields work with autofill, and a production build warns once that the
+  placeholder sign-in checks no password.
+- **cli** (PR pending) — Generated READMEs explain the setup after cloning, and agent briefs name
+  `test:e2e` and the page folders.
 - **database-plugin** (#667) — A field the entity does not have answers `UnknownPayloadFieldError`
   (400), not a 500: in `select`, `orderBy`, `where` and `filter` on Drizzle, and in `select` and
   `orderBy` in the memory adapter's `findAll` and `findOne`.
@@ -742,6 +765,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **auth-plugin** (PR pending) — `verify()` rejects a token that is not text as malformed, and
+  `decode()` returns `null` for it.
 - **resilience-plugin, sdk** (PR pending) — While a half-open trial runs, other calls are refused
   until it is older than `resetTimeout` — with `resetTimeout: 0`, older than the rolling `timeout`.
   The next call then becomes the new trial; a replaced trial still closes the breaker when it
