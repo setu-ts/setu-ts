@@ -217,9 +217,17 @@ describe('a --broker scaffold', () => {
     expect(config).toContain("'redis://127.0.0.1:6379'");
   });
 
-  it('renders the NATS stream subject set and its README note (V9-17)', async () => {
+  it('renders the NATS dependencies, stream subjects, and README note', async () => {
     const h = harness();
-    expect(await h.run(['svc', '--template', 'microservice', '--broker', 'nats'])).toBe(0);
+    expect(
+      await h.run(['svc', '--template', 'microservice', '--runtime', 'node', '--broker', 'nats']),
+    ).toBe(0);
+    const { dependencies } = JSON.parse(h.fs.read('/work/svc/package.json'));
+    expect(dependencies).toMatchObject({
+      '@nats-io/transport-node': '^3.5.0',
+      '@nats-io/jetstream': '^3.5.0',
+    });
+    expect(dependencies).not.toHaveProperty('nats');
     const config = h.fs.read('/work/svc/setu.config.ts');
     expect(config).toContain("broker: 'nats'");
     expect(config).toContain("streamSubjects: ['app.>', 'rr.req.app.>', 'rr.inbox.>']");

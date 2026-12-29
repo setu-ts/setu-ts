@@ -167,9 +167,10 @@ export async function realFanOutPair(
       }
     };
   } else if (arm === 'nats') {
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const admin = await nats.connect({ servers: process.env['NATS_URL']! });
-    const manager = await admin.jetstreamManager().catch(async (error: unknown) => {
+    const manager = await jetstreamManager(admin).catch(async (error: unknown) => {
       await admin.close().catch(() => {});
       throw error;
     });

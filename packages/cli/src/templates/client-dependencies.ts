@@ -65,7 +65,8 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   ioredis: '5.x',
   redis: '6.x',
   kafkajs: '2.x',
-  nats: '2.x',
+  '@nats-io/transport-node': '^3.5.0',
+  '@nats-io/jetstream': '^3.5.0',
   pino: '10.x',
   // Swagger UI's integrity hashes require this exact release.
   'swagger-ui-dist': SWAGGER_UI_DIST_VERSION,

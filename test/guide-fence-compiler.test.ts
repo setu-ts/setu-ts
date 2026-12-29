@@ -320,12 +320,12 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 8,
   },
   'docs/messaging-brokers.md': {
-    total: 7,
+    total: 8,
     ts: 6,
     compile: 6,
     external: 0,
     pseudocode: 0,
-    skipped: 1,
+    skipped: 2,
   },
   'docs/messaging-reliability.md': {
     total: 16,
@@ -453,12 +453,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
   // The sign-in exclusion in docs/tutorial.md (+1 skipped).
   // The NATS dead-letter command in docs/messaging-brokers.md (+1 skipped shell fence).
-  total: 538,
+  // The NATS client install command in the same guide (+1 skipped shell fence).
+  total: 539,
   ts: 373,
   compile: 331,
   external: 33,
   pseudocode: 0,
-  skipped: 165,
+  skipped: 166,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

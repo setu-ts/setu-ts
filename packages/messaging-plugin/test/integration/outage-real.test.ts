@@ -333,10 +333,11 @@ describe('M113a REAL NATS reconnect', { skip: !process.env['NATS_URL'] }, () => 
     } finally {
       await docker(['start', container]);
       await app.stop();
-      const nats = await import('nats');
+      const nats = await import('@nats-io/transport-node');
+      const { jetstreamManager } = await import('@nats-io/jetstream');
       const cleanup = await nats.connect({ servers: url });
       try {
-        await (await cleanup.jetstreamManager()).streams.delete(streamName);
+        await (await jetstreamManager(cleanup)).streams.delete(streamName);
       } finally {
         await cleanup.close();
       }

@@ -433,20 +433,28 @@ the plugin, which closes it.
 
 ### NATS prerequisites
 
-The nats broker **requires a JetStream-enabled server** — start it with the `-js` flag (or set
-`jetstream` in its configuration). `connect()` fails with a named error rather than a bare platform
-code:
+Install the NATS 3.x client packages:
 
-- `JetStreamUnavailableError` — the server has no JetStream; the raw `503` the server answered is
-  carried as the error's `cause`.
+```bash
+pnpm add @nats-io/transport-node @nats-io/jetstream
+```
+
+The NATS broker **requires a JetStream-enabled server**. Start it with the `-js` flag or set
+`jetstream` in its configuration. For an injected connection, use `connect()` from
+`@nats-io/transport-node` and pass its `headers` function as `headersFactory` to send headers. Do
+not put a user name, password or token in `url`: the client does not sign in with them. Open such a
+connection yourself and pass it as `client`. `connect()` reports startup failures with these errors:
+
+- `JetStreamUnavailableError` — the server has no JetStream, or does not allow this user to use it
+  (the message says which); the client error is carried as the error's `cause`.
 - `JetStreamStreamError` — the configured `streamName` does not exist on the server and no
   `streamSubjects` was supplied (the message names both remedies: create the stream out of band, or
   supply `streamSubjects`), or the server refused the stream read/create (the platform error is
   carried as `cause`).
 
 The broker never creates a stream with a catch-all subject: NATS refuses `subjects: ['>']` without
-`no_ack`, and `no_ack` makes every JetStream publish reject unobserved. Supply explicit subjects
-when you want the broker to create the stream:
+`no_ack`, which suppresses the acknowledgement the broker waits for. Supply explicit subjects when
+you want the broker to create the stream:
 
 ```typescript
 import { MessagingPlugin } from '@setu-ts/messaging-plugin';
@@ -501,16 +509,18 @@ A lazily built NATS connection reconnects forever by default
 exhausted, the connection closes and health stays down until the application replaces it.
 `maxAttempts` must be an integer ≥ -1; `waitMs` an integer 1–2147483647. Invalid values throw
 `RangeError` at plugin or broker construction. `reconnect` with an injected `client` throws
-`TypeError`: configure that connection in the application instead.
+`TypeError`: configure that connection in the application instead. If the application stops while
+the server has accepted the connection but has yet to answer, the client closes the socket at its
+20-second connection limit.
 
 <!-- version:history -->
 
 **`publish()` resolves once JetStream has stored the message.** It waits for the server's
 acknowledgement, so a publish to a subject no stream captures rejects with an error naming the
-subject (the server answers `503`), and an unresponsive server rejects when `publishTimeoutMs`
-expires (default 15 s; `0` unbounded) with `PublishTimeoutError`. Before 0.9.0 the acknowledgement
-was not awaited: such a publish resolved as a success and the refusal surfaced as an unhandled
-rejection, which terminates a Deno or Node process by default.
+subject, and an unresponsive server rejects when `publishTimeoutMs` expires (default 15 s; `0`
+unbounded) with `PublishTimeoutError`. Before 0.9.0 the acknowledgement was not awaited: such a
+publish resolved as a success and the refusal surfaced as an unhandled rejection, which terminates a
+Deno or Node process by default.
 
 **Request-reply needs its subjects in the stream too.** A responder consumes the derived
 `rr.req.<topic>` subject and the requester's reply inbox is `rr.inbox.<uuid>`, so an RPC-capable
@@ -1120,10 +1130,11 @@ their own `timeoutMs`.
 | Redis Streams | no limit of its own                               | 2 s                         |
 | RabbitMQ      | no limit of its own                               | 1 s                         |
 
-When an opening reaches its limit, the waiting requests fail with `ReplyInboxUnavailableError`,
-unless their own `timeoutMs` ended them before, and the next request opens a new inbox. When the
-stop reaches its limit, `disconnect()` logs one line and continues. An inbox that opens later is
-closed; on Pub/Sub its subscription can stay on the service, which removes it after a day.
+When an opening reaches its limit, the waiting requests fail with `ReplyInboxUnavailableError`
+(`503` with `errorHandler`; the request was not sent), unless their own `timeoutMs` ended them
+before, and the next request opens a new inbox. When the stop reaches its limit, `disconnect()` logs
+one line and continues. An inbox that opens later is closed; on Pub/Sub its subscription can stay on
+the service, which removes it after a day.
 
 Service Bus reply subscriptions use `autoDeleteOnIdleMs: 300000` (five idle minutes) so a crashed
 requester leaves no permanent inbox. A live receiver keeps it active, but a receive-side outage

@@ -42,6 +42,9 @@
     "@azure/cosmos": "npm:@azure/cosmos@^4",
     "@azure/service-bus": "npm:@azure/service-bus@^7",
     "@google-cloud/pubsub": "npm:@google-cloud/pubsub@^6",
+    "@nats-io/jetstream": "npm:@nats-io/jetstream@^3.5.0",
+    "@nats-io/jetstream/internal": "npm:@nats-io/jetstream@^3.5.0/internal",
+    "@nats-io/transport-node": "npm:@nats-io/transport-node@^3.5.0",
     "@opentelemetry/api": "npm:@opentelemetry/api@~1.10.0",
     "@opentelemetry/resources": "npm:@opentelemetry/resources@^3.1.2",
     "@opentelemetry/sdk-trace": "npm:@opentelemetry/sdk-trace@^3.1.2",
@@ -49,8 +52,6 @@
     "ioredis": "npm:ioredis@5.x",
     "kafkajs": "npm:kafkajs@2.x",
     "mongodb": "npm:mongodb@^7.8.0",
-    "nats": "npm:nats@2.x",
-    "nats/lib/jetstream/jsutil.js": "npm:nats@2.x/lib/jetstream/jsutil.js",
     "redis": "npm:redis@6.x",
     "vitest": "npm:vitest@5.0.3"
   }

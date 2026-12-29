@@ -1,3 +1,4 @@
+import { natsErrors } from '../fixtures/nats-errors.ts';
 /** A consumer group whose consumer is deleted on the server while it is subscribed. */
 import { describe, expect, it, vi } from 'vitest';
 import { NatsBroker } from '../../src/brokers/nats-broker.ts';
@@ -18,8 +19,8 @@ async function setup(method: 'subscribe' | 'respond' = 'subscribe') {
     method === 'subscribe'
       ? await broker.subscribe('orders', () => {}, options)
       : await broker.respond('orders', () => 1, options);
-  const jsm = await client.jetstreamManager();
-  const js = client.jetstream();
+  const jsm = await client.fakeJetstreamManager();
+  const js = client.fakeJetstream();
   const added = (): unknown[] =>
     jsm.calls.filter((call) => call.method === 'consumers.add').map((call) => call.args[1]);
   return {
@@ -89,7 +90,7 @@ describe('a NATS group whose consumer is deleted', () => {
             ? broker.disconnect()
             : broker.drainHandlers('shared', 5_000),
       );
-      gate.reject(new Error('CONNECTION_CLOSED'));
+      gate.reject(natsErrors.closed());
       await clock.advance(10_000);
       expect(open(readers())).toBe(0);
       expect(add).toHaveBeenCalledTimes(1);

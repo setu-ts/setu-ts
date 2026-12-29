@@ -1,14 +1,11 @@
 /**
- * Encodes a `SubscribeOptions.queue` into a JetStream consumer name the nats
- * client accepts (M101b, V8-6).
+ * Encodes a `SubscribeOptions.queue` into a JetStream consumer name.
  *
- * The nats client refuses, before anything reaches the wire, a consumer
- * `name` or `durable_name` containing any of `.`, `*`, `>`, `/`, `\`, space,
- * tab, LF or CR (`minValidation` in nats 2.29's `jetstream/jsutil.js`). The
- * reply inbox subscribes with `rr.inbox.<uuid>`, so every NATS `request()`
- * failed there. Each refused character is escaped as `_` plus two lowercase
- * hex digits (`.` → `_2e`); a name containing none is returned UNCHANGED, so
- * every queue that worked before keeps its consumer.
+ * The JetStream client applies the same character rules to consumer names,
+ * durable names, and stream names. It refuses `.`, `*`, `>`, `/`, `\`, space,
+ * tab, LF and CR before it sends the request. Each refused character becomes
+ * `_` plus two lowercase hex digits (`.` → `_2e`), so dotted queue names such
+ * as `rr.inbox.<uuid>` can be used. Other names keep their existing consumer.
  *
  * The encoding is not injective on its own: a queue that literally spells an
  * escape (`orders_2eeu`) encodes like the dotted one (`orders.eu`). Escaping

@@ -162,7 +162,7 @@ describe('M149 D7 — NATS delivers a delay through a message schedule', () => {
 
     await broker.publish('orders.created', { id: 1 }, { delayMs: 5000 });
 
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     const publishCall = js.calls.find((c) => c.method === 'publish');
     expect(publishCall).toBeDefined();
     // A unique _setu_sched.<stream>.<topic>.<uuid> subject — NOT the topic itself, so a
@@ -195,7 +195,7 @@ describe('M149 D7 — NATS delivers a delay through a message schedule', () => {
     expect((error as Error).message).toContain('"_setu_sched.MESSAGING.>"');
     expect((error as Error).message).toContain('allow_msg_schedules');
     // The stream is never updated in place: no `streams.update` was called.
-    const jsm = await fakeConnection.jetstreamManager();
+    const jsm = await fakeConnection.fakeJetstreamManager();
     expect(jsm.calls.some((c) => c.method === 'streams.update')).toBe(false);
     await broker.disconnect();
   });
@@ -216,7 +216,7 @@ describe('M149 D7 — NATS delivers a delay through a message schedule', () => {
     expect(error).toBeInstanceOf(ScheduledDeliveryUnsupportedError);
     expect((error as Error).message).toContain('headersFactory');
     // Fail closed: nothing was published to the scheduling subject.
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     expect(js.calls.some((c) => c.method === 'publish')).toBe(false);
     await broker.disconnect();
   });
@@ -235,7 +235,7 @@ describe('M149 D7 — NATS delivers a delay through a message schedule', () => {
 
     await broker.publish('orders.created', { id: 1 }, { delayMs: 5000 });
 
-    const jsm = await fakeConnection.jetstreamManager();
+    const jsm = await fakeConnection.fakeJetstreamManager();
     const addCall = jsm.calls.find((c) => c.method === 'streams.add');
     const config = addCall?.args[0] as { subjects: string[]; allow_msg_schedules?: boolean };
     expect(config.subjects).toContain('_setu_sched.SCHED-STREAM.>');
@@ -269,7 +269,7 @@ describe('M149 D7 — NATS delivers a delay through a message schedule', () => {
     expect(error).toBeInstanceOf(ScheduledDeliveryUnsupportedError);
     expect((error as ScheduledDeliveryUnsupportedError).broker).toBe('nats');
     // Fail closed: nothing was published to the scheduling subject.
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     expect(js.calls.some((c) => c.method === 'publish')).toBe(false);
     await broker.disconnect();
   });

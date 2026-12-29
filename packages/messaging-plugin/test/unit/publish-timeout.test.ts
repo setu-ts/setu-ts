@@ -43,7 +43,7 @@ async function stalled(arm: Arm, publishTimeoutMs: number) {
   let release = () => pending.resolve();
   if (arm === 'nats') {
     const client = new FakeNatsConnection();
-    vi.spyOn(client.jetstream(), 'publish').mockImplementation(async () => {
+    vi.spyOn(client.fakeJetstream(), 'publish').mockImplementation(async () => {
       await pending.promise;
       return { stream: 'MESSAGING', seq: 1, duplicate: false };
     });

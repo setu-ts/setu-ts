@@ -1,7 +1,8 @@
 /** Failing, slow and waiting messages on a real NATS server (`NATS_URL`). */
 import { createConnection } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { JetStreamManager, NatsConnection } from 'nats';
+import { jetstream, type JetStreamManager } from '@nats-io/jetstream';
+import type { NatsConnection } from '@nats-io/transport-node';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { JsonSerializer, NatsBroker } from '../../src/index.ts';
 import type { NatsOptions } from '../../src/index.ts';
@@ -19,9 +20,10 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
   const log: string[] = [];
 
   beforeAll(async () => {
-    const { connect } = await import('nats');
+    const { connect } = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     connection = await connect({ servers: url! });
-    jsm = await connection.jetstreamManager();
+    jsm = await jetstreamManager(connection);
   });
   afterAll(() => connection.close());
   beforeEach(() => {
@@ -68,7 +70,7 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
       { queue: 'workers' },
     );
     await broker.publish(`${scope}.a`, 1);
-    await connection.jetstream().publish(`${scope}.a`, '{unreadable');
+    await jetstream(connection).publish(`${scope}.a`, '{unreadable');
     await broker.publish(`${scope}.b`, 2);
     await untilReal(() => log.filter((text) => text.includes('dead-lettered')).length === 2);
     await untilReal(() => seen.includes(2));
@@ -97,7 +99,7 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
       'CONNECT {"verbose":false,"headers":true}\r\n' +
         `HPUB ${scope}.a ${headers.length} ${headers.length + 1}\r\n${headers}1\r\nPING\r\n`,
     );
-    await connection.jetstream().publish(`${scope}.b.${'x'.repeat(3_900)}`, '1');
+    await jetstream(connection).publish(`${scope}.b.${'x'.repeat(3_900)}`, '1');
     await untilReal(() => log.filter((text) => text.includes('dead-lettered')).length === 2);
     await broker.publish(`${scope}.c`, 2);
     await untilReal(() => seen.length === 1);
@@ -118,7 +120,7 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
     await untilReal(() => log.some((text) => text.includes('dead-lettered')));
     const subject = `_setu_dead.${streamName}.${scope}.a.workers`;
     const copy = await jsm.streams.getMessage(streamName, { last_by_subj: subject });
-    expect(copy.data).toHaveLength(body.length);
+    expect(copy?.data).toHaveLength(body.length);
     expect(log.join()).toContain('lacks headers');
     await untilSettled();
   });
@@ -135,7 +137,7 @@ describe('a NATS subscription on a real server', { skip: url === undefined }, ()
     await untilReal(() => log.some((text) => text.includes('dead-lettered')));
     const subject = `_setu_dead.${streamName}.${scope}.a.workers`;
     const copy = await jsm.streams.getMessage(streamName, { last_by_subj: subject });
-    expect(new TextDecoder().decode(copy.data)).toBe(body);
+    expect(new TextDecoder().decode(copy?.data)).toBe(body);
   });
 
   it('delivers a message once, however long its handler or its wait for a slot takes', async () => {

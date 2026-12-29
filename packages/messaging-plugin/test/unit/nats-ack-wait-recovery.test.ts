@@ -44,7 +44,7 @@ function scriptConsumer(
   connection: FakeNatsConnection,
   fetch: (options: { max_messages: number; expires: number }) => Promise<unknown>,
 ): void {
-  vi.spyOn(connection.jetstream().consumers, 'get').mockResolvedValueOnce({
+  vi.spyOn(connection.fakeJetstream().consumers, 'get').mockResolvedValueOnce({
     fetch: vi.fn(fetch),
   } as never);
 }
@@ -104,8 +104,8 @@ describe('a lost consumer created again with a shorter acknowledgement wait', ()
       logger: { error: (message: string) => errors.push(message) },
     });
     await broker.connect();
-    const jsm = await client.jetstreamManager();
-    const js = client.jetstream();
+    const jsm = await client.fakeJetstreamManager();
+    const js = client.fakeJetstream();
     const handler = vi.fn(() => new Promise<void>(() => {}));
     await broker.subscribe('orders.created', handler, { queue: 'workers' });
     const working = vi.spyOn(js.deliveredMessages[0]!, 'working');
@@ -138,7 +138,7 @@ describe('a lost consumer created again with a shorter acknowledgement wait', ()
       logger: { error: (message: string) => errors.push(message) },
     });
     await broker.connect();
-    const jsm = await client.jetstreamManager();
+    const jsm = await client.fakeJetstreamManager();
     // The first fetch fails, so the loop re-creates the consumer.
     scriptConsumer(client, () => Promise.reject(new Error('503 no responders')));
     const message = new FakeNatsMessage('{"n":1}', 1, NANOS, 'orders.created');

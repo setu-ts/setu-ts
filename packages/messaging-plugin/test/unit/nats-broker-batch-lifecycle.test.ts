@@ -64,7 +64,7 @@ function scriptConsumer(
   fetch: (options: { max_messages: number; expires: number }) => Promise<unknown>,
 ): ReturnType<typeof vi.fn> {
   const scripted = vi.fn(fetch);
-  vi.spyOn(connection.jetstream().consumers, 'get').mockResolvedValueOnce({
+  vi.spyOn(connection.fakeJetstream().consumers, 'get').mockResolvedValueOnce({
     fetch: scripted,
   } as never);
   return scripted;
@@ -97,7 +97,7 @@ describe('NatsBroker.subscribeBatch refusals', () => {
 
   it('rethrows a consumer create failure that is not "already exists"', async () => {
     const { broker, connection } = await connected();
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     vi.spyOn(jsm.consumers, 'add').mockRejectedValueOnce(new Error('insufficient resources'));
 
     await expect(broker.subscribeBatch('orders.created', () => {})).rejects.toThrow(
@@ -109,7 +109,7 @@ describe('NatsBroker.subscribeBatch refusals', () => {
   it('refuses when the broker disconnects while the consumer is being read', async () => {
     const { broker, connection } = await connected();
     const consumer = Promise.withResolvers<unknown>();
-    vi.spyOn(connection.jetstream().consumers, 'get').mockReturnValueOnce(
+    vi.spyOn(connection.fakeJetstream().consumers, 'get').mockReturnValueOnce(
       consumer.promise as never,
     );
     const subscribing = broker.subscribeBatch('orders.created', () => {});
@@ -125,7 +125,7 @@ describe('NatsBroker.subscribeBatch refusals', () => {
 
   it('refuses every kind of subscription made while it disconnects', async () => {
     const { broker, connection } = await connected();
-    const get = vi.spyOn(connection.jetstream().consumers, 'get');
+    const get = vi.spyOn(connection.fakeJetstream().consumers, 'get');
     const stopping = broker.disconnect();
     const late = [
       broker.subscribe('orders.created', () => {}, { queue: 'late' }),
@@ -158,7 +158,7 @@ describe('NatsBroker.subscribeBatch consumer identity', () => {
       queue: 'workers',
     });
 
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     expect(jsm.calls.some((c) => c.method === 'consumers.info')).toBe(true);
     await subscription.unsubscribe();
     await broker.disconnect();
@@ -188,7 +188,7 @@ describe('NatsBroker.subscribeBatch consumer identity', () => {
     await broker.subscribeBatch('orders.created', () => {}, { queue: 'workers' });
     await broker.subscribeBatch('orders.shipped', () => {});
 
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     const configs = jsm.calls
       .filter((c) => c.method === 'consumers.add')
       .map((c) => c.args[1] as { filter_subject: string; deliver_policy?: string });
@@ -204,7 +204,7 @@ describe('NatsBroker.subscribeBatch consumer identity', () => {
     });
 
     expect(subscription.fanOut).toBe(true);
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     const add = jsm.calls.find((c) => c.method === 'consumers.add');
     expect((add?.args[1] as { name: string }).name).toMatch(/^messaging-consumers-fanout-/u);
     await subscription.unsubscribe();
@@ -283,9 +283,7 @@ describe('NatsBroker.subscribeBatch fetch loop', () => {
     const { broker, connection } = await connected();
     const first = message(1);
     const second = message(2);
-    // nats 2.29: once a fetch iterator is left early (its `return()` runs),
-    // the handle's `close()` never resolves — measured against
-    // nats-server 2.14. A full page must therefore end on its own.
+    // Model an iterator whose close waits for the full page.
     let left = false;
     const items = [first, second];
     let index = 0;
@@ -366,7 +364,7 @@ describe('NatsBroker scheduled-stream detection', () => {
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ScheduledDeliveryUnsupportedError);
     expect((error as Error).message).toContain('"_setu_sched.MESSAGING.>"');
-    expect(connection.jetstream().calls.some((c) => c.method === 'publish')).toBe(false);
+    expect(connection.fakeJetstream().calls.some((c) => c.method === 'publish')).toBe(false);
     await broker.disconnect();
   });
 });
@@ -381,7 +379,7 @@ describe('NatsBroker.subscribe with an async handler', () => {
     const done = Promise.withResolvers<void>();
     await broker.subscribe('orders.created', () => done.promise);
     await flush();
-    const [delivered] = connection.jetstream().deliveredMessages;
+    const [delivered] = connection.fakeJetstream().deliveredMessages;
     expect(delivered?.isAcked()).toBe(false);
 
     done.resolve();
