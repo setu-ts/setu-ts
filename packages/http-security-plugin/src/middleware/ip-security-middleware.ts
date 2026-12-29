@@ -12,7 +12,9 @@
  * @module
  */
 import {
+  CAPABILITIES,
   CLIENT_IP_STATE_KEY,
+  guardLogger,
   REQUEST_ORIGIN_STATE_KEY,
   ipv6ToBigInt,
   normalizeIp,
@@ -168,7 +170,7 @@ function parseForwardedChain(headerValue: string): readonly string[] {
  * wrong CIDR expansion would silently TRUST an untrusted hop, which is worse
  * than requiring the operator to list IPv6 proxies individually.
  */
-function compileTrustedProxy(entry: string): (candidate: string) => boolean {
+function compileTrustedProxy(entry: string, malformed: string[]): (candidate: string) => boolean {
   const slash = entry.indexOf('/');
   if (slash !== -1) {
     const network = entry.slice(0, slash);
@@ -219,6 +221,7 @@ function compileTrustedProxy(entry: string): (candidate: string) => boolean {
     }
   }
   const literal = normalizeIp(entry);
+  if (slash !== -1 || parseIpLiteral(literal) === null) malformed.push(entry);
   return (candidate: string): boolean => candidate === literal;
 }
 
@@ -299,9 +302,19 @@ export function ipSecurityMiddleware(options: IpSecurityOptions = {}): Middlewar
     settings;
 
   // Compiled once at registration, never per request.
-  const trustedMatchers = trustedProxies?.map(compileTrustedProxy);
+  const malformed: string[] = [];
+  const trustedMatchers = trustedProxies?.map((entry) => compileTrustedProxy(entry, malformed));
+  let warnOnRequest = malformed.length > 0;
 
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
+    if (warnOnRequest) {
+      warnOnRequest = false;
+      if (ctx.services.has(CAPABILITIES.LOGGER)) {
+        guardLogger(ctx.services.get(CAPABILITIES.LOGGER)).warn(
+          `ipSecurityMiddleware: invalid trustedProxies entries ${JSON.stringify(malformed)}. These entries are compared literally. Use IP addresses or CIDR blocks.`,
+        );
+      }
+    }
     let ip = ctx.request.ip;
     let origin = requestOriginOf(ctx);
     if (trustProxy) {

@@ -14,7 +14,8 @@ import { describe, expect, it } from 'vitest';
 
 import { ipSecurityMiddleware } from '../../src/middleware/ip-security-middleware.ts';
 import { createFakeContext } from '../fixtures/fake-request-context.ts';
-import { CLIENT_IP_STATE_KEY } from '@setu-ts/common';
+import { RecordingLogger } from '../../../common/test/fixtures/redis-connection-errors.ts';
+import { CAPABILITIES, CLIENT_IP_STATE_KEY } from '@setu-ts/common';
 import { requestOriginOf } from '@setu-ts/common';
 import type { IpSecurityOptions } from '../../src/middleware/ip-security-middleware.ts';
 
@@ -37,6 +38,40 @@ async function resolve(
 // The chain an appending proxy produces from a request that arrived carrying a
 // forged `X-Forwarded-For: 7.7.7.7`.
 const APPENDED = '7.7.7.7, 198.51.100.9';
+
+it('warns once per middleware about malformed trustedProxies entries without changing resolution', async () => {
+  const logger = new RecordingLogger();
+  const entries = [
+    'localhost',
+    '10.0.0/8',
+    '127.0.0.1/33',
+    '::1/129',
+    '192.0.2.1',
+    '2001:db8::/32',
+  ];
+  const make = () => ipSecurityMiddleware({ trustProxy: true, trustedProxies: entries });
+  const copies = [make(), make()];
+  expect(logger.entries).toHaveLength(0);
+  for (const [index, middleware] of copies.entries()) {
+    for (let request = 0; request < 2; request++) {
+      const { ctx } = createFakeContext({
+        services: new Map([[CAPABILITIES.LOGGER, logger]]),
+        request: { ip: '127.0.0.1', headers: { 'X-Forwarded-For': '192.0.2.42' } },
+      });
+      await middleware(ctx, () => Promise.resolve());
+      expect(ctx.state.get(CLIENT_IP_STATE_KEY)).toBe('127.0.0.1');
+    }
+    expect(logger.entries).toHaveLength(index + 1);
+  }
+  for (const entry of logger.entries) {
+    expect(entry).toMatchObject({
+      level: 'warn',
+      message: expect.stringContaining('trustedProxies'),
+    });
+    for (const invalid of entries.slice(0, 4)) expect(entry.message).toContain(invalid);
+    for (const valid of entries.slice(4)) expect(entry.message).not.toContain(valid);
+  }
+});
 
 describe('proxy peer and public origin (M113n)', () => {
   async function inspect(

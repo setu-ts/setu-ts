@@ -44,7 +44,7 @@ describe('SchedulerPlugin', () => {
     // A JavaScript or config-built caller: the type no longer has the key.
     const untyped = options as unknown as SchedulerPluginOptions;
     expect(() => SchedulerPlugin(untyped)).toThrow(
-      "SchedulerPlugin: the 'timezone' option was renamed to 'timeZone' in 0.14.0; pass timeZone instead",
+      "Scheduler plugin and job options: 'timezone' was renamed to 'timeZone' in 0.14.0. Pass timeZone instead.",
     );
     expect(() => SchedulerPlugin(untyped)).toThrow(
       expect.objectContaining({ name: 'SchedulerOptionRenamedError' }),

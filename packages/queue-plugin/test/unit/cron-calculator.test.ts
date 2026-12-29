@@ -103,6 +103,34 @@ describe('cronNextMs', () => {
   });
 });
 
+it.each([
+  '*/90 * * * *',
+  '*/61 * * * *',
+  '4,*/61 * * * *',
+  '0-30/90 * * * *',
+  '0 */25 * * *',
+  '0 0 */32 * *',
+  '0 0 1 */13 *',
+  '0 0 * * */8',
+])('refuses a step larger than the field in %s', (expression) => {
+  expect(() => cronNextMs(expression, Date.UTC(2026, 0, 1))).toThrow(/steps from 1 to \d+/);
+});
+
+it.each([
+  ['*/30 * * * *', '2026-01-01T00:30:00Z'],
+  ['*/59 * * * *', '2026-01-01T00:59:00Z'],
+  ['*/60 * * * *', '2026-01-01T01:00:00Z'],
+  ['0-30/15 * * * *', '2026-01-01T00:15:00Z'],
+  ['0 */23 * * *', '2026-01-01T23:00:00Z'],
+  ['0 */24 * * *', '2026-01-02T00:00:00Z'],
+  ['0 0 */31 * *', '2026-02-01T00:00:00Z'],
+  ['0 0 1 */12 *', '2027-01-01T00:00:00Z'],
+  ['0 0 * * */7', '2026-01-04T00:00:00Z'],
+  ['0 0 * * */2', '2026-01-03T00:00:00Z'],
+])('accepts %s and finds its next run', (expression, next) => {
+  expect(cronNextMs(expression, Date.UTC(2026, 0, 1))).toBe(Date.parse(next));
+});
+
 it.each(acceptedCronExpressions)('accepts every matching minute of %s', (expression, minutes) => {
   let current = Date.parse('2025-12-31T23:59:00Z');
   const actual: number[] = [];
@@ -121,7 +149,7 @@ it.each(refusedCronExpressions)('refuses unsupported field forms in %s', (expres
     field === 'expression'
       ? /^Cron expression must have five fields: minute, hour, day of month, month, day of week\.$/
       : new RegExp(
-          `^Cron ${field} must be a comma-separated list of \\*, numbers, ranges, \\*/step or range/step within \\d+–\\d+, with ascending ranges and positive steps\\.$`,
+          `^Cron ${field} must be a comma-separated list of \\*, numbers, ranges, \\*/step or range/step within \\d+–\\d+, with ascending ranges and steps from 1 to \\d+\\.$`,
         );
   expect(() => cronNextMs(expression, Date.UTC(2026, 0, 1))).toThrow(expected);
 });

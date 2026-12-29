@@ -12,6 +12,10 @@ import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { AuthPlugin, requireScopedPermission, requireScopedRole } from '../../src/index.ts';
 import { headerStrategy, startScopedApp, status } from '../fixtures/scoped-app.ts';
+import {
+  loggerPlugin,
+  RecordingLogger,
+} from '../../../common/test/fixtures/redis-connection-errors.ts';
 import { CATALOGUE } from '../fixtures/scoped.ts';
 
 let app: IKernelApplication | undefined;
@@ -47,6 +51,57 @@ async function startError(
 }
 
 describe('scoped guards — startup scan', () => {
+  it.each([false, true])(
+    'warns once for ineffective static roles (custom roles: %s)',
+    async (custom) => {
+      const logger = new RecordingLogger();
+      const scope = { type: 'project', id: 'one' };
+      app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          loggerPlugin(logger),
+          AuthPlugin({
+            jwt: { secret: 'a-secret-of-at-least-32-bytes-for-tests' },
+            rbac: CATALOGUE,
+            scopedRbac: {
+              sources: [
+                {
+                  kind: 'static',
+                  grants: [
+                    { subject: 'one', role: 'unknown-global', scope: null },
+                    { subject: 'two', role: 'unknown-global', scope: null },
+                    { subject: 'one', role: 'local-role', scope },
+                    { subject: 'one', role: 'approver', scope },
+                  ],
+                },
+              ],
+              ...(custom
+                ? {
+                    customRoles: {
+                      name: 'project-roles',
+                      rolesFor: () =>
+                        Promise.resolve([
+                          { scope, role: 'local-role', permissions: ['invoices:read'] },
+                        ]),
+                    },
+                  }
+                : {}),
+            },
+          }),
+        ],
+      });
+      await app.start();
+      const warnings = logger.entries.filter(
+        ({ level, message }) => level === 'warn' && message.includes('static grants'),
+      );
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.message).toContain("role 'unknown-global'");
+      expect(warnings[0]?.message?.match(/unknown-global/g)).toHaveLength(1);
+      expect(warnings[0]?.message).not.toContain('approver');
+      expect(warnings[0]?.message?.includes("role 'local-role'")).toBe(!custom);
+    },
+  );
+
   it('fails start() for a permission outside the catalogue, naming the route', async () => {
     const message = await startError(requireScopedPermission('invoices:aprove'));
     expect(message).toContain(

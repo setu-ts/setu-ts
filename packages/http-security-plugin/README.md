@@ -263,6 +263,9 @@ same way: `Number('')` is `0`, so `'10.0.0.1/'` would otherwise compile to a `/0
 trusts every IPv4 address. Omit the slash to compare an entry literally, which is already how a bare
 address is handled.
 
+Use IP addresses or CIDR blocks in `trustedProxies`. The first request logs invalid addresses and
+CIDR ranges once per middleware when an application logger is configured.
+
 Node, Deno and Bun populate `IRequest.ip` with the **socket peer**, which behind a proxy is the
 proxy. Without `trustProxy`, that peer is published as `CLIENT_IP_STATE_KEY`. With `trustedProxies`,
 the peer is appended to the chain before walking right to left: a direct client cannot choose its

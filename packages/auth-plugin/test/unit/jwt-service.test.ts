@@ -22,6 +22,15 @@ describe('JwtService', () => {
       });
     });
 
+    it.each([undefined, null, 42, {}])(
+      'handles a non-string token %j as malformed',
+      async (value) => {
+        const token = value as unknown as string;
+        await expect(jwt.verify(token)).rejects.toThrow('Invalid token format: expected 3 parts');
+        expect(jwt.decode(token)).toBeNull();
+      },
+    );
+
     it('signs and verifies a token round-trip', async () => {
       const token = await jwt.sign({ sub: 'user123', roles: ['admin'] });
       expect(token).toBeTruthy();

@@ -1398,7 +1398,7 @@ export type ResponseSnapshot =
  */
 export type ResponseSnapshotInit = {
   /** Header input accepted directly by the web-standard `Response` constructor. */
-  readonly headers: HeadersInit;
+  readonly headers: Headers | [string, string][] | Record<string, string>;
 };
 
 /** Route idempotency marker shared by producers and tool compilers.

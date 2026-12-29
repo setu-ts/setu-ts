@@ -7,7 +7,8 @@ distributed locking. Cron expressions have five fields and are read in an IANA t
 unless you set one). The cron parser is implemented here, with no dependency.
 
 A cron field is a comma-separated list of items. Each item is `*`, a number, a range, `*/step` or
-`range/step`; `1-5,10` is valid. An item with any other character is refused.
+`range/step`; `1-5,10` is valid. A step is at most the field's number of values: 60 for minutes, 24
+for hours.
 
 ## Installation
 
@@ -170,8 +171,8 @@ A zone the runtime does not recognise, an offset such as `'+01:00'`, or `null`, 
 `RangeError` itself; a `jobs` entry makes it reject with an `Error` naming the entry, which carries
 the `RangeError` as its `cause`. A fixed offset never follows daylight saving, so `'+01:00'` written
 for Berlin would be wrong half the year; use `'Europe/Berlin'`, or `'Etc/GMT-1'` if you really want
-a fixed offset. `SchedulerPlugin` refuses the old spelling `timezone` with a
-`SchedulerOptionRenamedError`; a job ignores it.
+a fixed offset. Use `timeZone` in scheduler plugin and cron job options. A `timezone` key is refused
+even when its value is `undefined`. A declared job reports it as the cause of the startup error.
 
 Each runtime reads time-zone rules from its own bundled data, so run every replica of a service on
 the same runtime build: replicas that disagree about a zone's rules compute different fire times,
@@ -274,8 +275,9 @@ await scheduler.resume('poll-inbox');
 
 ## Delayed jobs
 
-- A `delay` lives in its process: it is lost when the process is killed. For work that must survive,
-  add a delayed queue job (`queue.add(name, data, { delayMs })`).
+- Use a durable queue adapter and `queue.add(name, data, { delayMs })` for work that must survive a
+  restart. A scheduler `delay` ends with its process. The Redis lock coordinates execution and
+  cannot recover the delayed job.
 - With the shared lock, `delay()` and `resume()` reject with `SchedulerLockUnavailableError` when
   the lock does not answer. One declared in `jobs` or with `@Delay` then stops the start. Handle the
   rejection and call `delay()` again.
@@ -320,6 +322,8 @@ bigint with its `n`), and an object, function or symbol by its type, as in `(an 
 before registering jobs.
 
 An exponential backoff that overflows to `Infinity` with an enormous retry limit waits forever.
+
+Register a logger plugin to log job failures. Without a logger, the scheduler emits no failure logs.
 
 Disconnect, remove and pause cancel pending retry backoff without another attempt. A one-shot that
 already succeeded or exhausted its retries is removed even while paused and is not re-run. A

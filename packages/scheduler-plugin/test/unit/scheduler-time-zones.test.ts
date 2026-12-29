@@ -7,6 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
+import { SchedulerOptionRenamedError } from '../../src/errors.ts';
 import { MemoryLock } from '../../src/lock/memory-lock.ts';
 import { SchedulerService } from '../../src/services/scheduler-service.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -27,6 +28,23 @@ async function service(
 }
 
 describe('SchedulerService cron time zones', () => {
+  it.each(['Europe/Berlin', undefined, null])(
+    'refuses a job option timezone of %j',
+    async (timezone) => {
+      const { scheduler } = await service('2025-01-15T12:00:00Z');
+      const options = { timezone, timeZone: 'UTC', data: null };
+      await expect(scheduler.cron('cron', '0 3 * * *', () => {}, options)).rejects.toThrow(
+        SchedulerOptionRenamedError,
+      );
+      await expect(scheduler.every('every', 1000, () => {}, options)).rejects.toThrow(
+        SchedulerOptionRenamedError,
+      );
+      await expect(scheduler.delay('delay', 1000, () => {}, options)).rejects.toThrow(
+        SchedulerOptionRenamedError,
+      );
+    },
+  );
+
   it('reads an expression in UTC when no zone is set anywhere', async () => {
     const { scheduler } = await service('2025-01-15T12:00:00Z');
     await scheduler.cron('nightly', '0 3 * * *', () => {});

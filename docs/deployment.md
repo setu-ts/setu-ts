@@ -729,10 +729,12 @@ behind a TLS-terminating proxy that makes **every React Router action answer 400
 Router's own origin check compares the browser's `https` origin with the internal `http` URL . A
 `setu new --template full-stack` project reads `TRUST_FORWARDED_HOST` (empty/`false` by default;
 `true` only for proxies that overwrite the host) and `TRUSTED_PROXIES` (a comma-separated list of
-your proxies) and registers IP security from it; empty leaves it off. Set it to your proxies only —
-IPv4 or IPv6 addresses or CIDRs. Never `0.0.0.0/0`: it trusts every IPv4 client's forwarded headers,
-so any client could choose its own address and origin; `::/0` is just as wrong: it trusts every IPv6
-client; `::ffff:0:0/96`, the whole IPv4-mapped range, is just as wrong: it trusts every IPv4 client.
+your proxies) and registers IP security from it. An empty list leaves IP security off, and an
+invalid address or CIDR range is logged once on the first request when a logger is configured. Set
+it to your proxies only — IPv4 or IPv6 addresses or CIDRs. Never `0.0.0.0/0`: it trusts every IPv4
+client's forwarded headers, so any client could choose its own address and origin; `::/0` is just as
+wrong: it trusts every IPv6 client; `::ffff:0:0/96`, the whole IPv4-mapped range, is just as wrong:
+it trusts every IPv4 client.
 
 `csrf: {}` implicitly trusts the URL origin, that published public origin, and, when the browser
 sends `Sec-Fetch-Site: same-origin`, the validated leftmost `X-Forwarded-Proto`/`X-Forwarded-Host`

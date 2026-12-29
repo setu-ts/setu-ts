@@ -346,6 +346,9 @@ signed JWT with `type: 'refresh'`, which bearer authentication refuses. A replay
 revokes its complete descendant family. `refresh()`/`revoke()` never throw on a bad token — invalid,
 expired, or tampered input yields `null`/`false`.
 
+Refresh in one place across tabs. If two tabs use the same refresh token at once, rotation
+invalidates the token family and the user must sign in again.
+
 To make logout invalidate the paired access credential before its normal expiry, construct one
 `IAccessTokenRevocationStore` and pass that same instance to both `AuthPlugin` and
 `RefreshTokenService`. `MemoryAccessTokenRevocationStore` is single-process; a multi-instance

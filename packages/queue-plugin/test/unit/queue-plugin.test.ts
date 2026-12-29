@@ -14,6 +14,7 @@ import type { ISqsTransport } from '../../src/adapters/sqs-queue.ts';
 import { SqsQueue } from '../../src/adapters/sqs-queue.ts';
 import { createFakeAmqpConnection } from '../fixtures/fake-amqplib-client.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
+import { FakeSqsTransport } from '../fixtures/fake-sqs-transport.ts';
 import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
 import manifest from '../../deno.json' with { type: 'json' };
 
@@ -174,6 +175,57 @@ class FakeContext {
 }
 
 describe('QueuePlugin', () => {
+  it.each([
+    [
+      { adapter: 'redis', client: new FakeRedisClient(), prefix: 'ignored', keyPrefix: 'used:' },
+      ["'prefix' is ignored by the redis adapter. Use 'keyPrefix' instead."],
+    ],
+    [
+      {
+        adapter: 'rabbitmq',
+        client: createFakeAmqpConnection(),
+        keyPrefix: 'ignored',
+        prefix: 'used',
+      },
+      ["'keyPrefix' is ignored by the rabbitmq adapter. Use 'prefix' instead."],
+    ],
+    [
+      { adapter: 'memory', prefix: 'ignored', keyPrefix: 'ignored' },
+      [
+        "'prefix' is ignored by the memory adapter.",
+        "'keyPrefix' is ignored by the memory adapter.",
+      ],
+    ],
+    [
+      {
+        adapter: 'sqs',
+        sqs: {
+          queues: { jobs: 'https://sqs.us-east-1.amazonaws.com/123456789012/jobs' },
+          client: new FakeSqsTransport(),
+        },
+        prefix: 'ignored',
+        keyPrefix: 'ignored',
+      },
+      ["'prefix' is ignored by the sqs adapter.", "'keyPrefix' is ignored by the sqs adapter."],
+    ],
+    [{ adapter: 'memory', prefix: undefined, keyPrefix: undefined }, []],
+  ] as const)('reports only unused queue prefixes in %j', async (options, expected) => {
+    const ctx = new FakeContext();
+    const warn = vi.fn();
+    ctx.services.register('logger', { warn });
+    const plugin = QueuePlugin(
+      options as unknown as NonNullable<Parameters<typeof QueuePlugin>[0]>,
+    );
+    await plugin.register(ctx as never);
+    const warnings = warn.mock.calls
+      .map(([message]) => message as string)
+      .filter((message) => message.includes('is ignored by'));
+    expect(warnings).toHaveLength(expected.length === 0 ? 0 : 1);
+    for (const message of expected) expect(warnings[0]).toContain(message);
+    await ctx.lifecycle.triggerStopping();
+    await ctx.lifecycle.triggerClose();
+  });
+
   it('returns a plugin with name and provides', () => {
     const plugin = QueuePlugin({ adapter: 'memory' });
 

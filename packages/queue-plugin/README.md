@@ -124,14 +124,18 @@ app.register(
     adapter: 'sqs',
     sqs: {
       region: 'us-east-1',
-      queues: { default: 'https://sqs.us-east-1.amazonaws.com/123456789012/tasks' },
+      queues: { 'send-welcome-email': 'https://sqs.us-east-1.amazonaws.com/123456789012/welcome-emails' },
       // Where a job that exhausts its attempts goes. Omit it when the queue has a redrive
-      // policy; set `default: false` to discard exhausted jobs instead.
-      deadLetterQueues: { default: 'https://sqs.us-east-1.amazonaws.com/123456789012/tasks-dead' },
+      // policy; set the job name to false to discard exhausted jobs.
+      deadLetterQueues: {
+        'send-welcome-email': 'https://sqs.us-east-1.amazonaws.com/123456789012/welcome-emails-dead',
+      },
     },
   }),
 );
 ```
+
+Each `queues` key is a job name. A key named `default` applies only to a job named `default`.
 
 A name this process consumes must have a dead-letter target, or the queue refuses to start (see
 [SQS Retry and DLQ](#sqs-retry-and-dlq)). A name it only enqueues to needs none.
@@ -155,7 +159,9 @@ app.register(QueuePlugin({ adapter: 'memory', name: 'background' }));
 ```
 
 A named instance registers its own capability (`queue.<name>`) and gets its own default place: Redis
-`keyPrefix` defaults to `queue@<name>:`, RabbitMQ `prefix` to `he.queue@<name>:`.
+`keyPrefix` defaults to `queue@<name>:`, RabbitMQ `prefix` to `he.queue@<name>:`. Use `keyPrefix`
+for Redis and `prefix` for RabbitMQ. An option set on an adapter that does not use it is ignored and
+logged once at startup if a logger is configured.
 
 - A producer and its worker must use the same `name`, or they store and poll in different places.
 - Two applications that share one broker with unnamed instances use the same default places, so
@@ -446,18 +452,18 @@ queue does not connect somewhere else instead.
 
 These arguments are checked before anything is stored:
 
-| Argument                                     | Accepted                                                                                                                                                                                        |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name` of any job                            | non-blank text without control characters                                                                                                                                                       |
-| `data` of `add` and `addRecurring`           | any value JSON can write; `null` for no data                                                                                                                                                    |
-| `maxAttempts`, `defaultMaxAttempts`          | a whole number from 1 to 1000000                                                                                                                                                                |
-| `headers` of `add`                           | an object whose values are text                                                                                                                                                                 |
-| `concurrency` of `process`                   | a whole number of at least 1                                                                                                                                                                    |
-| `cron` of `addRecurring`                     | text with five fields — minute, hour, day of month, month, day of week; each a comma-separated list of `*`, numbers, ranges, `*/step` or `range/step`, with ascending ranges and positive steps |
-| `id` of `addRecurring` and `removeRecurring` | non-blank text without control characters, like a job name                                                                                                                                      |
-| `deadLetterTtlMs`                            | a number from 1 to 8640000000000000                                                                                                                                                             |
-| `pollIntervalMs`                             | a whole number from 1 to 2147483647                                                                                                                                                             |
-| a processor and its callbacks                | functions                                                                                                                                                                                       |
+| Argument                                     | Accepted                                                                                                                                                                                                                                             |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name` of any job                            | non-blank text without control characters                                                                                                                                                                                                            |
+| `data` of `add` and `addRecurring`           | any value JSON can write; `null` for no data                                                                                                                                                                                                         |
+| `maxAttempts`, `defaultMaxAttempts`          | a whole number from 1 to 1000000                                                                                                                                                                                                                     |
+| `headers` of `add`                           | an object whose values are text                                                                                                                                                                                                                      |
+| `concurrency` of `process`                   | a whole number of at least 1                                                                                                                                                                                                                         |
+| `cron` of `addRecurring`                     | text with five fields — minute, hour, day of month, month, day of week; each a comma-separated list of `*`, numbers, ranges, `*/step` or `range/step`, with ascending ranges; a step is at most the field's number of values, such as 60 for minutes |
+| `id` of `addRecurring` and `removeRecurring` | non-blank text without control characters, like a job name                                                                                                                                                                                           |
+| `deadLetterTtlMs`                            | a number from 1 to 8640000000000000                                                                                                                                                                                                                  |
+| `pollIntervalMs`                             | a whole number from 1 to 2147483647                                                                                                                                                                                                                  |
+| a processor and its callbacks                | functions                                                                                                                                                                                                                                            |
 
 `QueueProcessorDefinition<T = unknown>` uses method syntax: `processor(job: IJob<T>): unknown`. Its
 resolved value is the job result. Typed payload processors fit the declarative list, and methods
@@ -634,6 +640,8 @@ not reached because every slot was still held) has no row at all; the source's `
 zero.
 
 ## Seeing a job that failed for the last time
+
+Register a logger plugin to log job failures. Without a logger, the queue emits no failure logs.
 
 `IQueue.getJob(name, id)` reads a failed job's retained record on memory and Redis when records are
 enabled. Redis needs a client with `eval`. The dead-letter queue itself has no accessor on `IQueue`.

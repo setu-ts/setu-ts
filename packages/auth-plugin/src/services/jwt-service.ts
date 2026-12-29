@@ -298,7 +298,7 @@ export class JwtService implements IJwtService {
    * accepted, because another service may issue one on purpose.
    */
   async verify<T = Readonly<Record<string, unknown>>>(token: string): Promise<T> {
-    const parts = token.split('.');
+    const parts = typeof token === 'string' ? token.split('.') : [];
     if (parts.length !== 3) {
       throw new Error('Invalid token format: expected 3 parts');
     }
@@ -394,7 +394,7 @@ export class JwtService implements IJwtService {
   }
 
   decode<T = Readonly<Record<string, unknown>>>(token: string): T | null {
-    const parts = token.split('.');
+    const parts = typeof token === 'string' ? token.split('.') : [];
     if (parts.length !== 3) {
       return null;
     }

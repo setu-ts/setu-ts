@@ -4,6 +4,7 @@
  * @module
  */
 import { describeValueKind, optionChecks } from '@setu-ts/common';
+import { SchedulerOptionRenamedError } from './errors.ts';
 import type { ScheduleOptions } from '@setu-ts/common';
 import type { DistributedLockOptions } from './interfaces/index.ts';
 import { LOCK_CLIENT_REFUSAL, validateClient } from './lock/redis-lock.ts';
@@ -53,6 +54,7 @@ export function isJobName(name: unknown): name is string {
  * @param handler - The handler as given
  * @param options - The options as given; `timeZone` has its own check
  * @returns Nothing
+ * @throws {SchedulerOptionRenamedError} When job options contain `timezone`
  * @throws {TypeError} When the name is blank, holds a control character or is
  *   no text, the handler is no function, or an option is of the wrong type
  * @throws {RangeError} When `retry.delay` is not a finite number of at least
@@ -73,6 +75,9 @@ export function checkJob(
   }
   const jobChecks = optionChecks(`Job '${name}'`);
   const checked = jobChecks.object('options', options);
+  if (checked !== undefined && Object.hasOwn(checked, 'timezone')) {
+    throw new SchedulerOptionRenamedError('timezone', 'timeZone', '0.14.0');
+  }
   jobChecks.timerMs('timeoutMs', checked?.timeoutMs);
   const given = jobChecks.object('retry', checked?.retry);
   if (given === undefined) return;
