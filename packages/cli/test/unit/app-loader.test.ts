@@ -249,7 +249,7 @@ describe('loadApp — discovery-time platform bindings', () => {
           },
         }),
       ),
-    ).rejects.toThrow('CALLED during command discovery');
+    ).rejects.toThrow('A Cloudflare binding was called while `setu` ran the application');
   });
 
   it('frames a construction failure as unavailable commands, not a binding error', async () => {

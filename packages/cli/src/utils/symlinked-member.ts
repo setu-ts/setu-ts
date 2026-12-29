@@ -1,7 +1,7 @@
 /**
  * The shared symlinked-member refusal.
  *
- * `add`, `generate`, `sync`, `client`, `build` and `devtool enable` call this
+ * `add`, `generate`, `sync`, `client`, `types`, `build` and `devtool enable` call this
  * ahead of their own work; from the workspace root, `check` and `sync` call it
  * for each member they visit and `devtool enable` for the member it is given.
  * `agents` calls it from inside its physical walk's refusal gate. The message

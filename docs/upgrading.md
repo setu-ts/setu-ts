@@ -18,6 +18,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 - Correct a parameter name the path does not have.
 - Handle `undefined` for a `:name?` parameter.
+- A registrar typed `IRouterApi` does not know the prefix it is mounted under. Type it
+  `IRouterApi<'/orders/:id'>`, or annotate the handler's argument.
 - To read a key held in a variable, or one from a `version` or a generic path, annotate the
   argument: `(ctx: IRequestContext) => …`.
 
@@ -26,7 +28,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
 **Who:** tests and custom code that implement `IRouterApi` or `IRouteUrls`.
 
 Declare `urlFor(name: string, params?, query?)`, or `(name: string, ..._: unknown[])` when it
-ignores them. A fake that stores the route it receives casts it to `RouteDefinition`.
+ignores them. A fake that stores the route declares the parameter as
+`RouteHandler | RouteDefinition`, or casts it to `RouteDefinition`.
 
 ### Rename a plugin command called `types`
 
@@ -786,8 +789,8 @@ Tests that relied on development records now start with an empty database.
 
 **Who:** projects where `setu commands` prints `Cannot read the envFilePath declaration`.
 
-There, plugin commands, `setu commands` and `setu client` load no dotenv file. Write the path as
-text, without `./`, in the one call that loads it, or export the variables:
+There, plugin commands, `setu commands`, `setu client` and `setu types` load no dotenv file. Write
+the path as text, without `./`, in the one call that loads it, or export the variables:
 
 ```typescript
 createApplication({

@@ -85,8 +85,8 @@ app.router.urlFor('todos.shwo', { id: '1' }); // refused after `setu types`
 - Run `setu types --check` in CI. It exits 1 when the file is missing or out of date.
 - It starts your app **without a port**, so startup hooks run (a database connects).
 - Build a full-stack project first: its configuration loads the built pages.
-- On Deno, set the `compilerOptions.types` line the command prints in your `deno.json`. Without it
-  `deno check` misses the file. The command never edits `deno.json`, and `--check` exits 1 until the
+- On Deno, set the `compilerOptions.types` line the command prints in your `deno.json`. `deno check`
+  may miss the file without it. The command never edits `deno.json`, and `--check` exits 1 until the
   line is there.
 
 | Flag              | Behavior                                                                           |
@@ -235,9 +235,9 @@ setu db:migrate -- --verbose --dry
 
 - A name or parameter that is only known at run time still compiles, and `urlFor` checks it there.
   So does an extra parameter in an object held in a variable, and a stored `RouteName` passed
-  without parameters.
-- A literal name no longer accepts a plain `Record<string, string>`: name the values, as in
-  `{ id: ctx.params.id }`.
+  without parameters, or one of several names with the values of another.
+- A literal name whose route requires a parameter, or has none, no longer accepts a plain
+  `Record<string, string>`: name the values, as in `{ id: ctx.params.id }`.
 - When the app cannot start on your machine, pass `--config <module>` with a `createApp` that builds
   it without the missing part.
 - Only a file whose first line is the command's own is replaced. After changing `--output`, delete
@@ -308,7 +308,6 @@ setu db:migrate -- --verbose --dry
 - A dotenv file the CLI's bounded reader cannot read as text — a symbolic link, a file over 1 MiB,
   bytes that are not UTF-8 — or whose real location is outside the project, is named once on stderr
   and skipped. A filesystem failure, such as a permission error, still fails the command.
-- Built-in verbs (`new`, `generate`, `commands`, `help`) match **first**, so a plugin cannot shadow
-  them. Apart from `setu commands`, which starts the app to list plugin commands, those paths never
-  import your project; otherwise only an unmatched first positional boots it.
+- Built-in verbs match **first**, so a plugin cannot shadow them. `setu commands`, `setu client`
+  (without `--input`), `setu types` and an unmatched first positional start your app.
 - Two plugins registering the same name is refused rather than resolved by load order.

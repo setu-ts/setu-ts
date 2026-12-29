@@ -40,7 +40,7 @@ export type RouteParams<Prefix extends string, Path extends string> = Prefix ext
   : PathParams<JoinPath<Prefix, Path>>;
 
 /** The router accepts `*` as any whole segment, and at the end of the last one. */
-type Wildcard<P extends string> = P extends `${string}*` | `${string}/*/${string}`
+type Wildcard<P extends string> = P extends `${string}*` | `${string}/*/${string}` | `*/${string}`
   ? { readonly '*': string }
   : unknown;
 

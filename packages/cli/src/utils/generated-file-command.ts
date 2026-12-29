@@ -110,8 +110,9 @@ export function reportGeneratedFileUsage(
 /**
  * Generates one managed file and writes it, plans it, or compares it.
  *
- * Reads `--output`, `--dir`, `--dry-run` and `--check`. Every refusal runs
- * before `generate`, which starts the project's application.
+ * Reads `--output`, `--dir`, `--dry-run` and `--check`. The path,
+ * project and ownership refusals run before `generate`, which starts the project's
+ * application; ownership is asked again before the write.
  *
  * @param args - Parsed arguments after the verb
  * @param deps - Filesystem, output sinks and the interrupt signal

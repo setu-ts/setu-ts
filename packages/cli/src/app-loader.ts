@@ -59,9 +59,9 @@ function inertBinding(): unknown {
         }
         return () => {
           throw new Error(
-            'A Cloudflare binding was CALLED during command discovery. `setu` builds the ' +
-              'application to list plugin commands and passes inert bindings; construct ' +
-              'clients in the plugin list, but do not read through them there.',
+            'A Cloudflare binding was called while `setu` ran the application, which gets inert ' +
+              'bindings here. Construct clients at startup but do not read through them, or pass ' +
+              '--config <module> with a createApp() that builds the application without them.',
           );
         };
       },

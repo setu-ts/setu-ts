@@ -186,8 +186,8 @@ describe('setu types in a Deno project', () => {
     expect(await h.run(), h.err.join('\n')).toBe(0);
     expect(h.fs.projectWrites).toEqual([OUTPUT]);
     expect(h.out.at(-1)).toBe(
-      'Deno does not read src/setu-types.ts yet, so a wrong route name still compiles. ' +
-        'Set this line under "compilerOptions" in deno.json:\n' +
+      'deno.json does not list src/setu-types.ts, so `deno check` misses a wrong route name ' +
+        'unless it reads that file another way. Set this line under "compilerOptions" in deno.json:\n' +
         '  "types": ["./src/setu-types.ts"]',
     );
     expect(h.err).toEqual([]);
@@ -202,7 +202,7 @@ describe('setu types in a Deno project', () => {
     await h.fs.writeFile('/app/deno.json', new TextEncoder().encode(LISTED));
     expect(await h.run(['--check'])).toBe(0);
     expect(await h.run()).toBe(0);
-    expect(h.out.at(-1)).not.toContain('Deno');
+    expect(h.out.at(-1)).toBe(`unchanged ${OUTPUT}`);
   });
 
   it('--dry-run prints the line too, and exits 0', async () => {
@@ -242,7 +242,7 @@ describe('setu types in a Deno project', () => {
     const h = harness(seed('{"tasks":'));
     for (const argv of [[], ['--check']]) expect(await h.run(argv)).toBe(1);
     expect(h.err.join('\n')).toContain('Cannot read /app/deno.json');
-    expect(h.err.join('\n')).not.toContain('does not read');
+    expect(h.err.join('\n')).not.toContain('does not list');
     expect(h.deps.loadApp).not.toHaveBeenCalled();
   });
 

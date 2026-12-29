@@ -1,4 +1,6 @@
 /** Tells whether a Deno project's configuration lists the generated file. @module */
+import { pathToFileURL } from 'node:url';
+
 import type { IFileSystem } from '@setu-ts/common';
 
 import { joinPath } from '../utils/file-writer.ts';
@@ -12,12 +14,12 @@ export type DenoEntry =
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** The file an entry names, or `undefined` when Deno would not read it as a project file. */
-function entryPath(entry: unknown): string | undefined {
+/** The path a dotted or `file:///` entry names; the spellings this command does not know count as missing. */
+function entryPath(entry: unknown, base: URL): string | undefined {
   // Deno ignores a relative entry that does not start with a dot.
-  if (typeof entry !== 'string' || !/^\.\.?\//.test(entry)) return undefined;
+  if (typeof entry !== 'string' || !/^(\.\.?\/|file:\/\/\/)/.test(entry)) return undefined;
   try {
-    const url = new URL(entry, 'file:///project/');
+    const url = new URL(entry, base);
     return url.search === '' && url.hash === '' ? decodeURIComponent(url.pathname) : undefined;
   } catch {
     return undefined;
@@ -59,12 +61,14 @@ export async function readDenoEntry(
   if (!isRecord(options)) return unknown('has a compilerOptions that is not an object');
   // Deno reads nothing from a `types` that is not a list.
   const types: readonly unknown[] = Array.isArray(options['types']) ? options['types'] : [];
-  if (types.some((entry) => entryPath(entry) === entryPath(wanted))) return { kind: 'listed' };
+  const base = pathToFileURL(`${dir}/`);
+  if (types.some((entry) => entryPath(entry, base) === entryPath(wanted, base)))
+    return { kind: 'listed' };
   return {
     kind: 'missing',
     message:
-      `Deno does not read ${escapeName(file)} yet, so a wrong route name still compiles. ` +
-      `Set this line under "compilerOptions" in ${name}:\n` +
+      `${name} does not list ${escapeName(file)}, so \`deno check\` misses a wrong route name ` +
+      `unless it reads that file another way. Set this line under "compilerOptions" in ${name}:\n` +
       `  "types": [${[...types, wanted].map((entry) => escapeName(JSON.stringify(entry))).join(', ')}]`,
   };
 }

@@ -164,6 +164,17 @@ describe('setu client', () => {
     expect(h.fs.read(OUTPUT)).toBe(TEXT);
   });
 
+  it('refuses a file the application wrote at the output path while it ran', async () => {
+    const h = harness();
+    h.generate.mockImplementation(() => {
+      void h.fs.writeFile(OUTPUT, new TextEncoder().encode('from a startup hook'));
+      return SOURCE;
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.err.join('\n')).toContain('was not written by `setu client`');
+    expect(h.fs.read(OUTPUT)).toBe('from a startup hook');
+  });
+
   it('forwards names, directory, config and relative output', async () => {
     const h = harness({ '/app/other/package.json': '{}' });
     expect(

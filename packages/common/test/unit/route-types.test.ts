@@ -168,6 +168,7 @@ describe('urlFor values', () => {
   it('include every wildcard, wherever it stands', () => {
     holds<Equal<UrlParams<'/a/*'>, { readonly '*': string }>>();
     holds<Equal<UrlParams<'/a/*/b'>, { readonly '*': string }>>();
+    holds<Equal<UrlParams<'*/a'>, { readonly '*': string }>>();
     holds<Equal<UrlParams<'/a/*/'>, { readonly '*': string }>>();
     holds<Equal<UrlParams<'/files/v*'>, { readonly '*': string }>>();
     holds<Equal<UrlParams<'/:t/*/:id'>, Readonly<Record<'t' | '*' | 'id', string>>>>();

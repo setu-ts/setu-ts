@@ -151,9 +151,10 @@ await app.stop();
 
 ## Router
 
-`ctx.params` is typed from the path you register, group prefixes included. A misspelled parameter
-does not compile, and `:name?` may be `undefined`. Annotate the handler's argument as
-`IRequestContext` to read any key.
+`ctx.params` is typed from the path you register, group prefixes included, inside the `group`
+callback or a registrar typed `IRouterApi<'/orders/:id'>`. A misspelled parameter does not compile,
+and `:name?` may be `undefined`. Annotate the handler's argument as `IRequestContext` to read any
+key.
 
 ```typescript
 app.router.group('/orders/:id', (orders) => {

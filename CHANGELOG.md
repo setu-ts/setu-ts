@@ -12,7 +12,8 @@ All notable changes to this project are documented here. The format follows
   module, relative imports need their file extension, as Deno requires
   ([upgrade step](docs/upgrading.md#write-full-import-paths-for-setu-generate-custom-on-deno)).
 - **BREAKING — common, kernel** (PR pending) — `ctx.params` is typed from the route's literal path,
-  so an inline handler that reads a parameter the path does not have no longer compiles
+  so an inline handler that reads a parameter that neither the path nor its router's typed prefix
+  has no longer compiles
   ([upgrade step](docs/upgrading.md#read-only-the-ctxparams-a-route-declares)).
 - **BREAKING — common** (PR pending) — A fake or custom `IRouterApi` or `IRouteUrls` needs the full
   `urlFor` signature ([upgrade step](docs/upgrading.md#declare-all-of-urlfor-in-a-fake-router)).

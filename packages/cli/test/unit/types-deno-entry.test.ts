@@ -13,6 +13,12 @@ describe('readDenoEntry', () => {
     ['./src/t.ts', 'listed'],
     ['./src/a/../t.ts', 'listed'],
     ['./src/%74.ts', 'listed'],
+    ['./../app/src/t.ts', 'listed'],
+    ['file:///app/src/t.ts', 'listed'],
+    ['file:///other/src/t.ts', 'missing'],
+    ['file:./src/t.ts', 'missing'],
+    ['file:src/t.ts', 'missing'],
+    ['file://host/app/src/t.ts', 'missing'],
     ['src/t.ts', 'missing'],
     ['./src/other.ts', 'missing'],
     ['./src/t.ts#x', 'missing'],
@@ -48,7 +54,7 @@ describe('readDenoEntry', () => {
   ])('cannot tell from %s', async (contents, reason) => {
     const entry = await read({ '/app/deno.json': contents });
     expect(entry).toMatchObject({ kind: 'unknown', message: expect.stringContaining(reason) });
-    expect(entry).toMatchObject({ message: expect.not.stringContaining('does not read') });
+    expect(entry).toMatchObject({ message: expect.not.stringContaining('does not list') });
   });
 
   it('prints no control or direction character from a path or an entry', async () => {
