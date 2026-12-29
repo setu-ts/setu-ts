@@ -174,6 +174,33 @@ describe('a project that has the file', () => {
 });
 
 describe('generateTypesFile', () => {
+  it('stays valid ASCII when the real Prettier removes quotes', async () => {
+    const names = ['k\u2E2Fz', 'a\u200Bb', '\u3164', '\u{E0041}', 'über', 'ok'];
+    const file = await generateTypesFile(
+      names.map((name) => route(`/${name}`, name)),
+      'node',
+      '/app',
+      '/app/t.ts',
+      () => {},
+      async () => ({
+        ...(await import('prettier')),
+        resolveConfigFile: () => Promise.resolve(null),
+        resolveConfig: () => Promise.resolve(null),
+      }),
+    );
+    expect(file.contents).toMatch(/^[\n\x20-\x7e]+$/);
+    expect(file.contents).toContain('ok: ');
+    const source = ts.createSourceFile('t.ts', file.contents, ts.ScriptTarget.Latest, true);
+    const read: string[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isPropertySignature(node) && ts.isStringLiteral(node.name)) read.push(node.name.text);
+      if (ts.isPropertySignature(node) && ts.isIdentifier(node.name)) read.push(node.name.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(read.sort()).toEqual([...names].sort());
+  });
+
   const prettier = {
     resolveConfigFile: () => Promise.resolve(null),
     resolveConfig: () => Promise.resolve(null),

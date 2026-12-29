@@ -22,7 +22,10 @@ const ROUTES: readonly RouteInfo[] = [
 const TEXT = renderRouteNames(ROUTES, 'node');
 
 function harness(seed: Readonly<Record<string, string>> = {}) {
-  const fs = createFakeFs({ '/app/package.json': '{}', ...seed });
+  const fs = createFakeFs({
+    '/app/package.json': '{}',
+    ...seed,
+  });
   const out: string[] = [];
   const err: string[] = [];
   const base = createFakeApp();
@@ -108,13 +111,16 @@ describe('setu types', () => {
     expect(h.fs.read(OUTPUT)).toBe('export const mine = 1;\n');
   });
 
-  it('refuses a file the application wrote there while it ran', async () => {
+  it.each([
+    ['a writing run', []],
+    ['--dry-run', ['--dry-run']],
+  ])('refuses a file the application wrote there while it ran: %s', async (_run, argv) => {
     const h = harness();
     h.start.mockImplementation(async () => {
       await h.base.start();
       await h.fs.writeFile(OUTPUT, new TextEncoder().encode('from a startup hook'));
     });
-    expect(await h.run()).toBe(1);
+    expect(await h.run(argv)).toBe(1);
     expect(h.err.join('\n')).toContain('was not written by `setu types`');
     expect(h.fs.read(OUTPUT)).toBe('from a startup hook');
   });

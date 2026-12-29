@@ -220,13 +220,13 @@ export async function runGeneratedFileCommand(
         deps.log(`${escapeName(output)} is up to date`);
         return setup === undefined ? EXIT_OK : EXIT_ERROR;
       }
+      // Asked again: the application ran in between and may have written this path.
+      if (await refuseUnowned()) return EXIT_ERROR;
       if (planning) {
         const planned = await reportDryRunPlan(deps, [file], dir);
         if (setup !== undefined) deps.log(setup);
         return planned;
       }
-      // Asked again: the application ran in between and may have written this path.
-      if (await refuseUnowned()) return EXIT_ERROR;
       writing = true;
       const outcomes = await withFileTransaction(
         deps.fs,
