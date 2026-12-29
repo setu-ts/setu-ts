@@ -19,7 +19,8 @@ it('loads JetStream before opening a transport connection', async () => {
   const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer());
   const error = await broker.connect().catch((thrown: unknown) => thrown);
   expect(error).toBeInstanceOf(OptionalDependencyUnavailableError);
-  expect(error).toMatchObject({ dependency: '@nats-io/jetstream', cause });
+  // Vitest wraps what a mock factory throws.
+  expect(error).toMatchObject({ dependency: '@nats-io/jetstream', cause: { cause } });
   expect(String(error)).toContain('@setu-ts/messaging-plugin');
   expect(connect).not.toHaveBeenCalled();
 });

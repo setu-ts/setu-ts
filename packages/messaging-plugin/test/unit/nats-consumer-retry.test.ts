@@ -304,7 +304,7 @@ describe('a stream that does not keep dead letters', () => {
   ])('%s: warns once and never drops the message', async (_name, config, topic) => {
     await start({ consumerRetry: { maxAttempts: 1, delaysMs: [100, 2000] } }, config);
     await broker!.subscribe(topic, () => Promise.reject(new Error('boom')), queue);
-    await broker!.subscribe(topic, () => {}, { queue: 'other' });
+    await broker!.subscribe('orders.other', () => {}, { queue: 'other' });
     expect(lines('warn')).toEqual([expect.stringContaining('"_setu_dead.MESSAGING.>"')]);
     server.store('orders.eu', '1');
     await clock.advance(5000);
