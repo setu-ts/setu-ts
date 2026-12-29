@@ -4,6 +4,7 @@ import { stringFlag } from '../args.ts';
 import type { ClientPackageLoader } from '../client/generate.ts';
 import { EXIT_OK, EXIT_USAGE } from '../constants.ts';
 import { type CommonDeclarationsReader, missingRouteTypes } from '../types/installed-common.ts';
+import { readDenoEntry } from '../types/deno-entry.ts';
 import { generateTypesFile, TYPES_MARKER } from '../types/render.ts';
 import {
   type IGeneratedFileDependencies,
@@ -67,6 +68,11 @@ export async function runTypesCommand(
         deps.error,
         deps.importFromProject,
       );
+    },
+    missingSetup: async ({ dir, path, runtime }) => {
+      if (runtime !== 'deno') return undefined;
+      const entry = await readDenoEntry(deps.fs, dir, path);
+      return entry.kind === 'listed' ? undefined : entry.message;
     },
   });
 }

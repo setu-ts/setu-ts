@@ -173,6 +173,90 @@ describe('setu types', () => {
   });
 });
 
+describe('setu types in a Deno project', () => {
+  const DENO = '{"tasks":{"start":"deno run main.ts"}';
+  const LISTED = `${DENO},"compilerOptions":{"types":["./src/setu-types.ts"]}}`;
+  const seed = (contents: string, file = 'deno.json') => ({
+    [`/app/${file}`]: contents,
+    '/app/node_modules/@setu-ts/kernel/package.json': '{}',
+  });
+
+  it('writes the file, prints the line to add, exits 0 and leaves deno.json alone', async () => {
+    const h = harness(seed(`${DENO}}`));
+    expect(await h.run(), h.err.join('\n')).toBe(0);
+    expect(h.fs.projectWrites).toEqual([OUTPUT]);
+    expect(h.out.at(-1)).toBe(
+      'Deno does not read src/setu-types.ts yet, so a wrong route name still compiles. ' +
+        'Set this line under "compilerOptions" in deno.json:\n' +
+        '  "types": ["./src/setu-types.ts"]',
+    );
+    expect(h.err).toEqual([]);
+  });
+
+  it('--check fails on a current file until the line is there', async () => {
+    const h = harness(seed(`${DENO}}`));
+    expect(await h.run()).toBe(0);
+    expect(await h.run(['--check'])).toBe(1);
+    expect(h.out.at(-1)).toBe('src/setu-types.ts is up to date');
+    expect(h.err.join('\n')).toContain('  "types": ["./src/setu-types.ts"]');
+    await h.fs.writeFile('/app/deno.json', new TextEncoder().encode(LISTED));
+    expect(await h.run(['--check'])).toBe(0);
+    expect(await h.run()).toBe(0);
+    expect(h.out.at(-1)).not.toContain('Deno');
+  });
+
+  it('--dry-run prints the line too, and exits 0', async () => {
+    const h = harness(seed(`${DENO}}`));
+    expect(await h.run(['--dry-run'])).toBe(0);
+    expect(h.out.at(-1)).toContain('  "types": ["./src/setu-types.ts"]');
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it.each([
+    ['deno.jsonc with comments', 'deno.jsonc', '// why\n{"compilerOptions":{"types":['],
+    ['deno.json with comments', 'deno.json', '{/* why */"compilerOptions":{"types":['],
+  ])('reads %s, with and without the entry', async (_case, file, start) => {
+    const manifest = (entries: string) => `${start}${entries}],},"tasks":{},}`;
+    const without = harness(seed(manifest('"vite/client",'), file));
+    expect(await without.run()).toBe(0);
+    expect(without.out.at(-1)).toContain(
+      `in ${file}:\n  "types": ["vite/client", "./src/setu-types.ts"]`,
+    );
+    expect(await without.run(['--check'])).toBe(1);
+    const listed = harness(seed(manifest('"./src/setu-types.ts",'), file));
+    expect(await listed.run()).toBe(0);
+    expect(await listed.run(['--check'])).toBe(0);
+  });
+
+  it('asks for a custom --output, written as Deno reads it', async () => {
+    const output = 'types/a#b%c.ts';
+    const h = harness(seed(LISTED));
+    expect(await h.run(['--output', output])).toBe(0);
+    expect(h.out.at(-1)).toContain('"types": ["./src/setu-types.ts", "./types/a%23b%25c.ts"]');
+    const listed = harness(seed(`${DENO},"compilerOptions":{"types":["./types/a%23b%25c.ts"]}}`));
+    expect(await listed.run(['--output', output])).toBe(0);
+    expect(await listed.run(['--output', `./types/../${output}`, '--check'])).toBe(0);
+  });
+
+  it('refuses a configuration that cannot be parsed before it starts the application', async () => {
+    const h = harness(seed('{"tasks":'));
+    for (const argv of [[], ['--check']]) expect(await h.run(argv)).toBe(1);
+    expect(h.err.join('\n')).toContain('Cannot read /app/deno.json');
+    expect(h.err.join('\n')).not.toContain('does not read');
+    expect(h.deps.loadApp).not.toHaveBeenCalled();
+  });
+
+  it('says it cannot tell when the configuration breaks while the application runs', async () => {
+    const h = harness(seed(`${DENO}}`));
+    h.start.mockImplementation(async () => {
+      await h.base.start();
+      await h.fs.writeFile('/app/deno.json', new TextEncoder().encode('{'));
+    });
+    expect(await h.run()).toBe(0);
+    expect(h.out.at(-1)).toMatch(/^Cannot tell whether Deno reads src\/setu-types\.ts: deno\.json/);
+  });
+});
+
 describe('the installed @setu-ts/common', () => {
   it('is read from the project or a folder above it, and from nowhere else', async () => {
     const root = await mkdtemp(join(tmpdir(), 'setu-types-'));

@@ -71,6 +71,11 @@ export interface IGeneratedFileCommand {
   readonly defaultOutput: string;
   /** Builds the file. Runs under the project lock, before anything is written. */
   readonly generate: (target: IGeneratedFileTarget) => Promise<GeneratedFile>;
+  /**
+   * What the project still needs before the file takes effect, or `undefined`.
+   * It fails `--check`; a run that writes or plans the file only prints it.
+   */
+  readonly missingSetup?: (target: IGeneratedFileTarget) => Promise<string | undefined>;
 }
 
 /**
@@ -189,8 +194,11 @@ export async function runGeneratedFileCommand(
         return EXIT_ERROR;
       }
       if (!checking && (await refuseUnowned())) return EXIT_ERROR;
-      const file = await command.generate({ dir, path, runtime });
+      const target = { dir, path, runtime };
+      const file = await command.generate(target);
       throwIfInterrupted(deps.interrupt);
+      const setup = await command.missingSetup?.(target);
+      if (setup !== undefined && checking) deps.error(setup);
       if (checking) {
         const existing = await readExistingText(deps.fs, path);
         if (existing === undefined) {
@@ -209,9 +217,13 @@ export async function runGeneratedFileCommand(
           return EXIT_ERROR;
         }
         deps.log(`${escapeName(output)} is up to date`);
-        return EXIT_OK;
+        return setup === undefined ? EXIT_OK : EXIT_ERROR;
       }
-      if (planning) return await reportDryRunPlan(deps, [file], dir);
+      if (planning) {
+        const planned = await reportDryRunPlan(deps, [file], dir);
+        if (setup !== undefined) deps.log(setup);
+        return planned;
+      }
       // Asked again: the application ran in between and may have written this path.
       if (await refuseUnowned()) return EXIT_ERROR;
       writing = true;
@@ -225,6 +237,7 @@ export async function runGeneratedFileCommand(
         deps.interrupt,
       );
       for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+      if (setup !== undefined) deps.log(setup);
       return EXIT_OK;
     } catch (cause) {
       const interrupted = interruptionMessage(cause);
