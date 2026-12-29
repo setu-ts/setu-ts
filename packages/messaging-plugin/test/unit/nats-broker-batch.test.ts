@@ -73,7 +73,7 @@ describe('NatsBroker.subscribeBatch', () => {
     expect(received[0]?.metadata.topic).toBe('orders.created');
     expect(received[0]?.metadata.messageId).toBe('1');
     // Every delivered message was acknowledged.
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     expect(js.deliveredMessages.every((message) => message.isAcked())).toBe(true);
     await subscription.unsubscribe();
     await broker.disconnect();
@@ -95,7 +95,7 @@ describe('NatsBroker.subscribeBatch', () => {
 
     // ONE error report for the batch, then every message nacked.
     expect(errors.filter((message) => message.includes('batch failed'))).toHaveLength(1);
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     expect(js.deliveredMessages).toHaveLength(3);
     expect(js.deliveredMessages.every((message) => message.isNaked())).toBe(true);
     expect(js.deliveredMessages.every((message) => !message.isAcked())).toBe(true);
@@ -133,7 +133,7 @@ describe('NatsBroker.subscribeBatch', () => {
       'NATS message 1 of orders.created failed and was dead-lettered, attempts 1: ' +
         'UnreadableMessageError: The message could not be read: SyntaxError',
     ]);
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     expect(js.deliveredMessages.map((message) => message.isEnded())).toEqual([true]);
     await subscription.unsubscribe();
     await broker.disconnect();
@@ -154,7 +154,7 @@ describe('NatsBroker.subscribeBatch', () => {
     await flush();
 
     // A message queued after the unsubscribe must never reach the handler.
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     const consumer = js.handedOutConsumers[0];
     if (consumer === undefined) throw new Error('no consumer was handed out');
     consumer.queueFetch(
@@ -176,7 +176,7 @@ describe('NatsBroker.subscribeBatch', () => {
       RangeError,
     );
     // Nothing subscribed: no consumer was created.
-    const jsm = await fakeConnection.jetstreamManager();
+    const jsm = await fakeConnection.fakeJetstreamManager();
     expect(jsm.calls.some((c) => c.method === 'consumers.add')).toBe(false);
     await broker.disconnect();
   });

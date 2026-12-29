@@ -1,3 +1,4 @@
+import { httpStatusHintOf } from '@setu-ts/common';
 /** A Redis Streams reply inbox that opens while its broker disconnects, and one that begins too late. */
 import { describe, expect, it, vi } from 'vitest';
 import type { IRuntimeServices } from '@setu-ts/common';
@@ -425,6 +426,7 @@ describe('a reply inbox whose expiry the server refuses', () => {
       );
     const error = await broker.request('price', {}).catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(ReplyInboxUnavailableError);
+    expect(httpStatusHintOf(error)).toBeUndefined();
     const inbox = refusedCall.mock.calls.find(([command]) => command === 'EXPIRE')![1] as string;
     expect((error as Error).message).toBe(
       `Cannot open the reply inbox "${inbox}": Redis refused EXPIRE, and an inbox without an expiry would stay for ever; allow EXPIRE and DEL for this user`,

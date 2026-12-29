@@ -323,12 +323,12 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 8,
   },
   'docs/messaging-brokers.md': {
-    total: 7,
+    total: 8,
     ts: 6,
     compile: 6,
     external: 0,
     pseudocode: 0,
-    skipped: 1,
+    skipped: 2,
   },
   'docs/messaging-reliability.md': {
     total: 16,
@@ -461,12 +461,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // a fragment through the `ctx` prelude; `hono` resolves through the snippet
   // tsconfig's paths, the way the other third-party imports do).
   // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
-  total: 540,
+  // The NATS client install command in the same guide (+1 skipped shell fence).
+  total: 541,
   ts: 375,
   compile: 333,
   external: 33,
   pseudocode: 0,
-  skipped: 165,
+  skipped: 166,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

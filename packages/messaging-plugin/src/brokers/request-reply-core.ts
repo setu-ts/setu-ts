@@ -25,7 +25,7 @@ import type {
   SubscribeOptions,
   TimerHandle,
 } from '@setu-ts/common';
-import { checkMessageTopic } from '@setu-ts/common';
+import { checkMessageTopic, withHttpStatusHint } from '@setu-ts/common';
 import { readRequestTimeout } from '../options.ts';
 import type { OpenInbox, ReplyInbox } from './inbox.ts';
 import { RemoteHandlerError, ReplyInboxUnavailableError, RequestTimeoutError } from '../errors.ts';
@@ -637,9 +637,16 @@ export class RequestReplyCore {
       this.#forgetOpen(opening);
       this.#retireInbox(opening);
       refused.reject(
-        new ReplyInboxUnavailableError(this.#deps.inboxName ?? DEFAULT_INBOX_NAME, {
-          reason: `it did not open within ${limit} ms`,
-        }),
+        withHttpStatusHint(
+          new ReplyInboxUnavailableError(this.#deps.inboxName ?? DEFAULT_INBOX_NAME, {
+            reason: `it did not open within ${limit} ms`,
+          }),
+          {
+            status: 503,
+            title: 'Service Unavailable',
+            detail: 'The reply inbox did not open in time; the request was not sent.',
+          },
+        ),
       );
     }, limit);
     return Promise.race([

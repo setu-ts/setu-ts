@@ -433,7 +433,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
   },
   ['nats']: {
     name: 'nats',
-    messagingClients: ['nats'],
+    messagingClients: ['@nats-io/transport-node', '@nats-io/jetstream'],
     description: 'NATS broker shared by every member',
     standaloneDescription: 'NATS broker',
     // The stream subject set is mandatory on this arm: `NatsMessagingOptions`

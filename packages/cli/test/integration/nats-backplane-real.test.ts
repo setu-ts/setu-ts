@@ -87,15 +87,28 @@ describe('REAL: the generated NATS backplane', { skip: url === undefined }, () =
       const resolver = createRequire(
         new URL('../../../messaging-plugin/package.json', import.meta.url),
       );
-      const nats = (await import(pathToFileURL(resolver.resolve('nats')).href)) as {
-        connect(options: { servers: string }): Promise<{
-          jetstreamManager(): Promise<{ streams: { delete(name: string): Promise<boolean> } }>;
-          close(): Promise<void>;
+      const transport = (await import(
+        pathToFileURL(resolver.resolve('@nats-io/transport-node')).href
+      )) as {
+        connect(options: { servers: string }): Promise<{ close(): Promise<void> }>;
+      };
+      const jetstream = (await import(
+        pathToFileURL(resolver.resolve('@nats-io/jetstream')).href
+      )) as {
+        jetstreamManager(connection: Awaited<ReturnType<typeof transport.connect>>): Promise<{
+          streams: { delete(name: string): Promise<boolean> };
         }>;
       };
-      const connection = await nats.connect({ servers: url! });
-      await (await connection.jetstreamManager()).streams.delete(streamName).catch(() => false);
-      await connection.close();
+      const connection = await transport.connect({ servers: url! });
+      try {
+        await (
+          await jetstream.jetstreamManager(connection)
+        ).streams
+          .delete(streamName)
+          .catch(() => false);
+      } finally {
+        await connection.close();
+      }
     }
   });
 });

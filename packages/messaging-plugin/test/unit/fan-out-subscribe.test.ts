@@ -43,7 +43,7 @@ describe('fan-out subscription contract', () => {
     const clock = clockRuntime();
     const client = new FakeNatsConnection();
     const consumer = new FakeNatsConsumer([]);
-    vi.spyOn(client.jetstream().consumers, 'get').mockResolvedValue(consumer);
+    vi.spyOn(client.fakeJetstream().consumers, 'get').mockResolvedValue(consumer);
     const pending = Promise.withResolvers<Awaited<ReturnType<FakeNatsConsumer['consume']>>>();
     const consume = vi.spyOn(consumer, 'consume').mockReturnValue(pending.promise);
     const broker = new NatsBroker(clock.runtime, new JsonSerializer(), { client });
@@ -57,12 +57,11 @@ describe('fan-out subscription contract', () => {
     const stop = vi.fn();
     pending.resolve({
       stop,
-      status: () =>
-        Promise.resolve({
-          [Symbol.asyncIterator]: () => ({
-            next: () => Promise.resolve({ done: true as const, value: undefined }),
-          }),
+      status: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: () => Promise.resolve({ done: true as const, value: undefined }),
         }),
+      }),
     });
     await expect(subscribing).rejects.toThrow('disconnected while subscribing');
     expect(stop).toHaveBeenCalledOnce();

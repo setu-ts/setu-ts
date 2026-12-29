@@ -8754,7 +8754,12 @@ app.router.get('/users/:id', async (ctx) => {
 A traced broker propagates allowlisted baggage, and the consumer applies its own allowlist.
 `OutboxRecord.baggage` carries the serialized header through the relay.
 
-Provides message broker abstraction for cross-service integration events.
+Provides message broker abstraction for cross-service integration events. For NATS, install the 3.x
+transport and JetStream client:
+
+```bash
+pnpm add @nats-io/transport-node @nats-io/jetstream
+```
 
 <!-- version:history -->
 
@@ -8763,7 +8768,8 @@ Provides message broker abstraction for cross-service integration events.
 - Since 0.15.0, `ReplyInboxUnavailableError(topic, { reason?, cause? })` is also thrown when a reply
   inbox does not open in time, 30 s on NATS and Pub/Sub and 30 s plus twice the waits `retry` allows
   on Kafka, and when Redis refuses its `EXPIRE`. The next `request()` opens a new inbox. A request
-  whose `timeoutMs` ends first gets `RequestTimeoutError`.
+  whose `timeoutMs` ends first gets `RequestTimeoutError`. Only the inbox open limit carries
+  `{ status: 503, title: 'Service Unavailable', detail: 'The reply inbox did not open in time; the request was not sent.' }`.
 - `RequestTimeoutError(message?, details?: { topic: string; timeoutMs: number })` exposes readonly
   `topic: string | undefined` and `timeoutMs: number | undefined`. The broker supplies both. Its
   status hint is
@@ -9089,9 +9095,9 @@ interface NatsMessagingOptions extends MessagingCommonOptions {
   /** Lazy connection only: defaults -1 (forever) / 2000 ms. @since 0.10.0 */
   reconnect?: { maxAttempts?: number; waitMs?: number };
   broker: 'nats';
-  /** NATS connection URL. */
+  /** Address of the NATS server, without a user name, password or token: pass such a connection as `client`. */
   url?: string;
-  /** Injected NATS connection. */
+  /** Connection from `@nats-io/transport-node` 3.5 or a later 3.x. */
   client?: INatsConnection;
   /** Header factory required for propagation on an injected NATS connection. */
   headersFactory?: () => INatsHeaders;
@@ -9100,12 +9106,11 @@ interface NatsMessagingOptions extends MessagingCommonOptions {
   /**
    * Subjects the broker may create the stream with when the stream is absent.
    * No default and no catch-all: NATS refuses `subjects: ['>']` without
-   * `no_ack`, and `no_ack` makes every JetStream publish reject unobserved
-   * Supplied and the stream is absent → the broker creates it
+   * `no_ack`, which suppresses publish acknowledgements. If supplied and the stream is absent, the broker creates it
    * with exactly these subjects. Absent and the stream is absent → startup
    * rejects with `JetStreamStreamError`, naming the stream and both remedies.
    * An existing stream is never touched either way. An RPC-capable stream must
-   * also cover `rr.req.<topic>` and `rr.inbox.>`; NATS refuses two
+   * also cover `rr.req.<topic>` and `rr.inbox.>`. NATS refuses two
    * streams with overlapping subjects, so one stream per account owns
    * `rr.inbox.>`.
    * @since 0.5.0
@@ -9628,7 +9633,7 @@ verdict this broker reaches on its own, so that one arm has no `cause`:
 
 | Error                       | Thrown when                                                                                                                                                      |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `JetStreamUnavailableError` | `connect()` finds no JetStream on the server — start it with the `-js` flag. The raw `503` the server answered is the `cause`.                                   |
+| `JetStreamUnavailableError` | `connect()` finds no JetStream on the server — start it with the `-js` flag — or the server does not allow this user to use it. The client error is the `cause`. |
 | `JetStreamStreamError`      | The stream is absent and `streamSubjects` was not supplied (the message names both remedies), or the server refused the stream read/create (`cause` carries it). |
 
 Three more name failures the real brokers impose and a permissive fake accepts. Each is thrown by
@@ -9954,8 +9959,8 @@ producer may have written the envelope.
 
 One exception to "never silently dropped" above: a `NatsBroker` given an injected connection and no
 `headersFactory` has nothing to build NATS headers with, so caller headers and the ordering key are
-dropped and reported once through the logger; the de-duplication id is still applied, as nats.js's
-native `msgID`.
+dropped and reported once through the logger; the de-duplication id is still applied, as the
+JetStream client's `msgID`.
 
 ---
 
@@ -9994,10 +9999,11 @@ Two cases drop the header rather than propagating, both by construction:
 
 <!-- version:history -->
 
-- **NATS with an injected `client`.** A `MsgHdrs` can only be built by the nats module's `headers()`
-  function, and an injected connection carries no module. Pass `NatsOptions.headersFactory` (for
-  example `() => nats.headers()`) alongside the client. Without it the broker publishes normally and
-  reports the dropped headers once through its logger.
+- **NATS with an injected `client`.** A `MsgHdrs` can only be built by `@nats-io/transport-node`'s
+  `headers()` function, and an injected connection carries no module. Pass
+  `NatsOptions.headersFactory` (for example the transport module's `headers` function) alongside the
+  client. Without it the broker publishes normally and reports the dropped headers once through its
+  logger.
 - **A Pub/Sub or Service Bus transport injected via `client` that predates this release.**
   `IPubSubTransport.publish` and `IServiceBusTransport.send` gained an optional third parameter
   (`attributes` / `applicationProperties`), and their delivered-message callbacks gained a matching

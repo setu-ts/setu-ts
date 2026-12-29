@@ -65,7 +65,7 @@ describe('NatsBroker schedule subjects per stream', () => {
     await brokers[0]!.publish('orders.created', 1, { delayMs: 1000 });
     await brokers[1]!.publish('billing.charged', 2, { delayMs: 1000 });
 
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     const created = jsm.calls
       .filter((c) => c.method === 'streams.add')
       .map((c) => c.args[0] as { name: string; subjects: string[] });
@@ -80,7 +80,7 @@ describe('NatsBroker schedule subjects per stream', () => {
       }),
     ]);
     const published = connection
-      .jetstream()
+      .fakeJetstream()
       .calls.filter((c) => c.method === 'publish')
       .map((c) => c.args[0] as string);
     expect(published[0]).toMatch(/^_setu_sched\.ORDERS\.orders\.created\./u);
@@ -111,7 +111,7 @@ describe('NatsBroker schedule subjects per stream', () => {
     expect((error as Error).message).toContain(
       'the stream "MESSAGING" scheduled delivery needs both the "_setu_sched.MESSAGING.>" subject',
     );
-    expect(connection.jetstream().calls.some((c) => c.method === 'publish')).toBe(false);
+    expect(connection.fakeJetstream().calls.some((c) => c.method === 'publish')).toBe(false);
     await broker.disconnect();
   });
 });

@@ -118,8 +118,8 @@ export async function fanOutPair(arm: FanOutArm): Promise<{
     ) as [RabbitMqBroker, RabbitMqBroker];
   } else if (arm === 'nats') {
     const client = new FakeNatsConnection();
-    const manager = await client.jetstreamManager();
-    const js = client.jetstream();
+    const manager = await client.fakeJetstreamManager();
+    const js = client.fakeJetstream();
     const get = js.consumers.get.bind(js.consumers);
     let seq = 0;
     const cancellations = new Map<string, Array<() => void>>();

@@ -1,3 +1,4 @@
+import { fakeNatsCore } from '../../fixtures/mock-nats-jetstream.ts';
 import { describe, expect, it } from 'vitest';
 import type { INatsConnection } from '../../../src/interfaces/index.ts';
 import { NatsBroker } from '../../../src/brokers/nats-broker.ts';
@@ -13,8 +14,7 @@ interface FakeNats {
 }
 
 /**
- * Minimal NATS facade satisfying `validateClient` (jetstream/jetstreamManager/
- * close) plus a configurable liveness surface and the client's `status()`, its
+ * Minimal NATS facade with configurable liveness and the client's `status()`, its
  * only report of connection changes.
  */
 function makeNats(
@@ -28,8 +28,9 @@ function makeNats(
   let wake: (() => void) | undefined;
   let stopped = false;
   const client: Record<string, unknown> = {
-    jetstream: () => ({}),
-    jetstreamManager: () =>
+    ...fakeNatsCore,
+    fakeJetstream: () => ({}),
+    fakeJetstreamManager: () =>
       Promise.resolve({
         streams: {
           info: () => Promise.resolve({}),
@@ -99,12 +100,14 @@ describe('NatsBroker health (M70c)', () => {
   });
 
   it('reports down when the connection reports closed', async () => {
+    let closed = false;
     const { client } = makeNats({
-      isClosed: () => true,
+      isClosed: () => closed,
       rtt: () => Promise.resolve(5),
     });
     const broker = makeBroker(client);
     await broker.connect();
+    closed = true;
     expect(broker.isReady()).toBe(true);
     expect(await broker.reachability()).toBe(false);
     expect(await broker.isHealthy()).toBe(false);

@@ -187,6 +187,30 @@ unit of work the `db.transaction(async (uow) => ...)` callback receives.
 The lock now calls `set(key, value, 'PX', ttl, 'NX')`; the flags were in the order
 `'NX', 'PX', ttl`.
 
+### Replace the `nats` package with the NATS 3.x packages
+
+**Who:** applications with `broker: 'nats'`.
+
+- Replace the package:
+
+```bash
+pnpm remove nats
+pnpm add @nats-io/transport-node @nats-io/jetstream
+```
+
+- In a workspace, do this in each member that uses NATS, and in the root if it lists `nats`.
+- If you pass your own `client`, open it with the new package, and take `headersFactory` from there
+  too:
+
+```typescript
+import { connect, headers } from '@nats-io/transport-node';
+
+const client = await connect({ servers: 'nats://localhost:4222' });
+MessagingPlugin({ broker: 'nats', client, headersFactory: headers });
+```
+
+- If you read NATS errors from `cause`, check `name`. The 2.x codes, such as `TIMEOUT`, are gone.
+
 ### Raise `amqplib` to 2.4.5 or a later 2.x
 
 **Who:** applications that use RabbitMQ with `@setu-ts/messaging-plugin` or `@setu-ts/queue-plugin`.

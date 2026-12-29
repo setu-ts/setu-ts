@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — cli** (PR pending) — When Deno runs `setu generate custom` or loads a `--config`
   module, relative imports need their file extension, as Deno requires
   ([upgrade step](docs/upgrading.md#write-full-import-paths-for-setu-generate-custom-on-deno)).
+- **BREAKING — messaging-plugin, cli** (#672) — The NATS broker uses `@nats-io/transport-node` and
+  `@nats-io/jetstream` (3.5 or a later 3.x) instead of `nats` 2.x, and refuses a 2.x connection you
+  pass in ([upgrade step](docs/upgrading.md#replace-the-nats-package-with-the-nats-3x-packages)).
 - **BREAKING — logger-plugin** (#671) — With `transport: 'pino'`, lines go through `console.log`, so
   an application whose output nobody reads any more exits when it stops. On Node, a slow reader can
   now miss the last lines at exit; an injected `pinoFactory` keeps its own output
@@ -885,6 +888,14 @@ All notable changes to this project are documented here. The format follows
   `setu.config.ts` writes it out in the one call that loads it. For anything else, such as
   `'.env.' + name` or plugins from another module, no secret goes to a file the application does not
   load.
+- **messaging-plugin** (#672) — A NATS connection attempt that gets no answer closes its socket, so
+  the process can exit.
+- **messaging-plugin** (#672) — A request on NATS, Pub/Sub or Kafka answers `503` instead of `500`
+  when its reply inbox does not open in time. The request was not sent.
+- **messaging-plugin** (#672) — A NATS message with very large headers is dead-lettered with fewer
+  headers.
+- **messaging-plugin** (#672) — An unreadable NATS `url` and a missing JetStream permission each get
+  an error that names the problem.
 - **messaging-plugin** (#671) — A stop ends a Redis Streams reply inbox at once and deletes its
   stream, whatever `blockSizeMs` is.
 - **messaging-plugin** (#671) — On NATS, Pub/Sub and Kafka a reply inbox has a limited time to open,

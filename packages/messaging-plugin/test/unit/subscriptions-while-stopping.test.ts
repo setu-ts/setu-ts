@@ -76,7 +76,8 @@ const ARMS: Record<string, (runtime: IRuntimeServices) => Arm> = {
   nats: (runtime) => {
     const server = new FakeJetStream(runtime, { subjects: ['>'] });
     const broker = new NatsBroker(runtime, new JsonSerializer(), {
-      client: server.client,
+      // The fake connects twice; a real connection does not once it is closed.
+      client: { ...server.client, isClosed: () => false },
       headersFactory: () => new FakeHeaders(),
     });
     return {

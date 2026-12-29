@@ -73,21 +73,18 @@ describe('toJetStreamConsumerName', () => {
   });
 
   it('is NOT injective for a queue that literally spells an escape (refused by the broker)', () => {
-    // The known collision §3.2 refuses rather than escaping `_` and renaming
-    // every deployed underscore queue.
     expect(toJetStreamConsumerName('orders.eu')).toBe(toJetStreamConsumerName('orders_2eeu'));
   });
 
   it('produces names the REAL nats client accepts (guarded real import)', async () => {
-    const { validateDurableName, minValidation } = await import('nats/lib/jetstream/jsutil.js');
+    const { validateStreamName } = await import('@nats-io/jetstream/internal');
 
     // The real validators REFUSE the raw corpus (positive control: the probe
     // can fail) and accept every encoded output.
     for (const raw of CORPUS) {
-      expect(() => validateDurableName(raw)).toThrow('cannot contain');
+      expect(() => validateStreamName(raw)).toThrow('cannot contain');
       const encoded = toJetStreamConsumerName(raw);
-      expect(() => validateDurableName(encoded)).not.toThrow();
-      expect(() => minValidation('name', encoded)).not.toThrow();
+      expect(() => validateStreamName(encoded)).not.toThrow();
     }
   });
 });

@@ -31,13 +31,14 @@ const natsUrl = process.env['NATS_URL'];
 
 describe('M119a REAL NATS delivery bounds', { skip: natsUrl === undefined }, () => {
   async function fixture() {
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const url = natsUrl!;
     const suffix = crypto.randomUUID().replaceAll('-', '');
     const scope = `m119a.${suffix}`;
     const streamName = `M119A_${suffix}`;
     const conn = await nats.connect({ servers: url });
-    const jsm = await conn.jetstreamManager();
+    const jsm = await jetstreamManager(conn);
     const apps: ReturnType<typeof createApplication>[] = [];
     const boot = async (publishTimeoutMs = 15000) => {
       const app = createApplication({
@@ -234,7 +235,7 @@ describe('M119a REAL NATS delivery bounds', { skip: natsUrl === undefined }, () 
     const name = `messaging-${crypto.randomUUID()}`;
     try {
       await f.jsm.streams.add({ name: f.streamName, subjects: [`${f.scope}.>`] });
-      const { AckPolicy } = await import('nats');
+      const { AckPolicy } = await import('@nats-io/jetstream');
       await f.jsm.consumers.add(f.streamName, {
         name,
         durable_name: name,
@@ -321,7 +322,8 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
   const url = toIpv4(natsUrl ?? '');
 
   it('boots an application, creates the stream from streamSubjects, and round-trips a publish', async () => {
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M90D_${suffix}`;
     const subjectScope = `m90d.${suffix}`;
@@ -344,7 +346,7 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     });
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     try {
       // THE regression guard: start() resolves. Pre-fix, this exact boot
       // died inside register() with "capturing all subjects requires no-ack
@@ -387,7 +389,8 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     // Pre-fix, js.publish was never awaited: the out-of-stream publish
     // RESOLVED and the server's 503 escaped as an unhandled rejection,
     // which fails this run (and terminates a Deno or Node process).
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M90D_ACK_${suffix}`;
     const subjectScope = `m90dack.${suffix}`;
@@ -408,7 +411,7 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
       ],
     });
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     try {
       await app.start();
       await broker!.publish(`${subjectScope}.orders`, { id: 1 });
@@ -428,14 +431,15 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
   });
 
   it('boots against a pre-existing stream without streamSubjects and leaves it untouched', async () => {
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M90D_PRE_${suffix}`;
     const subjectScope = `m90dpre.${suffix}`;
     const topic = `${subjectScope}.orders`;
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     // Provision out of band — the common working-server shape X28-2 records.
     await jsm.streams.add({ name: streamName, subjects: [`${subjectScope}.>`] });
 
@@ -481,11 +485,12 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     // durable consumer with an IDENTICAL configuration is idempotent and
     // rejects nothing, so the ordinary repeat-subscribe path never reaches
     // the "already exists" arm at all. A genuine configuration CONFLICT
-    // under the same name answers "consumer already exists" (err_code
+    // under the same name answers "consumer already exists" (code
     // 10148); since M101b that arm reads the consumer's recorded queue and
     // topic and refuses a mismatch by name (the collision case below)
     // rather than attaching to it. This pins the idempotent half.
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M90D_DUP_${suffix}`;
     const subjectScope = `m90ddup.${suffix}`;
@@ -493,7 +498,7 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     const queue = `m90d_dup_${suffix}`;
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     await jsm.streams.add({ name: streamName, subjects: [`${subjectScope}.>`] });
 
     let broker: IMessageBroker | undefined;
@@ -529,7 +534,8 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     // client refused as a consumer name before the wire, so `request()` had
     // never worked against a real server. The stream must cover the RPC
     // subjects too: `rr.req.<topic>` and `rr.inbox.>`.
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M101B_RPC_${suffix}`;
     const scope = `m101b.${suffix}`;
@@ -554,7 +560,7 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     });
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     try {
       await app.start();
 
@@ -603,14 +609,15 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
   it("refuses a queue that encodes onto another instance's consumer (M101b, V8-6)", async () => {
     // `orders_2eeu` is a legal queue that encodes exactly like `orders.eu`.
     // Two independent instances must not split one consumer's deliveries.
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M101B_COL_${suffix}`;
     const scope = `m101bcol.${suffix}`;
     const topic = `${scope}.orders`;
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     await jsm.streams.add({ name: streamName, subjects: [`${scope}.>`] });
 
     let first: IMessageBroker | undefined;
@@ -669,7 +676,8 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
   });
 
   it('stores ONE copy for a repeated deduplicationId (M106 §3.3, §10 obligation 9)', async () => {
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M106_DEDUP_${suffix}`;
     const scope = `m106dedup.${suffix}`;
@@ -687,7 +695,7 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     });
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     try {
       await app.start();
       await broker!.publish(topic, { id: 1 }, { deduplicationId: 'dedup-1' });
@@ -706,7 +714,8 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
   });
 
   it('refuses a caller Nats-Rollup header before the server ever sees it (M106 §3.4, §10 obligation 9)', async () => {
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M106_ROLLUP_${suffix}`;
     const scope = `m106rollup.${suffix}`;
@@ -724,7 +733,7 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     });
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     try {
       await app.start();
       await expect(
@@ -743,7 +752,8 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
   });
 
   it('round-trips a permitted caller header byte for byte (M106 §10 obligation 9)', async () => {
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M106_HDR_${suffix}`;
     const scope = `m106hdr.${suffix}`;
@@ -761,7 +771,7 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     });
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     const seen: MessageMetadata[] = [];
     try {
       await app.start();
@@ -787,7 +797,8 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     // NATS, and this is what a scaffolded workspace's shared MESSAGING stream
     // owns.
     const subjects = ['app.>', 'rr.req.app.>', 'rr.inbox.>'] as const;
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
+    const { jetstreamManager } = await import('@nats-io/jetstream');
     const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 10);
     const streamName = `M113H_NATS_${suffix}`;
 
@@ -803,7 +814,7 @@ describe('REAL NATS JetStream (guarded on NATS_URL)', { skip: natsUrl === undefi
     });
 
     const jsmConn = await nats.connect({ servers: url });
-    const jsm = await jsmConn.jetstreamManager();
+    const jsm = await jetstreamManager(jsmConn);
     try {
       // Only one stream per account may own `rr.inbox.>`, so a leftover MESSAGING
       // stream from a booted scaffold (including this milestone's own

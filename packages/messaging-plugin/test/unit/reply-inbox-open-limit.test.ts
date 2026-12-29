@@ -3,6 +3,7 @@
  * and Kafka, the stop that no longer waits for kafkajs's group admins, and the
  * brokers that deliberately set no open limit. Every timer is hand-driven.
  */
+import { httpStatusHintOf } from '@setu-ts/common';
 import { describe, expect, it, vi } from 'vitest';
 import {
   FakeKafkaAdmin,
@@ -88,11 +89,7 @@ async function startNats(clock: ReturnType<typeof clockRuntime>): Promise<Arm> {
     headersFactory: () => new FakeHeaders(),
   });
   await broker.connect();
-  const jsm = (await server.client.jetstreamManager()) as {
-    readonly consumers: {
-      readonly add: (stream: string, config: { name: string }) => Promise<unknown>;
-    };
-  };
+  const jsm = await server.client.fakeJetstreamManager();
   const realAdd = jsm.consumers.add.bind(jsm);
   const gate = Promise.withResolvers<{ name: string }>();
   let opens = 0;
@@ -204,6 +201,11 @@ describe('a reply inbox whose open never settles', () => {
         const error = (await refused) as Error;
         expect(error).toBeInstanceOf(ReplyInboxUnavailableError);
         expect(error.message).toBe(refusal);
+        expect(httpStatusHintOf(error)).toEqual({
+          status: 503,
+          title: 'Service Unavailable',
+          detail: 'The reply inbox did not open in time; the request was not sent.',
+        });
         // The next request opens a new inbox.
         const fresh = broker
           .request('price', {}, { timeoutMs: 10 * limit })
@@ -233,6 +235,22 @@ describe('a reply inbox whose open never settles', () => {
       }
     },
   );
+});
+
+it('carries no status hint when Service Bus refuses the subscription', async () => {
+  const clock = clockRuntime();
+  const { transport } = serviceBusTransport();
+  vi.mocked(transport.createSubscription).mockRejectedValueOnce(new Error('Manage required'));
+  const broker = new ServiceBusBroker(clock.runtime, new JsonSerializer(), { client: transport });
+  await broker.connect();
+  try {
+    const error = await broker.request('price', {}).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(ReplyInboxUnavailableError);
+    expect(httpStatusHintOf(error)).toBeUndefined();
+    expect(transport.send).not.toHaveBeenCalled();
+  } finally {
+    await clock.finish(broker.disconnect());
+  }
 });
 
 describe('the open limit a Kafka broker gives its reply inbox', () => {

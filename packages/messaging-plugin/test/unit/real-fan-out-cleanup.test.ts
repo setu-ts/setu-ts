@@ -1,9 +1,10 @@
+import '../fixtures/mock-nats-jetstream.ts';
 import { describe, expect, it, vi } from 'vitest';
 import { realFanOutPair } from '../fixtures/real-fan-out.ts';
 
 const mocks = vi.hoisted(() => ({ rabbitConnect: vi.fn(), natsConnect: vi.fn() }));
 vi.mock('amqplib', () => ({ connect: mocks.rabbitConnect }));
-vi.mock('nats', () => ({ connect: mocks.natsConnect }));
+vi.mock('@nats-io/transport-node', () => ({ connect: mocks.natsConnect }));
 
 describe('Real fan-out fixture setup cleanup', () => {
   it('closes RabbitMQ admin when channel creation fails', async () => {
@@ -30,7 +31,10 @@ describe('Real fan-out fixture setup cleanup', () => {
   it('closes NATS admin when manager setup fails', async () => {
     const cause = new Error('manager');
     const close = vi.fn(() => Promise.resolve());
-    mocks.natsConnect.mockResolvedValue({ jetstreamManager: () => Promise.reject(cause), close });
+    mocks.natsConnect.mockResolvedValue({
+      fakeJetstreamManager: () => Promise.reject(cause),
+      close,
+    });
     await expect(realFanOutPair('nats')).rejects.toBe(cause);
     expect(close).toHaveBeenCalledOnce();
   });

@@ -91,14 +91,13 @@ const ARMS: Record<string, (runtime: IRuntimeServices) => Promise<Arm>> = {
   },
   nats: async (runtime) => {
     const server = new FakeJetStream(runtime, { subjects: ['t', '_setu_dead.MESSAGING.>'] });
-    const { client } = server;
-    const { consumers } = (await client.jetstreamManager()) as {
-      consumers: { add(stream: string, config: object): Promise<object> };
-    };
+    const base = server.client;
+    const { consumers } = await base.fakeJetstreamManager();
     let open = 0;
-    const get = client.jetstream.bind(client);
-    vi.spyOn(client, 'jetstream').mockImplementation(() => {
-      const js = get() as { consumers: { get(stream: string, name: string): Promise<object> } };
+    const fakeJetstream = () => {
+      const js = base.fakeJetstream() as {
+        consumers: { get(stream: string, name: string): Promise<object> };
+      };
       const find = js.consumers.get;
       js.consumers.get = async (stream, name) => {
         const consumer = (await find(stream, name)) as {
@@ -117,7 +116,8 @@ const ARMS: Record<string, (runtime: IRuntimeServices) => Promise<Arm>> = {
         };
       };
       return js;
-    });
+    };
+    const client = { ...base, fakeJetstream };
     return {
       broker: new NatsBroker(runtime, new JsonSerializer(), {
         client,

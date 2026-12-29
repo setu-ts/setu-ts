@@ -46,16 +46,23 @@
   "peerDependencies": {
     "@azure/service-bus": "^7",
     "@google-cloud/pubsub": "^6",
+    "@nats-io/jetstream": "^3.5.0",
+    "@nats-io/transport-node": "^3.5.0",
     "amqplib": "^2.4.5",
     "ioredis": "5.x",
-    "kafkajs": "2.x",
-    "nats": "2.x"
+    "kafkajs": "2.x"
   },
   "peerDependenciesMeta": {
     "@azure/service-bus": {
       "optional": true
     },
     "@google-cloud/pubsub": {
+      "optional": true
+    },
+    "@nats-io/jetstream": {
+      "optional": true
+    },
+    "@nats-io/transport-node": {
       "optional": true
     },
     "amqplib": {
@@ -66,9 +73,6 @@
     },
     "kafkajs": {
       "optional": true
-    },
-    "nats": {
-      "optional": true
     }
   },
   "devDependencies": {
@@ -76,6 +80,8 @@
     "@azure/cosmos": "^4",
     "@azure/service-bus": "^7",
     "@google-cloud/pubsub": "^6",
+    "@nats-io/jetstream": "^3.5.0",
+    "@nats-io/transport-node": "^3.5.0",
     "@opentelemetry/api": "~1.10.0",
     "@opentelemetry/resources": "^3.1.2",
     "@opentelemetry/sdk-trace": "^3.1.2",
@@ -93,7 +99,6 @@
     "ioredis": "5.x",
     "kafkajs": "2.x",
     "mongodb": "^7.8.0",
-    "nats": "2.x",
     "redis": "6.x",
     "typescript": "6.0.3",
     "vitest": "5.0.3"

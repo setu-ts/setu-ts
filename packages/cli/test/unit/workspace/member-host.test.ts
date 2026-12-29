@@ -280,7 +280,8 @@ describe('withWorkspaceMember — the transport module', () => {
       ioredis: expect.any(String),
     });
     expect(memberOf('microservice', 'nats').member.extraDependencies).toMatchObject({
-      nats: expect.any(String),
+      '@nats-io/transport-node': expect.any(String),
+      '@nats-io/jetstream': expect.any(String),
     });
     const base = hostOf('microservice').extraDependencies;
     expect(memberOf('microservice', 'memory').member.extraDependencies).toEqual(base);

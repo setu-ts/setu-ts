@@ -1,5 +1,5 @@
 /**
- * An in-memory JetStream server behind the shape of nats 2.29's connection, for
+ * An in-memory JetStream server behind a fake NATS connection, for
  * tests about what happens to a message after its handler failed.
  *
  * It captures only the subjects its stream lists, filters with wildcards,
@@ -11,9 +11,11 @@
 import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import type { NatsDelivery } from '../../src/brokers/nats-delivery.ts';
 import { subjectCovers } from '../../src/brokers/nats-subjects.ts';
-import type { INatsConnection, INatsHeaders } from '../../src/interfaces/index.ts';
+import type { INatsHeaders } from '../../src/interfaces/index.ts';
+import { fakeNatsCore } from './mock-nats-jetstream.ts';
+import { natsErrors } from './nats-errors.ts';
 
-/** nats 2.29's `MsgHdrs`, as far as the broker uses it. */
+/** The client's `MsgHdrs`, as far as the broker uses it. */
 export class FakeHeaders implements INatsHeaders {
   readonly #values = new Map<string, string>();
   set(name: string, value: string): void {
@@ -25,6 +27,20 @@ export class FakeHeaders implements INatsHeaders {
   keys(): Iterable<string> {
     return this.#values.keys();
   }
+}
+
+/** Reports whether two valid filters can select the same subject. */
+function filtersOverlap(left: string, right: string): boolean {
+  const leftTokens = left.split('.');
+  const rightTokens = right.split('.');
+  const shorterLength = Math.min(leftTokens.length, rightTokens.length);
+  for (let index = 0; index < shorterLength; index++) {
+    const a = leftTokens[index];
+    const b = rightTokens[index];
+    if (a === '>' || b === '>') return true;
+    if (a !== b && a !== '*' && b !== '*') return false;
+  }
+  return leftTokens.length === rightTokens.length;
 }
 
 /** One stored message. */
@@ -96,7 +112,7 @@ class ServerConsumer {
     let wait = later(this.ackWaitMs);
     let settled = false;
     const answer = (kind: string, delay?: number): boolean => {
-      if (this.refuses) throw new Error('CONNECTION_CLOSED');
+      if (this.refuses) throw natsErrors.closed();
       if (settled) return false;
       this.settlements.push(
         delay === undefined ? [kind, this.#clock.now()] : [kind, this.#clock.now(), delay],
@@ -197,6 +213,8 @@ export class FakeJetStream {
   maxPayload = Number.POSITIVE_INFINITY;
   /** The stream's `max_msg_size`, counted the same way. */
   maxMessageSize = Number.POSITIVE_INFINITY;
+  /** The server's limit for the headers alone. */
+  maxHeaderSize = Number.POSITIVE_INFINITY;
   /** Makes the client refuse to read the headers of a delivery, as for a name with a space. */
   unreadableHeaders = false;
   /** Subjects whose publish never finds a stream. */
@@ -227,21 +245,17 @@ export class FakeJetStream {
     );
   }
 
-  /** The size check of nats 2.29 and its server. */
+  /** The payload and stream size limits. */
   #sizeError(data: Uint8Array, headers: Record<string, string>): Error | undefined {
     const block = Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`);
     // Without a header the client writes no block at all.
     const text = block.length === 0 ? '' : `NATS/1.0\r\n${block.join('')}\r\n`;
-    const size = data.length + new TextEncoder().encode(text).length;
-    if (size > this.maxPayload) {
-      return Object.assign(new Error('MAX_PAYLOAD_EXCEEDED'), { code: 'MAX_PAYLOAD_EXCEEDED' });
-    }
-    if (size <= this.maxMessageSize) return undefined;
-    const description = 'message size exceeds maximum allowed';
-    return Object.assign(new Error(description), {
-      code: '400',
-      api_error: { code: 400, err_code: 10054, description },
-    });
+    const headerSize = new TextEncoder().encode(text).length;
+    const size = data.length + headerSize;
+    if (size > this.maxPayload) return natsErrors.maxPayload();
+    if (size > this.maxMessageSize) return natsErrors.maxMessageSize();
+    if (headerSize > this.maxHeaderSize) return natsErrors.maxHeaderSize();
+    return undefined;
   }
 
   /** Stores a message as another client would. */
@@ -277,7 +291,7 @@ export class FakeJetStream {
     streams: {
       info: (): Promise<object> =>
         this.config === undefined
-          ? Promise.reject(new Error('stream not found'))
+          ? Promise.reject(natsErrors.streamNotFound())
           : Promise.resolve({ config: this.config }),
       add: (config: NonNullable<FakeJetStream['config']>): Promise<object> => {
         this.config = config;
@@ -287,7 +301,7 @@ export class FakeJetStream {
         if (this.lookupError !== null) return Promise.reject(this.lookupError);
         return this.#captures(subject)
           ? Promise.resolve('MESSAGING')
-          : Promise.reject(new Error('no stream matches subject'));
+          : Promise.reject(natsErrors.streamNotFound('no stream matches subject'));
       },
     },
     consumers: {
@@ -297,18 +311,16 @@ export class FakeJetStream {
           if (JSON.stringify(existing.config) === JSON.stringify(config)) {
             return Promise.resolve({ config });
           }
-          return Promise.reject(
-            Object.assign(new Error('consumer already exists'), {
-              api_error: { err_code: 10148 },
-            }),
-          );
+          return Promise.reject(natsErrors.consumerExists());
         }
-        if (this.config?.retention === 'workqueue' && config.deliver_policy !== 'all') {
-          return Promise.reject(
-            Object.assign(new Error('consumer must be deliver all on workqueue stream'), {
-              api_error: { err_code: 10101 },
-            }),
-          );
+        if (this.config?.retention === 'workqueue') {
+          if (config.deliver_policy !== 'all')
+            return Promise.reject(natsErrors.workQueueRequiresAll());
+          for (const consumer of this.consumers.values()) {
+            if (filtersOverlap(consumer.config.filter_subject, config.filter_subject)) {
+              return Promise.reject(natsErrors.workQueueOverlap());
+            }
+          }
         }
         this.addConsumer(config);
         return Promise.resolve({ config: { ack_wait: 30e9, ...config } });
@@ -335,10 +347,11 @@ export class FakeJetStream {
   }
 
   /** The connection to pass as the broker's `client`. */
-  get client(): INatsConnection {
+  get client() {
     return {
-      jetstreamManager: () => Promise.resolve(this.#manager),
-      jetstream: () => ({
+      ...fakeNatsCore,
+      fakeJetstreamManager: () => Promise.resolve(this.#manager),
+      fakeJetstream: () => ({
         publish: (
           subject: string,
           data: Uint8Array,
@@ -346,7 +359,7 @@ export class FakeJetStream {
         ): Promise<object> => {
           if (this.publishError !== null) return Promise.reject(this.publishError);
           if (!this.#captures(subject)) {
-            return Promise.reject(Object.assign(new Error('503'), { code: '503' }));
+            return Promise.reject(natsErrors.notEnabled(subject));
           }
           const headers = Object.fromEntries(
             [...(options.headers?.keys() ?? [])].map((name) => [name, options.headers!.get(name)!]),

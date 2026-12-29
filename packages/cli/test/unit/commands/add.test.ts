@@ -1905,10 +1905,13 @@ export function createApp(_env?: unknown, devtool?: { plugins?: readonly IPlugin
           for (const plugin of ['messaging', 'queue'])
             expect(await h.run([plugin, '--dir', dir]), h.err.join('\n')).toBe(0);
           const config = h.read(`${dir}/setu.config.ts`);
-          const client = transport === 'redis' ? 'ioredis' : 'nats';
+          const clients =
+            transport === 'redis' ? ['ioredis'] : ['@nats-io/transport-node', '@nats-io/jetstream'];
           const manifest = h.read(`${dir}/${runtime === 'deno' ? 'deno.json' : 'package.json'}`);
-          expect(manifest).toContain(client);
-          if (runtime === 'node') expect(h.read('/app/ws/package.json')).toContain(client);
+          for (const client of clients) {
+            expect(manifest).toContain(client);
+            if (runtime === 'node') expect(h.read('/app/ws/package.json')).toContain(client);
+          }
           // M138: the options live in the member's CLI-owned transport module, so the
           // config calls it whatever the broker and the module carries the broker.
           const module = h.read(`${dir}/src/transport/index.ts`);
