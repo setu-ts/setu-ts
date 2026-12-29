@@ -30,16 +30,16 @@ only when **every** indicator is `up`; `/health` is `503` only when any is `down
 
 <!-- version:history -->
 
-The in-scope packages (`messaging`, `storage`, `mail`, `queue`, `service-discovery`) are
-`live-state`: each reports both signals — `isReady()` (lifecycle) and `isHealthy()` (reachability) —
-and the indicator maps them (see the per-package READMEs for the status tables). The audit's sixth,
-`realtime-backplane`, is `justified-literal` since 0.10.0, with `auth`, `feature-flags`,
-`worker-pool` and the no-file-system `static-files` arm: each reports `up` and carries its condition
-in `data`, because `/ready` withdraws a replica on anything but `up` and none of those conditions
-stops the replica serving. 0.5.0 added `cache` and `database`; the `audit`, `notification` and
-`worker-pool` rows followed, closing the last three defects this audit recorded, so no
-`ctx.health.register` site outside the defensible in-process set is `configuration-literal` any
-more.
+The packages this audit first covered (`messaging`, `storage`, `mail`, `queue`, `service-discovery`)
+are `live-state`: each reports both signals — `isReady()` (lifecycle) and `isHealthy()`
+(reachability) — and the indicator maps them (see the per-package READMEs for the status tables).
+The sixth package, `realtime-backplane`, is `justified-literal` since 0.10.0, with `auth`,
+`feature-flags`, `worker-pool` and the no-file-system `static-files` arm: each reports `up` and
+carries its condition in `data`, because `/ready` withdraws a replica on anything but `up` and none
+of those conditions stops the replica serving. 0.5.0 added `cache` and `database`; the `audit`,
+`notification` and `worker-pool` rows followed, closing the last three defects this audit recorded,
+so no `ctx.health.register` site outside the defensible in-process set is `configuration-literal`
+any more.
 
 ## The register
 
@@ -102,4 +102,4 @@ found:
 The remaining `configuration-literal` rows (7, 8, 19–25) are **defensible**: the plugin has no
 external backend — the status says "this in-process capability is registered", and the live `data`
 carries the useful part. They are recorded here so a future milestone can decide whether to
-reclassify them, but they are not defects in that sense (no backend is being hidden).
+reclassify them, but they are not defects, because no backend is being hidden.

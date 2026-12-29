@@ -57,14 +57,14 @@ it, never a substitute for it.
 
 ## Assets
 
-| Asset                        | Property protected         | Why it matters                                                                                                                    |
-| ---------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Session key                  | Confidentiality, integrity | Holding it is holding the connection's authority, in both directions: it signs requests AND responses.                            |
-| Session ID                   | Availability only          | Not an authenticator. It routes a request into the verify lane, so an attacker holding it can compete for that lane (see R3).     |
-| Diagnostic data              | Confidentiality            | Minimized by the diagnostics design and the inspector letters, but still application topology, labels, timings and failure codes. |
-| Instance identity            | Integrity                  | Binds a session to one process, so a key-holding peer cannot pass one application's data off as another's.                        |
-| Parent application           | Availability               | The connector shares the process. Nothing on the diagnostics port may stop, slow or reroute the application's own traffic.        |
-| Paired client's availability | Availability               | An unpaired flood must not lock the developer out of the session they launched.                                                   |
+| Asset                        | Property protected         | Why it matters                                                                                                                          |
+| ---------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Session key                  | Confidentiality, integrity | Holding it is holding the connection's authority, in both directions: it signs requests AND responses.                                  |
+| Session ID                   | Availability only          | Not an authenticator. It routes a request into the verify lane, so an attacker holding it can compete for that lane (see R3).           |
+| Diagnostic data              | Confidentiality            | Minimized by the diagnostics design and each inspector's own design, but still application topology, labels, timings and failure codes. |
+| Instance identity            | Integrity                  | Binds a session to one process, so a key-holding peer cannot pass one application's data off as another's.                              |
+| Parent application           | Availability               | The connector shares the process. Nothing on the diagnostics port may stop, slow or reroute the application's own traffic.              |
+| Paired client's availability | Availability               | An unpaired flood must not lock the developer out of the session they launched.                                                         |
 
 ## Attackers
 

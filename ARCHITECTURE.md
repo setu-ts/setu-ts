@@ -1434,7 +1434,7 @@ single topic and reuses the same inject-or-lazy `@aws-sdk/client-sns` SDK seam a
 | **Dependencies**     | `common`, `kernel`                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | **Public API**       | `AuthPlugin()`; `IAuthService`; `IJwtService`; `IAuthorizationService`; `authMiddleware()`; `PasswordHasher`; guards `requireAuth()`, `requireRole()`, `requirePermission()`, `requireAnyRole()`, `requireAllPermissions()`, `publicRoute()`                                                                                                                                                                                                                        |
 | **Extension Points** | Custom `IAuthStrategy` strategies; RBAC role/permission models; app-supplied `apiKey.validate` / `local.verify`                                                                                                                                                                                                                                                                                                                                                     |
-| **Rules**            | Zero npm deps — JWT (HS256/RS256) and PBKDF2-SHA256 via Web Crypto (`runtime.subtle`/`runtime.randomBytes`); no JWT library. `authentication`, `authorization-diagnostics` and `authorization-policies` always register; `jwt` only when `jwt` is supplied, `authorization` only when `rbac` is supplied, `auth-session` only when `signIn` is supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403. Refresh tokens (`RefreshTokenService`) + rate limiting (`rateLimitMiddleware`) shipped in 0.1.0-alpha.4 as standalone additions — no new tokens |
+| **Rules**            | Zero npm deps — JWT (HS256/RS256) and PBKDF2-SHA256 via Web Crypto (`runtime.subtle`/`runtime.randomBytes`); no JWT library. `authentication`, `authorization-diagnostics` and `authorization-policies` always register; `jwt` only when `jwt` is supplied, `authorization` only when `rbac` is supplied, `auth-session` only when `signIn` is supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403. Refresh tokens (`RefreshTokenService`) + rate limiting (`rateLimitMiddleware`) shipped in 0.1.0-alpha.1 as standalone additions — no new tokens |
 
 #### @setu-ts/http-security-plugin
 
@@ -2524,7 +2524,7 @@ Authentication is handled by the `AuthPlugin`, which provides:
   0.14.0), in a format no JWT verifier parses, behind password reset and email verification
   (`IAccountFlows`).
 - **Refresh Token** — Issue new access tokens via the app-instantiated `RefreshTokenService`
-  (**shipped in 0.1.0-alpha.4**) — a service with rotation + revocation over a pluggable store, not
+  (**shipped in 0.1.0-alpha.1**) — a service with rotation + revocation over a pluggable store, not
   an `IAuthStrategy` (a refresh token arrives in the request body, not as a passive header).
 
 Authentication middleware extracts credentials and populates `ctx.request.user`.
@@ -2934,7 +2934,7 @@ captures a reader over its OWN service's size getters at registration and calls 
 authenticated read. Nothing resolves the capability on a read, so a replacement provider is never
 invoked, and `close` releases the reader.
 
-Outbound HTTP observations are the one letter whose producer is not a plugin: the SDK is a
+Outbound HTTP observations are the only ones whose producer is not a plugin: the SDK is a
 browser-portable library whose only `common` imports are types. `createObservedFetch` therefore
 returns a fetch wrapper together with a small registration plugin that puts the helper's frozen,
 snapshot-only source under the multi token `CAPABILITIES.OUTBOUND_HTTP_DIAGNOSTICS` (written in the

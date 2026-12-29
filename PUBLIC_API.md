@@ -2653,10 +2653,10 @@ rather than publishing the answer the probe had cached a moment earlier. That ga
 2-second bound, built on `createCachedProbe` — and an adapter whose readiness performs I/O cannot
 hang `/health` past the bound. Repeated polls cost at most one readiness read per TTL; gating on
 `isHealthy()` instead read the adapter on the one path deliberately outside that bound, and cost two
-reads per poll. The consequence is the ordinary TTL trade-off, and it is the same one every other
-indicator makes: closing the database reads `down` on the very next poll, while an adapter that
-loses readiness on its own — a pool that ends itself — is served from the cache for up to the TTL
-before the indicator reports it.
+reads per poll. The consequence is the ordinary TTL trade-off, and it is the same one the `cache`
+and `secrets` indicators make: closing the database reads `down` on the very next poll, while an
+adapter that loses readiness on its own — a pool that ends itself — is served from the cache for up
+to the TTL before the indicator reports it.
 
 Drizzle publishes a `DatabasePoolCapacity` snapshot (`{ total, idle, waiting }`) under
 `data.capacity` from an explicit `DrizzleAdapterOptions.poolStats` callback, or by default from
@@ -4739,7 +4739,7 @@ refusal is legible.
 >
 > <!-- version:history -->
 >
-> **Phasing:** **refresh tokens** and **rate limiting** shipped in 0.1.0-alpha.4 as standalone
+> **Phasing:** **refresh tokens** and **rate limiting** shipped in 0.1.0-alpha.1 as standalone
 > additions — `RefreshTokenService` (app-instantiated; NOT an `IAuthStrategy`, since a refresh token
 > arrives in the request body, not as a passive header credential) and `rateLimitMiddleware` (a
 > decoupled middleware factory with no capability token). Neither is an `AuthPlugin` option.
@@ -18341,8 +18341,8 @@ Contract notes:
 - `IResponse.snapshot()` returns a **discriminated union** keyed on `streaming`: when `false`,
   `body` is `Uint8Array | string | null` (buffered); when `true`, `body` is
   `ReadableStream<Uint8Array>` (live stream). This allows middleware to safely inspect the response
-  without draining a live stream — middleware that reads the body must check `streaming` first.
-  Widened from the flat shape added in 0.1.0-alpha.1 to a discriminated union in 0.1.0-alpha.1.
+  without draining a live stream — middleware that reads the body must check `streaming` first. A
+  discriminated union since 0.1.0-alpha.1.
 - A body written at a **null-body status** (`204`, `205`, `304`) is **dropped** when the response is
   mapped to a web `Response`, and a stream body is `cancel()`led so its source is released. The
   `Response` constructor rejects a body at these statuses, and the mapping runs in the HTTP adapter
@@ -18753,9 +18753,9 @@ the supported versions under the Problem Details formatter.
 <!-- version:history -->
 
 The plugin kernel: resolves plugin dependencies, builds the middleware pipeline and router,
-validates environment variables, and dispatches requests. Implemented in 0.1.0-alpha.1; route
-matching was delegated to Hono in 0.1.0-alpha.1 (behind the unchanged `IRouterApi` contract). This
-section is the authoritative export list (AI_GUIDELINES §10.5). All exports carry full JSDoc.
+validates environment variables, and dispatches requests. Implemented in 0.1.0-alpha.1, with route
+matching delegated to Hono (behind the unchanged `IRouterApi` contract). This section is the
+authoritative export list (AI_GUIDELINES §10.5). All exports carry full JSDoc.
 
 <!-- version:history -->
 
@@ -18870,8 +18870,8 @@ Contract notes:
 RuntimePlugin and runtime adapters providing `IRuntimeServices` for Node.js, Deno, Bun, and
 Cloudflare Workers.
 
-> **The new `IHttpAdapter` contract (`setHandler`/`fetch`/`listen`/`close`) replaced the old HTTP
-> server adapters** and added the Cloudflare Workers adapter.
+> All four HTTP adapters, Cloudflare Workers included, implement `IHttpAdapter`
+> (`setHandler`/`fetch`/`listen`/`close`).
 
 > <!-- version:history -->
 >
@@ -19050,12 +19050,12 @@ Contract notes:
   (`Deno.env.toObject()`, the per-invocation Workers bindings object), and a live pass-through of
   `process.env` on Node and Bun. The only write the framework makes is at startup: a declared
   `EnvVarSpec.default` for an absent variable (0.14.0).
-- **The `IHttpAdapter` contract replaced the per-runtime HTTP server adapters.** The contract now
-  exposes the web-standard `fetch` entry: `setHandler` installs the framework handler, `fetch` is
-  the universal entry point callable without `listen` (Cloudflare Workers), `listen` binds a real
-  TCP socket, and `close` tears it down. Adapters (`NodeHttpAdapter`, `DenoHttpAdapter`,
-  `BunHttpAdapter`, `CloudflareWorkersHttpAdapter`) are registered under `CAPABILITIES.HTTP_ADAPTER`
-  via `RuntimePlugin`.
+- **Every HTTP adapter implements the `IHttpAdapter` contract.** It exposes the web-standard `fetch`
+  entry: `setHandler` installs the framework handler, `fetch` is the universal entry point callable
+  without `listen` (Cloudflare Workers), `listen` binds a real TCP socket, and `close` tears it
+  down. Adapters (`NodeHttpAdapter`, `DenoHttpAdapter`, `BunHttpAdapter`,
+  `CloudflareWorkersHttpAdapter`) are registered under `CAPABILITIES.HTTP_ADAPTER` via
+  `RuntimePlugin`.
 - **The WebSocket plugin added a fifth, OPTIONAL member: `setUpgradeRouter?(router, options?)`.**
   Since 0.15.0 `options.maxMessageBytes` is the largest inbound message (`0` for unlimited), which
   the Bun adapter gives to `Bun.serve` at `listen` (16 MiB when absent); the other adapters ignore
@@ -20848,8 +20848,8 @@ metadata values are ASCII by spec.
   URL, headers, buffered body), because the framework mapping has already consumed the original
   body. Cloning every request before mapping would tax the whole application to serve the gRPC
   minority. Trailers do not survive the round trip — when the plugin shipped, native gRPC-binary
-  trailers then worked on no runtime this plugin ran on, so no working path regressed (native gRPC
-  over HTTP/2 arrived in 0.13.0).
+  trailers worked on no runtime this plugin ran on, so no working path regressed (native gRPC over
+  HTTP/2 arrived in 0.13.0).
 - **`inject()` CAN exercise RPC.** Since 0.1.0-alpha.9 the kernel dispatches gRPC from its terminal
   handler, and `inject()` attaches the undisturbed web `Request` as `IRequest.raw` before running
   the pipeline, so an injected request reaches RPC dispatch exactly as a socket request does — the
