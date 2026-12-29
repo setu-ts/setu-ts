@@ -143,13 +143,13 @@ inside a workspace. Replace the link with the directory it points at, then run s
 ```
 
 - The logical path is used only to refuse; it never authorizes a write.
-- The same refusal covers `add`, `generate`, `sync`, `client`, `build` and `devtool enable`: each
-  exits 1, writing nothing. `setu check` at the workspace root reports a linked member the same way,
-  exits 1, and goes on checking the others. Run inside a member, the check walks both the shell's
-  logical working directory and the physical `--dir` target, so `..` cannot escape the logical
-  workspace and reach a linked member elsewhere. A link in an ancestor above the workspace moves
-  both paths alike and is not refused. When the shell exports no logical `PWD` and the command runs
-  inside the link's target, that case is not detected.
+- The same refusal covers `add`, `generate`, `sync`, `client`, `types`, `build` and
+  `devtool enable`: each exits 1, writing nothing. `setu check` at the workspace root reports a
+  linked member the same way, exits 1, and goes on checking the others. Run inside a member, the
+  check walks both the shell's logical working directory and the physical `--dir` target, so `..`
+  cannot escape the logical workspace and reach a linked member elsewhere. A link in an ancestor
+  above the workspace moves both paths alike and is not refused. When the shell exports no logical
+  `PWD` and the command runs inside the link's target, that case is not detected.
 
 ### Where cards come from
 

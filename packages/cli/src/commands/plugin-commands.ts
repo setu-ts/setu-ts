@@ -40,6 +40,7 @@ import {
 import { escapeName } from '../utils/names.ts';
 import {
   type AppLoader,
+  type AppLoadPurpose,
   configModuleExists,
   configModulePath,
   denoInstallRefusal,
@@ -125,7 +126,7 @@ export async function withStartedApp<T>(
   deps: PluginCommandDependencies,
   dir: string,
   config: string | undefined,
-  purpose: 'plugin commands' | 'client',
+  purpose: AppLoadPurpose,
   use: (app: IApplication) => Promise<T> | T,
 ): Promise<T> {
   throwIfInterrupted(deps.interrupt);

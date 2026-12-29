@@ -11,6 +11,8 @@
  */
 import { RouteRegistrationError, optionChecks } from '@setu-ts/common';
 import type {
+  KnownRouteName,
+  UrlArguments,
   HttpMethod,
   IRouterApi,
   MiddlewareFunction,
@@ -32,6 +34,9 @@ import { buildRouteUrl } from './route-urls.ts';
 import { isVersionId, joinVersionPath, versionSelectorOf } from './versioning.ts';
 import type { ResolvedVersioning } from './versioning.ts';
 import type { ResponseShaper } from '../context/response.ts';
+
+/** A route whose handler reads some pattern's parameters; the pattern is checked at the call. */
+type AnyRoute = RouteHandler<never> | RouteDefinition<never>;
 
 export interface RouteEntry {
   pattern: string;
@@ -517,18 +522,16 @@ export class Router implements IRouterApi {
     this.#responseSchemaInstaller = installer;
   }
 
-  #registerMethod(
-    method: HttpMethod,
-    path: string,
-    route: RouteHandler | RouteDefinition,
-    group?: string,
-  ): void {
+  #registerMethod(method: HttpMethod, path: string, route: AnyRoute, group?: string): void {
     const checks = routeChecks(method, path);
     // Outside a group the path is the whole pattern, so it cannot be empty;
     // inside a group an empty path is the group's own prefix and stays legal.
     if (group === undefined || path !== '') checks.required.text('path', path);
     const groupPrefix = group ?? '';
-    const definition: RouteDefinition = typeof route === 'function' ? { handler: route } : route;
+    // The router fills `params` from this same pattern, which is what the handler was typed against.
+    const definition = (
+      typeof route === 'function' ? { handler: route } : route
+    ) as RouteDefinition;
     const stages = checkRouteDefinition(checks, definition);
     const version = definition.version;
     // `'uri'` turns the version into a path prefix here, so the route keeps
@@ -675,31 +678,31 @@ export class Router implements IRouterApi {
     );
   }
 
-  get(path: string, route: RouteHandler | RouteDefinition): void {
+  get(path: string, route: AnyRoute): void {
     this.#registerMethod('GET', path, route);
   }
 
-  post(path: string, route: RouteHandler | RouteDefinition): void {
+  post(path: string, route: AnyRoute): void {
     this.#registerMethod('POST', path, route);
   }
 
-  put(path: string, route: RouteHandler | RouteDefinition): void {
+  put(path: string, route: AnyRoute): void {
     this.#registerMethod('PUT', path, route);
   }
 
-  patch(path: string, route: RouteHandler | RouteDefinition): void {
+  patch(path: string, route: AnyRoute): void {
     this.#registerMethod('PATCH', path, route);
   }
 
-  delete(path: string, route: RouteHandler | RouteDefinition): void {
+  delete(path: string, route: AnyRoute): void {
     this.#registerMethod('DELETE', path, route);
   }
 
-  head(path: string, route: RouteHandler | RouteDefinition): void {
+  head(path: string, route: AnyRoute): void {
     this.#registerMethod('HEAD', path, route);
   }
 
-  options(path: string, route: RouteHandler | RouteDefinition): void {
+  options(path: string, route: AnyRoute): void {
     this.#registerMethod('OPTIONS', path, route);
   }
 
@@ -742,12 +745,7 @@ export class Router implements IRouterApi {
    * @since 0.14.0
    * @internal
    */
-  registerGrouped(
-    prefix: string,
-    method: HttpMethod,
-    path: string,
-    route: RouteHandler | RouteDefinition,
-  ): void {
+  registerGrouped(prefix: string, method: HttpMethod, path: string, route: AnyRoute): void {
     this.#registerMethod(method, path, route, prefix);
   }
 
@@ -981,17 +979,17 @@ export class Router implements IRouterApi {
    * Builds a path that matches the named route for its method and effective version.
    *
    * @param name - The route's registered name
-   * @param params - Parameter values, including `'*'` for a wildcard route
-   * @param query - Optional query-string entries
+   * @param args - The parameter values, including `'*'` for a wildcard route, then optional
+   * query-string entries, encoded and appended
    * @returns The origin-relative encoded path
    * @throws {TypeError} When the name or parameters are invalid, or the generated path does not select the named route
    * @since 0.14.0
    */
-  urlFor(
-    name: string,
-    params?: Readonly<Record<string, string>>,
-    query?: Readonly<Record<string, string>>,
+  urlFor<const Name extends string>(
+    name: KnownRouteName<Name>,
+    ...args: UrlArguments<Name>
   ): string {
+    const [params, query] = args as UrlArguments<string>;
     const entry = this.#routesByName.get(name);
     if (entry === undefined) {
       throw new TypeError(`urlFor: no route is registered with the name '${name}'.`);
@@ -1105,31 +1103,31 @@ class GroupRouter implements IRouterApi {
     this.#prefix = prefix;
   }
 
-  get(path: string, route: RouteHandler | RouteDefinition): void {
+  get(path: string, route: AnyRoute): void {
     this.#parent.registerGrouped(this.#prefix, 'GET', path, route);
   }
 
-  post(path: string, route: RouteHandler | RouteDefinition): void {
+  post(path: string, route: AnyRoute): void {
     this.#parent.registerGrouped(this.#prefix, 'POST', path, route);
   }
 
-  put(path: string, route: RouteHandler | RouteDefinition): void {
+  put(path: string, route: AnyRoute): void {
     this.#parent.registerGrouped(this.#prefix, 'PUT', path, route);
   }
 
-  patch(path: string, route: RouteHandler | RouteDefinition): void {
+  patch(path: string, route: AnyRoute): void {
     this.#parent.registerGrouped(this.#prefix, 'PATCH', path, route);
   }
 
-  delete(path: string, route: RouteHandler | RouteDefinition): void {
+  delete(path: string, route: AnyRoute): void {
     this.#parent.registerGrouped(this.#prefix, 'DELETE', path, route);
   }
 
-  head(path: string, route: RouteHandler | RouteDefinition): void {
+  head(path: string, route: AnyRoute): void {
     this.#parent.registerGrouped(this.#prefix, 'HEAD', path, route);
   }
 
-  options(path: string, route: RouteHandler | RouteDefinition): void {
+  options(path: string, route: AnyRoute): void {
     this.#parent.registerGrouped(this.#prefix, 'OPTIONS', path, route);
   }
 
@@ -1157,11 +1155,10 @@ class GroupRouter implements IRouterApi {
     return this.#parent.listRoutes();
   }
 
-  urlFor(
-    name: string,
-    params?: Readonly<Record<string, string>>,
-    query?: Readonly<Record<string, string>>,
+  urlFor<const Name extends string>(
+    name: KnownRouteName<Name>,
+    ...args: UrlArguments<Name>
   ): string {
-    return this.#parent.urlFor(name, params, query);
+    return this.#parent.urlFor(name, ...args);
   }
 }

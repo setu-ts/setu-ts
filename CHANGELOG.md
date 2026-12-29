@@ -18,6 +18,14 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — scheduler-plugin** (PR pending) — A job whose options contain `timezone`, the name of
   `timeZone` before 0.14.0, is refused; the key was ignored
   ([upgrade step](docs/upgrading.md#rename-timezone-to-timezone-in-job-options)).
+- **BREAKING — common, kernel** (PR pending) — `ctx.params` is typed from the route's literal path,
+  so an inline handler that reads a parameter that neither the path nor its router's typed prefix
+  has no longer compiles
+  ([upgrade step](docs/upgrading.md#read-only-the-ctxparams-a-route-declares)).
+- **BREAKING — common** (PR pending) — A fake or custom `IRouterApi` or `IRouteUrls` needs the full
+  `urlFor` signature ([upgrade step](docs/upgrading.md#declare-all-of-urlfor-in-a-fake-router)).
+- **BREAKING — cli** (PR pending) — `types` is a built-in command, so a plugin command of that name
+  no longer runs ([upgrade step](docs/upgrading.md#rename-a-plugin-command-called-types)).
 - **BREAKING — kernel, cli, localization-plugin, mail-plugin, view-plugin** (PR pending) — Update
   your direct `hono` dependency to `^5.0.6` to install one copy. Use `/files/*` in place of
   `/files/*/:name?`, which registration now refuses
@@ -461,6 +469,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **common** (PR pending) — Types for code that forwards paths and names: `PathParams`,
+  `RouteParams`, `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and
+  `AppRoutes`.
+- **cli, common** (PR pending) — `setu types` generates your route names, so `urlFor` and
+  `methodFor` refuse a wrong name or parameter while you type. `--check` finds a stale file.
 - **common** (#671) — `guardLogger` wraps a logger you read from the registry, so that a line it
   fails to write never reaches your code. `ctx.logger` is wrapped already.
 - **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for

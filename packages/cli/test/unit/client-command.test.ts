@@ -166,6 +166,17 @@ describe('setu client', () => {
     expect(h.fs.read(OUTPUT)).toBe(TEXT);
   });
 
+  it('refuses a file the application wrote at the output path while it ran', async () => {
+    const h = harness();
+    h.generate.mockImplementation(() => {
+      void h.fs.writeFile(OUTPUT, new TextEncoder().encode('from a startup hook'));
+      return SOURCE;
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.err.join('\n')).toContain('was not written by `setu client`');
+    expect(h.fs.read(OUTPUT)).toBe('from a startup hook');
+  });
+
   it('forwards names, directory, config and relative output', async () => {
     const h = harness({ '/app/other/package.json': '{}' });
     expect(
@@ -355,9 +366,9 @@ describe('setu client', () => {
     const h = harness();
     const stat = h.fs.stat.bind(h.fs);
     let calls = 0;
-    // The ownership check's read passes; the dry-run plan's own read then fails.
+    // Both ownership reads pass; the dry-run plan's own read then fails.
     h.fs.stat = (path: string) =>
-      path === OUTPUT && ++calls >= 2
+      path === OUTPUT && ++calls >= 3
         ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
         : stat(path);
     expect(await h.run(['--dry-run'])).toBe(1);

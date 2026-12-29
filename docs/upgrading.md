@@ -34,6 +34,31 @@ For another interval in the scheduler, use `every`.
 The key was ignored, so the job ran in the scheduler's own zone. Rename it to `timeZone` on cron
 jobs, and remove it from `every` and `delay` jobs.
 
+### Read only the `ctx.params` a route declares
+
+**Who:** inline route handlers that read `ctx.params`.
+
+- Correct a parameter name the path does not have.
+- Handle `undefined` for a `:name?` parameter.
+- A registrar typed `IRouterApi` does not know the prefix it is mounted under. Type it
+  `IRouterApi<'/orders/:id'>`, or annotate the handler's argument.
+- To read a key held in a variable, or one from a `version` or a generic path, annotate the
+  argument: `(ctx: IRequestContext) => …`.
+
+### Declare all of `urlFor` in a fake router
+
+**Who:** tests and custom code that implement `IRouterApi` or `IRouteUrls`.
+
+Declare `urlFor(name: string, params?, query?)`, or `(name: string, ..._: unknown[])` when it
+ignores them. A fake that stores the route declares the parameter as
+`RouteHandler | RouteDefinition`, or casts it to `RouteDefinition`.
+
+### Rename a plugin command called `types`
+
+**Who:** plugins that register a CLI command named `types`.
+
+Give the command another name, such as `app:types`.
+
 ### Update `hono` to 5
 
 **Who:** Apps that declare `hono` in `package.json` or register routes like `/files/*/:name?`.
@@ -820,8 +845,8 @@ Tests that relied on development records now start with an empty database.
 
 **Who:** projects where `setu commands` prints `Cannot read the envFilePath declaration`.
 
-There, plugin commands, `setu commands` and `setu client` load no dotenv file. Write the path as
-text, without `./`, in the one call that loads it, or export the variables:
+There, plugin commands, `setu commands`, `setu client` and `setu types` load no dotenv file. Write
+the path as text, without `./`, in the one call that loads it, or export the variables:
 
 ```typescript
 createApplication({

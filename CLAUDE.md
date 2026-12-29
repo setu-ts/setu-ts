@@ -1090,6 +1090,9 @@ here.
   security-audited) — complete (PR #656).
 - **Milestone 152** (the `v0.14.0` smoke closeout, 121 rows in four letters, M152a–M152d) — complete
   with M152d; every row is still to be re-run once `0.15.0` is published.
+- **Typed routes** (`common` + `kernel` + `cli` — `ctx.params` typed from the literal path,
+  `setu types` generating the route names `urlFor` and `methodFor` accept, and Deno projects loaded
+  by Deno itself; ships in `0.15.0`) — complete (PR pending).
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)

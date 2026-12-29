@@ -117,12 +117,13 @@ DynamoDB, Cosmos DB, Bigtable and MongoDB SDKs and `drizzle-orm`. And four packa
 `@setu-ts/common`'s types through module augmentation, so JSR may generate no type declarations for
 them on that route, or replace the affected types with `any`.
 
-The `setu` CLI loads a project's packages from npm, so it refuses plugin commands and `setu client`
-in a Deno project that imports the framework from `jsr:` and has no `node_modules/@setu-ts/kernel`.
-Keep `npm:` imports in a project you run the CLI in: replace `jsr:` with `npm:` at the same version,
-set `"nodeModulesDir": "auto"` in the `deno.json` or `deno.jsonc` at your Deno workspace root (or in
-the project's own manifest outside one) and run `deno install`. The CLI looks for that install at a
-workspace root only for a member at `apps/<name>` listed in that root's `setu.workspace.json`.
+The `setu` CLI loads a project's packages from npm, so it refuses plugin commands, `setu client` and
+`setu types` in a Deno project that imports the framework from `jsr:` and has no
+`node_modules/@setu-ts/kernel`. Keep `npm:` imports in a project you run the CLI in: replace `jsr:`
+with `npm:` at the same version, set `"nodeModulesDir": "auto"` in the `deno.json` or `deno.jsonc`
+at your Deno workspace root (or in the project's own manifest outside one) and run `deno install`.
+The CLI looks for that install at a workspace root only for a member at `apps/<name>` listed in that
+root's `setu.workspace.json`.
 
 <!-- version:history -->
 

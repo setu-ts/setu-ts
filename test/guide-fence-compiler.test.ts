@@ -97,9 +97,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // The Hono middleware section adds one fence: it imports `@setu-ts/common`
     // beside `hono`, so it compiles as a fragment through the committed `ctx`
     // prelude rather than being excluded.
-    total: 42,
-    ts: 42,
-    compile: 42,
+    total: 43,
+    ts: 43,
+    compile: 43,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -134,10 +134,11 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 7,
   },
   'docs/cli-build.md': {
-    // Shell fences for build, client, credentials and plugin commands, and the compiling plugin-command example.
-    total: 6,
-    ts: 1,
-    compile: 1,
+    // Shell fences for build, client, credentials and plugin commands, and the compiling route-name and
+    // plugin-command examples.
+    total: 7,
+    ts: 2,
+    compile: 2,
     external: 0,
     pseudocode: 0,
     skipped: 5,
@@ -462,9 +463,9 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // tsconfig's paths, the way the other third-party imports do).
   // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
   // The NATS client install command in the same guide (+1 skipped shell fence).
-  total: 541,
-  ts: 375,
-  compile: 333,
+  total: 543,
+  ts: 377,
+  compile: 335,
   external: 33,
   pseudocode: 0,
   skipped: 166,

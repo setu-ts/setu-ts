@@ -510,6 +510,7 @@ allowlist for baggage before forwarding it.
 | `fromNodeRedis`                       | function  |
 | `fromNullable`                        | function  |
 | `fullJitterDelay`                     | function  |
+| `guardLogger`                         | function  |
 | `hasConnectionLinks`                  | function  |
 | `hasForbiddenAliasCharacter`          | function  |
 | `hasTopicWildcard`                    | function  |
@@ -549,7 +550,6 @@ allowlist for baggage before forwarding it.
 | `negotiateMediaType`                  | function  |
 | `none`                                | function  |
 | `normalizeIp`                         | function  |
-| `guardLogger`                         | function  |
 | `observeCallback`                     | function  |
 | `ok`                                  | function  |
 | `openGivenRedisClient`                | function  |
@@ -754,6 +754,7 @@ allowlist for baggage before forwarding it.
 | `AgentRunRow`                         | interface |
 | `AgentRunSweepReport`                 | interface |
 | `AgentRunView`                        | interface |
+| `AppRoutes`                           | interface |
 | `AuditEntry`                          | interface |
 | `AuditLogOptions`                     | interface |
 | `AuthenticationEvent`                 | interface |
@@ -1230,10 +1231,12 @@ allowlist for baggage before forwarding it.
 | `JobProcessor`                        | type      |
 | `JobProgress`                         | type      |
 | `JobState`                            | type      |
+| `JoinPath`                            | type      |
 | `JsonValue`                           | type      |
 | `KeysAccepting`                       | type      |
 | `KeysetClause`                        | type      |
 | `KeysServing`                         | type      |
+| `KnownRouteName`                      | type      |
 | `LifecyclePhase`                      | type      |
 | `LoadBalanceStrategy`                 | type      |
 | `LocalizationMessage`                 | type      |
@@ -1258,6 +1261,7 @@ allowlist for baggage before forwarding it.
 | `OutboxTransition`                    | type      |
 | `ParsedEventFrame`                    | type      |
 | `PasswordResetOutcome`                | type      |
+| `PathParams`                          | type      |
 | `PathPattern`                         | type      |
 | `PluginPriority`                      | type      |
 | `PolicyAbility`                       | type      |
@@ -1289,6 +1293,8 @@ allowlist for baggage before forwarding it.
 | `ResponseSnapshotInit`                | type      |
 | `Result`                              | type      |
 | `RouteHandler`                        | type      |
+| `RouteName`                           | type      |
+| `RouteParams`                         | type      |
 | `RouteVersionSelector`                | type      |
 | `RpcFetchHandler`                     | type      |
 | `RuntimePlatform`                     | type      |
@@ -1325,6 +1331,8 @@ allowlist for baggage before forwarding it.
 | `UnboundCapability`                   | type      |
 | `UnboundToken`                        | type      |
 | `Unsubscribe`                         | type      |
+| `UrlArguments`                        | type      |
+| `UrlParams`                           | type      |
 | `ValidationTarget`                    | type      |
 | `VectorFieldType`                     | type      |
 | `VectorFilter`                        | type      |

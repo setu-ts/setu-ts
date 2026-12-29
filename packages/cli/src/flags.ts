@@ -45,6 +45,7 @@ export const BUILT_IN_COMMANDS: ReadonlySet<string> = new Set([
   'build',
   'check',
   'client',
+  'types',
   'credentials',
   'sync',
   'agents',
@@ -274,6 +275,11 @@ const CLIENT: ICommandFlagSpec = spec(
   [],
   { fixed: 1, taken: 0, noun: 'no arguments' },
 );
+const TYPES: ICommandFlagSpec = spec('types', ['output', 'dir', 'config', 'dry-run', 'check'], [], {
+  fixed: 1,
+  taken: 0,
+  noun: 'no arguments',
+});
 /** `setu credentials init`: the subcommand word plus the file's flags. */
 const CREDENTIALS: ICommandFlagSpec = spec(
   'credentials init',
@@ -420,6 +426,8 @@ export function commandFlagsFor(
       return CHECK;
     case 'client':
       return CLIENT;
+    case 'types':
+      return TYPES;
     case 'credentials':
       return CREDENTIALS;
     case 'sync':
@@ -463,6 +471,7 @@ export const DOCUMENTED_FLAGS: ReadonlyMap<string, readonly string[]> = new Map(
   [AGENTS.label, AGENTS.documented],
   [CHECK.label, CHECK.documented],
   [CLIENT.label, CLIENT.documented],
+  [TYPES.label, TYPES.documented],
   [BUILD.label, BUILD.documented],
   [SYNC.label, SYNC.documented],
   [ADOPT.label, ADOPT.documented],

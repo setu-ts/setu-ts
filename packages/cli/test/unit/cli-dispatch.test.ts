@@ -293,6 +293,7 @@ describe('the interrupt claim table', () => {
     ['g', ['g', 'controller', 'orders']],
     ['add', ['add', 'cache', '--dry-run']],
     ['client', ['client']],
+    ['types', ['types']],
     ['credentials', ['credentials', 'init', '--dry-run']],
     ['sync', ['sync', '--dry-run']],
     ['agents', ['agents']],

@@ -403,7 +403,7 @@ export interface IResponse {
  *
  * @since 0.1.0
  */
-export interface IRequestContext {
+export interface IRequestContext<Params = Readonly<Record<string, string>>> {
   /**
    * Returns this request's value for an owner key, creating it on first use.
    * Keys compare by object identity. Entries cannot be enumerated or deleted
@@ -468,7 +468,7 @@ export interface IRequestContext {
   /** Service resolution (application-scoped plus request-scoped services). */
   readonly services: IServiceRegistry;
   /** Path parameters extracted by the router (e.g. `:id`). */
-  readonly params: Readonly<Record<string, string>>;
+  readonly params: Params;
   /**
    * The matched route template, including any group prefix; undefined before routing or on a 404.
    * @since 0.14.0
@@ -563,7 +563,9 @@ export interface IMiddleware {
  *
  * @since 0.1.0
  */
-export type RouteHandler = (ctx: IRequestContext) => HandlerResult | Promise<HandlerResult>;
+export type RouteHandler<Params = Readonly<Record<string, string>>> = (
+  ctx: IRequestContext<Params>,
+) => HandlerResult | Promise<HandlerResult>;
 
 /**
  * Reports whether a value is thenable, by the same duck-typed test the
@@ -1268,9 +1270,9 @@ function isRouteResponseMetadata(value: unknown): value is RouteResponseMetadata
  *
  * @since 0.1.0
  */
-export interface RouteDefinition {
+export interface RouteDefinition<Params = Readonly<Record<string, string>>> {
   /** The route handler. */
-  readonly handler: RouteHandler;
+  readonly handler: RouteHandler<Params>;
   /**
    * Route-level middleware, executed before the handler. The list is copied at
    * registration; a later change to it has no effect.

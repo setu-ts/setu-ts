@@ -44,7 +44,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'generate',
     packages: [],
     applies: () => true,
-    text: 'Use setu generate, then edit; follow printed guidance. Use `setu generate policy <name>` for route or page middleware. Never edit CLI-owned index.ts files. Kernel routes live only in *.controller.ts: src/controllers/ (services: src/services/); after the first setu g module, only src/modules/<name>/ (--module). Moved one? setu sync.',
+    text: 'Use setu generate, then edit; follow its guidance. Route or page middleware: `setu generate policy <name>`. Named route changed: setu types. Never edit CLI-owned index.ts files. Kernel routes live only in *.controller.ts: src/controllers/ (services: src/services/); after the first setu g module, only src/modules/<name>/ (--module). Moved one? setu sync.',
   },
   {
     id: 'services',
@@ -57,7 +57,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     packages: [],
     // Omitted when nothing is listed under Not installed: the rule would point at an empty list.
     applies: (f) => notInstalledAddables(f).length > 0,
-    text: 'Never hand-write what a package under Not installed provides (a cache, queue, event bus, auth): setu add it and use it.',
+    text: 'Never hand-write what a package under Not installed provides (a cache, queue, event bus, auth): setu add it.',
   },
   {
     id: 'functional',
@@ -76,7 +76,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'class-based',
     packages: ['decorator-plugin', 'di-plugin'],
     applies: (f) => f.style === 'class-based',
-    text: 'Use `@Controller` and `@Get` on classes and methods. These are TC39 decorators: no parameter decorators. `@Params(Body(), Param("id"))` names method arguments; class-level `@Inject("token")` names constructor dependencies. `@Injectable({ token })` services are built by `DiPlugin`. Use `@Transactional`, `@Cacheable`, `@CacheEvict` and `@UseMiddleware`. Register `@Respond`, `@Subscribe`, `@SubscribeBatch`, `@Processor` and `@Subscription` classes via `DecoratorPlugin({ ingress })`.',
+    text: 'Use `@Controller`/`@Get` on classes/methods. TC39 decorators: no parameter decorators. `@Params(Body(), Param("id"))` names method arguments; class-level `@Inject("token")` names constructor dependencies. `@Injectable({ token })` services are built by `DiPlugin`. Use `@Transactional`, `@Cacheable`, `@CacheEvict` and `@UseMiddleware`. Register `@Respond`, `@Subscribe`, `@SubscribeBatch`, `@Processor` and `@Subscription` classes via `DecoratorPlugin({ ingress })`.',
   },
   {
     id: 'cross-module-functional',
