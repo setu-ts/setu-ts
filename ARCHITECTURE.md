@@ -1674,11 +1674,11 @@ of them a `name`.
 
 [README](packages/service-discovery-plugin/README.md)
 
-| Aspect               | Detail                                                                                                                 |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | Service discovery over static config, Consul, Kubernetes, or DNS-SRV, with balancing and outlier ejection              |
-| **Responsibilities** | Read-through cache with per-service in-flight coalescing; stale-on-failure; watch-based invalidation                   |
-| **Rules**            | Zero npm dependencies; `IRuntimeServices.dns?` is the optional DNS seam; `ILifecycleApi.onStopping` for deregistration |
+| Aspect               | Detail                                                                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Service discovery over static config, Consul, Kubernetes, or DNS-SRV, with balancing and outlier ejection                          |
+| **Responsibilities** | Read-through cache with per-service in-flight coalescing, except on Cloudflare Workers; stale-on-failure; watch-based invalidation |
+| **Rules**            | Zero npm dependencies; `IRuntimeServices.dns?` is the optional DNS seam; `ILifecycleApi.onStopping` for deregistration             |
 
 #### @setu-ts/agent-runs-plugin
 
