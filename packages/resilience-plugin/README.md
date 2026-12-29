@@ -106,8 +106,8 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   ignoring a mid-flight abort and resolving records success.
 - While a half-open trial runs, other calls are refused until that trial is older than
   `resetTimeout` — or, with `resetTimeout: 0`, older than the rolling `timeout`. The next call then
-  becomes the new trial. A trial replaced this way changes nothing when it settles: its caller still
-  receives its own result or error. A trial that nobody replaced counts whenever it ends.
+  becomes the new trial. A replaced trial closes a breaker that is still half-open when it succeeds,
+  and changes nothing when it fails. A trial that nobody replaced counts whenever it ends.
 - On Cloudflare Workers, pass `waitUntil` to `RuntimePlugin`, as generated projects do, so that a
   bulkhead call can finish and free its slot after its request. Cloudflare keeps work alive for up
   to 30 seconds after the response, and a call that runs longer keeps its slot. A call in the queue

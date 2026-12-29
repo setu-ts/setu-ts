@@ -189,35 +189,86 @@ describe('CircuitBreaker', () => {
     expect(breaker.state).toBe('closed');
   });
 
-  it('a replaced trial that succeeds later leaves the circuit half-open while the new one runs', async () => {
+  /** Opens the breaker, admits a trial, then a second one that replaces it. */
+  async function replacedTrial(): Promise<{
+    c: ReturnType<typeof clock>;
+    breaker: CircuitBreaker;
+    calls: { settled: Promise<string>; resolve: (v: string) => void; reject: (e: Error) => void }[];
+  }> {
     const c = clock();
     const breaker = new CircuitBreaker(POLICY, c.hrtime);
     for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
-    c.now = 5000;
+    const calls = [];
+    for (const at of [5000, 5000 + POLICY.resetTimeout]) {
+      c.now = at;
+      const gate = Promise.withResolvers<string>();
+      const settled = breaker.execute(() => gate.promise);
+      calls.push({ settled, resolve: gate.resolve, reject: gate.reject });
+      await flush();
+    }
+    return { c, breaker, calls };
+  }
 
-    const releases: ((v: string) => void)[] = [];
-    const gated = () =>
-      new Promise<string>((resolve) => {
-        releases.push(resolve);
-      });
-
-    const first = breaker.execute(gated);
-    await flush();
-    c.now = 5000 + POLICY.resetTimeout;
-    const second = breaker.execute(gated);
-    await flush();
-    expect(releases.length).toBe(2);
-
-    // The replaced trial settles with success while the new one still runs.
-    releases[0]!('late');
-    expect(await first).toBe('late');
-    expect(breaker.state).toBe('half-open');
-    const refused = await expectReject(breaker.execute(() => Promise.resolve('third')));
-    expect(refused instanceof CircuitOpenError).toBe(true);
-
-    releases[1]!('new');
-    expect(await second).toBe('new');
+  it('a replaced trial that succeeds closes the circuit, and the newer one can no longer open it', async () => {
+    const { breaker, calls } = await replacedTrial();
+    calls[0]!.resolve('late');
+    expect(await calls[0]!.settled).toBe('late');
     expect(breaker.state).toBe('closed');
+
+    calls[1]!.reject(new Error('newer failed'));
+    await expect(calls[1]!.settled).rejects.toThrow('newer failed');
+    expect(breaker.state).toBe('closed');
+    // Its failure entered no window either: threshold - 1 fresh ones do not trip.
+    for (let i = 0; i < POLICY.threshold - 1; i++) await expectReject(breaker.execute(boom));
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('a trial that never settles is replaced, and the newer one closes the circuit', async () => {
+    const { breaker, calls } = await replacedTrial();
+    calls[1]!.resolve('new');
+    expect(await calls[1]!.settled).toBe('new');
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('the newer trial that succeeds after the close leaves the failure window alone', async () => {
+    const { breaker, calls } = await replacedTrial();
+    calls[0]!.resolve('late');
+    await calls[0]!.settled;
+    for (let i = 0; i < POLICY.threshold - 1; i++) await expectReject(breaker.execute(boom));
+
+    calls[1]!.resolve('new');
+    expect(await calls[1]!.settled).toBe('new');
+    // The recorded failures still count: one more trips the circuit.
+    await expectReject(breaker.execute(boom));
+    expect(breaker.state).toBe('open');
+  });
+
+  it('closes under steady traffic when a healthy call takes longer than resetTimeout', async () => {
+    const c = clock();
+    const breaker = new CircuitBreaker(
+      { threshold: 1, timeout: 10_000, resetTimeout: 100 },
+      c.hrtime,
+    );
+    await expectReject(breaker.execute(boom));
+    const running: { endsAt: number; done: (v: string) => void }[] = [];
+    let served = 0;
+    let refused = 0;
+    // One call every 10 ms for 3 s; each answers after 150 ms.
+    for (c.now = 110; c.now < 3110; c.now += 10) {
+      for (const call of running.filter((r) => r.endsAt === c.now)) call.done('ok');
+      await flush();
+      void breaker
+        .execute(() => new Promise<string>((done) => running.push({ endsAt: c.now + 150, done })))
+        .then(
+          () => served++,
+          () => refused++,
+        );
+      await flush();
+    }
+    expect(breaker.state).toBe('closed');
+    // Only the calls beside the first trials are refused: 150 ms of them.
+    expect(refused).toBeLessThan(15);
+    expect(served).toBeGreaterThan(250);
   });
 
   it('a replaced trial that fails later leaves the circuit closed with an empty window', async () => {

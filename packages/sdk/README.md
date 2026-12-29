@@ -309,7 +309,7 @@ The two windows are independent:
 After `resetTimeout` elapses, exactly one half-open probe is admitted; concurrent callers get
 `ClientCircuitOpenError` until that probe is older than `resetTimeout` — or, with `resetTimeout: 0`,
 older than the rolling `timeout`. The next call then becomes the new probe, and a replaced probe
-changes nothing when it settles: its caller still receives their own result or error. Only a
+closes a circuit that is still half-open when it succeeds, and changes nothing when it fails. Only a
 successful probe closes the circuit, and it clears the window: a call admitted before the trip that
 succeeds afterwards leaves the circuit open. A **failed** probe reopens it and restarts
 `resetTimeout`, so a dead dependency is probed once per cooldown rather than on every request.

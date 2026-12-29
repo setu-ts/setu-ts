@@ -11790,7 +11790,11 @@ genuinely knows when it resets.
   toward `minimumCalls`, then trips on a failure at or above the percentage. Its ten buckets of
   `timeout / 10` ms expire at bucket granularity. Invalid policies throw the shared
   `breakerPolicyRangeError` refusal when the plugin is created for `defaultCircuitBreaker` and at
-  `wrap()` or `policy()` for the policy selected there; fields of both arms are refused.
+  `wrap()` or `policy()` for the policy selected there; fields of both arms are refused. While a
+  half-open trial runs, other calls are refused until it is older than `resetTimeout` — or, with
+  `resetTimeout: 0`, older than the rolling `timeout`; the next call then becomes the new trial. A
+  replaced trial closes a breaker that is still half-open when it succeeds and changes nothing when
+  it fails.
 - **`RetryPolicy`** — `limit`, `delay`, `backoff`, `jitter?`, `maxDelay?`, `retryOn?` (re-exported).
   `limit` is a safe integer at least 1 (total attempts); `delay` is finite and non-negative in
   milliseconds. `ResiliencePlugin` throws `RangeError` when created for an invalid `defaultRetry`.
@@ -20434,8 +20438,9 @@ and `response-too-large` are a failure when the origin answered a 5xx and a call
 otherwise; the other reasons are not recorded. Only a half-open probe's success closes the circuit;
 a failed probe reopens it and restarts `resetTimeout`. While a probe runs, other calls are refused
 until it is older than `resetTimeout` — or, with `resetTimeout: 0`, older than the rolling
-`timeout`; the next call then becomes the new probe, and a replaced probe changes nothing when it
-settles. The open-circuit message reports the failures in the window when it opened.
+`timeout`; the next call then becomes the new probe, and a replaced probe closes a circuit that is
+still half-open when it succeeds and changes nothing when it fails. The open-circuit message reports
+the failures in the window when it opened.
 
 ### Authentication interceptors
 

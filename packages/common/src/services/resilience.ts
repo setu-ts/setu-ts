@@ -139,7 +139,8 @@ export interface CircuitBreakerCountPolicy {
    * Finite, `0` to `2147483647`. While a half-open trial runs, other calls
    * are refused until that trial is older than this — or, when it is `0`,
    * older than the rolling `timeout`; the next call then becomes the new
-   * trial, and a replaced trial changes nothing when it settles.
+   * trial, and a replaced trial closes a breaker that is still half-open when it
+   * succeeds and changes nothing when it fails.
    */
   readonly resetTimeout: number;
   /** Not part of the count arm: setting it with `threshold` is refused. */
@@ -177,7 +178,8 @@ export interface CircuitBreakerRatePolicy {
    * Finite, `0` to `2147483647`. While a half-open trial runs, other calls
    * are refused until that trial is older than this — or, when it is `0`,
    * older than the rolling `timeout`; the next call then becomes the new
-   * trial, and a replaced trial changes nothing when it settles.
+   * trial, and a replaced trial closes a breaker that is still half-open when it
+   * succeeds and changes nothing when it fails.
    */
   readonly resetTimeout: number;
   /** Not part of the rate arm: setting it with a rate field is refused. */

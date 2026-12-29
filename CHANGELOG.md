@@ -744,7 +744,8 @@ All notable changes to this project are documented here. The format follows
 
 - **resilience-plugin, sdk** (PR pending) — While a half-open trial runs, other calls are refused
   until it is older than `resetTimeout` — with `resetTimeout: 0`, older than the rolling `timeout`.
-  The next call then becomes the new trial, and a replaced trial leaves the breaker untouched.
+  The next call then becomes the new trial; a replaced trial still closes the breaker when it
+  succeeds first.
 - **resilience-plugin** (PR pending) — A bulkhead call hands its whole run, queue wait included, to
   the runtime's `waitUntil`, so a queued call that is admitted continues after its response.
 - **resilience-plugin, database-plugin** (PR pending) — On Cloudflare Workers, a call waiting for a

@@ -5,8 +5,8 @@
  * While a half-open trial runs, other calls are refused until that trial is
  * older than `resetTimeout` (or, with `resetTimeout: 0`, the rolling
  * `timeout`); the next call then becomes the new trial. A trial replaced this
- * way changes nothing when it settles — its caller still receives its own
- * result or error.
+ * way closes a circuit that is still half-open when it succeeds, and changes
+ * nothing when it fails. Its caller receives its own result or error.
  *
  * @module
  */
@@ -144,9 +144,10 @@ export class CircuitBreaker implements ICircuitBreaker {
   /**
    * Runs a single half-open trial call, transitioning on its outcome.
    *
-   * Each trial carries a number. A trial that was replaced by a newer one —
-   * admitted once this one had aged past `#trialAgeMs` — changes nothing when
-   * it settles: its caller still receives its own result or error.
+   * Any trial's success closes a circuit that is still half-open, so a healthy
+   * dependency slower than `#trialAgeMs` recovers under steady traffic. Each
+   * trial carries a number: only the newest one re-opens the circuit when it
+   * fails, and closing retires every trial still running.
    */
   async #runTrial<T>(fn: ResilientCall<T>, signal: AbortSignal | undefined): Promise<T> {
     const trial = ++this.#trial;
@@ -154,8 +155,9 @@ export class CircuitBreaker implements ICircuitBreaker {
     this.#probing = true;
     try {
       const result = await fn(signal ?? new AbortController().signal);
-      if (trial === this.#trial) {
-        // Success → close and clear the failure window.
+      if (this.#state === 'half-open') {
+        // Success → close, clear the failure window and retire newer trials.
+        this.#trial++;
         this.#state = 'closed';
         this.#window.reset();
         this.#probing = false;

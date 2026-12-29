@@ -25,8 +25,9 @@
  *   a queue of waiting callers cannot stampede a fragile dependency. A probe
  *   older than `resetTimeout` (or, with `resetTimeout: 0`, the rolling
  *   `timeout`) hands that single slot over: the next call becomes the new
- *   probe. A replaced probe changes nothing when it settles — its caller still
- *   receives its own result or error.
+ *   probe. A replaced probe closes a circuit that is still half-open when it
+ *   succeeds, and changes nothing when it fails. Its caller receives its own
+ *   result or error.
  * - A FAILED probe reopens the circuit and RESTARTS the cooldown. Without the
  *   restart, `openedAt` would stay in the past, every subsequent call would
  *   satisfy the cooldown check, and the breaker would probe a dead dependency on
@@ -58,6 +59,8 @@ export function createCircuitBreaker(
   let openedAt: number | null = null;
   /** The window's failure count when the circuit last opened. */
   let trippedWith = 0;
+  /** Whether the circuit is half-open: a probe was admitted since it opened. */
+  let halfOpen = false;
   /** Whether a half-open probe is currently in flight. */
   let halfOpenInFlight = false;
   /**
@@ -78,9 +81,9 @@ export function createCircuitBreaker(
     // the settlement handlers: a concurrent caller may flip `halfOpenInFlight`
     // between this gate and `fn()` settling.
     let probing = false;
-    // This call's probe number. Only the probe that is still the newest one
-    // changes breaker state when it settles; a replaced probe settles beside
-    // the newer one and hands its caller the plain result or error.
+    // This call's probe number. Only the newest probe reopens the circuit when
+    // it fails; any probe closes a circuit that is still half-open, and closing
+    // retires every probe still running.
     let admittedProbe = 0;
 
     if (openedAt !== null) {
@@ -95,14 +98,18 @@ export function createCircuitBreaker(
       probe += 1;
       admittedProbe = probe;
       probeStartedAt = now;
+      halfOpen = true;
       halfOpenInFlight = true;
       probing = true;
     }
 
     try {
       const result = await fn();
-      if (probing && admittedProbe === probe) {
-        // A successful probe closes the circuit and empties the window.
+      if (probing && halfOpen) {
+        // A successful probe closes the circuit, empties the window and
+        // retires newer probes.
+        probe += 1;
+        halfOpen = false;
         halfOpenInFlight = false;
         window.reset();
         openedAt = null;
@@ -120,6 +127,7 @@ export function createCircuitBreaker(
         const at = timing.now();
         if (probing && admittedProbe === probe) {
           // Failed probe: reopen and restart the cooldown.
+          halfOpen = false;
           window.reset();
           window.recordFailure();
           openedAt = at;

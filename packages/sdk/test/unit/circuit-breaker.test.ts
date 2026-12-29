@@ -501,39 +501,104 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
     expect(await cb.execute(() => Promise.resolve('closed'))).toBe('closed');
   });
 
-  it('a replaced probe that succeeds later leaves the circuit probeable only through the new probe', async () => {
+  const down = () => Promise.reject(new Error('down'));
+
+  /** Opens the breaker, admits a probe, then a second one that replaces it. */
+  async function replacedProbe() {
     let timeNow = 0;
     const cb = createCircuitBreaker(
       { threshold: 2, timeout: 5000, resetTimeout: 500 },
       timing(() => timeNow),
+      (error) => (error instanceof Error && error.message === 'not-found' ? 'success' : 'failure'),
+    );
+    for (let n = 0; n < 2; n++) await expect(cb.execute(down)).rejects.toThrow('down');
+    const calls = [];
+    for (const at of [600, 1100]) {
+      timeNow = at;
+      const gate = Promise.withResolvers<string>();
+      const settled = cb.execute(() => gate.promise);
+      calls.push({ settled, resolve: gate.resolve, reject: gate.reject });
+      await flush();
+    }
+    return { cb, calls };
+  }
+
+  it('a replaced probe that succeeds closes the circuit, and the newer one can no longer open it', async () => {
+    const { cb, calls } = await replacedProbe();
+    calls[0]!.resolve('late');
+    expect(await calls[0]!.settled).toBe('late');
+    expect(await cb.execute(() => Promise.resolve('closed'))).toBe('closed');
+
+    calls[1]!.reject(new Error('newer failed'));
+    await expect(calls[1]!.settled).rejects.toThrow('newer failed');
+    // Its failure entered no window either: one fresh failure does not trip.
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    expect(await cb.execute(() => Promise.resolve('still closed'))).toBe('still closed');
+  });
+
+  it('a probe that never settles is replaced, and the newer one closes the circuit', async () => {
+    const { cb, calls } = await replacedProbe();
+    calls[1]!.resolve('new');
+    expect(await calls[1]!.settled).toBe('new');
+    const both = [cb.execute(() => Promise.resolve('a')), cb.execute(() => Promise.resolve('b'))];
+    expect(await Promise.all(both)).toEqual(['a', 'b']);
+  });
+
+  it('the newer probe that succeeds after the close leaves the failure window alone', async () => {
+    const { cb, calls } = await replacedProbe();
+    calls[0]!.resolve('late');
+    await calls[0]!.settled;
+    await expect(cb.execute(down)).rejects.toThrow('down');
+
+    calls[1]!.resolve('new');
+    expect(await calls[1]!.settled).toBe('new');
+    // The recorded failure still counts: one more trips the circuit.
+    await expect(cb.execute(down)).rejects.toThrow('down');
+    await expect(cb.execute(() => Promise.resolve('x'))).rejects.toThrow(
+      'Circuit breaker open for origin; 2 failures in window',
+    );
+  });
+
+  it('a replaced probe that succeeds closes a circuit its newer probe left half-open', async () => {
+    const { cb, calls } = await replacedProbe();
+    // A 4xx answer neither closes nor reopens the circuit.
+    calls[1]!.reject(new Error('not-found'));
+    await expect(calls[1]!.settled).rejects.toThrow('not-found');
+    calls[0]!.resolve('late');
+    await calls[0]!.settled;
+
+    // Closed: two calls run side by side, where a half-open circuit admits one.
+    const both = [cb.execute(() => Promise.resolve('a')), cb.execute(() => Promise.resolve('b'))];
+    expect(await Promise.all(both)).toEqual(['a', 'b']);
+  });
+
+  it('closes under steady traffic when a healthy call takes longer than resetTimeout', async () => {
+    let timeNow = 0;
+    const cb = createCircuitBreaker(
+      { threshold: 1, timeout: 10_000, resetTimeout: 100 },
+      timing(() => timeNow),
       () => 'failure',
     );
-    const down = () => Promise.reject(new Error('down'));
     await expect(cb.execute(down)).rejects.toThrow('down');
-    await expect(cb.execute(down)).rejects.toThrow('down');
-    timeNow = 600;
-
-    const releases: ((v: string) => void)[] = [];
-    const gated = () =>
-      new Promise<string>((resolve) => {
-        releases.push(resolve);
-      });
-    const first = cb.execute(gated);
-    await flush();
-    timeNow = 1100;
-    const second = cb.execute(gated);
-    await flush();
-
-    releases[0]!('late');
-    expect(await first).toBe('late');
-    // Still half-open: a further call is refused while the new probe runs.
-    await expect(cb.execute(() => Promise.resolve('third'))).rejects.toThrow(
-      'Circuit breaker half-open; probe in flight',
-    );
-
-    releases[1]!('new');
-    expect(await second).toBe('new');
-    expect(await cb.execute(() => Promise.resolve('closed'))).toBe('closed');
+    const running: { endsAt: number; done: (v: string) => void }[] = [];
+    let served = 0;
+    let refused = 0;
+    // One call every 10 ms for 3 s; each answers after 150 ms.
+    for (timeNow = 110; timeNow < 3110; timeNow += 10) {
+      for (const call of running.filter((r) => r.endsAt === timeNow)) call.done('ok');
+      await flush();
+      const endsAt = timeNow + 150;
+      void cb
+        .execute(() => new Promise<string>((done) => running.push({ endsAt, done })))
+        .then(
+          () => served++,
+          () => refused++,
+        );
+      await flush();
+    }
+    // Only the calls beside the first probes are refused: 150 ms of them.
+    expect(refused).toBeLessThan(15);
+    expect(served).toBeGreaterThan(250);
   });
 
   it('a replaced probe that fails later leaves the circuit closed with an empty window', async () => {
