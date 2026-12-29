@@ -27,7 +27,10 @@ import { runWithTimeout, validateTimeoutMs } from '../patterns/timeout.ts';
 
 const checks = optionChecks('resilience-plugin');
 
-/** Settles a handed-over promise without a rejection nobody handles. */
+/** The longest delay every runtime's `setTimeout` accepts, in milliseconds. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** Does nothing: absorbs a handed-over promise's outcome, and is a holding timer's callback. */
 const noop = (): void => {};
 
 /**
@@ -45,6 +48,22 @@ function keepAliveFor(runtime: IRuntimeServices, work: Promise<unknown>): void {
   } catch {
     // The host refuses the hand-over; the call still runs.
   }
+}
+
+/**
+ * Keeps a waiting call's request open on Cloudflare Workers, which ends a
+ * request that has nothing of its own left to run, even while it waits for a
+ * slot another request frees. One pending timer is enough; it does nothing.
+ *
+ * @param runtime - The runtime services whose timer is used
+ * @returns The hold for the bulkhead, or `undefined` on every other runtime
+ */
+function requestHoldFor(runtime: IRuntimeServices): (() => () => void) | undefined {
+  if (runtime.platform() !== 'cloudflare-workers') return undefined;
+  return () => {
+    const timer = runtime.setTimeout(noop, MAX_TIMER_MS);
+    return () => runtime.clearTimeout(timer);
+  };
 }
 
 /**
@@ -291,7 +310,11 @@ export class ResilienceService implements IResilienceService {
       // chain shares this bulkhead's slots and queue. Each admitted call's
       // whole run is handed to `waitUntil`, so a queued call that is admitted
       // continues after the request that made it has ended.
-      const bulkhead = new Bulkhead(bulkheadPolicy, (work) => keepAliveFor(this.#runtime, work));
+      const bulkhead = new Bulkhead(
+        bulkheadPolicy,
+        (work) => keepAliveFor(this.#runtime, work),
+        requestHoldFor(this.#runtime),
+      );
       const inner = call;
       call = (fn, signal) => bulkhead.run((s) => inner(fn, s), signal);
     }

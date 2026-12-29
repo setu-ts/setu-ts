@@ -76,6 +76,11 @@ export class Bulkhead {
    * platform that ends I/O with the request that started it. Absent elsewhere.
    */
   readonly #keepAlive: ((work: Promise<unknown>) => void) | undefined;
+  /**
+   * Keeps the waiting call's own request open and returns what ends that, on a
+   * platform that ends a request with nothing of its own left to run.
+   */
+  readonly #holdRequest: (() => () => void) | undefined;
 
   /** In-flight execution count. */
   #active = 0;
@@ -87,15 +92,22 @@ export class Bulkhead {
    * @param keepAlive - Handed each admitted call's whole run promise, so a
    *   queued call that is admitted keeps going after its request has ended;
    *   absent when the runtime has no `waitUntil`
+   * @param holdRequest - Called when a call starts to wait for a slot; what it
+   *   returns is called when that wait ends. Given on Cloudflare Workers only
    * @throws {RangeError} When `maxConcurrent` is not a safe integer of at least
    * 1 (or `Infinity`), or `maxQueue`, when set, is not a safe integer of at
    * least 0 (or `Infinity`)
    */
-  constructor(policy: BulkheadPolicy, keepAlive?: (work: Promise<unknown>) => void) {
+  constructor(
+    policy: BulkheadPolicy,
+    keepAlive?: (work: Promise<unknown>) => void,
+    holdRequest?: () => () => void,
+  ) {
     const checked = validateBulkheadPolicy(policy, 'bulkhead');
     this.#maxConcurrent = checked.maxConcurrent;
     this.#maxQueue = checked.maxQueue ?? 0;
     this.#keepAlive = keepAlive;
+    this.#holdRequest = holdRequest;
   }
 
   /** The current in-flight execution count. */
@@ -155,7 +167,12 @@ export class Bulkhead {
   /** Runs an admitted call: waits for a slot when saturated, then executes. */
   async #run<T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> {
     if (this.#active >= this.#maxConcurrent) {
-      await this.#waitForSlot(signal);
+      const releaseRequest = this.#holdRequest?.();
+      try {
+        await this.#waitForSlot(signal);
+      } finally {
+        releaseRequest?.();
+      }
     }
 
     this.#active++;

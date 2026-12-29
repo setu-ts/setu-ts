@@ -376,3 +376,64 @@ describe('Bulkhead keep-alive', () => {
     }
   });
 });
+
+describe('Bulkhead request hold', () => {
+  /** A bulkhead of one slot whose holds are counted. */
+  function held(): { bulkhead: Bulkhead; open: () => number; taken: () => number } {
+    let open = 0;
+    let taken = 0;
+    const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, () => {
+      open++;
+      taken++;
+      return () => {
+        open--;
+      };
+    });
+    return { bulkhead, open: () => open, taken: () => taken };
+  }
+
+  it('holds the request while a call waits and ends the hold once the slot is granted', async () => {
+    const { bulkhead, open, taken } = held();
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const running = bulkhead.run(() => first.promise);
+    const waiting = bulkhead.run(() => second.promise);
+    expect(open()).toBe(1);
+    first.resolve('one');
+    expect(await running).toBe('one');
+    await tick();
+    // The waiting call runs now, on its own work.
+    expect(bulkhead.active).toBe(1);
+    expect(open()).toBe(0);
+    second.resolve('two');
+    expect(await waiting).toBe('two');
+    expect(taken()).toBe(1);
+  });
+
+  it('ends the hold when the waiting call is aborted', async () => {
+    const { bulkhead, open } = held();
+    const gate = deferred<string>();
+    const running = bulkhead.run(() => gate.promise);
+    const controller = new AbortController();
+    const waiting = bulkhead.run(() => Promise.resolve('never'), controller.signal);
+    expect(open()).toBe(1);
+    controller.abort(new Error('client left'));
+    await expect(waiting).rejects.toThrow('client left');
+    expect(open()).toBe(0);
+    gate.resolve('done');
+    await running;
+  });
+
+  it('takes no hold for a call that runs or is refused at once', async () => {
+    const { bulkhead, open, taken } = held();
+    const gate = deferred<string>();
+    const running = bulkhead.run(() => gate.promise);
+    expect(taken()).toBe(0);
+    const waiting = bulkhead.run(() => Promise.resolve('two'));
+    await expect(bulkhead.run(() => Promise.resolve('x'))).rejects.toThrow(BulkheadFullError);
+    expect(taken()).toBe(1);
+    gate.resolve('one');
+    await Promise.all([running, waiting]);
+    expect(open()).toBe(0);
+  });
+});

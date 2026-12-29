@@ -970,3 +970,41 @@ describe('ResilienceService bulkhead keep-alive', () => {
     expect(await queued).toBe('admitted');
   });
 });
+
+describe('ResilienceService request hold', () => {
+  it.each([
+    ['cloudflare-workers', 1],
+    ['node', 0],
+    ['deno', 0],
+    ['bun', 0],
+  ] as const)('on %s a queued call holds %i timer of the runtime', async (platform, timers) => {
+    const pending = new Set<unknown>();
+    const runtime = new FakeRuntime();
+    const set = runtime.setTimeout.bind(runtime);
+    const clear = runtime.clearTimeout.bind(runtime);
+    Object.assign(runtime, {
+      platform: () => platform,
+      setTimeout: (callback: () => void, ms: number) => {
+        const handle = set(callback, ms);
+        pending.add(handle);
+        return handle;
+      },
+      clearTimeout: (handle: Parameters<typeof clear>[0]) => {
+        pending.delete(handle);
+        clear(handle);
+      },
+    });
+    const policy = new ResilienceService(runtime).policy({
+      bulkhead: { maxConcurrent: 1, maxQueue: 1 },
+    });
+    const gate = deferred<string>();
+    const running = policy.execute(() => gate.promise);
+    const waiting = policy.execute(() => Promise.resolve('second'));
+    for (let n = 0; n < 5; n++) await Promise.resolve();
+    expect(pending.size).toBe(timers);
+    gate.resolve('first');
+    expect(await running).toBe('first');
+    expect(await waiting).toBe('second');
+    expect(pending.size).toBe(0);
+  });
+});

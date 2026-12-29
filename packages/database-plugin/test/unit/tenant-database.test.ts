@@ -3092,3 +3092,93 @@ describe('tenant database arm — the request-bound hand-over', () => {
     }
   });
 });
+
+describe('tenant database pool — a request that waits for another request', () => {
+  /** A pool of one slot whose connects wait for the test, and the timers it holds. */
+  function pool(platform: RuntimePlatform) {
+    const pending = new Map<unknown, number>();
+    const base = fakeRuntime();
+    const runtime = Object.assign(base, {
+      platform: () => platform,
+      setTimeout: (callback: () => void, ms: number): TimerHandle => {
+        const handle = setTimeout(callback, ms) as unknown as TimerHandle;
+        pending.set(handle, ms);
+        return handle;
+      },
+      clearTimeout: (handle: TimerHandle): void => {
+        pending.delete(handle);
+        clearTimeout(handle as unknown as ReturnType<typeof setTimeout>);
+      },
+    });
+    const connect = Promise.withResolvers<void>();
+    const databases = new TenantDatabases({
+      databases: () => {
+        const adapter = new RecordingDatabaseAdapter();
+        const open = adapter.connect.bind(adapter);
+        adapter.connect = async () => {
+          await connect.promise;
+          await open();
+        };
+        return { type: 'custom', adapter };
+      },
+      maxOpen: 1,
+      acquireTimeoutMs: 30,
+      minOpenMs: 0,
+      runtime,
+      logger: undefined,
+      hooks: undefined,
+      onClose: undefined,
+    });
+    /** The timers that only keep a request open: far longer than any deadline. */
+    const holds = (): number => [...pending.values()].filter((ms) => ms > 1_000_000).length;
+    return { databases, connect, holds };
+  }
+
+  it.each([
+    ['cloudflare-workers', 1],
+    ['node', 0],
+  ] as const)('on %s the second request gets the database and held %i timer', async (on, count) => {
+    const { databases, connect, holds } = pool(on);
+    const first = databases.acquire('a');
+    expect(holds()).toBe(0);
+    const second = databases.acquire('a');
+    expect(holds()).toBe(count);
+    connect.resolve();
+    expect((await second).service).toBe((await first).service);
+    expect(holds()).toBe(0);
+    await databases.close();
+  });
+
+  it('ends the hold when the build fails', async () => {
+    const { databases, connect, holds } = pool('cloudflare-workers');
+    const both = Promise.allSettled([databases.acquire('a'), databases.acquire('a')]);
+    expect(holds()).toBe(1);
+    connect.reject(new Error('no such database'));
+    expect((await both).map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+    expect(holds()).toBe(0);
+    await databases.close();
+  });
+
+  it('ends the hold when the wait for a slot runs out', async () => {
+    const { databases, connect, holds } = pool('cloudflare-workers');
+    const first = databases.acquire('a');
+    const other = databases.acquire('b');
+    expect(holds()).toBe(1);
+    await expect(other).rejects.toThrow('acquireTimeoutMs');
+    expect(holds()).toBe(0);
+    connect.resolve();
+    (await first).release();
+    await databases.close();
+  });
+
+  it('ends the hold when the pool closes', async () => {
+    const { databases, connect, holds } = pool('cloudflare-workers');
+    const outcomes = Promise.allSettled([databases.acquire('a'), databases.acquire('b')]);
+    expect(holds()).toBe(1);
+    const closed = databases.close();
+    connect.resolve();
+    await closed;
+    expect((await outcomes)[1]!.status).toBe('rejected');
+    expect(holds()).toBe(0);
+  });
+});

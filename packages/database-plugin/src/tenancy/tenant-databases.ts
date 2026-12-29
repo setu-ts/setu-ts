@@ -84,6 +84,9 @@ const WARNING_WINDOW_MS = 60_000;
  */
 const TENANT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
+/** The longest delay every runtime's `setTimeout` accepts, in milliseconds. */
+const MAX_TIMER_MS = 2_147_483_647;
+
 /** What an `acquire` gets from a pool that has been closed. */
 const closedError = (): Error => new Error('TenantDatabases is closed');
 
@@ -267,6 +270,27 @@ export class TenantDatabases {
       timer: undefined,
     };
     const group = this.#join(tenantId, waiter);
+    // A request that waits for a build of another request has nothing of its own left to run, and
+    // Cloudflare Workers would end it. One pending timer, which does nothing, keeps it open.
+    const holding =
+      group.owner !== waiter && this.#runtime.platform() === 'cloudflare-workers'
+        ? this.#runtime.setTimeout(() => {}, MAX_TIMER_MS)
+        : undefined;
+    try {
+      return await this.#wait(group, waiter);
+    } finally {
+      if (holding !== undefined) this.#runtime.clearTimeout(holding);
+    }
+  }
+
+  /**
+   * Waits for a joined group's lease, and starts the build when the slot is this waiter's.
+   *
+   * @param group - The tenant's group, which the waiter has joined
+   * @param waiter - The calling acquire
+   * @returns The lease
+   */
+  async #wait(group: TenantGroup, waiter: Waiter): Promise<TenantDatabaseLease> {
     // A free slot is taken in this same synchronous step, so two acquires can
     // never both see it. Otherwise the wait ends with the slot or the result.
     if (group.owner !== waiter) {

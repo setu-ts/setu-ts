@@ -743,6 +743,9 @@ All notable changes to this project are documented here. The format follows
   The next call then becomes the new trial, and a replaced trial leaves the breaker untouched.
 - **resilience-plugin** (PR pending) — A bulkhead call hands its whole run, queue wait included, to
   the runtime's `waitUntil`, so a queued call that is admitted continues after its response.
+- **resilience-plugin, database-plugin** (PR pending) — On Cloudflare Workers, a call waiting for a
+  bulkhead slot, and a request waiting for a tenant database that is being opened, wait for it as on
+  other runtimes instead of ending with an error.
 - **service-discovery-plugin** (PR pending) — On Cloudflare Workers, a cold name is read by each
   request until one answer is stored, and a warm name is served while its refresh runs. Overlapping
   reads are numbered: one that started before the read whose answer is stored leaves that answer,
@@ -781,7 +784,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (PR pending) — On Deno, `setu client` and plugin commands start a project that logs with
   pino. They failed with "PinoLogger requires Pino" although it was installed.
 - **sdk** (PR pending) — A generated client compiles when a property name holds U+2E2F, and writes
-  control and text-direction characters as `\uXXXX`. Other output is unchanged.
+  that character, lone surrogates, line separators, text-direction characters and most control
+  characters as `\uXXXX`. Other output is unchanged.
 - **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
   throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
   a package writes itself. `audit.log()` still reports a failed audit record.
@@ -872,13 +876,13 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#671) — `setu add mail` and `setu add vector-store` name the variables they did not write
   to a dotenv file, and why. `setu add database` with Drizzle or Prisma says so when it creates the
   tool's config and cannot tell which dotenv file the application loads.
-- **cli** (#PENDING) — `setu add` names a connection variable or API key whose line in the dotenv
+- **cli** (PR pending) — `setu add` names a connection variable or API key whose line in the dotenv
   file is empty or commented out, and leaves the line as it is. Mail settings with a default, such
   as `SMTP_HOST`, are not named.
-- **cli** (#PENDING) — `setu add` and `setu credentials init` print the `git rm --cached` hint for a
-  generated secret's dotenv file that existed before the run, also when `.gitignore` already lists
+- **cli** (PR pending) — `setu add` and `setu credentials init` print the `git rm --cached` hint for
+  a generated secret's dotenv file that existed before the run, also when `.gitignore` already lists
   it.
-- **cli** (#PENDING) — When listing a dotenv file, a SQLite file or `drizzle/`, the CLI reads
+- **cli** (PR pending) — When listing a dotenv file, a SQLite file or `drizzle/`, the CLI reads
   `.gitignore` and `.prettierignore` as Git does: a line with a leading space or a trailing tab does
   not count.
 - **cli** (#671) — `setu add` and `setu credentials init` do not write a secret into a dotenv file
