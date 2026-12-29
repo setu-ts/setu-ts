@@ -100,12 +100,14 @@ describe('NatsBroker health (M70c)', () => {
   });
 
   it('reports down when the connection reports closed', async () => {
+    let closed = false;
     const { client } = makeNats({
-      isClosed: () => true,
+      isClosed: () => closed,
       rtt: () => Promise.resolve(5),
     });
     const broker = makeBroker(client);
     await broker.connect();
+    closed = true;
     expect(broker.isReady()).toBe(true);
     expect(await broker.reachability()).toBe(false);
     expect(await broker.isHealthy()).toBe(false);
