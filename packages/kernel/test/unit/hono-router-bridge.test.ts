@@ -287,7 +287,7 @@ describe('patterns outside the route grammar', () => {
   ])('refuses %s', (pattern, reason) => {
     const router = new Router();
     expect(() => router.get(pattern, () => ({ __handlerResult: true }) as never)).toThrow(
-      `Route 'GET ${pattern}' uses ${reason}`,
+      `Route 'GET ${pattern}' is not supported: it uses ${reason}`,
     );
     expect(router.getAll()).toEqual([]);
   });
