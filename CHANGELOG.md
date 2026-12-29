@@ -733,6 +733,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **sdk** (PR pending) — A generated client compiles when a property name holds U+2E2F, and writes
+  control and text-direction characters as `\uXXXX`. Other output is unchanged.
 - **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
   throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
   a package writes itself. `audit.log()` still reports a failed audit record.
