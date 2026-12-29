@@ -82,6 +82,9 @@ export class Bulkhead {
    */
   readonly #holdRequest: (() => () => void) | undefined;
 
+  /** Whether a slot goes straight to the next waiter. */
+  readonly #handsOver: boolean;
+
   /** In-flight execution count. */
   #active = 0;
   /** FIFO queue of waiters awaiting an execution slot. */
@@ -108,6 +111,7 @@ export class Bulkhead {
     this.#maxQueue = checked.maxQueue ?? 0;
     this.#keepAlive = keepAlive;
     this.#holdRequest = holdRequest;
+    this.#handsOver = holdRequest === undefined;
   }
 
   /** The current in-flight execution count. */
@@ -173,13 +177,17 @@ export class Bulkhead {
       } finally {
         releaseRequest?.();
       }
+      // A slot handed over is already counted; see `#releaseSlot`.
+      if (!this.#handsOver) this.#active++;
+    } else {
+      this.#active++;
     }
 
-    this.#active++;
     try {
+      // Aborted between the wake-up and here: the slot goes on to the next one.
+      throwIfAborted(signal);
       return await fn(signal ?? new AbortController().signal);
     } finally {
-      this.#active--;
       this.#releaseSlot();
     }
   }
@@ -237,11 +245,16 @@ export class Bulkhead {
     });
   }
 
-  /** Hands the freed slot to the next waiter still in the queue. */
+  /**
+   * Passes the slot to the next waiter still in the queue, or frees it. `#active`
+   * keeps counting a slot that is handed over, so a call arriving before the
+   * waiter starts does not take it as well. Where the platform can end the
+   * waiter's request, the waiter never starts and would keep the slot for good:
+   * there the slot is freed first and the waiter takes it when it starts.
+   */
   #releaseSlot(): void {
     const next = this.#queue.shift();
-    if (next !== undefined) {
-      next.grant();
-    }
+    if (next === undefined || !this.#handsOver) this.#active--;
+    next?.grant();
   }
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Bulkhead, validateBulkheadPolicy } from '../../src/patterns/bulkhead.ts';
 import { BulkheadFullError } from '../../src/errors.ts';
 
@@ -435,5 +435,137 @@ describe('Bulkhead request hold', () => {
     gate.resolve('one');
     await Promise.all([running, waiting]);
     expect(open()).toBe(0);
+  });
+});
+
+describe('Bulkhead slot hand-over', () => {
+  /** What the plugin passes on Cloudflare Workers; elsewhere it passes nothing. */
+  const onWorkers = (): (() => void) => () => {};
+
+  /**
+   * Fills the one slot, queues one call, ends the first and lets a further call
+   * arrive `turns` turns later. Returns the highest number of calls at once.
+   */
+  async function peakWithArrivalAfter(turns: number): Promise<number> {
+    const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 5 });
+    const gate = deferred<void>();
+    let running = 0;
+    let peak = 0;
+    const job = (until?: Promise<void>) => async () => {
+      peak = Math.max(peak, ++running);
+      await (until ?? new Promise((resolve) => setTimeout(resolve, 0)));
+      running--;
+    };
+    const calls = [bulkhead.run(job(gate.promise)), bulkhead.run(job())];
+    gate.resolve();
+    for (let turn = 0; turn < turns; turn++) await tick();
+    calls.push(bulkhead.run(job()));
+    await Promise.all(calls);
+    expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+    return peak;
+  }
+
+  it('stays at the limit when a call arrives before the woken one starts', async () => {
+    const peaks: number[] = [];
+    for (let turns = 0; turns < 12; turns++) peaks.push(await peakWithArrivalAfter(turns));
+    expect(peaks).toEqual(Array.from({ length: 12 }, () => 1));
+  });
+
+  it('passes the slot on when the woken call is aborted before it starts', async () => {
+    const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 2 });
+    const controller = new AbortController();
+    const order: string[] = [];
+    // The abort lands after the wake-up: the first call's slot has moved on when
+    // the waiter detaches its listener, and the waiter has not started yet.
+    const signal = new Proxy(controller.signal, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]): unknown => {
+          const result: unknown = Reflect.apply(value, target, args);
+          if (key === 'removeEventListener') controller.abort(new Error('client left'));
+          return result;
+        };
+      },
+    });
+    const gate = deferred<void>();
+    const first = bulkhead.run(() => gate.promise);
+    const aborted = bulkhead.run(() => Promise.resolve(order.push('aborted')), signal);
+    const next = bulkhead.run(() => Promise.resolve(order.push('next')));
+    const refused = expectReject(aborted);
+    gate.resolve();
+    await first;
+    expect(await refused).toEqual(new Error('client left'));
+    await next;
+    expect(order).toEqual(['next']);
+    expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+  });
+
+  it.each([
+    ['off Workers', undefined],
+    ['on Workers', onWorkers],
+  ])('is empty again after success, failure and abort (%s)', async (_name, holdRequest) => {
+    const handed: Promise<unknown>[] = [];
+    const bulkhead = new Bulkhead(
+      { maxConcurrent: 1, maxQueue: 3 },
+      (work) => void handed.push(work.catch(() => {})),
+      holdRequest,
+    );
+    const controller = new AbortController();
+    const results = Promise.allSettled([
+      bulkhead.run(() => Promise.resolve('ok')),
+      bulkhead.run(() => Promise.reject(new Error('failed'))),
+      bulkhead.run(() => Promise.resolve('never'), controller.signal),
+      bulkhead.run(() => Promise.resolve('last')),
+    ]);
+    expect([bulkhead.active, bulkhead.queued]).toEqual([1, 3]);
+    controller.abort(new Error('client left'));
+    expect((await results).map((result) => result.status)).toEqual([
+      'fulfilled',
+      'rejected',
+      'rejected',
+      'fulfilled',
+    ]);
+    await Promise.all(handed);
+    expect(handed).toHaveLength(4);
+    expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+  });
+
+  it('on Workers a waiting call whose request has ended keeps no slot', async () => {
+    const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, onWorkers);
+    const gate = deferred<void>();
+    const first = bulkhead.run(() => gate.promise);
+    // Workers drops the continuations of a request that has ended: waking the
+    // waiter then does nothing. A promise that ignores its settlement does the same.
+    let ran = false;
+    vi.stubGlobal(
+      'Promise',
+      class<T> extends Promise<T> {
+        constructor(
+          executor: (resolve: (value: T) => void, reject: (reason: unknown) => void) => void,
+        ) {
+          super(() => {});
+          executor(
+            () => {},
+            () => {},
+          );
+        }
+      },
+    );
+    try {
+      void bulkhead.run(() => {
+        ran = true;
+        return first;
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(bulkhead.queued).toBe(1);
+    gate.resolve();
+    await first;
+    expect(await bulkhead.run(() => Promise.resolve('later'))).toBe('later');
+    expect(await bulkhead.run(() => Promise.resolve('later still'))).toBe('later still');
+    expect(ran).toBe(false);
+    expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
   });
 });

@@ -788,6 +788,8 @@ All notable changes to this project are documented here. The format follows
   new trial. A replaced trial that succeeds closes a breaker that is still half-open.
 - **resilience-plugin** (PR pending) — A queued bulkhead call that is admitted continues after its
   response, through the runtime's `waitUntil`.
+- **resilience-plugin** (PR pending) — Off Cloudflare Workers, a bulkhead never runs more calls than
+  `maxConcurrent`; a freed slot goes straight to the next waiting call.
 - **resilience-plugin, database-plugin** (PR pending) — On Cloudflare Workers, a call waiting for a
   bulkhead slot, and a request waiting for a tenant database that is being opened, wait for it as on
   other runtimes instead of ending with an error.
