@@ -61,7 +61,7 @@ export interface IntegrationEventDefinition<T> {
  * of silently breaking every deployed consumer of the previous version. A
  * pre-existing topic that predates this policy has no versioned suffix by
  * design; keep using the raw `broker.publish`/`broker.subscribe` surface for
- * it, which this milestone does not change.
+ * it.
  *
  * @typeParam T - The event payload type `parse` produces
  * @param options - The contract's four fields

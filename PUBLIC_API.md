@@ -10536,9 +10536,9 @@ the store's.
 - **Logs.** A failed store call is logged with the error's class name only (the `errorKind` log
   field), never its message, which a driver may fill with the statement's bound parameters.
 - **Failures.** Without `maxAttempts` a failure is rethrown and the broker's `consumerRetry`
-  applies; the in-memory broker reports the failure and drops the message. With it, failures are
-  counted outside the transaction and at the limit the delivery is parked and acknowledged; a parse
-  rejection parks at once.
+  applies; the in-memory broker reports the failure and drops the message, with or without
+  `maxAttempts`. With it, failures are counted outside the transaction and at the limit the delivery
+  is parked and acknowledged; a parse rejection parks at once.
 - **Wiring.** With `inbox` set the plugin also provides `CAPABILITIES.INBOX` (`inbox.<name>`),
   declares `CAPABILITIES.SCHEDULER` as an optional dependency, registers an `inbox` health indicator
   (`down` before verification and after close, `up` with `data.reasons: ['parked-rows']`,

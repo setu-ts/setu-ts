@@ -336,7 +336,7 @@ export interface MessagingCommonOptions {
    * short-circuits: the handler never sees the message. A behaviour that
    * throws follows the messaging handler's existing rejection path. The chain
    * wraps SUBSCRIBE handlers only — `respond` (RPC) is deliberately not
-   * chained and not armed in this milestone.
+   * chained.
    *
    * With no behaviours configured, the broker chain is byte-identical to the
    * pre-arm behaviour: no `PipelinedBroker` decorator is applied at all.
@@ -1762,7 +1762,7 @@ export interface InboxOptions {
    * it so a Kafka partition or a NATS consumer is no longer blocked. Absent
    * (the default), a failure is rethrown and the broker's `consumerRetry`
    * retries and dead-letters it (Pub/Sub: with a `deadLetterTopic`); the
-   * in-memory broker reports it and drops the message.
+   * in-memory broker reports it and drops the message, also below this limit.
    * With both, both budgets apply and the smaller wins:
    * keep it below `consumerRetry.maxAttempts`, because two failures at once
    * can count as one, or the broker dead-letters before the inbox parks.

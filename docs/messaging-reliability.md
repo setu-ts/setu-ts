@@ -1080,8 +1080,8 @@ attempt late, never early. On every external broker (Pub/Sub: with a `deadLetter
 `maxAttempts` below `consumerRetry.maxAttempts`, to leave room for an uncounted failure, or the
 broker dead-letters the delivery before it is ever parked. `consumerRetry: false` works too on
 Kafka, NATS, Pub/Sub and Service Bus, which deliver the message again. Do not set it on RabbitMQ
-with an inbox `maxAttempts` above 1: it discards the message at the first failure. Redis Streams has
-no `false`.
+with an inbox `maxAttempts`: a failed message is rejected at once, and lost unless the queue has a
+dead-letter exchange. Redis Streams has no `false`.
 
 On Service Bus the subscription's platform `maxDeliveryCount` still applies even with
 `consumerRetry: false`: set it above the inbox `maxAttempts`. With `consumerRetry` on, each
