@@ -25,8 +25,9 @@ vi.doMock('@nats-io/jetstream', async () => {
   };
 });
 
-/** These core methods are required on a connection but unused by the fake JetStream. */
+/** What a connection must have, unused by the fake JetStream. */
 export const fakeNatsCore = {
+  options: {},
   request: (): Promise<never> => Promise.reject(new Error('Unexpected core NATS request')),
   publish(): never {
     throw new Error('Unexpected core NATS publish');

@@ -478,7 +478,7 @@ error[private-type-ref]: public type references private type
   });
 
   describe('DOC_LINT_BASELINE constant', () => {
-    it('is the re-measured baseline of 222 on pinned TypeDoc 0.28.20', () => {
+    it('is the re-measured baseline of 221 on pinned TypeDoc 0.28.20', () => {
       // 776 when the plan was written against a pre-M56 tree; merging
       // origin/main brought M56-M61's JSDoc and the real count fell to 775.
       // M59 then added four diagnostics and removed five, so it fell to 774.
@@ -541,7 +541,8 @@ error[private-type-ref]: public type references private type
       // The typed subscription definition and the rewritten queue docs: 228.
       // The cache plugin's Redis client signatures: 227.
       // The checked option values documented five more: 222.
-      expect(DOC_LINT_BASELINE).toBe(222);
+      // The NATS address option: 221.
+      expect(DOC_LINT_BASELINE).toBe(221);
       // The pin and the baseline are only meaningful together, so the version
       // is asserted beside the count: moving one without the other is exactly
       // the drift this pair exists to make impossible.

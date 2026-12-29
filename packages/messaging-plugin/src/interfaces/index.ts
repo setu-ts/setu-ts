@@ -193,7 +193,9 @@ export interface IAmqpConnection {
 /**
  * Structural type for NATS connection.
  *
- * This type defines the minimal NATS client interface needed for JetStream operations.
+ * Lists what the broker calls itself. The JetStream client reads more, so pass a
+ * connection opened with `connect` from `@nats-io/transport-node`, not an object of
+ * your own with these methods.
  *
  * @since 0.1.0
  */

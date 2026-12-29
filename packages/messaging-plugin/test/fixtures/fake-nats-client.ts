@@ -747,6 +747,7 @@ export class FakeNatsJetStream {
  * Fake NATS connection for testing.
  */
 export class FakeNatsConnection {
+  readonly options = fakeNatsCore.options;
   readonly request = fakeNatsCore.request;
   readonly publish = fakeNatsCore.publish;
   readonly subscribe = fakeNatsCore.subscribe;

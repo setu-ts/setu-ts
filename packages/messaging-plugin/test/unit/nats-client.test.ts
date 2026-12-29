@@ -3,6 +3,7 @@ import { inspect } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NatsBroker } from '../../src/brokers/nats-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
+import { fakeNatsCore } from '../fixtures/mock-nats-jetstream.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
 afterEach(() => {
@@ -47,12 +48,22 @@ it('keeps any other error of the client', async () => {
   await expect(broker.connect()).rejects.toBe(thrown);
 });
 
+it('refuses an injected connection that is closed', async () => {
+  const jetstreamManager = vi.fn(() => Promise.reject(new Error('closed connection')));
+  vi.doMock('@nats-io/jetstream', () => ({ jetstream: vi.fn(), jetstreamManager }));
+  const client = { ...fakeNatsCore, close: vi.fn(), isClosed: () => true };
+  const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), { client });
+  await expect(broker.connect()).rejects.toThrow('client is a closed connection');
+  expect(jetstreamManager).not.toHaveBeenCalled();
+});
+
 it('loads only JetStream for an injected connection', async () => {
   const loadTransport = vi.fn(() => {
     throw new Error('Package unavailable');
   });
   vi.doMock('@nats-io/transport-node', loadTransport);
   const client = {
+    options: {},
     request: vi.fn(() => Promise.resolve({})),
     publish: vi.fn(),
     subscribe: vi.fn(),

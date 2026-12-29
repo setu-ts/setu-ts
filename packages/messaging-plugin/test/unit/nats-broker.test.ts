@@ -160,6 +160,9 @@ describe('NatsBroker', () => {
     // Missing required methods
     expect(validateClient({})).toBe(false);
     expect(validateClient({ get: () => null })).toBe(false);
+    // The JetStream client reads the options of a real connection.
+    const { request, publish, subscribe } = fakeNatsCore;
+    expect(validateClient({ request, publish, subscribe, close: () => {} })).toBe(false);
 
     // Valid shape
     expect(
@@ -181,7 +184,7 @@ describe('NatsBroker', () => {
       kind: 'malformed connection',
       legacy: false,
       message:
-        'Injected NATS client does not match the required structural shape (needs: request, publish, subscribe, close)',
+        'Injected NATS client does not match the required structural shape (needs: request, publish, subscribe, close, options). Pass a connection opened with connect() from @nats-io/transport-node.',
     },
   ])(
     'refuses a $kind without reading connection details or closing it',

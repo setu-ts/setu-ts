@@ -4,7 +4,7 @@ import type { INatsConnection, INatsHeaders } from '../interfaces/index.ts';
 
 const REQUIRED_METHODS = ['request', 'publish', 'subscribe', 'close'] as const;
 
-/** Checks the core connection methods used by the JetStream client. */
+/** Checks for the methods and the `options` that the JetStream client reads from a connection. */
 export function validateClient(client: unknown): client is INatsConnection {
   return (
     client !== null &&
@@ -12,7 +12,8 @@ export function validateClient(client: unknown): client is INatsConnection {
     typeof (client as Record<string, unknown>).jetstream !== 'function' &&
     REQUIRED_METHODS.every(
       (method) => typeof (client as Record<string, unknown>)[method] === 'function',
-    )
+    ) &&
+    'options' in client
   );
 }
 
@@ -55,8 +56,12 @@ export async function resolveClient(
     if (!validateClient(injectedClient)) {
       throw new Error(
         'Injected NATS client does not match the required structural shape ' +
-          `(needs: ${REQUIRED_METHODS.join(', ')})`,
+          `(needs: ${REQUIRED_METHODS.join(', ')}, options). ` +
+          'Pass a connection opened with connect() from @nats-io/transport-node.',
       );
+    }
+    if (injectedClient.isClosed?.() === true) {
+      throw new Error('NatsBroker: client is a closed connection. Pass an open one.');
     }
   }
 
@@ -74,7 +79,7 @@ export async function resolveClient(
     transport === undefined
       ? injectedClient!
       : await transport.connect({ servers: url, ...reconnect }).catch(refuseUnreadableUrl);
-  // Injected connections expose a structural subset of the driver's public type.
+  // `INatsConnection` declares less than JetStream reads, so only a real connection works here.
   const core = connection as Parameters<typeof js.jetstream>[0];
   return {
     connection,
