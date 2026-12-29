@@ -247,7 +247,7 @@ describe('Documentation snippet validation — guide content invariants', () => 
     }
   });
 
-  it('verifies architecture testing claim matches real CI (Deno full, Node/Bun compat)', async () => {
+  it('verifies architecture testing claim matches real CI (Node full, Deno lane, Node/Bun compat)', async () => {
     const content = await readFile('ARCHITECTURE.md', 'utf8');
     const start = content.indexOf('### Runtime Compatibility Tests');
     const end = content.indexOf('### Contract Tests');
@@ -257,9 +257,12 @@ describe('Documentation snippet validation — guide content invariants', () => 
     // The stale claim that the full suite runs on all three runtimes must be gone.
     expect(section).not.toMatch(/full test suite on all three runtimes/);
     expect(section).not.toMatch(/All tests must pass on Node\.js, Deno, and Bun/);
-    // The corrected claim: Deno runs the full suite; Node/Bun run compat.
-    expect(section).toMatch(/Deno runs the full workspace test suite/);
-    expect(section).toMatch(/Node and Bun run the published-artifact compatibility suite/);
+    // Node runs the main suite, the Deno lane its own proofs, and Node/Bun the published packages.
+    expect(section).not.toMatch(/Deno runs the full workspace test suite/);
+    expect(section).not.toMatch(/JSR/);
+    expect(section).toMatch(/The main suite runs on Node 24 under Vitest/);
+    expect(section).toMatch(/pnpm run test:deno-lane/);
+    expect(section).toMatch(/Node and Bun run the compatibility suite/);
   });
 
   it('verifies architecture registry examples use CAPABILITIES constants, not raw standard tokens', async () => {
