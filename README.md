@@ -38,7 +38,7 @@ Enterprise architecture without the weight. Runtime freedom without the chaos.
 > be pinned by hand.
 >
 > The label changed; the stability promise did not. This is pre-1.0 software — under semver `0.x`
-> the public API is not stable, and a minor bump carries breaking changes. See
+> the public API is not frozen, and a minor can still include an unavoidable breaking change. See
 > [Versioning](#versioning) for what each bump commits us to, and [CHANGELOG.md](CHANGELOG.md) for
 > known limitations.
 
@@ -272,9 +272,9 @@ options or imported lazily, so an application pays only for the capabilities it 
 
 ## Versioning
 
-Setu-TS is pre-1.0: a **minor** (`0.5` → `0.6`) carries breaking changes, and a **patch** carries
-fixes and additions only. The full policy — including how breaking changes are batched and the 1.0
-freeze — is [docs/versioning.md](docs/versioning.md).
+Setu-TS is pre-1.0. After `0.15.0`, a **minor** (`0.15` → `0.16`) carries a breaking change only
+when a fix or a community request needs one, and a **patch** carries fixes and additions only. The
+full policy, including the 1.0 freeze, is [docs/versioning.md](docs/versioning.md).
 
 ## Quick Example
 

@@ -18,9 +18,8 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — scheduler-plugin** (PR pending) — A job whose options contain `timezone`, the name of
   `timeZone` before 0.14.0, is refused; the key was ignored
   ([upgrade step](docs/upgrading.md#rename-timezone-to-timezone-in-job-options)).
-- **BREAKING — common, kernel** (PR pending) — `ctx.params` is typed from the route's literal path,
-  so an inline handler that reads a parameter that neither the path nor its router's typed prefix
-  has no longer compiles
+- **BREAKING — common, kernel** (PR pending) — `ctx.params` is typed from the route's path, so an
+  inline handler that reads a parameter the path does not have no longer compiles
   ([upgrade step](docs/upgrading.md#read-only-the-ctxparams-a-route-declares)).
 - **BREAKING — common** (PR pending) — A fake or custom `IRouterApi` or `IRouteUrls` needs the full
   `urlFor` signature ([upgrade step](docs/upgrading.md#declare-all-of-urlfor-in-a-fake-router)).
@@ -62,10 +61,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (#671) — A connection lost during a call answers `504`
   (`DatabaseTimeoutError`) instead of `503`
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
-- **BREAKING — database-plugin** (#671, PR pending) — A connection error that leaves the outcome
-  unknown answers `504` `database-unconfirmed` instead of `503` or `500`: on PostgreSQL every class
-  `08` code except `08001`, `08003` and `08004`, on Bigtable gRPC `14` unless nothing was sent.
-  Reads answer the same, as they do for a lost connection
+- **BREAKING — database-plugin** (#671, PR pending) — On PostgreSQL and Bigtable, a connection error
+  after which a write may have been stored answers `504` `database-unconfirmed` instead of `503` or
+  `500`. Reads answer the same
   ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
 - **BREAKING — database, cloudflare** (#671) — A `tenantColumn` or `blindIndex.column` that the
   table lacks is refused with a `500` on Drizzle, Prisma and D1
@@ -811,9 +809,8 @@ All notable changes to this project are documented here. The format follows
   `504` instead of `500`.
 - **database-plugin** (PR pending) — Errors that name a field of a query show at most a short,
   escaped form of it.
-- **auth-plugin** (PR pending) — The key set of an issuer refreshes from the discovery document
-  already held while a new discovery read fails. An outage of the issuer is logged as one warning,
-  and a recovery only once discovery works.
+- **auth-plugin** (PR pending) — An issuer's keys still refresh while reading its discovery document
+  fails. An outage is logged as one warning.
 - **auth-plugin** (PR pending) — `TotpService`, `PasswordHasher`, `RefreshTokenService` and the
   stores that take a `runtime` name a missing or incomplete one when created, not at first use.
 - **common, session-plugin** (PR pending) — `createPathMatcher` and `csrf.exclude` accept a frozen
@@ -826,9 +823,8 @@ All notable changes to this project are documented here. The format follows
   longer pushes a current entry out of a full cache.
 - **cli** (PR pending) — On Deno, `setu client` and plugin commands start a project that logs with
   pino. They failed with "PinoLogger requires Pino" although it was installed.
-- **sdk** (PR pending) — A generated client compiles when a property name holds U+2E2F, and writes
-  that character, lone surrogates, line separators, text-direction characters and most control
-  characters as `\uXXXX`. Other output is unchanged.
+- **sdk** (PR pending) — A generated client compiles when a property name holds U+2E2F. That and
+  other invisible or special characters are written as `\uXXXX`.
 - **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
   throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
   a package writes itself. `audit.log()` still reports a failed audit record.
