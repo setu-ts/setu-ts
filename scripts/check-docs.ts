@@ -1004,8 +1004,8 @@ const INTERNAL_CODE_PATTERN =
 const ORDINARY_TEXT_LIKE_CODES: readonly RegExp[] = [
   /\bd="[^"]*"/g,
   /\b(?:Cortex-|Tesla )M[0-9]+\b/g,
-  /\bAtlas\b(?:[^A-Za-z0-9]|tier)*M(?:[1-6]0|80|[1-47]00|140)\b/g,
-  /\bM(?:[1-6]0|80|[1-47]00|140) (?:cluster|tier)s?\b/g,
+  /\bAtlas\b(?:[^A-Za-z0-9]|tier)*M(?:[1-6]0|80|140)\b/g,
+  /\bM(?:[1-6]0|80|140) (?:cluster|tier)s?\b/g,
   /\bGitHub milestones? [0-9]+\b/g,
 ];
 

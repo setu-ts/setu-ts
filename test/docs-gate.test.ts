@@ -400,6 +400,7 @@ describe('documentation gate — internal planning codes', () => {
     ['X100-2', 'X100-2'],
     ['X95b-1', 'X95b-1'],
     ['the M44 cluster support', 'M44'],
+    ['the M100 cluster support', 'M100'],
     ['|https://example.com|M44|', 'M44'],
     ['`M44`', 'M44'],
     ['**M44**', 'M44'],
