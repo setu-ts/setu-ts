@@ -772,7 +772,7 @@ it('deduplicates cold failures, reports recovery and evicts the least recently u
   bounded.close();
 });
 
-it('does not overwrite a newer watch delivery with an older in-flight refresh, but records success', async () => {
+it('does not overwrite a newer watch delivery with an older in-flight refresh, and the delivery records success', async () => {
   const runtime = createFakeRuntime();
   const watched = createFakeProvider([a]);
   let finish!: (list: readonly (typeof a)[]) => void;
@@ -1318,6 +1318,107 @@ describe('reads on a runtime whose I/O ends with its request', () => {
     expect(await newer).toEqual([a]);
     expect(reports).toEqual(['provider down']);
     expect(service.degraded).toBe(true);
+    service.close();
+  });
+
+  it('a failed refresh of a held list schedules the next one, without another call', async () => {
+    const runtime = workersRuntime();
+    const answers: (() => Promise<readonly ServiceInstance[]>)[] = [
+      () => Promise.resolve([a]),
+      () => Promise.resolve([]),
+      () => Promise.reject(new Error('down')),
+      () => Promise.resolve([b]),
+    ];
+    let calls = 0;
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => answers[calls++]!(),
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({
+        provider: 'custom',
+        discovery: provider,
+        cacheTtlMs: 0,
+        emptyAnswerGraceMs: 1_000,
+        resolveTimeoutMs: 0,
+      }),
+    );
+    const seen: string[][] = [];
+    await service.watch('billing', (list) => seen.push(list.map((item) => item.id)));
+    await service.resolve('billing');
+    // The empty answer holds the list and sets the timer for the end of the grace time.
+    await service.resolve('billing');
+    await flush();
+    expect(calls).toBe(2);
+
+    runtime.advance(1_000);
+    runtime.runTimeouts();
+    await flush();
+    expect(calls).toBe(3);
+    expect(service.degraded).toBe(true);
+
+    // No call to resolve() from here on: the watcher still learns the new list.
+    runtime.advance(60_000);
+    runtime.runTimeouts();
+    await flush();
+    expect(calls).toBe(4);
+    expect(seen.at(-1)).toEqual(['b']);
+    service.close();
+  });
+
+  it('a read overtaken by a watch delivery leaves a newer failure and its spacing in place', async () => {
+    const runtime = workersRuntime();
+    const reports: string[] = [];
+    const watched = createFakeProvider();
+    const gates: PromiseWithResolvers<readonly ServiceInstance[]>[] = [];
+    const provider = {
+      ...watched,
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        const gate = Promise.withResolvers<readonly ServiceInstance[]>();
+        gates.push(gate);
+        return gate.promise;
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({
+        provider: 'custom',
+        discovery: provider,
+        cacheTtlMs: 0,
+        resolveTimeoutMs: 0,
+      }),
+      undefined,
+      () => ({
+        report: () => {
+          reports.push('failed');
+        },
+        recovered: () => {
+          reports.push('recovered');
+        },
+      }),
+    );
+    await service.watch('billing', () => {});
+    const older = service.resolve('billing');
+    await flush();
+    watched.emit('billing', [b]);
+    // A newer read starts after the delivery and fails.
+    await service.resolve('billing');
+    await flush();
+    gates[1]!.reject(new Error('down'));
+    await flush();
+    expect(reports).toEqual(['failed']);
+
+    gates[0]!.resolve([a]);
+    expect(await older).toEqual([b]);
+    expect(reports).toEqual(['failed']);
+    expect(service.degraded).toBe(true);
+    // The retry spacing still holds: this call starts no read.
+    expect(await service.resolve('billing')).toEqual([b]);
+    await flush();
+    expect(gates.length).toBe(2);
     service.close();
   });
 

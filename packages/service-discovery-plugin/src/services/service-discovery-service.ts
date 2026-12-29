@@ -261,7 +261,7 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
       // read is kept alive so it can finish after the response. With no
       // shared in-flight entry, overlapping reads are ordered by their
       // numbers in `#read`.
-      const read = this.#read(serviceName);
+      const read = this.#read(serviceName).finally(() => this.#scheduleEmptyRefresh(serviceName));
       this.#keepAlive(read);
       return read;
     }
@@ -695,7 +695,8 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
     }
     if (this.#closed) return instances;
     if ((this.#watchSequences.get(serviceName) ?? 0) !== sequence) {
-      this.#readSucceeded(serviceName);
+      // The delivery recorded its own success. A read that started after it may
+      // have failed since, and this older answer must not end that failure.
       return this.#cache.get(serviceName)?.instances ?? [];
     }
     const stored = this.#cache.get(serviceName);
