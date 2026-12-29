@@ -305,8 +305,16 @@ export class IssuerKeySet {
       // would otherwise be asked again at once.
       this.#lastAttemptAt = this.#runtime.hrtime();
       // One report per refresh. Two reasons in turn would each read as a new
-      // state, so an outage of the provider would warn on every refresh.
-      if (!reported) this.#report.failed(this.#issuer.name, reason);
+      // state, so an outage of the provider would warn on every refresh. For the
+      // same reason an outstanding discovery failure, which the sign-in routes
+      // report too, comes before the key set's own.
+      if (!reported) {
+        const discovery =
+          this.#issuer.jwksUri === null && this.#discoveryFailures > 0
+            ? this.#discoveryFailure
+            : null;
+        this.#report.failed(this.#issuer.name, discovery ?? reason);
+      }
     }
   }
 
@@ -409,10 +417,8 @@ export class IssuerKeySet {
       }
       this.#discoveryFailures++;
       this.#discoveryAttemptAt = this.#runtime.hrtime();
-      if (this.#requestBound) {
-        this.#discoveryFailure =
-          error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
-      }
+      this.#discoveryFailure =
+        error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
       throw error;
     } finally {
       this.#discoveryInflight = null;

@@ -745,7 +745,8 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — Errors that name a field of a query show at most a short,
   escaped form of it.
 - **auth-plugin** (PR pending) — The key set of an issuer refreshes from the discovery document
-  already held while a new discovery read fails, and a recovery is logged only once discovery works.
+  already held while a new discovery read fails. An outage of the issuer is logged as one warning,
+  and a recovery only once discovery works.
 - **auth-plugin** (PR pending) — `TotpService`, `PasswordHasher`, `RefreshTokenService` and the
   stores that take a `runtime` name a missing or incomplete one when created, not at first use.
 - **common, session-plugin** (PR pending) — `createPathMatcher` and `csrf.exclude` accept a frozen

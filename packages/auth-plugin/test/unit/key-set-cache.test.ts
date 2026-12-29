@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { IssuerKeySet, MAX_KEYS, MAX_RESPONSE_BYTES } from '../../src/issuers/key-set-cache.ts';
+import { createStateChangeReporter } from '../../src/issuers/failure-reporter.ts';
 import { compileIssuers, discoveryUrlFor } from '../../src/issuers/trusted-issuer.ts';
 import type { IAuthHttp, TrustedIssuer } from '../../src/interfaces/index.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -956,6 +957,38 @@ describe('a held discovery document beside a failing discovery read', () => {
       }
       // One reason, repeated: the state-change reporter warns for the first only.
       expect(t.log).toEqual(['recovered', 'failed:http-status', 'failed:http-status']);
+    },
+  );
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'warns once per outage beside sign-ins, then names the key set problem (%s)',
+    async (platform) => {
+      const t = heldDiscovery(platform);
+      await warmHeld(t);
+      t.serveKeys({ status: 200, body: '[]' });
+      for (const [index, at] of [60_000, 120_000].entries()) {
+        t.runtime.setHrtime(at);
+        const signIn = t.keySet.discovery();
+        t.resolveDiscovery(index + 1, FAILED_RESPONSE);
+        await signIn;
+        await t.keySet.keys();
+      }
+      expect(t.keyReads()).toBe(3);
+      t.runtime.setHrtime(180_000);
+      const healed = t.keySet.discovery();
+      t.resolveDiscovery(3, DOCUMENT_RESPONSE);
+      expect(await healed).toEqual(DOCUMENT);
+      await t.keySet.keys();
+      const warnings: string[] = [];
+      const reporter = createStateChangeReporter({
+        warn: (message) => warnings.push(message),
+        debug: () => {},
+      });
+      for (const entry of t.log) {
+        if (entry === 'recovered') reporter.recovered('idp');
+        else reporter.failed('idp', entry, entry);
+      }
+      expect(warnings).toEqual(['failed:http-status', 'failed:invalid-json']);
     },
   );
 
