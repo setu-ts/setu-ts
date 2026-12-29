@@ -109,6 +109,7 @@ import {
 import {
   databaseFilePath,
   dotenvDestination,
+  lacksEnvValue,
   planEnvVariableAt,
   planIgnoreEntries,
   planMemberDatabaseIgnores,
@@ -3215,6 +3216,11 @@ function setWhereRead(names: readonly string[]): string {
   return `set ${list} where the app reads ${names.length > 1 ? 'them' : 'it'}`;
 }
 
+/** Names a variable whose line in a dotenv file holds no value; the app may still get one elsewhere. */
+function lacksValueNotice(name: string, file: string): string {
+  return `  ${name} has no value in ${escapeName(file)}: its line is empty or commented out, and was left as it is. Set it there unless the app gets the value elsewhere.`;
+}
+
 /** Says why no dotenv file received the variables, and names them for the developer to set. */
 function unwrittenVariablesLine(declaration: EnvFileDeclaration, names: readonly string[]): string {
   const reason =
@@ -4674,6 +4680,7 @@ async function addRequests(
     // Each addOne reports an unreadable runtime marker in its own words.
   }
   const backings = await batchComposeBackings(requests, packages, batchRuntime, deps.fs, batchDir);
+  const unhintedEnvFiles = new Set<string>();
   for (const request of requests) {
     const code = await addOne(
       { ...request, flags: { ...request.flags, 'dry-run': true } },
@@ -4686,6 +4693,7 @@ async function addRequests(
       () => {},
       backings,
       packages,
+      unhintedEnvFiles,
     );
     if (code !== EXIT_OK) return code;
   }
@@ -4700,6 +4708,7 @@ async function addRequests(
       reportWorkspaceWarnings,
       backings,
       packages,
+      unhintedEnvFiles,
     ).catch((cause: unknown) => {
       if (!(cause instanceof ConfigParseTimeoutError)) throw cause;
       timeout = cause;
@@ -4757,6 +4766,11 @@ async function addOne(
   batchBackings?: readonly ComposeSelection[],
   /** Every bare package one batch adds, in order; a lone request carries only itself. */
   batchPackages?: readonly string[],
+  /**
+   * The dotenv files that get no untrack hint for the rest of a batch: one its
+   * planning pass, which runs before any write, found missing, and one already hinted at.
+   */
+  unhintedEnvFiles?: Set<string>,
 ): Promise<number> {
   if (args.flags['help'] === true || args.flags['h'] === true) {
     printAddHelp(deps.log);
@@ -5558,6 +5572,11 @@ async function addOne(
     if (existing === null) return EXIT_ERROR;
     const secret = dotenvSecret(existing ?? '', variableName, runtime);
     const secretBytes = secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
+    const existedBefore =
+      existing !== undefined && (candidate === undefined || !unhintedEnvFiles?.has(candidate));
+    // The write pass hints at a file once; the planning pass only notes a missing one.
+    if (candidate !== undefined && (existing === undefined || args.flags['dry-run'] !== true))
+      unhintedEnvFiles?.add(candidate);
     const guards =
       candidate === undefined
         ? undefined
@@ -5567,7 +5586,7 @@ async function addOne(
             edits,
             candidate,
             variableName,
-            existing !== undefined,
+            existedBefore,
             secretBytes >= 32,
           );
     if (guards?.ok === false) return EXIT_ERROR;
@@ -6156,6 +6175,7 @@ async function addOne(
     const lacking: string[] = [];
     const variables = brokerEnvVariables(selected);
     const addedVariables = new Set<string>();
+    let localText: string | undefined;
     if (envFile !== undefined) {
       for (const [file, example] of [
         [envFile, false],
@@ -6168,6 +6188,7 @@ async function addOne(
           lacking.push(file);
           continue;
         }
+        if (file === envFile) localText = text;
         let appended = text;
         for (const row of variables) {
           const next = withEnvVariable(appended, [row], example ? '' : (row.develop ?? ''));
@@ -6181,6 +6202,8 @@ async function addOne(
         updated.push(file);
       }
     }
+    if (envFile !== undefined && localText !== undefined && lacksEnvValue(localText, variable))
+      deps.log(lacksValueNotice(variable, envFile));
     deps.log(`Connection: ${variable} (local default ${localDefault}).`);
     for (const entry of selected.connection.emulator ?? [])
       deps.log(
@@ -6288,6 +6311,8 @@ async function addOne(
     for (const variable of MAIL_ENV[backendArm] ?? []) {
       const env = await planVariable(edits, variable, variable.develop ?? '');
       if (!env.ok) return EXIT_ERROR;
+      if (env.envFile !== undefined && variable.develop === '' && env.lacksValue)
+        deps.log(lacksValueNotice(variable.name, env.envFile));
       if (env.envFile === undefined) unwritten.push(variable.name);
     }
     if (backendArm === 'smtp') {
@@ -6398,6 +6423,8 @@ async function addOne(
       localDefault,
     );
     if (!env.ok) return EXIT_ERROR;
+    if (env.envFile !== undefined && env.lacksValue)
+      deps.log(lacksValueNotice(variable, env.envFile));
     if (env.envFile === undefined) unwritten.push(variable);
     if (
       !(await planComposeService(
@@ -6459,6 +6486,8 @@ async function addOne(
         config.localUrl,
       );
       if (!env.ok) return EXIT_ERROR;
+      if (env.envFile !== undefined && env.lacksValue)
+        deps.log(lacksValueNotice('DATABASE_URL', env.envFile));
       if (env.envFile === undefined)
         deps.log(
           `Set DATABASE_URL (local default ${config.localUrl}) in the environment that runs db:generate/db:migrate.`,

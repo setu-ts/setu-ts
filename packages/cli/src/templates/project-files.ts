@@ -1084,7 +1084,7 @@ function release(entry: BootedApp): void {
 }
 
 /**
- * Runs work with the application for this environment and always releases it.
+ * Runs work with the application for this environment and releases it when the work ends.
  * Use this to add a \`queue\` or \`scheduled\` export beside \`fetch\` by hand.
  *
  * @param env - The platform bindings for this invocation

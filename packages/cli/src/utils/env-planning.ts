@@ -23,6 +23,7 @@
 
 import { posix, win32 } from 'node:path';
 
+import { parseEnv } from '@setu-ts/common';
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { TargetRuntime } from '../constants.ts';
@@ -110,6 +111,29 @@ export function withEnvVariable(
 }
 
 /**
+ * Whether a dotenv file names a variable without giving it a value.
+ *
+ * True when a line assigns the variable, commented out or not, and the strict
+ * dotenv parser reads `undefined` or an empty string for it. A file the parser
+ * refuses answers `false`, because no value can be confirmed either way.
+ *
+ * @param text - The dotenv file's contents
+ * @param name - The variable to look for
+ * @returns Whether the file names the variable without a usable value
+ * @since 0.15.0
+ */
+export function lacksEnvValue(text: string, name: string): boolean {
+  if (assignedEnvValue(text, name) === undefined) return false;
+  let value: string | undefined;
+  try {
+    value = parseEnv(text)[name];
+  } catch {
+    return false;
+  }
+  return value === undefined || value === '';
+}
+
+/**
  * The dotenv file a project's secrets belong in, or `undefined` when the project
  * loads none or the declaration is uncertain.
  *
@@ -151,7 +175,12 @@ export function dotenvDestination(
 }
 
 type EnvVariablePlan =
-  | { readonly ok: true; readonly envFile?: string; readonly added: boolean }
+  | {
+      readonly ok: true;
+      readonly envFile?: string;
+      readonly added: boolean;
+      readonly lacksValue: boolean;
+    }
   | { readonly ok: false };
 
 /**
@@ -166,9 +195,10 @@ type EnvVariablePlan =
  * @param variable - The variable to write
  * @param value - Its local value, or the generator that makes one
  * @param keepLocal - Whether to leave the local file alone and plan only the example
- * @returns `ok` with the dotenv file (`undefined` when there is none to write) and
- *   whether the local file gained the row, or `false` after reporting an
- *   unreadable file
+ * @returns `ok` with the dotenv file (`undefined` when there is none to write),
+ *   whether the local file gained the row, and whether the local file names the
+ *   variable without a value when no row was added, or `false` after reporting
+ *   an unreadable file
  */
 export async function planEnvVariableAt(
   deps: IEnvPlanningDependencies,
@@ -179,8 +209,9 @@ export async function planEnvVariableAt(
   value: string | (() => string),
   keepLocal = false,
 ): Promise<EnvVariablePlan> {
-  if (envFile === undefined) return { ok: true, added: false };
+  if (envFile === undefined) return { ok: true, added: false, lacksValue: false };
   let added = false;
+  let localText: string | undefined;
   for (const file of [envFile, `${envFile}.example`]) {
     if (file === envFile && keepLocal) continue;
     const localValue = file === envFile ? (typeof value === 'function' ? value() : value) : '';
@@ -191,6 +222,7 @@ export async function planEnvVariableAt(
     // second variable (SMTP_PORT after SMTP_HOST) does not replace the first.
     const pending = edits.findIndex((edit) => edit.path === path);
     const base = pending >= 0 ? edits[pending]!.contents : (text ?? '');
+    if (file === envFile) localText = base;
     const contents = withEnvVariable(base, [variable], localValue);
     // The local file holds the value, so it is created owner-only (M140c); the
     // committed example is not.
@@ -201,26 +233,41 @@ export async function planEnvVariableAt(
       if (file === envFile) added = true;
     }
   }
-  return { ok: true, envFile, added };
+  return {
+    ok: true,
+    envFile,
+    added,
+    lacksValue: !added && localText !== undefined && lacksEnvValue(localText, variable.name),
+  };
 }
 
 /**
- * Whether an ignore file (`.gitignore` or `.dockerignore`) already lists a file
- * so that it wins. Both apply the LAST matching rule, so the file is listed
- * when one of its exact entries appears after the last negation that could
- * match it. No pattern is evaluated: any `!` line counts as possibly matching,
- * except one ending in the literal `.example`, which can only match a
- * `.example` file and so never the env file (`readEnvFilePath` refuses an env
- * path ending in `.example`), and the anchored `!/.env.test` the CLI writes,
- * which matches that one file. When this is false, an exact entry
+ * Whether an ignore file (`.gitignore`, `.prettierignore` or `.dockerignore`)
+ * already lists a file so that it wins. The first two are read the way Git
+ * reads them ({@linkcode ignoreRulesOf}), so a leading space or a trailing tab
+ * is part of the pattern. Prettier itself drops a trailing tab, so there a line
+ * may be repeated; Docker trims both ends of a `.dockerignore` line,
+ * so that file keeps the trimmed reading. All apply the LAST matching rule, so
+ * the file is listed when one of its exact entries appears after the last
+ * negation that could match it. No pattern is evaluated: any `!` line counts as
+ * possibly matching, except one ending in the literal `.example`, which can
+ * only match a `.example` file and so never the env file (`readEnvFilePath`
+ * refuses an env path ending in `.example`), and the anchored `!/.env.test` the
+ * CLI writes, which matches that one file. When this is false, an exact entry
  * appended at the end ignores the file whatever precedes it.
  *
  * @param text - The ignore file's current contents
  * @param entries - The exact entries that would list the file
+ * @param file - Which ignore file the text belongs to, choosing its reader
  * @returns Whether one of them wins
  */
-function listedLast(text: string, entries: readonly string[]): boolean {
-  const lines = text.split('\n').map((line) => line.trim());
+function listedLast(
+  text: string,
+  entries: readonly string[],
+  file: '.gitignore' | '.dockerignore' | '.prettierignore',
+): boolean {
+  const lines =
+    file === '.dockerignore' ? text.split('\n').map((line) => line.trim()) : ignoreRulesOf(text);
   let entry = -1;
   let negation = -1;
   lines.forEach((line, index) => {
@@ -267,7 +314,7 @@ export async function planIgnoreEntries(
   const pending = edits.find((edit) => edit.path === path);
   const current = pending?.contents ?? read;
   if (current === undefined && file !== '.gitignore') return true;
-  const missing = entries.filter((entry) => !listedLast(current ?? '', [entry, `/${entry}`]));
+  const missing = entries.filter((entry) => !listedLast(current ?? '', [entry, `/${entry}`], file));
   if (missing.length === 0) return true;
   const base =
     current === undefined || current === '' || current.endsWith('\n')
@@ -287,9 +334,9 @@ export interface ISecretEnvFileGuards {
   /** The nested ignore file that re-includes the dotenv file, when setup is manual. */
   readonly blockedBy?: string;
   /**
-   * The lines saying what the planned edits do, in order. The caller prints
-   * them when it chooses: `setu add` at once, `setu credentials init` only after
-   * its write succeeded.
+   * The lines saying what the planned edits do, and the untrack hint, in order.
+   * The caller prints them when it chooses: `setu add` at once, `setu credentials
+   * init` only after its write succeeded.
    */
   readonly notices: readonly string[];
 }
@@ -371,7 +418,7 @@ async function planDotenvIgnore(
   if (read === null) return { ok: false, added: false };
   const pending = edits.find((edit) => edit.path === ignorePath);
   const current = pending?.contents ?? read;
-  const alreadyListed = listedLast(current ?? '', [envFile, `/${envFile}`]);
+  const alreadyListed = listedLast(current ?? '', [envFile, `/${envFile}`], '.gitignore');
   const base =
     current === undefined || current === '' || current.endsWith('\n')
       ? (current ?? '')
@@ -390,8 +437,9 @@ async function planDotenvIgnore(
 
 /**
  * The safeguards `setu add` and `setu credentials init` owe a dotenv file they
- * write a secret into: the `.gitignore` entry, the line saying it was added
- * (with the untrack hint when Git may already track the file), and the
+ * write a secret into: the `.gitignore` entry, the line saying it was added,
+ * the `git rm --cached` hint when the file existed before the run (listed in
+ * `.gitignore` or not, and not when a nested rule blocks it), and the
  * `.dockerignore` row keeping an image from copying it. Recording a custom
  * dotenv path in a workspace manifest is {@linkcode planMemberEnvFileRecord}'s
  * job, which both commands also call.
@@ -423,14 +471,13 @@ export async function planSecretEnvFileGuards(
   if (!ignore.ok) return { ok: false, notices };
   if (ignore.blockedBy !== undefined && !keepLocal)
     return { ok: true, notices, blockedBy: ignore.blockedBy };
-  if (ignore.added) {
+  if (ignore.added)
     notices.push(`Added ${escapeName(envFile)} to .gitignore: it holds ${variableName}.`);
-    if (existed)
-      notices.push(
-        `If Git already tracks ${escapeName(envFile)}, run \`git rm --cached ${escapeName(envFile)}\`: an ignore ` +
-          'rule does not untrack a file.',
-      );
-  }
+  if (existed && ignore.blockedBy === undefined)
+    notices.push(
+      `If Git already tracks ${escapeName(envFile)}, run \`git rm --cached ${escapeName(envFile)}\`: an ignore ` +
+        'rule does not untrack a file.',
+    );
   // A Bun or Deno image copies the source tree, so the project's own
   // .dockerignore (when it has one) must list the file too. The generated
   // one already excludes `.env` and `.env.*` through its `**/` rules.
@@ -439,7 +486,10 @@ export async function planSecretEnvFileGuards(
   if (docker === null) return { ok: false, notices };
   const covering =
     envFile === '.env' ? ['**/.env'] : envFile.startsWith('.env.') ? ['**/.env.*'] : [];
-  if (docker !== undefined && !listedLast(docker, [envFile, `/${envFile}`, ...covering])) {
+  if (
+    docker !== undefined &&
+    !listedLast(docker, [envFile, `/${envFile}`, ...covering], '.dockerignore')
+  ) {
     const base = docker === '' || docker.endsWith('\n') ? docker : `${docker}\n`;
     edits.push({ path: dockerPath, contents: `${base}${envFile}\n` });
     notices.push(`Added ${escapeName(envFile)} to .dockerignore: images must not copy it.`);
