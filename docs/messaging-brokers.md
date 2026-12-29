@@ -1129,10 +1129,11 @@ their own `timeoutMs`.
 | Redis Streams | no limit of its own                               | 2 s                         |
 | RabbitMQ      | no limit of its own                               | 1 s                         |
 
-When an opening reaches its limit, the waiting requests fail with `ReplyInboxUnavailableError`,
-unless their own `timeoutMs` ended them before, and the next request opens a new inbox. When the
-stop reaches its limit, `disconnect()` logs one line and continues. An inbox that opens later is
-closed; on Pub/Sub its subscription can stay on the service, which removes it after a day.
+When an opening reaches its limit, the waiting requests fail with `ReplyInboxUnavailableError`
+(`503` with `errorHandler`; the request was not sent), unless their own `timeoutMs` ended them
+before, and the next request opens a new inbox. When the stop reaches its limit, `disconnect()` logs
+one line and continues. An inbox that opens later is closed; on Pub/Sub its subscription can stay on
+the service, which removes it after a day.
 
 Service Bus reply subscriptions use `autoDeleteOnIdleMs: 300000` (five idle minutes) so a crashed
 requester leaves no permanent inbox. A live receiver keeps it active, but a receive-side outage

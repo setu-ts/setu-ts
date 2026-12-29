@@ -9040,7 +9040,7 @@ interface NatsMessagingOptions extends MessagingCommonOptions {
   broker: 'nats';
   /** NATS connection URL. */
   url?: string;
-  /** Connection from `@nats-io/transport-node` 3.5 or later. */
+  /** Connection from `@nats-io/transport-node` 3.5 or a later 3.x. */
   client?: INatsConnection;
   /** Header factory required for propagation on an injected NATS connection. */
   headersFactory?: () => INatsHeaders;
@@ -9900,8 +9900,8 @@ producer may have written the envelope.
 
 One exception to "never silently dropped" above: a `NatsBroker` given an injected connection and no
 `headersFactory` has nothing to build NATS headers with, so caller headers and the ordering key are
-dropped and reported once through the logger; the de-duplication id is still applied, as nats.js's
-native `msgID`.
+dropped and reported once through the logger; the de-duplication id is still applied, as the
+JetStream client's `msgID`.
 
 ---
 

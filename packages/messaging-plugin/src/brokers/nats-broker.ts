@@ -166,7 +166,7 @@ function isStreamNotFound(error: unknown): boolean {
 /**
  * Validates and resolves the lazy connection policy for plugin and broker construction.
  * @param options - Connection and reconnect options
- * @returns The nats.connect reconnect fields with defaults applied
+ * @returns The client's reconnect fields with defaults applied
  * @throws {RangeError} For an invalid reconnect field
  * @throws {TypeError} When reconnect is supplied with an injected connection
  */
@@ -882,7 +882,7 @@ export class NatsBroker implements MessageBrokerAdapter {
       // so there is nothing to build headers with. Publishing still
       // succeeds, but trace context and caller headers cannot cross this
       // broker — report it once rather than dropping them silently on every
-      // publish. The de-duplication id survives: nats.js's own `msgID`
+      // publish. The de-duplication id survives: the JetStream client's `msgID`
       // option builds the `Nats-Msg-Id` header internally, so the server
       // still de-duplicates.
       this.#reportMissingHeaderChannel(headers);

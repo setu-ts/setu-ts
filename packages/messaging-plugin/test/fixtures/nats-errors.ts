@@ -18,7 +18,7 @@ export const natsErrors = {
     named('JetStreamNotEnabled', 'jetstream is not enabled', noResponders(subject)),
   notEnabledBare: (): Error => named('JetStreamNotEnabled', 'jetstream is not enabled'),
   timeout: (): Error => named('TimeoutError', 'timeout'),
-  closed: (): Error => named('ClosedConnectionError', 'connection closed'),
+  closed: (): Error => named('ClosedConnectionError', 'closed connection'),
   draining: (): Error => named('DrainingConnectionError', 'connection draining'),
   interrupted: (message: string): Error => named('RequestError', message),
   permission: (): Error =>
@@ -27,7 +27,7 @@ export const natsErrors = {
       'permission violation',
       named('PermissionViolationError', 'permission violation'),
     ),
-  invalidSubject: (): Error => named('InvalidSubjectError', 'invalid subject'),
+  invalidSubject: (): Error => named('InvalidSubjectError', "illegal subject: 'a b'"),
   maxPayload: (): Error => named('InvalidArgumentError', "'payload' max_payload size exceeded"),
   fetchExpiry: (): Error => named('InvalidArgumentError', "'expires' must be at least 1000ms"),
   invalidArgument: (): Error => named('InvalidArgumentError', 'invalid argument'),

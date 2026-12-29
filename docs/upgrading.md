@@ -152,17 +152,17 @@ The lock now calls `set(key, value, 'PX', ttl, 'NX')`; the flags were in the ord
 
 **Who:** applications with `broker: 'nats'`.
 
-- Remove `nats` and install both new packages:
+- Remove `nats` and install both new packages, with your own package manager:
 
 ```bash
 pnpm remove nats
 pnpm add @nats-io/transport-node @nats-io/jetstream
 ```
 
-- In a workspace, change the `package.json` or `deno.json` of each member that uses NATS;
-  `setu sync` does not do it.
+- In a workspace, change the `package.json` or `deno.json` of each member that uses NATS, and the
+  root `package.json` if it lists `nats`; `setu sync` does not do it.
 - If you pass your own `client`, open it with `connect` from `@nats-io/transport-node`. A 2.x
-  connection is refused at start.
+  connection, or a wrapper with `jetstream()`, is refused at start.
 - Take `headersFactory` from the same package.
 - If you read NATS errors from `cause`, check `name`; the codes of 2.x, such as `TIMEOUT`, are gone.
 

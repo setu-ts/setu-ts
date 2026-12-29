@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Breaking changes
 
 - **BREAKING — messaging-plugin, cli** (PR pending) — The NATS broker uses `@nats-io/transport-node`
-  and `@nats-io/jetstream` 3.5 or later instead of `nats` 2.x, and refuses an injected 2.x
+  and `@nats-io/jetstream` 3.5 or a later 3.x instead of `nats` 2.x, and refuses an injected 2.x
   connection ([upgrade step](docs/upgrading.md#replace-the-nats-package-with-the-nats-3x-packages)).
 - **BREAKING — logger-plugin** (#671) — With `transport: 'pino'`, lines go through `console.log`, so
   an application whose output nobody reads any more exits when it stops. On Node, a slow reader can

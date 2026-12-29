@@ -175,7 +175,7 @@ describe('NatsBroker', () => {
       kind: 'legacy connection',
       legacy: true,
       message:
-        'NatsBroker: client is a connection of the nats 2.x package. Open it with connect() from @nats-io/transport-node 3.5 or later.',
+        'NatsBroker: client is a connection of the nats 2.x package. Open it with connect() from @nats-io/transport-node 3.5 or a later 3.x.',
     },
     {
       kind: 'malformed connection',
