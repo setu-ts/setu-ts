@@ -264,6 +264,36 @@ describe('TotpService', () => {
     });
   });
 
+  describe('runtime checks', () => {
+    it.each([
+      ['missing', undefined],
+      ['null', null],
+      ['a runtime without randomBytes', { now: () => 0, subtle: globalThis.crypto.subtle }],
+    ])('refuses a runtime that is %s, by name', (_label, runtime) => {
+      let caught: unknown;
+      try {
+        new TotpService({ store: new MemoryTotpStore(), runtime: runtime as never, issuer: 'App' });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, _label).toBeInstanceOf(TypeError);
+      expect((caught as Error).message, _label).toMatch(
+        /TotpService: 'runtime(\.randomBytes)?' must be/,
+      );
+    });
+
+    it('accepts a real runtime and mints codes with it', async () => {
+      const runtime = createFakeRuntime(59_000);
+      const service = new TotpService({
+        store: new MemoryTotpStore(),
+        runtime,
+        issuer: 'App',
+      });
+      const { secret } = await service.beginEnrolment('user1', 'alice');
+      expect(secret).toMatch(/^[A-Z2-7]+$/);
+    });
+  });
+
   it('beginEnrolment produces a valid otpauth:// URI', async () => {
     const { service } = buildService(59_000);
     const { secret, uri } = await service.beginEnrolment('user1', 'alice@example.com');

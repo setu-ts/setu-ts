@@ -140,11 +140,10 @@ them (`null` means the plugin's defaults). To build without one, compose your ow
 
 ### Workers Portability
 
-This starter bundles **MessagingPlugin** and **QueuePlugin**, which require raw network sockets
-(TCP/UDP) and are therefore **not compatible with Cloudflare Workers**. This starter is for Node.js,
-Deno, or Bun runtimes only — matching the CLI's refusal of
-`--template microservice --runtime cloudflare-workers`. The REST base plugins (Runtime, Config,
-Logger, etc.) are all edge-safe.
+This starter is for Node.js, Deno and Bun, not for Cloudflare Workers: **MessagingPlugin** and
+**QueuePlugin** connect to their brokers over raw network sockets. For Workers, use the CLI's
+microservice template (`setu new <name> --template microservice --runtime cloudflare-workers`). It
+does not use this starter, and `CloudflarePlugin` handles messaging and queues there.
 
 ### Multi-instance Restriction + Escape Hatch
 

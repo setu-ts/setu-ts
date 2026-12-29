@@ -3,6 +3,7 @@ import type { IRuntimeServices } from '@setu-ts/common';
 import { sweepExpired } from '../stores/sweep-expired.ts';
 import type { IQuotaStore } from './quota.ts';
 import { quotaStoreKey } from './store-key.ts';
+import { requireMethods } from '../utils/options.ts';
 
 /** How long an applied adjustment id is remembered, so a repeated settlement changes nothing. */
 const ADJUSTMENT_MEMORY_MS = 3_600_000;
@@ -22,9 +23,12 @@ export class MemoryQuotaStore implements IQuotaStore {
   readonly #adjustments = new Map<string, { expireAt: number }>();
   #adjustmentsSweepAt = 1_024;
 
-  /** @param runtime - Clock used to expire windows */
+  /**
+   * @param runtime - Clock used to expire windows
+   * @throws {TypeError} If `runtime` is not an object with a `now` method
+   */
   constructor(runtime: IRuntimeServices) {
-    this.#runtime = runtime;
+    this.#runtime = requireMethods('MemoryQuotaStore', 'runtime', runtime, ['now']);
   }
 
   /** Reads used units, treating an absent or expired window as zero. @since 0.13.0 */

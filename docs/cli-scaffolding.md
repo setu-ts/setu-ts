@@ -366,7 +366,8 @@ setu devtool enable                     # a standalone project that already exis
   (empty) only where the file exists and does not already assign it. The file is the `envFilePath`
   `setu.config.ts` declares (the last entry of an array). When none is declared, or the CLI cannot
   read it (a computed value such as `'.env.' + name`, or an imported one), nothing is written and
-  the command says where to set it. Changing an existing value is a manual edit.
+  the command says where to set it. Changing an existing value is a manual edit: an empty or
+  commented-out line is left as it is, and the run names the variable.
 
 ### The Redis client
 

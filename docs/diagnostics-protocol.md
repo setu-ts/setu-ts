@@ -44,23 +44,23 @@ verified.
 
 ## Operations
 
-| Target                                  | Answer                                                                                                                                                 |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /v1/status`                        | `{ version: 1, instanceId, expiresInMs, inspectors, renewal? }` — binds the session; `renewal` is present only when the application opted in (below)   |
-| `GET /v1/renew`                         | Extends the same authenticated session within its activation-time cap and returns `{ version: 1, instanceId, expiresInMs, maxRemainingMs }`            |
-| `GET /v1/snapshot`                      | M98a's compact final snapshot JSON (not an envelope)                                                                                                   |
-| `GET /v1/events?after=N&limit=N`        | M98a's frozen event batch; `after` is a canonical non-negative decimal, `limit` is 1–128, in exactly this order                                        |
-| `GET /v1/health`                        | M98d's minimized health-observation snapshot (below)                                                                                                   |
-| `GET /v1/config`                        | M98e's value-free configuration-provenance snapshot (below)                                                                                            |
-| `GET /v1/queues?after=N&limit=N`        | M98f's merged queue-observation batch (below); the same canonical query grammar as `/v1/events`                                                        |
-| `GET /v1/cache`                         | M98i's cache operation counters across every cache source (below)                                                                                      |
-| `GET /v1/scheduler`                     | M98k's scheduler execution observations across every scheduler source (below)                                                                          |
-| `GET /v1/traces?after=N&limit=N`        | M98g's completed-sampled-span observation batch (below); the same canonical query grammar as `/v1/events`                                              |
-| `GET /v1/authorization?after=N&limit=N` | M98h's authorization-decision-explanation batch (below); the same canonical query grammar as `/v1/events`                                              |
-| `GET /v1/event`                         | M98j's aggregated event-dispatch observation snapshot (below); a SNAPSHOT operation — no query is admitted, exactly like `/v1/health` and `/v1/config` |
-| `GET /v1/realtime`                      | M98l's realtime lifecycle observations across every WebSocket, SSE and backplane source (below); a SNAPSHOT operation — no query is admitted           |
-| `GET /v1/outbound-http`                 | M98n's outbound HTTP attempt counters across every observed-fetch helper (below); a SNAPSHOT operation — no query is admitted                          |
-| `GET /v1/storage`                       | M98m's storage operation counters across every storage source (below); a SNAPSHOT operation — no query is admitted, exactly like `/v1/cache`           |
+| Target                                  | Answer                                                                                                                                               |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v1/status`                        | `{ version: 1, instanceId, expiresInMs, inspectors, renewal? }` — binds the session; `renewal` is present only when the application opted in (below) |
+| `GET /v1/renew`                         | Extends the same authenticated session within its activation-time cap and returns `{ version: 1, instanceId, expiresInMs, maxRemainingMs }`          |
+| `GET /v1/snapshot`                      | compact final snapshot JSON (not an envelope)                                                                                                        |
+| `GET /v1/events?after=N&limit=N`        | frozen event batch; `after` is a canonical non-negative decimal, `limit` is 1–128, in exactly this order                                             |
+| `GET /v1/health`                        | minimized health-observation snapshot (below)                                                                                                        |
+| `GET /v1/config`                        | value-free configuration-provenance snapshot (below)                                                                                                 |
+| `GET /v1/queues?after=N&limit=N`        | merged queue-observation batch (below); the same canonical query grammar as `/v1/events`                                                             |
+| `GET /v1/cache`                         | cache operation counters across every cache source (below)                                                                                           |
+| `GET /v1/scheduler`                     | scheduler execution observations across every scheduler source (below)                                                                               |
+| `GET /v1/traces?after=N&limit=N`        | completed-sampled-span observation batch (below); the same canonical query grammar as `/v1/events`                                                   |
+| `GET /v1/authorization?after=N&limit=N` | authorization-decision-explanation batch (below); the same canonical query grammar as `/v1/events`                                                   |
+| `GET /v1/event`                         | aggregated event-dispatch observation snapshot (below); a SNAPSHOT operation — no query is admitted, exactly like `/v1/health` and `/v1/config`      |
+| `GET /v1/realtime`                      | realtime lifecycle observations across every WebSocket, SSE and backplane source (below); a SNAPSHOT operation — no query is admitted                |
+| `GET /v1/outbound-http`                 | outbound HTTP attempt counters across every observed-fetch helper (below); a SNAPSHOT operation — no query is admitted                               |
+| `GET /v1/storage`                       | storage operation counters across every storage source (below); a SNAPSHOT operation — no query is admitted, exactly like `/v1/cache`                |
 
 Everything else — unknown operations, extra path segments, percent-encoded aliases, reordered,
 duplicated, or unknown query fields, non-canonical numbers (leading zeros), application or
@@ -132,9 +132,9 @@ keep that property for its canonical target.
   session ID, instance binding and sequence space and sets expiry to
   `max(current expiry, min(now + ttlMs, activation + maxSessionLifetimeMs))`. It never revives or
   shortens a session. Without the option, the status bytes and expiry behavior are unchanged.
-- The first successful signed status exchange binds the session to M98a's non-null instance UUID;
-  later requests must present exactly that ID, and an empty instance is never accepted after the
-  initial exchange. Obtaining a UUID alone grants nothing.
+- The first successful signed status exchange binds the session to the connector's non-null instance
+  UUID; later requests must present exactly that ID, and an empty instance is never accepted after
+  the initial exchange. Obtaining a UUID alone grants nothing.
 
 ## Response requirements
 
@@ -193,7 +193,7 @@ while the matching session ID with an invalid MAC answers `unauthorized`. That c
 candidate session ID; it reveals nothing about whether the session is live or has ended (see the
 design security review, R7).
 
-## Session renewal (M98o)
+## Session renewal
 
 Renewal is opt-in. A renewable signed status body adds exactly:
 
@@ -201,9 +201,11 @@ Renewal is opt-in. A renewable signed status body adds exactly:
 "renewal": { "maxRemainingMs": 28799000 }
 ```
 
+<!-- version:history -->
+
 For that body, `expiresInMs` and `maxRemainingMs` are non-negative safe integers measured from one
 monotonic-clock reading, with `expiresInMs <= maxRemainingMs`. A status without renewal retains the
-pre-M98o numeric `expiresInMs` contract, including fractional monotonic values. `renewal` is valid
+pre-0.8.0 numeric `expiresInMs` contract, including fractional monotonic values. `renewal` is valid
 only beside the exact `inspectors` manifest; it is not admitted on the legacy three-field status.
 
 `GET /v1/renew` passes every ordinary authentication, sequence, budget, and bound-instance gate
@@ -214,17 +216,16 @@ safe-integer and inequality rules. The native client never parses an unsigned re
 `session()` obtains a fresh signed status lifetime, while `renew()` sends no renew request when the
 paired status did not advertise support.
 
-## Health observations (M98d)
+## Health observations
 
 `GET /v1/health` is the first inspector operation. The status body's `inspectors` manifest names
 every inspector the connector knows and whether it is implemented; the connector serves
-`health: true` (M98d), `configuration: true` (M98e), `queues: true` (M98f), `traces: true` (M98g),
-`cache: true` (M98i), `authorization: true` (M98h), `events: true` (M98j), `scheduler: true` (M98k),
-`realtime: true` (M98l), `storage: true` (M98m) and `outboundHttp: true` (M98n) — every key is now
-implemented. A client that reads a legacy M98b three-field status body (no `inspectors`) resolves
-the manifest to all-`false`, so its `health()`, `configuration()`, `queues()`, `traces()`,
-`cache()`, `authorization()`, `events()`, `scheduler()`, `realtime()`, `storage()` and
-`outboundHttp()` answer a typed `unsupported` without sending the request.
+`health: true`, `configuration: true`, `queues: true`, `traces: true`, `cache: true`,
+`authorization: true`, `events: true`, `scheduler: true`, `realtime: true`, `storage: true` and
+`outboundHttp: true` — every key is now implemented. A client that reads a legacy three-field status
+body (no `inspectors`) resolves the manifest to all-`false`, so its `health()`, `configuration()`,
+`queues()`, `traces()`, `cache()`, `authorization()`, `events()`, `scheduler()`, `realtime()`,
+`storage()` and `outboundHttp()` answer a typed `unsupported` without sending the request.
 
 The answer is the health plugin's minimized `HealthDiagnosticsSnapshot` — the same frozen DTO the
 plugin registers under `CAPABILITIES.HEALTH_DIAGNOSTICS`, projected field-by-field:
@@ -260,7 +261,7 @@ indicator `data`, no error text, and no absolute time is admitted. The response 
 bounded exactly like every other operation: the MAC covers the exact body bytes, and the parsed
 `instanceId` must equal the authenticated header.
 
-## Configuration provenance (M98e)
+## Configuration provenance
 
 `GET /v1/config` serves the config plugin's value-free provenance snapshot — the same frozen DTO the
 plugin registers under `CAPABILITIES.CONFIG_DIAGNOSTICS`, projected field-by-field:
@@ -308,7 +309,7 @@ operation. The connector and the client run one exact validator, and it refuses 
 character in any alias (as the health and queue validators do), whoever registered the source; the
 connector also re-checks the instance binding on the projected copy it signs.
 
-## Queue observations (M98f)
+## Queue observations
 
 `GET /v1/queues?after=N&limit=N` pages minimized queue attempt observations and returns every queue
 source's status and latest depths in the same body. Every QueuePlugin instance contributes one
@@ -369,10 +370,10 @@ answers a frozen typed `unsupported` batch echoing its cursor, without sending t
 }
 ```
 
-**The cursor.** M98b permits one paired session, so the CONNECTOR keeps one internal cursor per
+**The cursor.** One paired session is permitted, so the CONNECTOR keeps one internal cursor per
 source. Each authenticated queue read first drains every source's newly captured attempts into a
 connector-owned merge ring of 1,024 events, in source registration order, and then serves the
-requested page of that ring. `after`/`next`/`lost` follow M98a's cursor contract exactly: `after` is
+requested page of that ring. `after`/`next`/`lost` follow the cursor contract exactly: `after` is
 exclusive, `after: 0` is not special-cased, a cursor older than the oldest retained event returns
 the oldest retained events with the gap `first - after - 1` reported as `lost`, an empty page echoes
 its cursor, and a cursor beyond the merge sequence is refused `invalid-request`. The merge sequence
@@ -385,6 +386,8 @@ sequence never reads as complete coverage. `truncatedSources` counts sources bey
 bound, and `truncatedDepths` the depth observations omitted to keep the frame inside the 256 KiB
 budget (only depths are ever trimmed — events are pageable, and the frame with no depths is bounded
 far below the budget).
+
+<!-- version:history -->
 
 **Fields.** `state` is `unsupported` when no queue source is registered, otherwise `ready`. A
 source's `state` is `disabled` (a QueuePlugin without the `diagnostics` option), `no-data`, `ready`,
@@ -399,7 +402,7 @@ a separately opted-in, bounded, non-overlapping count cycle — a diagnostic rea
 reserves or settles a job; `scope` is `process-local` (memory) or `shared-backend` (redis, never to
 be summed across sources or replicas), and a source whose adapter cannot count reports
 `depthCoverage: 'unavailable'`, never zero. A depth row describes the latest cycle only (since
-M101a): a name that cycle did not read — timed out, failed, or not reached because every slot was
+0.9.0): a name that cycle did not read — timed out, failed, or not reached because every slot was
 still held — has no row, and the source's `failure` plus `depthCoverage: 'partial'` say why. A depth
 that cannot be read is never reported as a retained zero.
 
@@ -411,7 +414,7 @@ is untrusted input to the connector: its batch is validated key-by-key (aliases 
 with no control character) before anything is merged, and the merged frame runs the same exact
 validator the client runs before it is signed.
 
-## Cache observations (M98i)
+## Cache observations
 
 `GET /v1/cache` (no query) answers
 `{ version: 1, instanceId, state, sources: [{ sourceId, snapshot }] }` over every
@@ -444,7 +447,7 @@ Keys, prefixes, values, Redis URLs, factory results and errors never reach the c
 or the client. Only calls through the plugin's OWN `CacheService` are counted: direct store calls
 and a replacement service registered later are outside coverage.
 
-## Scheduler execution observations (M98k)
+## Scheduler execution observations
 
 `GET /v1/scheduler` (no query) answers
 `{ version: 1, instanceId, state, sources: [{ sourceId, snapshot }] }` over every
@@ -491,13 +494,13 @@ the collector, the wire, or the client. Only fires of and attempts by the plugin
 `SchedulerService` are observed — a replacement service registered under the scheduler token is
 outside coverage, and a read never acquires a lock, invokes a handler, or reads the job registry.
 
-## Storage observations (M98m)
+## Storage observations
 
 `GET /v1/storage` (no query) answers
 `{ version: 1, instanceId, state, sources: [{ sourceId, snapshot }] }` over every
 `IStorageDiagnosticsSource` registered under `CAPABILITIES.STORAGE_DIAGNOSTICS` — the same aggregate
 shape, the same `s1`…`s16` session-local ids, and the same more-than-16-refuses-startup rule as the
-M98i cache operation. Every StoragePlugin instance registers one as a multi provider (never in
+cache operation. Every StoragePlugin instance registers one as a multi provider (never in
 `provides`); the connector resolves them ONCE at bootstrap, in registration order. Sources are read
 only after the request authenticated.
 
@@ -529,7 +532,7 @@ path) and error text never reach the collector, the wire, or the client. Only ca
 plugin's OWN `StorageService` are counted: direct provider calls and a service constructed without
 the collector are outside coverage.
 
-## Trace observations (M98g)
+## Trace observations
 
 `GET /v1/traces?after=N&limit=N` pages minimized completed-span observations from the
 TelemetryPlugin's trace source — the ONE source registered under `CAPABILITIES.TRACE_DIAGNOSTICS`
@@ -550,7 +553,7 @@ the connector's answer when the source threw or failed the exact validator), `co
 completed-span population the stack makes observable: `completed-sampled-spans`, `custom-provider`,
 `noop-no-provider`, or `unknown` when the responder cannot describe one), `instrumentation` (the
 Node-only auto-instrumentation families whose registry outcome reported enabled), `sampler` (the
-configured description, or `unknown`), `records` under M98a's cursor contract (exclusive `after`,
+configured description, or `unknown`), `records` under the cursor contract (exclusive `after`,
 per-batch `lost` from ring eviction, an empty page echoes its cursor, a cursor beyond the source's
 sequence throws the fixed `RangeError` — surfaced as `invalid-request`), and a saturating
 `droppedSpans` counter for spans refused before the ring. Parent relationships are IDENTIFIER
@@ -563,7 +566,7 @@ identifiers grant no discovery or connection authority. With no trace source reg
 `state: 'unsupported'` with `coverage: 'unknown'`; a client whose negotiated manifest has
 `traces: false` answers that frozen batch, echoing its cursor, without sending the request.
 
-## Authorization decision explanations (M98h)
+## Authorization decision explanations
 
 `GET /v1/authorization?after=N&limit=N` pages minimized authorization-decision explanations from the
 AuthPlugin's source — the ONE source registered under `CAPABILITIES.AUTHORIZATION_DIAGNOSTICS` (the
@@ -571,8 +574,8 @@ kernel admits a single provider; the plugin registers it even when observation w
 answering `disabled`). When the application passed the plugin's `authorizationDiagnostics` option,
 an internal observer attached to the first-party `RbacService` reduces every evaluated check to the
 approved field set BEFORE anything is retained: only application-approved role and permission
-aliases (the M98d alias shape: 1–64 UTF-8 bytes, no control character, unique; at most 128 entries
-per map), the fixed reason vocabulary, and the evaluation count actually performed. A compound that
+aliases (the alias shape: 1–64 UTF-8 bytes, no control character, unique; at most 128 entries per
+map), the fixed reason vocabulary, and the evaluation count actually performed. A compound that
 short-circuits reports the steps it really took — a step list of at most 16 with the TRUE count in
 `stepsEvaluated` and `stepsTruncated` `true` exactly when the evaluation ran more than 16 steps —
 never a fabricated full sweep; a decision that evaluated exactly 16 steps is complete and reports
@@ -591,7 +594,7 @@ The batch carries `state` (`disabled` / `no-data` / `ready`; `unsupported` with 
 the optional non-resolving `isCurrent` identity predicate, `custom-provider` — the current
 `CAPABILITIES.AUTHORIZATION` provider is not the exact `RbacService` instance the plugin created, or
 `unknown` when the responder cannot name a reason); `collection-failed` is the connector's answer
-when the source threw or failed the exact validator), `decisions` under M98a's cursor contract
+when the source threw or failed the exact validator), `decisions` under the cursor contract
 (exclusive `after`, per-batch `lost` from ring eviction, an empty page echoes its cursor, a cursor
 beyond the source's sequence throws the fixed `RangeError` — surfaced as `invalid-request`),
 `closed`, and `droppedUnapproved`. The source re-verifies its provider at read time through the
@@ -602,13 +605,13 @@ guessed from booleans or status. With no source registered the batch is `state: 
 `coverage: 'unknown'`; a client whose negotiated manifest has `authorization: false` answers that
 frozen batch, echoing its cursor, without sending the request.
 
-## Event dispatch observations (M98j)
+## Event dispatch observations
 
 `GET /v1/event` serves the events plugin's aggregated dispatch-observation snapshot — a SNAPSHOT
 operation with no query, projected field-by-field from every source registered under the multi token
 `CAPABILITIES.EVENTS_DIAGNOSTICS` (more than 16 refuses connector startup with a fixed configuration
-error, the M98i cache rule). Note the path is one letter from the paged kernel-event stream
-`/v1/events`; the manifest key `events` names THIS inspector:
+error, the cache rule). Note the path is one letter from the paged kernel-event stream `/v1/events`;
+the manifest key `events` names THIS inspector:
 
 ```json
 {
@@ -661,7 +664,7 @@ report the same alias or when the body would exceed the 256 KiB budget. `sourceI
 negotiated manifest has `events: false` answers a frozen `unsupported` response without sending the
 request.
 
-## Realtime lifecycle observations (M98l)
+## Realtime lifecycle observations
 
 `GET /v1/realtime` serves aggregate lifecycle counters and current-state gauges from every source
 registered under the multi token `CAPABILITIES.REALTIME_DIAGNOSTICS` — one per WebSocket, SSE and
@@ -730,7 +733,7 @@ priority (`ready`, `collection-failed`, `stale`, `no-data`, `disabled`; `unsuppo
 source). A client whose negotiated manifest has `realtime: false` answers a frozen `unsupported`
 response without sending the request.
 
-## Outbound HTTP attempt observations (M98n)
+## Outbound HTTP attempt observations
 
 `GET /v1/outbound-http` serves attempt counters from every source registered under the multi token
 `CAPABILITIES.OUTBOUND_HTTP_DIAGNOSTICS` — one per `createObservedFetch` helper whose `plugin` the
@@ -807,9 +810,9 @@ without sending the request.
 ## Revocation
 
 `revoke()` immediately disables authorization, discards key references, and closes the listener; it
-is idempotent and does not stop the owning application or M98a's in-process reader. The
-RuntimePlugin's close hook closes any active listener on every shutdown and failed-startup path. A
-revoked or expired session cannot be reactivated; pairing again requires a fresh application launch.
+is idempotent and does not stop the owning application or the in-process reader. The RuntimePlugin's
+close hook closes any active listener on every shutdown and failed-startup path. A revoked or
+expired session cannot be reactivated; pairing again requires a fresh application launch.
 
 ## Confidentiality limits
 

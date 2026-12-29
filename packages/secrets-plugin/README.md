@@ -176,7 +176,9 @@ These arms were run against local stand-ins only — LocalStack (Secrets Manager
 Vault) and, for `gcp`, a server that never answers and a closed port; no live AWS, Google or Azure
 account was used.
 
-**Since M101a** a secret name is checked and encoded before it reaches the URL. Each `/`-separated
+<!-- version:history -->
+
+**Since 0.9.0** a secret name is checked and encoded before it reaches the URL. Each `/`-separated
 segment is percent-encoded, so `app db/pass` is read from `app%20db/pass`, and a name with an empty,
 `.` or `..` segment (`../../sys/health`, `a//b`, `a/`) is refused before any request is sent: it
 would otherwise address a Vault endpoint outside the mount with the token attached. A name longer
@@ -364,10 +366,10 @@ export const secrets = SecretsPlugin({
 `EnvProvider` and `CredentialsFileProvider` are read-only: `rotate()` (and provider `set`) rejects
 with `ReadOnlySecretProviderError`, because environment variables cannot be mutated at runtime and
 the credentials file changes only through its editing script. The error is branded
-`501 Not Implemented` (X20-2): nothing is wrong with the caller — the configured provider cannot
-store or rotate secrets, permanently — so an application running `errorHandler` answers the write
-attempt with a `501` in its configured format instead of a masked `500`. Both public write paths
-inherit the refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
+`501 Not Implemented`: nothing is wrong with the caller — the configured provider cannot store or
+rotate secrets, permanently — so an application running `errorHandler` answers the write attempt
+with a `501` in its configured format instead of a masked `500`. Both public write paths inherit the
+refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
 `provider.set()`.
 
 ### What `set()` means per provider
@@ -376,8 +378,8 @@ inherit the refusal from the one `set` throw site, because `SecretsService.rotat
 but the method means a different thing on every provider. A bootstrap that reads a secret, finds it
 absent, and writes a default works on some providers and fails on others, and the failure names _not
 found_ — which reads as a problem with the secret being written rather than with the API being used.
-The divergence is documented here rather than removed: making `set()` mean one thing is the
-ROADMAP's X20-3, a contract question deliberately ungrouped from this one.
+The divergence is documented here rather than removed: making `set()` mean one thing is a contract
+question deliberately ungrouped from this one.
 
 | Provider        | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                                     |
 | --------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |

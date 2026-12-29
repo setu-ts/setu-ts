@@ -767,8 +767,8 @@ app.router.get('/invoices/:id', {
   explicit `CloudflarePlugin({ waitUntil })` still works and wins.
 - **The write lands with or without a `waitUntil` host.** When the plugin received no host the
   middleware awaits `Cache.put` itself before the response returns — the write delays the response
-  instead of being abandoned when the isolate is released (V9-23). Passing `waitUntil` moves the
-  write off the response path; the plugin warns at startup when it is missing on Workers.
+  instead of being abandoned when the isolate is released. Passing `waitUntil` moves the write off
+  the response path; the plugin warns at startup when it is missing on Workers.
 - **`caches.default` is per-datacenter.** `cacheApiMiddleware` is a latency optimisation, not a
   shared store: a hit in one colo says nothing about another, and a `delete` does not evict
   globally. It reports under `X-Cache-Api`, so it composes with `cache-plugin`'s `cacheMiddleware`
@@ -975,7 +975,7 @@ MIT
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
 
-## The Durable Object idempotency store (M109a)
+## The Durable Object idempotency store
 
 One Durable Object per idempotency store key — the tier-B store `@setu-ts/idempotency-plugin` can
 use on Workers. The application exports the DO class and hands the store to the plugin; the object
@@ -1020,7 +1020,7 @@ create and bill an object.
 
 <!-- version:history -->
 
-## D1 payload refusals (M119e, 0.11.0)
+## D1 payload refusals (0.11.0)
 
 D1 `create`, `update` and `updateWhere` refuse invalid payload identifiers or unknown payload
 columns with `UnknownPayloadFieldError` from `@setu-ts/common` (400), and so do reads and write

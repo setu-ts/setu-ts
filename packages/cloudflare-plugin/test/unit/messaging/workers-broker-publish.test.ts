@@ -457,14 +457,17 @@ describe('WorkersBroker.request', () => {
     await pending;
   });
 
-  it('opens exactly one inbox however many requests are in flight', async () => {
+  it('each in-flight request opens its own inbox until one is stored', async () => {
     const { broker, runtime, namespace } = brokerWithRpc();
 
     const first = broker.request('sum', 1).catch(() => undefined);
     const second = broker.request('sum', 2).catch(() => undefined);
     await flush();
 
-    expect(namespace.requestedNames.filter((n) => n.startsWith('rr.inbox.'))).toHaveLength(1);
+    // Each request opened its own inbox rather than waiting behind the other;
+    // one is stored and stays open, the other was released.
+    expect(namespace.requestedNames.filter((n) => n.startsWith('rr.inbox.'))).toHaveLength(2);
+    expect(namespace.clients.filter((client) => !client.closed)).toHaveLength(1);
 
     runtime.fire(0);
     runtime.fire(1);

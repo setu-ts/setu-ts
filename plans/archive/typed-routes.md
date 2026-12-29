@@ -1,8 +1,8 @@
 # Typed routes (`@setu-ts/common`, `@setu-ts/kernel`, `@setu-ts/cli`)
 
 > **Status:** Approved 2026-12-26 (both parts; configuration keys left out). Built 2026-12-29 on
-> `feat/typed-routes`, on top of `c401ae43f`; merged after the 0.15.0 cut. Not on the ROADMAP, so it
-> has no milestone number; the plan lands as `plans/archive/typed-routes.md` in its one PR.
+> `feat/typed-routes` and merged with the other 0.15.0 fixes through one shared branch. Not on the
+> ROADMAP, so it has no milestone number.
 
 ## 0. Objective & scope
 
@@ -245,11 +245,10 @@ patch:
 ## 4. Exported surface — every symbol names its consumer
 
 **Breaking for applications:** some inline handlers stop compiling (§3.1), and a plugin command
-named `types` no longer runs because the name is built in, ships in minor 0.16.0 (assumed; the minor
-after 0.15.0).
+named `types` no longer runs because the name is built in, ships in minor 0.15.0.
 
 **Breaking for implementors:** fakes and implementations of `IRouterApi` and `IRouteUrls` as listed
-below, and some inline handlers (§3.1), ships in minor 0.16.0 (assumed; the minor after 0.15.0).
+below, and some inline handlers (§3.1), ships in minor 0.15.0.
 
 | Shape                                                                           | After this change | Fix                                                                                |
 | ------------------------------------------------------------------------------- | ----------------- | ---------------------------------------------------------------------------------- |
@@ -258,7 +257,7 @@ below, and some inline handlers (§3.1), ships in minor 0.16.0 (assumed; the min
 | An untyped `(name, params) => …`                                                | Refused           | The same                                                                           |
 | A fake `IRouterApi` that stores the route it was given                          | Refused           | Cast the stored value to `RouteDefinition`, as the kernel and `fake-context.ts` do |
 
-`docs/upgrading.md` states these with the inline handlers. `@since` says 0.16.0.
+`docs/upgrading.md` states these with the inline handlers. `@since` says 0.15.0.
 
 | Exported symbol  | Kind      | Consumer / real code path that READS it                      |
 | ---------------- | --------- | ------------------------------------------------------------ |

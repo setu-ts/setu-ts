@@ -250,7 +250,7 @@ describe('DynamoDB client seam', () => {
   });
 });
 
-describe('DynamoDB endpoint transport guard (CodeRabbit review)', () => {
+describe('DynamoDB endpoint validation', () => {
   const credentials = { accessKeyId: 'a', secretAccessKey: 'b' };
 
   it('allows a loopback emulator over plaintext HTTP', () => {
@@ -265,16 +265,31 @@ describe('DynamoDB endpoint transport guard (CodeRabbit review)', () => {
     }
   });
 
-  it('refuses credentials over plaintext HTTP to a remote host', () => {
-    // SigV4 signs a request but does not encrypt it, and the AWS SDK does not
-    // refuse this, so the adapter does.
-    expect(() =>
-      createLazyDynamoLoader({
-        region: 'us-east-1',
-        endpoint: 'http://dynamo.internal.example.com:8000',
-        credentials,
-      }),
-    ).toThrow(/plaintext HTTP endpoint on remote host/);
+  it('builds the client for a remote http:// endpoint, credentials or not', () => {
+    for (const [endpoint, given] of [
+      ['http://dynamodb-local:8000', credentials],
+      ['http://dynamo.internal.example.com:8000', undefined],
+    ] as const) {
+      const record: DynamoSdkRecord = { configurations: [], sendOptions: [] };
+      adaptDynamoSdkModule(
+        recordingDynamoSdk(record),
+        given === undefined
+          ? { region: 'us-east-1', endpoint }
+          : { region: 'us-east-1', endpoint, credentials: given },
+      );
+      expect(record.configurations).toHaveLength(1);
+      expect(record.configurations[0]!.endpoint).toBe(endpoint);
+    }
+  });
+
+  it('builds the client for a remote http:// endpoint that arrives through clientOptions', () => {
+    const record: DynamoSdkRecord = { configurations: [], sendOptions: [] };
+    adaptDynamoSdkModule(recordingDynamoSdk(record), {
+      region: 'us-east-1',
+      clientOptions: { endpoint: 'http://dynamodb-local:8000' },
+    });
+    expect(record.configurations).toHaveLength(1);
+    expect(record.configurations[0]!.endpoint).toBe('http://dynamodb-local:8000');
   });
 
   it('preserves an invalid endpoint parser failure as the refusal cause', () => {
@@ -285,8 +300,21 @@ describe('DynamoDB endpoint transport guard (CodeRabbit review)', () => {
       failure = error;
     }
     expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/is not a valid URL/);
     expect((failure as Error).cause).toBeInstanceOf(TypeError);
     expect(serializeError(failure).cause?.name).toBe('TypeError');
+  });
+
+  it('refuses an invalid endpoint that arrives through clientOptions', () => {
+    let failure: unknown;
+    try {
+      createLazyDynamoLoader({ region: 'us-east-1', clientOptions: { endpoint: 'not a URL' } });
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toMatch(/is not a valid URL/);
+    expect((failure as Error).cause).toBeInstanceOf(TypeError);
   });
 
   it('allows https to a remote host', () => {
@@ -296,20 +324,6 @@ describe('DynamoDB endpoint transport guard (CodeRabbit review)', () => {
         endpoint: 'https://dynamo.example.com',
         credentials,
       }),
-    ).not.toThrow();
-  });
-
-  it('refuses remote plaintext even when no credentials are configured', () => {
-    // Not gated on `credentials`: AWS SDK v3 resolves them from the
-    // environment, shared config or instance metadata, so an omitted bag
-    // usually means "the SDK will find some" rather than "anonymous request",
-    // and those ambient credentials would be signed over cleartext too.
-    expect(() =>
-      createLazyDynamoLoader({ region: 'us-east-1', endpoint: 'http://example.com' }),
-    ).toThrow(/plaintext HTTP endpoint on remote host/);
-    // Loopback stays allowed with or without credentials — the emulator case.
-    expect(() =>
-      createLazyDynamoLoader({ region: 'us-east-1', endpoint: 'http://127.0.0.1:8000' }),
     ).not.toThrow();
   });
 });
@@ -424,15 +438,6 @@ describe('DynamoDB clientOptions on the lazy arm', () => {
       expect(Object.keys(configuration).sort()).toEqual(['endpoint', 'maxAttempts', 'region']);
       expect(Object.values(configuration)).not.toContain(undefined);
     });
-  });
-
-  it('refuses a remote plaintext endpoint that arrives through clientOptions', () => {
-    expect(() =>
-      createLazyDynamoLoader({
-        region: 'us-east-1',
-        clientOptions: { endpoint: 'http://dynamo.example.com:8000' },
-      }),
-    ).toThrow(/plaintext HTTP endpoint on remote host 'dynamo.example.com'/);
   });
 
   it('passes an abort signal to send on every call, and none when the bound is 0', async () => {

@@ -306,6 +306,9 @@ tenant without a service arrives at the bound:
 A number outside its range throws `RangeError` when `createDatabaseTenantDataStore` is called, and
 each option needs `databases`.
 
+On Cloudflare Workers, pass `waitUntil` to `RuntimePlugin`, as generated projects do, so that a
+service can finish opening, and a slot can be freed, after the request that needed it.
+
 **Size `maxOpen` for the tenants active at the same time.** With more active tenants than that, the
 pool closes one service to open the next, and every switch is a new database connection. `minOpenMs`
 limits how often that happens, at the price of a longer wait for tenants without a service; with

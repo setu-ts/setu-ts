@@ -185,4 +185,19 @@ describe('openGivenRedisClient', () => {
     await openGivenRedisClient(adapter);
     expect(raw.connect).toHaveBeenCalledTimes(1);
   });
+
+  it('refuses through the client when a factory-made adapter has ended', async () => {
+    const adapter = fromNodeRedis(() => nodeRedisFake());
+    adapter.disconnect();
+    expect(adapter.status).toBe('end');
+    await expect(openGivenRedisClient(adapter)).rejects.toThrow('The client is closed');
+  });
+
+  it('never reopens an ended adapter around a client the application created', async () => {
+    const raw = nodeRedisFake();
+    const adapter = fromNodeRedis(raw);
+    adapter.disconnect();
+    await expect(openGivenRedisClient(adapter)).resolves.toBeUndefined();
+    expect(raw.connect).not.toHaveBeenCalled();
+  });
 });

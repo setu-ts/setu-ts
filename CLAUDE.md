@@ -1092,7 +1092,7 @@ here.
   with M152d; every row is still to be re-run once `0.15.0` is published.
 - **Typed routes** (`common` + `kernel` + `cli` — `ctx.params` typed from the literal path,
   `setu types` generating the route names `urlFor` and `methodFor` accept, and Deno projects loaded
-  by Deno itself; ships in `0.16.0`) — complete (PR pending).
+  by Deno itself; ships in `0.15.0`) — complete (PR pending).
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)

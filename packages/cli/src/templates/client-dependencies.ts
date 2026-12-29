@@ -61,7 +61,7 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   // declarations beside the tool they generate against.
   '@types/pg': '^8.23.1',
   amqplib: '^2.4.5',
-  hono: '^4.12.30',
+  hono: '^5.0.6',
   ioredis: '5.x',
   redis: '6.x',
   kafkajs: '2.x',

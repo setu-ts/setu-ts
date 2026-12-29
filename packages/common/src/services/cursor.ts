@@ -336,6 +336,7 @@ export type KeysetClause =
  *   { rank: 'asc' }, ['id'], { nulls: 'lowest', nullable: (field) => field === 'rank' });
  * @throws {InvalidCursorError} When a value is missing and its field is a key, or the options do
  *   not set `distinguishesMissing`
+ * @throws {TypeError} When the `nullable` callback answers anything but `true` or `false`
  * @since 0.15.0
  */
 export function keysetAfter(
@@ -355,7 +356,8 @@ export function keysetAfter(
     const index = ordered.indexOf(field);
     const value =
       index < 0 ? payload.keyValues[keyColumns.indexOf(field)] : payload.orderedValues[index];
-    const nullable = !keyColumns.includes(field) && options.nullable(field);
+    const nullable =
+      !keyColumns.includes(field) && checks.boolean('nullable()', options.nullable(field));
     const missing = !keyColumns.includes(field) && options.distinguishesMissing === true;
     const nullsLater = (options.nulls === 'highest') === (direction === 'asc');
     const add = (clause: KeysetClause): void => {
@@ -400,7 +402,7 @@ export function keysetAfter(
  *   { nullable: (field) => field === 'rank' },
  * );
  * @throws {InvalidCursorError} When the store cannot compare a value at its field
- * @throws {TypeError} When the `scalar` callback answers anything but `true` or `false`
+ * @throws {TypeError} When the `scalar` or `nullable` callback answers anything but `true` or `false`
  * @since 0.15.0
  */
 export function assertCursorKinds(
@@ -423,7 +425,7 @@ export function assertCursorKinds(
       : checks.boolean('scalar()', options.scalar(field, value));
   const check = (field: string, value: CursorValue): void => {
     const key = columns.includes(field);
-    const nullable = !key && options.nullable(field);
+    const nullable = !key && checks.boolean('nullable()', options.nullable(field));
     if (value === null) {
       if (nullable) return;
     } else if (value instanceof Date) {

@@ -246,7 +246,7 @@ deliveries, and WebSocket frames. An `IngressContext` contains only `kind`, `nam
 the optional `attempt`, `headers` and `consumer` fields. Behaviours run in declared order; returning
 without `next()` short-circuits the native handler.
 
-`consumer` (M109a) is a dispatch identity, not a capability or state bag: the subscription's
+`consumer` is a dispatch identity, not a capability or state bag: the subscription's
 `SubscribeOptions.queue` when given, otherwise `subscription:<instance>:<n>` on `'messaging'`, and
 the job name on `'queue'`; absent on `'scheduler'` and `'websocket'`. It exists so per-consumer
 state (an idempotency record) is keyed per subscriber rather than per topic.
@@ -254,7 +254,7 @@ state (an idempotency record) is keyed per subscriber rather than per topic.
 `WebSocketUpgradeGuard` and `WebSocketGuardDecision` are the separate, route-scoped handshake guard
 types. They run before an accepted upgrade; they are not frame behaviours.
 
-### Idempotency (M109a)
+### Idempotency
 
 `CAPABILITIES.IDEMPOTENCY` (`'idempotency'`) names the provider of the idempotency service. The
 `common` package holds only the contracts — the store port `IIdempotencyStore` and its
@@ -361,9 +361,9 @@ The framework knows four classifications — `DATA_CLASSIFICATIONS.PII` (`'pii'`
 `redactors[<string>]`.
 
 Every string value no pattern matches still passes one value-based rule: URL userinfo is masked, so
-`redis://user:password@host:6379` becomes `redis://***@host:6379` wherever it sits in the record
-(M131a). It is a best-effort rule for credentials pasted into text, not a parser; the cases it
-handles are tested as a table:
+`redis://user:password@host:6379` becomes `redis://***@host:6379` wherever it sits in the record. It
+is a best-effort rule for credentials pasted into text, not a parser; the cases it handles are
+tested as a table:
 
 - the userinfo runs to the URL's last `@` on its word, so an unencoded `@`, `/`, `#`, `?` or `://`
   in the password is masked with it;
@@ -1438,7 +1438,7 @@ allowlist for baggage before forwarding it.
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 `isConnectionFault(error: unknown): boolean` walks up to five cause objects, stops at cycles, and
 recognises the eight node/net connection-fault codes plus measured ioredis 5 and node-redis 6 outage
@@ -1541,6 +1541,6 @@ builds the "row after this one" comparison for every `CursorValue`, as legs of `
 into its own query language.
 `assertCursorKinds(payload, orderBy, keyColumns, { nullable, missing?, date?, scalar?, exactTime? })`
 throws `InvalidCursorError` for a value the store cannot compare on its field, and a `TypeError`
-when `scalar` answers anything but `true` or `false`. `mintNextCursor` takes a sixth argument,
-`cursorValue(row, field)`, through which a backend returns an exact time or a missing field, as a
-new object: one the row itself stores is refused.
+when `scalar` or `nullable` answers anything but `true` or `false`. `mintNextCursor` takes a sixth
+argument, `cursorValue(row, field)`, through which a backend returns an exact time or a missing
+field, as a new object: one the row itself stores is refused.

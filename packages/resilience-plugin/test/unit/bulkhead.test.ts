@@ -273,3 +273,167 @@ describe('Bulkhead cancellation', () => {
     expect(seen).toBe(false);
   });
 });
+
+describe('Bulkhead keep-alive', () => {
+  it('hands each admitted call to keepAlive, and the handed promise settles only after the slot is free', async () => {
+    const handed: Promise<unknown>[] = [];
+    const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, (work) => {
+      handed.push(work);
+    });
+    const gate = deferred<string>();
+    const held = bulkhead.run(() => gate.promise);
+    const queued = bulkhead.run(() => Promise.resolve('admitted'));
+    await tick();
+    expect(handed.length).toBe(2);
+    let settled = 0;
+    void handed[1]!.then(
+      () => {
+        settled++;
+      },
+      () => {
+        settled++;
+      },
+    );
+    // The queued call has not been admitted: its handed promise is still pending.
+    expect(bulkhead.queued).toBe(1);
+    expect(settled).toBe(0);
+    gate.resolve('done');
+    expect(await held).toBe('done');
+    expect(await queued).toBe('admitted');
+    expect(settled).toBe(1);
+  });
+
+  it('a refused call rejects with the same error object and nothing is handed over', async () => {
+    const handed: Promise<unknown>[] = [];
+    const bulkhead = new Bulkhead({ maxConcurrent: 1 }, (work) => {
+      handed.push(work);
+    });
+    const gate = deferred<string>();
+    const held = bulkhead.run(() => gate.promise);
+    await expect(bulkhead.run(() => Promise.resolve('x'))).rejects.toThrow(BulkheadFullError);
+    // Only the admitted call was handed over; the refused one contributed nothing.
+    expect(handed.length).toBe(1);
+    gate.resolve('done');
+    await held;
+  });
+
+  it('a keepAlive that throws changes nothing for the caller', async () => {
+    const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, () => {
+      throw new Error('no request to extend');
+    });
+    const gate = deferred<string>();
+    const held = bulkhead.run(() => gate.promise);
+    const queued = bulkhead.run(() => Promise.resolve('admitted'));
+    gate.resolve('done');
+    expect(await held).toBe('done');
+    expect(await queued).toBe('admitted');
+    expect(bulkhead.active).toBe(0);
+  });
+
+  it('without keepAlive every call runs as before', async () => {
+    const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 });
+    const gate = deferred<string>();
+    const held = bulkhead.run(() => gate.promise);
+    const queued = bulkhead.run(() => Promise.resolve('admitted'));
+    await expect(bulkhead.run(() => Promise.resolve('overflow'))).rejects.toThrow(
+      BulkheadFullError,
+    );
+    gate.resolve('done');
+    expect(await held).toBe('done');
+    expect(await queued).toBe('admitted');
+    expect(bulkhead.active).toBe(0);
+  });
+
+  it('leaves no unhandled rejection behind', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const handed: Promise<unknown>[] = [];
+      const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, (work) => {
+        // The real wiring absorbs the rejection; the test does the same.
+        void work.then(
+          () => {},
+          () => {},
+        );
+        handed.push(work);
+      });
+      const gate = deferred<string>();
+      const held = bulkhead.run(() => gate.promise);
+      const failing = bulkhead.run(() => Promise.reject(new Error('call failed')));
+      gate.resolve('done');
+      await held;
+      await expect(failing).rejects.toThrow('call failed');
+      expect(handed.length).toBe(2);
+      // Let every settlement reach the process before judging.
+      for (let n = 0; n < 20; n++) await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});
+
+describe('Bulkhead request hold', () => {
+  /** A bulkhead of one slot whose holds are counted. */
+  function held(): { bulkhead: Bulkhead; open: () => number; taken: () => number } {
+    let open = 0;
+    let taken = 0;
+    const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, () => {
+      open++;
+      taken++;
+      return () => {
+        open--;
+      };
+    });
+    return { bulkhead, open: () => open, taken: () => taken };
+  }
+
+  it('holds the request while a call waits and ends the hold once the slot is granted', async () => {
+    const { bulkhead, open, taken } = held();
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const running = bulkhead.run(() => first.promise);
+    const waiting = bulkhead.run(() => second.promise);
+    expect(open()).toBe(1);
+    first.resolve('one');
+    expect(await running).toBe('one');
+    await tick();
+    // The waiting call runs now, on its own work.
+    expect(bulkhead.active).toBe(1);
+    expect(open()).toBe(0);
+    second.resolve('two');
+    expect(await waiting).toBe('two');
+    expect(taken()).toBe(1);
+  });
+
+  it('ends the hold when the waiting call is aborted', async () => {
+    const { bulkhead, open } = held();
+    const gate = deferred<string>();
+    const running = bulkhead.run(() => gate.promise);
+    const controller = new AbortController();
+    const waiting = bulkhead.run(() => Promise.resolve('never'), controller.signal);
+    expect(open()).toBe(1);
+    controller.abort(new Error('client left'));
+    await expect(waiting).rejects.toThrow('client left');
+    expect(open()).toBe(0);
+    gate.resolve('done');
+    await running;
+  });
+
+  it('takes no hold for a call that runs or is refused at once', async () => {
+    const { bulkhead, open, taken } = held();
+    const gate = deferred<string>();
+    const running = bulkhead.run(() => gate.promise);
+    expect(taken()).toBe(0);
+    const waiting = bulkhead.run(() => Promise.resolve('two'));
+    await expect(bulkhead.run(() => Promise.resolve('x'))).rejects.toThrow(BulkheadFullError);
+    expect(taken()).toBe(1);
+    gate.resolve('one');
+    await Promise.all([running, waiting]);
+    expect(open()).toBe(0);
+  });
+});

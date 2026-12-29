@@ -8,9 +8,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
-- **BREAKING — cli** (PR pending) — When Deno runs `setu generate custom` or loads a `--config`
-  module, relative imports need their file extension, as Deno requires
-  ([upgrade step](docs/upgrading.md#write-full-import-paths-for-setu-generate-custom-on-deno)).
 - **BREAKING — common, kernel** (PR pending) — `ctx.params` is typed from the route's literal path,
   so an inline handler that reads a parameter that neither the path nor its router's typed prefix
   has no longer compiles
@@ -19,6 +16,13 @@ All notable changes to this project are documented here. The format follows
   `urlFor` signature ([upgrade step](docs/upgrading.md#declare-all-of-urlfor-in-a-fake-router)).
 - **BREAKING — cli** (PR pending) — `types` is a built-in command, so a plugin command of that name
   no longer runs ([upgrade step](docs/upgrading.md#rename-a-plugin-command-called-types)).
+- **BREAKING — kernel, cli, localization-plugin, mail-plugin, view-plugin** (PR pending) — Update
+  your direct `hono` dependency to `^5.0.6` to install one copy. Use `/files/*` in place of
+  `/files/*/:name?`, which registration now refuses
+  ([upgrade step](docs/upgrading.md#update-hono-to-5)).
+- **BREAKING — cli** (PR pending) — When Deno runs `setu generate custom` or loads a `--config`
+  module, relative imports need their file extension, as Deno requires
+  ([upgrade step](docs/upgrading.md#write-full-import-paths-for-setu-generate-custom-on-deno)).
 - **BREAKING — logger-plugin** (#671) — With `transport: 'pino'`, lines go through `console.log`, so
   an application whose output nobody reads any more exits when it stops. On Node, a slow reader can
   now miss the last lines at exit; an injected `pinoFactory` keeps its own output
@@ -45,8 +49,10 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (#671) — A connection lost during a call answers `504`
   (`DatabaseTimeoutError`) instead of `503`
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
-- **BREAKING — database-plugin** (#671) — A PostgreSQL transaction whose result is unknown (`08007`)
-  answers `504` `database-unconfirmed` instead of `503` or `500`
+- **BREAKING — database-plugin** (#671, PR pending) — A connection error that leaves the outcome
+  unknown answers `504` `database-unconfirmed` instead of `503` or `500`: on PostgreSQL every class
+  `08` code except `08001`, `08003` and `08004`, on Bigtable gRPC `14` unless nothing was sent.
+  Reads answer the same, as they do for a lost connection
   ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
 - **BREAKING — database, cloudflare** (#671) — A `tenantColumn` or `blindIndex.column` that the
   table lacks is refused with a `500` on Drizzle, Prisma and D1
@@ -749,8 +755,54 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **resilience-plugin, sdk** (PR pending) — While a half-open trial runs, other calls are refused
+  until it is older than `resetTimeout` — with `resetTimeout: 0`, older than the rolling `timeout`.
+  The next call then becomes the new trial, and a replaced trial leaves the breaker untouched.
+- **resilience-plugin** (PR pending) — A bulkhead call hands its whole run, queue wait included, to
+  the runtime's `waitUntil`, so a queued call that is admitted continues after its response.
+- **resilience-plugin, database-plugin** (PR pending) — On Cloudflare Workers, a call waiting for a
+  bulkhead slot, and a request waiting for a tenant database that is being opened, wait for it as on
+  other runtimes instead of ending with an error.
+- **service-discovery-plugin** (PR pending) — On Cloudflare Workers, a cold name is read by each
+  request until one answer is stored, and a warm name is served while its refresh runs. Overlapping
+  reads are numbered: one that started before the read whose answer is stored leaves that answer,
+  the failure mark, the backoff and the reporter in place.
+- **cloudflare-plugin** (PR pending) — On Workers, each request opens its own reply inbox until one
+  is stored. An open that finishes beside a stored inbox closes its own and answers with it, one
+  that finishes after `disconnect()` closes its own and refuses, and only the stored inbox's drop
+  rejects the requests waiting on it.
+- **database-plugin** (PR pending) — The per-tenant database pool hands its builds, leases and
+  background closes to the runtime's `waitUntil`, so a slot frees once its work ends even when the
+  request has ended first; on Cloudflare Workers the Cosmos partition key is stored resolved instead
+  of as a shared read, with the mismatch check still running for every entity.
+- **vector-store-plugin** (PR pending) — On Cloudflare Workers, each versioned Qdrant write reads
+  the server version for itself until the answer "new enough" is held.
+- **cache-plugin** (PR pending) — On Cloudflare Workers, cache work that follows a transaction runs
+  in order within each request, and no longer waits for the work of another request.
+- **database-plugin** (PR pending) — The DynamoDB `endpoint` accepts an `http://` address on any
+  host, such as `http://dynamodb-local:8000` in Docker Compose. Plain `http://` is not encrypted.
+- **database-plugin** (PR pending) — mysql2's query timeout (`PROTOCOL_SEQUENCE_TIMEOUT`) answers
+  `504` instead of `500`.
+- **database-plugin** (PR pending) — Errors that name a field of a query show at most a short,
+  escaped form of it.
+- **auth-plugin** (PR pending) — The key set of an issuer refreshes from the discovery document
+  already held while a new discovery read fails. An outage of the issuer is logged as one warning,
+  and a recovery only once discovery works.
+- **auth-plugin** (PR pending) — `TotpService`, `PasswordHasher`, `RefreshTokenService` and the
+  stores that take a `runtime` name a missing or incomplete one when created, not at first use.
+- **common, session-plugin** (PR pending) — `createPathMatcher` and `csrf.exclude` accept a frozen
+  `RegExp` and leave the `lastIndex` of yours as it is.
+- **queue-plugin, messaging-plugin** (PR pending) — A Redis connection error after the queue or
+  broker disconnects goes to the log, not to the console.
+- **common, queue, cache, scheduler, messaging** (PR pending) — Connecting again with a client from
+  `fromNodeRedis` that the plugin already closed is refused instead of appearing to work.
+- **multi-tenancy, auth** (PR pending) — A tenant or grant lookup slower than its cache lifetime no
+  longer pushes a current entry out of a full cache.
 - **cli** (PR pending) — On Deno, `setu client` and plugin commands start a project that logs with
   pino. They failed with "PinoLogger requires Pino" although it was installed.
+- **sdk** (PR pending) — A generated client compiles when a property name holds U+2E2F, and writes
+  that character, lone surrogates, line separators, text-direction characters and most control
+  characters as `\uXXXX`. Other output is unchanged.
 - **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
   throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
   a package writes itself. `audit.log()` still reports a failed audit record.
@@ -841,6 +893,15 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#671) — `setu add mail` and `setu add vector-store` name the variables they did not write
   to a dotenv file, and why. `setu add database` with Drizzle or Prisma says so when it creates the
   tool's config and cannot tell which dotenv file the application loads.
+- **cli** (PR pending) — `setu add` names a connection variable or API key whose line in the dotenv
+  file is empty or commented out, and leaves the line as it is. Mail settings with a default, such
+  as `SMTP_HOST`, are not named.
+- **cli** (PR pending) — `setu add` and `setu credentials init` print the `git rm --cached` hint for
+  a generated secret's dotenv file that existed before the run, also when `.gitignore` already lists
+  it.
+- **cli** (PR pending) — When listing a dotenv file, a SQLite file or `drizzle/`, the CLI reads
+  `.gitignore` and `.prettierignore` as Git does: a line with a leading space or a trailing tab does
+  not count.
 - **cli** (#671) — `setu add` and `setu credentials init` do not write a secret into a dotenv file
   that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the variable
   to set. A usable secret already there is kept.

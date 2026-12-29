@@ -108,10 +108,38 @@ const SQLITE_UNIQUE_ANCHOR = 'UNIQUE constraint failed:';
 const PG_CANNOT_CONNECT_NOW = '57P03';
 
 /**
- * SQLSTATE `08007` — `transaction_resolution_unknown`: whether the transaction
- * committed was never reported, so the write may have been applied.
+ * SQLSTATE class 08, exactly five characters: a connection exception, which
+ * can arrive after a statement was sent. `08007` (`transaction_resolution_unknown`)
+ * — whether the transaction committed was never reported — is one of them, and
+ * the three that mean no connection existed — `08001` (client cannot connect),
+ * `08003` (connection does not exist) and `08004` (rejected connection) — sent
+ * nothing, so they stay `'unavailable'` while the rest of the class is
+ * outcome unknown.
  */
-const PG_RESOLUTION_UNKNOWN = '08007';
+const PG_CONNECTION_EXCEPTION = /^08[0-9A-Z]{3}$/;
+const PG_CONNECTION_ABSENT: ReadonlySet<string> = new Set(['08001', '08003', '08004']);
+
+/**
+ * The gRPC `UNAVAILABLE` detail texts measured with the real Bigtable client
+ * that say nothing was sent, so the call stayed unavailable. Each may stand
+ * with or without the `14 UNAVAILABLE: ` prefix, and is anchored at the
+ * start.
+ */
+const BIGTABLE_NOTHING_SENT_PREFIX = '14 UNAVAILABLE: ';
+const BIGTABLE_NOTHING_SENT_ANCHORS: readonly string[] = [
+  'No connection established',
+  'Name resolution failed for',
+  'Stream refused by server',
+];
+
+/** Whether a Bigtable gRPC 14 detail text says nothing was sent. */
+function bigtableNothingSent(message: unknown): boolean {
+  if (typeof message !== 'string') return false;
+  const text = message.startsWith(BIGTABLE_NOTHING_SENT_PREFIX)
+    ? message.slice(BIGTABLE_NOTHING_SENT_PREFIX.length)
+    : message;
+  return BIGTABLE_NOTHING_SENT_ANCHORS.some((anchor) => text.startsWith(anchor));
+}
 
 /**
  * The message anchor for node-postgres pool exhaustion, which carries **no
@@ -163,6 +191,9 @@ const UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
 
 /** mysql2's code for a connection lost mid-statement — no verdict, so outcome unknown. */
 const MYSQL_CONNECTION_LOST = 'PROTOCOL_CONNECTION_LOST';
+
+/** mysql2's per-query timeout code: the driver's own bound elapsed mid-call. */
+const MYSQL_QUERY_BOUND_TIMEOUT = 'PROTOCOL_SEQUENCE_TIMEOUT';
 
 /**
  * Codes the mariadb driver reports through Prisma's MySQL adapter, read only
@@ -488,12 +519,15 @@ export function isUnreachableProbe(error: unknown, adapterType: DatabaseAdapterT
  * Whether the backend left a call unconfirmed, so the write may have been
  * applied. MongoDB: it applied the write without meeting the write concern
  * (`MongoWriteConcernError`), or interrupted the call (`11601`). PostgreSQL:
- * SQLSTATE `08007`, whether the transaction committed was never reported.
+ * SQLSTATE `08007`, whether the transaction committed was never reported, and
+ * every other five-character class 08 code except `08001`, `08003` and
+ * `08004`, which mean no connection existed. Bigtable: gRPC `14` unless its
+ * detail text says nothing was sent.
  *
  * Internal.
  *
  * @param error - The thrown value
- * @param adapterType - The adapter that threw; the number is read only for MongoDB
+ * @param adapterType - The adapter that threw; the number is read only for MongoDB and Bigtable
  * @returns `true` when the outcome is unknown for one of these reasons
  */
 export function isUnconfirmedCall(
@@ -502,10 +536,13 @@ export function isUnconfirmedCall(
   site?: 'transaction-work',
 ): boolean {
   return membersAtSite(error, site).some(
-    ({ code, names }) =>
+    ({ code, names, message }) =>
       names?.includes('MongoWriteConcernError') === true ||
       (adapterType === 'mongodb' && code === MONGO_INTERRUPTED) ||
-      code === PG_RESOLUTION_UNKNOWN,
+      (typeof code === 'string' &&
+        PG_CONNECTION_EXCEPTION.test(code) &&
+        !PG_CONNECTION_ABSENT.has(code)) ||
+      (adapterType === 'bigtable' && code === GRPC_UNAVAILABLE && !bigtableNothingSent(message)),
   );
 }
 
@@ -954,13 +991,19 @@ function classifyStructured(
     if (UNAVAILABLE_CODES.has(code)) return 'unavailable';
     if (MYSQL2_POOL_SATURATION_CODES.has(code)) return 'unavailable';
     if (code === MYSQL_CONNECTION_LOST) return 'timeout';
+    // mysql2's per-query `timeout` bound: the driver gave up waiting, and the
+    // statement may have run, so this is a bound, not a refusal to send.
+    if (code === MYSQL_QUERY_BOUND_TIMEOUT) return 'timeout';
     if (code === PG_CANNOT_CONNECT_NOW) return 'unavailable';
     if (code === PRISMA_WRITE_CONFLICT) return 'conflict';
     if (code === 'ER_LOCK_DEADLOCK') return 'conflict';
     if (code === '40001' || code === '40P01') return 'conflict';
     // SQLSTATE class 08 (connection exception): exactly five characters, so an
-    // application code such as `08-PHONE-INVALID` is not read as one. `08007`
-    // never reaches this rule: the classifier asks `isUnconfirmedCall` first.
+    // application code such as `08-PHONE-INVALID` is not read as one. Every
+    // outcome-unknown code of the class never reaches this rule — the
+    // classifier asks `isUnconfirmedCall` first — so only the codes that mean
+    // no connection existed (`08001`, `08003`, `08004`) answer `unavailable`
+    // here.
     if (/^08[0-9A-Z]{3}$/.test(code)) return 'unavailable';
     // A bare net error (e.g. DynamoDB Local refusing a connection) carries
     // errno rather than the SDK's TimeoutError/NetworkingError name.

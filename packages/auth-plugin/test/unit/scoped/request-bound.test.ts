@@ -109,3 +109,148 @@ it('keeps newer cached grants when an older lookup finishes last', async () => {
   void check();
   await vi.waitFor(() => expect(lookups).toHaveLength(3));
 });
+
+it('answers a lookup that outlasted the lifetime without storing it, keeping the live entry', async () => {
+  const runtime = { ...createFakeRuntime(), platform: () => 'cloudflare-workers' as const };
+  const lookups: Array<ReturnType<typeof Promise.withResolvers<(typeof grant)[]>>> = [];
+  const grantsFor = () => {
+    const lookup = Promise.withResolvers<(typeof grant)[]>();
+    lookups.push(lookup);
+    return lookup.promise;
+  };
+  const config = compileScopedRbac(
+    {
+      sources: [{ kind: 'custom', source: { name: 'grants', grantsFor } }],
+      customRoles: { name: 'roles', rolesFor: () => Promise.resolve([role]) },
+      timing: { kind: 'cache', ttlMs: 1000, maxEntries: 1 },
+    },
+    CATALOGUE,
+    true,
+    true,
+  );
+  const { resolver, evaluator } = createScopedRbac(
+    config,
+    resolveProbeTiming(runtime),
+    () => undefined,
+  );
+  resolver.bind({} as never);
+  const checkFor = (id: string) =>
+    evaluator.allows(
+      principal(id),
+      { scope, context: requestContext() },
+      { kind: 'permission', name: 'invoices:read' },
+    );
+
+  // The slow lookup of u2 starts first and outlasts its whole lifetime; the
+  // fast lookup of u1 lands a live hit meanwhile and fills the one slot.
+  const slow = checkFor('u2');
+  await vi.waitFor(() => expect(lookups).toHaveLength(1));
+  runtime.setHrtime(100);
+  const fast = checkFor('u1');
+  await vi.waitFor(() => expect(lookups).toHaveLength(2));
+  lookups[1].resolve([]);
+  expect(await fast).toBe(false);
+  runtime.setHrtime(1001);
+  lookups[0].resolve([{ role: 'viewer', scope }]);
+  // The answer still reaches its caller: u2 holds the grant.
+  expect(await slow).toBe(true);
+  // u1's live entry survived: served from cache without a new source call,
+  // and the expired answer holds no slot.
+  expect(await checkFor('u1')).toBe(false);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(lookups).toHaveLength(2);
+});
+
+it('stores a lookup that finished just inside the lifetime', async () => {
+  const runtime = { ...createFakeRuntime(), platform: () => 'cloudflare-workers' as const };
+  const lookups: Array<ReturnType<typeof Promise.withResolvers<(typeof grant)[]>>> = [];
+  const grantsFor = () => {
+    const lookup = Promise.withResolvers<(typeof grant)[]>();
+    lookups.push(lookup);
+    return lookup.promise;
+  };
+  const config = compileScopedRbac(
+    {
+      sources: [{ kind: 'custom', source: { name: 'grants', grantsFor } }],
+      customRoles: { name: 'roles', rolesFor: () => Promise.resolve([role]) },
+      timing: { kind: 'cache', ttlMs: 1000, maxEntries: 1 },
+    },
+    CATALOGUE,
+    true,
+    true,
+  );
+  const { resolver, evaluator } = createScopedRbac(
+    config,
+    resolveProbeTiming(runtime),
+    () => undefined,
+  );
+  resolver.bind({} as never);
+  const checkFor = (id: string) =>
+    evaluator.allows(
+      principal(id),
+      { scope, context: requestContext() },
+      { kind: 'permission', name: 'invoices:read' },
+    );
+
+  const slow = checkFor('u2');
+  await vi.waitFor(() => expect(lookups).toHaveLength(1));
+  runtime.setHrtime(100);
+  const fast = checkFor('u1');
+  await vi.waitFor(() => expect(lookups).toHaveLength(2));
+  lookups[1].resolve([]);
+  expect(await fast).toBe(false);
+  runtime.setHrtime(999);
+  lookups[0].resolve([{ role: 'viewer', scope }]);
+  expect(await slow).toBe(true);
+  // Stored (and holding the single slot): served without a new source call.
+  expect(await checkFor('u2')).toBe(true);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(lookups).toHaveLength(2);
+});
+
+it('on Node stores a slow answer, whatever the read took', async () => {
+  const runtime = { ...createFakeRuntime(), platform: () => 'node' as const };
+  const lookups: Array<ReturnType<typeof Promise.withResolvers<(typeof grant)[]>>> = [];
+  const grantsFor = () => {
+    const lookup = Promise.withResolvers<(typeof grant)[]>();
+    lookups.push(lookup);
+    return lookup.promise;
+  };
+  const config = compileScopedRbac(
+    {
+      sources: [{ kind: 'custom', source: { name: 'grants', grantsFor } }],
+      customRoles: { name: 'roles', rolesFor: () => Promise.resolve([role]) },
+      timing: { kind: 'cache', ttlMs: 1000, maxEntries: 1 },
+    },
+    CATALOGUE,
+    true,
+    true,
+  );
+  const { resolver, evaluator } = createScopedRbac(
+    config,
+    resolveProbeTiming(runtime),
+    () => undefined,
+  );
+  resolver.bind({} as never);
+  const checkFor = (id: string) =>
+    evaluator.allows(
+      principal(id),
+      { scope, context: requestContext() },
+      { kind: 'permission', name: 'invoices:read' },
+    );
+
+  const slow = checkFor('u2');
+  await vi.waitFor(() => expect(lookups).toHaveLength(1));
+  runtime.setHrtime(100);
+  const fast = checkFor('u1');
+  await vi.waitFor(() => expect(lookups).toHaveLength(2));
+  lookups[1].resolve([]);
+  expect(await fast).toBe(false);
+  runtime.setHrtime(1001);
+  lookups[0].resolve([{ role: 'viewer', scope }]);
+  expect(await slow).toBe(true);
+  // Aged from the store time, the answer is fresh and holds the single slot.
+  expect(await checkFor('u2')).toBe(true);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(lookups).toHaveLength(2);
+});

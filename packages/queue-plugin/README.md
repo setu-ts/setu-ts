@@ -38,7 +38,8 @@ error of an outage at `warn`, identical repeats at `debug`, the recovery at `inf
 - The adapter leaves an injected client open — close it yourself when your application stops. It
   closes only `fromNodeRedis(() => ...)`, whose client it created.
 - The adapter opens an injected client only while its `status` is `'wait'`, or when the client has a
-  `connect` method and no `status`.
+  `connect` method and no `status`. A client from `fromNodeRedis(() => ...)` that the plugin has
+  closed cannot be opened again: `connect()` rejects.
 
 **node-redis.** To use node-redis instead of ioredis, pass
 `QueuePlugin({ adapter: 'redis', client: fromNodeRedis(createClient({ url })) })` (`fromNodeRedis`
@@ -180,8 +181,8 @@ await queue.add('send-email', { to: 'user@example.com' }, { delayMs: 5000 });
 await queue.add('process-data', { rows: 100 }, { maxAttempts: 5 });
 ```
 
-When the backend fails, `add()` says whether the job was stored (M131a). A refusal before any send —
-a refused or unresolvable connection, a closed or offline client, ioredis with its offline queue
+When the backend fails, `add()` says whether the job was stored. A refusal before any send — a
+refused or unresolvable connection, a closed or offline client, ioredis with its offline queue
 switched off — means the job was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503`
 with "The backend is unavailable.". A lost connection (`MaxRetriesPerRequestError`, "Connection is
 closed.", a reset) or an expired bound (`Command timed out`) answers `BackendOutcomeUnknownError`,

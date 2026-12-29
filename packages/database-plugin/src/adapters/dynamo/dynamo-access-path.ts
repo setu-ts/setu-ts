@@ -22,6 +22,7 @@ import {
 } from './dynamo-expression.ts';
 import type { DynamoDateEncoding, resolveDynamoTarget } from './dynamo-mapping.ts';
 import { UnsupportedQueryFeatureError } from '../../errors.ts';
+import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
 
 /** The adapter name every access-path refusal carries. */
 const ADAPTER = 'dynamodb';
@@ -357,11 +358,17 @@ function resolveOrderBy(
   const field = fields[0] ?? '';
   const orderable = path?.sortKey;
   if (fields.length !== 1 || orderable !== field) {
-    const rejected = fields.join(', ');
+    // The rejected names are the query's own, so they render bounded; at most
+    // the first three are shown.
+    const rejected =
+      fields
+        .slice(0, 3)
+        .map((name) => renderDiagnosticName(name))
+        .join(', ') + (fields.length > 3 ? ', …' : '');
     throw new UnsupportedQueryFeatureError(
       'orderBy',
       ADAPTER,
-      `DynamoDB adapter cannot order entity '${entity}' by '${rejected}'; only the resolved access path's sort key '${
+      `DynamoDB adapter cannot order entity '${entity}' by ${rejected}; only the resolved access path's sort key '${
         orderable ?? '(none)'
       }' is orderable.`,
     );

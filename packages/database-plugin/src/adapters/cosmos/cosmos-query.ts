@@ -22,6 +22,7 @@ import type {
 import type { CosmosQueryParameter, CosmosQuerySpec } from './cosmos-client-types.ts';
 import type { CosmosTarget } from './cosmos-mapping.ts';
 import { documentField } from './cosmos-mapping.ts';
+import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
 
 /** The alias every emitted statement binds the container to. */
 const ROOT = 'c';
@@ -108,7 +109,7 @@ export function fieldExpression(field: string | readonly string[], target: Cosmo
     // pathological, and a named refusal is the D1 identifier precedent.
     if (segment.includes('"') || segment.includes('\\')) {
       throw new Error(
-        `CosmosAdapter cannot address the field '${segment}': a field name may not contain a ` +
+        `CosmosAdapter cannot address the field ${renderDiagnosticName(segment)}: a field name may not contain a ` +
           'double quote or a backslash, because Cosmos SQL reads both inside a quoted accessor',
       );
     }

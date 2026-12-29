@@ -99,7 +99,7 @@ describe('classifyMember — the §3.1 classification table', () => {
   });
 
   it('makes a static external value import a regular dependency', () => {
-    expect(classified.dependencies.get('hono')).toBe('^4.12.30');
+    expect(classified.dependencies.get('hono')).toBe('^5.0.6');
   });
 
   it('makes a type-only or dynamic external import an optional peer plus a dev mirror', () => {
@@ -392,8 +392,8 @@ describe('externalAliases — the member import map (§10, correction 10)', () =
     expect([...externalAliases(kernel)].sort()).toEqual([
       ['@aws-sdk/client-s3', 'npm:@aws-sdk/client-s3@^3'],
       ['@azure/identity', 'npm:@azure/identity@^4'],
-      ['hono', 'npm:hono@^4.12.30'],
-      ['hono/router/linear-router', 'npm:hono@^4.12.30/router/linear-router'],
+      ['hono', 'npm:hono@^5.0.6'],
+      ['hono/router/linear-router', 'npm:hono@^5.0.6/router/linear-router'],
     ]);
   });
 
@@ -453,14 +453,14 @@ it('maps aliased test dependencies to their real npm package', () => {
 });
 
 describe('renderDenoJson — splices only the imports block', () => {
-  const aliases = new Map([['hono', 'npm:hono@^4.12.30']]);
+  const aliases = new Map([['hono', 'npm:hono@^5.0.6']]);
 
   it('inserts a block, leaving every other byte as fmt wrote it', () => {
     const raw =
       '{\n  "name": "@setu-ts/x",\n  "test": { "permissions": { "sys": ["hostname"] } }\n}\n';
     expect(renderDenoJson(raw, aliases)).toBe(
       '{\n  "name": "@setu-ts/x",\n  "test": { "permissions": { "sys": ["hostname"] } },\n' +
-        '  "imports": {\n    "hono": "npm:hono@^4.12.30"\n  }\n}\n',
+        '  "imports": {\n    "hono": "npm:hono@^5.0.6"\n  }\n}\n',
     );
   });
 
@@ -469,7 +469,7 @@ describe('renderDenoJson — splices only the imports block', () => {
       '{\n  "name": "@setu-ts/x",\n  "imports": {\n    "stale": "npm:stale@1",\n' +
       '    "npm:zod@^4.6.6": "npm:zod@^4.6.6"\n  }\n}\n';
     expect(renderDenoJson(raw, aliases)).toBe(
-      '{\n  "name": "@setu-ts/x",\n  "imports": {\n    "hono": "npm:hono@^4.12.30",\n' +
+      '{\n  "name": "@setu-ts/x",\n  "imports": {\n    "hono": "npm:hono@^5.0.6",\n' +
         '    "npm:zod@^4.6.6": "npm:zod@^4.6.6"\n  }\n}\n',
     );
   });
@@ -729,9 +729,9 @@ describe('runNodeManifests — the I/O seam, against a throwaway workspace', () 
       await writeFile(`${root}/packages/a/LICENSE`, 'test license\n');
       const path = `${root}/packages/a/package.json`;
       const pkg = JSON.parse(await readFile(path, 'utf8'));
-      expect(pkg.dependencies).toEqual({ hono: '^4.12.30' });
+      expect(pkg.dependencies).toEqual({ hono: '^5.0.6' });
       const deno = JSON.parse(await readFile(`${root}/packages/a/deno.json`, 'utf8'));
-      expect(deno.imports).toEqual({ hono: 'npm:hono@^4.12.30' });
+      expect(deno.imports).toEqual({ hono: 'npm:hono@^5.0.6' });
       await writeFile(path, JSON.stringify({ ...pkg, version: '9.9.9' }));
       expect(await runNodeManifests(['--check'], root)).toBe(1);
     } finally {

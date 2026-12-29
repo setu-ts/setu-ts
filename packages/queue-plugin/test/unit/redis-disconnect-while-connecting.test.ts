@@ -289,8 +289,9 @@ describe('RedisQueue disconnect while connecting', () => {
         expect(builtInstances).toHaveLength(1);
         expect(builtInstances[0]!.quitCount).toBe(0);
         expect(builtInstances[0]!.disconnectCount).toBe(1);
-        expect(builtInstances[0]!.listenerCount('error')).toBe(0);
-        expect(builtInstances[0]!.listenerCount('ready')).toBe(0);
+        // A client the queue built keeps its reporter.
+        expect(builtInstances[0]!.listenerCount('error')).toBe(1);
+        expect(builtInstances[0]!.listenerCount('ready')).toBe(1);
       }
 
       // A later connect works, except on a factory's adapter that was ended.
@@ -351,7 +352,7 @@ describe('RedisQueue disconnect while connecting', () => {
       if (kind === 'built from the URL') {
         expect(builtInstances[0]!.quitCount).toBe(0);
         expect(builtInstances[0]!.disconnectCount).toBeGreaterThan(0);
-        expect(builtInstances[0]!.listenerCount('error')).toBe(0);
+        expect(builtInstances[0]!.listenerCount('error')).toBe(1); // the queue's own reporter
       }
     },
   );

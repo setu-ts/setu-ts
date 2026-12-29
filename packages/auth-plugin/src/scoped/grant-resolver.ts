@@ -344,6 +344,10 @@ export class GrantResolver {
         // (at an equal clock value, the last to finish is).
         const expiresAt =
           (this.#deps.requestBound ? startedAt : this.#deps.hrtime()) + timing.ttlMs;
+        // A lookup that outlasted the lifetime carries an expiry already past:
+        // storing it would push a live entry out of a full cache and serve
+        // nothing. The answer still reached its caller.
+        if (expiresAt <= this.#deps.hrtime()) return outcome;
         const held = this.#cache.get(key);
         if (held !== undefined && expiresAt < held.expiresAt) return outcome;
         this.#cache.set(key, { expiresAt, grants: outcome.grants });

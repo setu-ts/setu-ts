@@ -4,8 +4,8 @@
   "license": "MIT",
   "exports": "./src/index.ts",
   "imports": {
-    "hono": "npm:hono@^4.12.30",
-    "hono/router/trie-router": "npm:hono@^4.12.30/router/trie-router",
+    "hono": "npm:hono@^5.0.6",
+    "hono/router/trie-router": "npm:hono@^5.0.6/router/trie-router",
     "vitest": "npm:vitest@5.0.3"
   }
 }

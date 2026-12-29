@@ -125,37 +125,24 @@ export function createInjectedDynamoLoader(client: IDynamoClient): DynamoClientL
 }
 
 /**
- * Refuses a credentialed plaintext endpoint pointed at a remote host.
+ * Refuses an `endpoint` that is not a valid URL.
  *
- * `endpoint` exists so the adapter can address a local emulator, and the
- * emulator speaks plain HTTP on loopback. A REMOTE `http://` endpoint is
- * different: SigV4 signs the request but does not encrypt it, so the
- * credential scope, the table names, the keys and every item body cross the
- * network in cleartext. The AWS SDK does not refuse this, so the adapter does
- * — loopback stays allowed, which is the whole reason the option exists.
- *
- * The check does NOT require `credentials` to be configured. AWS SDK v3 has a
- * credential provider chain (environment, shared config, instance metadata),
- * so an absent `credentials` usually means the SDK will supply some rather
- * than that the request is anonymous — gating on it would leave the common
- * production shape unprotected.
+ * `endpoint` can be any `http://` or `https://` address: a local emulator,
+ * DynamoDB Local in a container, or a self-hosted gateway. Plain `http://` is
+ * not encrypted, so an endpoint outside a local or private network should use
+ * `https://`. The AWS SDK does not validate the string, so a malformed value
+ * would otherwise surface as a confusing transport error; here it is refused
+ * by name, with the parser's failure as the cause.
  *
  * @param configuration - The client settings the lazy arm was given
- * @throws {UnsupportedQueryFeatureError} When credentials accompany a remote
- *   `http://` endpoint
+ * @throws {UnsupportedQueryFeatureError} When the endpoint is set and is not
+ *   a valid URL
  */
-function assertTransportSecurity(configuration: DynamoClientConfiguration): void {
+function assertEndpointUrl(configuration: DynamoClientConfiguration): void {
   const endpoint = configuration.endpoint;
-  // Deliberately NOT gated on `configuration.credentials`. AWS SDK v3 resolves
-  // credentials from the environment, shared config and instance metadata when
-  // none are passed, so an omitted `credentials` means "the SDK will find some"
-  // far more often than it means "this request is anonymous" — and those
-  // ambient credentials would then be signed over cleartext exactly as
-  // explicit ones would.
   if (endpoint === undefined) return;
-  let url: URL;
   try {
-    url = new URL(endpoint);
+    new URL(endpoint);
   } catch (cause) {
     throw new UnsupportedQueryFeatureError(
       'endpoint',
@@ -164,24 +151,6 @@ function assertTransportSecurity(configuration: DynamoClientConfiguration): void
       { cause },
     );
   }
-  if (url.protocol !== 'http:') return;
-  const host = url.hostname;
-  const loopback =
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host === '[::1]' ||
-    host.endsWith('.localhost');
-  if (loopback) return;
-  throw new UnsupportedQueryFeatureError(
-    'endpoint',
-    'dynamodb',
-    `DynamoAdapter refuses a plaintext HTTP endpoint on remote host '${host}'. ` +
-      `SigV4 signs a request but does not encrypt it, and AWS SDK v3 resolves ambient ` +
-      `credentials from the environment or instance metadata even when none are configured, ` +
-      `so credential scope, keys and item bodies would cross the network in cleartext. ` +
-      `Use https://, or a loopback endpoint for a local emulator.`,
-  );
 }
 
 /**
@@ -197,7 +166,7 @@ function assertTransportSecurity(configuration: DynamoClientConfiguration): void
 export function createLazyDynamoLoader(
   configuration: DynamoClientConfiguration,
 ): DynamoClientLoader {
-  assertTransportSecurity(effectiveConfiguration(configuration));
+  assertEndpointUrl(effectiveConfiguration(configuration));
   return {
     load: async (): Promise<IDynamoClient> => {
       let module: DynamoSdkModule;
@@ -227,7 +196,7 @@ export function adaptDynamoSdkModule(
   configuration: DynamoClientConfiguration,
 ): IDynamoClient {
   const effective = effectiveConfiguration(configuration);
-  assertTransportSecurity(effective);
+  assertEndpointUrl(effective);
   const client = new module.DynamoDBClient(effective);
   return {
     query: (input: DynamoQueryCommandInput, options): Promise<DynamoReadCommandOutput> =>
@@ -257,7 +226,7 @@ export function adaptDynamoSdkModule(
   };
 }
 
-/** Resolves SDK options before the transport check, including clientOptions.endpoint. */
+/** Resolves SDK options before the endpoint check, including clientOptions.endpoint. */
 function effectiveConfiguration(
   configuration: DynamoClientConfiguration,
 ): DynamoClientConfiguration {

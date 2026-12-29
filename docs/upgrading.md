@@ -37,6 +37,16 @@ ignores them. A fake that stores the route declares the parameter as
 
 Give the command another name, such as `app:types`.
 
+### Update `hono` to 5
+
+**Who:** Apps that declare `hono` in `package.json` or register routes like `/files/*/:name?`.
+
+- Update `hono` to `^5.0.6` in your app's `package.json` so it shares one installed copy with
+  Setu-TS. This applies to apps that import `hono/jsx`, `hono/html` or use Hono directly. See
+  [Hono's migration guide](https://github.com/honojs/hono/blob/main/docs/MIGRATION.md).
+- Use `/files/*` in place of `/files/*/:name?`. Registration now refuses an optional parameter
+  directly after a wildcard segment.
+
 ### Write full import paths for `setu generate custom` on Deno
 
 **Who:** Deno projects with a custom schematic, or a `--config` module, whose relative imports have
@@ -948,12 +958,15 @@ the tenant store answers `null` for it under every isolation strategy.
 
 ### Handle `database-unconfirmed` like a timeout
 
-**Who:** MongoDB and PostgreSQL applications that retry on a 503, or list the database problem
-types.
+**Who:** MongoDB, PostgreSQL and Bigtable applications that retry on a 503, or list the database
+problem types.
 
-An applied write whose write concern was not met, one that the server interrupted (`11601`), or a
-PostgreSQL transaction whose result is unknown (`08007`) now answers 504 with the type
-`database-unconfirmed`: it may have been stored, so check before you repeat it.
+These now answer 504 with the type `database-unconfirmed`. The write may have been stored, so check
+before you repeat it.
+
+- **MongoDB:** the write concern was not met, or the server interrupted the write (`11601`).
+- **PostgreSQL:** a connection error of class `08`, except `08001`, `08003` and `08004`.
+- **Bigtable:** gRPC `14`, unless the client says that nothing was sent.
 
 ### Handle a 409 at the commit (`SerializationConflictError`)
 
@@ -4616,13 +4629,17 @@ still need `csrfMiddleware` or `csrfFormMiddleware`.
 
 ### Modules live in `src/modules/<name>/`
 
-**Who:** projects with pre-M114 functional modules (`@setu-ts/cli`).
+<!-- version:history -->
+
+**Who:** projects with pre-0.10.0 functional modules (`@setu-ts/cli`).
 
 Existing modules need no layout changes: `src/controllers/<name>.routes.ts` files stay wired by the
 controllers barrel; only new ones use the new layout. `setu generate module` prints the
 `registerModules(app.router, app.services);` line and import to add.
 
-To adopt the layout for a pre-M114 module, move `src/controllers/<name>.routes.ts` into
+<!-- version:history -->
+
+To adopt the layout for a pre-0.10.0 module, move `src/controllers/<name>.routes.ts` into
 `src/modules/<name>/`, change its service import to `./<name>.service.ts`, widen its registrar to
 `register<Pascal>Routes(router: IRouterApi, services?: IServiceRegistry)`, and replace
 `src/modules/<name>/index.ts` with the CLI-generated registrar — it exports

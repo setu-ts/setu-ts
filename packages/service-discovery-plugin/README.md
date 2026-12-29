@@ -53,11 +53,13 @@ const url = await discovery.resolveUrl('billing', '/invoices'); // http://10.0.0
 | `'dns'`        | `SRV` or `A`/`AAAA` records        | Polled at `watchIntervalMs` | Deno, Node, Bun     |
 | `'custom'`     | Your own `DiscoveryProvider`       | Whatever you implement      | Yours               |
 
+<!-- version:history -->
+
 ¹ Workers needs an explicit `token`, since it has no file system to read the projected
 service-account token from. So does any process outside a pod (a developer machine, a VM): without
-`token` the provider reads `/var/run/secrets/kubernetes.io/serviceaccount/token`, and since M119c a
+`token` the provider reads `/var/run/secrets/kubernetes.io/serviceaccount/token`, and since 0.11.0 a
 missing file is reported by one startup warning and a `DiscoveryUnavailableError` that name `token`
-and `apiServer` (V10-44), rather than a silent `down`.
+and `apiServer`, rather than a silent `down`.
 
 The `'dns'` arm needs `IRuntimeServices.dns`, which Cloudflare Workers does not supply — its network
 access is `fetch`, which resolves names internally and exposes no lookup surface. Configuring it
@@ -155,7 +157,8 @@ coalesced background read at the grace deadline; an empty answer replaces the li
 to every watcher, even if the backend never repeats the empty change. Read-path list changes also
 reach watchers, once per change. A read of a watched name still starts a background refresh once its
 list is `cacheTtlMs` old. If a listener synchronously triggers a newer delivery, the older broadcast
-stops before reaching further subscribers.
+stops before reaching further subscribers. On Cloudflare Workers a watch lasts only as long as the
+request that started it, so call `resolve` or `pick` in each request there.
 
 Subscribers to one name share one provider watch. A later subscriber receives the cached list at
 once; a listener may receive the current list on subscription and the same list more than once. The
@@ -292,15 +295,18 @@ working while the pod is still healthy.
 ## Faults
 
 Warm names always answer from cache immediately. Once a list is `cacheTtlMs` old, a call starts a
-background refresh; concurrent refreshes for one name coalesce. `cacheTtlMs: 0` starts a refresh on
-every warm call, coalesced while one runs. The last good list survives failures indefinitely. Cold
-names await one coalesced read, bounded by `resolveTimeoutMs` (default 2000 ms, `0` unbounded), and
-reject with a branded 503 when it fails, including a Kubernetes API token rejection (401/403). Every
-provider-thrown `DiscoveryUnavailableError` passes through unbranded and answers 500. The built-in
-providers throw it for a multi-port Kubernetes service with no `portName`, a missing projected token
-file or no runtime `fs` when no explicit token was supplied, or a Kubernetes service-account /
-Consul ACL token holding anything but visible ASCII. A failed background refresh spaces retries by
-1, 2, 4, 8, 16, then 30 seconds per name; a successful answer resets the spacing.
+background refresh, and concurrent refreshes for one name coalesce. `cacheTtlMs: 0` starts a refresh
+on every warm call, coalesced while one runs. On Cloudflare Workers refreshes do not coalesce: each
+call starts its own until one answer is stored, and an older read never replaces a newer answer. The
+last good list survives failures indefinitely. Cold names await one coalesced read, bounded by
+`resolveTimeoutMs` (default 2000 ms, `0` unbounded) — on Cloudflare Workers each cold call reads for
+itself under the same bound and order rule — and reject with a branded 503 when it fails, including
+a Kubernetes API token rejection (401/403). Every provider-thrown `DiscoveryUnavailableError` passes
+through unbranded and answers 500. The built-in providers throw it for a multi-port Kubernetes
+service with no `portName`, a missing projected token file or no runtime `fs` when no explicit token
+was supplied, or a Kubernetes service-account / Consul ACL token holding anything but visible ASCII.
+A failed background refresh spaces retries by 1, 2, 4, 8, 16, then 30 seconds per name; refreshes
+that overlap and fail together count once, and a successful answer resets the spacing.
 
 An empty answer holds a nonempty list for `emptyAnswerGraceMs` (default 30000 ms; `0` replaces at
 once). Read and watch callers see the same held list, with `degraded: true`. Nonempty answers reset
@@ -348,10 +354,12 @@ may also produce a probe reporter line.
 
 ## Health indicator
 
-Registered as `service-discovery`. Since M70c it composes three facts:
+<!-- version:history -->
+
+Registered as `service-discovery`. Since 0.1.0-alpha.9 it composes three facts:
 
 - `everResolved` — `false` until the first successful provider read, so a backend that was never
-  reached is `down`, not `up` (the X10-3 fix).
+  reached is `down`, not `up`.
 - `data.degraded` — true when a warm name's last read failed, or an empty answer is held during its
   grace; the status stays `up`. Visible with `HealthPlugin({ details: true })`. Cold failures reject
   and log, then leave no cached failure state.
@@ -372,8 +380,8 @@ Registered as `service-discovery`. Since M70c it composes three facts:
 ## Errors
 
 `DiscoveryUnavailableError` is thrown when discovery cannot answer. Its **cold-outage** instance — a
-backend read failed and nothing is cached — carries a `503 Service Unavailable` status hint (M119g),
-so `errorHandler` answers a named 503 with the fixed detail "Service discovery is temporarily
+backend read failed and nothing is cached — carries a `503 Service Unavailable` status hint, so
+`errorHandler` answers a named 503 with the fixed detail "Service discovery is temporarily
 unavailable." rather than a masked 500. Configuration failures are not branded: the `'dns'` arm on a
 runtime with no resolver and the `'kubernetes'` arm with neither a token nor `IRuntimeServices.fs`
 are refused at startup, and a multi-port service with no `portName` fails its lookup with an
@@ -425,10 +433,12 @@ MIT
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
+
+<!-- version:history -->
 
 Provider reachability probes are invoked as methods, retaining their receiver. Healthy Kubernetes
-and Consul providers therefore report reachable and allow `/ready` to return 200. Since M113o, a
+and Consul providers therefore report reachable and allow `/ready` to return 200. Since 0.10.0, a
 warm-cache outage also reports `up`, keeping serving replicas in rotation. `data.degraded` still
 signals a failed read or a held empty answer; `data.staleForMs` is the age of the oldest list whose
 last refresh failed (zero when none is failing); a warm list at any age keeps `/ready` 200. Alert on
@@ -438,11 +448,13 @@ includes `data` only with `HealthPlugin({ details: true })`; the default body ca
 they carry it
 ([Statuses](https://github.com/setu-ts/setu-ts/blob/main/packages/health-plugin/README.md#statuses)).
 
+<!-- version:history -->
+
 The discovery service caches reachability for 5 s, coalesces concurrent reads (except on Cloudflare
 Workers), and bounds each probe at 2 s; a hung or rejecting probe reports `false`. Consul and
 Kubernetes probe requests carry an `AbortSignal` aborted after 2 s by runtime timers, cleared on
 completion. Health reads issue at most one backend probe request per 5 s window per service
-instance; on Workers, reads that overlap without a cached outcome each issue one. Before M113b, the
+instance; on Workers, reads that overlap without a cached outcome each issue one. Before 0.10.0, the
 detached provider call threw before I/O and issued none.
 
 Watch lookup and cache ordering: DNS polling keeps at most one raw resolver lookup pending per

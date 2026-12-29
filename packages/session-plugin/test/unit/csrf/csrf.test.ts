@@ -334,6 +334,20 @@ describe('csrfFormMiddleware', () => {
     expect((await run(exact.ctx, { exclude: ['/rpc-health'] })).handlerRan).toBe(true);
   });
 
+  it("accepts a frozen exclusion and leaves the application's own expression alone", async () => {
+    const request = { method: 'POST', url: 'http://localhost/grpc/example.Echo/Call' };
+    const frozen = Object.freeze(/^\/grpc(?:\/|$)/);
+    const shared = /^\/grpc(?:\/|$)/g;
+    shared.lastIndex = 3;
+    for (const exclude of [[frozen], [shared]]) {
+      expect((await run((await withSession(request)).ctx, { exclude })).handlerRan).toBe(true);
+      await expect(
+        verifyCsrfToken((await withSession(request)).ctx, { exclude }),
+      ).resolves.toBeUndefined();
+    }
+    expect(shared.lastIndex).toBe(3);
+  });
+
   it('makes the inline verifier honor the same exclusion', async () => {
     const rpc = await withSession({
       method: 'POST',

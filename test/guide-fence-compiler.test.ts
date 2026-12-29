@@ -94,6 +94,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   },
   'docs/tutorial.md': { total: 38, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 29 },
   'docs/programmatic-api.md': {
+    // The Hono middleware section adds one fence: it imports `@setu-ts/common`
+    // beside `hono`, so it compiles as a fragment through the committed `ctx`
+    // prelude rather than being excluded.
     total: 42,
     ts: 42,
     compile: 42,
@@ -454,9 +457,12 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
   // The sign-in exclusion in docs/tutorial.md (+1 skipped).
   // The NATS dead-letter command in docs/messaging-brokers.md (+1 skipped shell fence).
-  total: 540,
-  ts: 375,
-  compile: 333,
+  // The Hono middleware section in docs/programmatic-api.md (+1 compiling fence,
+  // a fragment through the `ctx` prelude; `hono` resolves through the snippet
+  // tsconfig's paths, the way the other third-party imports do).
+  total: 541,
+  ts: 376,
+  compile: 334,
   external: 33,
   pseudocode: 0,
   skipped: 165,

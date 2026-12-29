@@ -131,6 +131,14 @@ export class QdrantVectorStore implements IVectorStoreAdapter {
   #probeCollection: string | undefined;
   /** Settles once the server is known to take `update_filter`; reset after a failed probe. */
   #versionChecked: Promise<void> | undefined;
+  /**
+   * Where I/O ends with the request that started it, the settled answer is
+   * kept instead of a shared promise, and each call checks for itself until
+   * then.
+   */
+  #versionOk: boolean | undefined;
+  /** Whether I/O ends with the request that started it (Cloudflare Workers). */
+  #requestBound = false;
   readonly #onClose: (() => void | Promise<void>) | undefined;
   #subtle: SubtleCrypto | undefined;
 
@@ -158,6 +166,7 @@ export class QdrantVectorStore implements IVectorStoreAdapter {
   /** @inheritdoc */
   open(runtime: IRuntimeServices): Promise<void> {
     this.#subtle = runtime.subtle;
+    this.#requestBound = runtime.platform() === 'cloudflare-workers';
     return Promise.resolve();
   }
 
@@ -364,8 +373,13 @@ export class QdrantVectorStore implements IVectorStoreAdapter {
    * Refuses a versioned write on a server older than 1.16, which predates
    * `update_filter`: whether it would reject the field or ignore it is not
    * documented, and ignoring it would let an older write replace a newer one.
+   *
+   * The check is shared by one in-flight promise; where I/O ends with the
+   * request that started it, each call checks for itself until the answer
+   * "new enough" is held, so no call waits on another request's read.
    */
   #requireConditionalUpdate(): Promise<void> {
+    if (this.#requestBound) return this.#checkVersionOnce();
     this.#versionChecked ??= this.#run(() => this.#client.versionInfo()).then(
       ({ version }) => {
         if (!atLeast(version, MIN_VERSIONED)) {
@@ -381,6 +395,18 @@ export class QdrantVectorStore implements IVectorStoreAdapter {
       },
     );
     return this.#versionChecked;
+  }
+
+  /** Reads the server version once per call until the answer "new enough" is held. */
+  async #checkVersionOnce(): Promise<void> {
+    if (this.#versionOk === true) return;
+    const { version } = await this.#run(() => this.#client.versionInfo());
+    if (!atLeast(version, MIN_VERSIONED)) {
+      throw new VectorOperationUnsupportedError(
+        `qdrant: a versioned replaceSource needs Qdrant ${MIN_VERSIONED.join('.')} or later; the server is ${version}.`,
+      );
+    }
+    this.#versionOk = true;
   }
 
   async #point(

@@ -246,7 +246,7 @@ setu db:migrate -- --verbose --dry
   it without the missing part.
 - Only a file whose first line is the command's own is replaced. After changing `--output`, delete
   the old file: two files that disagree about a name do not compile.
-- It needs an installed `@setu-ts/common` of 0.16.0 or later, and refuses an older one.
+- It needs an installed `@setu-ts/common` of 0.15.0 or later, and refuses an older one.
 - On Deno, a run that writes the file exits 0 even while the line is missing. When `deno.json`
   changes during the run and cannot be read, the command says that it cannot tell.
 - Exit codes are otherwise those of `setu client`.

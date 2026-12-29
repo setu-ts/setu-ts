@@ -444,8 +444,10 @@ defineWorkerTask<{ bytes: Uint8Array; width: number }, Uint8Array>(async (input)
 
 ## Health indicator
 
-Registered under the `storage` capability. Since M70c it reports two signals: the provider's
-lifecycle (`isReady()`) and its reachability (`isHealthy()`).
+<!-- version:history -->
+
+Registered under the `storage` capability. Since 0.1.0-alpha.9 it reports two signals: the
+provider's lifecycle (`isReady()`) and its reachability (`isHealthy()`).
 
 | Status | Meaning                                                                                    |
 | ------ | ------------------------------------------------------------------------------------------ |
@@ -467,7 +469,7 @@ The GCS and Azure probes read reachability, not authorization, because a least-p
 may lack the bucket or container permission the probe needs; a revoked credential shows as failing
 calls, not as readiness `down`.
 
-## Diagnostics (M98m)
+## Diagnostics
 
 `StoragePlugin({ diagnostics: { enabled: true, alias: 'primary' } })` counts successful and failed
 calls to `put`, `get`, `delete`, `exists`, `getSignedUrl` and `getStream` on the instance's

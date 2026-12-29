@@ -77,7 +77,7 @@ describe('resolveDynamoAccessPath — orderBy', () => {
     expect(error.feature).toBe('orderBy');
     expect(error.adapter).toBe('dynamodb');
     expect(error.message).toContain("entity 'Order'");
-    expect(error.message).toContain("'status'");
+    expect(error.message).toContain('"status"');
     expect(error.message).toContain("'createdAt'");
   });
 
@@ -92,8 +92,8 @@ describe('resolveDynamoAccessPath — orderBy', () => {
 
     expect(refusal).toBeInstanceOf(UnsupportedQueryFeatureError);
     const error = refusal as UnsupportedQueryFeatureError;
-    expect(error.message).toContain("'createdAt, status'");
     expect(error.message).toContain("entity 'Order'");
+    expect(error.message).toContain('"createdAt", "status"');
     expect(error.message).toContain("'createdAt'");
   });
 });

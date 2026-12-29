@@ -2,6 +2,12 @@
  * Circuit breaker pattern — closed/open/half-open state machine over the
  * committed `CircuitState` union, driven by an injected monotonic clock.
  *
+ * While a half-open trial runs, other calls are refused until that trial is
+ * older than `resetTimeout` (or, with `resetTimeout: 0`, the rolling
+ * `timeout`); the next call then becomes the new trial. A trial replaced this
+ * way changes nothing when it settles — its caller still receives its own
+ * result or error.
+ *
  * @module
  */
 import type {
@@ -51,12 +57,22 @@ export class CircuitBreaker implements ICircuitBreaker {
   readonly #hrtime: () => number;
 
   readonly #window: IBreakerWindow;
+  /**
+   * How old a half-open trial may grow before the next call becomes the new
+   * trial: `resetTimeout`, or — when that is `0` — the rolling `timeout`,
+   * which the policy range keeps above 0.
+   */
+  readonly #trialAgeMs: number;
   /** Current state; `open` is realized lazily via {@linkcode state}. */
   #state: CircuitState = 'closed';
   /** Monotonic timestamp the breaker last opened. */
   #openedAt = 0;
   /** True while a half-open trial call is in flight (single-probe guard). */
   #probing = false;
+  /** The number of the most recently admitted trial. */
+  #trial = 0;
+  /** Monotonic timestamp the current trial was admitted at. */
+  #trialStartedAt = 0;
 
   /**
    * @param policy - The breaker thresholds and windows
@@ -67,6 +83,7 @@ export class CircuitBreaker implements ICircuitBreaker {
     const snapshot = snapshotBreakerPolicy('circuitBreaker', policy);
     this.#window = createBreakerWindow(snapshot, hrtime);
     this.#resetTimeout = snapshot.resetTimeout;
+    this.#trialAgeMs = snapshot.resetTimeout > 0 ? snapshot.resetTimeout : snapshot.timeout;
     this.#hrtime = hrtime;
   }
 
@@ -89,7 +106,9 @@ export class CircuitBreaker implements ICircuitBreaker {
    * @param signal - Optional caller-owned signal cancelling the call
    * @returns The call result
    * @throws {CircuitOpenError} When the breaker is open (fails fast without
-   * invoking `fn`), or while another half-open probe is already in flight
+   * invoking `fn`), or while a half-open trial younger than the trial age —
+   * `resetTimeout`, or with `resetTimeout: 0` the rolling `timeout` — is
+   * already in flight
    */
   async execute<T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> {
     // A cancelled call must not consume a half-open probe slot or count a
@@ -105,7 +124,7 @@ export class CircuitBreaker implements ICircuitBreaker {
     }
 
     if (this.#state === 'half-open') {
-      if (this.#probing) {
+      if (this.#probing && this.#hrtime() - this.#trialStartedAt < this.#trialAgeMs) {
         throw new CircuitOpenError();
       }
       return await this.#runTrial(fn, signal);
@@ -122,22 +141,34 @@ export class CircuitBreaker implements ICircuitBreaker {
     }
   }
 
-  /** Runs a single half-open trial call, transitioning on its outcome. */
+  /**
+   * Runs a single half-open trial call, transitioning on its outcome.
+   *
+   * Each trial carries a number. A trial that was replaced by a newer one —
+   * admitted once this one had aged past `#trialAgeMs` — changes nothing when
+   * it settles: its caller still receives its own result or error.
+   */
   async #runTrial<T>(fn: ResilientCall<T>, signal: AbortSignal | undefined): Promise<T> {
+    const trial = ++this.#trial;
+    this.#trialStartedAt = this.#hrtime();
     this.#probing = true;
     try {
       const result = await fn(signal ?? new AbortController().signal);
-      // Success → close and clear the failure window.
-      this.#state = 'closed';
-      this.#window.reset();
+      if (trial === this.#trial) {
+        // Success → close and clear the failure window.
+        this.#state = 'closed';
+        this.#window.reset();
+        this.#probing = false;
+      }
       return result;
     } catch (error) {
-      // Failure → re-open and reset the cooldown.
-      this.#state = 'open';
-      this.#openedAt = this.#hrtime();
+      if (trial === this.#trial) {
+        // Failure → re-open and reset the cooldown.
+        this.#state = 'open';
+        this.#openedAt = this.#hrtime();
+        this.#probing = false;
+      }
       throw error;
-    } finally {
-      this.#probing = false;
     }
   }
 

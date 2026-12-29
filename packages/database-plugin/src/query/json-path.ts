@@ -18,6 +18,8 @@
  * @module
  */
 
+import { renderDiagnosticName } from '../errors/diagnostic-name.ts';
+
 /**
  * The SQL dialects whose JSON extraction syntax this module can emit.
  *
@@ -53,7 +55,7 @@ export function jsonPathString(segments: readonly string[]): string {
   for (const segment of segments) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(segment)) {
       throw new Error(
-        `Nested filter path segment '${segment}' is not a plain JSON key. ` +
+        `Nested filter path segment ${renderDiagnosticName(segment)} is not a plain JSON key. ` +
           'Only letters, digits and underscores are accepted, and the first ' +
           'character may not be a digit.',
       );

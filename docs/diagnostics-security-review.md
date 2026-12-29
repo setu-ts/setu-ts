@@ -1,6 +1,6 @@
 # Local Diagnostics Protocol — Design Security Review
 
-The design security review for the M98b local diagnostics connector: the transport, pairing,
+The design security review for the local diagnostics connector: the transport, pairing,
 authentication, session and native-client design specified in
 [`diagnostics-protocol.md`](./diagnostics-protocol.md). A committed-tree security audit of the
 connector (`.roo/skills/security-audit/SKILL.md`) is checked against this document.
@@ -9,17 +9,16 @@ connector (`.roo/skills/security-audit/SKILL.md`) is checked against this docume
 
 <!-- version:history -->
 
-**Completed 2026-09-27, retroactively.** M98b shipped (PR #347) with this review deferred: its plan
-(`plans/archive/milestone-98b-local-diagnostics-connector.md`, in git history before `v0.13.0`)
-records the threat design in §3 and states that a security review must cover "bootstrap, MAC
-canonicalization, replay races, origin/authority checks and post-await revocation", but it records
-no completed review. PR #370 then audited the native client against an external contract audit and
-listed the missing review as a gap on `main`. The plan is archived, and an archived plan is a design
-record that is not edited, so the review lives here.
+**Completed 2026-09-27, retroactively.** The connector shipped in 0.8.0 with this review deferred:
+its milestone plan records the threat design and states that a security review must cover
+"bootstrap, MAC canonicalization, replay races, origin/authority checks and post-await revocation",
+but it records no completed review. A later audit then covered the native client against an external
+contract audit and listed the missing review as a gap on `main`. The plan is archived, and an
+archived plan is a design record that is not edited, so the review lives here.
 
 Because the code already exists, the review follows one rule: **it is derived from the committed
-design — the plan's §3 and the protocol specification — not from the code.** A threat model written
-by reading the implementation only describes what the implementation already does. Where the
+design — the threat design and the protocol specification — not from the code.** A threat model
+written by reading the implementation only describes what the implementation already does. Where the
 implementation and this document disagree, that is a code finding for the audit, not a reason to
 edit this document to match.
 
@@ -27,11 +26,11 @@ edit this document to match.
 request/response authentication, the session (sequence, instance binding, expiry, revocation), the
 admission lanes and fixed bounds, the launch-time pairing handoff, and the native client.
 
-**Out of scope:** the data surface of each inspector operation. M98d (health), M98e (configuration),
-M98f (queues) and M98g (traces) each completed their own design review for what their operation may
-carry, and a new inspector needs its own (ROADMAP, "Mandatory Security Audit Gates for M98d–M98n").
-This review covers only the transport those operations share. The separately maintained devtool —
-its launcher, UI and escaping of display strings — is not reviewed here.
+**Out of scope:** the data surface of each inspector operation. The health, configuration, queues
+and traces inspectors each completed their own design review for what their operation may carry, and
+a new inspector needs its own. This review covers only the transport those operations share. The
+separately maintained devtool — its launcher, UI and escaping of display strings — is not reviewed
+here.
 
 ## Reviewed flow
 
@@ -45,7 +44,7 @@ native client ──GET + X-Setu-* headers──▶ Deno/Node HTTP parser ──
   ──▶ connector: anonymous admission ─▶ grammar / Host / Origin / target checks
   ──▶ session-ID match ─▶ verify lane (subtle.verify over canonical request bytes)
   ──▶ synchronous post-verify gate (generation, monotonic expiry, sequence advance)
-  ──▶ session budget ─▶ instance binding ─▶ read M98a reader / inspector source
+  ──▶ session budget ─▶ instance binding ─▶ read the kernel diagnostics reader / inspector source
   ──▶ exact projection ─▶ serialize once ─▶ 256 KiB bound ─▶ post-await gate ─▶ sign ─▶ response
 
 native client ──▶ bounded stream read (256 KiB, 5 s) ──▶ verify response MAC over exact bytes
@@ -58,14 +57,14 @@ it, never a substitute for it.
 
 ## Assets
 
-| Asset                        | Property protected         | Why it matters                                                                                                                |
-| ---------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Session key                  | Confidentiality, integrity | Holding it is holding the connection's authority, in both directions: it signs requests AND responses.                        |
-| Session ID                   | Availability only          | Not an authenticator. It routes a request into the verify lane, so an attacker holding it can compete for that lane (see R3). |
-| Diagnostic data              | Confidentiality            | Minimized by M98a and the inspector letters, but still application topology, labels, timings and failure codes.               |
-| Instance identity            | Integrity                  | Binds a session to one process, so a key-holding peer cannot pass one application's data off as another's.                    |
-| Parent application           | Availability               | The connector shares the process. Nothing on the diagnostics port may stop, slow or reroute the application's own traffic.    |
-| Paired client's availability | Availability               | An unpaired flood must not lock the developer out of the session they launched.                                               |
+| Asset                        | Property protected         | Why it matters                                                                                                                          |
+| ---------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Session key                  | Confidentiality, integrity | Holding it is holding the connection's authority, in both directions: it signs requests AND responses.                                  |
+| Session ID                   | Availability only          | Not an authenticator. It routes a request into the verify lane, so an attacker holding it can compete for that lane (see R3).           |
+| Diagnostic data              | Confidentiality            | Minimized by the diagnostics design and each inspector's own design, but still application topology, labels, timings and failure codes. |
+| Instance identity            | Integrity                  | Binds a session to one process, so a key-holding peer cannot pass one application's data off as another's.                              |
+| Parent application           | Availability               | The connector shares the process. Nothing on the diagnostics port may stop, slow or reroute the application's own traffic.              |
+| Paired client's availability | Availability               | An unpaired flood must not lock the developer out of the session they launched.                                                         |
 
 ## Attackers
 
@@ -82,9 +81,9 @@ In the supported threat model:
 - **A4 — a key-holding peer.** Any process holding the session pair: a buggy server, or a second
   application launched with the same pair against the rules. It can produce correctly signed
   responses.
-- **A5 — a defective or hostile diagnostics provider.** An in-process source (M98a reader or an
-  inspector source) that violates its DTO contract, whether by bug or because a third-party plugin
-  replaced it.
+- **A5 — a defective or hostile diagnostics provider.** An in-process source (the kernel diagnostics
+  reader or an inspector source) that violates its DTO contract, whether by bug or because a
+  third-party plugin replaced it.
 
 Outside the threat model, and stated rather than implied:
 
@@ -135,12 +134,12 @@ it.
 | T8  | A1 floods the port to lock out the paired client or exhaust the connector.           | Refusals before crypto; anonymous and verify lanes capped at 7 of 8 handlers; one slot reserved for verified requests; the session budget is debited only after verification.                                                                                                                                                                                                                              | Protocol §Bounds                            |
 | T9  | A1 learns session state (live, expired, bound) without the key.                      | A wrong key or wrong instance fails verification and a replay is refused by the post-MAC sequence gate; while the session is live all three are a uniform `unauthorized` (a wrong session ID is distinguishable — R7). `expired` is answered only to a request whose MAC verified, including a MAC-valid replay after expiry. After revocation the key is discarded, so later requests are `unauthorized`. | This review (R4, R7)                        |
 | T10 | Request smuggling or header ambiguity past the connector's checks.                   | Zero-body policy and comma refusal in the singleton headers, both before framework mapping. The connector repeats semantic validation after mapping. No claim about raw-wire header multiplicity is made.                                                                                                                                                                                                  | Protocol §Transport                         |
-| T11 | The key leaks through the command line, a URL, a file, a log or a diagnostic record. | The launcher hands the pair over in the child environment only. The plugin reads no environment variable itself. The key is imported non-extractable and the raw copy zeroed. Supplied headers are never logged.                                                                                                                                                                                           | Plan §3.2; M98c for the scaffolded handoff  |
-| T12 | Data is released after revocation or expiry, from a request already in flight.       | Post-await gates re-check admissibility before signing and after signing; a response built across a revocation is discarded. `revoke()` is idempotent and closes the listener on every shutdown and failed-startup path.                                                                                                                                                                                   | Protocol §Revocation; Plan §3.4             |
-| T13 | A3 exposes the connector unintentionally.                                            | Explicit `enabled: true` with a port and pair; no environment auto-enable; loopback-only bind; Deno and Node only, unsupported runtimes refuse before binding; a port conflict fails closed; never mounted on the application's listener.                                                                                                                                                                  | Protocol §Transport; Plan §3.1              |
-| T14 | A1 binds the port first and impersonates the connector.                              | The client never accepts a response it cannot verify, and a failed initial pairing is terminal. The server fails closed on the conflict. The result is a failed session, never forged data.                                                                                                                                                                                                                | Plan §3.5 (R5)                              |
+| T11 | The key leaks through the command line, a URL, a file, a log or a diagnostic record. | The launcher hands the pair over in the child environment only. The plugin reads no environment variable itself. The key is imported non-extractable and the raw copy zeroed. Supplied headers are never logged.                                                                                                                                                                                           | the scaffolded handoff                      |
+| T12 | Data is released after revocation or expiry, from a request already in flight.       | Post-await gates re-check admissibility before signing and after signing; a response built across a revocation is discarded. `revoke()` is idempotent and closes the listener on every shutdown and failed-startup path.                                                                                                                                                                                   | Protocol §Revocation                        |
+| T13 | A3 exposes the connector unintentionally.                                            | Explicit `enabled: true` with a port and pair; no environment auto-enable; loopback-only bind; Deno and Node only, unsupported runtimes refuse before binding; a port conflict fails closed; never mounted on the application's listener.                                                                                                                                                                  | Protocol §Transport                         |
+| T14 | A1 binds the port first and impersonates the connector.                              | The client never accepts a response it cannot verify, and a failed initial pairing is terminal. The server fails closed on the conflict. The result is a failed session, never forged data.                                                                                                                                                                                                                | This review (R5)                            |
 | T15 | A5 returns a DTO that leaks a field or breaks the client.                            | The connector re-projects every result against an exact field allowlist before serializing. The client validates the exact DTO, including vocabularies and bounds, and deep-freezes what it returns.                                                                                                                                                                                                       | Protocol §Response requirements             |
-| T16 | A1 sends an oversized or never-ending response to the client (port squatting, T14).  | The client reads at most 256 KiB from the stream and cancels on overflow; `Content-Length` is not trusted. A 5-second deadline aborts the request. Redirects are refused.                                                                                                                                                                                                                                  | Protocol §Response requirements; Plan §3.4  |
+| T16 | A1 sends an oversized or never-ending response to the client (port squatting, T14).  | The client reads at most 256 KiB from the stream and cancels on overflow; `Content-Length` is not trusted. A 5-second deadline aborts the request. Redirects are refused.                                                                                                                                                                                                                                  | Protocol §Response requirements             |
 
 ## Design findings
 
@@ -149,7 +148,7 @@ reason.
 
 | #   | Severity | Finding                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Disposition                                                                                                                                                                                                                                                                                                                                                                           |
 | --- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| R1  | Medium   | The plan's design treated the response MAC as sufficient identity binding. It is not: the instance header is an input to the MAC, so a key-holding peer can sign under any identity.                                                                                                                                                                                                                                                                                                      | **Fixed** in PR #370, which binds every post-pairing response header and body to the paired instance. Recorded here because the design, not only the code, was wrong.                                                                                                                                                                                                                 |
+| R1  | Medium   | The original design treated the response MAC as sufficient identity binding. It is not: the instance header is an input to the MAC, so a key-holding peer can sign under any identity.                                                                                                                                                                                                                                                                                                    | **Fixed** by the later native-client audit, which binds every post-pairing response header and body to the paired instance. Recorded here because the design, not only the code, was wrong.                                                                                                                                                                                           |
 | R2  | Low      | Neither the plan nor the specification states that the MAC encoding must be injective. Today it is, because every field's grammar excludes LF — but that is a property of each grammar, not a stated rule, so a later operation could break it without contradicting any document.                                                                                                                                                                                                        | **Resolved in this review:** the rule is stated in the specification's MAC section, and the audit checks it for every current operation.                                                                                                                                                                                                                                              |
 | R3  | Low      | The paired client's availability depends on the session ID staying secret. A holder of the session ID but not the key enters the verify lane and can hold its four slots with wrong-MAC requests. The session ID crosses loopback in clear, so a privileged sniffer has it, and the connector matches it with ordinary string comparison.                                                                                                                                                 | **Accepted.** Confidentiality and integrity never depend on the session ID. The parties who can read it — a privileged sniffer or the developer's own account — are outside the model and can already stop the process. A timing oracle on a 32-character comparison across loopback jitter is not a practical route to it. Constant-time comparison would be cheap defence in depth. |
 | R4  | Low      | The specification lists `expired` beside `unauthorized` without saying when each is answered, so a design that answered `expired` before verifying the MAC would tell A1 that a session exists and when it ended.                                                                                                                                                                                                                                                                         | **Resolved in this review:** `expired` is answered only after a successful verification (T9), and the specification says so.                                                                                                                                                                                                                                                          |
@@ -159,15 +158,15 @@ reason.
 
 ## Obligations for the committed-tree audit
 
-The M126 Node transport adds raw singleton-line checks and retains the original request-target
-beside the native request. Its bind address is checked after listening; an unexpected address is
-closed and rejected. At its 32-socket budget, the private server admits a newcomer by destroying the
-oldest non-busy socket, including held partial requests and idle keep-alive sockets. Busy sockets
-remain protected until all their responses finish or close, when they move to the back; only an
-all-busy budget refuses the newcomer. This preserves a bound without letting 32 idle sockets lock
-out the paired client. Headers remain bounded at 16 KiB, header time at 5 s and request time at 10
-s, with a 1 s checking interval. Parser failures share one fixed empty `400`, Expect requests take
-the ordinary handler path without interim `100 Continue` or native `417`, and close destroys active
+The Node transport adds raw singleton-line checks and retains the original request-target beside the
+native request. Its bind address is checked after listening; an unexpected address is closed and
+rejected. At its 32-socket budget, the private server admits a newcomer by destroying the oldest
+non-busy socket, including held partial requests and idle keep-alive sockets. Busy sockets remain
+protected until all their responses finish or close, when they move to the back; only an all-busy
+budget refuses the newcomer. This preserves a bound without letting 32 idle sockets lock out the
+paired client. Headers remain bounded at 16 KiB, header time at 5 s and request time at 10 s, with a
+1 s checking interval. Parser failures share one fixed empty `400`, Expect requests take the
+ordinary handler path without interim `100 Continue` or native `417`, and close destroys active
 connections. These transport obligations supplement the protocol bounds below; they do not claim
 that the two runtimes' parsers accept identical inputs.
 

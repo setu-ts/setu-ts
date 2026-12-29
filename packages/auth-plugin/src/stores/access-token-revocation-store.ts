@@ -6,6 +6,7 @@
 
 import type { IRuntimeServices } from '@setu-ts/common';
 import { describeValueKind } from '@setu-ts/common';
+import { requireMethods } from '../utils/options.ts';
 
 /**
  * Store for access-token identifiers revoked before their JWT expiry.
@@ -28,9 +29,14 @@ export class MemoryAccessTokenRevocationStore implements IAccessTokenRevocationS
   #expiryHeap: IExpiryEntry[] = [];
   readonly #runtime: IRuntimeServices;
 
-  /** Create a store using the supplied runtime clock for lazy expiry. */
+  /**
+   * Create a store using the supplied runtime clock for lazy expiry.
+   *
+   * @param runtime - Clock used to expire revocations
+   * @throws {TypeError} If `runtime` is not an object with a `now` method
+   */
   constructor(runtime: IRuntimeServices) {
-    this.#runtime = runtime;
+    this.#runtime = requireMethods('MemoryAccessTokenRevocationStore', 'runtime', runtime, ['now']);
   }
 
   revoke(jti: string, expiresAt: number): Promise<void> {

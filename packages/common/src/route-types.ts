@@ -23,18 +23,18 @@ type Flatten<T> = T extends infer Merged ? { readonly [K in keyof Merged]: Merge
 /** Applied to each pattern of a union alone; joined first, one without parameters erases the rest. */
 type LiteralPathParams<P extends string> = P extends string ? Flatten<Segments<P>> : never;
 
-/** Path parameters a handler reads for a literal pattern; any string for a computed one. @since 0.16.0 */
+/** Path parameters a handler reads for a literal pattern; any string for a computed one. @since 0.15.0 */
 export type PathParams<P extends string> =
   IsLiteral<P> extends true ? LiteralPathParams<P> : Readonly<Record<string, string>>;
 
-/** A group prefix followed by a path; `string` when either is computed. @since 0.16.0 */
+/** A group prefix followed by a path; `string` when either is computed. @since 0.15.0 */
 export type JoinPath<Prefix extends string, Path extends string> = string extends Prefix | Path
   ? string
   : Prefix extends ''
     ? Path
     : `${Prefix}/${Path}`;
 
-/** Parameters of a path registered under a group prefix. @since 0.16.0 */
+/** Parameters of a path registered under a group prefix. @since 0.15.0 */
 export type RouteParams<Prefix extends string, Path extends string> = Prefix extends ''
   ? PathParams<Path>
   : PathParams<JoinPath<Prefix, Path>>;
@@ -51,18 +51,18 @@ type LiteralUrlParams<P extends string> = P extends string
   ? NoneOr<Flatten<Segments<P> & Wildcard<P>>>
   : never;
 
-/** Values `urlFor` needs for a pattern, including `'*'` for a wildcard. @since 0.16.0 */
+/** Values `urlFor` needs for a pattern, including `'*'` for a wildcard. @since 0.15.0 */
 export type UrlParams<P extends string> =
   IsLiteral<P> extends true ? LiteralUrlParams<P> : Readonly<Record<string, string>>;
 
-/** Route names of this application, filled by `setu types`. @since 0.16.0 */
+/** Route names of this application, filled by `setu types`. @since 0.15.0 */
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type -- `setu types` fills it by declaration merging
 export interface AppRoutes {}
 
-/** Any string until `AppRoutes` is filled. @since 0.16.0 */
+/** Any string until `AppRoutes` is filled. @since 0.15.0 */
 export type RouteName = [keyof AppRoutes] extends [never] ? string : keyof AppRoutes & string;
 
-/** The name itself when it is a `RouteName` or partly computed; otherwise `RouteName`. @since 0.16.0 */
+/** The name itself when it is a `RouteName` or partly computed; otherwise `RouteName`. @since 0.15.0 */
 export type KnownRouteName<Name extends string> = Name extends RouteName
   ? Name
   : IsLiteral<Name> extends true
@@ -77,7 +77,7 @@ type PatternOf<N> = N extends keyof AppRoutes
 
 type Query = Readonly<Record<string, string>>;
 
-/** The arguments after the name: optional only when nothing is required. @since 0.16.0 */
+/** The arguments after the name: optional only when nothing is required. @since 0.15.0 */
 export type UrlArguments<N> =
   Record<never, never> extends UrlParams<PatternOf<N>>
     ? [params?: UrlParams<PatternOf<N>>, query?: Query]

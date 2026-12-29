@@ -36,6 +36,7 @@ import type {
   IServiceRegistry,
   IRuntimeServices,
   ITenantUnitOfWork,
+  RuntimePlatform,
   TimerHandle,
 } from '@setu-ts/common';
 import { CAPABILITIES, EntityNotFoundError, httpStatusHintOf } from '@setu-ts/common';
@@ -209,6 +210,7 @@ function fakePrimaryService(): IDatabaseService {
 /** The runtime the per-tenant services' timers would ride; never detached. */
 function fakeRuntime(): IRuntimeServices {
   return {
+    platform: (): RuntimePlatform => 'node',
     hrtime: (): number => performance.now(),
     setTimeout: (fn: () => void, ms: number): ReturnType<typeof setTimeout> => setTimeout(fn, ms),
     clearTimeout: (handle: ReturnType<typeof setTimeout>): void => clearTimeout(handle),
@@ -2766,5 +2768,417 @@ describe('tenant database arm — option validation and refusals', () => {
     await expect(view.findAll('a', 'Note')).rejects.toBeInstanceOf(
       TenantStoreStrategyUnsupportedError,
     );
+  });
+});
+
+describe('tenant database arm — the request-bound hand-over', () => {
+  /** Flushes pending microtasks so started builds and closes reach their hand-over. */
+  async function settle(): Promise<void> {
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  /** The registry whose runtime collects every promise handed to `waitUntil`. */
+  function registryWithHandover(logger: ConstructionLogger | undefined): {
+    services: IServiceRegistry;
+    handed: Promise<unknown>[];
+  } {
+    const handed: Promise<unknown>[] = [];
+    const services = {
+      get: (token: string): unknown => {
+        if (token === CAPABILITIES.DATABASE) return fakePrimaryService();
+        if (token === CAPABILITIES.RUNTIME) {
+          return Object.assign(fakeRuntime(), {
+            waitUntil: (promise: Promise<unknown>): void => {
+              handed.push(promise);
+            },
+          });
+        }
+        if (token === 'logger' && logger !== undefined) return logger;
+        throw new Error(`unexpected token: ${token}`);
+      },
+      has: (token: string): boolean =>
+        token === CAPABILITIES.DATABASE ||
+        token === CAPABILITIES.RUNTIME ||
+        (logger !== undefined && token === 'logger'),
+      register: (): void => {},
+      registerFactory: (): void => {},
+      getAll: (): unknown[] => [],
+    } as unknown as IServiceRegistry;
+    return { services, handed };
+  }
+
+  function worldWithHandover(): {
+    store: DatabaseTenantDataStore;
+    adapters: Map<string, RecordingDatabaseAdapter>;
+    handed: Promise<unknown>[];
+  } {
+    const adapters = new Map<string, RecordingDatabaseAdapter>();
+    const { services, handed } = registryWithHandover(undefined);
+    const store = createDatabaseTenantDataStore({
+      databases: (tenantId) => {
+        let adapter = adapters.get(tenantId);
+        if (adapter === undefined) {
+          adapter = new RecordingDatabaseAdapter();
+          adapters.set(tenantId, adapter);
+        }
+        return { type: 'custom', adapter };
+      },
+      maxOpen: 4,
+      minOpenMs: 0,
+    })(services) as DatabaseTenantDataStore;
+    store.useIsolation(DATABASE_STRATEGY);
+    return { store, adapters, handed };
+  }
+
+  it('hands the whole lease, operation and release over, and it settles once the slot is free', async () => {
+    const { store, adapters, handed } = worldWithHandover();
+    const adapter = new RecordingDatabaseAdapter();
+    adapters.set('a', adapter);
+    const gate = Promise.withResolvers<void>();
+    adapter.gate = gate.promise;
+
+    const operation = store.findAll('a', 'Note');
+    await settle();
+    // One hand-over for the first build, one for the run itself.
+    expect(handed.length).toBe(2);
+    let settled = false;
+    const run = handed[handed.length - 1]!;
+    void run.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    // The operation is inside the lease: the slot is not free yet.
+    expect(adapter.entered).toEqual(['findAll']);
+    expect(settled).toBe(false);
+
+    gate.resolve();
+    const rows = await operation;
+    expect(rows).toEqual([]);
+    await settle();
+    expect(settled).toBe(true);
+    expect(adapter.disconnectAttempts).toBe(0);
+  });
+
+  it('a failing operation rejects the caller with the same error, and the handed promise settles', async () => {
+    const { store, adapters, handed } = worldWithHandover();
+    const adapter = new RecordingDatabaseAdapter();
+    adapters.set('a', adapter);
+
+    const failure = store.updateWhere('a', 'Note', '1', { version: 1 }, { body: 'x' });
+    await expect(failure).rejects.toThrow('updateWhere');
+    await settle();
+    // One hand-over for the first build, one for the run itself.
+    expect(handed.length).toBe(2);
+    let outcome: unknown;
+    void handed[1]!.then(
+      () => {
+        outcome = 'resolved';
+      },
+      (reason: unknown) => {
+        outcome = reason;
+      },
+    );
+    await settle();
+    expect(outcome).toBe('resolved');
+    // The release ran: the lease is back and the next operation reuses the service.
+    await store.findAll('a', 'Note');
+    expect(adapters.get('a')!.connectAttempts).toBe(1);
+  });
+
+  it('a background close is handed over and settles once the close has', async () => {
+    const adapters = new Map<string, RecordingDatabaseAdapter>();
+    const first = new RecordingDatabaseAdapter();
+    adapters.set('a', first);
+    const { services, handed } = registryWithHandover(undefined);
+    const store = createDatabaseTenantDataStore({
+      databases: (tenantId) => {
+        let adapter = adapters.get(tenantId);
+        if (adapter === undefined) {
+          adapter = new RecordingDatabaseAdapter();
+          adapters.set(tenantId, adapter);
+        }
+        return { type: 'custom', adapter };
+      },
+      maxOpen: 1,
+      minOpenMs: 0,
+    })(services) as DatabaseTenantDataStore;
+    store.useIsolation(DATABASE_STRATEGY);
+
+    const held = await store.findAll('a', 'Note');
+    // Acquiring another tenant at the bound evicts the idle one; the acquire
+    // itself waits behind the gated close, so it is not awaited here.
+    const closing = Promise.withResolvers<void>();
+    first.disconnectGate = closing.promise;
+    const next = store.findAll('b', 'Note');
+    await settle();
+
+    // Two hand-overs for the first operation (build, run), one per background
+    // close, one per following build.
+    expect(handed.length).toBe(4);
+    let settled = false;
+    void handed[2]!.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    expect(first.disconnectAttempts).toBe(1);
+    expect(settled).toBe(false);
+    closing.resolve();
+    await settle();
+    expect(settled).toBe(true);
+    expect(first.disconnected).toBe(true);
+    await next;
+    void held;
+  });
+
+  it('a waitUntil that throws changes nothing', async () => {
+    const adapters = new Map<string, RecordingDatabaseAdapter>();
+    const adapter = new RecordingDatabaseAdapter();
+    adapters.set('a', adapter);
+    const services = {
+      get: (token: string): unknown => {
+        if (token === CAPABILITIES.DATABASE) return fakePrimaryService();
+        if (token === CAPABILITIES.RUNTIME) {
+          return Object.assign(fakeRuntime(), {
+            waitUntil: (): void => {
+              throw new Error('no request to extend');
+            },
+          });
+        }
+        throw new Error(`unexpected token: ${token}`);
+      },
+      has: (token: string): boolean =>
+        token === CAPABILITIES.DATABASE || token === CAPABILITIES.RUNTIME,
+      register: (): void => {},
+      registerFactory: (): void => {},
+      getAll: (): unknown[] => [],
+    } as unknown as IServiceRegistry;
+    const store = createDatabaseTenantDataStore({
+      databases: (tenantId) => {
+        let known = adapters.get(tenantId);
+        if (known === undefined) {
+          known = new RecordingDatabaseAdapter();
+          adapters.set(tenantId, known);
+        }
+        return { type: 'custom', adapter: known };
+      },
+      maxOpen: 4,
+      minOpenMs: 0,
+    })(services) as DatabaseTenantDataStore;
+    store.useIsolation(DATABASE_STRATEGY);
+    await store.create('a', 'Note', { id: '1', body: 'A' });
+    expect(await store.findAll('a', 'Note')).toEqual([{ id: '1', body: 'A' }]);
+  });
+
+  it('without waitUntil every operation works as before', async () => {
+    const { store, adapters } = databaseWorld();
+    await store.create('a', 'Note', { id: '1', body: 'A' });
+    expect(await store.findAll('a', 'Note')).toEqual([{ id: '1', body: 'A' }]);
+    expect(adapters.get('a')!.connectAttempts).toBe(1);
+  });
+
+  it('leaves no unhandled rejection behind', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const { store, handed } = worldWithHandover();
+      await expect(
+        store.updateWhere('a', 'Note', '1', { version: 1 }, { body: 'x' }),
+      ).rejects.toThrow('updateWhere');
+      for (const promise of handed) {
+        void promise.then(
+          () => {},
+          () => {},
+        );
+      }
+      await settle();
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('the pool hands the build and its settle step over, and it settles once the build has', async () => {
+    const handed: Promise<unknown>[] = [];
+    const runtime = Object.assign(fakeRuntime(), {
+      waitUntil: (promise: Promise<unknown>): void => {
+        handed.push(promise);
+      },
+    });
+    const adapter = new RecordingDatabaseAdapter();
+    const build = Promise.withResolvers<void>();
+    adapter.connectGate = build.promise;
+    const tenants = new TenantDatabases({
+      databases: () => ({ type: 'custom', adapter }),
+      maxOpen: 1,
+      acquireTimeoutMs: DEFAULT_ACQUIRE_TIMEOUT_MS,
+      minOpenMs: 0,
+      runtime,
+      logger: undefined,
+      hooks: undefined,
+      onClose: () => {},
+    });
+    try {
+      const acquire = tenants.acquire('t');
+      await settle();
+      expect(handed.length).toBe(1);
+      let settled = false;
+      void handed[0]!.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      expect(settled).toBe(false);
+      build.resolve();
+      const lease = await acquire;
+      lease.release();
+      await settle();
+      expect(settled).toBe(true);
+    } finally {
+      await tenants.close();
+    }
+  });
+
+  it('a failed build rejects the caller with the same error, and the handed promise settles', async () => {
+    const handed: Promise<unknown>[] = [];
+    const runtime = Object.assign(fakeRuntime(), {
+      waitUntil: (promise: Promise<unknown>): void => {
+        handed.push(promise);
+      },
+    });
+    const failure = new Error('connect refused');
+    const adapter = new RecordingDatabaseAdapter();
+    adapter.connectError = failure;
+    const tenants = new TenantDatabases({
+      databases: () => ({ type: 'custom', adapter }),
+      maxOpen: 1,
+      acquireTimeoutMs: DEFAULT_ACQUIRE_TIMEOUT_MS,
+      minOpenMs: 0,
+      runtime,
+      logger: undefined,
+      hooks: undefined,
+      onClose: () => {},
+    });
+    try {
+      await expect(tenants.acquire('t')).rejects.toBe(failure);
+      expect(handed.length).toBe(1);
+      let outcome: unknown;
+      void handed[0]!.then(
+        () => {
+          outcome = 'resolved';
+        },
+        (reason: unknown) => {
+          outcome = reason;
+        },
+      );
+      await settle();
+      expect(outcome).toBe('resolved');
+    } finally {
+      await tenants.close();
+    }
+  });
+});
+
+describe('tenant database pool — a request that waits for another request', () => {
+  /** A pool of one slot whose connects wait for the test, and the timers it holds. */
+  function pool(platform: RuntimePlatform) {
+    const pending = new Map<unknown, number>();
+    const base = fakeRuntime();
+    const runtime = Object.assign(base, {
+      platform: () => platform,
+      setTimeout: (callback: () => void, ms: number): TimerHandle => {
+        const handle = setTimeout(callback, ms) as unknown as TimerHandle;
+        pending.set(handle, ms);
+        return handle;
+      },
+      clearTimeout: (handle: TimerHandle): void => {
+        pending.delete(handle);
+        clearTimeout(handle as unknown as ReturnType<typeof setTimeout>);
+      },
+    });
+    const connect = Promise.withResolvers<void>();
+    const databases = new TenantDatabases({
+      databases: () => {
+        const adapter = new RecordingDatabaseAdapter();
+        const open = adapter.connect.bind(adapter);
+        adapter.connect = async () => {
+          await connect.promise;
+          await open();
+        };
+        return { type: 'custom', adapter };
+      },
+      maxOpen: 1,
+      acquireTimeoutMs: 30,
+      minOpenMs: 0,
+      runtime,
+      logger: undefined,
+      hooks: undefined,
+      onClose: undefined,
+    });
+    /** The timers that only keep a request open: far longer than any deadline. */
+    const holds = (): number => [...pending.values()].filter((ms) => ms > 1_000_000).length;
+    return { databases, connect, holds };
+  }
+
+  it.each([
+    ['cloudflare-workers', 1],
+    ['node', 0],
+  ] as const)('on %s the second request gets the database and held %i timer', async (on, count) => {
+    const { databases, connect, holds } = pool(on);
+    const first = databases.acquire('a');
+    expect(holds()).toBe(0);
+    const second = databases.acquire('a');
+    expect(holds()).toBe(count);
+    connect.resolve();
+    expect((await second).service).toBe((await first).service);
+    expect(holds()).toBe(0);
+    await databases.close();
+  });
+
+  it('ends the hold when the build fails', async () => {
+    const { databases, connect, holds } = pool('cloudflare-workers');
+    const both = Promise.allSettled([databases.acquire('a'), databases.acquire('a')]);
+    expect(holds()).toBe(1);
+    connect.reject(new Error('no such database'));
+    expect((await both).map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+    expect(holds()).toBe(0);
+    await databases.close();
+  });
+
+  it('ends the hold when the wait for a slot runs out', async () => {
+    const { databases, connect, holds } = pool('cloudflare-workers');
+    const first = databases.acquire('a');
+    const other = databases.acquire('b');
+    expect(holds()).toBe(1);
+    await expect(other).rejects.toThrow('acquireTimeoutMs');
+    expect(holds()).toBe(0);
+    connect.resolve();
+    (await first).release();
+    await databases.close();
+  });
+
+  it('ends the hold when the pool closes', async () => {
+    const { databases, connect, holds } = pool('cloudflare-workers');
+    const outcomes = Promise.allSettled([databases.acquire('a'), databases.acquire('b')]);
+    expect(holds()).toBe(1);
+    const closed = databases.close();
+    connect.resolve();
+    await closed;
+    expect((await outcomes)[1]!.status).toBe('rejected');
+    expect(holds()).toBe(0);
   });
 });

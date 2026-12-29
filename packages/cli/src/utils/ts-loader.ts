@@ -96,7 +96,9 @@ export const importProjectModule: ProjectModuleLoader = async (url, root) => {
   const hasDenoManifest = (dir: string) =>
     existsSync(join(dir, 'deno.json')) || existsSync(join(dir, 'deno.jsonc'));
   if ('Deno' in globalThis && root !== undefined && hasDenoManifest(root)) {
-    return (await import(url)) as Record<string, unknown>;
+    return (await import(
+      /* computed-specifier: a project module's own file URL, never a package name. */ url
+    )) as Record<string, unknown>;
   }
   let tsx: typeof import('tsx/esm/api');
   try {

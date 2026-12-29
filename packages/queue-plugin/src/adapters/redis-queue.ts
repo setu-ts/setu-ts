@@ -8,6 +8,7 @@
  */
 
 import {
+  attachConnectionErrorReporter,
   closeOwnedRedisClient,
   closesGivenRedisClient,
   deadlineRangeError,
@@ -263,7 +264,9 @@ export function checkRedisQueueOptions(options: RedisQueueOptions | undefined): 
  *   client without `on` is left alone.
  * @param commandTimeoutMs - Bound applied to the BUILT client only; an
  *   injected client is the caller's and keeps its own configuration
- * @returns The resolved client and the watch on its connection events
+ * @returns The resolved client, and the watch on an injected client's events —
+ *   `undefined` for a built one, whose reporter stays attached for the
+ *   client's lifetime so an error after `disconnect()` is still reported
  * @throws {Error} If no client injected and ioredis cannot be loaded
  */
 async function resolveClient(
@@ -271,13 +274,17 @@ async function resolveClient(
   injectedClient: IRedisQueueClient | undefined,
   reporter: ConnectionErrorReporter | undefined,
   commandTimeoutMs: number,
-): Promise<{ readonly client: IRedisQueueClient; readonly watch: ConnectionWatch }> {
+): Promise<{ readonly client: IRedisQueueClient; readonly watch: ConnectionWatch | undefined }> {
   if (injectedClient !== undefined) {
+    // Detached on disconnect: an injected client outlives this queue.
     return { client: injectedClient, watch: watchConnection(injectedClient, reporter) };
   }
   const RedisCtor = await loadIoredis();
   const client = createLazyRedisClient(RedisCtor, url, commandTimeoutMs);
-  return { client, watch: watchConnection(client, reporter) };
+  // This queue built and closes the client, so its reporter stays attached
+  // after `disconnect()`, like the cache store's and the lock's.
+  attachConnectionErrorReporter(client, reporter);
+  return { client, watch: undefined };
 }
 
 /** What a `connect()` that a `disconnect()` overtook rejects with. */
@@ -329,7 +336,7 @@ export class RedisQueue implements QueueAdapter {
   #scheduleConnection = 0;
   /** How often `disconnect()` ran, so a waiting `connect()` sees that one overtook it. */
   #disconnects = 0;
-  /** The reporter and reconnect counter on `#client`; detached on disconnect. */
+  /** The reporter on a GIVEN client; detached on disconnect. A built client's reporter stays attached. */
   #watch: ConnectionWatch | undefined;
   #url: string;
   #injectedClient: IRedisQueueClient | undefined;
@@ -451,12 +458,12 @@ export class RedisQueue implements QueueAdapter {
       try {
         if (this.#injectedClient === undefined) await closeOwnedRedisClient(client, false);
       } finally {
-        watch.detach();
+        watch?.detach();
       }
       throw disconnectedWhileConnecting();
     }
     if (generation !== this.#scheduleConnection) {
-      watch.detach();
+      watch?.detach();
       return;
     }
     this.#client = client;
@@ -484,7 +491,7 @@ export class RedisQueue implements QueueAdapter {
       }
       // Only this attempt's watch: a concurrent attempt may have replaced it
       // with its own, which must stay attached (audit R3-2).
-      watch.detach();
+      watch?.detach();
       if (this.#watch === watch) this.#watch = undefined;
       if (this.#disconnects !== disconnects) throw disconnectedWhileConnecting();
       throw error;
