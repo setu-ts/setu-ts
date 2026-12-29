@@ -16947,15 +16947,17 @@ wins. Within the service name and address, `%` becomes `%25` and `@` becomes `%4
   list nor marks the name failed or starts retry spacing; a superseded failure opens no outage or
   recovery log.
 - Warm names are served from cache, refreshed in the background on the monotonic clock; cold reads
-  await one bounded, coalesced read. Failed background refreshes retry per name after 1, 2, 4, 8,
-  16, then 30 s; success resets spacing. Cold failures are not spaced and leave no cached failure
-  state. A name keeps its reporter while its failure run is open and drops it at recovery; at most
-  256 cold names keep one at once; a 257th cold failure evicts the least recently failing cold name.
-  Warm names with nonempty lists retain their reporter until recovery. Resolve warnings of names
-  with no non-empty list (never resolved, or only ever empty) share a budget of 20 `warn` lines a
-  minute (past it `debug`, with one notice per minute window); a name with a non-empty list always
-  warns. Per-name reporters warn on first/changed error, debug on identical repeats, info on
-  recovery, with URL userinfo masked. DNS can also log its probe failure.
+  await one bounded, coalesced read. On Cloudflare Workers reads do not coalesce: each call reads
+  for itself until one answer is stored, an older read never replaces a newer answer, and a watch
+  lasts only as long as the request that started it. Failed background refreshes retry per name
+  after 1, 2, 4, 8, 16, then 30 s; success resets spacing. Cold failures are not spaced and leave no
+  cached failure state. A name keeps its reporter while its failure run is open and drops it at
+  recovery; at most 256 cold names keep one at once; a 257th cold failure evicts the least recently
+  failing cold name. Warm names with nonempty lists retain their reporter until recovery. Resolve
+  warnings of names with no non-empty list (never resolved, or only ever empty) share a budget of 20
+  `warn` lines a minute (past it `debug`, with one notice per minute window); a name with a
+  non-empty list always warns. Per-name reporters warn on first/changed error, debug on identical
+  repeats, info on recovery, with URL userinfo masked. DNS can also log its probe failure.
 - DNS absent-name codes `ENOTFOUND`, `ENODATA` and Deno `NotFound` through bounded causes and
   aggregates resolve `[]` only when every member says absent; other failures reject and affect
   health. Use a trusted resolver. On Deno SERVFAIL also reads as absence after the grace rule.

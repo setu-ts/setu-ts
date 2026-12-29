@@ -62,6 +62,11 @@ interface CacheEntry {
    * order. Absent while only watch deliveries have answered.
    */
   readNumber?: number;
+  /**
+   * The newest read that had started when a failure was last counted. Reads that overlap and fail
+   * together then space the next refresh as one failure.
+   */
+  failedThrough?: number;
 }
 
 /** A cache acceptance and whether its list changed. */
@@ -663,7 +668,10 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
         this.#resolveReporterFor(serviceName).report(error);
         if (stale !== undefined) {
           stale.failed = true;
-          this.#backoff.failed(serviceName);
+          if (read > (stale.failedThrough ?? 0)) {
+            stale.failedThrough = this.#readNumber;
+            this.#backoff.failed(serviceName);
+          }
           return stale.instances;
         }
       }

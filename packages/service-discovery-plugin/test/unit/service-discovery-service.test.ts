@@ -1350,3 +1350,45 @@ describe('reads on a runtime whose I/O ends with its request', () => {
     service.close();
   });
 });
+
+describe('refreshes that overlap and fail together', () => {
+  it('space the next refresh as one failure', async () => {
+    const runtime = workersRuntime();
+    let calls = 0;
+    let down = false;
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        calls++;
+        return down ? Promise.reject(new Error('down')) : Promise.resolve([a]);
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider, cacheTtlMs: 0 }),
+    );
+    await service.resolve('billing');
+    const failTogether = async (count: number): Promise<void> => {
+      await Promise.all(Array.from({ length: count }, () => service.resolve('billing')));
+      await flush();
+    };
+    /** Whether a call `ms` later starts a refresh. */
+    const refreshesAfter = async (ms: number): Promise<boolean> => {
+      runtime.advance(ms);
+      const before = calls;
+      await failTogether(1);
+      return calls > before;
+    };
+
+    down = true;
+    await failTogether(6);
+    expect(calls).toBe(7);
+    expect(await refreshesAfter(999)).toBe(false);
+    // One second after six failures at once: the next one starts, fails and counts as the second.
+    expect(await refreshesAfter(1)).toBe(true);
+    expect(await refreshesAfter(1_999)).toBe(false);
+    expect(await refreshesAfter(1)).toBe(true);
+    service.close();
+  });
+});

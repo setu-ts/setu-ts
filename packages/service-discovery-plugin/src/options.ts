@@ -34,7 +34,7 @@ interface CommonDiscoveryOptions {
    * Age in milliseconds at which a call starts a background refresh.
    *
    * Warm names always return the cached list. `0` refreshes on every call,
-   * coalesced while a refresh runs. Failed refreshes keep the last good list.
+   * coalesced while a refresh runs, except on Cloudflare Workers. Failed refreshes keep the last good list.
    * Must be a finite number from 0 to 2147483647; anything else (`NaN`,
    * `Infinity`, a negative) is refused with a `RangeError` at construction.
    */

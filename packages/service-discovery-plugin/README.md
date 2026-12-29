@@ -295,18 +295,18 @@ working while the pod is still healthy.
 ## Faults
 
 Warm names always answer from cache immediately. Once a list is `cacheTtlMs` old, a call starts a
-background refresh; concurrent refreshes for one name coalesce — on Cloudflare Workers each call
-refreshes for itself until one answer is stored, and a read that started before the read whose
-answer is stored leaves that answer in place. `cacheTtlMs: 0` starts a refresh on every warm call,
-coalesced while one runs. The last good list survives failures indefinitely. Cold names await one
-coalesced read, bounded by `resolveTimeoutMs` (default 2000 ms, `0` unbounded) — on Cloudflare
-Workers each cold call reads for itself under the same bound and order rule — and reject with a
-branded 503 when it fails, including a Kubernetes API token rejection (401/403). Every
-provider-thrown `DiscoveryUnavailableError` passes through unbranded and answers 500. The built-in
-providers throw it for a multi-port Kubernetes service with no `portName`, a missing projected token
-file or no runtime `fs` when no explicit token was supplied, or a Kubernetes service-account /
-Consul ACL token holding anything but visible ASCII. A failed background refresh spaces retries by
-1, 2, 4, 8, 16, then 30 seconds per name; a successful answer resets the spacing.
+background refresh, and concurrent refreshes for one name coalesce. `cacheTtlMs: 0` starts a refresh
+on every warm call, coalesced while one runs. On Cloudflare Workers refreshes do not coalesce: each
+call starts its own until one answer is stored, and an older read never replaces a newer answer. The
+last good list survives failures indefinitely. Cold names await one coalesced read, bounded by
+`resolveTimeoutMs` (default 2000 ms, `0` unbounded) — on Cloudflare Workers each cold call reads for
+itself under the same bound and order rule — and reject with a branded 503 when it fails, including
+a Kubernetes API token rejection (401/403). Every provider-thrown `DiscoveryUnavailableError` passes
+through unbranded and answers 500. The built-in providers throw it for a multi-port Kubernetes
+service with no `portName`, a missing projected token file or no runtime `fs` when no explicit token
+was supplied, or a Kubernetes service-account / Consul ACL token holding anything but visible ASCII.
+A failed background refresh spaces retries by 1, 2, 4, 8, 16, then 30 seconds per name; refreshes
+that overlap and fail together count once, and a successful answer resets the spacing.
 
 An empty answer holds a nonempty list for `emptyAnswerGraceMs` (default 30000 ms; `0` replaces at
 once). Read and watch callers see the same held list, with `degraded: true`. Nonempty answers reset
