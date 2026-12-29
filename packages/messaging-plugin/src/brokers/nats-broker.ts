@@ -2,7 +2,6 @@ import {
   checkMessageHandler,
   checkMessageTopic,
   createCachedProbe,
-  OptionalDependencyUnavailableError,
   parseBatchSubscribeOptions,
   ReconnectSupervisor,
   resolveProbeTiming,
@@ -46,6 +45,8 @@ import {
 } from './inbox.ts';
 import type { InternalSubscribeOptions } from './inbox.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
+import { findErrorInChain } from './find-error-in-chain.ts';
+import { resolveClient, type ResolvedNatsClient } from './nats-client.ts';
 import { toJetStreamConsumerName } from './nats-consumer-name.ts';
 import { NatsDeliveries, type NatsDelivery } from './nats-delivery.ts';
 import { INBOX_INACTIVE_THRESHOLD_NS, sweepLeakedConsumers } from './nats-leaked-consumers.ts';
@@ -86,9 +87,7 @@ const NATS_MSG_ID_HEADER = 'Nats-Msg-Id';
 const CONSUMER_EXISTS_ERR_CODE = 10148;
 
 /**
- * The shortest `expires` a JetStream pull `fetch` accepts: nats 2.29.3's
- * `PullConsumerMessagesImpl` refuses a shorter one in its constructor
- * (`lib/jetstream/consumer.js`, "expires should be at least 1000ms").
+ * JetStream's pull consumer rejects fetch expiry below 1000 ms.
  */
 const NATS_MIN_FETCH_EXPIRES_MS = 1000;
 
@@ -147,95 +146,21 @@ interface ConsumerManager {
  * identical config, so this arm is reached only on a difference).
  */
 function isConsumerExistsError(err: unknown): boolean {
-  const apiError = (err as { api_error?: { err_code?: unknown } } | null)?.api_error;
-  if (apiError?.err_code === CONSUMER_EXISTS_ERR_CODE) {
-    return true;
-  }
-  const message = err instanceof Error ? err.message : '';
-  return message.includes('already exists') || message.includes('duplicate');
+  return findErrorInChain(
+    err,
+    ({ code, message }) =>
+      code === CONSUMER_EXISTS_ERR_CODE ||
+      (typeof message === 'string' &&
+        (message.includes('already exists') || message.includes('duplicate'))),
+  );
 }
 
-/**
- * Lazily load nats at runtime.
- *
- * @returns The nats module
- * @throws {Error} If the nats package cannot be resolved
- */
-async function loadNats(): Promise<typeof import('nats')> {
-  try {
-    return await import('nats');
-  } catch (error) {
-    throw new OptionalDependencyUnavailableError('nats', {
-      requiredBy: '@setu-ts/messaging-plugin',
-      cause: error,
-    });
-  }
-}
-
-/**
- * Structural validation for NATS connection.
- *
- * @param client - The object to validate
- * @returns `true` if structural checks pass
- */
-export function validateClient(client: unknown): client is INatsConnection {
-  if (client === null || typeof client !== 'object') {
-    return false;
-  }
-  const required = ['jetstream', 'jetstreamManager', 'close'];
-  for (const method of required) {
-    if (typeof (client as Record<string, unknown>)[method] !== 'function') {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * The connection plus the header factory that came with it.
- *
- * A lazily-loaded nats module carries `headers()`, so a real connection can
- * always build `MsgHdrs`. An injected connection carries no module, so the
- * factory is absent unless the application supplied one through
- * {@linkcode NatsOptions.headersFactory}.
- */
-interface ResolvedNatsClient {
-  readonly connection: INatsConnection;
-  readonly headersFactory?: () => INatsHeaders;
-}
-
-/**
- * Resolve the NATS connection: prefer injected client, then lazy-load nats.
- *
- * This is the single connect path. An earlier revision branched in `connect()`
- * and left this function's lazy arm unreachable — the same logic in two places,
- * one of them dead.
- *
- * @param url - NATS connection URL(s)
- * @param injectedClient - Optionally injected NATS connection
- * @returns The resolved connection and, for a lazily-loaded module, its header factory
- * @throws {Error} If no client injected and nats cannot be loaded
- */
-async function resolveClient(
-  url: string,
-  reconnect: ReturnType<typeof resolveNatsReconnect>,
-  injectedClient?: INatsConnection,
-): Promise<ResolvedNatsClient> {
-  if (injectedClient !== undefined) {
-    if (!validateClient(injectedClient)) {
-      throw new Error(
-        'Injected NATS client does not match the required structural shape ' +
-          '(needs: jetstream, jetstreamManager, close)',
-      );
-    }
-    return { connection: injectedClient };
-  }
-  const nats = await loadNats();
-  const connection = await nats.connect({ servers: url, ...reconnect });
-  return {
-    connection: connection as unknown as INatsConnection,
-    headersFactory: () => nats.headers() as unknown as INatsHeaders,
-  };
+/** Reports that the server found no matching stream. */
+function isStreamNotFound(error: unknown): boolean {
+  return findErrorInChain(
+    error,
+    ({ name, code }) => name === 'StreamNotFoundError' || code === 10059,
+  );
 }
 
 /**
@@ -343,7 +268,11 @@ export class NatsBroker implements MessageBrokerAdapter {
   #logger: GuardedLogger | undefined;
   /** Guards the no-header-channel report so it is emitted once, not per publish. */
   #headerWarningEmitted = false;
-  #connection: INatsConnection | null = null;
+  #client: ResolvedNatsClient | null = null;
+
+  get #connection(): INatsConnection | null {
+    return this.#client?.connection ?? null;
+  }
   #js: unknown | null = null;
   #ready = false;
   readonly #activeConsumers = new Set<ActiveConsumer>();
@@ -495,7 +424,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     const resolved = await resolveClient(this.#url, this.#reconnect, this.#injectedClient);
     if (generation !== this.#generation) this.#closeQuietly(resolved.connection);
     refuseStopped();
-    this.#connection = resolved.connection;
+    this.#client = resolved;
     // An explicitly supplied factory wins; the module's own is the fallback.
     this.#headersFactory ??= resolved.headersFactory;
 
@@ -504,7 +433,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     // absent-stream arm makes that reachable on ordinary misconfiguration, so
     // the socket is released before the startup error is rethrown unchanged.
     try {
-      await this.#establishJetStream(resolved.connection, refuseStopped);
+      await this.#establishJetStream(resolved, refuseStopped);
       refuseStopped();
     } catch (err) {
       this.#closeQuietly(resolved.connection);
@@ -525,20 +454,16 @@ export class NatsBroker implements MessageBrokerAdapter {
    * connection for every failure path rather than each throw site repeating
    * the cleanup — a new prerequisite added later cannot forget it.
    *
-   * @param connection - The connection of this attempt
+   * @param client - The connection and bound JetStream operations of this attempt
    * @param refuseStopped - Throws when the broker was disconnected since
    * @throws {JetStreamUnavailableError} When the server has no JetStream
    * @throws {JetStreamStreamError} When the stream is absent without
    *   {@linkcode NatsOptions.streamSubjects}, or the platform refuses it
    */
-  async #establishJetStream(connection: INatsConnection, refuseStopped: () => void): Promise<void> {
-    // X28-3: the JetStream probe is INSIDE the try so a server without
-    // JetStream rejects as a named `JetStreamUnavailableError` rather than a
-    // bare `NatsError: 503` (`NO_RESPONDERS` for the `$JS.API` subjects).
-    const realConn = connection as unknown as { jetstreamManager(): Promise<unknown> };
+  async #establishJetStream(client: ResolvedNatsClient, refuseStopped: () => void): Promise<void> {
     let jsm: unknown;
     try {
-      jsm = await realConn.jetstreamManager();
+      jsm = await client.jetstreamManager();
     } catch (err) {
       throw new JetStreamUnavailableError(err);
     }
@@ -555,32 +480,20 @@ export class NatsBroker implements MessageBrokerAdapter {
       };
     };
 
-    // Ensure the stream exists. An existing stream is never touched — the
-    // `add` here is reached ONLY from the absence arm, so a suite that reuses
-    // a warm server exercises nothing (X28-2: that is how the catch-all
-    // subject shipped and stayed).
+    // Only create the stream when the server reports that it is absent.
     let streamExists = false;
     let existingInfo: unknown;
     try {
       existingInfo = await jsmTyped.streams.info(this.#streamName);
       streamExists = true;
     } catch (err) {
-      const e = err as Error;
-      // A rejection that is not "absent" is a real fault — rethrow it named,
-      // with the platform's own sentence as `cause`, rather than bare.
-      if (!e.message.includes('stream not found')) {
+      if (!isStreamNotFound(err)) {
         throw new JetStreamStreamError(this.#streamName, err);
       }
     }
     refuseStopped();
     if (!streamExists) {
-      // X28-2: NATS refuses a stream capturing every subject unless it is
-      // created with `no_ack: true` — and `no_ack` makes `js.publish()`
-      // REJECT with TIMEOUT on every publish, because the server is
-      // configured never to answer an ack. This broker does not await that
-      // promise, so the catch-all is unusable in BOTH forms. A subject set
-      // must therefore come from the application; with none configured the
-      // refusal is named rather than retried with a doomed default.
+      // A catch-all stream requires no_ack, which suppresses publish acknowledgements.
       if (this.#streamSubjects === undefined) {
         throw new JetStreamStreamError(this.#streamName);
       }
@@ -588,7 +501,7 @@ export class NatsBroker implements MessageBrokerAdapter {
       try {
         added = await jsmTyped.streams.add({
           name: this.#streamName,
-          // M149 D7 (R7): a stream THIS broker creates captures the schedule
+          // A stream this broker creates captures the schedule
           // and dead-letter subject spaces and allows message schedules, so
           // both work without any out-of-band stream setup.
           subjects: [
@@ -601,7 +514,7 @@ export class NatsBroker implements MessageBrokerAdapter {
       } catch (err) {
         throw new JetStreamStreamError(this.#streamName, err);
       }
-      // M149 D7 (R7): support is derived from what the SERVER actually created,
+      // Support is derived from what the server actually created,
       // never from the config this broker requested — a server that ignores
       // `allow_msg_schedules` would otherwise hold every delayed message on a
       // `_setu_sched.<stream>.*` subject forever. `add` resolves to a StreamInfo
@@ -625,8 +538,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     }
 
     // Get JetStream instance unconditionally
-    const realConn2 = connection as unknown as { jetstream(): unknown };
-    this.#js = realConn2.jetstream();
+    this.#js = client.jetstream();
     const sweep = { active: true };
     this.#sweepActive = sweep;
     void sweepLeakedConsumers(
@@ -649,7 +561,7 @@ export class NatsBroker implements MessageBrokerAdapter {
   #closeQuietly(connection: unknown): void {
     // A later attempt may have put its own connection here.
     if (this.#connection === connection) {
-      this.#connection = null;
+      this.#client = null;
       this.#js = null;
     }
     const conn = connection as { close(): unknown };
@@ -714,7 +626,7 @@ export class NatsBroker implements MessageBrokerAdapter {
       const realConn = this.#connection as unknown as { close(): void };
       realConn.close();
     }
-    this.#connection = null;
+    this.#client = null;
     this.#js = null;
     this.#ready = false;
     this.#warnedDeadLetters = false;
@@ -918,7 +830,7 @@ export class NatsBroker implements MessageBrokerAdapter {
         'nats',
         'an injected NATS client without a headersFactory cannot carry the Nats-Schedule ' +
           'headers a delayed publish needs; pass NatsOptions.headersFactory (for example ' +
-          '`() => nats.headers()`)',
+          '`headers` from `@nats-io/transport-node`)',
       );
     }
     await this.#store(topic, publishSubject, data, wireHeaders, validated.deduplicationId);
@@ -966,7 +878,7 @@ export class NatsBroker implements MessageBrokerAdapter {
       if (messageId !== undefined) natsHeaders.set(NATS_MSG_ID_HEADER, messageId);
       publishOptions.headers = natsHeaders;
     } else {
-      // No `MsgHdrs` factory: an injected connection carries no nats module,
+      // No `MsgHdrs` factory: an injected connection carries no transport module,
       // so there is nothing to build headers with. Publishing still
       // succeeds, but trace context and caller headers cannot cross this
       // broker — report it once rather than dropping them silently on every
@@ -989,8 +901,12 @@ export class NatsBroker implements MessageBrokerAdapter {
       });
     } catch (error) {
       if (error instanceof PublishTimeoutError) throw error;
-      if ((error as { code?: unknown } | null)?.code === 'TIMEOUT') throw timeoutError();
-      throw await classifyPublishFailure(topic, error, () => this.#isCaptured(subject));
+      throw await classifyPublishFailure(
+        topic,
+        error,
+        () => this.#isCaptured(subject),
+        timeoutError,
+      );
     }
   }
 
@@ -1002,12 +918,12 @@ export class NatsBroker implements MessageBrokerAdapter {
    *   `undefined` when the server does not answer
    */
   async #isCaptured(subject: string): Promise<boolean | undefined> {
-    const connection = this.#connection;
-    if (connection === null) return undefined;
+    const client = this.#client;
+    if (client === null) return undefined;
     try {
       return await withDeadline(
         async () => {
-          const { streams } = (await connection.jetstreamManager()) as {
+          const { streams } = (await client.jetstreamManager()) as {
             streams: { find?(subject: string): Promise<string> };
           };
           if (typeof streams.find !== 'function') return false;
@@ -1021,10 +937,7 @@ export class NatsBroker implements MessageBrokerAdapter {
         },
       );
     } catch (error) {
-      // nats 2.29.3 `findStream`: the one sentence for "the server answered: none".
-      return error instanceof Error && error.message === 'no stream matches subject'
-        ? false
-        : undefined;
+      return isStreamNotFound(error) ? false : undefined;
     }
   }
 
@@ -1095,9 +1008,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    * Creates the consumer of one subscription, or adopts the durable already
    * holding its name when that belongs to the same queue and topic.
    *
-   * M90d, probed against nats 2.29: consumer CREATION is a management
-   * operation on the JetStream MANAGER (`jsm.consumers.add`); the JetStream
-   * CLIENT exposes only `get`/`ordered`.
+   * Consumers are created through the JetStream manager's `consumers.add`.
    */
   async #openConsumer(topic: string, options: SubscribeOptions | undefined): Promise<OpenConsumer> {
     // A subscription this wide would also receive this broker's own copies of
@@ -1110,12 +1021,13 @@ export class NatsBroker implements MessageBrokerAdapter {
           "cannot serve: it also matches the framework's own subjects. Begin the topic with a fixed part.",
       );
     }
-    if (!this.#connection) throw new Error('NatsBroker is not connected');
+    const client = this.#client;
+    if (client === null) throw new Error('NatsBroker is not connected');
     const independent = wantsFanOut(options);
     const transient =
       independent ||
       (options as InternalSubscribeOptions | undefined)?.[REPLY_INBOX_TRANSIENT] === true;
-    // M101b (V8-6): the raw queue may contain characters the nats client
+    // The raw queue may contain characters the nats client
     // refuses in a consumer name (the reply inbox's `rr.inbox.<uuid>` always
     // does), so it is encoded; the SUBJECT filter below stays verbatim.
     const queue = independent
@@ -1125,7 +1037,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     const js = this.#js as {
       consumers: { get(stream: string, consumer: string): Promise<unknown> };
     };
-    const { consumers } = (await this.#connection.jetstreamManager()) as {
+    const { consumers } = (await client.jetstreamManager()) as {
       consumers: ConsumerManager;
     };
     // A group's consumer is durable and records its raw queue as metadata, so
@@ -1313,8 +1225,7 @@ export class NatsBroker implements MessageBrokerAdapter {
 
     const consume = async (): Promise<unknown> => {
       const handle = (await consumer.get()) as {
-        // Probed against the shipped nats 2.29.3 `.d.ts`: it RESOLVES to the
-        // stoppable `ConsumerMessages`; `stop()` does not exist on `Consumer`.
+        // The returned ConsumerMessages handle owns the running pull.
         consume(options: { callback: (delivery: NatsDelivery) => void }): Promise<unknown>;
       };
       return await handle.consume({
@@ -1357,10 +1268,11 @@ export class NatsBroker implements MessageBrokerAdapter {
       }
     };
     const watch = async (handle: unknown): Promise<void> => {
-      const { status } = handle as { status?: () => Promise<AsyncIterable<{ type: string }>> };
+      const { status } = handle as {
+        status?: () => AsyncIterable<{ type: string }> | Promise<AsyncIterable<{ type: string }>>;
+      };
       if (typeof status !== 'function') return;
       try {
-        // nats 2.29 resolves the status iterator asynchronously, just like consume().
         for await (const event of await status.call(handle)) {
           if (!receiving || messages !== handle) return;
           // Missed heartbeats need nothing here: the client then asks for the consumer
@@ -1577,11 +1489,8 @@ export class NatsBroker implements MessageBrokerAdapter {
         }
         current = handle;
         const page: NatsDelivery[] = [];
-        // Never `break` out of the page: nats 2.29's fetch `close()` never
-        // resolves once its iterator was left early (measured against
-        // nats-server 2.14), which hung the loop before the handler and hung
-        // unsubscribe and disconnect. The page ends on its own — the server
-        // delivers at most `max_messages`, and a closed handle ends at once.
+        // Never break out of the fetch page. The pull ends at its message limit
+        // or expiry, and close waits for the client iterator to finish.
         try {
           for await (const delivery of handle) {
             if (isReservedSubject(delivery.subject)) {
@@ -1610,8 +1519,7 @@ export class NatsBroker implements MessageBrokerAdapter {
     };
 
     /**
-     * Runs the fetch loop and RECOVERS it: a fetch ended with an error (a 503
-     * "no responders" while JetStream restarts, a 409 "consumer deleted"), a
+     * Runs the fetch loop and RECOVERS it: a fetch ended with an error, a
      * refused fetch, or a refused ack is reported, and after the reconnect
      * interval the consumer is re-created — idempotent for an identical config —
      * and read again. Only stopping ends it.
@@ -1736,7 +1644,7 @@ export class NatsBroker implements MessageBrokerAdapter {
       'NatsBroker: transport headers (trace context, publish-option headers and the ' +
         'ordering key) dropped because no NATS headers factory is available; a ' +
         'de-duplication id is still applied as the native message id. Pass ' +
-        'NatsOptions.headersFactory (for example `() => nats.headers()`) alongside an ' +
+        'NatsOptions.headersFactory (for example `headers` from `@nats-io/transport-node`) alongside an ' +
         'injected client so headers can cross the broker.',
     );
   }

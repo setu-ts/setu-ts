@@ -1,6 +1,6 @@
 /** A `disconnect()` that overtakes a `connect()` still running, on the four brokers that had no guard of their own. */
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GcpPubSubBroker,
   NatsBroker,
@@ -14,7 +14,7 @@ import { FakeRedisStreamsClient } from '../fixtures/fake-ioredis-client.ts';
 import type { FakeRedisOptions } from '../fixtures/fake-ioredis-client.ts';
 import { FakeHeaders, FakeJetStream } from '../fixtures/fake-jetstream.ts';
 import { serviceBusSdk } from '../fixtures/service-bus-sdk.ts';
-import type { INatsConnection } from '../../src/interfaces/index.ts';
+import { natsErrors } from '../fixtures/nats-errors.ts';
 
 /**
  * What each lazily loaded module builds next, and what holds its load back.
@@ -23,6 +23,7 @@ import type { INatsConnection } from '../../src/interfaces/index.ts';
  */
 const state = vi.hoisted(() => ({
   redisGate: Promise.resolve(),
+  loadingRedis: (): void => {},
   makeRedis: (): object => ({}),
   pubsubGate: Promise.resolve(),
   makePubSub: (): object => ({}),
@@ -41,15 +42,11 @@ function pubsubStub(): object {
   return state.makePubSub();
 }
 
-vi.doMock('ioredis', async () => {
-  await state.redisGate;
-  return { Redis: redisStub };
-});
 vi.doMock('@google-cloud/pubsub', async () => {
   await state.pubsubGate;
   return { PubSub: pubsubStub, Duration: undefined };
 });
-vi.doMock('nats', () => ({
+vi.doMock('@nats-io/transport-node', () => ({
   connect: () => state.connectNats(),
   headers: () => new FakeHeaders(),
 }));
@@ -63,11 +60,14 @@ class HeldRedis extends FakeRedisStreamsClient {
   readonly events = new EventEmitter();
   readonly disconnect = vi.fn();
   readonly gate: Promise<void>;
+  readonly #started = Promise.withResolvers<void>();
+  readonly started = this.#started.promise;
   constructor(gate: Promise<void>, options: FakeRedisOptions = {}) {
     super(options);
     this.gate = gate;
   }
   override async connect(): Promise<void> {
+    this.#started.resolve();
     await this.gate;
     await super.connect();
   }
@@ -98,6 +98,18 @@ class FakePubSubClient {
 }
 
 describe('RedisStreamsBroker, disconnected while it connects', () => {
+  beforeEach(() => {
+    state.redisGate = Promise.resolve();
+    state.loadingRedis = () => {};
+    state.makeRedis = () => ({});
+    vi.doUnmock('ioredis');
+    vi.doMock('ioredis', async () => {
+      state.loadingRedis();
+      await state.redisGate;
+      return { Redis: redisStub };
+    });
+  });
+
   it('closes the made client when the disconnect lands while it is being made', async () => {
     const clock = clockRuntime();
     const gate = Promise.withResolvers<void>();
@@ -113,6 +125,8 @@ describe('RedisStreamsBroker, disconnected while it connects', () => {
     };
     const working = new FakeRedisStreamsClient({ now: clock.runtime.hrtime });
     let current: object = held;
+    const loading = Promise.withResolvers<void>();
+    state.loadingRedis = loading.resolve;
     state.redisGate = gate.promise;
     state.makeRedis = (): object => current;
 
@@ -120,7 +134,7 @@ describe('RedisStreamsBroker, disconnected while it connects', () => {
       url: 'redis://held',
     });
     const connecting = broker.connect();
-    await flushCloud(); // the module load is held by the gate
+    await loading.promise;
     const closing = clock.finish(broker.disconnect());
     gate.resolve();
     await expect(connecting).rejects.toThrow(
@@ -156,7 +170,7 @@ describe('RedisStreamsBroker, disconnected while it connects', () => {
       url: 'redis://held',
     });
     const connecting = broker.connect();
-    await flushCloud(); // held.connect() is running, held by the gate
+    await held.started;
     await clock.finish(broker.disconnect());
     expect(held.disconnect).toHaveBeenCalledOnce(); // the stop ends the half-open client
     gate.reject(new Error('Connection is closed.'));
@@ -188,7 +202,7 @@ describe('RedisStreamsBroker, disconnected while it connects', () => {
       url: 'redis://held',
     });
     const connecting = broker.connect();
-    await flushCloud();
+    await held.started;
     await clock.finish(broker.disconnect());
     gate.resolve();
     await expect(connecting).rejects.toThrow(
@@ -213,7 +227,7 @@ describe('RedisStreamsBroker, disconnected while it connects', () => {
     });
     const first = broker.connect();
     first.catch(() => {});
-    await flushCloud(); // held.connect() is held by the gate
+    await held.started;
     await clock.finish(broker.disconnect());
     expect(held.disconnect).toHaveBeenCalledOnce();
     await broker.connect(); // a later connect owns the fields now
@@ -238,15 +252,19 @@ describe('NatsBroker, disconnected while it connects', () => {
       const server = new FakeJetStream(clock.runtime, { subjects: ['>'] });
       const base = server.client;
       const gate = Promise.withResolvers<void>();
+      const opening = Promise.withResolvers<void>();
       const closes = vi.fn(() => base.close());
       let held = true;
-      const client: INatsConnection = {
+      const client = {
         ...base,
         // Only the first attempt is held.
-        jetstreamManager: () => {
+        fakeJetstreamManager: () => {
           const first = held;
           held = false;
-          return first ? gate.promise.then(() => base.jetstreamManager()) : base.jetstreamManager();
+          if (first) opening.resolve();
+          return first
+            ? gate.promise.then(() => base.fakeJetstreamManager())
+            : base.fakeJetstreamManager();
         },
         close: () => closes(),
       };
@@ -255,10 +273,10 @@ describe('NatsBroker, disconnected while it connects', () => {
         headersFactory: () => new FakeHeaders(),
       });
       const connecting = broker.connect();
-      await flushCloud(); // the JetStream check is held by the gate
+      await opening.promise;
       const closing = clock.finish(broker.disconnect());
       if (mode === 'answers') gate.resolve();
-      else gate.reject(new Error('CONNECTION_CLOSED'));
+      else gate.reject(natsErrors.closed());
       await expect(connecting).rejects.toThrow(
         'NatsBroker was disconnected while it was connecting',
       );
@@ -285,12 +303,16 @@ describe('NatsBroker, disconnected while its client connects', () => {
     const later = new FakeJetStream(clock.runtime, { subjects: ['>'] });
     const gate = Promise.withResolvers<object>();
     const attempts = [gate.promise, Promise.resolve(later.client)];
-    state.connectNats = () => attempts.shift()!;
+    const opening = Promise.withResolvers<void>();
+    state.connectNats = () => {
+      opening.resolve();
+      return attempts.shift()!;
+    };
 
     const broker = new NatsBroker(clock.runtime, new JsonSerializer(), { url: 'nats://held' });
     const connecting = broker.connect();
     connecting.catch(() => {});
-    await flushCloud();
+    await opening.promise;
     await clock.finish(broker.disconnect());
     await broker.connect();
     gate.resolve(late.client);

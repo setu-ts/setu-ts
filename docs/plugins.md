@@ -103,7 +103,7 @@ it imports.
 | `grpc-plugin`               | `@connectrpc/connect`, `@bufbuild/protobuf`                                                                                                                                                | always (the RPC runtime)                                                                                               |
 | `logger-plugin`             | `pino`                                                                                                                                                                                     | `PinoLogger`                                                                                                           |
 | `mail-plugin`               | `nodemailer`, `@aws-sdk/client-sesv2`                                                                                                                                                      | `smtp` / `ses` providers                                                                                               |
-| `messaging-plugin`          | `ioredis`, `amqplib`, `kafkajs`, `nats`, `@google-cloud/pubsub`, `@azure/service-bus`                                                                                                      | the matching broker                                                                                                    |
+| `messaging-plugin`          | `ioredis`, `amqplib`, `kafkajs`, `@nats-io/transport-node`, `@nats-io/jetstream`, `@google-cloud/pubsub`, `@azure/service-bus`                                                             | the matching broker                                                                                                    |
 | `queue-plugin`              | `ioredis`, `amqplib`, `@aws-sdk/client-sqs`, `@aws-sdk/client-sns`                                                                                                                         | the matching adapter                                                                                                   |
 | `react-router-plugin`       | `react-router`                                                                                                                                                                             | always (SSR request handler)                                                                                           |
 | `realtime-backplane-plugin` | `ioredis`                                                                                                                                                                                  | `transport: 'redis'`                                                                                                   |
@@ -503,7 +503,7 @@ carry no parameter type information).
 - In-memory (built-in)
 - Redis Streams (via ioredis)
 - RabbitMQ (via amqplib)
-- NATS (via nats)
+- NATS (via `@nats-io/transport-node` and `@nats-io/jetstream`)
 - Kafka (via kafkajs)
 - GCP Pub/Sub (via @google-cloud/pubsub)
 - Azure Service Bus (via @azure/service-bus)

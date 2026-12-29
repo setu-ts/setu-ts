@@ -11,6 +11,9 @@ import {
 import type { NatsOptions } from '../../src/interfaces/index.ts';
 import { clockRuntime } from '../fixtures/clock-runtime.ts';
 import { FakeHeaders, FakeJetStream } from '../fixtures/fake-jetstream.ts';
+import { natsErrors } from '../fixtures/nats-errors.ts';
+import { findErrorInChain } from '../../src/brokers/find-error-in-chain.ts';
+import { isTooLarge } from '../../src/brokers/failure-policy.ts';
 
 const queue = { queue: 'workers' };
 const STREAM = ['orders.>', '_setu_dead.MESSAGING.>'];
@@ -185,6 +188,18 @@ describe('a failing message', () => {
   });
 });
 
+it('reads a repeated error only once', () => {
+  const error = new Error('repeated');
+  error.cause = error;
+  const match = vi.fn(() => false);
+  expect(findErrorInChain(error, match)).toBe(false);
+  expect(match).toHaveBeenCalledOnce();
+});
+
+it('does not treat unrelated invalid arguments as size refusals', () => {
+  expect(isTooLarge(natsErrors.invalidArgument())).toBe(false);
+});
+
 describe('a message near the size limit', () => {
   const text = JSON.stringify('x'.repeat(200));
   const fail = (): Promise<void> => Promise.reject(new Error('boom'));
@@ -352,9 +367,20 @@ describe('a topic that begins with a wildcard on a work-queue stream', () => {
     await start({}, { subjects: ['>'], retention: 'workqueue' });
     await expect(broker!.subscribe(topic, () => {}, queue)).resolves.toBeDefined();
     await expect(
-      broker!.subscribeBatch(topic, () => {}, { queue: 'batches', maxWaitMs: 1000 }),
+      broker!.subscribeBatch(topic.replace(/^a\./, 'b.'), () => {}, {
+        queue: 'batches',
+        maxWaitMs: 1000,
+      }),
     ).resolves.toBeDefined();
     expect([...server.consumers.keys()].toSorted()).toEqual(['batches', 'workers']);
+  });
+
+  it('refuses overlapping filters on a work-queue stream', async () => {
+    await start({}, { subjects: ['>'], retention: 'workqueue' });
+    await broker!.subscribe('a.*.c', () => {}, queue);
+    await expect(broker!.subscribe('a.b.*', () => {}, { queue: 'overlap' })).rejects.toMatchObject({
+      code: 10100,
+    });
   });
 
   it('accepts *.eu on a limits stream', async () => {
@@ -650,39 +676,120 @@ describe('the connection', () => {
 });
 
 describe('a publish JetStream does not store', () => {
-  const failure = (code: string, more: object = {}): Error =>
-    Object.assign(new Error(code), { code, ...more });
-
-  it('is refused when no stream captures the subject', async () => {
+  it.each([
+    ['JetStream wrapper', natsErrors.notEnabled],
+    ['JetStream unavailable without a cause', natsErrors.notEnabledBare],
+    ['separate nats-core copies', natsErrors.noResponders],
+  ])('looks up the subject after no responders (%s)', async (_label, makeError) => {
     await start();
+    server.publishError = makeError('elsewhere');
+    const find = vi.spyOn((await server.client.fakeJetstreamManager()).streams, 'find');
     const error = await broker!.publish('elsewhere', 1).catch((thrown: unknown) => thrown);
-    expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(BackendUnavailableError);
     expect(String(error)).toMatch(/no stream captures this subject/);
+    expect(find).toHaveBeenCalledWith('elsewhere');
+    find.mockRestore();
   });
 
   it.each([
-    ['503', {}, null, BackendUnavailableError],
-    ['503', {}, new Error('TIMEOUT'), BackendUnavailableError],
-    ['503', { api_error: { err_code: 10008 } }, null, BackendUnavailableError],
-    ['CONNECTION_CLOSED', {}, null, BackendUnavailableError],
-    ['CONNECTION_DRAINING', {}, null, BackendUnavailableError],
-    ['CANCELLED', {}, null, BackendOutcomeUnknownError],
-    ['DISCONNECT', {}, null, BackendOutcomeUnknownError],
-    ['TIMEOUT', {}, null, PublishTimeoutError],
-  ])('%s %j (lookup %s) is an outage', async (code, more, lookup, kind) => {
+    ['stream name', () => Object.assign(new Error('missing'), { name: 'StreamNotFoundError' })],
+    ['stream code', natsErrors.streamNotFoundByCode],
+  ])('recognises a missing stream by %s after a lookup', async (_label, makeError) => {
     await start();
-    server.publishError = failure(code, more);
+    server.publishError = natsErrors.noResponders();
+    server.lookupError = makeError();
+    await expect(broker!.publish('elsewhere', 1)).rejects.toThrow(
+      'no stream captures this subject',
+    );
+  });
+
+  it.each([
+    ['captured subject', natsErrors.notEnabled, null, BackendUnavailableError],
+    ['lookup timeout', natsErrors.noResponders, natsErrors.timeout(), BackendUnavailableError],
+    ['closed connection', natsErrors.closed, null, BackendUnavailableError],
+    ['draining connection', natsErrors.draining, null, BackendUnavailableError],
+    [
+      'connection closed during request',
+      () => natsErrors.interrupted('connection closed'),
+      null,
+      BackendOutcomeUnknownError,
+    ],
+    [
+      'cancelled request',
+      () => natsErrors.interrupted('cancelled'),
+      null,
+      BackendOutcomeUnknownError,
+    ],
+    [
+      'lost connection during request',
+      () => natsErrors.interrupted('connection disconnected'),
+      null,
+      BackendOutcomeUnknownError,
+    ],
+    ['publish timeout', natsErrors.timeout, null, PublishTimeoutError],
+  ] as const)('classifies %s', async (_label, makeError, lookup, kind) => {
+    await start();
+    server.publishError = makeError();
     server.lookupError = lookup;
     await expect(broker!.publish('orders.eu', 1)).rejects.toBeInstanceOf(kind);
   });
 
-  it('keeps any other refusal as it is', async () => {
+  it.each([
+    ['directly', natsErrors.unavailable],
+    ['inside a JetStream wrapper', natsErrors.wrappedUnavailable],
+  ])('uses the server status %s without looking up the subject', async (_label, makeError) => {
     await start();
-    server.publishError = failure('MAX_PAYLOAD_EXCEEDED');
+    server.publishError = makeError();
+    const find = vi.spyOn((await server.client.fakeJetstreamManager()).streams, 'find');
+    await expect(broker!.publish('elsewhere', 1)).rejects.toBeInstanceOf(BackendUnavailableError);
+    expect(find).not.toHaveBeenCalled();
+    find.mockRestore();
+  });
+
+  function wrap(error: Error, wrappers: number): Error {
+    for (let index = 0; index < wrappers; index++) error = new Error('wrapper', { cause: error });
+    return error;
+  }
+
+  it('finds no responders at the fifth entry', async () => {
+    await start();
+    server.publishError = wrap(natsErrors.noResponders(), 3);
+    await expect(broker!.publish('elsewhere', 1)).rejects.toThrow(
+      'no stream captures this subject',
+    );
+  });
+
+  it.each([
+    ['refused subject', natsErrors.invalidSubject],
+    ['permission refusal', natsErrors.permission],
+    ['oversize payload', natsErrors.maxPayload],
+    ['oversize stream message', natsErrors.maxMessageSize],
+    ['sixth entry', () => wrap(natsErrors.noResponders(), 4)],
+    [
+      'repeated cause',
+      () => {
+        const error = new Error('repeated cause');
+        error.cause = error;
+        return error;
+      },
+    ],
+    [
+      'throwing cause getter',
+      () =>
+        Object.defineProperty(natsErrors.interrupted('unreadable cause'), 'cause', {
+          get() {
+            throw new Error('unreadable');
+          },
+        }) as Error,
+    ],
+  ] as const)('keeps the ordinary refusal for %s', async (_label, makeError) => {
+    await start();
+    server.publishError = makeError();
     const error = await broker!.publish('orders.eu', 1).catch((thrown: unknown) => thrown);
     expect(error).not.toBeInstanceOf(BackendUnavailableError);
-    expect(String(error)).toMatch(/did not acknowledge.*MAX_PAYLOAD_EXCEEDED/);
+    expect(error).not.toBeInstanceOf(BackendOutcomeUnknownError);
+    expect(String(error)).toMatch(/did not acknowledge/);
+    expect(error).toHaveProperty('cause', server.publishError);
   });
 });
 

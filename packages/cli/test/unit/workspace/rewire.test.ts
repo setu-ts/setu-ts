@@ -125,7 +125,8 @@ describe('setu workspace broker', () => {
     const ws = await workspace({ runtime: 'node' });
     expect((await ws.run(['workspace', 'broker', 'nats'])).code).toBe(0);
     expect(JSON.parse(ws.read('apps/orders/package.json')).dependencies).toMatchObject({
-      nats: expect.any(String),
+      '@nats-io/transport-node': expect.any(String),
+      '@nats-io/jetstream': expect.any(String),
     });
   });
 

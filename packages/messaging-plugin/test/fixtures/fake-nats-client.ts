@@ -1,3 +1,5 @@
+import { fakeNatsCore } from './mock-nats-jetstream.ts';
+import { natsErrors } from './nats-errors.ts';
 /**
  * Fake NATS client for testing NatsBroker.
  *
@@ -23,7 +25,7 @@ export interface FakeNatsOptions {
     data: string;
     seq: number;
     /**
-     * Delivery timestamp in epoch NANOSECONDS — the field a real nats 2.29
+     * Delivery timestamp in epoch NANOSECONDS — the field a real JetStream
      * `ConsumerMsg.info` carries (`timestampNanos`), which the pre-M90d fake
      * mis-modeled as a `timestamp` string and so hid the Invalid Date defect.
      */
@@ -32,18 +34,9 @@ export interface FakeNatsOptions {
   }>;
   /** Whether streams.info should throw a generic error (not 'stream not found'). */
   rejectStreamInfo?: boolean;
-  /**
-   * Whether `jetstreamManager()` itself rejects — a server without JetStream
-   * (X28-3). Real nats rejects the probe with a raw `503`.
-   */
+  /** Whether the manager's startup probe receives no answer from JetStream. */
   rejectJetstreamManager?: boolean;
-  /**
-   * How `js.publish` fails, if at all. A real nats 2.29 `js.publish` returns a
-   * promise of the server's PubAck; a subject no stream captures REJECTS it
-   * with `NatsError` `{ code: '503', message: '503' }`, and a paused server
-   * with `TIMEOUT` after 5 s (both measured). The pre-fix fake returned `void`,
-   * which is what hid an unawaited acknowledgement.
-   */
+  /** How the JetStream publish fails, if at all. */
   publishFailure?: 'no-stream' | 'timeout';
   /** Whether `streams.add` rejects (a restrictive stream policy, X28-3). */
   rejectStreamAdd?: boolean;
@@ -92,8 +85,8 @@ export interface FakeConsumerConfig {
 }
 
 /**
- * The characters nats 2.29's `minValidation` refuses in a consumer name
- * (`jetstream/jsutil.js`), copied so the fake refuses what the real client
+ * The characters the JetStream client’s name validator refuses in a consumer name
+ * (`validateStreamName`), copied so the fake refuses what the real client
  * refuses BEFORE the wire. The pre-M101b fake accepted any name, which is how
  * a dotted reply-inbox queue shipped as a consumer name (V8-6).
  */
@@ -247,7 +240,7 @@ export class FakeNatsConsumer {
    */
   consume(options: {
     callback: (msg: FakeNatsMessage) => void;
-  }): Promise<{ stop(): void; status(): Promise<AsyncIterable<{ type: string }>> }> {
+  }): Promise<{ stop(): void; status(): AsyncIterable<{ type: string }> }> {
     this.#callback = options.callback;
     // Deliver messages using the callback from options, filtered by subject if filterSubject is set
     for (const msg of this.#messages) {
@@ -259,17 +252,16 @@ export class FakeNatsConsumer {
       }
     }
     return Promise.resolve({
-      status: () =>
-        Promise.resolve({
-          [Symbol.asyncIterator]: () => ({
-            next: async () => {
-              const event = await this.#status.promise;
-              this.#status = Promise.withResolvers<IteratorResult<{ type: string }>>();
-              return event;
-            },
-            return: () => Promise.resolve({ done: true, value: undefined }),
-          }),
+      status: () => ({
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            const event = await this.#status.promise;
+            this.#status = Promise.withResolvers<IteratorResult<{ type: string }>>();
+            return event;
+          },
+          return: () => Promise.resolve({ done: true, value: undefined }),
         }),
+      }),
       stop: (): void => {
         if (this.#failStop) {
           throw new Error('stop refused');
@@ -319,15 +311,13 @@ export class FakeNatsConsumer {
    *   queue empty ENDS the page — the `expires` wait elapsed after the last
    *   delivery — so a partial page settles instead of parking forever.
    *
-   * `expires` is recorded for call assertions, and one below 1000 is refused
-   * the way nats 2.29.3 refuses it: `PullConsumerMessagesImpl`'s constructor
-   * throws SYNCHRONOUSLY ("expires should be at least 1000ms"), since the
-   * real `fetch()` is not async.
+   * `expires` is recorded for call assertions. A value below 1000 ms rejects
+   * before the client sends the pull.
    */
   fetch(options: { max_messages: number; expires: number }): Promise<FakeNatsFetchHandle> {
     this.#fetchCalls.push({ method: 'fetch', args: [options] });
     if (options.expires < 1000) {
-      throw new Error('expires should be at least 1000ms');
+      return Promise.reject(natsErrors.fetchExpiry());
     }
     const queue = this.#messages;
     const waiters = this.#fetchWaiters;
@@ -502,9 +492,7 @@ export class FakeNatsJetStreamManager {
         // exactOptionalPropertyTypes: omit `config` rather than assign undefined.
         return Promise.resolve(config === undefined ? { name } : { name, config: { ...config } });
       }
-      const err = new Error(`stream not found: ${name}`) as Error & { code?: string };
-      err.code = 'stream_not_found';
-      return Promise.reject(err);
+      return Promise.reject(natsErrors.streamNotFound());
     },
     add: (config: {
       name: string;
@@ -578,7 +566,7 @@ export class FakeNatsJetStreamManager {
       const cfg = config as FakeConsumerConfig;
       // M101b: refuse what the real client refuses before the wire, and what
       // the real server answers for a name already taken by a DIFFERENT
-      // config (err_code 10148, probed against nats-server 2.14); an
+      // config (code 10148, probed against nats-server 2.14); an
       // identical config is idempotent there, so it is here.
       try {
         validateConsumerName('durable', cfg.durable_name);
@@ -588,11 +576,7 @@ export class FakeNatsJetStreamManager {
       }
       const existing = this.#configs.get(`${stream}/${cfg.name}`);
       if (existing !== undefined && !sameConsumerConfig(existing, cfg)) {
-        const err = new Error('consumer already exists') as Error & {
-          api_error?: { code: number; err_code: number; description: string };
-        };
-        err.api_error = { code: 400, err_code: 10148, description: 'consumer already exists' };
-        return Promise.reject(err);
+        return Promise.reject(natsErrors.consumerExists());
       }
       if (existing === undefined) {
         this.#configs.set(`${stream}/${cfg.name}`, cfg);
@@ -711,8 +695,11 @@ export class FakeNatsJetStream {
   ): Promise<{ stream: string; seq: number; duplicate: boolean }> {
     this.#record('publish', options === undefined ? [subject, data] : [subject, data, options]);
     if (this.#publishFailure !== undefined) {
-      const code = this.#publishFailure === 'no-stream' ? '503' : 'TIMEOUT';
-      return Promise.reject(Object.assign(new Error(code), { name: 'NatsError', code }));
+      return Promise.reject(
+        this.#publishFailure === 'no-stream'
+          ? natsErrors.notEnabled(subject)
+          : natsErrors.timeout(),
+      );
     }
     return Promise.resolve({ stream: 'MESSAGING', seq: ++this.#sequence, duplicate: false });
   }
@@ -760,6 +747,9 @@ export class FakeNatsJetStream {
  * Fake NATS connection for testing.
  */
 export class FakeNatsConnection {
+  readonly request = fakeNatsCore.request;
+  readonly publish = fakeNatsCore.publish;
+  readonly subscribe = fakeNatsCore.subscribe;
   #options: FakeNatsOptions;
   #js: FakeNatsJetStream | null = null;
   #jsm: FakeNatsJetStreamManager | null = null;
@@ -769,15 +759,15 @@ export class FakeNatsConnection {
     this.#options = options;
   }
 
-  jetstreamManager(): Promise<FakeNatsJetStreamManager> {
+  fakeJetstreamManager(): Promise<FakeNatsJetStreamManager> {
     if (this.#closed) {
-      return Promise.reject(new Error('Connection closed'));
+      return Promise.reject(natsErrors.closed());
     }
     // X28-3: a server without JetStream rejects the manager probe itself —
     // the broker must name that (`JetStreamUnavailableError`) rather than
     // leak the raw rejection.
     if (this.#options.rejectJetstreamManager) {
-      return Promise.reject(new Error('503'));
+      return Promise.reject(natsErrors.notEnabled('$JS.API.INFO'));
     }
     if (!this.#jsm) {
       // exactOptionalPropertyTypes: omit each member rather than assign undefined.
@@ -805,9 +795,9 @@ export class FakeNatsConnection {
     return Promise.resolve(this.#jsm);
   }
 
-  jetstream(): FakeNatsJetStream {
+  fakeJetstream(): FakeNatsJetStream {
     if (this.#closed) {
-      throw new Error('Connection closed');
+      throw natsErrors.closed();
     }
     if (!this.#js) {
       this.#js = new FakeNatsJetStream(
@@ -822,7 +812,7 @@ export class FakeNatsConnection {
    * Closes the connection.
    *
    * Returns a promise because the real `NatsConnection.close()` is
-   * `(): Promise<void>` — read off the shipped nats 2.29.3 `core.d.ts`. The
+   * `(): Promise<void>`. The
    * flag is set synchronously, so {@linkcode FakeNatsConnection.isClosed} is
    * true the moment this returns, as with the real client's `isClosed()`.
    */

@@ -59,6 +59,8 @@ export const messaging = MessagingPlugin({
 ## Other options
 
 - `broker`: memory, redis-streams, rabbitmq, nats, kafka, pubsub, service-bus or custom.
+- For `broker: 'nats'`, run `pnpm add @nats-io/transport-node @nats-io/jetstream` and use a
+  JetStream-enabled server.
 - Check `broker.subscribeBatch` before use; a batch settles as a unit.
 - Integration events: `defineIntegrationEvent` (topic `.v<version>`), `publishIntegrationEvent`,
   `onIntegrationEvent`, `causedBy`.

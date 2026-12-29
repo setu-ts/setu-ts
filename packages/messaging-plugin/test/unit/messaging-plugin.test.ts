@@ -238,7 +238,7 @@ describe('M113a plugin option forwarding', () => {
   );
   it('forwards non-default NATS reconnect to lazy connect', async () => {
     const connect = vi.fn(() => Promise.resolve(new FakeNatsConnection()));
-    vi.doMock('nats', () => ({ connect, headers: () => ({}) }));
+    vi.doMock('@nats-io/transport-node', () => ({ connect, headers: () => ({}) }));
     const { ctx, onCloseHandlers } = createFakeContext();
     try {
       await MessagingPlugin({ broker: 'nats', reconnect: { maxAttempts: 7, waitMs: 31 } }).register(
@@ -251,7 +251,7 @@ describe('M113a plugin option forwarding', () => {
       });
     } finally {
       for (const close of onCloseHandlers) await close();
-      vi.doUnmock('nats');
+      vi.doUnmock('@nats-io/transport-node');
     }
   });
 });

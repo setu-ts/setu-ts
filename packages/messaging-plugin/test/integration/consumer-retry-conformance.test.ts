@@ -117,9 +117,10 @@ for (const arm of arms) {
           await admin.close();
         }
       } else if (arm === 'nats') {
-        const { connect } = await import('nats');
+        const { connect } = await import('@nats-io/transport-node');
+        const { jetstreamManager } = await import('@nats-io/jetstream');
         const admin = await connect({ servers: process.env['NATS_URL']! });
-        const jsm = await admin.jetstreamManager();
+        const jsm = await jetstreamManager(admin);
         const broker = new NatsBroker(runtime, serializer, {
           url: process.env['NATS_URL']!,
           streamName: prefix,

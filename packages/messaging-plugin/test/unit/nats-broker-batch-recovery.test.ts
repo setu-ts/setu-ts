@@ -1,3 +1,4 @@
+import { natsErrors } from '../fixtures/nats-errors.ts';
 /**
  * NATS `subscribeBatch`: the `maxWaitMs` floor the JetStream fetch imposes,
  * the fetch loop's recovery from a transient failure (as the per-message
@@ -55,7 +56,7 @@ function scriptConsumer(
   fetch: (options: { max_messages: number; expires: number }) => Promise<unknown>,
 ): ReturnType<typeof vi.fn> {
   const scripted = vi.fn(fetch);
-  vi.spyOn(connection.jetstream().consumers, 'get').mockResolvedValueOnce({
+  vi.spyOn(connection.fakeJetstream().consumers, 'get').mockResolvedValueOnce({
     fetch: scripted,
   } as never);
   return scripted;
@@ -95,7 +96,7 @@ describe('NatsBroker.subscribeBatch maxWaitMs floor', () => {
     expect((error as Error).message).toBe(
       'NatsBroker: batch subscribe options maxWaitMs must be at least 1000 on NATS, the shortest JetStream fetch expiry',
     );
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     expect(jsm.calls.some((c) => c.method === 'consumers.add')).toBe(false);
     await broker.disconnect();
   });
@@ -107,7 +108,7 @@ describe('NatsBroker.subscribeBatch maxWaitMs floor', () => {
     });
     await flush();
 
-    const [consumer] = connection.jetstream().handedOutConsumers;
+    const [consumer] = connection.fakeJetstream().handedOutConsumers;
     expect(consumer?.fetchCalls[0]?.args[0]).toEqual({ max_messages: 100, expires: 1000 });
     await subscription.unsubscribe();
     await broker.disconnect();
@@ -134,7 +135,7 @@ describe('NatsBroker.subscribeBatch recovery', () => {
     // After the reconnect interval the consumer is re-created and read again.
     await advance(2000);
     await flush();
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     expect(jsm.calls.filter((c) => c.method === 'consumers.add')).toHaveLength(2);
     expect(received).toEqual([{ n: 1 }]);
     await subscription.unsubscribe();
@@ -177,7 +178,7 @@ describe('NatsBroker.subscribeBatch recovery', () => {
     scriptConsumer(connection, () => Promise.reject(new Error('503 no responders')));
     const subscription = await broker.subscribeBatch('orders.created', () => {});
     await flush();
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     vi.spyOn(jsm.consumers, 'add').mockRejectedValueOnce(new Error('jetstream not ready'));
 
     await advance(2000);
@@ -186,7 +187,7 @@ describe('NatsBroker.subscribeBatch recovery', () => {
     await advance(2000);
     await flush();
     // The second recovery attempt re-created the consumer and is fetching.
-    const handed = connection.jetstream().handedOutConsumers;
+    const handed = connection.fakeJetstream().handedOutConsumers;
     expect(handed.at(-1)?.fetchCalls.length).toBe(1);
     await subscription.unsubscribe();
     await broker.disconnect();
@@ -205,13 +206,11 @@ describe('NatsBroker.subscribeBatch recovery', () => {
     });
     await flush();
     // The recovery's add meets a durable whose config differs from the batch
-    // config (err_code 10148). Pre-fix every attempt rejected the same way and
+    // config (code 10148). Pre-fix every attempt rejected the same way and
     // the subscription never consumed again.
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     vi.spyOn(jsm.consumers, 'add').mockRejectedValue(
-      Object.assign(new Error('consumer already exists'), {
-        api_error: { code: 400, err_code: 10148, description: 'consumer already exists' },
-      }),
+      natsErrors.consumerExists('consumer configuration differs'),
     );
 
     await advance(2000);
@@ -236,11 +235,9 @@ describe('NatsBroker.subscribeBatch recovery', () => {
     await flush();
     // While the consumer was gone, another queue re-created a durable under
     // the same name with a different filter.
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     vi.spyOn(jsm.consumers, 'add').mockRejectedValue(
-      Object.assign(new Error('consumer already exists'), {
-        api_error: { code: 400, err_code: 10148, description: 'consumer already exists' },
-      }),
+      natsErrors.consumerExists('consumer configuration differs'),
     );
     const info = vi.spyOn(jsm.consumers, 'info').mockResolvedValue({
       config: { durable_name: 'other', filter_subject: 'payments.created' },
@@ -266,12 +263,8 @@ describe('NatsBroker.subscribeBatch recovery', () => {
       fanOut: true,
     });
     await flush();
-    const jsm = await connection.jetstreamManager();
-    vi.spyOn(jsm.consumers, 'add').mockRejectedValueOnce(
-      Object.assign(new Error('consumer already exists'), {
-        api_error: { code: 400, err_code: 10148, description: 'consumer already exists' },
-      }),
-    );
+    const jsm = await connection.fakeJetstreamManager();
+    vi.spyOn(jsm.consumers, 'add').mockRejectedValueOnce(natsErrors.consumerExists());
 
     await advance(2000);
     await flush();
@@ -287,7 +280,7 @@ describe('NatsBroker.subscribeBatch recovery', () => {
       fanOut: true,
     });
     await flush();
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     const adding = Promise.withResolvers<{ name: string }>();
     vi.spyOn(jsm.consumers, 'add').mockReturnValueOnce(adding.promise);
 
@@ -313,7 +306,7 @@ describe('NatsBroker.subscribeBatch recovery', () => {
     await subscription.unsubscribe();
     await advance(5000);
     await flush();
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     expect(jsm.calls.filter((c) => c.method === 'consumers.add')).toHaveLength(1);
     await broker.disconnect();
   });
@@ -326,7 +319,9 @@ describe('NatsBroker.subscribeBatch recovery', () => {
     // The consumer read during recovery is held until after unsubscribe.
     const held = Promise.withResolvers<unknown>();
     const fetch = vi.fn();
-    vi.spyOn(connection.jetstream().consumers, 'get').mockReturnValueOnce(held.promise as never);
+    vi.spyOn(connection.fakeJetstream().consumers, 'get').mockReturnValueOnce(
+      held.promise as never,
+    );
 
     await advance(2000);
     await flush();
@@ -361,7 +356,7 @@ describe('NatsBroker.subscribeBatch recovery', () => {
     expect(errors.some((m) => m.startsWith('NatsBroker batch consume failed'))).toBe(true);
     await advance(2000);
     await flush();
-    expect(connection.jetstream().handedOutConsumers.length).toBeGreaterThan(0);
+    expect(connection.fakeJetstream().handedOutConsumers.length).toBeGreaterThan(0);
     await subscription.unsubscribe();
     await broker.disconnect();
   });
@@ -373,7 +368,7 @@ describe('NatsBroker.subscribeBatch fan-out consumer', () => {
     const subscription = await broker.subscribeBatch('orders.created', () => {}, {
       fanOut: true,
     });
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     const add = jsm.calls.find((c) => c.method === 'consumers.add');
     const config = add?.args[1] as Record<string, unknown>;
     // Ephemeral: no durable name, no queue metadata, reaped once idle.
@@ -395,7 +390,7 @@ describe('NatsBroker.subscribeBatch fan-out consumer', () => {
     await one.unsubscribe();
     await two.unsubscribe();
 
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     const added = jsm.calls
       .filter((c) => c.method === 'consumers.add')
       .map((c) => (c.args[1] as { name: string }).name);
@@ -412,7 +407,7 @@ describe('NatsBroker.subscribeBatch fan-out consumer', () => {
     const subscription = await broker.subscribeBatch('orders.created', () => {}, {
       fanOut: true,
     });
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     vi.spyOn(jsm.consumers, 'delete').mockRejectedValueOnce(new Error('timeout'));
 
     await expect(subscription.unsubscribe()).resolves.toBeUndefined();
@@ -422,12 +417,8 @@ describe('NatsBroker.subscribeBatch fan-out consumer', () => {
 
   it('refuses a fan-out consumer create failure as it is, without a collision check', async () => {
     const { broker, connection } = await connected();
-    const jsm = await connection.jetstreamManager();
-    vi.spyOn(jsm.consumers, 'add').mockRejectedValueOnce(
-      Object.assign(new Error('consumer already exists'), {
-        api_error: { code: 400, err_code: 10148, description: 'consumer already exists' },
-      }),
-    );
+    const jsm = await connection.fakeJetstreamManager();
+    vi.spyOn(jsm.consumers, 'add').mockRejectedValueOnce(natsErrors.consumerExists());
 
     await expect(
       broker.subscribeBatch('orders.created', () => {}, { fanOut: true }),
@@ -455,10 +446,10 @@ describe('NatsBroker scheduled-delivery instant', () => {
     expect((error as Error).message).toContain(
       'NatsBroker: publish options delayMs 9007199254740991 puts the delivery past the latest instant a Date can hold',
     );
-    expect(connection.jetstream().calls.some((c) => c.method === 'publish')).toBe(false);
+    expect(connection.fakeJetstream().calls.some((c) => c.method === 'publish')).toBe(false);
     // The latest representable instant itself is still scheduled.
     await broker.publish('orders.created', 1, { delayMs: 8.64e15 });
-    expect(connection.jetstream().calls.some((c) => c.method === 'publish')).toBe(true);
+    expect(connection.fakeJetstream().calls.some((c) => c.method === 'publish')).toBe(true);
     await broker.disconnect();
   });
 });

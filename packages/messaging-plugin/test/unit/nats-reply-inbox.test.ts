@@ -11,8 +11,8 @@ async function setup(transient = true, logger = { error: vi.fn() }) {
   const client = new FakeNatsConnection();
   const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), { client, logger });
   await broker.connect();
-  const jsm = await client.jetstreamManager();
-  const js = client.jetstream();
+  const jsm = await client.fakeJetstreamManager();
+  const js = client.fakeJetstream();
   const sub = await broker.subscribe('rr.inbox.x', () => {}, {
     queue: 'rr.inbox.x',
     ...(transient ? { [REPLY_INBOX_TRANSIENT]: true } : {}),

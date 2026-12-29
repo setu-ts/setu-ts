@@ -8,6 +8,7 @@ import { describeValueKind } from '@setu-ts/common';
 import { IntegrationEventRejectedError } from '../errors.ts';
 import type { ResolvedConsumerRetry } from './consumer-retry.ts';
 import { describeError } from './describe-error.ts';
+import { findErrorInChain } from './find-error-in-chain.ts';
 
 /** A message whose stored bytes the serializer could not read. */
 export class UnreadableMessageError extends Error {
@@ -133,9 +134,9 @@ export function deadLetterHeaders(
 }
 
 /** How the broker clients name a message over a size limit, as `code` or `type`. */
-const TOO_LARGE = new Set(['MESSAGE_TOO_LARGE', 'RECORD_LIST_TOO_LARGE', 'MAX_PAYLOAD_EXCEEDED']);
+const TOO_LARGE = new Set(['MESSAGE_TOO_LARGE', 'RECORD_LIST_TOO_LARGE']);
 
-/** JetStream's `err_code` for a message over the stream's `max_msg_size`. */
+/** JetStream's error code for a message over the stream's `max_msg_size`. */
 const OVER_MAX_MSG_SIZE = 10054;
 
 /**
@@ -145,20 +146,14 @@ const OVER_MAX_MSG_SIZE = 10054;
  * @returns `true` for a refusal that a smaller message would avoid
  */
 export function isTooLarge(error: unknown): boolean {
-  let current = error;
-  // The clients and this package wrap the refusal.
-  for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth++) {
-    const { code, type, api_error, cause } = current as {
-      readonly code?: unknown;
-      readonly type?: unknown;
-      readonly api_error?: { readonly err_code?: unknown };
-      readonly cause?: unknown;
-    };
-    if (TOO_LARGE.has(code as string) || TOO_LARGE.has(type as string)) return true;
-    if (api_error?.err_code === OVER_MAX_MSG_SIZE) return true;
-    current = cause;
-  }
-  return false;
+  return findErrorInChain(
+    error,
+    ({ name, message, code, type }) =>
+      (typeof code === 'string' && TOO_LARGE.has(code)) ||
+      (typeof type === 'string' && TOO_LARGE.has(type)) ||
+      (name === 'JetStreamApiError' && code === OVER_MAX_MSG_SIZE) ||
+      (name === 'InvalidArgumentError' && message === "'payload' max_payload size exceeded"),
+  );
 }
 
 /**

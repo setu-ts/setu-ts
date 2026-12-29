@@ -198,10 +198,14 @@ export interface IAmqpConnection {
  * @since 0.1.0
  */
 export interface INatsConnection {
-  /** Get JetStream instance. */
-  jetstream(): unknown;
-  /** Get JetStream manager (async). */
-  jetstreamManager(): Promise<unknown>;
+  /** Sends a core NATS request. */
+  request(subject: string): Promise<unknown>;
+  /** Publishes to a core NATS subject. */
+  publish(subject: string): void;
+  /** Subscribes to a core NATS subject. */
+  subscribe(subject: string): unknown;
+  /** Connect with the NATS 3.x transport. */
+  readonly jetstream?: never;
   /** Close the connection. */
   close(): void;
   /**
@@ -715,13 +719,13 @@ export interface NatsMessagingOptions extends MessagingCommonOptions {
    * Factory building the NATS `MsgHdrs` used to carry transport headers.
    *
    * Required alongside {@link client} for trace propagation: an injected
-   * connection carries no nats module, so the broker has no `headers()` to call.
+   * connection carries no transport module, so the broker has no `headers()` to call.
    * A lazily-loaded connection supplies its own and needs nothing here.
    *
    * @example
    * ```typescript
-   * import * as nats from 'nats';
-   * MessagingPlugin({ broker: 'nats', client, headersFactory: () => nats.headers() });
+   * import { headers } from '@nats-io/transport-node';
+   * MessagingPlugin({ broker: 'nats', client, headersFactory: headers });
    * ```
    */
   headersFactory?: () => INatsHeaders;
@@ -732,7 +736,7 @@ export interface NatsMessagingOptions extends MessagingCommonOptions {
    *
    * There is deliberately NO default and no catch-all: NATS refuses a stream
    * capturing every subject unless it is created with `no_ack: true`, and
-   * `no_ack` makes every JetStream publish reject unobserved (X28-2). Supplied
+   * `no_ack` suppresses the acknowledgement the publish awaits. Supplied
    * and the stream is absent → the broker creates it with exactly these
    * subjects. Absent and the stream is absent → startup rejects with
    * `JetStreamStreamError`, naming the stream and both remedies (create the

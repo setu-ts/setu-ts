@@ -1,5 +1,8 @@
+import { fakeNatsCore } from '../fixtures/mock-nats-jetstream.ts';
+import { natsErrors } from '../fixtures/nats-errors.ts';
 import { describe, expect, it, vi } from 'vitest';
-import { NatsBroker, validateClient } from '../../src/brokers/nats-broker.ts';
+import { NatsBroker } from '../../src/brokers/nats-broker.ts';
+import { validateClient } from '../../src/brokers/nats-client.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { FakeNatsConnection } from '../fixtures/fake-nats-client.ts';
@@ -24,7 +27,7 @@ describe('M119a stable queue-less NATS delivery', () => {
       await broker.connect();
       try {
         await broker.subscribe('orders.created', () => {});
-        const jsm = await client.jetstreamManager();
+        const jsm = await client.fakeJetstreamManager();
         const configs = jsm.calls.filter((c) => c.method === 'consumers.add').map((c) => c.args[1]);
         const queue = `${defaultQueue ?? 'messaging-consumers'}.orders.created`;
         expect(configs).toEqual([
@@ -64,7 +67,7 @@ describe('M119a stable queue-less NATS delivery', () => {
 
   it('does not await the sweep and reports its rejection without failing connect', async () => {
     const client = new FakeNatsConnection();
-    const jsm = await client.jetstreamManager();
+    const jsm = await client.fakeJetstreamManager();
     const pending = Promise.withResolvers<IteratorResult<never>>();
     vi.spyOn(jsm.consumers, 'list').mockReturnValue({
       [Symbol.asyncIterator]: () => ({ next: () => pending.promise }),
@@ -91,7 +94,7 @@ describe('M119a stable queue-less NATS delivery', () => {
       });
       await broker.connect();
       await broker.publish('orders', {});
-      expect(client.jetstream().calls.find((c) => c.method === 'publish')!.args[2]).toEqual({
+      expect(client.fakeJetstream().calls.find((c) => c.method === 'publish')!.args[2]).toEqual({
         timeout: publishTimeoutMs === 0 ? 2147483647 : (publishTimeoutMs ?? 15000),
       });
       await broker.disconnect();
@@ -105,7 +108,7 @@ describe('M113a NATS reconnect policy', () => {
     async (reconnect) => {
       const connection = new FakeNatsConnection();
       const connect = vi.fn(() => Promise.resolve(connection));
-      vi.doMock('nats', () => ({ connect, headers: () => ({}) }));
+      vi.doMock('@nats-io/transport-node', () => ({ connect, headers: () => ({}) }));
       const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), {
         ...(reconnect ? { reconnect } : {}),
       });
@@ -118,7 +121,7 @@ describe('M113a NATS reconnect policy', () => {
         });
       } finally {
         await broker.disconnect();
-        vi.doUnmock('nats');
+        vi.doUnmock('@nats-io/transport-node');
       }
     },
   );
@@ -161,12 +164,67 @@ describe('NatsBroker', () => {
     // Valid shape
     expect(
       validateClient({
-        jetstream: () => ({}),
-        jetstreamManager: () => Promise.resolve({}),
+        ...fakeNatsCore,
         close: () => {},
       }),
     ).toBe(true);
   });
+
+  it.each([
+    {
+      kind: 'legacy connection',
+      legacy: true,
+      message:
+        'NatsBroker: client is a connection of the nats 2.x package. Open it with connect() from @nats-io/transport-node 3.5 or later.',
+    },
+    {
+      kind: 'malformed connection',
+      legacy: false,
+      message:
+        'Injected NATS client does not match the required structural shape (needs: request, publish, subscribe, close)',
+    },
+  ])(
+    'refuses a $kind without reading connection details or closing it',
+    async ({ legacy, message }) => {
+      const address = 'private-nats.example.test:4222';
+      const password = 'made-up-password';
+      const getServer = vi.fn(() => address);
+      const info = vi.fn(() => ({ host: address, password }));
+      const options = vi.fn(() => ({ servers: address, pass: password }));
+      const close = vi.fn();
+      const jetstream = vi.fn();
+      const request = vi.fn();
+      const publish = vi.fn();
+      const subscribe = vi.fn();
+      const client = {
+        close,
+        getServer,
+        get info() {
+          return info();
+        },
+        get options() {
+          return options();
+        },
+        ...(legacy ? { jetstream, request, publish, subscribe } : {}),
+      };
+      const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), {
+        client: client as unknown as import('../../src/interfaces/index.ts').INatsConnection,
+      });
+      await expect(broker.connect()).rejects.toMatchObject({ message });
+      for (const call of [
+        close,
+        getServer,
+        info,
+        options,
+        jetstream,
+        request,
+        publish,
+        subscribe,
+      ]) {
+        expect(call).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('publish emits js.publish with serialized payload', async () => {
     const runtime = createFakeRuntime();
@@ -180,7 +238,7 @@ describe('NatsBroker', () => {
     const expectedJson = JSON.stringify(message);
     await broker.publish('test.subject', message);
 
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     const calls = js.calls;
     const publishCall = calls.find((c) => c.method === 'publish');
 
@@ -207,12 +265,12 @@ describe('NatsBroker', () => {
       await broker.connect();
       const error = await broker.publish('outside.the.stream', { a: 1 }).then(
         () => undefined,
-        (e: unknown) => e as Error & { cause?: { code?: string } },
+        (e: unknown) => e as Error & { cause?: Error },
       );
       expect(error).toBeInstanceOf(Error);
       expect(error!.message).toContain('"outside.the.stream"');
       expect(error!.message).toContain('NatsOptions.streamSubjects');
-      expect(error!.cause?.code).toBe('503');
+      expect(error!.cause?.name).toBe('JetStreamNotEnabled');
       await broker.disconnect();
     });
 
@@ -224,7 +282,7 @@ describe('NatsBroker', () => {
       await broker.connect();
       const error = await broker.publishWithHeaders('orders', { id: 1 }, {}).then(
         () => undefined,
-        (e: unknown) => e as Error & { cause?: { code?: string } },
+        (e: unknown) => e as Error & { cause?: Error },
       );
       expect(error!.message).toContain('"orders"');
       expect(error!.message).not.toContain('streamSubjects');
@@ -304,7 +362,7 @@ describe('NatsBroker', () => {
     await broker.publish('orders', { id: 1 }, { deduplicationId: 'order-1' });
     await broker.publish('orders', { id: 2 });
 
-    const publishes = fakeConnection.jetstream().calls.filter((c) => c.method === 'publish');
+    const publishes = fakeConnection.fakeJetstream().calls.filter((c) => c.method === 'publish');
     expect(publishes[0]?.args[2]).toEqual({ msgID: 'order-1', timeout: 15000 });
     expect(publishes[1]?.args[2]).toEqual({ timeout: 15000 });
     await broker.disconnect();
@@ -411,10 +469,8 @@ describe('NatsBroker', () => {
     // Subscribe
     await broker.subscribe('test.subject', () => {}, { queue: 'my-consumer' });
 
-    // M90d: creation is a management operation — it must reach the JetStream
-    // MANAGER (`jsm.consumers.add`), not the client, which exposes no `add`
-    // against nats 2.29.
-    const jsm = await fakeConnection.jetstreamManager();
+    // Consumer creation uses the JetStream manager's consumers.add method.
+    const jsm = await fakeConnection.fakeJetstreamManager();
     const consumersAddCall = jsm.calls.find((c) => c.method === 'consumers.add');
     expect(consumersAddCall).toBeDefined();
     const config = consumersAddCall?.args[1] as { name: string; durable_name: string };
@@ -455,8 +511,8 @@ describe('NatsBroker', () => {
   it('validateClient rejects client without required methods', () => {
     expect(
       validateClient({
-        jetstream: () => ({}),
-        // Missing jetstreamManager and close
+        fakeJetstream: () => ({}),
+        // Missing fakeJetstreamManager and close
       }),
     ).toBe(false);
   });
@@ -544,11 +600,23 @@ describe('NatsBroker', () => {
     expect(validateClient(true)).toBe(false);
   });
 
+  it.each([
+    ['name', () => Object.assign(new Error('missing'), { name: 'StreamNotFoundError' })],
+    ['code', natsErrors.streamNotFoundByCode],
+  ])('creates an absent stream when the client reports it by %s', async (_label, makeError) => {
+    const client = new FakeNatsConnection({ existingStreams: [] });
+    const manager = await client.fakeJetstreamManager();
+    vi.spyOn(manager.streams, 'info').mockRejectedValueOnce(makeError());
+    const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), {
+      client,
+      streamSubjects: ['orders.>'],
+    });
+    await broker.connect();
+    expect(manager.calls.some(({ method }) => method === 'streams.add')).toBe(true);
+    await broker.disconnect();
+  });
+
   it('creates an absent custom stream from the supplied streamSubjects', async () => {
-    // X28-2: creation is reached only when the stream is ABSENT, so this test
-    // models a fresh server (`existingStreams: []`). The corrected fake
-    // rejects the catch-all the real server refuses, so the subjects asserted
-    // here are what actually reached `streams.add`.
     const runtime = createFakeRuntime();
     const serializer = new JsonSerializer();
     const fakeConnection = new FakeNatsConnection({ existingStreams: [] });
@@ -560,7 +628,7 @@ describe('NatsBroker', () => {
 
     await broker.connect();
 
-    const jsm = await fakeConnection.jetstreamManager();
+    const jsm = await fakeConnection.fakeJetstreamManager();
     const streamsAddCall = jsm.calls.find((c) => c.method === 'streams.add');
     expect(streamsAddCall).toBeDefined();
     const config = streamsAddCall?.args[0] as {
@@ -578,8 +646,6 @@ describe('NatsBroker', () => {
       '_setu_dead.CUSTOM-STREAM.>',
     ]);
     expect(config.allow_msg_schedules).toBe(true);
-    // The catch-all carried `no_ack` only in the REVERSED design; the fix
-    // sends neither a catch-all nor a no_ack key.
     expect('no_ack' in config).toBe(false);
 
     await broker.disconnect();
@@ -647,8 +713,9 @@ describe('NatsBroker', () => {
     // accepts both, so the release path must handle either.
     let closed = 0;
     const client = {
-      jetstream: () => ({}),
-      jetstreamManager: () => Promise.reject(new Error('503')),
+      ...fakeNatsCore,
+      fakeJetstream: () => ({}),
+      fakeJetstreamManager: () => Promise.reject(natsErrors.notEnabled()),
       close: (): void => {
         closed += 1;
       },
@@ -680,7 +747,7 @@ describe('NatsBroker', () => {
     await broker.connect();
 
     const subscription = await broker.subscribe('orders', () => {});
-    const js = client.jetstream();
+    const js = client.fakeJetstream();
     const [handed] = js.handedOutConsumers;
     expect(handed).toBeDefined();
     expect(handed.isStopped()).toBe(false);
@@ -742,7 +809,7 @@ describe('NatsBroker', () => {
     await broker.subscribe('a', () => {});
     await broker.subscribe('b', () => {});
 
-    const js = client.jetstream();
+    const js = client.fakeJetstream();
     const [first, second] = js.handedOutConsumers;
     first.failNextStop();
 
@@ -769,7 +836,7 @@ describe('NatsBroker', () => {
     await broker.connect();
     await broker.subscribe('orders', () => {});
 
-    const js = client.jetstream();
+    const js = client.fakeJetstream();
     const [handed] = js.handedOutConsumers;
     expect(handed.isStopped()).toBe(false);
 
@@ -811,7 +878,7 @@ describe('NatsBroker', () => {
     await broker.connect();
     expect(broker.isReady()).toBe(true);
 
-    const jsm = await fakeConnection.jetstreamManager();
+    const jsm = await fakeConnection.fakeJetstreamManager();
     expect(jsm.calls.some((c) => c.method === 'streams.add')).toBe(false);
 
     await broker.disconnect();
@@ -833,7 +900,7 @@ describe('NatsBroker', () => {
     expect(error).toBeInstanceOf(JetStreamUnavailableError);
     expect((error as JetStreamUnavailableError).message).toContain('-js');
     const cause = (error as JetStreamUnavailableError).cause as Error;
-    expect(cause.message).toBe('503');
+    expect(cause.name).toBe('JetStreamNotEnabled');
   });
 
   it('throws JetStreamStreamError with cause when the stream create is refused', async () => {
@@ -854,13 +921,7 @@ describe('NatsBroker', () => {
     );
   });
 
-  // Guarded real-import test - exercises the lazy-load path
-  it('connect without an injected client exercises the loadNats() lazy-import path', async () => {
-    // Covers the real loadNats() -> await import('npm:nats@2.x') path by constructing
-    // a broker with NO injected client. connect() rejects either way: if nats is present it
-    // fails to connect to the non-existent instance below; if nats is absent the dynamic import
-    // rejects. In both cases loadNats() is entered, so this remains coverage of the real import
-    // path rather than the injected-client seam (which validateClient covers separately).
+  it('rejects a connection to an unavailable endpoint through the installed transport', async () => {
     const runtime = createFakeRuntime();
     const serializer = new JsonSerializer();
 
@@ -905,7 +966,7 @@ describe('NatsBroker', () => {
     expect(meta.messageId).toBe('7');
     expect(meta.timestamp instanceof Date).toBe(true);
 
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     // Verify ack was called (message is acked)
     const consumersGetCall = js.calls.find((c) => c.method === 'consumers.get');
     expect(consumersGetCall).toBeDefined();
@@ -978,7 +1039,7 @@ describe('NatsBroker', () => {
 
     await sub.unsubscribe();
 
-    const js = fakeConnection.jetstream();
+    const js = fakeConnection.fakeJetstream();
     const calls = js.calls;
     // Verify subscription was stopped
     expect(calls).toBeDefined();
@@ -1072,7 +1133,7 @@ describe('NatsBroker', () => {
     expect(errors.length).toBe(1);
     expect(errors[0]).toMatch(/NATS message 1 of test\.subject failed .*malformed envelope/);
     // Still nak'd — reporting replaces nothing.
-    expect(fakeConnection.jetstream().deliveredMessages[0].isNaked()).toBe(true);
+    expect(fakeConnection.fakeJetstream().deliveredMessages[0].isNaked()).toBe(true);
 
     await sub.unsubscribe();
     await broker.disconnect();
@@ -1112,7 +1173,7 @@ describe('NatsBroker', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
 
-    expect(fakeConnection.jetstream().deliveredMessages[0].isNaked()).toBe(true);
+    expect(fakeConnection.fakeJetstream().deliveredMessages[0].isNaked()).toBe(true);
 
     await sub.unsubscribe();
     await broker.disconnect();
@@ -1153,7 +1214,7 @@ describe('NatsBroker', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 10));
 
-    const msg = fakeConnection.jetstream().deliveredMessages[0];
+    const msg = fakeConnection.fakeJetstream().deliveredMessages[0];
     expect(msg.isNaked()).toBe(true);
     expect(msg.isAcked()).toBe(false);
     expect(errors[0]).toContain('synchronous handler failure');
@@ -1196,7 +1257,7 @@ describe('NatsBroker', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     // The delivered message must be nak()'d (not ack()'d) because the handler threw.
-    const deliveredMsg = fakeConnection.jetstream().deliveredMessages[0];
+    const deliveredMsg = fakeConnection.fakeJetstream().deliveredMessages[0];
     expect(handlerInvoked).toBe(true);
     expect(deliveredMsg.isNaked()).toBe(true);
     expect(deliveredMsg.isAcked()).toBe(false);
@@ -1236,7 +1297,7 @@ describe('NatsBroker', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
 
     // The delivered message must be ack()'d (not nak()'d) because the handler succeeded.
-    const deliveredMsg = fakeConnection.jetstream().deliveredMessages[0];
+    const deliveredMsg = fakeConnection.fakeJetstream().deliveredMessages[0];
     expect(handlerCalled).toBe(true);
     expect(deliveredMsg.isAcked()).toBe(true);
     expect(deliveredMsg.isNaked()).toBe(false);
@@ -1288,7 +1349,7 @@ describe('NatsBroker JetStream consumer names (M101b, V8-6)', () => {
       client: connection,
     });
     await broker.connect();
-    const jsm = await connection.jetstreamManager();
+    const jsm = await connection.fakeJetstreamManager();
     const adds = () =>
       jsm.calls.filter((c) => c.method === 'consumers.add').map((c) => c.args[1] as AddConfig);
     return { broker, jsm, adds };
@@ -1427,7 +1488,7 @@ describe('NatsBroker JetStream consumer names (M101b, V8-6)', () => {
     await broker.disconnect();
   });
 
-  it('recognises "already exists" by message when no api_error code is attached', async () => {
+  it('recognises "already exists" by message without an error code', async () => {
     const { broker, jsm } = await connected({
       existingConsumers: [
         {
@@ -1451,7 +1512,7 @@ describe('NatsBroker JetStream consumer names (M101b, V8-6)', () => {
 
   it('rethrows any other consumer-create failure unchanged', async () => {
     const { broker, jsm } = await connected();
-    const failure = new Error('stream not found');
+    const failure = natsErrors.streamNotFound();
     jsm.consumers.add = () => Promise.reject(failure);
     expect(await rejection(broker.subscribe('orders', () => {}, { queue: 'q' }))).toBe(failure);
 
@@ -1462,12 +1523,12 @@ describe('NatsBroker JetStream consumer names (M101b, V8-6)', () => {
   });
 });
 
-describe('NatsBroker — the guarded import (M113d §3.1)', () => {
+describe('NatsBroker guarded imports', () => {
   it('connect rejects with OptionalDependencyUnavailableError when the peer is absent', async () => {
     const { NatsBroker } = await import('../../src/brokers/nats-broker.ts');
     const { JsonSerializer } = await import('../../src/serializers/json-serializer.ts');
     const { createFakeRuntime } = await import('../fixtures/fake-runtime.ts');
-    vi.doMock('nats', () => {
+    vi.doMock('@nats-io/transport-node', () => {
       throw new Error('Cannot find package');
     });
     try {
@@ -1480,10 +1541,10 @@ describe('NatsBroker — the guarded import (M113d §3.1)', () => {
       }
       const loadError = caught as Error & { dependency: string; cause: unknown };
       expect(loadError.name).toBe('OptionalDependencyUnavailableError');
-      expect(loadError.dependency).toBe('nats');
+      expect(loadError.dependency).toBe('@nats-io/transport-node');
       expect(loadError.cause).toBeInstanceOf(Error);
     } finally {
-      vi.doUnmock('nats');
+      vi.doUnmock('@nats-io/transport-node');
     }
   });
 });

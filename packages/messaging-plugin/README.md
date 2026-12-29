@@ -8,6 +8,12 @@ Eight brokers ship: `InMemoryBroker` (zero-dependency default), `RedisStreamsBro
 (`@google-cloud/pubsub`), `ServiceBusBroker` (`@azure/service-bus`), and a custom-injected arm. Each
 cloud client is an **optional** dependency, lazily imported or injected.
 
+To use `broker: 'nats'` with a JetStream-enabled server, install the NATS 3.x clients:
+
+```bash
+pnpm add @nats-io/transport-node @nats-io/jetstream
+```
+
 ## Installation
 
 Install with `pnpm add @setu-ts/messaging-plugin`. Import `MessagingPlugin` as shown below.
@@ -70,7 +76,8 @@ headers. The `Cloudflare Workers` broker carries `orderingKey`, `deduplicationId
 delivery all of them are surfaced as the same transport headers. Invalid options are refused on
 publish; on delivery, an envelope entry failing the shared rules is dropped. A `NatsBroker` with an
 injected connection and no `headersFactory` drops caller headers and the ordering key (reported once
-through the logger) but still applies the de-duplication id as nats.js's native `msgID`.
+through the logger) but still applies the de-duplication id as the JetStream client’s `msgID`
+option.
 
 ### What `orderingKey` promises
 

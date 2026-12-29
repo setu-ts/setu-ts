@@ -27,6 +27,8 @@
     "npm:@hono/node-server@^2.1.13": "2.1.13_hono@4.13.13",
     "npm:@modelcontextprotocol/client@^2.4.0": "2.4.0",
     "npm:@modelcontextprotocol/server@^2.4.0": "2.4.0",
+    "npm:@nats-io/jetstream@^3.5.0": "3.5.0",
+    "npm:@nats-io/transport-node@^3.5.0": "3.5.0",
     "npm:@node-saml/node-saml@5": "5.1.0",
     "npm:@opentelemetry/api@1.10": "1.10.0",
     "npm:@opentelemetry/context-async-hooks@2": "2.12.0_@opentelemetry+api@1.9.1",
@@ -63,7 +65,6 @@
     "npm:ipaddr.js@^2.5.0": "2.5.0",
     "npm:kafkajs@2": "2.2.4",
     "npm:mongodb@^7.8.0": "7.10.0",
-    "npm:nats@2": "2.29.3",
     "npm:nodemailer@10": "10.1.0",
     "npm:pg@8": "8.23.1",
     "npm:pino@10": "10.4.0",
@@ -1069,6 +1070,36 @@
       "integrity": "sha512-aHGFvT95c82CoQ7hb6qXpz8Hcc5PJb3ZtQ+P01QDBbyQday0mjcrJPeNJOHCgWe0pGX0zKmKP+1mWi/I/BCX9Q==",
       "dependencies": [
         "sparse-bitfield"
+      ]
+    },
+    "@nats-io/jetstream@3.5.0": {
+      "integrity": "sha512-+auzo9mYvcsqq+H1ZBdSslkiPF96W4zbqpAT9Ni6ComcaA+j9cLpGGYYWpDqJCRrArZ8AxVAYvd7IxukZ/9z7w==",
+      "dependencies": [
+        "@nats-io/nats-core"
+      ]
+    },
+    "@nats-io/nats-core@3.5.0": {
+      "integrity": "sha512-iHsKhlzINdpL27pxvbHhBLRs4mnAKDfYrXMReBDNqvhKb/yVxz+Vz2rXujBAUiMsfOXFzixUK4Uu/qNnDRjZvA==",
+      "dependencies": [
+        "@nats-io/nkeys",
+        "@nats-io/nuid"
+      ]
+    },
+    "@nats-io/nkeys@2.1.0": {
+      "integrity": "sha512-vLMgwfPouG2Utp3hHUfdmMVEGEQ202tLES/pOAOfTJR5hwWGymm2mKuo3UMYv9kNw7awpcTBfEAljFqZcFm1lA==",
+      "dependencies": [
+        "tweetnacl"
+      ]
+    },
+    "@nats-io/nuid@3.1.0": {
+      "integrity": "sha512-NC+JksVZl0zwpwsO6aIvsivqcqzgI2db0gCris/bSdZx56CdyniphijTfcjieUpR4HwZEiiid67NEviQ16sveA=="
+    },
+    "@nats-io/transport-node@3.5.0": {
+      "integrity": "sha512-5Ebt62tnQsrrb3p+aHJt0+zRHAkxbUhhD+8HnHNBTYRgXJ2X2LgvOD19EiiAISdW7yR4IQSmsdvpfX+I5oG5ew==",
+      "dependencies": [
+        "@nats-io/nats-core",
+        "@nats-io/nkeys",
+        "@nats-io/nuid"
       ]
     },
     "@nodable/entities@3.1.0": {
@@ -3012,20 +3043,6 @@
       "integrity": "sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==",
       "bin": true
     },
-    "nats@2.29.3": {
-      "integrity": "sha512-tOQCRCwC74DgBTk4pWZ9V45sk4d7peoE2njVprMRCBXrhJ5q5cYM7i6W+Uvw2qUrcfOSnuisrX7bEx3b3Wx4QA==",
-      "dependencies": [
-        "nkeys.js"
-      ],
-      "deprecated": true
-    },
-    "nkeys.js@1.1.0": {
-      "integrity": "sha512-tB/a0shZL5UZWSwsoeyqfTszONTt4k2YS0tuQioMOD180+MbombYVgzDUYHlx+gejYK6rgf08n/2Df99WY0Sxg==",
-      "dependencies": [
-        "tweetnacl"
-      ],
-      "deprecated": true
-    },
     "node-addon-api@1.7.2": {
       "integrity": "sha512-ibPK3iA+vaY1eEjESkQkM0BbCqFOaZMiXRTtdB0u7b4djtY6JnsjvPdUHVMg6xQt3B8fpTTWHI9A+ADjM9frzg=="
     },
@@ -3865,6 +3882,8 @@
       "npm:@hono/node-server@^2.1.13",
       "npm:@modelcontextprotocol/client@^2.4.0",
       "npm:@modelcontextprotocol/server@^2.4.0",
+      "npm:@nats-io/jetstream@^3.5.0",
+      "npm:@nats-io/transport-node@^3.5.0",
       "npm:@opentelemetry/api@1.10",
       "npm:@opentelemetry/exporter-trace-otlp-http@0.302",
       "npm:@opentelemetry/resources@^3.1.2",
@@ -3881,7 +3900,6 @@
       "npm:ipaddr.js@^2.5.0",
       "npm:kafkajs@2",
       "npm:mongodb@^7.8.0",
-      "npm:nats@2",
       "npm:nodemailer@10",
       "npm:pg@8",
       "npm:pino@10",
@@ -4096,6 +4114,8 @@
           "npm:@azure/cosmos@4",
           "npm:@azure/service-bus@7",
           "npm:@google-cloud/pubsub@6",
+          "npm:@nats-io/jetstream@^3.5.0",
+          "npm:@nats-io/transport-node@^3.5.0",
           "npm:@opentelemetry/api@1.10",
           "npm:@opentelemetry/resources@^3.1.2",
           "npm:@opentelemetry/sdk-trace@^3.1.2",
@@ -4103,7 +4123,6 @@
           "npm:ioredis@5",
           "npm:kafkajs@2",
           "npm:mongodb@^7.8.0",
-          "npm:nats@2",
           "npm:redis@6",
           "npm:vitest@5.0.3"
         ]

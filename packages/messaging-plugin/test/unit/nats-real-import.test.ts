@@ -1,23 +1,16 @@
-/**
- * Real-import test: the NATS header factory (§12.2).
- *
- * `NatsBroker` builds `MsgHdrs` through the `headers()` function it keeps off
- * the lazily-loaded nats module. Every other NATS test injects a connection,
- * which carries no module — so without this test the real factory is never
- * exercised, and the shape it produces is never checked against the real one.
- *
- * That shape is the whole reason D2 existed: a real `MsgHdrs` answers
- * `keys()`/`get()`, and casting it to a plain object yields
- * `['_code', '_description', 'headers']` — its private internals — rather than
- * the header that was set. No fake would have shown that.
- *
- * Needs no server: `headers()` is a pure constructor.
- */
-import { describe, expect, it } from 'vitest';
+/** Checks the installed NATS transport's header factory without a server. */
+import type { NatsConnection } from '@nats-io/transport-node';
+import { describe, expect, expectTypeOf, it } from 'vitest';
+import type { INatsConnection } from '../../src/interfaces/index.ts';
 
-describe('REAL nats header factory (guarded)', () => {
+describe('installed NATS transport', () => {
+  it('accepts a transport connection as the broker client', () => {
+    expectTypeOf<NatsConnection>().toExtend<INatsConnection>();
+    expectTypeOf<NatsConnection & { jetstream(): unknown }>().not.toExtend<INatsConnection>();
+  });
+
   it('builds MsgHdrs the broker can write to and read back', async () => {
-    const nats = await import('nats');
+    const nats = await import('@nats-io/transport-node');
 
     expect(typeof nats.headers).toBe('function');
 
@@ -36,7 +29,7 @@ describe('REAL nats header factory (guarded)', () => {
       traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
     });
 
-    // And the negative control for D2, pinned against the real object: a plain
+    // And the negative control, pinned against the real object: a plain
     // cast reads `undefined` and exposes internals instead.
     const asPlain = headers as unknown as Record<string, unknown>;
     expect(asPlain.traceparent).toBeUndefined();

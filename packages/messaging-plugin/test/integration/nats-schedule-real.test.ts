@@ -74,9 +74,10 @@ describe('NATS scheduled delivery on a real backend', { skip: !realFanOutEnabled
       // Each stream captures its OWN `_setu_sched.<stream>.>` space (I9): with
       // one shared `_setu_sched.>` the second stream's creation was refused as
       // overlapping, so the second broker could not connect at all.
-      const nats = await import('nats');
+      const nats = await import('@nats-io/transport-node');
+      const { jetstreamManager } = await import('@nats-io/jetstream');
       const admin = await nats.connect({ servers: natsUrl as string });
-      const jsm = await admin.jetstreamManager();
+      const jsm = await jetstreamManager(admin);
       const names = [0, 1].map((index) => `m149i9-${crypto.randomUUID()}-${index}`);
       const brokers = names.map(
         (streamName) =>
@@ -118,9 +119,10 @@ describe('NATS scheduled delivery on a real backend', { skip: !realFanOutEnabled
     'refuses a delayed publish to a stream without schedule support, and not an undelayed one',
     { timeout: 120000 },
     async () => {
-      const nats = await import('nats');
+      const nats = await import('@nats-io/transport-node');
+      const { jetstreamManager } = await import('@nats-io/jetstream');
       const conn = await nats.connect({ servers: natsUrl as string });
-      const jsm = await conn.jetstreamManager();
+      const jsm = await jetstreamManager(conn);
       const streamName = 'm149nosched-' + crypto.randomUUID();
       const topic = streamName + '-topic';
       // A stream WITHOUT its `_setu_sched.<stream>.>` subject space and WITHOUT

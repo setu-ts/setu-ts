@@ -229,7 +229,9 @@ export class CloudBrokerUnavailableError extends Error {
  * when the server refuses the expiry a reply inbox needs (allow `EXPIRE` and
  * `DEL` for the broker's user), and by {@linkcode NatsBroker},
  * {@linkcode KafkaBroker} and {@linkcode GcpPubSubBroker} when a reply inbox
- * does not open in time.
+ * does not open in time. Only expiry of the inbox open limit carries an HTTP
+ * 503 hint with title `Service Unavailable` and detail
+ * `The reply inbox did not open in time; the request was not sent.`.
  *
  * @since 0.1.0
  */
@@ -365,8 +367,8 @@ export class IntegrationEventRejectedError extends Error {
 /**
  * Thrown by {@linkcode NatsBroker.connect} when the NATS server rejects the
  * JetStream manager probe — the server does not have JetStream enabled, which
- * the nats broker requires. The platform's own error (typically the raw
- * `503` / `NO_RESPONDERS` reply for the `$JS.API` subjects) is carried as
+ * the NATS broker requires. The platform's own error (typically
+ * `JetStreamNotEnabled` or a request error with a `NoResponders` cause) is carried as
  * {@linkcode cause}.
  *
  * Remedies: start the server with the `-js` flag, or enable `jetstream` in

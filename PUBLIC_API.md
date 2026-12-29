@@ -8697,7 +8697,12 @@ app.router.get('/users/:id', async (ctx) => {
 A traced broker propagates allowlisted baggage, and the consumer applies its own allowlist.
 `OutboxRecord.baggage` carries the serialized header through the relay.
 
-Provides message broker abstraction for cross-service integration events.
+Provides message broker abstraction for cross-service integration events. For NATS, install the 3.x
+transport and JetStream client:
+
+```bash
+pnpm add @nats-io/transport-node @nats-io/jetstream
+```
 
 <!-- version:history -->
 
@@ -8706,7 +8711,8 @@ Provides message broker abstraction for cross-service integration events.
 - Since 0.15.0, `ReplyInboxUnavailableError(topic, { reason?, cause? })` is also thrown when a reply
   inbox does not open in time, 30 s on NATS and Pub/Sub and 30 s plus twice the waits `retry` allows
   on Kafka, and when Redis refuses its `EXPIRE`. The next `request()` opens a new inbox. A request
-  whose `timeoutMs` ends first gets `RequestTimeoutError`.
+  whose `timeoutMs` ends first gets `RequestTimeoutError`. Only the inbox open limit carries
+  `{ status: 503, title: 'Service Unavailable', detail: 'The reply inbox did not open in time; the request was not sent.' }`.
 - `RequestTimeoutError(message?, details?: { topic: string; timeoutMs: number })` exposes readonly
   `topic: string | undefined` and `timeoutMs: number | undefined`. The broker supplies both. Its
   status hint is
@@ -9034,7 +9040,7 @@ interface NatsMessagingOptions extends MessagingCommonOptions {
   broker: 'nats';
   /** NATS connection URL. */
   url?: string;
-  /** Injected NATS connection. */
+  /** Connection from `@nats-io/transport-node` 3.5 or later. */
   client?: INatsConnection;
   /** Header factory required for propagation on an injected NATS connection. */
   headersFactory?: () => INatsHeaders;
@@ -9043,12 +9049,11 @@ interface NatsMessagingOptions extends MessagingCommonOptions {
   /**
    * Subjects the broker may create the stream with when the stream is absent.
    * No default and no catch-all: NATS refuses `subjects: ['>']` without
-   * `no_ack`, and `no_ack` makes every JetStream publish reject unobserved
-   * (M90d / X28-2). Supplied and the stream is absent → the broker creates it
+   * `no_ack`, which suppresses publish acknowledgements. If supplied and the stream is absent, the broker creates it
    * with exactly these subjects. Absent and the stream is absent → startup
    * rejects with `JetStreamStreamError`, naming the stream and both remedies.
    * An existing stream is never touched either way. An RPC-capable stream must
-   * also cover `rr.req.<topic>` and `rr.inbox.>` (M101b); NATS refuses two
+   * also cover `rr.req.<topic>` and `rr.inbox.>`. NATS refuses two
    * streams with overlapping subjects, so one stream per account owns
    * `rr.inbox.>`.
    * @since 0.5.0
@@ -9563,13 +9568,13 @@ for `instanceof` handling):
 | `MessagingNotSupportedError` | **Deprecated — no broker throws this.** Retained for `instanceof` compatibility.                                                                                                                                                                                                                                                                 |
 | `PublishTimeoutError`        | The request's publish outlived `publishTimeoutMs`, and that happened within `timeoutMs` (otherwise the request rejects with `RequestTimeoutError` first); the message may still be delivered. Carries `topic` and `timeoutMs`, and since 0.12.0 a `504 Gateway Timeout` hint ("The backend did not answer; the request may have been applied."). |
 
-Two more error classes are exported for the NATS broker's startup prerequisites (M90d / X28-3). Each
-carries the platform error as `cause` **when there is one** — the absent-stream refusal below is a
-configuration verdict this broker reaches on its own, so that one arm has no `cause`:
+Two error classes are exported for the NATS broker's startup prerequisites. Each carries the
+platform error as `cause` **when there is one** — the absent-stream refusal below is a configuration
+verdict this broker reaches on its own, so that one arm has no `cause`:
 
 | Error                       | Thrown when                                                                                                                                                      |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `JetStreamUnavailableError` | `connect()` finds no JetStream on the server — start it with the `-js` flag. The raw `503` the server answered is the `cause`.                                   |
+| `JetStreamUnavailableError` | `connect()` finds no JetStream on the server — start it with the `-js` flag. The client error is the `cause`.                                                    |
 | `JetStreamStreamError`      | The stream is absent and `streamSubjects` was not supplied (the message names both remedies), or the server refused the stream read/create (`cause` carries it). |
 
 Three more name failures the real brokers impose and a permissive fake accepts (M101b). Each is
@@ -9933,10 +9938,11 @@ member's presence.
 
 Two cases drop the header rather than propagating, both by construction:
 
-- **NATS with an injected `client`.** A `MsgHdrs` can only be built by the nats module's `headers()`
-  function, and an injected connection carries no module. Pass `NatsOptions.headersFactory` (for
-  example `() => nats.headers()`) alongside the client. Without it the broker publishes normally and
-  reports the dropped headers once through its logger.
+- **NATS with an injected `client`.** A `MsgHdrs` can only be built by `@nats-io/transport-node`'s
+  `headers()` function, and an injected connection carries no module. Pass
+  `NatsOptions.headersFactory` (for example the transport module's `headers` function) alongside the
+  client. Without it the broker publishes normally and reports the dropped headers once through its
+  logger.
 - **A Pub/Sub or Service Bus transport injected via `client` that predates this release.**
   `IPubSubTransport.publish` and `IServiceBusTransport.send` gained an optional third parameter
   (`attributes` / `applicationProperties`), and their delivered-message callbacks gained a matching
