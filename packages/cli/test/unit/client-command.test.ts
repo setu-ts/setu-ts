@@ -364,9 +364,9 @@ describe('setu client', () => {
     const h = harness();
     const stat = h.fs.stat.bind(h.fs);
     let calls = 0;
-    // The ownership check's read passes; the dry-run plan's own read then fails.
+    // Both ownership reads pass; the dry-run plan's own read then fails.
     h.fs.stat = (path: string) =>
-      path === OUTPUT && ++calls >= 2
+      path === OUTPUT && ++calls >= 3
         ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
         : stat(path);
     expect(await h.run(['--dry-run'])).toBe(1);

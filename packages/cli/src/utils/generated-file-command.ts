@@ -112,7 +112,7 @@ export function reportGeneratedFileUsage(
  *
  * Reads `--output`, `--dir`, `--dry-run` and `--check`. The path,
  * project and ownership refusals run before `generate`, which starts the project's
- * application; ownership is asked again before the write.
+ * application; ownership is asked again before the file is written or planned.
  *
  * @param args - Parsed arguments after the verb
  * @param deps - Filesystem, output sinks and the interrupt signal
