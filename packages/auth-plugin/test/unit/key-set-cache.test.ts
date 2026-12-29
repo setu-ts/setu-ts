@@ -1128,4 +1128,28 @@ describe('keys while discovery fails and the key-set address still answers', () 
       expect(refusedAt).toEqual([]);
     },
   );
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'reads an expired document again at once when nothing failed (%s)',
+    async (platform) => {
+      const runtime = { ...createFakeRuntime(), platform: () => platform, setTimeout: () => 1 };
+      const keySet = new IssuerKeySet(
+        issuer({
+          keys: { discovery: true },
+          keySet: { ttlMs: 10_000, minRefreshIntervalMs: 60_000, maxStaleMs: 30_000 },
+        }),
+        runtime,
+        getOnly((url) => Promise.resolve(url === JWKS ? KEY_RESPONSE : DOCUMENT_RESPONSE)),
+        { weakKeys: () => {}, failed: () => {}, recovered: () => {} },
+      );
+      expect(await keySet.keys()).toEqual([KEY]);
+      runtime.setHrtime(60_000);
+      expect(await keySet.discovery()).toEqual(DOCUMENT);
+      for (const at of [95_000, 110_000, 120_000]) {
+        runtime.setHrtime(at);
+        expect(await keySet.discovery()).toEqual(DOCUMENT);
+        expect(await keySet.keys()).toEqual([KEY]);
+      }
+    },
+  );
 });
