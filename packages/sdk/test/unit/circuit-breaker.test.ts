@@ -536,6 +536,35 @@ describe('createCircuitBreaker — the single probe and its replacement', () => 
     expect(await cb.execute(() => Promise.resolve('still closed'))).toBe('still closed');
   });
 
+  it.each([1000, 0])(
+    'a probe closes the circuit after a call from before it opened failed meanwhile (resetTimeout %i)',
+    async (resetTimeout) => {
+      let timeNow = 0;
+      const cb = createCircuitBreaker(
+        { threshold: 2, timeout: 60_000, resetTimeout },
+        timing(() => timeNow),
+        () => 'failure',
+      );
+      const early = Promise.withResolvers<string>();
+      const earlySettled = cb.execute(() => early.promise);
+      for (let n = 0; n < 2; n++) await expect(cb.execute(down)).rejects.toThrow('down');
+
+      timeNow = 1500;
+      const probe = Promise.withResolvers<string>();
+      const probeSettled = cb.execute(() => probe.promise);
+      await flush();
+      timeNow = 1600;
+      early.reject(new Error('early failed'));
+      await expect(earlySettled).rejects.toThrow('early failed');
+      timeNow = 1700;
+      probe.resolve('up');
+      expect(await probeSettled).toBe('up');
+
+      timeNow = 1701;
+      expect(await cb.execute(() => Promise.resolve('next'))).toBe('next');
+    },
+  );
+
   it('a probe that never settles is replaced, and the newer one closes the circuit', async () => {
     const { cb, calls } = await replacedProbe();
     calls[1]!.resolve('new');

@@ -223,6 +223,32 @@ describe('CircuitBreaker', () => {
     expect(breaker.state).toBe('closed');
   });
 
+  it.each([1000, 0])(
+    'a trial closes the circuit after a call from before it opened failed meanwhile (resetTimeout %i)',
+    async (resetTimeout) => {
+      const c = clock();
+      const breaker = new CircuitBreaker({ threshold: 2, timeout: 60_000, resetTimeout }, c.hrtime);
+      const early = Promise.withResolvers<string>();
+      const earlySettled = breaker.execute(() => early.promise);
+      for (let i = 0; i < 2; i++) await expectReject(breaker.execute(boom));
+
+      c.now = 1500;
+      const trial = Promise.withResolvers<string>();
+      const trialSettled = breaker.execute(() => trial.promise);
+      await flush();
+      c.now = 1600;
+      early.reject(new Error('early failed'));
+      await expect(earlySettled).rejects.toThrow('early failed');
+      c.now = 1700;
+      trial.resolve('up');
+      expect(await trialSettled).toBe('up');
+
+      c.now = 1701;
+      expect(breaker.state).toBe('closed');
+      expect(await breaker.execute(() => Promise.resolve('next'))).toBe('next');
+    },
+  );
+
   it('a trial that never settles is replaced, and the newer one closes the circuit', async () => {
     const { breaker, calls } = await replacedTrial();
     calls[1]!.resolve('new');

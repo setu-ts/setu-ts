@@ -144,8 +144,10 @@ export class CircuitBreaker implements ICircuitBreaker {
   /**
    * Runs a single half-open trial call, transitioning on its outcome.
    *
-   * Any trial's success closes a circuit that is still half-open, so a healthy
-   * dependency slower than `#trialAgeMs` recovers under steady traffic. Each
+   * The newest trial's success closes the circuit, also when a call admitted
+   * before it opened failed meanwhile. An older trial's success closes it while
+   * it is still half-open, so a healthy dependency slower than `#trialAgeMs`
+   * recovers under steady traffic. Each
    * trial carries a number: only the newest one re-opens the circuit when it
    * fails, and closing retires every trial still running.
    */
@@ -155,7 +157,7 @@ export class CircuitBreaker implements ICircuitBreaker {
     this.#probing = true;
     try {
       const result = await fn(signal ?? new AbortController().signal);
-      if (this.#state === 'half-open') {
+      if (trial === this.#trial || this.#state === 'half-open') {
         // Success → close, clear the failure window and retire newer trials.
         this.#trial++;
         this.#state = 'closed';
