@@ -903,6 +903,14 @@ describe('NatsBroker', () => {
     expect(cause.name).toBe('JetStreamNotEnabled');
   });
 
+  it('names a missing permission instead of a missing JetStream', () => {
+    const cause = natsErrors.permission();
+    const error = new JetStreamUnavailableError(cause);
+    expect(error.message).toContain('does not allow this user to use JetStream');
+    expect(error.message).not.toContain('-js');
+    expect(error.cause).toBe(cause);
+  });
+
   it('throws JetStreamStreamError with cause when the stream create is refused', async () => {
     const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), {
       client: new FakeNatsConnection({ existingStreams: [], rejectStreamAdd: true }),

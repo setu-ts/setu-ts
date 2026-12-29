@@ -40,7 +40,8 @@ producer also refuses a payload with no JSON form (`undefined`, a function or a 
 **Publish options.** `publishIntegrationEvent` takes the same `PublishOptions` as `broker.publish`
 as an optional sixth argument (after the causal metadata), with two defaults of its own:
 `deduplicationId` defaults to the envelope `id`, so re-publishing the same envelope is de-duplicated
-where the broker supports it; and `orderingKey` comes from the caller, else from an optional
+where the broker supports it (do not pass a user's input as `deduplicationId` unchanged); and
+`orderingKey` comes from the caller, else from an optional
 `orderingKey: (envelope) => string | undefined` selector on the definition, else none. The selector
 runs only when the caller supplied no key; if it throws or returns a value the rules refuse, the
 publish rejects.

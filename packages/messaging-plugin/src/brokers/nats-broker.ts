@@ -456,7 +456,7 @@ export class NatsBroker implements MessageBrokerAdapter {
    *
    * @param client - The connection and bound JetStream operations of this attempt
    * @param refuseStopped - Throws when the broker was disconnected since
-   * @throws {JetStreamUnavailableError} When the server has no JetStream
+   * @throws {JetStreamUnavailableError} When the server has no JetStream, or does not allow its use
    * @throws {JetStreamStreamError} When the stream is absent without
    *   {@linkcode NatsOptions.streamSubjects}, or the platform refuses it
    */
@@ -1650,13 +1650,19 @@ export class NatsBroker implements MessageBrokerAdapter {
   }
 }
 
-function toHeaderRecord(headers: unknown): Readonly<Record<string, string>> {
+/** Copies delivered headers, with the first value of each name. */
+export function toHeaderRecord(headers: unknown): Readonly<Record<string, string>> {
   if (!headers || typeof headers !== 'object') return {};
-  const candidate = headers as { keys?: unknown; get?: unknown };
+  const candidate = headers as Partial<INatsHeaders & Iterable<[string, unknown]>>;
   if (typeof candidate.keys !== 'function' || typeof candidate.get !== 'function') return {};
   const entries: [string, string][] = [];
-  for (const key of candidate.keys() as Iterable<string>) {
-    const value = (candidate.get as (name: string) => unknown)(key);
+  // The client's `get` searches all names, so its own entries are read when it offers them.
+  const pairs =
+    typeof candidate[Symbol.iterator] === 'function'
+      ? (candidate as Iterable<[string, unknown]>)
+      : Array.from(candidate.keys(), (key): [string, unknown] => [key, candidate.get!(key)]);
+  for (const [key, values] of pairs) {
+    const value: unknown = Array.isArray(values) ? values[0] : values;
     if (typeof value === 'string') entries.push([key, value]);
   }
   // `Object.fromEntries`, never assignment: Node and Bun keep the

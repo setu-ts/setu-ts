@@ -6,6 +6,7 @@
  * @module
  */
 import { withHttpStatusHint } from '@setu-ts/common';
+import { findErrorInChain } from './brokers/find-error-in-chain.ts';
 
 /** A required RabbitMQ route returned the publication without accepting it. @since 0.14.1 */
 export class UnroutableMessageError extends Error {
@@ -372,7 +373,8 @@ export class IntegrationEventRejectedError extends Error {
  * {@linkcode cause}.
  *
  * Remedies: start the server with the `-js` flag, or enable `jetstream` in
- * its configuration file.
+ * its configuration file. When the server refuses the request for a missing
+ * permission, the message says that instead.
  *
  * @since 0.5.0
  */
@@ -383,10 +385,14 @@ export class JetStreamUnavailableError extends Error {
    * @param cause - The platform error the probe rejected with
    */
   constructor(cause: unknown) {
+    const refused = findErrorInChain(cause, ({ name }) => name === 'PermissionViolationError');
     super(
-      'The NATS server has no JetStream enabled, which the nats broker ' +
-        'requires. Start the server with the `-js` flag (or set `jetstream` ' +
-        'in its configuration).',
+      refused
+        ? 'The NATS server does not allow this user to use JetStream. Give the user ' +
+            'permission to publish to `$JS.API.>` and to subscribe to `_INBOX.>`.'
+        : 'The NATS server has no JetStream enabled, which the nats broker ' +
+            'requires. Start the server with the `-js` flag (or set `jetstream` ' +
+            'in its configuration).',
       { cause },
     );
     this.name = 'JetStreamUnavailableError';

@@ -812,6 +812,8 @@ All notable changes to this project are documented here. The format follows
   `500` when its reply inbox does not open in time. The request was not sent.
 - **messaging-plugin** (PR pending) — A NATS message with very large headers is dead-lettered with
   fewer headers.
+- **messaging-plugin** (PR pending) — An unreadable NATS `url` and a missing JetStream permission
+  each get an error that names the problem.
 - **messaging-plugin** (#671) — A stop ends a Redis Streams reply inbox at once and deletes its
   stream, whatever `blockSizeMs` is.
 - **messaging-plugin** (#671) — On NATS, Pub/Sub and Kafka a reply inbox has a limited time to open,

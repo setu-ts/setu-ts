@@ -16,6 +16,16 @@ export function validateClient(client: unknown): client is INatsConnection {
   );
 }
 
+/** Replaces the runtime's error for an unreadable address, which holds the whole address. */
+function refuseUnreadableUrl(error: unknown): never {
+  if (error instanceof TypeError && error.message.startsWith('Invalid URL')) {
+    throw new TypeError(
+      'NatsBroker: url is not a valid server address. Use a host and a port, such as nats://localhost:4222.',
+    );
+  }
+  throw error;
+}
+
 /** Resolves a core connection and the JetStream operations that use it. */
 export async function resolveClient(
   url: string,
@@ -59,7 +69,7 @@ export async function resolveClient(
   const connection =
     transport === undefined
       ? injectedClient!
-      : await transport.connect({ servers: url, ...reconnect });
+      : await transport.connect({ servers: url, ...reconnect }).catch(refuseUnreadableUrl);
   // Injected connections expose a structural subset of the driver's public type.
   const core = connection as Parameters<typeof js.jetstream>[0];
   return {

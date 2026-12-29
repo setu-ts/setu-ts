@@ -9574,7 +9574,7 @@ verdict this broker reaches on its own, so that one arm has no `cause`:
 
 | Error                       | Thrown when                                                                                                                                                      |
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `JetStreamUnavailableError` | `connect()` finds no JetStream on the server — start it with the `-js` flag. The client error is the `cause`.                                                    |
+| `JetStreamUnavailableError` | `connect()` finds no JetStream on the server — start it with the `-js` flag — or the server does not allow this user to use it. The client error is the `cause`. |
 | `JetStreamStreamError`      | The stream is absent and `streamSubjects` was not supplied (the message names both remedies), or the server refused the stream read/create (`cause` carries it). |
 
 Three more name failures the real brokers impose and a permissive fake accepts (M101b). Each is

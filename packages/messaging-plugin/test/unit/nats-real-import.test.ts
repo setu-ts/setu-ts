@@ -1,6 +1,7 @@
 /** Checks the installed NATS transport's header factory without a server. */
 import type { NatsConnection } from '@nats-io/transport-node';
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import { toHeaderRecord } from '../../src/brokers/nats-broker.ts';
 import type { INatsConnection } from '../../src/interfaces/index.ts';
 
 describe('installed NATS transport', () => {
@@ -18,14 +19,7 @@ describe('installed NATS transport', () => {
     const headers = nats.headers();
     headers.set('traceparent', '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01');
 
-    // The read path: exactly what the broker's toHeaderRecord does.
-    const record: Record<string, string> = {};
-    for (const key of headers.keys()) {
-      const value = headers.get(key);
-      if (typeof value === 'string') record[key] = value;
-    }
-
-    expect(record).toEqual({
+    expect(toHeaderRecord(headers)).toEqual({
       traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
     });
 
@@ -34,5 +28,27 @@ describe('installed NATS transport', () => {
     const asPlain = headers as unknown as Record<string, unknown>;
     expect(asPlain.traceparent).toBeUndefined();
     expect(Object.keys(asPlain)).not.toContain('traceparent');
+  });
+
+  it('reads the headers once, not once for each name', async () => {
+    const { headers: create } = await import('@nats-io/transport-node');
+    const headers = create();
+    for (const name of ['a', 'b', '__proto__']) headers.append(name, `${name} 1`);
+    headers.append('a', 'a 2');
+    headers.append('empty', '');
+    const get = vi.spyOn(headers, 'get');
+    expect(Object.entries(toHeaderRecord(headers))).toEqual([
+      ['a', 'a 1'],
+      ['b', 'b 1'],
+      ['__proto__', '__proto__ 1'],
+      ['empty', ''],
+    ]);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('reads headers that offer only names and values', () => {
+    const values = new Map([['a', 'a 1']]);
+    const headers = { keys: () => values.keys(), get: (name: string) => values.get(name) };
+    expect(toHeaderRecord(headers)).toEqual({ a: 'a 1' });
   });
 });

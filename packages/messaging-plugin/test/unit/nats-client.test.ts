@@ -1,4 +1,5 @@
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import { inspect } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NatsBroker } from '../../src/brokers/nats-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
@@ -23,6 +24,26 @@ it('loads JetStream before opening a transport connection', async () => {
   expect(error).toMatchObject({ dependency: '@nats-io/jetstream', cause: { cause } });
   expect(String(error)).toContain('@setu-ts/messaging-plugin');
   expect(connect).not.toHaveBeenCalled();
+});
+
+it.each([
+  Object.assign(new TypeError('Invalid URL'), { input: 'http://user:made-up@bad host' }),
+  new TypeError("Invalid URL: 'http://user:made-up@bad host'"),
+])('names an unreadable url without repeating it (%#)', async (thrown) => {
+  vi.doMock('@nats-io/transport-node', () => ({ connect: () => Promise.reject(thrown) }));
+  const url = 'nats://user:made-up@bad host';
+  const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer(), { url });
+  const error = await broker.connect().catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(TypeError);
+  expect(String(error)).toContain('NatsBroker: url is not a valid server address');
+  expect(inspect(error, { depth: 9, showHidden: true })).not.toContain('made-up');
+});
+
+it('keeps any other error of the client', async () => {
+  const thrown = new TypeError('something else');
+  vi.doMock('@nats-io/transport-node', () => ({ connect: () => Promise.reject(thrown) }));
+  const broker = new NatsBroker(createFakeRuntime(), new JsonSerializer());
+  await expect(broker.connect()).rejects.toBe(thrown);
 });
 
 it('loads only JetStream for an injected connection', async () => {

@@ -1245,7 +1245,10 @@ export interface NatsOptions {
    */
   reconnect?: { maxAttempts?: number; waitMs?: number };
 
-  /** NATS connection URL(s). */
+  /**
+   * Address of the NATS server. A user name, password or token in it is not
+   * used: open such a connection yourself and pass it as `client`.
+   */
   url?: string;
   /** Injected NATS connection. */
   client?: INatsConnection;
