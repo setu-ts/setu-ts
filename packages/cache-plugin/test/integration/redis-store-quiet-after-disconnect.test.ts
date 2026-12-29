@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ConnectionErrorReporter } from '@setu-ts/common';
 import { RedisStore } from '../../src/stores/redis-store.ts';
+import { holdDnsLookups } from '../../../common/test/fixtures/held-dns-lookup.ts';
 
 /** A host that never resolves, so every connection attempt fails. */
 const UNREACHABLE = 'redis://no-such-host.invalid:6379';
@@ -33,13 +34,12 @@ async function turns(count: number): Promise<void> {
   }
 }
 
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 describe('a Redis client RedisStore built, after disconnect()', () => {
   it('reports a later connection error instead of printing it', async () => {
     // Loaded before the test, so the store builds its client within the first
     // few turns below.
     await import('ioredis');
+    const lookups = holdDnsLookups();
     const { reporter, errors } = recordingReporter();
     const printed: unknown[][] = [];
     const originalError = console.error;
@@ -51,11 +51,16 @@ describe('a Redis client RedisStore built, after disconnect()', () => {
     try {
       void store.connect().catch(() => undefined);
       await turns(5);
+      expect(lookups.waiting).toBe(1);
       await store.disconnect();
-      await wait(300);
+      expect(errors).toEqual([]);
+      // The attempt fails only now, after the disconnect.
+      lookups.fail();
+      await turns(5);
       expect(printed).toEqual([]);
       expect(errors.length).toBeGreaterThan(0);
     } finally {
+      lookups.restore();
       console.error = originalError;
       await store.disconnect().catch(() => undefined);
     }
@@ -64,17 +69,26 @@ describe('a Redis client RedisStore built, after disconnect()', () => {
   it('leaves a given client with none of our listeners', async () => {
     await import('ioredis');
     const { Redis } = await import('ioredis');
+    const lookups = holdDnsLookups();
     const client = new Redis(UNREACHABLE, { lazyConnect: true, maxRetriesPerRequest: 1 });
+    // The client's owner listens too, so ioredis prints nothing once our watch is off.
+    client.on('error', () => undefined);
     const store = new RedisStore('cache:', { client: client as never });
     void store.connect().catch(() => undefined);
     await turns(5);
-    // ioredis keeps a listener of its own after a failed connect, so only the
-    // change across disconnect() is ours: the watch carried two.
-    const during = client.listenerCount('error') + client.listenerCount('ready');
-    expect(during).toBeGreaterThanOrEqual(2);
-    await store.disconnect();
-    const after = client.listenerCount('error') + client.listenerCount('ready');
-    expect(after).toBe(during - 2);
-    client.disconnect();
+    try {
+      // The attempt is still open, so the watch is on. ioredis has listeners of its
+      // own, so only the change across disconnect() is ours: the watch carried two.
+      const during = client.listenerCount('error') + client.listenerCount('ready');
+      expect(during).toBeGreaterThanOrEqual(2);
+      await store.disconnect();
+      const after = client.listenerCount('error') + client.listenerCount('ready');
+      expect(after).toBe(during - 2);
+    } finally {
+      client.disconnect();
+      lookups.fail();
+      await turns(5);
+      lookups.restore();
+    }
   });
 });
