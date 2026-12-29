@@ -320,7 +320,8 @@ export function registerLegacy(router: IRouterApi): void {
 ```
 
 Call `registerLegacy(app.router)` before `app.start()`. Setu-TS middleware runs first, and the
-server's body limit applies. Test it with `app.fetch()`, because `app.inject()` cannot read a
+server's body limit applies. Turn CORS on in only one place, Hono or `HttpSecurityPlugin`: with
+both, browsers refuse the response. Test it with `app.fetch()`, because `app.inject()` cannot read a
 streamed response.
 
 ## Lifecycle Hooks
