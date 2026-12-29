@@ -405,7 +405,8 @@ export class NatsBroker implements MessageBrokerAdapter {
    *
    * @returns Resolves when connected
    * @throws {JetStreamUnavailableError} When the server has no JetStream
-   *   enabled (start it with the `-js` flag), or does not allow this user to use it
+   *   enabled (start it with the `-js` flag), does not allow this user to use it, or gives no
+   *   usable answer
    * @throws {JetStreamStreamError} When the stream is absent and
    *   {@linkcode NatsOptions.streamSubjects} was not supplied, or when the
    *   platform refuses the stream read/create
@@ -456,7 +457,8 @@ export class NatsBroker implements MessageBrokerAdapter {
    *
    * @param client - The connection and bound JetStream operations of this attempt
    * @param refuseStopped - Throws when the broker was disconnected since
-   * @throws {JetStreamUnavailableError} When the server has no JetStream, or does not allow its use
+   * @throws {JetStreamUnavailableError} When the server has no JetStream, does not allow its use, or
+   *   gives no usable answer
    * @throws {JetStreamStreamError} When the stream is absent without
    *   {@linkcode NatsOptions.streamSubjects}, or the platform refuses it
    */

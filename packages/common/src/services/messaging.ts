@@ -479,7 +479,11 @@ export interface SubscribeOptions {
    * @since 0.14.0
    */
   readonly fanOut?: true;
-  /** Consumer group / queue name for load-balanced delivery. */
+  /**
+   * Consumer group name. Subscriptions with the same name share the messages of the topic.
+   * On RabbitMQ it also makes the queue durable: a subscription without a name loses messages
+   * that fail or arrive while it is not running.
+   */
   readonly queue?: string;
 }
 

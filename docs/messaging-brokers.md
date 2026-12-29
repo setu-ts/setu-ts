@@ -447,8 +447,9 @@ The NATS broker **requires a JetStream-enabled server**. Start it with the `-js`
 not put a user name, password or token in `url`: the client does not sign in with them. Open such a
 connection yourself and pass it as `client`. `connect()` reports startup failures with these errors:
 
-- `JetStreamUnavailableError` — the server has no JetStream, or does not allow this user to use it
-  (the message says which); the client error is carried as the error's `cause`.
+- `JetStreamUnavailableError` — the server has no JetStream, does not allow this user to use it, or
+  gives no usable answer (the message says which); the client error is carried as the error's
+  `cause`.
 - `JetStreamStreamError` — the configured `streamName` does not exist on the server and no
   `streamSubjects` was supplied (the message names both remedies: create the stream out of band, or
   supply `streamSubjects`), or the server refused the stream read/create (the platform error is

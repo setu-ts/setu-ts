@@ -9631,10 +9631,10 @@ Two more error classes are exported for the NATS broker's startup prerequisites.
 platform error as `cause` **when there is one** — the absent-stream refusal below is a configuration
 verdict this broker reaches on its own, so that one arm has no `cause`:
 
-| Error                       | Thrown when                                                                                                                                                      |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `JetStreamUnavailableError` | `connect()` finds no JetStream on the server — start it with the `-js` flag — or the server does not allow this user to use it. The client error is the `cause`. |
-| `JetStreamStreamError`      | The stream is absent and `streamSubjects` was not supplied (the message names both remedies), or the server refused the stream read/create (`cause` carries it). |
+| Error                       | Thrown when                                                                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `JetStreamUnavailableError` | `connect()` finds no JetStream on the server — start it with the `-js` flag — or the server does not allow this user to use it, or gives no usable answer. The client error is the `cause`. |
+| `JetStreamStreamError`      | The stream is absent and `streamSubjects` was not supplied (the message names both remedies), or the server refused the stream read/create (`cause` carries it).                            |
 
 Three more name failures the real brokers impose and a permissive fake accepts. Each is thrown by
 `subscribe()`, so a declared subscription rejects `start()` with it:

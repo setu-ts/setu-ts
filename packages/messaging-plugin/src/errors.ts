@@ -366,15 +366,13 @@ export class IntegrationEventRejectedError extends Error {
 }
 
 /**
- * Thrown by {@linkcode NatsBroker.connect} when the NATS server rejects the
- * JetStream manager probe — the server does not have JetStream enabled, which
- * the NATS broker requires, or does not allow this user to use it. The platform's own error (typically
- * `JetStreamNotEnabled` or a request error with a `NoResponders` cause) is carried as
+ * Thrown by {@linkcode NatsBroker.connect} when its JetStream check fails: the server has no
+ * JetStream, does not allow this user to use it, or gave no usable answer, for example because the
+ * connection is reconnecting or draining. The message says which. The client's own error is the
  * {@linkcode cause}.
  *
  * Remedies: start the server with the `-js` flag, or enable `jetstream` in
- * its configuration file. When the server refuses the request for a missing
- * permission, the message says that instead.
+ * its configuration file; allow the user to use JetStream; or pass a connection that is open.
  *
  * @since 0.5.0
  */
@@ -385,14 +383,17 @@ export class JetStreamUnavailableError extends Error {
    * @param cause - The platform error the probe rejected with
    */
   constructor(cause: unknown) {
-    const refused = findErrorInChain(cause, ({ name }) => name === 'PermissionViolationError');
+    const has = (wanted: string): boolean => findErrorInChain(cause, ({ name }) => name === wanted);
     super(
-      refused
-        ? 'The NATS server does not allow this user to use JetStream. Allow the user to ' +
+      has('PermissionViolationError')
+        ? 'The NATS server does not allow this user to use JetStream. To connect, allow the user to ' +
             'publish to `$JS.API.>` and to subscribe to its reply inbox (`_INBOX.>` by default).'
-        : 'The NATS server has no JetStream enabled, which the nats broker ' +
+        : has('JetStreamNotEnabled')
+          ? 'The NATS server has no JetStream enabled, which the nats broker ' +
             'requires. Start the server with the `-js` flag (or set `jetstream` ' +
-            'in its configuration).',
+            'in its configuration).'
+          : 'The JetStream check got no usable answer from the NATS server. The connection may be ' +
+            'reconnecting, draining or closed; the cause says what the client reported.',
       { cause },
     );
     this.name = 'JetStreamUnavailableError';

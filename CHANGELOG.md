@@ -768,6 +768,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **messaging-plugin** (PR pending) — `JetStreamUnavailableError` no longer blames a missing
+  JetStream when the NATS connection is reconnecting, draining or closed
 - **auth-plugin** (PR pending) — `verify()` rejects a token that is not text as malformed, and
   `decode()` returns `null` for it.
 - **resilience-plugin, sdk** (PR pending) — While a half-open trial runs, other calls are refused
