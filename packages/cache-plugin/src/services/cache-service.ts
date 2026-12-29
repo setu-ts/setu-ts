@@ -10,11 +10,15 @@ import {
   type CacheObservationCollector,
   observeCacheCall,
 } from '../diagnostics/cache-observations.ts';
-import { CacheClosedError, RecursiveCacheLoadError } from '../errors.ts';
+import {
+  CacheClosedError,
+  CacheStoreUnavailableError,
+  RecursiveCacheLoadError,
+} from '../errors.ts';
 import type { CacheStore } from '../stores/cache-store.ts';
 import { checks, requiredText } from '../utils/option-checks.ts';
 import { classifyTtl } from '../utils/ttl.ts';
-import type { LoadFrame, LoadWaiting, WriteTicket } from './load-registry.ts';
+import type { FirstRead, LoadFrame, LoadWaiting, WriteTicket } from './load-registry.ts';
 import {
   endTickets,
   insideLoadOf,
@@ -27,7 +31,7 @@ import {
 import { SettledWorkQueue } from './settled-work.ts';
 import type { StaleEnvelope } from './stale-envelope.ts';
 import { freshValue, isStaleEnvelope, plainStoredForm } from './stale-envelope.ts';
-import { WriteAttempts, warnSafely } from './write-attempts.ts';
+import { UNAVAILABLE, WriteAttempts, warnSafely } from './write-attempts.ts';
 
 /** How long a caller waits for another caller's load when nothing is configured, in ms. */
 export const DEFAULT_JOIN_TIMEOUT_MS = 5_000;
@@ -54,8 +58,10 @@ export interface CacheSwrRuntime {
   uuid: () => string;
   /** Keeps background work alive for the current invocation, when the platform has one. */
   waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
-  /** Reports a failure nobody else sees: a background refresh, or a write after a load. */
+  /** Reports cache read outages and background refresh or write failures. */
   warn?: ((message: string, meta: Record<string, unknown>) => void) | undefined;
+  /** Whether a load proceeds when the cache read cannot reach its store. @since 0.15.0 */
+  whenUnavailable?: 'load' | 'refuse' | undefined;
   /**
    * `ITransactionScope.onSettled` of the configured scope, resolved at call time. Returns `false`
    * when no transaction is open or no scope is registered; the work then runs at once.
@@ -137,6 +143,11 @@ export interface CacheServiceInternals {
   readonly prefix: string;
   /** How long and by which means a caller waits for another. */
   readonly waiting: LoadWaiting;
+  /** Reads for a response lookup under the service's outage policy. */
+  readonly read: <T>(
+    work: () => Promise<T>,
+    afterHandler?: true,
+  ) => Promise<T | typeof UNAVAILABLE>;
   /** Writes under a key the public `set` refuses. */
   readonly write: (key: string, value: unknown, ttlSeconds: number) => Promise<void>;
   /** Runs a write whose failure must not reach the caller; `true` when it succeeded. */
@@ -200,6 +211,7 @@ export class CacheService implements ICacheService {
   readonly #pendingSets = new WeakMap<object, Map<string, PendingSet>>();
   /** Writes nobody waits for. */
   readonly #writes = new WriteAttempts();
+  readonly #reads = new WriteAttempts();
   /**
    * The M98i collector, set only by the owning CachePlugin through
    * {@linkcode attachCacheCollector}. `undefined` means unobserved.
@@ -214,6 +226,7 @@ export class CacheService implements ICacheService {
       backend: service.#backend,
       prefix: service.#prefix,
       waiting: service.#waiting,
+      read: (work, afterHandler) => service.#readForLoad(work, afterHandler),
       write: (key, value, ttlSeconds) =>
         service.#writeStored(`${service.#prefix}${key}`, value, ttlSeconds),
       attempt: (work) => service.#attempt('set', work),
@@ -289,7 +302,9 @@ export class CacheService implements ICacheService {
     const prefixed = `${this.#prefix}${key}`;
     const pending = this.#pendingSet(prefixed);
     if (pending !== undefined) return JSON.parse(pending.json) as T;
-    return freshValue(await this.#readStored(prefixed), this.#runtime?.now) as T | null;
+    const value = await this.#readStored(prefixed);
+    this.#reads.succeeded();
+    return freshValue(value, this.#runtime?.now) as T | null;
   }
 
   /**
@@ -360,7 +375,8 @@ export class CacheService implements ICacheService {
    * callers of this store and key.
    *
    * - A caller waits at most `joinTimeoutMs` for another caller's load; then one of the waiting
-   *   callers starts its own, and the first load no longer writes.
+   *   callers starts its own, and the first load no longer writes. When the first load still has no
+   *   answer from the store, the new one runs the loader without the store.
    * - A failed load rejects every caller that waited for it with the same error, and the next call
    *   loads again. When the first caller was cancelled, one of the others loads for all; when that
    *   one was cancelled too, each of the rest loads for itself. A loader tells of it with an
@@ -369,6 +385,8 @@ export class CacheService implements ICacheService {
    * - A waiting caller gets a copy of the value, as a later hit would.
    * - A loader that resolves `undefined`: the caller gets `undefined` and nothing is stored.
    * - When only storing the value fails, the value is returned and one warning is logged.
+   * - If the store is unavailable during a read, the loader still runs and its result is returned
+   *   without writing to the cache. Set `whenUnavailable: 'refuse'` to propagate the read error.
    *
    * With `staleSeconds` an entry past its TTL is served for that much longer, while ONE background
    * refresh loads the new value (kept alive by the runtime's `waitUntil` where it has one). After a
@@ -404,29 +422,33 @@ export class CacheService implements ICacheService {
     const prefixed = `${this.#prefix}${key}`;
     const request: LoadRequest<T> = { prefixed, key, factory, lifetime };
     const recursive = insideLoadOf(this.#backend, prefixed, this.#waiting.context);
+    let unavailable = false;
 
     if (this.#runtime?.isOpen?.() === true) {
       const pending = this.#pendingSet(prefixed);
       const known: unknown =
         pending === undefined ? await this.#lookUp(request) : JSON.parse(pending.json);
-      if (known !== null) return known as T;
+      unavailable = known === UNAVAILABLE;
+      if (!unavailable && known !== null) return known as T;
       if (recursive) throw new RecursiveCacheLoadError();
-      const loading = this.#loadInTransaction(request);
+      const loading = this.#loadInTransaction(request, unavailable);
       if (loading !== undefined) return await loading;
       // The transaction ended between the two calls: load as outside one.
     } else if (lifetime.stale !== undefined) {
       // A stale hit must not wait for a load that is running.
       const known = await this.#lookUp(request);
-      if (known !== null) return known as T;
+      unavailable = known === UNAVAILABLE;
+      if (!unavailable && known !== null) return known as T;
     }
 
-    const load = async (ticket: WriteTicket): Promise<T> => {
+    const load = async (ticket: WriteTicket, read?: FirstRead): Promise<T> => {
       // Read inside the load: one that ended just before it has stored its value.
-      const known = await this.#lookUp(request);
-      if (known !== null) return known as T;
+      const known = unavailable || read?.skip === true ? UNAVAILABLE : await this.#lookUp(request);
+      if (known !== UNAVAILABLE) read?.answered();
+      if (known !== null && known !== UNAVAILABLE) return known as T;
       if (recursive) throw new RecursiveCacheLoadError();
       const value = await factory();
-      if (value !== undefined && ticket.current) {
+      if (known !== UNAVAILABLE && value !== undefined && ticket.current) {
         await this.#attempt('set', () => this.#storeLoaded(prefixed, value, lifetime));
       }
       return value;
@@ -434,10 +456,18 @@ export class CacheService implements ICacheService {
     // A caller that was cancelled must not fail the others. They follow one more shared load; were
     // they to go on like that, a loader that aborts by itself would make them queue up.
     for (let followed = 0; followed < 2; followed++) {
-      const outcome = await shareLoad(this.#backend, prefixed, load, this.#waiting, laterHits);
+      const outcome = await shareLoad(
+        this.#backend,
+        prefixed,
+        load,
+        this.#waiting,
+        laterHits,
+        this.#runtime?.whenUnavailable !== 'refuse',
+      );
       if (outcome.ok === 'recursive') throw new RecursiveCacheLoadError();
       if (outcome.ok) return outcome.value;
       if (!outcome.joined || !isCancellation(outcome.error)) throw outcome.error;
+      unavailable ||= outcome.unavailable === true;
     }
     const ticket = takeTicket(this.#backend, prefixed);
     try {
@@ -464,7 +494,7 @@ export class CacheService implements ICacheService {
   }
 
   /**
-   * Reports whether {@linkcode get} would find an entry.
+   * Reports whether a fresh entry exists, including one whose stored value is `null`.
    *
    * @param key - Cache key without the service prefix
    * @returns `true` when present and fresh; also for a stored `null`
@@ -612,7 +642,8 @@ export class CacheService implements ICacheService {
    * and then a refresh starts behind it. A plain entry is fresh until its own TTL ends.
    */
   async #lookUp<T>(request: LoadRequest<T>): Promise<unknown> {
-    const stored = await this.#readStored(request.prefixed);
+    const stored = await this.#readForLoad(() => this.#readStored(request.prefixed));
+    if (stored === UNAVAILABLE) return stored;
     const { stale } = request.lifetime;
     const fresh = freshValue(stored, this.#runtime?.now);
     if (fresh !== null || stale === undefined || !isStaleEnvelope(stored)) return fresh;
@@ -655,7 +686,7 @@ export class CacheService implements ICacheService {
    *
    * @returns The value, or `undefined` when no transaction is open any more
    */
-  #loadInTransaction<T>(request: LoadRequest<T>): Promise<T> | undefined {
+  #loadInTransaction<T>(request: LoadRequest<T>, unavailable: boolean): Promise<T> | undefined {
     const { prefixed, factory, lifetime } = request;
     const line = this.#workLine();
     let committed: boolean | undefined;
@@ -682,7 +713,7 @@ export class CacheService implements ICacheService {
     const ticket: WriteTicket = takeTicket(this.#backend, prefixed);
     return runInsideLoad(this.#backend, prefixed, this.#waiting.context, factory).then(
       (value) => {
-        loaded = value === undefined ? 'nothing' : { value };
+        loaded = unavailable || value === undefined ? 'nothing' : { value };
         decide();
         return value;
       },
@@ -752,6 +783,12 @@ export class CacheService implements ICacheService {
   /** Reads the stored form of an entry. */
   #readStored(prefixed: string): Promise<unknown> {
     return this.#observed('get', () => this.#backend.get<unknown>(prefixed));
+  }
+
+  /** Runs only the cache read under the outage policy. */
+  #readForLoad<T>(work: () => Promise<T>, afterHandler?: true): Promise<T | typeof UNAVAILABLE> {
+    const policy = afterHandler === true ? 'load' : this.#runtime?.whenUnavailable;
+    return this.#reads.read(work, this.#runtime?.warn, policy);
   }
 
   /** Writes the stored form of an entry. */
@@ -832,6 +869,7 @@ function laterHits<T>(value: T): () => T {
 function isCancellation(error: unknown): boolean {
   let current = error;
   for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+    if (current instanceof CacheStoreUnavailableError) return false;
     if (current.name === 'AbortError') return true;
     current = current.cause;
   }

@@ -595,6 +595,9 @@ instance `DecoratorPlugin` never built or bound the call REJECTS with `Decorated
 before the method body runs, so a decorated method never silently runs without its transaction or
 its cache read-through.
 
+`@Cacheable` runs the method without storing its result if the cache read cannot reach its store.
+Set `whenUnavailable: 'refuse'` on the cache plugin to propagate the read error.
+
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';

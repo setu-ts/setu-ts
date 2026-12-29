@@ -39,6 +39,7 @@ import {
   requestCredential,
   responseCacheRules,
   servableTo,
+  varyNames,
 } from '@setu-ts/common/response-cache';
 import type { CachedResponsePayload, CacheMiddlewareOptions } from '../interfaces/index.ts';
 import type { FollowedTransaction } from '../services/cache-service.ts';
@@ -103,6 +104,9 @@ interface Shareable {
  *
  * Register it after the middleware that sets the tenant and the locale, and after the guards of a
  * protected route: a HIT is answered without anything behind it.
+ * When a cache read cannot reach its store, the handler answers with `X-Cache: MISS` and the
+ * response is not stored. Set `whenUnavailable: 'refuse'` on the cache plugin to propagate the
+ * read error.
  *
  * @param options - Optional middleware configuration
  * @returns The middleware function
@@ -183,8 +187,8 @@ export function missingStoreTokens(
 /** Finds an answer for a request, or runs its handler and gives `undefined`. */
 async function answerFromCache(
   exchange: Exchange,
-): Promise<{ response: StoredResponse; status: 'HIT' | 'COALESCED' } | undefined> {
-  const { ctx, settings, responses, key } = exchange;
+): Promise<{ response: StoredResponse; status: 'HIT' | 'COALESCED' | 'MISS' } | undefined> {
+  const { ctx, settings, responses, key, transaction } = exchange;
   const { headers } = ctx.request;
   const credential = credentialOf(ctx, settings);
   const found = await responses.lookUp(key, headers);
@@ -196,10 +200,15 @@ async function answerFromCache(
   }
 
   let { variants, at } = found;
+  if (found.unavailable === true && transaction !== undefined && transaction.committed !== true) {
+    at = undefined;
+  }
   // Only requests that carry nothing personal share a run, and only with an equal one.
   while (credential === 'none' && at !== undefined) {
     const known = variants;
-    const outcome = await responses.share(at, (ticket) => runHandler(exchange, known, ticket));
+    const outcome = await responses.share(at, (ticket) =>
+      runHandler(exchange, known, found.unavailable, ticket),
+    );
     // The handler's own request came back to the same route.
     if (outcome.ok === 'recursive') break;
     if (!outcome.joined) {
@@ -209,6 +218,10 @@ async function answerFromCache(
     // Another request's failure, or a response that is not for everyone, is never passed on.
     if (!outcome.ok || outcome.value === undefined) break;
     const { response, placed } = outcome.value;
+    if (found.unavailable === true) {
+      if (placed.variants !== undefined || varyNames(response.payload.vary).length !== 0) break;
+      return { response, status: 'MISS' };
+    }
     if (placed.variants === undefined) return { response, status: 'COALESCED' };
     const mine = await responses.variantAt(key, placed.variants, headers);
     if (mine === placed.at) return { response, status: 'COALESCED' };
@@ -216,7 +229,7 @@ async function answerFromCache(
     variants = placed.variants;
     at = mine;
   }
-  await runHandler(exchange, variants);
+  await runHandler(exchange, variants, found.unavailable);
   return undefined;
 }
 
@@ -225,12 +238,14 @@ async function answerFromCache(
  *
  * @param exchange - The request
  * @param known - The names in force at the lookup
+ * @param unavailable - Whether a lookup read failed because the store was unavailable
  * @param shared - The ticket of a run other requests wait for
  * @returns The response, when others may be answered with it
  */
 async function runHandler(
   exchange: Exchange,
   known: Variants | undefined,
+  unavailable: boolean | undefined,
   shared?: WriteTicket,
 ): Promise<Shareable | undefined> {
   const { ctx, next, settings, responses, transaction, key, before, scope } = exchange;
@@ -282,6 +297,7 @@ async function runHandler(
       headers: ctx.request.headers,
       tickets: shared === undefined ? [own] : [own, shared],
       transaction,
+      ...(unavailable === true ? { unavailable } : {}),
     });
     return placed && { response: { payload, body: snapshot.body }, placed };
   });
@@ -291,13 +307,14 @@ async function runHandler(
 function replay(
   { ctx, responses }: Exchange,
   { payload, body }: StoredResponse,
-  status: 'HIT' | 'COALESCED',
+  status: 'HIT' | 'COALESCED' | 'MISS',
 ): void {
   const { response, request } = ctx;
   const headers = mergeStoredHeaders(response.snapshot().headers, payload.headers);
   const etag = headers.find(([name]) => name === 'etag')?.[1];
   const wanted = request.headers.get('if-none-match');
   const unchanged =
+    status !== 'MISS' &&
     payload.status < 300 &&
     etag !== undefined &&
     wanted !== null &&
@@ -311,7 +328,8 @@ function replay(
   for (const [name, value] of headers) {
     if (!unchanged || NOT_MODIFIED_HEADERS.has(name)) response.header(name, value);
   }
-  response.header('Age', String(ageSeconds(payload.storedAt, responses.now(), payload.age)));
+  if (status !== 'MISS')
+    response.header('Age', String(ageSeconds(payload.storedAt, responses.now(), payload.age)));
   response.header('X-Cache', status);
 }
 

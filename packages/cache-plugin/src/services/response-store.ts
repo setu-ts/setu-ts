@@ -20,7 +20,7 @@ import { cacheServiceInternals, DEFAULT_JOIN_TIMEOUT_MS } from './cache-service.
 import type { LoadOutcome, LoadWaiting, WriteTicket } from './load-registry.ts';
 import { releaseTicket, shareLoad, takeTicket } from './load-registry.ts';
 import type { Warn } from './write-attempts.ts';
-import { WriteAttempts } from './write-attempts.ts';
+import { UNAVAILABLE, WriteAttempts } from './write-attempts.ts';
 
 /** The most `Vary` names a response may be stored under. */
 const MAX_VARY_NAMES = 10;
@@ -42,6 +42,8 @@ export interface Lookup {
   readonly variants: Variants | undefined;
   /** The key that belongs to this request; `undefined` when it cannot be stored. */
   readonly at: string | undefined;
+  /** Whether a cache read could not reach the store. */
+  readonly unavailable?: boolean;
 }
 
 /** A response to store. */
@@ -62,6 +64,8 @@ export interface Placement {
   readonly tickets: readonly WriteTicket[];
   /** The transaction the request came in; see {@linkcode followTransaction}. */
   readonly transaction: FollowedTransaction | undefined;
+  /** Skip the placement read and write after a failed lookup. */
+  readonly unavailable?: boolean;
 }
 
 /** Where a response belongs. */
@@ -74,6 +78,7 @@ export interface Placed {
 
 /** Failure state of stores that are no `CacheService`, which keeps its own. */
 const attemptsByStore = new WeakMap<object, WriteAttempts>();
+const readsByStore = new WeakMap<object, WriteAttempts>();
 
 /**
  * Follows the transaction a request came in, for {@linkcode Placement.transaction}. Called before
@@ -99,6 +104,7 @@ export class ResponseStore {
   readonly #identity: object;
   readonly #prefix: string;
   readonly #waiting: LoadWaiting;
+  readonly #read: CacheServiceInternals['read'];
   readonly #write: (key: string, value: unknown, ttlSeconds: number) => Promise<void>;
   readonly #attempt: (work: () => Promise<unknown>) => Promise<boolean>;
   readonly #afterCommit: CacheServiceInternals['afterCommit'] | undefined;
@@ -119,6 +125,7 @@ export class ResponseStore {
       this.#identity = internals.backend;
       this.#prefix = internals.prefix;
       this.#waiting = internals.waiting;
+      this.#read = internals.read;
       this.#write = internals.write;
       this.#attempt = internals.attempt;
       this.#afterCommit = internals.afterCommit;
@@ -126,6 +133,9 @@ export class ResponseStore {
     }
     const attempts = attemptsByStore.get(store) ?? new WriteAttempts();
     attemptsByStore.set(store, attempts);
+    const reads = readsByStore.get(store) ?? new WriteAttempts();
+    readsByStore.set(store, reads);
+    this.#read = (work) => reads.read(work, loggerOf(ctx));
     this.#identity = store;
     this.#prefix = '';
     this.#waiting = {
@@ -158,13 +168,18 @@ export class ResponseStore {
    * @param headers - The request headers
    */
   async lookUp(key: string, headers: Headers): Promise<Lookup> {
-    const stored = await this.#store.get<unknown>(key);
+    const stored = await this.#read(() => this.#store.get<unknown>(key));
+    if (stored === UNAVAILABLE) {
+      return { response: undefined, variants: undefined, at: key, unavailable: true };
+    }
     const variants = readIndex(stored);
     if (variants === undefined) {
       return { response: readResponse(stored, this.now()), variants, at: key };
     }
     const at = await this.variantAt(key, variants, headers);
-    const variant = at === undefined ? null : await this.#store.get<unknown>(at);
+    const variant = at === undefined ? null : await this.#read(() => this.#store.get<unknown>(at));
+    // Only requests for the same variant may share a run.
+    if (variant === UNAVAILABLE) return { response: undefined, variants, at, unavailable: true };
     return { response: readResponse(variant, this.now()), variants, at };
   }
 
@@ -209,6 +224,11 @@ export class ResponseStore {
     const { transaction } = placement;
     // Also while the commit or the rollback still runs: nobody knows yet how it ends.
     const mayBeUndone = (): boolean => transaction !== undefined && transaction.committed !== true;
+    if (placement.unavailable === true) {
+      return mayBeUndone() || varyNames(placement.payload.vary).length !== 0
+        ? undefined
+        : { variants: undefined, at: placement.key };
+    }
     const isCurrent = placement.tickets.every((ticket) => ticket.current);
     const later = async (ticket: WriteTicket): Promise<void> => {
       const freshSeconds = (placement.payload.expiresAt - this.now()) / 1000;
@@ -226,7 +246,12 @@ export class ResponseStore {
     let placed: Placed | undefined =
       own.length === 0 ? { variants: undefined, at: key } : undefined;
     await this.#attempt(async () => {
-      const index = readIndex(await this.#store.get<unknown>(key));
+      const stored = await this.#read(() => this.#store.get<unknown>(key), true);
+      if (stored === UNAVAILABLE) {
+        if (varyNames(payload.vary).length !== 0) placed = undefined;
+        return;
+      }
+      const index = readIndex(stored);
       const names = [...new Set([...own, ...(index?.names ?? [])])].sort();
       placed = await this.#belongs(key, names, index, headers);
       // Also when it is gone: the key was deleted, maybe by another process.

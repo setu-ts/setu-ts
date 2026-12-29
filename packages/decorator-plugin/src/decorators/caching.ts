@@ -173,6 +173,9 @@ function cacheKeyOf<A extends unknown[]>(
  * (with a stale window they are never stored). An `undefined` result is
  * refused at COMPILE time, because it has no JSON form. In untyped code it is
  * returned without being stored, so the method runs again at the next call.
+ * If the cache store is unavailable during the read, the method still runs and its result is
+ * returned without caching. Set `whenUnavailable: 'refuse'` on the cache plugin to propagate
+ * the read error.
  *
  * @typeParam A - The decorated method's argument tuple, mirrored by `key`
  * @param options - The key function, the TTL and stale window, and the named

@@ -2,8 +2,9 @@
 import { withHttpStatusHint } from '@setu-ts/common';
 
 /**
- * A Redis connection fault, answered as 503 with value-free public detail.
- * The original driver error is retained as cause for operator diagnostics.
+ * A cache store is temporarily unavailable. Redis connection faults retain the driver error as
+ * `cause`. A custom store can throw this class to let read-through calls run without caching.
+ * When propagated, `errorHandler` returns 503.
  * @since 0.10.0
  */
 export class CacheStoreUnavailableError extends Error {

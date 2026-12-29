@@ -1,24 +1,46 @@
 /**
- * Writes whose failure must not reach a caller.
+ * Cache operations whose failures may be handled without failing the caller.
  *
  * @module
  */
+import { CacheStoreUnavailableError } from '../errors.ts';
+
+/** A cache read could not reach the store. */
+export const UNAVAILABLE: unique symbol = Symbol('unavailable cache read');
 
 /** Reports one problem to the application's logger. */
 export type Warn = (message: string, meta: Record<string, unknown>) => void;
 
 /**
- * Runs writes nobody waits for or that a finished answer does not need, and logs one line per
- * outage: after a failure the next line comes only once a write has succeeded in between.
+ * Handles cache failures and logs one warning per outage. Keep a separate instance for reads
+ * and writes so only a successful operation of the same kind ends the outage.
  *
  * @internal
  */
 export class WriteAttempts {
   #failing = false;
 
-  /** Records a write that succeeded, however it was made. */
+  /** Records an operation that succeeded, however it was made. */
   succeeded(): void {
     this.#failing = false;
+  }
+
+  /** Reads from the cache, optionally giving up when the store is unavailable. */
+  async read<T>(
+    work: () => Promise<T>,
+    warn: Warn | undefined,
+    whenUnavailable: 'load' | 'refuse' = 'load',
+  ): Promise<T | typeof UNAVAILABLE> {
+    try {
+      const value = await work();
+      this.succeeded();
+      return value;
+    } catch (error) {
+      if (!(error instanceof CacheStoreUnavailableError)) throw error;
+      this.#failed('get', error, warn, 'Cache read failed; the store is unavailable');
+      if (whenUnavailable === 'refuse') throw error;
+      return UNAVAILABLE;
+    }
   }
 
   /**
@@ -39,16 +61,24 @@ export class WriteAttempts {
       this.succeeded();
       return true;
     } catch (error) {
-      if (!this.#failing) {
-        // Names only: a driver's message may quote the key or the value.
-        warnSafely(warn, 'Cache write failed; the caller was answered without it', {
-          operation,
-          error: error instanceof Error ? error.name : typeof error,
-        });
-      }
-      this.#failing = true;
+      this.#failed(
+        operation,
+        error,
+        warn,
+        'Cache write failed; the caller was answered without it',
+      );
       return false;
     }
+  }
+
+  #failed(operation: string, error: unknown, warn: Warn | undefined, message: string): void {
+    if (this.#failing) return;
+    this.#failing = true;
+    // Names only: a driver's message may quote the key or the value.
+    warnSafely(warn, message, {
+      operation,
+      error: error instanceof Error ? error.name : typeof error,
+    });
   }
 }
 

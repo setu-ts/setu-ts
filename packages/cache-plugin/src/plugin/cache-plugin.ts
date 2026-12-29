@@ -39,6 +39,7 @@ import { anyText, checks } from '../utils/option-checks.ts';
 import { missingStoreTokens } from '../middleware/cache-middleware.ts';
 import type { CacheSwrRuntime } from '../services/cache-service.ts';
 import type { LoadFrame } from '../services/load-registry.ts';
+import { warnSafely } from '../services/write-attempts.ts';
 import {
   attachCacheCollector,
   CacheService,
@@ -112,10 +113,27 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
   if (storeType === 'redis') checkRedisOptions(storeOptions);
   // V13-294: a non-finite default TTL is refused before any application exists.
   classifyTtl(storeOptions.defaultTtl);
-  resolveMaxSize(storeOptions.maxSize);
-  resolveMaxBytes(storeOptions.maxBytes);
+  if (storeType === 'memory') {
+    resolveMaxSize(storeOptions.maxSize);
+    resolveMaxBytes(storeOptions.maxBytes);
+  }
   anyText('options.prefix', storeOptions.prefix);
   const joinTimeoutMs = resolveJoinTimeoutMs(options?.joinTimeoutMs);
+  const whenUnavailable = checks.oneOf('whenUnavailable', options?.whenUnavailable, [
+    'load',
+    'refuse',
+  ]);
+  const ignoredOptions = (
+    [
+      ['url', 'redis'],
+      ['client', 'redis'],
+      ['commandTimeoutMs', 'redis'],
+      ['maxSize', 'memory'],
+      ['maxBytes', 'memory'],
+    ] as const
+  )
+    .filter(([option, store]) => store !== storeType && storeOptions[option] !== undefined)
+    .map(([option, store]) => `options.${option} needs store: '${store}'`);
   // The 'custom' arm wraps an application-built store — required
   // on it, refused on every other arm — checked here, before any application
   // exists, like the two checks above.
@@ -162,6 +180,13 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
+      if (ignoredOptions.length > 0) {
+        warnSafely(
+          (message, meta) => ctx.logger?.warn(message, meta),
+          `CachePlugin uses the '${storeType}' store and ignores these options: ${ignoredOptions.join(', ')}.`,
+          {},
+        );
+      }
       const prefix = storeOptions.prefix ?? (storeType === 'redis' ? `cache:${instanceName}:` : '');
 
       // Derive a runtime clock for the MemoryStore — outside packages/runtime,
@@ -210,7 +235,13 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
         backend,
         prefix,
         storeOptions.defaultTtl,
-        buildServiceRuntime(ctx, transactionScopeToken, joinTimeoutMs, `${pluginName}-request`),
+        buildServiceRuntime(
+          ctx,
+          transactionScopeToken,
+          joinTimeoutMs,
+          `${pluginName}-request`,
+          whenUnavailable,
+        ),
       );
 
       // Register the cache service under the derived token.
@@ -378,6 +409,7 @@ function resolveJoinTimeoutMs(value: number | undefined): number {
  * @param transactionScope - The transaction-scope token to resolve at call time
  * @param joinTimeoutMs - The longest wait for another caller's load
  * @param middlewareName - Names the middleware that carries the request on Cloudflare Workers
+ * @param whenUnavailable - The behavior when a cache read cannot reach its store
  * @returns The runtime handed to the service
  */
 function buildServiceRuntime(
@@ -385,6 +417,7 @@ function buildServiceRuntime(
   transactionScope: CapabilityToken,
   joinTimeoutMs: number,
   middlewareName: string,
+  whenUnavailable: CachePluginOptions['whenUnavailable'],
 ): CacheSwrRuntime {
   const { runtime, services } = ctx;
   const scope = (): ITransactionScope | undefined =>
@@ -416,6 +449,7 @@ function buildServiceRuntime(
     requestBound,
     currentRequest: () => requests?.get(),
     joinTimeoutMs,
+    whenUnavailable,
     setTimer: (callback, ms) => runtime.setTimeout(callback, ms),
     clearTimer: (handle) => runtime.clearTimeout(handle),
     loadContext,

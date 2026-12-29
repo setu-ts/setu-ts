@@ -35,23 +35,24 @@ const rates = await cache.getOrSet('rates', async () => ({ eur: 1.1 }), { ttlSec
 ## Behaviour the types do not show
 
 - `X-Cache`: `MISS` (handler ran), `HIT` (replayed), `COALESCED` (shared a run).
-- Caches GET and HEAD, status `200`, 60 seconds by default. Never a stream, a cookie-setting,
-  private, no-store, no-cache or `Vary: *` response. One entry per Vary variant.
+- Caches GET and HEAD, status `200`, 60 seconds by default. Never a stream, cookie-setting, private,
+  no-store, no-cache or `Vary: *` response.
 - Put it after the guard: a `HIT` runs nothing behind it. Callers with a credential get and store
   only `public` responses.
 - Remove a stored response with `cache.delete(cachedResponseKey(fullUrl, { tenantId }))`.
-- `get` returns `null` for an absent or expired key; memory and Redis keep JSON copies.
-- Without `ttlSeconds`, `defaultTtl` applies; without both, no expiry. 0 or less stores nothing.
+- `get` returns `null` when absent or expired; stores keep copies.
+- Without `ttlSeconds`, `defaultTtl` applies; without both, no expiry. 0 stores nothing.
 - In a DB transaction `set` waits for commit; `setNow` does not.
-- A failed `getOrSet` load rejects every waiting caller, unless the first was cancelled. Set
-  `joinTimeoutMs` (5000) above your slowest loader.
+- A failed `getOrSet` load rejects every waiter. Set `joinTimeoutMs` (5000) above your slowest
+  loader.
+- While Redis is down, `getOrSet` and `cacheMiddleware` load without storing;
+  `whenUnavailable: 'refuse'` gives a 503.
 - Redis keys start with `cache:default:`; `cache.clear()` rejects with `prefix: ''`.
 - `CAPABILITIES.CACHE` resolves only after `app.start()`.
 
 ## Other options
 
 - `CachePlugin({ store: 'redis', options: { url } })` needs `ioredis`; node-redis via a helper.
-  `'noop'` caches nothing.
 - Middleware: `key(ctx)`, `vary(ctx)`, `bypass(ctx)`, `store`, `credentialCookies` (omitted: any
   cookie counts), `credentialHeaders`.
 - The registry returns `ICacheStore`: check for `getOrSet` before using `ICacheService`. Workers KV
