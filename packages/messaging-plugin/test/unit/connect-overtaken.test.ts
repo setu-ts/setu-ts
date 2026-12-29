@@ -267,6 +267,8 @@ describe('NatsBroker, disconnected while it connects', () => {
             : base.fakeJetstreamManager();
         },
         close: () => closes(),
+        // The fake connects twice; a real connection does not once it is closed.
+        isClosed: () => false,
       };
       const broker = new NatsBroker(clock.runtime, new JsonSerializer(), {
         client,

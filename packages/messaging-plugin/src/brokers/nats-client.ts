@@ -4,7 +4,7 @@ import type { INatsConnection, INatsHeaders } from '../interfaces/index.ts';
 
 const REQUIRED_METHODS = ['request', 'publish', 'subscribe', 'close'] as const;
 
-/** Checks for the methods and the `options` that the JetStream client reads from a connection. */
+/** Checks for the methods and the `options` that the broker and the JetStream client need. */
 export function validateClient(client: unknown): client is INatsConnection {
   return (
     client !== null &&
