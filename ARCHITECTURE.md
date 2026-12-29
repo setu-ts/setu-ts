@@ -78,10 +78,9 @@ Deno, Bun, and Cloudflare Workers.
 
 > **Runtime vs build toolchain.** Runtime support describes where the framework _runs_. The React
 > Router SSR plugin is web-standard at runtime — it runs wherever `Request`/`Response` do — but its
-> _frontend build_ runs Vite on the Node/npm toolchain, in the application's `devDependencies`; no
-> published package imports or depends on a build tool. CF Workers support for React Router
-> framework mode specifically carries additional constraints and is not implied by this general
-> support statement.
+> _frontend build_ runs Vite on the Node/npm toolchain, in the application's `devDependencies`. The
+> plugin never imports or depends on Vite. CF Workers support for React Router framework mode
+> specifically carries additional constraints and is not implied by this general support statement.
 
 A Setu-TS application can be as minimal as:
 
@@ -1049,7 +1048,7 @@ under the `@setu-ts` scope, and every release is also mirrored to **JSR**.
 ### Package Overview
 
 An arrow points from a package to the packages that depend on it. An arrow to a group covers every
-package in it. The starters also depend on the plugins that they bundle.
+package in it. The starters also depend on `exceptions` and on the plugins that they bundle.
 
 ```mermaid
 graph TB
@@ -1167,7 +1166,8 @@ graph TB
     common --> cli
     kernel --> testing
     kernel --> Starters
-    runtime --> Starters
+    runtime --> rest-starter
+    runtime --> full-stack-starter
     runtime --> cli
     secrets --> cli
     cli --> create
@@ -1205,7 +1205,7 @@ graph TB
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Runtime abstraction layer                                                                                                        |
 | **Responsibilities** | Provide `IRuntimeServices` for Node, Deno, Bun, and Cloudflare Workers; per-runtime HTTP server adapters; runtime auto-detection |
-| **Rules**            | The only package allowed to use runtime-specific APIs                                                                            |
+| **Rules**            | The home of runtime-specific APIs; other packages reach them through `IRuntimeServices`, except the CLI and a few drivers        |
 
 #### @setu-ts/di-plugin
 
@@ -1285,7 +1285,7 @@ graph TB
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Caching abstraction with transparent response-caching middleware                                                                                                                   |
 | **Responsibilities** | Provide `ICacheStore`; Memory, Redis, Noop stores; `CacheService`; `cacheMiddleware`; TTL management                                                                               |
-| **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory store default; `ICacheStore` has 4 required methods plus optional `setNow` and `defaultTtlSeconds` |
+| **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory store default; `ICacheStore` has 5 required methods plus optional `setNow` and `defaultTtlSeconds` |
 
 #### @setu-ts/events-plugin
 
@@ -1348,11 +1348,11 @@ seam implemented by `MemoryQueue`, `RedisQueue`, `RabbitMqQueue` and `SqsQueue`.
 
 [README](packages/auth-plugin/README.md)
 
-| Aspect               | Detail                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | Authentication and authorization (JWT, API key, local credentials; RBAC; route guards)                                                                                                                                                                                                                                                                                                                                           |
-| **Responsibilities** | Self-issued JWT (HS256/RS256); an `issuers` strategy verifying outside-provider access tokens against their published, rotating key sets; API-key and local credential strategies; RBAC with role hierarchy; permission checks; short-circuiting guards; PBKDF2 password hashing                                                                                                                                                 |
-| **Rules**            | Core crypto runs through Web Crypto (`runtime.subtle`/`runtime.randomBytes`); optional drivers (SAML, the Redis rate-limit store) lazy-load. `authentication`, `authorization-diagnostics` and `authorization-policies` always register; `jwt`, `authorization`, `auth-session` register only when their options are supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403 |
+| Aspect               | Detail                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Authentication and authorization (JWT, API key, local credentials; RBAC; route guards)                                                                                                                                                                                                                                                                                                                                                        |
+| **Responsibilities** | Self-issued JWT (HS256/RS256); an `issuers` strategy verifying outside-provider access tokens against their published, rotating key sets; API-key and local credential strategies; RBAC with role hierarchy; permission checks; short-circuiting guards; PBKDF2 password hashing                                                                                                                                                              |
+| **Rules**            | Core crypto runs through Web Crypto (`runtime.subtle`/`runtime.randomBytes`); optional drivers (SAML, the Redis rate-limit store) lazy-load. `authentication`, `authorization-diagnostics` and `authorization-policies` always register; the other tokens, such as `jwt` and `auth-session`, register only when their options are supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403 |
 
 #### @setu-ts/http-security-plugin
 
@@ -1378,11 +1378,11 @@ seam implemented by `MemoryQueue`, `RedisQueue`, `RabbitMqQueue` and `SqsQueue`.
 
 [README](packages/metrics-plugin/README.md)
 
-| Aspect               | Detail                                                                                                                                                |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | Metrics with Prometheus/OpenMetrics rendering and OTLP push export                                                                                    |
-| **Responsibilities** | Counter, gauge, histogram, summary; metrics registry; Prometheus 0.0.4 and OpenMetrics renderers; OTLP/HTTP export; built-in default and HTTP metrics |
-| **Rules**            | The OTLP exporter stack lazy-loads optional peers; label values are escaped per the text format; a final export flushes during shutdown               |
+| Aspect               | Detail                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Metrics with Prometheus/OpenMetrics rendering and OTLP push export                                                                        |
+| **Responsibilities** | Counter, gauge, histogram, summary; metrics registry; Prometheus 0.0.4 and OpenMetrics renderers; OTLP/HTTP export; built-in HTTP metrics |
+| **Rules**            | The OTLP exporter stack lazy-loads optional peers; label values are escaped per the text format; a final export flushes during shutdown   |
 
 #### @setu-ts/health-plugin
 
@@ -1448,11 +1448,11 @@ seam implemented by `MemoryQueue`, `RedisQueue`, `RabbitMqQueue` and `SqsQueue`.
 
 [README](packages/resilience-plugin/README.md)
 
-| Aspect               | Detail                                                                                                       |
-| -------------------- | ------------------------------------------------------------------------------------------------------------ |
-| **Purpose**          | Resilience patterns                                                                                          |
-| **Responsibilities** | Circuit breaker; retry with backoff; timeout; bulkhead                                                       |
-| **Rules**            | Zero dependencies; the four patterns compose in a fixed order — bulkhead → circuit breaker → retry → timeout |
+| Aspect               | Detail                                                                                                                 |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Resilience patterns                                                                                                    |
+| **Responsibilities** | Circuit breaker; retry with backoff; timeout; bulkhead                                                                 |
+| **Rules**            | No third-party dependencies; the four patterns compose in a fixed order — bulkhead → circuit breaker → retry → timeout |
 
 #### @setu-ts/storage-plugin
 
@@ -1505,10 +1505,10 @@ seam implemented by `MemoryQueue`, `RedisQueue`, `RabbitMqQueue` and `SqsQueue`.
 | **Rules**            | Consumed OPTIONALLY — absent, rooms and channels stay in-process. Never imports a plugin |
 
 `cloudflare-plugin` is a **second provider** of `CAPABILITIES.REALTIME_BACKPLANE` (over a Durable
-Object). An application registers exactly one of the two: the kernel rejects two providers of a
-single capability token at startup. It is likewise a second provider of `CAPABILITIES.MESSAGING`
-(over Cloudflare Queues plus a Durable Object reply inbox) — an application registers
-`MessagingPlugin` **or** the Cloudflare `messaging` arm, never both.
+Object). The kernel rejects two providers of one capability token at startup, so register only one
+of the two under that token. It is likewise a second provider of `CAPABILITIES.MESSAGING` (over
+Cloudflare Queues plus a Durable Object reply inbox) — to use it beside `MessagingPlugin`, give one
+of them a `name`.
 
 #### @setu-ts/multi-tenancy-plugin
 
@@ -1534,11 +1534,11 @@ single capability token at startup. It is likewise a second provider of `CAPABIL
 
 [README](packages/cli/README.md)
 
-| Aspect               | Detail                                                                                                                                                                                                                                                                                                        |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | CLI tool with generators                                                                                                                                                                                                                                                                                      |
-| **Responsibilities** | Project scaffolding; monorepo workspaces; code generation; plugin-aware generators                                                                                                                                                                                                                            |
-| **Rules**            | `--dry-run` writes nothing. Generation reads the project's manifest and never boots the app — `setu commands` discovery and `setu client` are the booting exceptions. A workspace hosts Node, Deno or Bun, never Cloudflare Workers (each Worker is its own deploy unit). CLI-owned files carry marker lines. |
+| Aspect               | Detail                                                                                                                                                                                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | CLI tool with generators                                                                                                                                                                                                                                                              |
+| **Responsibilities** | Project scaffolding; monorepo workspaces; code generation; plugin-aware generators                                                                                                                                                                                                    |
+| **Rules**            | `--dry-run` writes nothing. Generation reads the project's manifest and never boots the app — only plugin commands and `setu client` boot it. A workspace hosts Node, Deno or Bun, never Cloudflare Workers (each Worker is its own deploy unit). CLI-owned files carry marker lines. |
 
 #### @setu-ts/create
 
@@ -1558,7 +1558,7 @@ single capability token at startup. It is likewise a second provider of `CAPABIL
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Portable, zero-npm-dependency client SDK for consuming Setu-TS APIs from browsers and servers                                                                                                 |
 | **Responsibilities** | Injectable HTTP client (`IHttpClient`); bearer/API-key auth interceptors; per-origin retry with backoff, circuit breaker, sliding-window rate limiting; pure OpenAPI 3.1 → TypeScript codegen |
-| **Rules**            | Not a plugin; does not register capabilities or resolve tokens; runtime-independent (web `URL`, `Headers`, `AbortSignal`, `performance.now()` only); zero npm dependencies                    |
+| **Rules**            | The client is not a plugin; the optional `createObservedFetch()` supplies one, for diagnostics; web-standard APIs only; zero npm dependencies                                                 |
 
 #### @setu-ts/cloudflare-plugin
 
@@ -1634,11 +1634,11 @@ single capability token at startup. It is likewise a second provider of `CAPABIL
 
 [README](packages/session-plugin/README.md)
 
-| Aspect               | Detail                                                                                                          |
-| -------------------- | --------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | Cookie sessions with pluggable stores and synchronizer-token form CSRF                                          |
-| **Responsibilities** | AES-256-GCM / HKDF-SHA256 cookie sealing; rolling / idle timeout; store strategy (memory / cache / custom)      |
-| **Rules**            | Zero npm dependencies; `runtime.subtle` for crypto; commit-on-response is sound via `snapshot()` live `Headers` |
+| Aspect               | Detail                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Cookie sessions with pluggable stores and synchronizer-token form CSRF                                                                    |
+| **Responsibilities** | AES-256-GCM / HKDF-SHA256 cookie sealing; rolling / idle timeout; payload in the cookie by default, or in a memory, cache or custom store |
+| **Rules**            | Zero npm dependencies; `runtime.subtle` for crypto; commit-on-response is sound via `snapshot()` live `Headers`                           |
 
 #### @setu-ts/static-plugin
 
@@ -1734,11 +1734,11 @@ single capability token at startup. It is likewise a second provider of `CAPABIL
 
 [README](packages/starters/full-stack-starter/README.md)
 
-| Aspect               | Detail                                                                                                                                                                                                                                                                                |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | Opinionated full-stack composition: microservice set plus caching, CQRS, storage, and React Router SSR                                                                                                                                                                                |
-| **Responsibilities** | Compose the `microservice` set plus always-on `CachePlugin`, `EventsPlugin`, `CqrsPlugin`, `SchedulerPlugin`, `AuditPlugin`, `SecretsPlugin`, `StoragePlugin`, `MailPlugin`; gated arms for feature flags, notifications, multi-tenancy, React Router SSR, static files, localization |
-| **Rules**            | Per-plugin option arms; `createFullStackAppFromConfig()` drives composition from a config; Vite stays an app-level build tool                                                                                                                                                         |
+| Aspect               | Detail                                                                                                                                                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Opinionated full-stack composition: microservice set plus caching, CQRS, storage, and React Router SSR                                                                                                                                                                                                                                            |
+| **Responsibilities** | Compose the `microservice` set plus always-on `CachePlugin`, `EventsPlugin`, `CqrsPlugin`, `SchedulerPlugin`, `AuditPlugin`, `SecretsPlugin`, `StoragePlugin`, `MailPlugin`; `SchedulerPlugin` is left out on Workers unless configured; gated arms for feature flags, notifications, multi-tenancy, React Router SSR, static files, localization |
+| **Rules**            | Per-plugin option arms; `createFullStackAppFromConfig()` drives composition from a config; Vite stays an app-level build tool                                                                                                                                                                                                                     |
 
 ---
 
@@ -1773,7 +1773,9 @@ graph TB
 2. `kernel` and `runtime` depend on `common` only.
 3. Every plugin depends on `common` only. **No plugin depends on another plugin** at the package
    level.
-4. The starters depend on `kernel`, `runtime` and the plugins that they bundle.
+4. The starters depend on `kernel`, `exceptions` and the plugins that they bundle. `rest-starter`
+   and `full-stack-starter` also depend on `runtime`. Each larger starter depends on the one before
+   it.
 5. `testing` depends on `kernel`. `cli` depends on `runtime` and `secrets-plugin`, and `create`
    depends on `cli`.
 6. Plugins communicate via capability tokens at runtime.
@@ -3001,7 +3003,8 @@ Each plugin must test:
   packages from npm at `latest` and exercises module loading, runtime detection, and the per-runtime
   HTTP adapters. It gates the last release, not the working tree, and runs weekly, on demand after a
   release, and when the suite itself changes.
-- Runtime-specific tests are guarded with `runtime.platform()` checks.
+- CI also packs the working tree's packages and boots them on Node 24, Node 22 and Bun.
+- Tests that need one runtime are skipped on the others.
 
 ### Contract Tests
 
