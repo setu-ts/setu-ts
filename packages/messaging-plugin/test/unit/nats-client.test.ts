@@ -29,6 +29,7 @@ it('loads JetStream before opening a transport connection', async () => {
 it.each([
   Object.assign(new TypeError('Invalid URL'), { input: 'http://user:made-up@bad host' }),
   new TypeError("Invalid URL: 'http://user:made-up@bad host'"),
+  Object.assign(new TypeError('user:made-up@bad host'), { code: 'ERR_INVALID_URL' }),
 ])('names an unreadable url without repeating it (%#)', async (thrown) => {
   vi.doMock('@nats-io/transport-node', () => ({ connect: () => Promise.reject(thrown) }));
   const url = 'nats://user:made-up@bad host';

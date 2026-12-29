@@ -9038,7 +9038,7 @@ interface NatsMessagingOptions extends MessagingCommonOptions {
   /** Lazy connection only: defaults -1 (forever) / 2000 ms. @since 0.10.0 */
   reconnect?: { maxAttempts?: number; waitMs?: number };
   broker: 'nats';
-  /** NATS connection URL. */
+  /** Address of the NATS server, without a user name, password or token: pass such a connection as `client`. */
   url?: string;
   /** Connection from `@nats-io/transport-node` 3.5 or a later 3.x. */
   client?: INatsConnection;

@@ -18,7 +18,11 @@ export function validateClient(client: unknown): client is INatsConnection {
 
 /** Replaces the runtime's error for an unreadable address, which holds the whole address. */
 function refuseUnreadableUrl(error: unknown): never {
-  if (error instanceof TypeError && error.message.startsWith('Invalid URL')) {
+  if (
+    error instanceof TypeError &&
+    ((error as { code?: unknown }).code === 'ERR_INVALID_URL' ||
+      error.message.startsWith('Invalid URL'))
+  ) {
     throw new TypeError(
       'NatsBroker: url is not a valid server address. Use a host and a port, such as nats://localhost:4222.',
     );

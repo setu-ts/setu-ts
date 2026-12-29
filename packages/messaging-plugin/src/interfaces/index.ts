@@ -713,6 +713,11 @@ export interface NatsMessagingOptions extends MessagingCommonOptions {
   concurrency?: number;
 
   broker: 'nats';
+  /**
+   * Address of the NATS server. Do not put a user name, password or token in
+   * it: the client does not sign in with them. Open such a connection yourself
+   * and pass it as `client`.
+   */
   url?: string;
   client?: INatsConnection;
   /**
@@ -1246,8 +1251,9 @@ export interface NatsOptions {
   reconnect?: { maxAttempts?: number; waitMs?: number };
 
   /**
-   * Address of the NATS server. A user name, password or token in it is not
-   * used: open such a connection yourself and pass it as `client`.
+   * Address of the NATS server. Do not put a user name, password or token in
+   * it: the client does not sign in with them. Open such a connection yourself
+   * and pass it as `client`.
    */
   url?: string;
   /** Injected NATS connection. */

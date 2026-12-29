@@ -368,7 +368,7 @@ export class IntegrationEventRejectedError extends Error {
 /**
  * Thrown by {@linkcode NatsBroker.connect} when the NATS server rejects the
  * JetStream manager probe — the server does not have JetStream enabled, which
- * the NATS broker requires. The platform's own error (typically
+ * the NATS broker requires, or does not allow this user to use it. The platform's own error (typically
  * `JetStreamNotEnabled` or a request error with a `NoResponders` cause) is carried as
  * {@linkcode cause}.
  *
@@ -388,8 +388,9 @@ export class JetStreamUnavailableError extends Error {
     const refused = findErrorInChain(cause, ({ name }) => name === 'PermissionViolationError');
     super(
       refused
-        ? 'The NATS server does not allow this user to use JetStream. Give the user ' +
-            'permission to publish to `$JS.API.>` and to subscribe to `_INBOX.>`.'
+        ? 'The NATS server does not allow this user to use JetStream. To connect, the user ' +
+            'must be allowed to publish to `$JS.API.>` and to subscribe to its reply inbox ' +
+            '(`_INBOX.>` by default).'
         : 'The NATS server has no JetStream enabled, which the nats broker ' +
             'requires. Start the server with the `-js` flag (or set `jetstream` ' +
             'in its configuration).',

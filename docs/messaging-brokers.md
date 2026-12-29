@@ -441,9 +441,9 @@ pnpm add @nats-io/transport-node @nats-io/jetstream
 
 The NATS broker **requires a JetStream-enabled server**. Start it with the `-js` flag or set
 `jetstream` in its configuration. For an injected connection, use `connect()` from
-`@nats-io/transport-node` and pass its `headers` function as `headersFactory` to send headers. A
-user name, password or token inside `url` is not used. Open such a connection yourself and pass it
-as `client`. `connect()` reports startup failures with these errors:
+`@nats-io/transport-node` and pass its `headers` function as `headersFactory` to send headers. Do
+not put a user name, password or token in `url`: the client does not sign in with them. Open such a
+connection yourself and pass it as `client`. `connect()` reports startup failures with these errors:
 
 - `JetStreamUnavailableError` — the server has no JetStream, or does not allow this user to use it
   (the message says which); the client error is carried as the error's `cause`.
