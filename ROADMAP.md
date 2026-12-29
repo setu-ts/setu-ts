@@ -19039,6 +19039,220 @@ workspace commands work on what the CLI itself wrote.
 
 ---
 
+## Milestones 153 and 154: What Outside Reviews Found Missing
+
+Outside reviewers built applications on `0.14.1` and listed functions they missed. Milestones 153
+and 154 collect them.
+
+**Requirement (maintainer, 2026-12-29):** "No breaking changes unless absolutely necessary to fix a
+bug or a community's feature request." These reviews are not community requests, so both milestones
+only add. Each one says how under **No breaking change**. If a plan finds a point that cannot be
+done without a break, it goes to the maintainer as a decision first.
+
+**Status:** proposed, for after `0.15.0`. **Order not decided.** The maintainer chooses the order
+and the scope, and may drop any item. Each milestone is one plan, one branch and one pull request.
+API names and designs are settled in the plan, after the listed decisions are made.
+
+---
+
+## Milestone 153: Queue, Scheduler, Auth, Cache and Messaging Functions
+
+**Package(s):** `packages/queue-plugin`, `packages/scheduler-plugin`, `packages/auth-plugin`,
+`packages/cache-plugin` and `packages/messaging-plugin`, with additive `packages/common`.
+`packages/cloudflare-plugin` and `packages/testing` implement some of the same contracts and follow
+where a function applies. The shared auth stores may also need `packages/database-plugin`.
+
+**The gap.**
+
+- **Queue:** a queue can add and process jobs. On Memory and Redis it can also read one job by its
+  id, and list or remove recurring schedules. It cannot act on a job that is waiting or has failed
+  for the last time.
+- **Scheduler:** it can pause, resume and remove a job by name and give its next run, but cannot
+  list its jobs or run one now.
+- **Auth:** a refresh token works once: when two browser tabs refresh at the same moment, the second
+  counts as a reuse and ends the sign-in. `jwt.secret` takes one value, so changing it ends every
+  access and refresh token signed with the old one. The stores for TOTP, passkeys, SAML requests and
+  access-token revocation ship in memory only, so an application on several replicas writes its own.
+- **Cache:** a cached response is deleted by its key, so a change that affects many pages needs a
+  call for each, or `clear()` for everything. A loader that answers `null` is run again at the next
+  call, so looking up something that does not exist always reaches the database.
+- **Messaging:** on Kafka and Redis Streams a subscription runs one handler at a time, with no
+  option to change it.
+
+### Scope of Milestone 153
+
+**Queue**
+
+- List the jobs of a name by state, and remove one.
+- Pause and resume the processing of a name.
+- Retry a job that has failed for the last time.
+- An id chosen by the application, so that adding the same job twice keeps one.
+- A retry delay per job. Today it is set for the whole queue.
+- A way for a processor to say that an error must not be retried.
+- A time zone for recurring jobs, which run in UTC today. The scheduler already has one.
+
+**Scheduler**
+
+- List all scheduled jobs, each with its next run.
+- Run a job now.
+- A callback for a job that has failed for the last time. The queue already has one.
+
+**Auth**
+
+- An allowance for two refreshes of one token at the same moment, or shortly after one another.
+- Several `jwt.secret` values: the first signs, all of them verify. Signed values already work this
+  way.
+- Shared stores for TOTP, passkeys, SAML requests and access-token revocation. Refresh tokens
+  already have one on Redis.
+
+**Cache**
+
+- Tags on cached responses and values, and clearing everything that carries a tag.
+- Caching a "not found" answer from a loader.
+
+**Messaging**
+
+- An option for more than one handler at a time on Kafka and Redis Streams. RabbitMQ, NATS, Pub/Sub
+  and Service Bus already have one.
+
+### Limits and Decisions of Milestone 153
+
+**No breaking change.**
+
+- **Queue and scheduler:** new methods on `IQueue` and `IScheduler` are optional, so a class that
+  implements either interface still compiles. New job options are optional, and a recurring job
+  without a time zone stays on UTC.
+- **Auth:** the allowance is off by default, a single `jwt.secret` keeps working, and the memory
+  stores stay as they are. Anything the allowance needs from a refresh-token store is optional; on a
+  store without it, the allowance is refused.
+- **Cache:** clearing by tag is an optional store method, so an existing store still compiles. A
+  "not found" answer is cached only when asked for.
+- **Messaging:** one handler at a time stays the default on Kafka and Redis Streams.
+
+**Stays with the application.**
+
+- **Queue and scheduler:** which errors are worth retrying, who may remove or retry a job, and any
+  screen for managing jobs.
+- **Auth:** when a secret is changed and how long the old one stays, how long a sign-in lasts, and
+  running the database or Redis behind a store.
+- **Cache:** which tags an entry carries, when to clear them, and how long a "not found" may be
+  served.
+- **Messaging:** whether its handlers may run out of order.
+
+**Decisions before a plan.**
+
+- **Queue and scheduler:**
+  - Which functions each adapter supports. The others refuse the call, as they do today. RabbitMQ
+    and SQS cannot list or pick out a waiting job the way Redis can.
+  - Whether a chosen id is free again once its job has finished.
+  - Whether pausing covers one process or every replica.
+  - How an application calls a method that is optional on the interface without checking for it each
+    time.
+  - Whether running a job now takes the scheduler's lock.
+- **Auth:**
+  - How long the allowance may be, and what the second refresh receives. Reuse detection must keep
+    working outside it.
+  - Whether several secrets go into `jwt.secret` or a new option. Widening the type of `jwt.secret`
+    can break code that reads it.
+  - Redis, the application's database, or both, for each store. Passkeys and TOTP enrolments must be
+    kept permanently; SAML requests and revocations expire.
+- **Cache:**
+  - What setting a tag and clearing by tag do on a store that does not support them, and whether the
+    Workers edge cache is included.
+  - How a caller tells a cached "not found" from a miss, since `get` answers `null` for both and
+    only `has` tells them apart.
+- **Messaging:**
+  - What order more than one handler keeps: per Kafka partition or key, or none.
+  - What happens to later messages that are done when an earlier one fails.
+
+**Gate:** a security audit of the committed tree before it merges, because of the auth part.
+
+**Deliverables:**
+
+- [ ] Queue functions
+- [ ] Scheduler functions
+- [ ] Auth: refresh allowance, several secrets, shared stores
+- [ ] Cache: tags and cached "not found"
+- [ ] Messaging: more than one handler on Kafka and Redis Streams
+- [ ] **ROADMAP.md**: this section and the Progress Tracking row `153`
+
+---
+
+## Milestone 154: Generated Projects and Project Pages
+
+**Package(s):** `packages/cli`, `docs/` and `website/`. Tests that undo their writes may also need
+`packages/testing` or `packages/database-plugin`.
+
+**The gap.**
+
+- **Generated projects:** `setu generate module --page` writes one page that lists and creates
+  records. The generated sign-in form is a placeholder whose credential check the developer writes,
+  `setu add database` leaves the schema and the client to the developer, and rows written by tests
+  stay in the test database.
+- **Project pages:** a reader who wants to know what does not work yet has no page for it: the
+  README points to the changelog, where only early releases have such a list. The project says that
+  it is built for coding agents, and has no published measurement of it.
+
+### Scope of Milestone 154
+
+**Generated projects**
+
+- **Pages:** detail, edit and delete pages for a generated module, and more than one field in the
+  list.
+- **Sign-in:** a ready-made sign-in with a user table, password check and first user.
+- **Database files:** a first schema, the client, the registration and closing the pool, written by
+  `setu add database`.
+- **Tests:** tests that leave the database as they found it.
+- **`setu check`:** two new findings, for a table that is missing from `drizzleTables` and for a
+  repository name that does not exist.
+
+**Project pages**
+
+- A known-issues page for the current release, with a way out for each entry, linked from the README
+  and the website.
+- A benchmark that gives coding agents fixed tasks on a Setu project and reports how many they
+  finish, with a method that others can repeat.
+
+### Limits and Decisions of Milestone 154
+
+**No breaking change.** Only newly generated code changes; files a project already has stay as they
+are. The two new `setu check` findings start as warnings. The project pages change no package.
+
+**Stays with the application.** The fields of its user, its password rules, who may edit or delete a
+record, and its schema after the first version.
+
+**Decisions before a plan.**
+
+- **Generated projects:**
+  - Whether the new pages come with `--page` or are asked for separately.
+  - Whether deleting a record belongs in every generated service, or only with the page.
+  - Whether the sign-in is part of the full-stack template or added by a command, and which database
+    tools it supports first.
+  - Whether `setu add database` writes the files by default.
+  - How tests undo their writes: a transaction per test, or clearing the tables. A test that starts
+    the application over HTTP uses other connections than its own.
+  - What the two checks report for a name that is only known at run time.
+  - How the two new warnings reach projects whose CI runs `setu check --strict`, where a warning
+    fails: with an upgrade step, or only when asked for.
+- **Project pages:**
+  - What belongs on the known-issues page, and who updates it at each release. Security problems are
+    reported through `SECURITY.md` and are not listed there before a fix is released.
+  - Which agents and tasks are measured, what is compared with what, what a run may cost, and
+    whether results are published whatever they show.
+  - Where the benchmark lives: in this repository or in its own.
+
+**Deliverables:**
+
+- [ ] Detail, edit and delete pages
+- [ ] Ready-made sign-in
+- [ ] Database files and the two checks
+- [ ] Tests that undo their writes
+- [ ] Known-issues page
+- [ ] Coding-agent benchmark
+- [ ] **ROADMAP.md**: this section and the Progress Tracking row `154`
+
+---
+
 ## Progress Tracking
 
 | Milestone | Status | Package                                                                                                                                                                                                                                                                                   |
@@ -19361,3 +19575,5 @@ workspace commands work on what the CLI itself wrote.
 | 152b      | ✅     | queue, messaging, realtime-backplane, sse, cloudflare, storage, mail, notification — Messaging, Workers and Providers; 27 rows                                                                                                                                                            |
 | 152c      | ✅     | runtime, kernel, metrics, telemetry, openapi, sdk, decorator, websocket, grpc, worker-pool, static, exceptions, website — HTTP, Observability and Clients; 26 rows (security-audited)                                                                                                     |
 | 152d      | ✅     | cli, create, website — CLI; 47 rows (security-audited)                                                                                                                                                                                                                                    |
+| 153       | ⬜     | queue + scheduler + auth + cache + messaging + common — functions outside reviews found missing; proposed, order not decided                                                                                                                                                              |
+| 154       | ⬜     | cli + docs + website — generated pages, sign-in, database files and tests, two `setu check` findings, known-issues page, coding-agent benchmark; proposed, order not decided                                                                                                              |
