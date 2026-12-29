@@ -444,8 +444,10 @@ defineWorkerTask<{ bytes: Uint8Array; width: number }, Uint8Array>(async (input)
 
 ## Health indicator
 
-Registered under the `storage` capability. Since M70c it reports two signals: the provider's
-lifecycle (`isReady()`) and its reachability (`isHealthy()`).
+<!-- version:history -->
+
+Registered under the `storage` capability. Since 0.1.0-alpha.9 it reports two signals: the
+provider's lifecycle (`isReady()`) and its reachability (`isHealthy()`).
 
 | Status | Meaning                                                                                    |
 | ------ | ------------------------------------------------------------------------------------------ |

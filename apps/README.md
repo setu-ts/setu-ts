@@ -22,11 +22,11 @@ modules with generated indexes; worker-pool tasks have no CLI schematic; `micros
 deliberately keeps two factories under `src/service-a/` and `src/service-b/`. The layout gate in
 `test/apps-layout.test.ts` compares the examples with projects generated from this checkout.
 
-M37 kept the examples out of the Deno workspace so an application-only npm dependency could never
+The examples are kept out of the Deno workspace so an application-only npm dependency could never
 reach a published package's graph. They are members of the pnpm workspace because a published
 package's dependency graph is defined by its own `package.json`, which no app touches, and the root
-lockfile is not published. M37's reason was a resolution property of the Deno workspace that pnpm
-does not have.
+lockfile is not published. The reason was a resolution property of the Deno workspace that pnpm does
+not have.
 
 | Example                                                        | What its smoke check proves                                                                                                                                                                                                                                                                                                                                   |
 | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

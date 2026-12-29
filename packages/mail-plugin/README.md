@@ -339,8 +339,10 @@ are discarded with one `warn` giving their count.
 
 ## Health indicator
 
-Registered under the `mail` capability. Since M70c it reports two signals: the provider's lifecycle
-(`isReady()`) and its reachability (`isHealthy()`).
+<!-- version:history -->
+
+Registered under the `mail` capability. Since 0.1.0-alpha.9 it reports two signals: the provider's
+lifecycle (`isReady()`) and its reachability (`isHealthy()`).
 
 | Status | Meaning                                                                                    |
 | ------ | ------------------------------------------------------------------------------------------ |

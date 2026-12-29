@@ -417,10 +417,12 @@ const LoginForm = (ctx: IRequestContext) =>
 The `raw()` call is appropriate only because `csrfTokenField` generates this fixed markup and
 escapes the configured field name; do not use it for application-provided form content.
 
+<!-- version:history -->
+
 Options: `fieldName` (default `_csrf`), `headerName` (defaults to `x-csrf-token`, so a `fetch` post
 can present the token in that header without further configuration; an explicit name still wins, and
 the header is read FIRST, so a client that sends it triggers no body parse at all — including for
-`multipart/form-data`, whose FIELD carries the token too since M94b, while a token arriving as a
+`multipart/form-data`, whose FIELD carries the token too since 0.6.0, while a token arriving as a
 multipart FILE part is refused (a client chooses freely whether a part carries a `filename`, so a
 non-string value never reaches the comparison)), `ignoreMethods` (default `GET`/`HEAD`/`OPTIONS`),
 `exclude` (exact paths or regular expressions that skip form CSRF), `exemptBearer` (default `true`)
@@ -461,19 +463,18 @@ session it restored, not by the header's presence: the form check runs at 325, a
 carrying a valid session cookie must present a CSRF token even with a valid bearer token, because
 the handler would otherwise act on that browser's session — an origin CORS lets send credentials can
 send its own valid bearer token beside the victim's cookie, authenticating as the attacker while the
-session middleware restored the victim's session (M113e, L3). A non-browser API client sends no
-session cookie, so its new session keeps the exemption; a junk bearer header beside a session cookie
-is still verified, and an unauthenticated bearer header is verified too (it fails closed when the
-session or the credential source is missing). `Basic` credentials are NOT exempt, because browsers
-re-send cached Basic credentials automatically. Any present non-Bearer `Authorization` prevents
-exemption, even beside an authenticated `X-API-Key`. `exemptBearer: false` verifies every unsafe
-request, the behaviour before 0.10.0. A request the bearer rule exempts also gets no browser
-session: whatever its handler writes to the session is not committed and no `Set-Cookie` is sent
-(M113e, L4), so it cannot plant a session in a browser whose cookie no longer restores. **This holds
-even on a path listed in `csrf.exclude`**: the header-credential rule is checked first, so a
-bearer-to-cookie or API-key-to-cookie exchange login route with a new session issues no cookie and
-logs nothing. For such a route set `exemptBearer: false`, which permits the exchange session to
-commit.
+session middleware restored the victim's session. A non-browser API client sends no session cookie,
+so its new session keeps the exemption; a junk bearer header beside a session cookie is still
+verified, and an unauthenticated bearer header is verified too (it fails closed when the session or
+the credential source is missing). `Basic` credentials are NOT exempt, because browsers re-send
+cached Basic credentials automatically. Any present non-Bearer `Authorization` prevents exemption,
+even beside an authenticated `X-API-Key`. `exemptBearer: false` verifies every unsafe request, the
+behaviour before 0.10.0. A request the bearer rule exempts also gets no browser session: whatever
+its handler writes to the session is not committed and no `Set-Cookie` is sent, so it cannot plant a
+session in a browser whose cookie no longer restores. **This holds even on a path listed in
+`csrf.exclude`**: the header-credential rule is checked first, so a bearer-to-cookie or
+API-key-to-cookie exchange login route with a new session issues no cookie and logs nothing. For
+such a route set `exemptBearer: false`, which permits the exchange session to commit.
 
 API-key validators must return `null` for malformed or unknown keys. A thrown validation error now
 becomes 503 with `errorHandler()` instead of an anonymous 401. Check key format and return `null`

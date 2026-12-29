@@ -22,8 +22,10 @@ the options table.
 pre-exist (GCP) or require `Manage` right for admin (Azure). ³ Custom brokers carry whatever RPC
 capability their adapter provides.
 
+<!-- version:history -->
+
 "Supported" for `'nats'` and `'kafka'` meant "shipped" for four releases while neither could start
-against its real backend — both were driven for the first time in M90d, which is why the column
+against its real backend — both were driven for the first time in 0.5.0, which is why the column
 above is stated per broker rather than left implied.
 
 <!-- version:history -->
@@ -1183,8 +1185,10 @@ health from `isHealthy`, not an internal `reachability`.
 
 ## Health indicator
 
-Registered under the broker's capability token. Since M70c it reports two signals: the broker's
-lifecycle (`isReady()`) and its reachability. A ready-but-unreachable broker is `down` with
+<!-- version:history -->
+
+Registered under the broker's capability token. Since 0.1.0-alpha.9 it reports two signals: the
+broker's lifecycle (`isReady()`) and its reachability. A ready-but-unreachable broker is `down` with
 `data.reachable: false` — the distinction an operator needs to tell "we never started" from "the
 broker restarted under us". An unprobeable broker (e.g. the `custom` arm without `isHealthy`) is
 `up` with `data.reachable: 'unknown'`, honestly reporting "we did not check".
@@ -1196,7 +1200,9 @@ broker restarted under us". An unprobeable broker (e.g. the `custom` arm without
 
 `data` reports `{ broker, reachable }`, where `reachable` is `true`, `false`, or `'unknown'`.
 
-**Since M95b** reachability reads the plane the application actually uses. The Service Bus broker
+<!-- version:history -->
+
+**Since 0.7.0** reachability reads the plane the application actually uses. The Service Bus broker
 records real publish outcomes (including timeouts), receive outages only from source `receive`, and
 delivered application and reply-inbox messages as **data-plane** evidence. `reachability()` consults
 it FIRST: a successful publish or delivery resolves `true` for
@@ -1204,9 +1210,11 @@ it FIRST: a successful publish or delivery resolves `true` for
 outage, resolves `false` until a successful publish, delivery, positive management probe or peek of
 an open subscription contradicts it. Refusal codes take precedence over `retryable`.
 
+<!-- version:history -->
+
 An `AggregateError` stays a refusal only when its last inner error has a refusal code; every other
 aggregate is an outage. See [Service Bus retries](#service-bus-retries) for the full classification.
-Refusals stay unchanged and do not mark the data plane down. **Since M101a** that retained failure
+Refusals stay unchanged and do not mark the data plane down. **Since 0.9.0** that retained failure
 is answered at once: the management probe runs in the background, and a `true` answer (or, when it
 does not, the peek described below) clears the outcome for the NEXT read — before, `reachability()`
 awaited the probe, whose own 2 s bound tied the indicator's, so the indicator's bound fired first

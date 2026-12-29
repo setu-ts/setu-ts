@@ -303,16 +303,19 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
 
 ## Semantics
 
-- **The middleware pipeline runs before the handshake.** Since M70a an upgrade goes through the same
-  chain as a `GET /users`. A handshake does need the _native_ `Request`, which the framework's
-  request mapping pre-reads — so the kernel keeps an undisturbed copy on `IRequest.raw` and consults
-  `IWebSocketService.routeUpgrade` from its terminal handler, after the pipeline has run without
-  short-circuiting and **before** route matching, so an application catch-all such as the SSR one
-  `ReactRouterPlugin` mounts cannot shadow the upgrade. A guard that answers `401` therefore refuses
-  it, metrics apply, and a draining application answers `503`. `setUpgradeRouter` is still the
-  adapter seam, but the adapter no longer consults the router: it only needs to know one was
-  installed, which is what makes Node attach its raw `upgrade` listener. Non-WebSocket traffic is
-  untouched, and a request on an unregistered path falls straight through to your normal routes.
+<!-- version:history -->
+
+- **The middleware pipeline runs before the handshake.** Since 0.1.0-alpha.9 an upgrade goes through
+  the same chain as a `GET /users`. A handshake does need the _native_ `Request`, which the
+  framework's request mapping pre-reads — so the kernel keeps an undisturbed copy on `IRequest.raw`
+  and consults `IWebSocketService.routeUpgrade` from its terminal handler, after the pipeline has
+  run without short-circuiting and **before** route matching, so an application catch-all such as
+  the SSR one `ReactRouterPlugin` mounts cannot shadow the upgrade. A guard that answers `401`
+  therefore refuses it, metrics apply, and a draining application answers `503`. `setUpgradeRouter`
+  is still the adapter seam, but the adapter no longer consults the router: it only needs to know
+  one was installed, which is what makes Node attach its raw `upgrade` listener. Non-WebSocket
+  traffic is untouched, and a request on an unregistered path falls straight through to your normal
+  routes.
 - **An accepted upgrade carries no response headers a middleware wrote.** The adapter answers with
   the runtime's own `101`, so security headers and `Set-Cookie` set on `ctx.response` are not
   carried onto the handshake response. The pipeline still _runs_, which is what lets a guard refuse;

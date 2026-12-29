@@ -361,8 +361,8 @@ The framework knows four classifications — `DATA_CLASSIFICATIONS.PII` (`'pii'`
 `redactors[<string>]`.
 
 Every string value no pattern matches still passes one value-based rule: URL userinfo is masked, so
-`redis://user:password@host:6379` becomes `redis://***@host:6379` wherever it sits in the record .
-It is a best-effort rule for credentials pasted into text, not a parser; the cases it handles are
+`redis://user:password@host:6379` becomes `redis://***@host:6379` wherever it sits in the record. It
+is a best-effort rule for credentials pasted into text, not a parser; the cases it handles are
 tested as a table:
 
 - the userinfo runs to the URL's last `@` on its word, so an unencoded `@`, `/`, `#`, `?` or `://`

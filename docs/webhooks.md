@@ -191,8 +191,8 @@ export async function acceptAndPublish(
 }
 ```
 
-The M107 outbox targets integration events, not `IQueue`. For a queue job, enqueue **after** commit
-on **every accepted delivery, including a replay**: a crash after commit but before enqueue must be
+The outbox targets integration events, not `IQueue`. For a queue job, enqueue **after** commit on
+**every accepted delivery, including a replay**: a crash after commit but before enqueue must be
 recoverable by the provider's retry. Make the job itself idempotent with `idempotentIngress`. Use
 the verified `webhook-id` in `ctx.payload.data.webhookId` as its explicit key: `ctx.payload` is the
 whole `IJob`, and its top-level `id` changes on every enqueue. The built-in `'auto'` and `'job-id'`

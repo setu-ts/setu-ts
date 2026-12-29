@@ -63,7 +63,7 @@ const diagnostics = DiagnosticsPlugin({
 
 const app = createApplication({
   plugins: [RuntimePlugin(), diagnostics],
-  diagnostics: {}, // M98a kernel diagnostics must be enabled
+  diagnostics: {}, // kernel diagnostics must be enabled
 });
 await app.start();
 
@@ -98,11 +98,13 @@ import { createApplication, type KernelDiagnosticsOptions } from '@setu-ts/kerne
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { DiagnosticsPlugin } from '@setu-ts/diagnostics-plugin';
 
+<!-- version:history -->
+
 // setu.config.ts — no devtool import anywhere in the production graph.
 //
 // The composition is the SECOND parameter deliberately — and it is spelled
 // `devtool`, because this is the exact shape `setu new --devtool` and
-// `setu devtool enable` emit since M98c. `setu commands` builds the
+// `setu devtool enable` emit since 0.8.0. `setu commands` builds the
 // application to discover plugin-contributed verbs, and it calls this factory
 // with its own inert discovery env as the FIRST positional argument on every
 // target (`app-loader.ts`) — so a single-parameter `createApp(extra?)` would
@@ -188,12 +190,12 @@ sequence space — by at most one `ttlMs` window and never beyond the activation
 `maxSessionLifetimeMs` preserves the legacy status bytes and expiry timer and makes `renew()` throw
 locally without probing `/v1/renew`.
 
-The M98d inspector operation is read through `client.health(): Promise<HealthDiagnosticsSnapshot>` —
-the minimized health-observation snapshot the health plugin registers under
+The health inspector operation is read through `client.health(): Promise<HealthDiagnosticsSnapshot>`
+— the minimized health-observation snapshot the health plugin registers under
 `CAPABILITIES.HEALTH_DIAGNOSTICS`. A connector without a health source answers a typed
 `unsupported`; the client surfaces the snapshot's `state` rather than failing the call.
 
-The M98e inspector operation is read through
+The configuration inspector operation is read through
 `client.configuration(): Promise<ConfigDiagnosticsSnapshot>` — the value-free provenance snapshot
 the config plugin registers under `CAPABILITIES.CONFIG_DIAGNOSTICS` (always registered, so "no
 config plugin" answers `unsupported` where "present but off" answers `disabled`). Every string from
@@ -201,29 +203,27 @@ the config plugin is an application-approved display alias, and the connector an
 an alias carrying a control character, whoever registered the source: no configuration value, hash,
 length, raw key name, or file path is ever carried, and unapproved keys are never observed at all.
 
-The M98f queue inspector is read through
-`client.queues(after, limit?): Promise<QueueDiagnosticsBatch>`. The cursor is the CONNECTOR's merge
-cursor: every QueuePlugin instance contributes its own queue-diagnostics source, and each queue read
-drains every source's new attempts into one bounded merge ring before serving the page. The batch
-carries one status per source (a `q<N>` id, the approved instance alias, a per-source `lost` for
-attempts that source's own ring evicted before the connector drained them), the page of attempts,
-and every source's latest depths. With no queue plugin registered the connector answers
+The queue inspector is read through `client.queues(after, limit?): Promise<QueueDiagnosticsBatch>`.
+The cursor is the CONNECTOR's merge cursor: every QueuePlugin instance contributes its own
+queue-diagnostics source, and each queue read drains every source's new attempts into one bounded
+merge ring before serving the page. The batch carries one status per source (a `q<N>` id, the
+approved instance alias, a per-source `lost` for attempts that source's own ring evicted before the
+connector drained them), the page of attempts, and every source's latest depths. With no queue
+plugin registered the connector answers `state: 'unsupported'`.
+
+The realtime inspector is read through `client.realtime(): Promise<RealtimeDiagnosticsResponse>`.
+Each WebSocket, SSE and realtime-backplane plugin contributes one source with a fixed `sourceKind`;
+websocket and sse sources carry current `openConnections`/`groups` gauges read from the plugin's own
+service, a backplane reports its gauges as `unsupported`, and a source that cannot be read appears
+as a value-free snapshot of kind `unknown`. With no realtime plugin registered the connector answers
 `state: 'unsupported'`.
 
-The M98l realtime inspector is read through
-`client.realtime(): Promise<RealtimeDiagnosticsResponse>`. Each WebSocket, SSE and
-realtime-backplane plugin contributes one source with a fixed `sourceKind`; websocket and sse
-sources carry current `openConnections`/`groups` gauges read from the plugin's own service, a
-backplane reports its gauges as `unsupported`, and a source that cannot be read appears as a
-value-free snapshot of kind `unknown`. With no realtime plugin registered the connector answers
-`state: 'unsupported'`.
-
-The M98n outbound HTTP inspector is read through
+The outbound HTTP inspector is read through
 `client.outboundHttp(): Promise<OutboundHttpDiagnosticsResponse>`. Each `createObservedFetch` helper
 from `@setu-ts/sdk` whose `plugin` the application registered contributes one source counting the
 attempts made through that helper's `fetch` — never a URL, header, body or error. With no helper
-registered the connector answers `state: 'unsupported'`. The M98m storage inspector is read through
-`client.storage(): Promise<StorageDiagnosticsResponse>`, the same aggregate shape as the M98i cache
+registered the connector answers `state: 'unsupported'`. The storage inspector is read through
+`client.storage(): Promise<StorageDiagnosticsResponse>`, the same aggregate shape as the cache
 inspector. Each StoragePlugin instance contributes one source; a source that cannot be read appears
 as a value-free `collection-failed` snapshot. With no storage plugin registered the connector
 answers `state: 'unsupported'`.
@@ -233,44 +233,44 @@ The full public surface is documented in
 
 ## Privacy
 
-The connector serves M98a's minimized projections only: allowlisted labels, opaque ids, bounded
-counts, value-free failure codes. No request bodies, headers, credentials, payloads, logs, or
-environment values ever cross the protocol. Diagnostic counters are in-process and value-free.
+The connector serves minimized projections only: allowlisted labels, opaque ids, bounded counts,
+value-free failure codes. No request bodies, headers, credentials, payloads, logs, or environment
+values ever cross the protocol. Diagnostic counters are in-process and value-free.
 
-The M98d health inspector carries the same discipline: each observation holds only the approved
-display alias, the framework's own status, the outcome state, and monotonic timing. An indicator's
-`data`, the thrown value of a failure, and any absolute time are never projected — the canary test
-plants both and asserts their absence at the source, in the raw signed bytes captured below the
-client, and in the client DTO. The connector validates the projected DTO before signing it; a source
-that violates it answers `collection-failed`.
+The health inspector carries the same discipline: each observation holds only the approved display
+alias, the framework's own status, the outcome state, and monotonic timing. An indicator's `data`,
+the thrown value of a failure, and any absolute time are never projected — the canary test plants
+both and asserts their absence at the source, in the raw signed bytes captured below the client, and
+in the client DTO. The connector validates the projected DTO before signing it; a source that
+violates it answers `collection-failed`.
 
-The M98e configuration inspector holds it too: canary values planted in an unapproved key, inside
-the approved file, and inside an expanded reference's resolution are asserted absent at all three
+The configuration inspector holds it too: canary values planted in an unapproved key, inside the
+approved file, and inside an expanded reference's resolution are asserted absent at all three
 layers, as are the raw key names and the configured path. `droppedEntries` counts only budget
 omissions — a count of unapproved keys would disclose that they exist, so there is none.
 
-The M98i cache inspector (`GET /v1/cache`, `client.cache()`) serves every CachePlugin instance's
+The cache inspector (`GET /v1/cache`, `client.cache()`) serves every CachePlugin instance's
 operation counters — per fixed operation, under each instance's approved alias — from at most 16
 multi-provider sources resolved at bootstrap (more refuses startup). Keys, prefixes, values, URLs,
 factory results and errors never reach any layer; the e2e canary plants each and asserts its absence
 in the source snapshot, the raw signed bytes and the client DTO.
 
-The M98k scheduler inspector (`GET /v1/scheduler`, `client.scheduler()`) serves every
-SchedulerPlugin instance's execution observations — contended, lock-failed and dispatched fires with
-wall-clock lateness, and handler attempts with their retry count — from at most 16 multi-provider
-sources resolved at bootstrap. Job names, cron expressions, payloads, job ids, lock keys and thrown
-errors never reach any layer; the e2e canary plants each and asserts its absence in the source
-snapshot, the raw signed bytes and the client DTO, and proves a lock loser produces no handler
-record. A skipped local fire is never reported as a globally missed execution. The M98m storage
-inspector (`GET /v1/storage`, `client.storage()`) serves every StoragePlugin instance's operation
-counters — per fixed operation, under each instance's approved alias — from at most 16
-multi-provider sources resolved at bootstrap (more refuses startup), the M98i cache rule. Object
-paths, stored bytes, content types, signed URLs and error text never reach any layer; the e2e canary
-plants each and asserts its absence in the source snapshot, the raw signed bytes and the client DTO.
+The scheduler inspector (`GET /v1/scheduler`, `client.scheduler()`) serves every SchedulerPlugin
+instance's execution observations — contended, lock-failed and dispatched fires with wall-clock
+lateness, and handler attempts with their retry count — from at most 16 multi-provider sources
+resolved at bootstrap. Job names, cron expressions, payloads, job ids, lock keys and thrown errors
+never reach any layer; the e2e canary plants each and asserts its absence in the source snapshot,
+the raw signed bytes and the client DTO, and proves a lock loser produces no handler record. A
+skipped local fire is never reported as a globally missed execution. The storage inspector
+(`GET /v1/storage`, `client.storage()`) serves every StoragePlugin instance's operation counters —
+per fixed operation, under each instance's approved alias — from at most 16 multi-provider sources
+resolved at bootstrap (more refuses startup), the cache rule. Object paths, stored bytes, content
+types, signed URLs and error text never reach any layer; the e2e canary plants each and asserts its
+absence in the source snapshot, the raw signed bytes and the client DTO.
 
-The M98g trace inspector (`GET /v1/traces?after=N&limit=N`, `client.traces(after, limit?)`) serves
-the TelemetryPlugin's completed, sampled spans under the same rules: only approved operation
-aliases, W3C-validated identifiers, at most eight link identifier pairs, kind, outcome, duration and
+The trace inspector (`GET /v1/traces?after=N&limit=N`, `client.traces(after, limit?)`) serves the
+TelemetryPlugin's completed, sampled spans under the same rules: only approved operation aliases,
+W3C-validated identifiers, at most eight link identifier pairs, kind, outcome, duration and
 monotonic age. Span names, attributes, events, resource labels, tracestate, baggage, exceptions and
 status messages never reach any layer — the e2e canary plants a hostile span name and a hostile
 attribute and asserts their absence in the batch, the raw signed bytes and the client DTO.

@@ -4584,13 +4584,17 @@ still need `csrfMiddleware` or `csrfFormMiddleware`.
 
 ### Modules live in `src/modules/<name>/`
 
-**Who:** projects with pre-M114 functional modules (`@setu-ts/cli`).
+<!-- version:history -->
+
+**Who:** projects with pre-0.10.0 functional modules (`@setu-ts/cli`).
 
 Existing modules need no layout changes: `src/controllers/<name>.routes.ts` files stay wired by the
 controllers barrel; only new ones use the new layout. `setu generate module` prints the
 `registerModules(app.router, app.services);` line and import to add.
 
-To adopt the layout for a pre-M114 module, move `src/controllers/<name>.routes.ts` into
+<!-- version:history -->
+
+To adopt the layout for a pre-0.10.0 module, move `src/controllers/<name>.routes.ts` into
 `src/modules/<name>/`, change its service import to `./<name>.service.ts`, widen its registrar to
 `register<Pascal>Routes(router: IRouterApi, services?: IServiceRegistry)`, and replace
 `src/modules/<name>/index.ts` with the CLI-generated registrar — it exports

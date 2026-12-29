@@ -98,33 +98,35 @@ via plugins.
 
 <!-- version:history -->
 
-As of Milestone 22, Hono is used as the **internal routing engine** inside the kernel `Router`
+As of 0.1.0-alpha.1, Hono is used as the **internal routing engine** inside the kernel `Router`
 class. Route matching is delegated to a `new Hono({ strict: false })` instance constructed with
-Hono's `TrieRouter` (M22 chose `LinearRouter`; `TrieRouter` replaced it in 0.11.0 because it returns
-the same full candidate set without re-parsing every pattern per request). The kernel calls the
-router directly, so it applies `LinearRouter`'s trailing-slash rule itself: a request may carry one
-extra trailing slash (`/users/` reaches `/users`), a static route registered with a trailing slash
-answers only that spelling, and a parameter pattern is registered without its trailing slash, which
-was never significant. For a slash-terminated request it matches both spellings and ranks the
-candidates together. The kernel's custom `(ctx, next)` middleware pipeline runs **inside** the Hono
-dispatch, and the application's `#handleRequest` method calls `router.match()` which maps Hono's
-matched route back to `{ definition, params }`. The kernel maintains its own `RouteEntry` map so
-`getAll()`/`listRoutes()` introspection is unchanged, and the kernel applies its own deterministic
-tie-break on top of Hono's match result: more static segments first, then FEWER `*` wildcard
-segments, then earliest registration order. The wildcard key is what stops an application catch-all
-(`GET /*`) from owning every single-segment route registered after it — before M70g a `*` counted as
-a static segment, so `/*` tied with `/openapi.json` and won merely by registering first. The rule
-compares counts rather than positions, so `/a/*` loses to `/:x/b` on `/a/b`; that limit is
-documented in `Router.match` and pinned by a test.
+Hono's `TrieRouter` (0.1.0-alpha.1 chose `LinearRouter`; `TrieRouter` replaced it in 0.11.0 because
+it returns the same full candidate set without re-parsing every pattern per request). The kernel
+calls the router directly, so it applies `LinearRouter`'s trailing-slash rule itself: a request may
+carry one extra trailing slash (`/users/` reaches `/users`), a static route registered with a
+trailing slash answers only that spelling, and a parameter pattern is registered without its
+trailing slash, which was never significant. For a slash-terminated request it matches both
+spellings and ranks the candidates together. The kernel's custom `(ctx, next)` middleware pipeline
+runs **inside** the Hono dispatch, and the application's `#handleRequest` method calls
+`router.match()` which maps Hono's matched route back to `{ definition, params }`. The kernel
+maintains its own `RouteEntry` map so `getAll()`/`listRoutes()` introspection is unchanged, and the
+kernel applies its own deterministic tie-break on top of Hono's match result: more static segments
+first, then FEWER `*` wildcard segments, then earliest registration order. The wildcard key is what
+stops an application catch-all (`GET /*`) from owning every single-segment route registered after it
+— before 0.1.0-alpha.9 a `*` counted as a static segment, so `/*` tied with `/openapi.json` and won
+merely by registering first. The rule compares counts rather than positions, so `/a/*` loses to
+`/:x/b` on `/a/b`; that limit is documented in `Router.match` and pinned by a test.
+
+<!-- version:history -->
 
 `listRoutes()` and the kernel-diagnostics route projection are two DIFFERENT surfaces and neither
 replaces the other. `RouteInfo.definition` carries the live handler, its middleware functions and
 its schema objects: it is an in-process contract for plugins that must call or wrap a route
-(`openapi-plugin` reads the Zod schemas; `M70g` reads `owner` for the duplicate-route refusal), and
-it is deliberately NOT wire-safe. The diagnostics projection added in Milestone 98a selects its own
+(`openapi-plugin` reads the Zod schemas; the kernel reads `owner` for the duplicate-route refusal),
+and it is deliberately NOT wire-safe. The diagnostics projection added in 0.8.0 selects its own
 bounded primitives — an opaque id, the HTTP verb, and the registered pattern only when the
-application allowlisted that exact pattern — and can therefore leave the process. M98a widened
-neither `IRouterApi.listRoutes()` nor `RouteInfo`; the projection is captured at the router's own
+application allowlisted that exact pattern — and can therefore leave the process. It widened neither
+`IRouterApi.listRoutes()` nor `RouteInfo`; the projection is captured at the router's own
 registration boundary through an internal sink.
 
 Hono is chosen for several reasons:
@@ -136,8 +138,8 @@ Hono is chosen for several reasons:
 4. **Standards-based** — Hono uses the standard `Request`/`Response` Web APIs.
 
 Setu-TS does not expose Hono directly to application developers. Instead, it wraps Hono in the
-kernel router; the runtime adapter (M41 today, M23 next) handles only socket serving. This allows
-the framework to swap Hono for another router in the future without breaking applications.
+kernel router; the runtime adapter handles only socket serving. This allows the framework to swap
+Hono for another router in the future without breaking applications.
 
 ### Why It Is Plugin-First
 
@@ -1399,8 +1401,7 @@ graph TB
 `IQueue` contract under the `queue` capability token (or `queue.<name>` for named instances). The
 service owns the backend-agnostic machinery (worker poll loop, retry with exponential backoff,
 cron-driven recurring scheduling) and delegates storage to an internal `QueueAdapter` transport
-seam. `MemoryQueue` and `RedisQueue` (ioredis-based delayed queue using Redis sorted sets) implement
-this seam in M15. `RabbitMqQueue` (implemented in M15b) uses polling via `basicGet` over a ready queue; delayed jobs and retries wait in shared delay queues of fixed length. `SqsQueue` uses
+seam. `MemoryQueue` and `RedisQueue` (ioredis-based delayed queue using Redis sorted sets) implement this seam, as does `RabbitMqQueue`, which uses polling via `basicGet` over a ready queue; delayed jobs and retries wait in shared delay queues of fixed length. `SqsQueue` uses
 AWS SQS with visibility timeouts, attempts counted from SQS's `ApproximateReceiveCount`, and DLQ
 promotion when
 `maxAttempts` is reached. Since 0.14.0 the target comes from `deadLetterQueues[name]` or the queue's
@@ -1424,6 +1425,8 @@ single topic and reuses the same inject-or-lazy `@aws-sdk/client-sns` SDK seam a
 
 #### @setu-ts/auth-plugin
 
+<!-- version:history -->
+
 | Aspect               | Detail                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Authentication and authorization (JWT, API key, local credentials; RBAC; route guards)                                                                                                                                                                                                                                                                                                                                                                              |
@@ -1431,7 +1434,7 @@ single topic and reuses the same inject-or-lazy `@aws-sdk/client-sns` SDK seam a
 | **Dependencies**     | `common`, `kernel`                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | **Public API**       | `AuthPlugin()`; `IAuthService`; `IJwtService`; `IAuthorizationService`; `authMiddleware()`; `PasswordHasher`; guards `requireAuth()`, `requireRole()`, `requirePermission()`, `requireAnyRole()`, `requireAllPermissions()`, `publicRoute()`                                                                                                                                                                                                                        |
 | **Extension Points** | Custom `IAuthStrategy` strategies; RBAC role/permission models; app-supplied `apiKey.validate` / `local.verify`                                                                                                                                                                                                                                                                                                                                                     |
-| **Rules**            | Zero npm deps — JWT (HS256/RS256) and PBKDF2-SHA256 via Web Crypto (`runtime.subtle`/`runtime.randomBytes`); no JWT library. `authentication`, `authorization-diagnostics` and `authorization-policies` always register; `jwt` only when `jwt` is supplied, `authorization` only when `rbac` is supplied, `auth-session` only when `signIn` is supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403. Refresh tokens (`RefreshTokenService`) + rate limiting (`rateLimitMiddleware`) shipped in M16b as standalone additions — no new tokens |
+| **Rules**            | Zero npm deps — JWT (HS256/RS256) and PBKDF2-SHA256 via Web Crypto (`runtime.subtle`/`runtime.randomBytes`); no JWT library. `authentication`, `authorization-diagnostics` and `authorization-policies` always register; `jwt` only when `jwt` is supplied, `authorization` only when `rbac` is supplied, `auth-session` only when `signIn` is supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403. Refresh tokens (`RefreshTokenService`) + rate limiting (`rateLimitMiddleware`) shipped in 0.1.0-alpha.4 as standalone additions — no new tokens |
 
 #### @setu-ts/http-security-plugin
 
@@ -1545,11 +1548,13 @@ single topic and reuses the same inject-or-lazy `@aws-sdk/client-sns` SDK seam a
 
 #### @setu-ts/mail-plugin
 
+<!-- version:history -->
+
 | Aspect               | Detail                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Email sending                                                                                     |
 | **Responsibilities** | SMTP, SES, SendGrid providers; template engine (`{{ variable }}` strings and view components)     |
-| **Dependencies**     | `common`, `kernel`; optionally the `view` capability (component templates, M102)                  |
+| **Dependencies**     | `common`, `kernel`; optionally the `view` capability (component templates, since 0.9.0)                  |
 | **Public API**       | `MailPlugin()`; `IMailer`                                                                         |
 | **Extension Points** | Custom mail provider; component templates through `CAPABILITIES.VIEW`                            |
 | **Rules**            | Email SDKs are optional (injected or lazy-loaded via bare specifiers); log provider for testing |
@@ -1587,10 +1592,10 @@ single topic and reuses the same inject-or-lazy `@aws-sdk/client-sns` SDK seam a
 | **Extension Points** | Custom transport via the `'custom'` arm                                                  |
 | **Rules**            | Consumed OPTIONALLY — absent, rooms and channels stay in-process. Never imports a plugin |
 
-`cloudflare-plugin` is a **second provider** of `CAPABILITIES.REALTIME_BACKPLANE` (M52d, over a
+`cloudflare-plugin` is a **second provider** of `CAPABILITIES.REALTIME_BACKPLANE` (over a
 Durable Object). An application registers exactly one of the two: the kernel rejects two providers
 of a single capability token at startup. It is likewise a second provider of
-`CAPABILITIES.MESSAGING` (M59, over Cloudflare Queues plus a Durable Object reply inbox) — an
+`CAPABILITIES.MESSAGING` (over Cloudflare Queues plus a Durable Object reply inbox) — an
 application registers `MessagingPlugin` **or** the Cloudflare `messaging` arm, never both.
 
 #### @setu-ts/multi-tenancy-plugin
@@ -1617,6 +1622,8 @@ application registers `MessagingPlugin` **or** the Cloudflare `messaging` arm, n
 
 #### @setu-ts/cli
 
+<!-- version:history -->
+
 | Aspect               | Detail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | CLI tool with generators                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -1624,7 +1631,7 @@ application registers `MessagingPlugin` **or** the Cloudflare `messaging` arm, n
 | **Dependencies**     | `common`, `runtime` (NOT `kernel` — the CLI emits source text and loads the user's app through `IApplication`, never constructing one itself)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | **Public API**       | The `setu` command (`new`, `new --workspace`, `generate`, `generate app`, `commands`); `runCli`, `deriveNames`, `detectPlugins`, `PROGRAM_NAME`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | **Extension Points** | Custom schematics from `.setu-ts/schematics/`; plugin commands via `ICliApi`, read by loading the project's `setu.config.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| **Rules**            | Generation reads the target project's manifest and its generated-artifact directories, and never boots it; schematics are pure functions returning files, so `--dry-run` writes nothing. A generate refuses to overwrite any existing file, except the CLI-owned seam barrels a schematic declares `managed` (one `index.ts` per generated family). It also refuses a name that would collide with an existing artifact's HTTP path or injection token. Generation has two coherent styles, selected by the template and persisted in the generated manifest: the default is FUNCTIONAL — no `DecoratorPlugin`, no `DiPlugin`, `ctx`-first handlers and plain-function services — while `--template class-based` installs both plugins together and switches every style-sensitive schematic to decorated classes. There is no independent `--di` axis; a project's installed package set IS the selector, so a later `generate` cannot silently revert to the other style. Every host — including the no-template one — wires the seams whose plugins it registers, so `setu generate route` is a first-class decorator-free path. Plugin-command discovery is the one path that DOES boot the app — via `setu.config.ts`, with no port and guaranteed teardown. A **workspace** is a Deno workspace by default, or an npm one under `--runtime node|bun` (Cloudflare Workers is refused — each Worker is its own deploy unit), whose root declares members by GLOB (`"workspace": ["./apps/*"]`, or `"workspaces"` on the npm arm), so `setu generate app` creates a member directory and rewrites no manifest; framework pins live in each member's own manifest, because plugin detection reads one directory and never walks up. Cross-member service discovery is a CLI-owned `src/discovery/services.ts` per member, rendered from `setu.workspace.json` — the LOCAL development topology only; Compose and Kubernetes objects per member belong to M39. A template that a runtime serves through a DIFFERENT plugin declares a `RuntimeSwap` rather than refusing the pairing: `microservice` on `cloudflare-workers` swaps `MessagingPlugin`/`QueuePlugin` for `CloudflarePlugin`, which serves both capabilities from Cloudflare Queues, and contributes the module-level `queue` export, the Durable Object class the platform requires the application to own, and the wrangler stanzas it needs. A standalone `setu new` may select its OWN message broker and job queue with `--broker`/`--queue`, derived from the SAME broker registry the workspace `--broker` flag reads (M138 split the old workspace `--transport` into that workspace-wide broker and a per-member `--rpc http|grpc`, both rendered into a CLI-owned `src/transport/index.ts` the member's config calls, so `setu workspace broker|rpc` changes either without rewriting user source); each flag is REFUSED, never silently ignored, wherever it would be a no-op (Cloudflare Workers, starter-composed templates, templates registering no matching wiring), and the selected arm's Compose service ships with the scaffold so it can boot. Prompting is an OPTIONAL `ask` seam on `CliDependencies` that fails closed in three layers — absent by default, TTY-gated in the executable entry point, refused by Deno on a non-terminal — so every gate and script is non-interactive by construction |
+| **Rules**            | Generation reads the target project's manifest and its generated-artifact directories, and never boots it; schematics are pure functions returning files, so `--dry-run` writes nothing. A generate refuses to overwrite any existing file, except the CLI-owned seam barrels a schematic declares `managed` (one `index.ts` per generated family). It also refuses a name that would collide with an existing artifact's HTTP path or injection token. Generation has two coherent styles, selected by the template and persisted in the generated manifest: the default is FUNCTIONAL — no `DecoratorPlugin`, no `DiPlugin`, `ctx`-first handlers and plain-function services — while `--template class-based` installs both plugins together and switches every style-sensitive schematic to decorated classes. There is no independent `--di` axis; a project's installed package set IS the selector, so a later `generate` cannot silently revert to the other style. Every host — including the no-template one — wires the seams whose plugins it registers, so `setu generate route` is a first-class decorator-free path. Plugin-command discovery is the one path that DOES boot the app — via `setu.config.ts`, with no port and guaranteed teardown. A **workspace** is a Deno workspace by default, or an npm one under `--runtime node|bun` (Cloudflare Workers is refused — each Worker is its own deploy unit), whose root declares members by GLOB (`"workspace": ["./apps/*"]`, or `"workspaces"` on the npm arm), so `setu generate app` creates a member directory and rewrites no manifest; framework pins live in each member's own manifest, because plugin detection reads one directory and never walks up. Cross-member service discovery is a CLI-owned `src/discovery/services.ts` per member, rendered from `setu.workspace.json` — the LOCAL development topology only; Compose and Kubernetes objects per member belong to the deployment tooling. A template that a runtime serves through a DIFFERENT plugin declares a `RuntimeSwap` rather than refusing the pairing: `microservice` on `cloudflare-workers` swaps `MessagingPlugin`/`QueuePlugin` for `CloudflarePlugin`, which serves both capabilities from Cloudflare Queues, and contributes the module-level `queue` export, the Durable Object class the platform requires the application to own, and the wrangler stanzas it needs. A standalone `setu new` may select its OWN message broker and job queue with `--broker`/`--queue`, derived from the SAME broker registry the workspace `--broker` flag reads (0.12.0 split the old workspace `--transport` into that workspace-wide broker and a per-member `--rpc http|grpc`, both rendered into a CLI-owned `src/transport/index.ts` the member's config calls, so `setu workspace broker|rpc` changes either without rewriting user source); each flag is REFUSED, never silently ignored, wherever it would be a no-op (Cloudflare Workers, starter-composed templates, templates registering no matching wiring), and the selected arm's Compose service ships with the scaffold so it can boot. Prompting is an OPTIONAL `ask` seam on `CliDependencies` that fails closed in three layers — absent by default, TTY-gated in the executable entry point, refused by Deno on a non-terminal — so every gate and script is non-interactive by construction |
 
 #### @setu-ts/sdk
 
@@ -1919,10 +1926,7 @@ headers, `Set-Cookie` — are not carried onto the handshake response. The pipel
 which is what lets a guard refuse; it just has no response to decorate once the socket is taken
 over. A refused upgrade is an ordinary HTTP response and carries everything.
 
-This was not always so. Until M70a the HTTP adapter consulted `setUpgradeRouter` and `setRpcHandler`
-_before_ mapping the request, so no middleware applied to either: an unauthenticated WebSocket wrote
-through a guarded endpoint and an unauthenticated gRPC client read and wrote through one. The
-adapter now stores the router and acts only on an upgrade intent the kernel records after the
+The adapter stores the router and acts only on an upgrade intent the kernel records after the
 pipeline; `setRpcHandler` is deprecated and consulted by nothing.
 
 ### Ordering
@@ -2398,10 +2402,12 @@ intercept the responder terminals below.
 
 ### Error Responder Seam
 
+<!-- version:history -->
+
 The kernel ships zero error formatting, but it does produce error responses of its own (a malformed
 request URL → `400`, an unmatched path → `404`, an unhandled error → `500`, a request during a
-shutdown drain → `503`), and so does every short-circuiting middleware. Before M70f each of those
-sites wrote its own ad-hoc body, so an application that configured
+shutdown drain → `503`), and so does every short-circuiting middleware. Before 0.1.0-alpha.9 each of
+those sites wrote its own ad-hoc body, so an application that configured
 `errorHandler({ format: 'rfc9457' })` still saw a mix of formats.
 
 The fix is a request-scoped seam in `@setu-ts/common` — not `exceptions`, because no plugin may
@@ -2509,15 +2515,17 @@ graph TB
 
 Authentication is handled by the `AuthPlugin`, which provides:
 
+<!-- version:history -->
+
 - **JWT** — Sign and verify tokens.
 - **API Key** — Validate API keys via custom function.
 - **Local** — Username/password authentication.
-- **Signed values** — Purpose-bound, expiring tokens and signed route URLs (`ISignedValues`, M147),
-  in a format no JWT verifier parses, behind password reset and email verification
+- **Signed values** — Purpose-bound, expiring tokens and signed route URLs (`ISignedValues`, since
+  0.14.0), in a format no JWT verifier parses, behind password reset and email verification
   (`IAccountFlows`).
 - **Refresh Token** — Issue new access tokens via the app-instantiated `RefreshTokenService`
-  (**M16b**, shipped) — a service with rotation + revocation over a pluggable store, not an
-  `IAuthStrategy` (a refresh token arrives in the request body, not as a passive header).
+  (**shipped in 0.1.0-alpha.4**) — a service with rotation + revocation over a pluggable store, not
+  an `IAuthStrategy` (a refresh token arrives in the request body, not as a passive header).
 
 Authentication middleware extracts credentials and populates `ctx.request.user`.
 
@@ -2575,11 +2583,11 @@ extends the global model rather than contradicting it: the role catalogue is unc
 only source of role and permission names; what a grant adds is where it applies.
 
 **Why a built-in policy, not a capability.** `scopedRbac` makes AuthPlugin define one reserved
-policy, `scoped-rbac`, on the M110a evaluator: each catalogue permission is an ability
+policy, `scoped-rbac`, on the policy evaluator: each catalogue permission is an ability
 `perm:<name>`, each role `role:<name>`, and the target is the scope. So the guards
 (`requireScopedRole`/`requireScopedPermission`), the decorators
 (`@ScopedRoles`/`@ScopedPermissions`) and the imperative `can` reach the same evaluator and inherit
-its fixed rules, and the M110a startup scan refuses a typo in a scoped guard for free — a typo is a
+its fixed rules, and the startup scan refuses a typo in a scoped guard for free — a typo is a
 configuration error, not a `403`.
 
 **One mechanism for hierarchy and delegation.** `inheritsFrom(scope)` names the scopes whose grants
@@ -2676,7 +2684,7 @@ in-process only and registers no listener.
 
 ### Health Observation Boundary
 
-Health observations extend the M98a/M98b pattern to the health plugin.
+Health observations extend the diagnostics pattern to the health plugin.
 `HealthPlugin({ diagnostics })` is OFF unless the option is passed, and an omitted option registers
 only an inert, disabled source under `CAPABILITIES.HEALTH_DIAGNOSTICS` — no capture, no timer. When
 enabled, the boundary is again STRUCTURAL, not a filter over captured data: the collector is handed
@@ -2694,7 +2702,7 @@ approved indicators, `concurrency` 1–4, a per-check reporting `timeoutMs` that
 cancellation — so a hung check stays in-flight until it settles and no replacement starts for it;
 the hung callback holds its own concurrency slot and nothing more, cycles wait only for reporting,
 and a rotating cursor keeps every scheduled indicator reachable) is started from the plugin's
-`onBootstrap` hook and torn down from `onClose`, including the failed-startup path. The M98b
+`onBootstrap` hook and torn down from `onClose`, including the failed-startup path. The diagnostics
 connector consumes the source to serve `GET /v1/health`, projecting the DTO field-by-field and
 bounding it by the same 256 KiB response ceiling; an absent source answers `unsupported`, a throwing
 source — or one whose projected DTO fails the exact validator — a value-free `collection-failed`,
@@ -2752,13 +2760,13 @@ only on adapters that can count cheaply; an adapter that cannot reports `unavail
 and each depth carries its `scope` (`process-local` or `shared-backend`) so a consumer never sums
 one backend's inventory across replicas. A diagnostic read never reserves, settles or counts a job.
 
-The connector keeps one internal cursor per source (M98b permits one session), drains each source's
-new attempts into a bounded merge ring on every authenticated read, and pages that ring under M98a's
-cursor contract. Two rings mean two losses, reported separately: merge-ring eviction in the batch's
-`lost`, and a source ring that wrapped between two reads on that source's status, so an unbroken
-merge sequence never reads as complete coverage. A source is untrusted input — any installed plugin
-can contribute one — so its batch is validated key-by-key before it is merged, and a failing source
-is isolated as `collection-failed` without breaking the read.
+The connector keeps one internal cursor per source, drains each source's new attempts into a bounded
+merge ring on every authenticated read, and pages that ring under the diagnostics cursor contract.
+Two rings mean two losses, reported separately: merge-ring eviction in the batch's `lost`, and a
+source ring that wrapped between two reads on that source's status, so an unbroken merge sequence
+never reads as complete coverage. A source is untrusted input — any installed plugin can contribute
+one — so its batch is validated key-by-key before it is merged, and a failing source is isolated as
+`collection-failed` without breaking the read.
 
 ### Trace Observation Boundary
 
@@ -2789,10 +2797,12 @@ root, or unknown — and no global clock is implied: `ageMs` is arrival age at o
 stays authoritative: unsampled spans never complete through a processor, and the batch reports the
 configured sampler so partial traces stay visible as partial.
 
+<!-- version:history -->
+
 Cache observations follow the queue pattern's multi-provider registration without its merge ring:
 each CachePlugin instance attaches a bounded collector to its OWN `CacheService` through a private
 field set by an internal, non-barrel attach function (the exported constructor is unchanged, and an
-unattached service does one field read beyond the pre-M98i path) and registers an
+unattached service does one field read beyond the pre-0.8.0 path) and registers an
 `ICacheDiagnosticsSource` under `CAPABILITIES.CACHE_DIAGNOSTICS` with `{ multi: true }`. Only a
 fixed operation name, a primitive outcome code and at most two monotonic readings cross into the
 collector — the wrapper classifies a result (`=== null` for `get`, `=== true` for `has`/`delete`)
@@ -2805,6 +2815,8 @@ receives a promise derived from the backend's, which re-rejects with the ORIGINA
 unhandled backend rejection stays unhandled with diagnostics on (a side branch on the caller's own
 promise would have marked it handled and hidden it). Only one call in eight per operation is timed
 with a start reading — the per-call cost is one clock read plus one promise reaction.
+
+<!-- version:history -->
 
 Scheduler execution observations use the same multi-provider shape, attached to the plugin's OWN
 `SchedulerService` and threaded to the executor per dispatched fire. The service observes each
@@ -2820,16 +2832,16 @@ fire is never a globally missed execution: no missed counter exists, and coverag
 change of shape: each StoragePlugin instance attaches a bounded collector to its OWN
 `StorageService` through a module-private `WeakMap` written by an internal, non-barrel attach
 function (the exported constructor is unchanged, and an unattached service does one `WeakMap` read
-beyond the pre-M98m path) and registers an `IStorageDiagnosticsSource` under
+beyond the pre-0.8.0 path) and registers an `IStorageDiagnosticsSource` under
 `CAPABILITIES.STORAGE_DIAGNOSTICS` with `{ multi: true }`. Only a fixed operation name, a primitive
 outcome code, at most two monotonic readings and a byte length cross into the collector — the
 wrapper classifies a result (a `null` `get` is impossible because absent objects throw; a `false`
 `exists`/`delete` is a success) before calling it, and a rejection is recorded without the error
 being read. `getSignedUrl` mints a URL rather than transferring bytes, so the collector carries
 `null` for its duration and byte length by construction; `getStream` counts the open, not the drain.
-The collector is NOT shared in `common` (unlike the M98l realtime collector) because a single plugin
-owns it; the option and collector types live in `@setu-ts/storage-plugin`. The connector resolves
-the sources once at bootstrap (refusing more than 16), reads each synchronously only after
+The collector is NOT shared in `common` (unlike the realtime collector) because a single plugin owns
+it; the option and collector types live in `@setu-ts/storage-plugin`. The connector resolves the
+sources once at bootstrap (refusing more than 16), reads each synchronously only after
 authentication, and copies only own data properties of plain objects, so a hostile replacement
 source cannot run a getter or smuggle a field. Coverage is `owned-instance`: direct provider calls
 and a service constructed without the collector are not represented. Object paths, stored bytes,
@@ -2900,28 +2912,27 @@ slots keyed (alias, operation), 60-second expiry checked during update and read,
 threshold, saturating counters — and a clock or observer failure latches `collection-failed` and
 stops capture without changing the application's error. Every EventsPlugin instance contributes one
 `IEventDiagnosticsSource` under `CAPABILITIES.EVENTS_DIAGNOSTICS` with `{ multi: true }` and never
-claims the token (the M98f contribution pattern); `close` detaches the observer FIRST, then clears
-the bus, so a late observation after shutdown is discarded rather than resurrecting state. The
-connector reads every source at bootstrap (more than 16 refuses startup; `s<N>` position ids; an
-over-budget body collapses to `collection-failed`), isolates a failing source as
-`collection-failed`, and answers duplicate aliases with a fixed no-source response.
+claims the token; `close` detaches the observer FIRST, then clears the bus, so a late observation
+after shutdown is discarded rather than resurrecting state. The connector reads every source at
+bootstrap (more than 16 refuses startup; `s<N>` position ids; an over-budget body collapses to
+`collection-failed`), isolates a failing source as `collection-failed`, and answers duplicate
+aliases with a fixed no-source response.
 
 Realtime observations apply the pattern to three packages at once — the WebSocket, SSE and
 realtime-backplane plugins — which is what put their collector in `@setu-ts/common`: the three need
-the identical collector and none may import another (the M47 frame-codec precedent), so
-`createRealtimeObservationCollector` exists once instead of three times. Each plugin attaches it to
-its own component through a package-private WeakMap and registers only its frozen, snapshot-only
-`source` facade — registering the collector would hand every registry reader its `observe` and
-`close`. Capture sits where the outcome is already known: a WebSocket send at
-`WebSocketConnection.send` (so a room broadcast or heartbeat is counted once, at the connection), an
-SSE send at the connection's one enqueue path with its backlog guard reported as a fixed
-`backpressure` category, a backplane publish around each transport's `publish()`, and a receive
-after the transport's own shape and origin filters. Only fixed operations and booleans cross the
-seam. The one structural addition is the gauge: current connection and group counts are not
-operation records and must not expire with them, so each websocket and sse source captures a reader
-over its OWN service's size getters at registration and calls it only inside an authenticated read.
-Nothing resolves the capability on a read, so a replacement provider is never invoked, and `close`
-releases the reader.
+the identical collector and none may import another, so `createRealtimeObservationCollector` exists
+once instead of three times. Each plugin attaches it to its own component through a package-private
+WeakMap and registers only its frozen, snapshot-only `source` facade — registering the collector
+would hand every registry reader its `observe` and `close`. Capture sits where the outcome is
+already known: a WebSocket send at `WebSocketConnection.send` (so a room broadcast or heartbeat is
+counted once, at the connection), an SSE send at the connection's one enqueue path with its backlog
+guard reported as a fixed `backpressure` category, a backplane publish around each transport's
+`publish()`, and a receive after the transport's own shape and origin filters. Only fixed operations
+and booleans cross the seam. The one structural addition is the gauge: current connection and group
+counts are not operation records and must not expire with them, so each websocket and sse source
+captures a reader over its OWN service's size getters at registration and calls it only inside an
+authenticated read. Nothing resolves the capability on a read, so a replacement provider is never
+invoked, and `close` releases the reader.
 
 Outbound HTTP observations are the one letter whose producer is not a plugin: the SDK is a
 browser-portable library whose only `common` imports are types. `createObservedFetch` therefore
@@ -3196,10 +3207,12 @@ class ApiController {
 
 ### Creating a Database Adapter
 
+<!-- version:history -->
+
 `IDatabaseAdapter` is the full backend port — lifecycle plus data access. It lives in `common`
-(promoted there in M52c) precisely so a backend can be implemented in **any** package, including one
-outside this repository, without importing `database-plugin`. Register it through the plugin's
-`'custom'` arm.
+(promoted there in 0.1.0-alpha.4) precisely so a backend can be implemented in **any** package,
+including one outside this repository, without importing `database-plugin`. Register it through the
+plugin's `'custom'` arm.
 
 There is no `migrate()` on the contract: programmatic migration is not honestly implementable across
 the supported backends, and each one owns migrations through its own CLI.
@@ -3309,29 +3322,34 @@ graph TB
     Kernel --> Replaced
 ```
 
-> The **WebSocket Plugin** shipped in Milestone 46 and is no longer a future extension point. The
+> <!-- version:history -->
+>
+> The **WebSocket Plugin** shipped in 0.1.0-alpha.1 and is no longer a future extension point. The
 > plugin does **not** hang off the kernel: it depends on `common` and the `http-adapter` capability,
 > because an RFC 6455 handshake needs the native `Request` and answers with a 101 carrying a socket
 > — neither of which the kernel's `IRequest`/`IResponse` abstraction can express, and the handshake
 > itself stays an HTTP-adapter concern reached through the optional `IHttpAdapter.setUpgradeRouter`
-> seam. **Deciding** the upgrade does not, though, and has not since M70a: the kernel's terminal
-> handler resolves `IWebSocketService` from the registry and calls `routeUpgrade` after the §10
-> pipeline has run and before route matching, then records an upgrade intent for the adapter to act
-> on. The pipeline is therefore **not** bypassed for upgrade requests — that was the pre-M70a
-> behaviour, and it is what let an unauthenticated socket through a guarded endpoint.
+> seam. **Deciding** the upgrade does not, though, and has not since 0.1.0-alpha.9: the kernel's
+> terminal handler resolves `IWebSocketService` from the registry and calls `routeUpgrade` after the
+> §10 pipeline has run and before route matching, then records an upgrade intent for the adapter to
+> act on. The pipeline is therefore **not** bypassed for upgrade requests.
 >
-> The **gRPC Plugin** shipped in Milestone 49 and is likewise no longer a future extension point. It
-> depends on `common` alone — it needed the `http-adapter` capability when it installed a handler
-> there, and since M70a it installs nothing and resolves no adapter. A gRPC exchange cannot travel
-> through `IRequest`/`IResponse` — the former exposes no raw streaming body and the latter no
+> <!-- version:history -->
+>
+> The **gRPC Plugin** shipped in 0.1.0-alpha.4 and is likewise no longer a future extension point.
+> It depends on `common` alone — it needed the `http-adapter` capability when it installed a handler
+> there, and since 0.1.0-alpha.9 it installs nothing and resolves no adapter. A gRPC exchange cannot
+> travel through `IRequest`/`IResponse` — the former exposes no raw streaming body and the latter no
 > trailing headers. RPC is dispatched from the kernel's terminal handler rather than intercepted in
 > the adapter: the kernel resolves `IGrpcService`, asks `claims()` whether the path belongs to gRPC,
 > and calls `handleRequest` with a `Request` rebuilt from the already-mapped body — a path gRPC does
 > not claim falls through to route matching untouched. `IHttpAdapter.setRpcHandler` is deprecated
 > and consulted by nothing. Only the **server** shipped: gRPC/Connect clients are generated by the
-> consuming application's own toolchain, and the browser client story belongs to `@setu-ts/sdk` .
+> consuming application's own toolchain, and the browser client story belongs to `@setu-ts/sdk`.
 
-> The **GraphQL Plugin** shipped in Milestone 51 and is no longer a future extension point. Unlike
+> <!-- version:history -->
+>
+> The **GraphQL Plugin** shipped in 0.1.0-alpha.4 and is no longer a future extension point. Unlike
 > its two neighbours above it needs **no adapter seam at all**, and that negative result is the
 > point: a GraphQL-over-HTTP exchange is a `POST` of `application/json` answered with JSON, so every
 > byte of it fits `IRequest.json()` and `IResponse.send()` as committed. The plugin registers two
@@ -3340,18 +3358,21 @@ graph TB
 > `setUpgradeRouter`/`setRpcHandler` pattern by analogy — reach for an adapter seam only when the
 > exchange genuinely cannot be expressed as `IRequest`/`IResponse`.
 >
-> **Milestone 51b added the two long-lived transports, and neither needed an adapter seam either.**
+> <!-- version:history -->
+>
+> **0.1.0-alpha.4 added the two long-lived transports, and neither needed an adapter seam either.**
 > Subscriptions ride the OPTIONAL `CAPABILITIES.WEBSOCKET` — the plugin registers a
-> `graphql-transport-ws` route through `IWebSocketService.route()`, so M46 owns the upgrade and the
-> GraphQL plugin owns only the protocol state machine — and GraphQL-over-SSE in distinct-connections
-> mode, which is an ordinary kernel route returning `IResponse.stream()` and needs no other plugin
-> at all. Both are opt-in: with no `subscriptions` option neither route exists, and
-> `POST`/`GET /graphql` still answers a coded `400` for a subscription operation. The one widening
-> the transports did force is `WebSocketRouteOptions.heartbeat`, because `websocket-plugin`'s
-> heartbeat sweeper is global across routes and its raw text frame is not a protocol message: a
-> route that speaks its own liveness protocol has to be able to leave the sweep. `cloudflare-plugin`
-> and `graphql-plugin` are therefore both examples of the same rule — widen a committed option when
-> a second, legitimate consumer needs it, rather than duplicating the mechanism.
+> `graphql-transport-ws` route through `IWebSocketService.route()`, so the WebSocket plugin owns the
+> upgrade and the GraphQL plugin owns only the protocol state machine — and GraphQL-over-SSE in
+> distinct-connections mode, which is an ordinary kernel route returning `IResponse.stream()` and
+> needs no other plugin at all. Both are opt-in: with no `subscriptions` option neither route
+> exists, and `POST`/`GET /graphql` still answers a coded `400` for a subscription operation. The
+> one widening the transports did force is `WebSocketRouteOptions.heartbeat`, because
+> `websocket-plugin`'s heartbeat sweeper is global across routes and its raw text frame is not a
+> protocol message: a route that speaks its own liveness protocol has to be able to leave the sweep.
+> `cloudflare-plugin` and `graphql-plugin` are therefore both examples of the same rule — widen a
+> committed option when a second, legitimate consumer needs it, rather than duplicating the
+> mechanism.
 
 ### Versioning
 

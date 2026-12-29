@@ -176,7 +176,9 @@ These arms were run against local stand-ins only — LocalStack (Secrets Manager
 Vault) and, for `gcp`, a server that never answers and a closed port; no live AWS, Google or Azure
 account was used.
 
-**Since M101a** a secret name is checked and encoded before it reaches the URL. Each `/`-separated
+<!-- version:history -->
+
+**Since 0.9.0** a secret name is checked and encoded before it reaches the URL. Each `/`-separated
 segment is percent-encoded, so `app db/pass` is read from `app%20db/pass`, and a name with an empty,
 `.` or `..` segment (`../../sys/health`, `a//b`, `a/`) is refused before any request is sent: it
 would otherwise address a Vault endpoint outside the mount with the token attached. A name longer
@@ -376,8 +378,8 @@ refusal from the one `set` throw site, because `SecretsService.rotate()` delegat
 but the method means a different thing on every provider. A bootstrap that reads a secret, finds it
 absent, and writes a default works on some providers and fails on others, and the failure names _not
 found_ — which reads as a problem with the secret being written rather than with the API being used.
-The divergence is documented here rather than removed: making `set()` mean one thing is the
-ROADMAP's X20-3, a contract question deliberately ungrouped from this one.
+The divergence is documented here rather than removed: making `set()` mean one thing is a contract
+question deliberately ungrouped from this one.
 
 | Provider        | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                                     |
 | --------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |

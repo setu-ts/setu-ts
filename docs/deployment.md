@@ -1033,15 +1033,19 @@ The three endpoints aggregate the registered indicators differently:
 | `/ready`  | **every** indicator is `up` | any indicator is `down` **or `degraded`**                    |
 | `/health` | no indicator is `down`      | any indicator is `down`                                      |
 
-A `degraded` replica is therefore **withdrawn from its Service** by `/ready` while still answering
-`/health` with `200` — it is impaired, not dead. Since M70c the gRPC health bridge agrees: a
-`degraded` process reports `NOT_SERVING` on `grpc.health.v1.Health/Check` rather than `SERVING`, so
-gRPC load balancers stop routing to it at the same moment Kubernetes does (before M70c the two faces
-disagreed — X7-8).
+<!-- version:history -->
 
-Since M70c the plugin indicators for `messaging`, `realtime-backplane`, `storage`, `mail`, `queue`,
-and `service-discovery` report **reachability** as well as lifecycle — a backend that is configured
-but unreachable is `down`, not `up` — except the backplane, which stays `up` with
+A `degraded` replica is therefore **withdrawn from its Service** by `/ready` while still answering
+`/health` with `200` — it is impaired, not dead. Since 0.1.0-alpha.9 the gRPC health bridge agrees:
+a `degraded` process reports `NOT_SERVING` on `grpc.health.v1.Health/Check` rather than `SERVING`,
+so gRPC load balancers stop routing to it at the same moment Kubernetes does (before 0.1.0-alpha.9
+the two faces disagreed).
+
+<!-- version:history -->
+
+Since 0.1.0-alpha.9 the plugin indicators for `messaging`, `realtime-backplane`, `storage`, `mail`,
+`queue`, and `service-discovery` report **reachability** as well as lifecycle — a backend that is
+configured but unreachable is `down`, not `up` — except the backplane, which stays `up` with
 `data.reachable: false` because local delivery still works. The full classification of every
 indicator in the framework is in [health-indicators.md](health-indicators.md).
 

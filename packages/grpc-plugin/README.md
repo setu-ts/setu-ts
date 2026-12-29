@@ -20,7 +20,7 @@ drain as every other route. No adapter seam is involved: `GrpcService.available`
   [Limitations](#limitations)
 - Server reflection (v1, default ON), reachable over Connect and gRPC-Web everywhere, and from stock
   `grpcurl`/`grpcui` wherever native gRPC is served
-- gRPC Health v1 service bridged to M20 health plugin (default ON)
+- gRPC Health v1 service bridged to the health plugin (default ON)
 - A client for calling other services (`grpcClient`): targets resolved through service discovery per
   call, one HTTP/2 session per instance, a default deadline and trace propagation — see
   [Calling another service](#calling-another-service)
@@ -322,11 +322,13 @@ Nothing else is exposed. `file_containing_extension` answers `UNIMPLEMENTED` (th
 registers no extensions); an unknown filename, symbol or type answers `NOT_FOUND`. Set
 `reflection: false` to register nothing.
 
+<!-- version:history -->
+
 Health (`grpc.health.v1.Health`, default ON) implements `Check` only, resolving
 `CAPABILITIES.HEALTH` optionally — absent, it answers `SERVING`. An empty `service` field means "the
 whole server" and returns the mapped readiness aggregate: `up → SERVING`, `down → NOT_SERVING`, and
-`degraded → NOT_SERVING`. Since **M119b** the bridge reads the readiness report (`checkReady()`), so
-it agrees with the health plugin's `/ready`: an indicator that counts toward `/health` but not
+`degraded → NOT_SERVING`. Since **0.11.0** the bridge reads the readiness report (`checkReady()`),
+so it agrees with the health plugin's `/ready`: an indicator that counts toward `/health` but not
 `/ready` (the `mail` indicator, by default) does not turn the server `NOT_SERVING`. `degraded` still
 maps to `NOT_SERVING` because the health plugin already withdraws a degraded replica from its
 Service (503) — reporting `SERVING` here would leave the two health faces of one process
@@ -336,13 +338,15 @@ are left to Connect's automatic `unimplemented` responder.
 
 ## Errors
 
+<!-- version:history -->
+
 | Error                         | Thrown when                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `GrpcRuntimeLoadError`        | A Connect/Protobuf-ES specifier cannot be imported at registration, or `@connectrpc/connect-node` on a client's first call                                                                                                                                                                                                                                                                                                                       |
 | `GrpcDescriptorError`         | An embedded descriptor set cannot be decoded or lacks its expected service                                                                                                                                                                                                                                                                                                                                                                       |
 | `GrpcExcessiveLoadError`      | The `cause` of a `ResourceExhausted` call whose stream was reset with HTTP/2 `ENHANCE_YOUR_CALM` before the response headers, by the server or by this client's own session over its memory cap (this client's behaviour excessive, such as more than 128 header fields on Node); no report or resend                                                                                                                                            |
 | `GrpcHeaderListTooLargeError` | The `cause` of a call over both the peer's advertised header-list limit and 8 KiB, or over the client's 65536-octet threshold when no header-list limit was known when the call started and the stream is refused on an open session (on Node, the client's HTTP/2 library refused to send it); carries `size` and `limit`; no report or resend. At or under 8 KiB, exceeding an advertised limit counts against the instance and is resent once |
-| `GrpcUnavailableError`        | **Deprecated — never thrown since M70a.** Retained as published surface only; gRPC dispatch no longer depends on any adapter capability, so `handleRequest` is always serviceable and `available` is always `true`                                                                                                                                                                                                                               |
+| `GrpcUnavailableError`        | **Deprecated — never thrown since 0.1.0-alpha.9.** Retained as published surface only; gRPC dispatch no longer depends on any adapter capability, so `handleRequest` is always serviceable and `available` is always `true`                                                                                                                                                                                                                      |
 
 ### What a failing handler logs
 
@@ -421,10 +425,12 @@ its own may use the same one for a lost connection, so it stays an `error`: reth
 
 The plugin registers a health indicator named `'grpc'` whose `data` reports:
 
-- `available`: whether gRPC dispatch is available — unconditionally `true` since M70a, because the
-  kernel resolves `IGrpcService` from the service registry and dispatches after the middleware
-  pipeline; the previous adapter-based seam (and the `GrpcUnavailableError` that guarded it) is
-  retired
+<!-- version:history -->
+
+- `available`: whether gRPC dispatch is available — unconditionally `true` since 0.1.0-alpha.9,
+  because the kernel resolves `IGrpcService` from the service registry and dispatches after the
+  middleware pipeline; the previous adapter-based seam (and the `GrpcUnavailableError` that guarded
+  it) is retired
 - `serviceCount`: how many application services are registered
 
 ## Development

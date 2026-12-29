@@ -472,8 +472,10 @@ call at 5 s across at most two SDK attempts.
 
 ## Health reporting
 
+<!-- version:history -->
+
 The `database` indicator gates on the service's lifecycle first (a closed database reads `down`
-immediately), then reports reachability from the adapter's own probe. **Since M95b** the payload
+immediately), then reports reachability from the adapter's own probe. **Since 0.7.0** the payload
 carries `reachable` whenever the adapter can probe:
 
 | `reachable`                                                        | Status     | `/ready` |
@@ -484,7 +486,9 @@ carries `reachable` whenever the adapter can probe:
 | `'unknown'` while the pool is saturated and queries are completing | `up`       | 200      |
 | omitted                                                            | `up`       | 200      |
 
-**Since M101a** a saturated pool is not an outage. When queries run that the plugin cannot count, a
+<!-- version:history -->
+
+**Since 0.9.0** a saturated pool is not an outage. When queries run that the plugin cannot count, a
 readable capacity snapshot keeps the saturated row `up` as well; see below.
 
 <!-- version:history -->
@@ -551,10 +555,10 @@ queueing in a mysql2 pool, plus recent progress.
 
 A probe that **exists and did not answer** inside the 2-second bound is evidence of trouble and
 reports `degraded` — never `up`, which is the claim that let a stopped database keep taking traffic
-(X51-1: the indicator used to read the lifecycle `isReady()`, which only says `connect()` once
-succeeded). An adapter that ships **no probe** is the opposite case: a probe that was never written
-is evidence of nothing, so the payload omits `reachable` and the status is today's: a probe that was
-never written says nothing about the backend.
+(the indicator used to read the lifecycle `isReady()`, which only says `connect()` once succeeded).
+An adapter that ships **no probe** is the opposite case: a probe that was never written is evidence
+of nothing, so the payload omits `reachable` and the status is today's: a probe that was never
+written says nothing about the backend.
 
 <!-- version:history -->
 
@@ -603,8 +607,10 @@ ledger probe caches reads for 5 seconds and bounds each read at 2 seconds:
 | All expected names present                    | Existing `up` or `degraded` status      | `{ state: 'current', applied: count }` |
 | Read rejected, timed out, or over 10,000 rows | `down`                                  | `{ state: 'unreadable' }`              |
 
+<!-- version:history -->
+
 Additional names from a newer build add `unknown: count` to current data and preserve status, so old
-replicas stay ready during rolling deploys. Names never appear in health data. **Since M119b ** the
+replicas stay ready during rolling deploys. Names never appear in health data. **Since 0.11.0** the
 ledger is read only when the connection result is not `down` and its `data.reachable` is not `false`
 or `'unknown'`; otherwise the result is returned unchanged with `data.migrations.state: 'unknown'`
 added — an adapter with no reachability check (`reachable` omitted) is still checked.

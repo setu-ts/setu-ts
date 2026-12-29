@@ -27,8 +27,10 @@ docker rm -f he-pubsub
 Use `127.0.0.1:8085` for the local emulator. The Node suite runs through Vitest, so the former Deno
 DNS permission restriction does not apply.
 
+<!-- version:history -->
+
 **Repeated runs share one emulator instance.** The suite suffixes its own topics per run, and since
-M101b a subscription with no `queue` is named per topic (`messaging-consumers.<topic>`), so a second
+0.9.0 a subscription with no `queue` is named per topic (`messaging-consumers.<topic>`), so a second
 consecutive run needs no restart. The restart this paragraph used to advise was masking a defect,
 not emulator statefulness: Pub/Sub subscription names are project-global, and the old single default
 `messaging-consumers` attached the second run's `rr.req.<topic>` responder to the first run's
@@ -49,8 +51,8 @@ Entities come from a mounted `Config.json`; the emulator creates nothing of its 
 administration connection (port 5300), the broker creates its reply subscriptions at run time.
 
 The emulator's own AMQP port is 5672, which is **also RabbitMQ's** — and CI's RabbitMQ service, or a
-local container serving `RABBITMQ_URL` for the M70c outage suites, already holds it. Publish the
-emulator on **5673** and name that port in the endpoint; `UseDevelopmentEmulator=true` accepts one.
+local container serving `RABBITMQ_URL` for the outage suites, already holds it. Publish the emulator
+on **5673** and name that port in the endpoint; `UseDevelopmentEmulator=true` accepts one.
 
 ```bash
 docker network create he-sbnet
@@ -78,22 +80,22 @@ docker rm -f he-sb he-sqledge && docker network rm he-sbnet
 
 <!-- version:history -->
 
-The **outage suite** (`packages/messaging-plugin/test/integration/service-bus-outage-real.test.ts`,
-M95b §3.3) drives the broker through a real `docker stop`/`start` and asserts the 2×2 the `v0.6.0`
-health claim turned on: `up` while running, `down` while stopped, `up` again after restart — and
-that the two states get DIFFERENT answers. Its publishes are load-bearing, not setup: against this
-emulator the management probe resolves `unknown` in both states, so the data-plane evidence window
-is the only signal, and each health answer is preceded by the publish that populates it. A second
-case publishes nothing: a service that only consumes goes `down` when its receive fails and `up`
-again when its subscription can be peeked. Unlike the e2e suite, this one restarts the emulator
-container itself (`he-sb`, or the name in `SERVICE_BUS_EMULATOR_CONTAINER`) and leaves it running,
-so **it is repeatable** — measured, two consecutive runs against a 21-minute-old container both pass
-with no restart between them. That is the difference from the e2e suite below, whose RPC step is
-what fails on a second run against a persistent emulator. This suite is deliberately **local-only**
-for the two reasons that do apply: the image is large, and a management probe that falls back to the
-data connection string addresses the AMQP data endpoint, which cannot answer administration calls
-(see the health-indicator note below) — and `test/apps-gate.test.ts` asserts that local-only
-decision so it reads as a recorded choice rather than a gap.
+The **outage suite** (`packages/messaging-plugin/test/integration/service-bus-outage-real.test.ts`)
+drives the broker through a real `docker stop`/`start` and asserts the 2×2 the `v0.6.0` health claim
+turned on: `up` while running, `down` while stopped, `up` again after restart — and that the two
+states get DIFFERENT answers. Its publishes are load-bearing, not setup: against this emulator the
+management probe resolves `unknown` in both states, so the data-plane evidence window is the only
+signal, and each health answer is preceded by the publish that populates it. A second case publishes
+nothing: a service that only consumes goes `down` when its receive fails and `up` again when its
+subscription can be peeked. Unlike the e2e suite, this one restarts the emulator container itself
+(`he-sb`, or the name in `SERVICE_BUS_EMULATOR_CONTAINER`) and leaves it running, so **it is
+repeatable** — measured, two consecutive runs against a 21-minute-old container both pass with no
+restart between them. That is the difference from the e2e suite below, whose RPC step is what fails
+on a second run against a persistent emulator. This suite is deliberately **local-only** for the two
+reasons that do apply: the image is large, and a management probe that falls back to the data
+connection string addresses the AMQP data endpoint, which cannot answer administration calls (see
+the health-indicator note below) — and `test/apps-gate.test.ts` asserts that local-only decision so
+it reads as a recorded choice rather than a gap.
 
 **What it proves that a fake cannot:** that `createReceiver(topicName, subscriptionName)` with
 `autoCompleteMessages: false` really hands settlement to the receiver, that `completeMessage` and
@@ -156,7 +158,9 @@ and returns `up`/`unknown`. With the variable set it calls port 5300; the measur
 answer would be `reachable: true`, but that running-state result was not measured here. This is why
 the outage suite drives health transitions through the data-plane evidence window instead.
 
-**Since M95b the indicator does discriminate here, and that is what the outage suite asserts.** The
+<!-- version:history -->
+
+**Since 0.7.0 the indicator does discriminate here, and that is what the outage suite asserts.** The
 broker records the outcome of every real publish — the data plane — in an evidence window
 `reachability()` consults before the management probe, so a stopped emulator resolves `false` and
 `/ready` answers `503`. This paragraph previously ended "do not use the emulator to exercise health

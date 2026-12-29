@@ -184,7 +184,7 @@ export function readTrail(client: IAuditDbClient) {
 
 Only equality fields (`action`, `resource`, `result`, `userId`, `resourceId`) reach `select`.
 `from`/`to` are inclusive filters applied in memory over every matched row; there is no offset or
-paging. `from` and `to` are finite epoch milliseconds , and `limit` is a whole number of at least 1.
+paging. `from` and `to` are finite epoch milliseconds, and `limit` is a whole number of at least 1.
 Any other query rejects with `TypeError`. `limit` keeps the newest N records, returned in ascending
 timestamp order. For a large trail, query the table directly so the database can bound the scan.
 

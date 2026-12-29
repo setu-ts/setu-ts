@@ -25,7 +25,7 @@ const app = createApplication({
     HealthPlugin({
       endpoints: { health: '/health', live: '/live', ready: '/ready' },
       indicators: [createHttpIndicator('external-api', { url: 'https://api.example.com/health' })],
-      // M119b: a shared third-party API outage reports on /health but does not
+      // a shared third-party API outage reports on /health but does not
       // take every replica out of /ready.
       readiness: { exclude: ['external-api'] },
     }),
@@ -66,7 +66,7 @@ published, so an unrecognized status can never hide another indicator's `down`.
 ## Health observations
 
 An opt-in `diagnostics` option exposes the health checks' outcomes as minimized observations through
-the M98b diagnostics connector (`GET /v1/health`). It never changes `/health`, `/live`, or `/ready`.
+the diagnostics connector (`GET /v1/health`). It never changes `/health`, `/live`, or `/ready`.
 
 ```typescript
 import { HealthPlugin } from '@setu-ts/health-plugin';
@@ -154,8 +154,10 @@ serving capacity. Alert on those data fields, which `/health` includes only with
 
 ## Readiness membership
 
-Since **M119b** every indicator carries a readiness membership — whether it counts toward `/ready` —
-that the contributing plugin declares and the application overrides by exact name. Absent, an
+<!-- version:history -->
+
+Since **0.11.0** every indicator carries a readiness membership — whether it counts toward `/ready`
+— that the contributing plugin declares and the application overrides by exact name. Absent, an
 indicator counts toward readiness (the previous behaviour); a plugin registers one outside readiness
 with `ctx.health.register(name, fn, { readiness: false })`. The application overrides it with the
 `readiness` option, shown in the [Usage](#usage) example. Each name must match a registered

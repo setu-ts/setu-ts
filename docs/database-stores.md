@@ -348,7 +348,7 @@ fails:
 Any other refusal — a missing or unreadable table — is `reason: 'entity-unavailable'`. On the memory
 adapter and MongoDB a missing entity cannot be detected (both create lazily), so that check passes
 there by construction. No portable migration exists (`migrate()` always rejects): create the table
-yourself. The old M107 SQL schema lacks the claim fields and is refused at startup as
+yourself. The old SQL schema lacks the claim fields and is refused at startup as
 `entity-unavailable`. A claim reads a version in `[0, Number.MAX_SAFE_INTEGER - 1]` and stores one
 more, so the stored value reaches `Number.MAX_SAFE_INTEGER`, which is exhausted; PostgreSQL uses
 `bigint`, SQLite/D1 use 64-bit `INTEGER`, and JSON backends store the number. For PostgreSQL:
