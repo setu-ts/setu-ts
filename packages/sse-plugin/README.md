@@ -147,12 +147,12 @@ That suppresses the message only. Channel delivery is identical either way.
 | `heartbeatMs`   | `number`                     | `30_000` | Sends a heartbeat comment every 30 seconds by default; `0` disables the timer.                                                                                      |
 | `retryMs`       | `number`                     | disabled | Emits a leading `retry: <ms>` advertising the reconnect delay. Must be a whole number from 0 to 2147483647 — anything else is refused when `SsePlugin()` is called. |
 | `scalingNotice` | `boolean`                    | `true`   | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                      |
-| `diagnostics`   | `RealtimeDiagnosticsOptions` | omitted  | Opt-in realtime observations (M98l); see below.                                                                                                                     |
+| `diagnostics`   | `RealtimeDiagnosticsOptions` | omitted  | Opt-in realtime observations; see below.                                                                                                                            |
 
 `heartbeatMs` must be a whole number from 0 to 2147483647; a NaN, negative, fractional or larger
 value is refused when `SsePlugin()` is called.
 
-## Diagnostics (M98l)
+## Diagnostics
 
 `SsePlugin({ diagnostics: { enabled: true, alias: 'feed' } })` counts, for the local diagnostics
 connector's `GET /v1/realtime` (`@setu-ts/diagnostics-plugin`), how many streams opened and closed

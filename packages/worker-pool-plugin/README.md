@@ -94,6 +94,8 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
 
 ## Semantics
 
+<!-- version:history -->
+
 - **One pool per task-module specifier**, created lazily on first `run()`. Workers spawn on demand
   up to the pool size and shared `maxWorkers` cap; an idle worker is reused before a new one spawns;
   pending tasks wait in a bounded FIFO queue.
@@ -107,9 +109,9 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
   in-flight task with `WorkerExitError` and frees the slot, independently of the task timeout, **on
   Node and Bun**. On Deno nothing is emitted, so the task is settled only by
   `WorkerTaskTimeoutError` when a timeout is configured; see the table below. This is what the
-  "worker crash" line above always promised; before M70k the only thing that settled such a task was
-  the timeout, so `taskTimeoutMs: 0` left `run()` pending forever and wedged the pool permanently
-  (smoke finding X8-7).
+  "worker crash" line above always promised; before 0.1.0-alpha.9 the only thing that settled such a
+  task was the timeout, so `taskTimeoutMs: 0` left `run()` pending forever and wedged the pool
+  permanently.
 
   **Whether it is detected depends on the runtime, and the pool tells you which you have.** The
   `worker-pool` health payload reports `exitDetection`, and `register()` warns once when

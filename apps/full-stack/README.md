@@ -69,7 +69,7 @@ instead of application context keys.
 ## Layering
 
 Business logic lives under `src/modules/products/`; pages and page glue live under `app/`, matching
-the M130 full-stack template. `app/routes/_app/` holds signed-in pages, wrapped by the app layout,
+the full-stack template. `app/routes/_app/` holds signed-in pages, wrapped by the app layout,
 and `app/routes/_auth/` holds unauthenticated pages, wrapped by the login layout; `app/routes.ts`
 reads only those two folders, so a route file placed directly in `app/routes/` never becomes a
 route. The products service reads the DATABASE capability and logs through the LOGGER capability.

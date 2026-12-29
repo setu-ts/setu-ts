@@ -856,6 +856,7 @@ auth-session capability, the pending state and the logout route.
 import { authenticationFailureInit, CAPABILITIES } from '@setu-ts/common';
 import type { IAuthSessionService, IRequestContext } from '@setu-ts/common';
 import { AuthPlugin, MemoryTotpStore, requireMfa, TotpService } from '@setu-ts/auth-plugin';
+import { errorHandler } from '@setu-ts/exceptions';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
 import { SessionPlugin } from '@setu-ts/session-plugin';
 import { createApplication } from '@setu-ts/kernel';
@@ -881,6 +882,9 @@ const app = createApplication({
     }),
   ],
 });
+
+// Answers a failed store call with its 503 or 504.
+app.middleware.add(errorHandler({ format: 'rfc9457' }), { priority: 0, name: 'error-handler' });
 
 // Your own credential check — whatever your user store provides.
 declare function checkPassword(username: string, password: string): Promise<{ id: string } | null>;

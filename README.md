@@ -392,11 +392,11 @@ setu-ts/
 │   ├── *-plugin/          # 41 capability plugins
 │   ├── cli/               # CLI tool — `setu`, project scaffolding and code generation
 │   ├── sdk/               # Client SDK — HTTP client, interceptors, resilience, OpenAPI codegen
-│   └── starters/          # Plugin bundles — REST, microservice, full-stack starters (M36)
+│   └── starters/          # Plugin bundles — REST, microservice, full-stack starters
 ├── scripts/               # Coverage, plan linting, npm release tooling
 ├── docs/                  # Operator guides (releasing, telemetry fan-out, …)
 ├── docker/                # Docker and OpenTelemetry Collector configurations
-├── k8s/                   # Helm chart and the manifests it renders (M39)
+├── k8s/                   # Helm chart and the manifests it renders
 ├── plans/                 # One plan per milestone, archived on completion
 ├── apps/                  # Runnable example applications, one concept each (docs/examples.md)
 ├── ARCHITECTURE.md        # Technical architecture guide

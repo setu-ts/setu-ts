@@ -3,49 +3,14 @@
 Database access with the repository pattern and Unit of Work. Registers an `IDatabaseService` under
 `CAPABILITIES.DATABASE` (`'database'`).
 
-Driver errors that pass through `IDatabaseService` (repositories, transactions, `query()`) are
-scrubbed before they reach the caller or log. Classification reads the raw signals first. Drizzle's
-`Failed query:` wrapper keeps its SQL with placeholders and loses its bound values, from the
-message, the whole multiline stack header and `params`. A SQLSTATE class 22 cause (data exception:
-invalid text, out of range, bad date, bad enum) is rebuilt from its code, because PostgreSQL's
-message quotes the rejected input. MySQL's wrong-type (1366), truncated-value (1292), wrong-value
-(1525, and 1411 for a function), no-partition (1526), out-of-range expression (1690), character-set
-conversion (3854) and duplicate-entry (1062) errors are rebuilt the same way, without mysql2's
-`sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. A refused CHECK
-constraint is rebuilt as `CHECK constraint failed` and the constraint's name, and a statement the
-database cancelled (PostgreSQL `57014`, MySQL `ER_QUERY_TIMEOUT`) as
-`The database cancelled the statement.` MongoDB's duplicate key (11000) is rebuilt too and keeps the
-index name. An input Prisma refuses itself gets a fixed message on a repository call; a native
-Prisma call inside `db.transaction` keeps Prisma's own message, which prints the call's arguments,
-so that value reaches the log. Any other driver error keeps the driver's message, on every database,
-and that message can itself quote a value: a trigger that puts one in its own error text is an
-example. Drizzle's wrapper around such an error still loses its bound values. An error that is not
-rebuilt keeps the driver's own fields on the `cause` (mysql2's `sql` and `sqlMessage`, PostgreSQL's
-`detail`, the text in the `meta` of Prisma's `P2002`); the framework's logger does not write them,
-so do not log the raw `cause`. On Prisma, a `P2010` (raw statement) or `P2039` (model query) error,
-whose message embeds the driver's, is rebuilt when the driver error is one of the listed codes. The
-scrub does not change how an error is classified. Two limits: an error from a query built through
-`getDrizzleDatabase(...)`, or a raw driver call, never passes through the service and is logged as
-the driver wrote it; and the scrub follows causes and grouped `errors` (`Promise.any`) at most five
-levels deep, so a value deeper than that survives. Of the groups in one error it covers every member
-the framework's logger prints and up to 4,096 more; members past that stay as they are, except that
-a group holding a cleaned error can lose members when the error groups more than 100,000. It is not
-a general log-redaction policy, and request paths logged by the request logger are outside it.
+Known database errors reach the client as fixed `4xx` and `5xx` answers without driver text. Do not
+log an error's raw `cause` yourself: it can contain values from the query. See
+[What a driver condition returns to the client](https://setu-ts.dev/docs/database-errors-health/#what-a-driver-condition-returns-to-the-client).
 
 Seven built-in adapter arms ship — `memory` (the zero-dependency default), `prisma`, `drizzle`,
 `mongodb` (the native `mongodb` driver), `dynamodb`, `cosmos` and `bigtable` — plus `custom` for an
 application-supplied `IDatabaseAdapter`; D1 ships in `@setu-ts/cloudflare-plugin`. The application
 owns the optional ORM and driver clients and injects them into the plugin.
-
-## ORM compatibility
-
-- **Drizzle:** `drizzle-orm` `^0.45.2`. The Drizzle suites run on `0.45.2` and on the newest `0.45`.
-- **Prisma:** version 7 of `prisma`, `@prisma/client` and the driver adapter. Prisma 8 is not
-  supported.
-
-Both ranges are optional peer dependencies, so npm stops an install beside another version with
-`ERESOLVE`. Pass `options.provider` for connector-sensitive `contains` filters rather than relying
-on automatic connector detection: that fallback is not a compatibility promise.
 
 ## Installation
 
@@ -94,11 +59,21 @@ A `transaction()` call running inside another one's work on the same `DatabaseSe
 transaction instead of opening its own — see
 [Transactions](https://setu-ts.dev/docs/database-transactions/#transactions).
 
+## ORM compatibility
+
+- **Drizzle:** `drizzle-orm` `^0.45.2`. The Drizzle suites run on `0.45.2` and on the newest `0.45`.
+- **Prisma:** version 7 of `prisma`, `@prisma/client` and the driver adapter. Prisma 8 is not
+  supported.
+
+Both ranges are optional peer dependencies, so npm stops an install beside another version with
+`ERESOLVE`. Pass `options.provider` for connector-sensitive `contains` filters rather than relying
+on automatic connector detection: that fallback is not a compatibility promise.
+
 ## The repository surface
 
 <!-- version:history -->
 
-### Portable data guarantees (M119e, 0.11.0)
+### Portable data guarantees
 
 | Operation / condition                                                                                                                                                                                                                                                                                                                                 | Guarantee                                                                                                                                                                                                                                                                                                                     |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

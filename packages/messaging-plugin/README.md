@@ -291,10 +291,11 @@ transport actually assigns — read the delivered metadata, not a per-broker gue
 | `'pubsub'`        | platform `message.id`                        | platform `message.publishTime`             |
 | `'service-bus'`   | platform `message.messageId`                 | platform `message.enqueuedTimeUtc`         |
 
-An absent member means the transport carried none — never "the adapter did not look" (M90d / X28-4
-closed the two cloud brokers that were not reading what their platforms assign). A consumer reading
-`metadata.messageId` for de-duplication on an at-least-once transport gets a value on every
-first-party broker.
+<!-- version:history -->
+
+An absent member means the transport carried none — never "the adapter did not look" (since 0.5.0 on
+the two cloud brokers too). A consumer reading `metadata.messageId` for de-duplication on an
+at-least-once transport gets a value on every first-party broker.
 
 ## Baggage on broker and outbox hops
 

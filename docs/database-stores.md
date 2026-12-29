@@ -226,13 +226,13 @@ take and requests wait a little instead. Raise `maxOpen` when the log says the p
 the
 [multi-tenancy-plugin README](https://github.com/setu-ts/setu-ts/tree/main/packages/multi-tenancy-plugin#isolation-strategies).
 
-The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore` (M128),
-so a tenant repository supports conditional writes and `updateVersioned`. Your `where` and the
-tenant column become one precondition; a `where` naming the tenant column, in its configured
-spelling, is refused; and there is no ownership-read fallback — a data source without conditional
-writes answers `conditional-write` instead. `DatabaseTenantDataStore` is also exported for an
-application that holds its own `IDatabaseService` and constructs the store directly; its optional
-second constructor argument names the column for a store used outside the multi-tenancy plugin.
+The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore`, so a
+tenant repository supports conditional writes and `updateVersioned`. Your `where` and the tenant
+column become one precondition; a `where` naming the tenant column, in its configured spelling, is
+refused; and there is no ownership-read fallback — a data source without conditional writes answers
+`conditional-write` instead. `DatabaseTenantDataStore` is also exported for an application that
+holds its own `IDatabaseService` and constructs the store directly; its optional second constructor
+argument names the column for a store used outside the multi-tenancy plugin.
 
 ## Tenant registry
 
@@ -348,7 +348,7 @@ fails:
 Any other refusal — a missing or unreadable table — is `reason: 'entity-unavailable'`. On the memory
 adapter and MongoDB a missing entity cannot be detected (both create lazily), so that check passes
 there by construction. No portable migration exists (`migrate()` always rejects): create the table
-yourself. The old M107 SQL schema lacks the claim fields and is refused at startup as
+yourself. The old SQL schema lacks the claim fields and is refused at startup as
 `entity-unavailable`. A claim reads a version in `[0, Number.MAX_SAFE_INTEGER - 1]` and stores one
 more, so the stored value reaches `Number.MAX_SAFE_INTEGER`, which is exhausted; PostgreSQL uses
 `bigint`, SQLite/D1 use 64-bit `INTEGER`, and JSON backends store the number. For PostgreSQL:

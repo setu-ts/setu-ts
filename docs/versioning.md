@@ -24,5 +24,5 @@ Releases up to `v0.1.0-alpha.10` used a prerelease suffix instead. Dropping it i
 not of policy — `0.x` already grants exactly the same licence to break, and it drops the JSR
 prerelease penalty that forced every install line to be pinned by hand.
 
-**1.0 is the API freeze**, and it is gated on Milestone 40: benchmarks, a security audit, and the
-Node/Bun compatibility suites as release gates. Until then, read the CHANGELOG before a minor bump.
+**1.0 is the API freeze**, and its release gates are benchmarks, a security audit, and the Node/Bun
+compatibility suites. Until then, read the CHANGELOG before a minor bump.

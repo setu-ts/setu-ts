@@ -260,11 +260,13 @@ network you trust, and list any host name you use in `server.allowedHosts`.
 outranks it under the precedence rules in PUBLIC_API.md — registering it _after_ `ReactRouterPlugin`
 works, which is how the verification above was run.
 
-Registration order does not enter into it. Before M70g a `*` counted as a static segment, so a
-single-segment route tied with the catch-all and whichever registered first won; the ranking is now
-static segments descending, then wildcards ascending, then registration index, and a route naming
-its own path always outranks a wildcard. A second bare `/*` is not shadowed either — the kernel
-refuses a duplicate `METHOD path`, naming the plugin that registered it first.
+<!-- version:history -->
+
+Registration order does not enter into it. Before 0.1.0-alpha.9 a `*` counted as a static segment,
+so a single-segment route tied with the catch-all and whichever registered first won; the ranking is
+now static segments descending, then wildcards ascending, then registration index, and a route
+naming its own path always outranks a wildcard. A second bare `/*` is not shadowed either — the
+kernel refuses a duplicate `METHOD path`, naming the plugin that registered it first.
 
 ### The HMR WebSocket needs nothing from you
 

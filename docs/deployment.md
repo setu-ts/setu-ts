@@ -726,14 +726,13 @@ protocol, including deletion; the default remains `true`. `'auto'` with `sameSit
 refused at construction because `SameSite=None` forces `Secure`. The React Router bridge passes the
 public URL to loaders and actions. Without IP security these consumers use `ctx.request.url` — and
 behind a TLS-terminating proxy that makes **every React Router action answer 400**, because React
-Router's own origin check compares the browser's `https` origin with the internal `http` URL
-(V10-41). A `setu new --template full-stack` project reads `TRUST_FORWARDED_HOST` (empty/`false` by
-default; `true` only for proxies that overwrite the host) and `TRUSTED_PROXIES` (a comma-separated
-list of your proxies) and registers IP security from it; empty leaves it off. Set it to your proxies
-only — IPv4 or IPv6 addresses or CIDRs. Never `0.0.0.0/0`: it trusts every IPv4 client's forwarded
-headers, so any client could choose its own address and origin; `::/0` is just as wrong: it trusts
-every IPv6 client; `::ffff:0:0/96`, the whole IPv4-mapped range, is just as wrong: it trusts every
-IPv4 client.
+Router's own origin check compares the browser's `https` origin with the internal `http` URL . A
+`setu new --template full-stack` project reads `TRUST_FORWARDED_HOST` (empty/`false` by default;
+`true` only for proxies that overwrite the host) and `TRUSTED_PROXIES` (a comma-separated list of
+your proxies) and registers IP security from it; empty leaves it off. Set it to your proxies only —
+IPv4 or IPv6 addresses or CIDRs. Never `0.0.0.0/0`: it trusts every IPv4 client's forwarded headers,
+so any client could choose its own address and origin; `::/0` is just as wrong: it trusts every IPv6
+client; `::ffff:0:0/96`, the whole IPv4-mapped range, is just as wrong: it trusts every IPv4 client.
 
 `csrf: {}` implicitly trusts the URL origin, that published public origin, and, when the browser
 sends `Sec-Fetch-Site: same-origin`, the validated leftmost `X-Forwarded-Proto`/`X-Forwarded-Host`
@@ -1034,15 +1033,19 @@ The three endpoints aggregate the registered indicators differently:
 | `/ready`  | **every** indicator is `up` | any indicator is `down` **or `degraded`**                    |
 | `/health` | no indicator is `down`      | any indicator is `down`                                      |
 
-A `degraded` replica is therefore **withdrawn from its Service** by `/ready` while still answering
-`/health` with `200` — it is impaired, not dead. Since M70c the gRPC health bridge agrees: a
-`degraded` process reports `NOT_SERVING` on `grpc.health.v1.Health/Check` rather than `SERVING`, so
-gRPC load balancers stop routing to it at the same moment Kubernetes does (before M70c the two faces
-disagreed — X7-8).
+<!-- version:history -->
 
-Since M70c the plugin indicators for `messaging`, `realtime-backplane`, `storage`, `mail`, `queue`,
-and `service-discovery` report **reachability** as well as lifecycle — a backend that is configured
-but unreachable is `down`, not `up` — except the backplane, which stays `up` with
+A `degraded` replica is therefore **withdrawn from its Service** by `/ready` while still answering
+`/health` with `200` — it is impaired, not dead. Since 0.1.0-alpha.9 the gRPC health bridge agrees:
+a `degraded` process reports `NOT_SERVING` on `grpc.health.v1.Health/Check` rather than `SERVING`,
+so gRPC load balancers stop routing to it at the same moment Kubernetes does (before 0.1.0-alpha.9
+the two faces disagreed).
+
+<!-- version:history -->
+
+Since 0.1.0-alpha.9 the plugin indicators for `messaging`, `realtime-backplane`, `storage`, `mail`,
+`queue`, and `service-discovery` report **reachability** as well as lifecycle — a backend that is
+configured but unreachable is `down`, not `up` — except the backplane, which stays `up` with
 `data.reachable: false` because local delivery still works. The full classification of every
 indicator in the framework is in [health-indicators.md](health-indicators.md).
 
@@ -1057,10 +1060,10 @@ the same load.
 Two first-party middlewares therefore exempt the operational paths **by default**, and both defaults
 are the same six — `/live`, `/ready`, `/health`, `/metrics`, `/openapi.json`, `/docs`:
 
-| Middleware                                  | Option    | Why it would otherwise refuse a probe                                                                                            |
-| ------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `rateLimitMiddleware` (`auth-plugin`)       | `exclude` | An exhausted bucket answers `429` — including to the kubelet, which restarts a container whose only fault is load (M90a, X32-1). |
-| `tenantMiddleware` (`multi-tenancy-plugin`) | `exclude` | With `required: true` a probe carries no tenant header, so the replica never becomes ready (M70b, X4-2).                         |
+| Middleware                                  | Option    | Why it would otherwise refuse a probe                                                                              |
+| ------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------ |
+| `rateLimitMiddleware` (`auth-plugin`)       | `exclude` | An exhausted bucket answers `429` — including to the kubelet, which restarts a container whose only fault is load. |
+| `tenantMiddleware` (`multi-tenancy-plugin`) | `exclude` | With `required: true` a probe carries no tenant header, so the replica never becomes ready.                        |
 
 A caller-supplied list **replaces** those defaults rather than extending them, so spread the
 exported constant to keep them:

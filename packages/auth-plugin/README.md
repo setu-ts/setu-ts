@@ -47,9 +47,10 @@ Without `rbac`, the four authorization guards answer **`501 Not Implemented`** r
 
 With `jwt: {}`, registration resolves JWT_SECRET from the explicit secret option, then the secrets
 manager, then configuration, then the runtime environment. HS256 requires at least 32 UTF-8 bytes
-for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing or short keys throw
-`AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure `jwt`
-explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication strategy.
+for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing, short or wrongly typed keys
+throw `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure
+`jwt` explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication
+strategy.
 
 RS256 keys are read, compared and tried while the application starts. A key that cannot be read, one
 under 2048 bits, or a public key that does not belong to the private one stops the start with
@@ -685,7 +686,7 @@ Workers application passes `new PasswordHasher(runtime, { iterations: 100_000 })
 | `strategies`                     | `readonly IAuthStrategy[]`                                      | -                   | Caller-supplied strategies, appended after every built-in in declaration order.                                                                                                                                                                 |
 | `middleware`                     | `false \| AuthMiddlewareOption`                                 | `{ priority: 300 }` | Move, exclude paths from, or disable the global authentication middleware.                                                                                                                                                                      |
 | `issuers`                        | `readonly TrustedIssuer[]`                                      | -                   | Outside identity providers whose access tokens are accepted.                                                                                                                                                                                    |
-| `resourceServer`                 | `ResourceServerOptions`                                         | -                   | M132 RFC 9728 protected-resource metadata and the `resource_metadata` challenge parameter.                                                                                                                                                      |
+| `resourceServer`                 | `ResourceServerOptions`                                         | -                   | RFC 9728 protected-resource metadata and the `resource_metadata` challenge parameter.                                                                                                                                                           |
 | `http`                           | `IAuthHttp`                                                     | `fetch`-based       | Outbound HTTP for issuer key sets, discovery documents, and the sign-in token exchange.                                                                                                                                                         |
 | `signIn`                         | `SignInConfig`                                                  | -                   | Sign-in with outside providers; registers `IAuthSessionService`. Requires `SessionPlugin`.                                                                                                                                                      |
 
