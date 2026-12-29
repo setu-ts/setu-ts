@@ -381,9 +381,9 @@ export class IssuerKeySet {
     const usable = this.#discoveryUsable(now);
     if (
       this.#discoveryAttemptAt !== null &&
-      // An expired document whose last read succeeded is read again at once.
-      (usable || this.#discoveryFailures > 0) &&
-      now - this.#discoveryAttemptAt < this.#waitMs(this.#discoveryFailures, usable)
+      // An expired document is read again after the shortest wait, also when its
+      // last read succeeded.
+      now - this.#discoveryAttemptAt < this.#waitMs(Math.max(1, this.#discoveryFailures), usable)
     ) {
       // Past `maxStaleMs` the held document supplies no key-set URL.
       if (!usable) throw new RefreshError(DISCOVERY_COOLDOWN);

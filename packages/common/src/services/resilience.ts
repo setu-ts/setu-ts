@@ -260,7 +260,7 @@ export interface RetryPolicy {
 export interface BulkheadPolicy {
   /**
    * Maximum concurrent in-flight executions. A safe integer of at least `1`,
-   * or `Infinity`.
+   * or `Infinity`. On Cloudflare Workers more can run while calls are queued.
    */
   readonly maxConcurrent: number;
   /**

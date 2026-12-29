@@ -1130,7 +1130,7 @@ describe('keys while discovery fails and the key-set address still answers', () 
   );
 
   it.each(['cloudflare-workers', 'node'] as const)(
-    'reads an expired document again at once when nothing failed (%s)',
+    'reads an expired document again without the full interval when nothing failed (%s)',
     async (platform) => {
       const runtime = { ...createFakeRuntime(), platform: () => platform, setTimeout: () => 1 };
       const keySet = new IssuerKeySet(
@@ -1150,6 +1150,37 @@ describe('keys while discovery fails and the key-set address still answers', () 
         expect(await keySet.discovery()).toEqual(DOCUMENT);
         expect(await keySet.keys()).toEqual([KEY]);
       }
+    },
+  );
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'reads at most once a second when the document expires before its answer arrives (%s)',
+    async (platform) => {
+      const runtime = { ...createFakeRuntime(), platform: () => platform, setTimeout: () => 1 };
+      let at = 0;
+      let reads = 0;
+      const keySet = new IssuerKeySet(
+        issuer({
+          keys: { discovery: true },
+          keySet: { ttlMs: 300, minRefreshIntervalMs: 60_000, maxStaleMs: 300 },
+        }),
+        runtime,
+        getOnly(() => {
+          reads++;
+          // The answer takes longer than `maxStaleMs`.
+          at += 400;
+          runtime.setHrtime(at);
+          return Promise.resolve(DOCUMENT_RESPONSE);
+        }),
+        { weakKeys: () => {}, failed: () => {}, recovered: () => {} },
+      );
+      while (at < 60_000) {
+        await keySet.discovery();
+        at += 50;
+        runtime.setHrtime(at);
+      }
+      expect(reads).toBeGreaterThan(10);
+      expect(reads).toBeLessThanOrEqual(60);
     },
   );
 });
