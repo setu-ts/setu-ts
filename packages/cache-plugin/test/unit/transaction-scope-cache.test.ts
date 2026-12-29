@@ -2265,3 +2265,138 @@ describe('cache transaction-scope deferral', () => {
     await app.stop();
   });
 });
+
+/** One open transaction in the fake scope, the shape the real registry reads. */
+interface FakeTxState {
+  done: boolean;
+  readonly settleListeners: ((committed: boolean) => void | Promise<void>)[];
+}
+
+/**
+ * Builds a service over a gated store and a scope whose "calling context"
+ * holds exactly the transaction the test names, the way the real ambient
+ * context does. The store's `set` for a gated key waits until the test opens
+ * it; every `set` key is recorded in call order.
+ */
+function buildGated(requestBound: boolean): {
+  service: CacheService;
+  newState: () => FakeTxState;
+  inTransaction: <T>(state: FakeTxState, work: () => Promise<T>) => Promise<T>;
+  written: string[];
+  gates: Map<string, { promise: Promise<void>; open: () => void }>;
+  handed: Promise<unknown>[];
+} {
+  const states: FakeTxState[] = [];
+  let current: FakeTxState | undefined;
+  const written: string[] = [];
+  const handed: Promise<unknown>[] = [];
+  const gates = new Map<string, { promise: Promise<void>; open: () => void }>();
+  const openTransactions = (): readonly FakeTxState[] =>
+    current !== undefined && !current.done ? [current] : [];
+  const onSettled = (callback: (committed: boolean) => void): boolean => {
+    const open = openTransactions();
+    if (open.length === 0) return false;
+    let remaining = open.length;
+    let committed = true;
+    const waiter = (stateCommitted: boolean): void => {
+      if (!stateCommitted) committed = false;
+      remaining -= 1;
+      if (remaining === 0) void callback(committed);
+    };
+    for (const state of open) state.settleListeners.push(waiter);
+    return true;
+  };
+  const store: CacheStore = {
+    connect: () => Promise.resolve(),
+    disconnect: () => Promise.resolve(),
+    isReady: () => true,
+    get: <T>() => Promise.resolve(null) as Promise<T | null>,
+    set: (key: string): Promise<void> => {
+      written.push(key);
+      const held = gates.get(key);
+      return held === undefined ? Promise.resolve() : held.promise;
+    },
+    delete: () => Promise.resolve(true),
+    has: () => Promise.resolve(false),
+    clear: () => Promise.resolve(),
+  };
+  const service = new CacheService(store, 'app:', undefined, {
+    now: (): number => 0,
+    uuid: (): string => 'w-fixed',
+    warn: (): void => {},
+    onSettled,
+    isOpen: (): boolean => openTransactions().length > 0,
+    openTransactions,
+    waitUntil: (promise: Promise<unknown>): void => {
+      handed.push(promise);
+    },
+    ...(requestBound ? { requestBound: true } : {}),
+  });
+  return {
+    service,
+    newState: (): FakeTxState => {
+      const state: FakeTxState = { done: false, settleListeners: [] };
+      states.push(state);
+      return state;
+    },
+    // Runs `work` with the given transaction as the caller's own, the way the
+    // ambient context holds exactly the caller's transactions.
+    inTransaction: async <T>(state: FakeTxState, work: () => Promise<T>): Promise<T> => {
+      const previous = current;
+      current = state;
+      try {
+        return await work();
+      } finally {
+        current = previous;
+      }
+    },
+    written,
+    gates,
+    handed,
+  };
+}
+
+describe('cache transaction deferral where I/O ends with its request', () => {
+  it('a write one transaction holds does not hold another transaction write', async () => {
+    const built = buildGated(true);
+    const first = built.newState();
+    const second = built.newState();
+
+    await built.inTransaction(first, () => built.service.set('a', 1, 60));
+    await built.inTransaction(second, () => built.service.set('b', 2, 60));
+    const never = Promise.withResolvers<void>();
+    built.gates.set('app:a', { promise: never.promise, open: (): void => {} });
+    // The first transaction commits; its write waits in the store.
+    first.settleListeners.forEach((listener) => void listener(true));
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+    expect(built.written).toEqual(['app:a']);
+
+    // The second transaction commits: its write lands without waiting.
+    second.settleListeners.forEach((listener) => void listener(true));
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+    expect(built.written).toEqual(['app:a', 'app:b']);
+    expect(built.handed.length).toBe(2);
+  });
+
+  it('on a process runtime one queue keeps the order over transactions', async () => {
+    const built = buildGated(false);
+    const first = built.newState();
+    const second = built.newState();
+
+    await built.inTransaction(first, () => built.service.set('a', 1, 60));
+    await built.inTransaction(second, () => built.service.set('b', 2, 60));
+    const hold = Promise.withResolvers<void>();
+    built.gates.set('app:a', { promise: hold.promise, open: (): void => hold.resolve() });
+    first.settleListeners.forEach((listener) => void listener(true));
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+    expect(built.written).toEqual(['app:a']);
+
+    // The second write waits behind the first piece, in the one queue.
+    second.settleListeners.forEach((listener) => void listener(true));
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+    expect(built.written).toEqual(['app:a']);
+    hold.resolve();
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+    expect(built.written).toEqual(['app:a', 'app:b']);
+  });
+});

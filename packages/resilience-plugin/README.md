@@ -104,6 +104,12 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   successful retry records success. With a timeout and no successful retry, the timeout counts as
   failure even if the function ignores the signal and later resolves. Without a timeout, a function
   ignoring a mid-flight abort and resolving records success.
+- While a half-open trial runs, other calls are refused until that trial is older than
+  `resetTimeout` — or, with `resetTimeout: 0`, older than the rolling `timeout`. The next call then
+  becomes the new trial. A trial replaced this way changes nothing when it settles: its caller still
+  receives its own result or error. A trial that nobody replaced counts whenever it ends.
+- On Cloudflare Workers a call's slot is freed when the call ends; Cloudflare keeps work alive for
+  up to 30 seconds after the response, so a call that runs longer keeps its slot.
 - Policies use the shared `breakerPolicyRangeError` validation: `threshold` and `minimumCalls` are
   positive safe integers, `failureRateThreshold` is finite from 1 to 100, `timeout` is finite and
   greater than 0 (count) or at least 10 (rate), at most 2147483647; `resetTimeout` is finite from 0

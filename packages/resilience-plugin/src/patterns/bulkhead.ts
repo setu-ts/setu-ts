@@ -71,6 +71,11 @@ interface QueuedWaiter {
 export class Bulkhead {
   readonly #maxConcurrent: number;
   readonly #maxQueue: number;
+  /**
+   * Keeps a whole call — queue wait included — alive after its request, on a
+   * platform that ends I/O with the request that started it. Absent elsewhere.
+   */
+  readonly #keepAlive: ((work: Promise<unknown>) => void) | undefined;
 
   /** In-flight execution count. */
   #active = 0;
@@ -79,14 +84,18 @@ export class Bulkhead {
 
   /**
    * @param policy - The concurrency limit and queue bound
+   * @param keepAlive - Handed each admitted call's whole run promise, so a
+   *   queued call that is admitted keeps going after its request has ended;
+   *   absent when the runtime has no `waitUntil`
    * @throws {RangeError} When `maxConcurrent` is not a safe integer of at least
    * 1 (or `Infinity`), or `maxQueue`, when set, is not a safe integer of at
    * least 0 (or `Infinity`)
    */
-  constructor(policy: BulkheadPolicy) {
+  constructor(policy: BulkheadPolicy, keepAlive?: (work: Promise<unknown>) => void) {
     const checked = validateBulkheadPolicy(policy, 'bulkhead');
     this.#maxConcurrent = checked.maxConcurrent;
     this.#maxQueue = checked.maxQueue ?? 0;
+    this.#keepAlive = keepAlive;
   }
 
   /** The current in-flight execution count. */
@@ -109,6 +118,11 @@ export class Bulkhead {
    * the same "keeps running after cancellation" defect the timeout layer had,
    * relocated to the queue.
    *
+   * An admitted call's WHOLE run — the queue wait included — is handed to
+   * `keepAlive`, so a queued call that is later admitted keeps going after the
+   * request that made it has ended. A call refused at once with
+   * {@linkcode BulkheadFullError} has nothing to keep alive.
+   *
    * @typeParam T - The protected call's result type
    * @param fn - The protected call, handed the cancellation signal
    * @param signal - Optional caller-owned signal cancelling the call
@@ -118,13 +132,29 @@ export class Bulkhead {
    * @throws {Error} The abort reason when the signal aborts before or while
    * queued
    */
-  async run<T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> {
-    throwIfAborted(signal);
-
-    if (this.#active >= this.#maxConcurrent) {
-      if (this.#queue.length >= this.#maxQueue) {
-        throw new BulkheadFullError();
+  run<T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> {
+    try {
+      throwIfAborted(signal);
+    } catch (reason: unknown) {
+      return Promise.reject(reason);
+    }
+    if (this.#active >= this.#maxConcurrent && this.#queue.length >= this.#maxQueue) {
+      return Promise.reject(new BulkheadFullError());
+    }
+    const work = this.#run(fn, signal);
+    if (this.#keepAlive !== undefined) {
+      try {
+        this.#keepAlive(work);
+      } catch {
+        // The host refuses the hand-over; the call still runs.
       }
+    }
+    return work;
+  }
+
+  /** Runs an admitted call: waits for a slot when saturated, then executes. */
+  async #run<T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> {
+    if (this.#active >= this.#maxConcurrent) {
       await this.#waitForSlot(signal);
     }
 

@@ -136,7 +136,10 @@ export interface CircuitBreakerCountPolicy {
   readonly timeout: number;
   /**
    * Cooldown in milliseconds before an open breaker moves to half-open.
-   * Finite, `0` to `2147483647`.
+   * Finite, `0` to `2147483647`. While a half-open trial runs, other calls
+   * are refused until that trial is older than this — or, when it is `0`,
+   * older than the rolling `timeout`; the next call then becomes the new
+   * trial, and a replaced trial changes nothing when it settles.
    */
   readonly resetTimeout: number;
   /** Not part of the count arm: setting it with `threshold` is refused. */
@@ -171,7 +174,10 @@ export interface CircuitBreakerRatePolicy {
   readonly timeout: number;
   /**
    * Cooldown in milliseconds before an open breaker moves to half-open.
-   * Finite, `0` to `2147483647`.
+   * Finite, `0` to `2147483647`. While a half-open trial runs, other calls
+   * are refused until that trial is older than this — or, when it is `0`,
+   * older than the rolling `timeout`; the next call then becomes the new
+   * trial, and a replaced trial changes nothing when it settles.
    */
   readonly resetTimeout: number;
   /** Not part of the rate arm: setting it with a rate field is refused. */

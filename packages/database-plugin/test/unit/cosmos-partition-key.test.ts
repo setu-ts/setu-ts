@@ -178,3 +178,59 @@ describe('two entity mappings sharing one container', () => {
     expect(await resolver.resolve(agreeing)).toEqual({ paths: [['tenantId']] });
   });
 });
+
+describe('PartitionKeyResolver where I/O ends with its request', () => {
+  it('each call reads for itself until one answer is stored, then the stored key serves', async () => {
+    const fake = createFakeCosmosClient({
+      containers: { orders: { partitionKeyPaths: ['/tenantId'] } },
+    });
+    const resolver = new PartitionKeyResolver(fake.client.database('db'), true);
+    const target = resolveCosmosTarget('orders', undefined);
+    // Two overlapping calls: each read for itself, so the definition is read twice.
+    await Promise.all([resolver.resolve(target), resolver.resolve(target)]);
+    expect(fake.recorder.definitionReads['orders']).toBe(2);
+    // The stored key answers the following calls without a read.
+    await resolver.resolve(target);
+    expect(fake.recorder.definitionReads['orders']).toBe(2);
+  });
+
+  it('checks a stored key against every target that asks for it', async () => {
+    const fake = createFakeCosmosClient({
+      containers: { shared: { partitionKeyPaths: ['/tenantId'] } },
+    });
+    const database = fake.client.database('db');
+    const resolver = new PartitionKeyResolver(database, true);
+    await resolver.resolve(resolveCosmosTarget('A', { A: { container: 'shared' } }));
+    await expect(
+      resolver.resolve(
+        resolveCosmosTarget('B', { B: { container: 'shared', partitionKey: 'wrongField' } }),
+      ),
+    ).rejects.toThrow(/declares \/wrongField but the container declares \/tenantId/);
+    expect(
+      await resolver.resolve(resolveCosmosTarget('A', { A: { container: 'shared' } })),
+    ).toEqual({ paths: [['tenantId']] });
+  });
+
+  it('stores nothing for a failed read, so the next call reads again', async () => {
+    const containers: Record<string, { partitionKeyPaths?: readonly string[] }> = {};
+    const fake = createFakeCosmosClient({ containers });
+    const resolver = new PartitionKeyResolver(fake.client.database('db'), true);
+    const target = resolveCosmosTarget('late', undefined);
+    await expect(resolver.resolve(target)).rejects.toThrow(/could not read container/);
+    containers['late'] = { partitionKeyPaths: ['/pk'] };
+    expect((await resolver.resolve(target)).paths).toEqual([['pk']]);
+  });
+
+  it('refuses a configured key the container disagrees with on the first read too', async () => {
+    const fake = createFakeCosmosClient({
+      containers: { orders: { partitionKeyPaths: ['/tenantId'] } },
+    });
+    const resolver = new PartitionKeyResolver(fake.client.database('db'), true);
+    const target = resolveCosmosTarget('Order', {
+      Order: { container: 'orders', partitionKey: 'accountId' },
+    });
+    await expect(resolver.resolve(target)).rejects.toThrow(/partition-key mismatch/);
+    // The refusal is discovered by the definition read itself.
+    expect(fake.recorder.definitionReads['orders']).toBe(1);
+  });
+});

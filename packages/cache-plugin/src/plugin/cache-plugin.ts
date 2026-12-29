@@ -53,6 +53,12 @@ import {
 import { VERSION } from '../version.ts';
 import { classifyTtl } from '../utils/ttl.ts';
 
+/**
+ * Position of the middleware that carries the request on Cloudflare Workers: inside the
+ * application's error handler (0), outside everything that may open a transaction.
+ */
+const REQUEST_MIDDLEWARE_PRIORITY = 15;
+
 /** Default store backend when none is specified. */
 const DEFAULT_STORE = 'memory';
 
@@ -204,7 +210,7 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
         backend,
         prefix,
         storeOptions.defaultTtl,
-        buildServiceRuntime(ctx, transactionScopeToken, joinTimeoutMs),
+        buildServiceRuntime(ctx, transactionScopeToken, joinTimeoutMs, `${pluginName}-request`),
       );
 
       // Register the cache service under the derived token.
@@ -371,18 +377,30 @@ function resolveJoinTimeoutMs(value: number | undefined): number {
  * @param ctx - Plugin context
  * @param transactionScope - The transaction-scope token to resolve at call time
  * @param joinTimeoutMs - The longest wait for another caller's load
+ * @param middlewareName - Names the middleware that carries the request on Cloudflare Workers
  * @returns The runtime handed to the service
  */
 function buildServiceRuntime(
   ctx: IPluginContext,
   transactionScope: CapabilityToken,
   joinTimeoutMs: number,
+  middlewareName: string,
 ): CacheSwrRuntime {
   const { runtime, services } = ctx;
   const scope = (): ITransactionScope | undefined =>
     services.has(transactionScope) ? services.get<ITransactionScope>(transactionScope) : undefined;
   const loadContext: IAsyncContext<LoadFrame> | undefined =
     runtime.createAsyncContext?.<LoadFrame>();
+  // Where I/O ends with the request that started it, cache work after a transaction is kept in one
+  // line per request instead of in one shared queue, so this instance needs to know the request.
+  const requestBound = runtime.platform() === 'cloudflare-workers';
+  const requests = requestBound ? runtime.createAsyncContext?.<object>() : undefined;
+  if (requests !== undefined) {
+    ctx.middleware.add((rctx, next) => requests.run(rctx, next), {
+      priority: REQUEST_MIDDLEWARE_PRIORITY,
+      name: middlewareName,
+    });
+  }
   return {
     now: () => runtime.now(),
     uuid: () => runtime.uuid(),
@@ -395,6 +413,8 @@ function buildServiceRuntime(
     onSettled: (callback) => scope()?.onSettled(callback) ?? false,
     isOpen: () => scope()?.isOpen() ?? false,
     openTransactions: () => scope()?.openTransactions?.() ?? [],
+    requestBound,
+    currentRequest: () => requests?.get(),
     joinTimeoutMs,
     setTimer: (callback, ms) => runtime.setTimeout(callback, ms),
     clearTimer: (handle) => runtime.clearTimeout(handle),

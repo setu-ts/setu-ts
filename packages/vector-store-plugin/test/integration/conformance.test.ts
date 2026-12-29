@@ -36,10 +36,12 @@ import { vectorizeFake } from '../fixtures/vectorize-fake.ts';
 const PGVECTOR_URL = process.env['PGVECTOR_URL'];
 const QDRANT_URL = process.env['QDRANT_URL'];
 // The runtime surface the adapters read: `subtle` for ids, and `hrtime` (the
-// monotonic clock pgvector's readiness probe dates statements with).
+// monotonic clock pgvector's readiness probe dates statements with). Qdrant
+// reads `platform` for its version-check mode.
 const runtime = {
   subtle: globalThis.crypto.subtle,
   hrtime: () => performance.now(),
+  platform: () => 'node',
 } as IRuntimeServices;
 const RUN = Math.floor(Math.random() * 1e9).toString(36);
 const COLLECTION = `conf_${RUN}`;

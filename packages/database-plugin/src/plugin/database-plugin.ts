@@ -184,8 +184,14 @@ export async function constructDatabaseService(
           ...(runtime.env['GOOGLE_CLOUD_UNIVERSE_DOMAIN'] ? { universeFromEnvironment: true } : {}),
         }
       : adapterOptions;
-  const adapter = await createAdapter(options, adapterType, runtimeOptions, (message) =>
-    logger?.warn(message),
+  const adapter = await createAdapter(
+    options,
+    adapterType,
+    runtimeOptions,
+    (message) => logger?.warn(message),
+    // Where I/O ends with the request that started it, adapters keep settled
+    // answers instead of shared in-flight promises.
+    runtime.platform() === 'cloudflare-workers',
   );
   // Keyed by the adapter's entity key, which works before connect(). Stamps
   // use the wall clock, while the service measures query durations
@@ -611,6 +617,7 @@ function createAdapter(
   adapterType: DatabaseAdapterType,
   adapterOptions: DatabaseAdapterOptions,
   warn?: (message: string) => void,
+  requestBound?: boolean,
 ): Promise<IDatabaseAdapter> {
   switch (adapterType) {
     case 'custom':
@@ -629,8 +636,12 @@ function createAdapter(
     case 'cosmos':
       // The Cosmos arm's options ride the same shared bag; `buildAdapterOptions`
       // carries them through, so the arm is built from `adapterOptions` exactly
-      // as the others are — no cast to a concrete adapter.
-      return Promise.resolve(new CosmosAdapter(adapterOptions as unknown as CosmosAdapterOptions));
+      // as the others are — no cast to a concrete adapter. `requestBound` is
+      // the internal argument `CosmosAdapter` shares with `BigtableAdapter`'s
+      // trailing internal arguments.
+      return Promise.resolve(
+        new CosmosAdapter(adapterOptions as unknown as CosmosAdapterOptions, requestBound),
+      );
     case 'bigtable':
       // Bigtable's options ride the same shared bag `buildAdapterOptions`
       // carries through, so the arm is built from `adapterOptions` exactly as

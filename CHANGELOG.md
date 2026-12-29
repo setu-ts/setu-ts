@@ -738,6 +738,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **resilience-plugin, sdk** (PR pending) — While a half-open trial runs, other calls are refused
+  until it is older than `resetTimeout` — with `resetTimeout: 0`, older than the rolling `timeout`.
+  The next call then becomes the new trial, and a replaced trial leaves the breaker untouched.
+- **resilience-plugin** (PR pending) — A bulkhead call hands its whole run, queue wait included, to
+  the runtime's `waitUntil`, so a queued call that is admitted continues after its response.
+- **service-discovery-plugin** (PR pending) — On Cloudflare Workers, a cold name is read by each
+  request until one answer is stored, and a warm name is served while its refresh runs. Overlapping
+  reads are numbered: one that started before the read whose answer is stored leaves that answer,
+  the failure mark, the backoff and the reporter in place.
+- **cloudflare-plugin** (PR pending) — On Workers, each request opens its own reply inbox until one
+  is stored. An open that finishes beside a stored inbox closes its own and answers with it, one
+  that finishes after `disconnect()` closes its own and refuses, and only the stored inbox's drop
+  rejects the requests waiting on it.
+- **database-plugin** (PR pending) — The per-tenant database pool hands its builds, leases and
+  background closes to the runtime's `waitUntil`, so a slot frees once its work ends even when the
+  request has ended first; on Cloudflare Workers the Cosmos partition key is stored resolved instead
+  of as a shared read, with the mismatch check still running for every entity.
+- **vector-store-plugin** (PR pending) — On Cloudflare Workers, each versioned Qdrant write reads
+  the server version for itself until the answer "new enough" is held.
+- **cache-plugin** (PR pending) — On Cloudflare Workers, cache work that follows a transaction runs
+  in order within each request, and no longer waits for the work of another request.
 - **database-plugin** (PR pending) — The DynamoDB `endpoint` accepts an `http://` address on any
   host, such as `http://dynamodb-local:8000` in Docker Compose. Plain `http://` is not encrypted.
 - **database-plugin** (PR pending) — mysql2's query timeout (`PROTOCOL_SEQUENCE_TIMEOUT`) answers

@@ -155,7 +155,8 @@ coalesced background read at the grace deadline; an empty answer replaces the li
 to every watcher, even if the backend never repeats the empty change. Read-path list changes also
 reach watchers, once per change. A read of a watched name still starts a background refresh once its
 list is `cacheTtlMs` old. If a listener synchronously triggers a newer delivery, the older broadcast
-stops before reaching further subscribers.
+stops before reaching further subscribers. On Cloudflare Workers a watch lasts only as long as the
+request that started it, so call `resolve` or `pick` in each request there.
 
 Subscribers to one name share one provider watch. A later subscriber receives the cached list at
 once; a listener may receive the current list on subscription and the same list more than once. The
@@ -292,10 +293,13 @@ working while the pod is still healthy.
 ## Faults
 
 Warm names always answer from cache immediately. Once a list is `cacheTtlMs` old, a call starts a
-background refresh; concurrent refreshes for one name coalesce. `cacheTtlMs: 0` starts a refresh on
-every warm call, coalesced while one runs. The last good list survives failures indefinitely. Cold
-names await one coalesced read, bounded by `resolveTimeoutMs` (default 2000 ms, `0` unbounded), and
-reject with a branded 503 when it fails, including a Kubernetes API token rejection (401/403). Every
+background refresh; concurrent refreshes for one name coalesce — on Cloudflare Workers each call
+refreshes for itself until one answer is stored, and a read that started before the read whose
+answer is stored leaves that answer in place. `cacheTtlMs: 0` starts a refresh on every warm call,
+coalesced while one runs. The last good list survives failures indefinitely. Cold names await one
+coalesced read, bounded by `resolveTimeoutMs` (default 2000 ms, `0` unbounded) — on Cloudflare
+Workers each cold call reads for itself under the same bound and order rule — and reject with a
+branded 503 when it fails, including a Kubernetes API token rejection (401/403). Every
 provider-thrown `DiscoveryUnavailableError` passes through unbranded and answers 500. The built-in
 providers throw it for a multi-port Kubernetes service with no `portName`, a missing projected token
 file or no runtime `fs` when no explicit token was supplied, or a Kubernetes service-account /
