@@ -109,10 +109,12 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   becomes the new trial. A replaced trial closes a breaker that is still half-open when it succeeds,
   and changes nothing when it fails. A trial that nobody replaced counts whenever it ends.
 - On Cloudflare Workers, pass `waitUntil` to `RuntimePlugin`, as generated projects do, so that a
-  bulkhead call can finish and free its slot after its request. Cloudflare keeps work alive for up
-  to 30 seconds after the response, and a call that runs longer keeps its slot. A call in the queue
-  can then wait until the client leaves; `maxQueue: 0` or a `signal` ends that. While calls are
-  queued there, up to twice `maxConcurrent` can run at once; `maxQueue: 0` avoids it.
+  bulkhead call can finish and free its slot after its request; without it, queued calls can hang
+  after other waiting clients leave. Cloudflare keeps work alive for up to 30 seconds after the
+  response, and a call that runs longer keeps its slot. A call in the queue can then wait until the
+  client leaves; `maxQueue: 0` or a `signal` ends that.
+- On Cloudflare Workers, more calls than `maxConcurrent` can run while calls are queued, with no
+  fixed upper bound. `maxQueue: 0` keeps the limit exact by refusing calls instead of queueing them.
 - Policies use the shared `breakerPolicyRangeError` validation: `threshold` and `minimumCalls` are
   positive safe integers, `failureRateThreshold` is finite from 1 to 100, `timeout` is finite and
   greater than 0 (count) or at least 10 (rate), at most 2147483647; `resetTimeout` is finite from 0

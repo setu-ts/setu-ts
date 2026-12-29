@@ -250,7 +250,8 @@ export class Bulkhead {
    * keeps counting a slot that is handed over, so a call arriving before the
    * waiter starts does not take it as well. Where the platform can end the
    * waiter's request, the waiter never starts and would keep the slot for good:
-   * there the slot is freed first and the waiter takes it when it starts.
+   * there the slot is freed first and the waiter takes it when it starts, even if
+   * a call that arrived in between has taken it too.
    */
   #releaseSlot(): void {
     const next = this.#queue.shift();
