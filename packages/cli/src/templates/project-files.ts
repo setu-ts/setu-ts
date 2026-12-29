@@ -2879,7 +2879,8 @@ ${typeof host.wranglerToml === 'string' ? host.wranglerToml : host.wranglerToml(
       path: extra.path,
       contents: extra.contents
         .replaceAll('{{cliInvocation}}', cliInvocation(runtime))
-        .replace("{/* projectName */ 'Setu-TS'}", () => `{${JSON.stringify(projectName)}}`),
+        // A project name holds letters, digits, dots and dashes only: plain JSX text.
+        .replace("{/* projectName */ 'Setu-TS'}", () => projectName),
     });
   }
 

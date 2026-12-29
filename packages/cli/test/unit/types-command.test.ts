@@ -275,6 +275,10 @@ describe('the installed @setu-ts/common', () => {
       await writeFile(join(common, 'dist/index.d.ts'), 'export type { AppRoutes };');
       expect(await missingRouteTypes(root)).toBeUndefined();
       expect(await missingRouteTypes(join(root, 'apps/api'))).toBeUndefined();
+      // Something other than a missing file is reported, not read as "not installed".
+      await rm(join(common, 'dist/index.d.ts'));
+      await mkdir(join(common, 'dist/index.d.ts'));
+      await expect(readCommonDeclarations(root)).rejects.toMatchObject({ code: 'EISDIR' });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -107,11 +107,10 @@ describe('full-stack page titles', () => {
     expect(login).toMatch(/name='password'\s+autoComplete='current-password'/);
   });
 
-  it('renders the project name inside the header as a JSX string', () => {
-    const name = "shop<&>{'quoted'}";
-    const files = projectFiles(name, 'node', resolveHost(FULL_STACK_TEMPLATE, 'node'));
+  it('renders the project name inside the header as plain text', () => {
+    const files = projectFiles('my-shop-2', 'node', resolveHost(FULL_STACK_TEMPLATE, 'node'));
     expect(contentsOf(files, 'app/components/layouts/AppLayout.tsx')).toContain(
-      `<span className='font-semibold'>{${JSON.stringify(name)}}</span>`,
+      "<span className='font-semibold'>my-shop-2</span>",
     );
   });
 

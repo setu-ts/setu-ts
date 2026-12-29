@@ -131,7 +131,7 @@ describe('a redirect answered to a page-data request', () => {
       ['/x/*/z.data', '/x/y/z.data'],
       ['bare.data', '/bare.data'],
       ['/slash/:name/', '/slash/a.data'],
-      ['/star/*/:rest?', '/star/a.data'],
+      ['/star/*/*', '/star/a.data'],
     ];
     // Near misses of the same patterns, which the pages answer.
     const pages = [
