@@ -101,5 +101,5 @@ record of what the audit found:
 
 The remaining `configuration-literal` rows (7, 8, 19–25) are **defensible**: the plugin has no
 external backend — the status says "this in-process capability is registered", and the live `data`
-carries the useful part. They are recorded here so a future milestone can decide whether to
-reclassify them, but they are not defects, because no backend is being hidden.
+carries the useful part. They are recorded here so a later version can decide whether to reclassify
+them, but they are not defects, because no backend is being hidden.

@@ -2615,8 +2615,8 @@ which makes approving one a deliberate disclosure rather than a secret-detection
 plugin's `version` is the one field NOT gated that way — it is emitted whenever it passes a bounded
 semver grammar. Two trust limits are explicit: the projection is not a sandbox against malicious
 same-process code, and it cannot isolate deliberately blocking synchronous application code. Network
-authentication and transport for an external devtool are a separate milestone; this boundary is
-in-process only and registers no listener.
+authentication and transport for an external devtool belong to `@setu-ts/diagnostics-plugin`; this
+boundary is in-process only and registers no listener.
 
 ### Health Observation Boundary
 

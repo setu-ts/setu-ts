@@ -6978,7 +6978,7 @@ The memory, messaging, and Redis transports retain the most recent 100 subscribe
   matching member. Excluding a peer connected to a _different_ replica works for the same reason.
 - **`Room.size` / `SseChannel.size` remain local.** A cluster-wide count is inherently asynchronous
   (a scatter-gather across replicas), so it cannot satisfy the synchronous committed `size` getter;
-  exposing one is a contract decision — a separate async method — that a later milestone owns.
+  exposing one is a contract decision: it needs a separate async method.
 
 ---
 
@@ -8416,7 +8416,7 @@ await audit.log({
 
 `IAuditLogger` is write-only (like `ILogger`); `AuditEntry` is the write shape and carries no
 `id`/`timestamp`. Stored records add both internally and are immutable once written. Retrieval is
-not part of the public capability this milestone.
+not part of the public capability.
 
 <!-- version:history -->
 
@@ -10536,8 +10536,9 @@ the store's.
 - **Logs.** A failed store call is logged with the error's class name only (the `errorKind` log
   field), never its message, which a driver may fill with the statement's bound parameters.
 - **Failures.** Without `maxAttempts` a failure is rethrown and the broker's `consumerRetry`
-  applies. With it, failures are counted outside the transaction and at the limit the delivery is
-  parked and acknowledged; a parse rejection parks at once.
+  applies; the in-memory broker reports the failure and drops the message. With it, failures are
+  counted outside the transaction and at the limit the delivery is parked and acknowledged; a parse
+  rejection parks at once.
 - **Wiring.** With `inbox` set the plugin also provides `CAPABILITIES.INBOX` (`inbox.<name>`),
   declares `CAPABILITIES.SCHEDULER` as an optional dependency, registers an `inbox` health indicator
   (`down` before verification and after close, `up` with `data.reasons: ['parked-rows']`,

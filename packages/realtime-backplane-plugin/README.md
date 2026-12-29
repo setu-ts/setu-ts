@@ -177,7 +177,7 @@ approved development dataset: counts aggregate every tenant using the instance.
 
 - **`Room.size` and `SseChannel.size` report LOCAL membership.** A cluster-wide count is inherently
   asynchronous (a scatter-gather across replicas), so it cannot satisfy the synchronous committed
-  `size` getter; it wants a separate async method, which a later milestone owns.
+  `size` getter; it needs a separate async method.
 
 `RoomBroadcastOptions.except` is **not** a limitation: it is honored on every replica. Connection
 IDs come from `runtime.uuid()` and are globally unique, so the frame carries the excluded ID and

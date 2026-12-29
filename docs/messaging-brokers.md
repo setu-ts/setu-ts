@@ -1275,7 +1275,7 @@ shared across concurrent subscriptions, and closes at shutdown.
 Pub/Sub treats any other numeric gRPC code, including 7 (permission denied) and 16
 (unauthenticated), as reachable: a publisher-only account need not have `pubsub.topics.list`, and an
 authorization response proves the server answered. A failure without a numeric code is `false`.
-Unknown reachability still reports `up`; changing readiness for unknown is outside this milestone.
+Unknown reachability still reports `up`.
 
 ## Readiness and dependency outages
 

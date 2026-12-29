@@ -1077,9 +1077,11 @@ skipped. A parse rejection parks at once — redelivery cannot fix it.
 The count is a lower bound (two concurrent failures can record one increment), so parking comes one
 attempt late, never early. On every external broker (Pub/Sub: with a `deadLetterTopic`)
 `consumerRetry` (default 5 attempts) also applies, and whichever budget runs out first wins: set
-`maxAttempts` below `consumerRetry.maxAttempts`, to leave room for an uncounted failure, or set
-`consumerRetry: false` (Redis Streams has no `false`), or the broker dead-letters the delivery
-before it is ever parked.
+`maxAttempts` below `consumerRetry.maxAttempts`, to leave room for an uncounted failure, or the
+broker dead-letters the delivery before it is ever parked. `consumerRetry: false` works too on
+Kafka, NATS, Pub/Sub and Service Bus, which deliver the message again. Do not set it on RabbitMQ
+with an inbox `maxAttempts` above 1: it discards the message at the first failure. Redis Streams has
+no `false`.
 
 On Service Bus the subscription's platform `maxDeliveryCount` still applies even with
 `consumerRetry: false`: set it above the inbox `maxAttempts`. With `consumerRetry` on, each

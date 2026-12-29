@@ -3232,19 +3232,25 @@ describe('tenant database pool — a request that waits for another request', ()
   });
 
   it('does not end the request that opens the database itself', async () => {
-    const { databases, connect, late } = pool('cloudflare-workers');
-    const first = databases.acquire('a');
-    const opening = databases.acquire('b');
-    const waiting = databases.acquire('b').catch((reason: unknown) => reason);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    // `a` gives its slot up, so the first request of `b` opens the database from here on.
-    connect.resolve();
-    (await first).release();
-    expect(await waiting).toMatchObject({ reason: 'unreachable' });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    late.resolve();
-    (await opening).release();
-    await databases.close();
+    vi.useFakeTimers();
+    try {
+      const { databases, connect, late } = pool('cloudflare-workers');
+      const first = databases.acquire('a');
+      const opening = databases.acquire('b');
+      const waiting = databases.acquire('b').catch((reason: unknown) => reason);
+      await vi.advanceTimersByTimeAsync(10);
+      // `a` gives its slot up, so the first request of `b` opens the database from here on.
+      connect.resolve();
+      (await first).release();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(await waiting).toMatchObject({ reason: 'unreachable' });
+      await vi.advanceTimersByTimeAsync(30);
+      late.resolve();
+      (await opening).release();
+      await databases.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('has no limit on node, where the opening always goes on', async () => {
