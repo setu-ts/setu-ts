@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — cli** (PR pending) — When Deno runs `setu generate custom` or loads a `--config`
+  module, relative imports need their file extension, as Deno requires
+  ([upgrade step](docs/upgrading.md#write-full-import-paths-for-setu-generate-custom-on-deno)).
 - **BREAKING — common, kernel** (PR pending) — `ctx.params` is typed from the route's literal path,
   so an inline handler that reads a parameter the path does not have no longer compiles
   ([upgrade step](docs/upgrading.md#read-only-the-ctxparams-a-route-declares)).
@@ -745,6 +748,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli** (PR pending) — On Deno, `setu client` and plugin commands start a project that logs with
+  pino. They failed with "PinoLogger requires Pino" although it was installed.
 - **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
   throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
   a package writes itself. `audit.log()` still reports a failed audit record.

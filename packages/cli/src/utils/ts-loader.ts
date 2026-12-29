@@ -20,6 +20,15 @@
  * installed packages. A Deno scaffold carries no `tsconfig.json`, so it is exactly
  * the project that walk would have reached past.
  *
+ * When Deno runs the CLI, a project with its own Deno manifest is imported directly:
+ * Deno runs TypeScript itself, and under it `tsx` reads a JSON file that a CommonJS
+ * package requires as JavaScript. A project without that manifest is a Node, Bun or
+ * Workers one, whose `tsconfig.json` aliases only `tsx` honours, so it keeps `tsx`.
+ * The bound above covers `tsconfig.json` alone. Deno chooses its own configuration
+ * when the process starts, before this module runs and with either loader: the one
+ * around the working directory, a workspace root's import map included.
+ * A direct import is cached, so a second load in one process returns the same module.
+ *
  * `tsx` is a regular dependency of this package, loaded lazily so that the many
  * commands that never import project code do not pay for it.
  *
@@ -77,13 +86,18 @@ export function nearestTsconfig(
 
 /**
  * The default loader: imports the module through `tsx` with its nearest
- * configuration inside the project.
+ * configuration inside the project, or directly for a Deno project when Deno runs the CLI.
  *
  * @param url - The module's absolute `file:` URL
  * @param root - The project the module belongs to
  * @returns The module's exports
  */
 export const importProjectModule: ProjectModuleLoader = async (url, root) => {
+  const hasDenoManifest = (dir: string) =>
+    existsSync(join(dir, 'deno.json')) || existsSync(join(dir, 'deno.jsonc'));
+  if ('Deno' in globalThis && root !== undefined && hasDenoManifest(root)) {
+    return (await import(url)) as Record<string, unknown>;
+  }
   let tsx: typeof import('tsx/esm/api');
   try {
     tsx = await import('tsx/esm/api');

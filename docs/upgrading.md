@@ -34,6 +34,13 @@ ignores them. A fake that stores the route it receives casts it to `RouteDefinit
 
 Give the command another name, such as `app:types`.
 
+### Write full import paths for `setu generate custom` on Deno
+
+**Who:** Deno projects with a custom schematic, or a `--config` module, whose relative imports have
+no file extension.
+
+Add the extension: `./helper.ts`, not `./helper`. Define aliases in `deno.json`.
+
 ### Pass options of the documented type, not `process.env` text or `null`
 
 **Who:** apps that pass environment text or `null` as an option, or a CORS `origin` that holds `*`

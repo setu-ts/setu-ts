@@ -190,6 +190,10 @@ Put the schematic in `.setu-ts/schematics/<name>.ts`. It exports a function name
 default export) that takes the derived names and options and returns the files to write. It does no
 I/O itself, so `--dry-run` is exact.
 
+When you run the CLI with Deno in a Deno project, a schematic follows Deno's import rules: write
+full file extensions, and define aliases in `deno.json`. Run it from inside the project, because
+`--dir` does not apply those aliases.
+
 ## Details
 
 ### Dry runs and writes
