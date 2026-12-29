@@ -4,7 +4,7 @@
  *
  * Five of them additionally carry an `HttpStatusHint` from `@setu-ts/common`,
  * so `errorHandler` answers a safe, permanent refusal `501 Not Implemented`
- * with a caller-safe sentence instead of a masked `500` (M89b, X19-1):
+ * with a caller-safe sentence instead of a masked `500`:
  * {@linkcode UnsupportedIsolationLevelError}, {@linkcode UnsupportedFilterOperatorError} and
  * {@linkcode UnsupportedRawQueryError} always, and
  * {@linkcode UnsupportedMigrationError}, and
@@ -26,7 +26,7 @@
  *
  * The pre-existing transaction/concurrency scope errors are deliberately NOT
  * branded: they may legitimately quote backend state, and they keep the
- * masked `500` that stops a driver diagnostic reaching a caller (X12-3).
+ * masked `500` that stops a driver diagnostic reaching a caller.
  *
  * The served `detail` is composed from this package's own fields or a fixed
  * framework sentence, never from the `message`, which is the operator-facing
@@ -131,7 +131,7 @@ export class TransactionRollbackOnlyError extends Error {
  * before the nested work runs.
  *
  * A programmer error like {@linkcode TransactionRollbackOnlyError}, it
- * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500`,
  * never a caller-facing status.
  *
  * @since 0.14.1
@@ -166,7 +166,7 @@ export class NestedTransactionOptionsError extends Error {
  * runs nothing.
  *
  * A programmer error like {@linkcode TransactionRollbackOnlyError}, it
- * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3).
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500`.
  * Both schema names have passed the identifier grammar before they are bound,
  * so the message may name them.
  *
@@ -264,7 +264,7 @@ export class TenantIdRefusedError extends Error {
  * nothing is refused, and the second transaction can still wait on the first.
  *
  * A programmer error like {@linkcode NestedTransactionOptionsError}, it
- * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500`,
  * never a caller-facing status.
  *
  * @since 0.14.1

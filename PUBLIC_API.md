@@ -4386,10 +4386,10 @@ verify for another version of the same method and path with the same bindings.
 
 With `jwt: {}`, registration resolves JWT_SECRET from the explicit secret option, then the secrets
 manager, then configuration, then the runtime environment. HS256 requires at least 32 UTF-8 bytes
-for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing or short keys throw
-`AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup; they are read,
-compared and tried at startup, and an unreadable key, one under 2048 bits or a pair that does not
-belong together throws `AuthPluginConfigurationError`. Configure `jwt` explicitly to enable
+for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing, short or wrongly typed keys
+throw `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup; they are
+read, compared and tried at startup, and an unreadable key, one under 2048 bits or a pair that does
+not belong together throws `AuthPluginConfigurationError`. Configure `jwt` explicitly to enable
 self-issued tokens; RBAC alone supplies no passive authentication strategy.
 
 <!-- version:history -->

@@ -47,9 +47,10 @@ Without `rbac`, the four authorization guards answer **`501 Not Implemented`** r
 
 With `jwt: {}`, registration resolves JWT_SECRET from the explicit secret option, then the secrets
 manager, then configuration, then the runtime environment. HS256 requires at least 32 UTF-8 bytes
-for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing or short keys throw
-`AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure `jwt`
-explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication strategy.
+for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing, short or wrongly typed keys
+throw `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure
+`jwt` explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication
+strategy.
 
 RS256 keys are read, compared and tried while the application starts. A key that cannot be read, one
 under 2048 bits, or a public key that does not belong to the private one stops the start with
