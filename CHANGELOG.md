@@ -823,13 +823,15 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#671) — `setu add mail` and `setu add vector-store` name the variables they did not write
   to a dotenv file, and why. `setu add database` with Drizzle or Prisma says so when it creates the
   tool's config and cannot tell which dotenv file the application loads.
-- **cli** (#PENDING) — `setu add` says when a connection variable or API key it needs is empty or
-  commented out in the dotenv file, and leaves the line as it is.
+- **cli** (#PENDING) — `setu add` names a connection variable or API key whose line in the dotenv
+  file is empty or commented out, and leaves the line as it is. Mail settings with a default, such
+  as `SMTP_HOST`, are not named.
 - **cli** (#PENDING) — `setu add` and `setu credentials init` print the `git rm --cached` hint for a
-  secret's dotenv file that existed before the run, also when `.gitignore` already lists it.
-- **cli** (#PENDING) — Before adding a line to `.gitignore` or `.prettierignore`, the CLI reads the
-  file as Git does: a line with a leading space or a trailing tab does not count as listing the
-  file.
+  generated secret's dotenv file that existed before the run, also when `.gitignore` already lists
+  it.
+- **cli** (#PENDING) — When listing a dotenv file, a SQLite file or `drizzle/`, the CLI reads
+  `.gitignore` and `.prettierignore` as Git does: a line with a leading space or a trailing tab does
+  not count.
 - **cli** (#671) — `setu add` and `setu credentials init` do not write a secret into a dotenv file
   that a nested `.gitignore` brings back into Git (`!app.env`); they name that file and the variable
   to set. A usable secret already there is kept.

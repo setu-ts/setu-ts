@@ -271,8 +271,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
     so a shell variable does not replace them.
 - The generated line ends in `# gitleaks:allow`. Another secret scanner needs its own rule for the
   file.
-- A secret's env file that existed before the run gets a `git rm --cached` hint, whether
-  `.gitignore` already listed it or not. A custom env path is appended to an existing
+- When the env file of a generated secret existed before the run, the run prints a `git rm --cached`
+  hint, whether or not `.gitignore` already listed the file. `--dry-run` prints none, and neither
+  does a file that a nested `.gitignore` brings back. A custom env path is appended to an existing
   `.dockerignore`. When a `.gitignore` in a folder on that path brings the file back (`!app.env`),
   the secret is not written: the run names that `.gitignore` and the variable to set. If the file
   already holds a usable secret, the run names the `.gitignore`, keeps that value and carries on,

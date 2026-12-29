@@ -111,7 +111,7 @@ export function withEnvVariable(
 }
 
 /**
- * Whether a dotenv file names a variable without a value the app can read.
+ * Whether a dotenv file names a variable without giving it a value.
  *
  * True when a line assigns the variable, commented out or not, and the strict
  * dotenv parser reads `undefined` or an empty string for it. A file the parser
@@ -243,9 +243,10 @@ export async function planEnvVariableAt(
 
 /**
  * Whether an ignore file (`.gitignore`, `.prettierignore` or `.dockerignore`)
- * already lists a file so that it wins. The Git ignore files are read the way
- * Git reads them ({@linkcode ignoreRulesOf}), so a leading space or a trailing
- * tab is part of the pattern; Docker trims both ends of a `.dockerignore` line,
+ * already lists a file so that it wins. The first two are read the way Git
+ * reads them ({@linkcode ignoreRulesOf}), so a leading space or a trailing tab
+ * is part of the pattern. Prettier itself drops a trailing tab, so there a line
+ * may be repeated; Docker trims both ends of a `.dockerignore` line,
  * so that file keeps the trimmed reading. All apply the LAST matching rule, so
  * the file is listed when one of its exact entries appears after the last
  * negation that could match it. No pattern is evaluated: any `!` line counts as
@@ -333,7 +334,7 @@ export interface ISecretEnvFileGuards {
   /** The nested ignore file that re-includes the dotenv file, when setup is manual. */
   readonly blockedBy?: string;
   /**
-   * The lines saying what the planned edits do, in order. The caller prints
+   * The lines saying what the planned edits do, and the untrack hint, in order. The caller prints
    * them when it chooses: `setu add` at once, `setu credentials init` only after
    * its write succeeded.
    */

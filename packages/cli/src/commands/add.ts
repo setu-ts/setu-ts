@@ -3216,9 +3216,9 @@ function setWhereRead(names: readonly string[]): string {
   return `set ${list} where the app reads ${names.length > 1 ? 'them' : 'it'}`;
 }
 
-/** Says a dotenv file names a variable without a value the app can read. */
+/** Names a variable whose line in a dotenv file holds no value; the app may still get one elsewhere. */
 function lacksValueNotice(name: string, file: string): string {
-  return `  ${name} still needs a value: ${escapeName(file)} has it empty or commented out. Set it where the app reads it.`;
+  return `  ${name} has no value in ${escapeName(file)}: its line is empty or commented out, and was left as it is. Set it there unless the app gets the value elsewhere.`;
 }
 
 /** Says why no dotenv file received the variables, and names them for the developer to set. */
@@ -4680,6 +4680,7 @@ async function addRequests(
     // Each addOne reports an unreadable runtime marker in its own words.
   }
   const backings = await batchComposeBackings(requests, packages, batchRuntime, deps.fs, batchDir);
+  const untrackHints = new Set<string>();
   for (const request of requests) {
     const code = await addOne(
       { ...request, flags: { ...request.flags, 'dry-run': true } },
@@ -4692,6 +4693,7 @@ async function addRequests(
       () => {},
       backings,
       packages,
+      untrackHints,
     );
     if (code !== EXIT_OK) return code;
   }
@@ -4706,6 +4708,7 @@ async function addRequests(
       reportWorkspaceWarnings,
       backings,
       packages,
+      untrackHints,
     ).catch((cause: unknown) => {
       if (!(cause instanceof ConfigParseTimeoutError)) throw cause;
       timeout = cause;
@@ -4763,6 +4766,11 @@ async function addOne(
   batchBackings?: readonly ComposeSelection[],
   /** Every bare package one batch adds, in order; a lone request carries only itself. */
   batchPackages?: readonly string[],
+  /**
+   * The dotenv files a batch owes the untrack hint: its planning pass, which runs
+   * before any write, adds each one that exists, and the first hint takes it out.
+   */
+  untrackHints?: Set<string>,
 ): Promise<number> {
   if (args.flags['help'] === true || args.flags['h'] === true) {
     printAddHelp(deps.log);
@@ -5564,6 +5572,11 @@ async function addOne(
     if (existing === null) return EXIT_ERROR;
     const secret = dotenvSecret(existing ?? '', variableName, runtime);
     const secretBytes = secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
+    let existedBefore = existing !== undefined;
+    if (untrackHints !== undefined && candidate !== undefined) {
+      if (args.flags['dry-run'] !== true) existedBefore = untrackHints.delete(candidate);
+      else if (existedBefore) untrackHints.add(candidate);
+    }
     const guards =
       candidate === undefined
         ? undefined
@@ -5573,7 +5586,7 @@ async function addOne(
             edits,
             candidate,
             variableName,
-            existing !== undefined,
+            existedBefore,
             secretBytes >= 32,
           );
     if (guards?.ok === false) return EXIT_ERROR;

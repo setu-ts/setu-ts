@@ -28,12 +28,13 @@ async function project(runtime = 'node') {
   return {
     run,
     read: (path: string) => fs.read(`/work/shop/${path}`),
+    remove: (path: string) => fs.rm(`/work/shop/${path}`),
     write: (path: string, text: string) => fs.writeFile(`/work/shop/${path}`, encode(text)),
   };
 }
 
-const needsValue = (name: string, file = '.env'): string =>
-  `  ${name} still needs a value: ${file} has it empty or commented out. Set it where the app reads it.`;
+const withoutValue = (name: string, file = '.env'): string =>
+  `  ${name} has no value in ${file}: its line is empty or commented out, and was left as it is. Set it there unless the app gets the value elsewhere.`;
 
 describe('a variable the dotenv file names without a value', () => {
   it.each([
@@ -46,7 +47,7 @@ describe('a variable the dotenv file names without a value', () => {
     const before = `${shop.read('.env')}${line}`;
     await shop.write('.env', before);
     const lines = await shop.run(['add', 'messaging', '--broker', 'redis']);
-    expect(lines).toContain(needsValue('REDIS_URL'));
+    expect(lines).toContain(withoutValue('REDIS_URL'));
     expect(shop.read('.env')).toBe(before);
   });
 
@@ -58,7 +59,7 @@ describe('a variable the dotenv file names without a value', () => {
     const shop = await project();
     await shop.write('.env', `${shop.read('.env')}${line}`);
     const lines = await shop.run(['add', 'messaging', '--broker', 'redis']);
-    expect(lines.join('\n')).not.toContain('still needs a value');
+    expect(lines.join('\n')).not.toContain('has no value in');
     expect(shop.read('.env')).toMatch(/^REDIS_URL=redis:/m);
   });
 
@@ -66,13 +67,13 @@ describe('a variable the dotenv file names without a value', () => {
     const shop = await project();
     await shop.write('.env', `${shop.read('.env')}REDIS_URL=\n`);
     const lines = await shop.run(['add', 'messaging', '--broker', 'redis', '--dry-run']);
-    expect(lines.filter((line) => line.includes('still needs a value'))).toEqual([
-      needsValue('REDIS_URL'),
+    expect(lines.filter((line) => line.includes('has no value in'))).toEqual([
+      withoutValue('REDIS_URL'),
     ]);
     await shop.write('.env', shop.read('.env').replace('REDIS_URL=', 'REDIS_URL=redis://a:1'));
     await shop.write('.env.example', `${shop.read('.env.example')}REDIS_URL=\n`);
     const again = await shop.run(['add', 'messaging', '--broker', 'redis']);
-    expect(again.join('\n')).not.toContain('still needs a value');
+    expect(again.join('\n')).not.toContain('has no value in');
   });
 
   it('is not reported for an emulator address, which is unset for the real service', async () => {
@@ -80,24 +81,24 @@ describe('a variable the dotenv file names without a value', () => {
     await shop.write('.env', `${shop.read('.env')}PUBSUB_EMULATOR_HOST=\n`);
     const lines = await shop.run(['add', 'messaging', '--broker', 'pubsub']);
     expect(lines.join('\n')).toContain('PUBSUB_EMULATOR_HOST names the local emulator');
-    expect(lines.join('\n')).not.toContain('still needs a value');
+    expect(lines.join('\n')).not.toContain('has no value in');
   });
 
   it('is reported for the other variables a run writes', async () => {
     const database = await project();
     await database.write('.env', `${database.read('.env')}DATABASE_URL=\n`);
     expect(await database.run(['add', 'database', '--type', 'drizzle'])).toContain(
-      needsValue('DATABASE_URL'),
+      withoutValue('DATABASE_URL'),
     );
     const vectors = await project();
     await vectors.write('.env', `${vectors.read('.env')}# QDRANT_URL=\n`);
     expect(await vectors.run(['add', 'vector-store', '--adapter', 'qdrant'])).toContain(
-      needsValue('QDRANT_URL'),
+      withoutValue('QDRANT_URL'),
     );
     const mail = await project();
     await mail.write('.env', `${mail.read('.env')}SENDGRID_API_KEY=\n`);
     expect(await mail.run(['add', 'mail', '--provider', 'sendgrid'])).toContain(
-      needsValue('SENDGRID_API_KEY'),
+      withoutValue('SENDGRID_API_KEY'),
     );
   });
 
@@ -105,7 +106,7 @@ describe('a variable the dotenv file names without a value', () => {
     const shop = await project();
     await shop.write('.env', `${shop.read('.env')}SMTP_HOST=\nSMTP_PORT=\nMAIL_FROM=\n`);
     const lines = await shop.run(['add', 'mail', '--provider', 'smtp']);
-    expect(lines.join('\n')).not.toContain('still needs a value');
+    expect(lines.join('\n')).not.toContain('has no value in');
   });
 });
 
@@ -122,6 +123,22 @@ describe('the hint for a dotenv file Git may already track', () => {
     const lines = await shop.run(['add', 'session']);
     expect(lines.filter((line) => line === hint)).toHaveLength(1);
     expect(lines.filter((line) => line.startsWith('Added .env to .gitignore'))).toHaveLength(added);
+  });
+
+  it('is printed once when one run adds two packages that use the file', async () => {
+    const shop = await project();
+    const lines = await shop.run(['add', 'session', 'auth']);
+    expect(shop.read('.env')).toMatch(/^SESSION_SECRET=/m);
+    expect(shop.read('.env')).toMatch(/^JWT_SECRET=/m);
+    expect(lines.filter((line) => line === hint)).toHaveLength(1);
+  });
+
+  it('is not printed for a file that an earlier package of the same run created', async () => {
+    const shop = await project();
+    await shop.remove('.env');
+    const lines = await shop.run(['add', 'session', 'auth']);
+    expect(shop.read('.env')).toMatch(/^JWT_SECRET=/m);
+    expect(lines).not.toContain(hint);
   });
 
   it('is not printed in a dry run', async () => {
