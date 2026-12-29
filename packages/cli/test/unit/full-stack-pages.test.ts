@@ -65,6 +65,70 @@ describe('full-stack page titles', () => {
     expect(contentsOf(FULL_STACK_APP_FILES, path).match(/export function meta\(/g)).toHaveLength(1);
   });
 
+  it('offers a home link for either root error', () => {
+    const root = contentsOf(FULL_STACK_APP_FILES, 'app/root.tsx');
+    const boundary = root.slice(root.indexOf('export function ErrorBoundary'));
+    expect(boundary.match(/<a href='\/'>Back to home<\/a>/g)).toHaveLength(2);
+  });
+
+  it('applies the product name limit in the form and both sample services', async () => {
+    const page = contentsOf(FULL_STACK_APP_FILES, 'app/routes/_app/products._index.tsx');
+    expect(page).toMatch(/name='name'\s+required\s+maxLength=\{200\}/);
+    const path = 'src/modules/products/products.service.ts';
+    const files = projectFiles('shop', 'node', resolveHost(FULL_STACK_TEMPLATE, 'node'));
+    const example = await readFile(
+      new URL(`../../../../apps/full-stack/${path}`, import.meta.url),
+      'utf8',
+    );
+    const { transform } = await import('esbuild');
+    for (const service of [contentsOf(files, path), example]) {
+      const parse = service.slice(
+        service.indexOf('    parse: (value)'),
+        service.indexOf('    list()', service.indexOf('    parse: (value)')),
+      );
+      const compiled = await transform(`export const { parse } = { ${parse} };`, {
+        loader: 'ts',
+        format: 'esm',
+      });
+      const { parse: parseProduct } = (await import(
+        `data:text/javascript,${encodeURIComponent(compiled.code)}`
+      )) as { parse: (value: { name: string; price: string }) => unknown };
+      const name = 'x'.repeat(200);
+      expect(parseProduct({ name, price: '4.99' })).toEqual({ name, priceCents: 499 });
+      expect(parseProduct({ name: name + 'x', price: '4.99' })).toBe(
+        'Use at most 200 characters for name.',
+      );
+    }
+  });
+
+  it('identifies the credentials to browser autofill', () => {
+    const login = contentsOf(FULL_STACK_APP_FILES, 'app/routes/_auth/login.tsx');
+    expect(login).toMatch(/name='email'\s+autoComplete='username'/);
+    expect(login).toMatch(/name='password'\s+autoComplete='current-password'/);
+  });
+
+  it('renders the project name inside the header as a JSX string', () => {
+    const name = "shop<&>{'quoted'}";
+    const files = projectFiles(name, 'node', resolveHost(FULL_STACK_TEMPLATE, 'node'));
+    expect(contentsOf(files, 'app/components/layouts/AppLayout.tsx')).toContain(
+      `<span className='font-semibold'>{${JSON.stringify(name)}}</span>`,
+    );
+  });
+
+  it.each(runtimes)('documents clone setup and complete HTML for %s', (runtime) => {
+    const files = projectFiles('shop', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime));
+    const readme = contentsOf(files, 'README.md');
+    const env = runtime === 'cloudflare-workers' ? '.dev.vars' : '.env';
+    const tool = runtime === 'bun' ? 'bun' : runtime === 'deno' ? 'deno' : 'npm';
+    expect(readme).toContain(`Run \`${tool} install\` to install dependencies.`);
+    expect(readme).toContain(`Copy \`${env}.example\` to \`${env}\``);
+    expect(readme).toContain(`Set \`SESSION_SECRET\` in \`${env}\``);
+    expect(readme.replace(/\s+/g, ' ')).toContain('values from the tracked `.env.test`');
+    expect(contentsOf(files, `${env}.example`)).toMatch(/^SESSION_SECRET=$/m);
+    expect(contentsOf(files, '.env.test')).toMatch(/^SESSION_SECRET=test-only-/m);
+    expect(readme).toContain('waits for every `Suspense` boundary before sending the page');
+  });
+
   it('the root meta titles a route error by status and status text', async () => {
     const meta = await evaluateMeta(contentsOf(FULL_STACK_APP_FILES, 'app/root.tsx'), true);
     expect(

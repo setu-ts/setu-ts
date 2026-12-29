@@ -28,6 +28,9 @@ import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
 
 ## Usage
 
+Register one `ReactRouterPlugin` per Setu-TS application. Its server build supplies that
+application’s React Router routes.
+
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';

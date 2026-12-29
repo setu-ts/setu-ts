@@ -418,13 +418,14 @@ describe('full-stack template | what the plugins own is NOT reimplemented', () =
 
   it('imports framework VALUES only where the client bundle drops them', () => {
     // The client bundle inlines its imports. Allowed: `.server.ts` modules and
-    // entry.server.tsx (server-only), and a route module's `getService`, which
-    // only its `loader` uses and React Router removes from the client build
-    // together with the loader. The scaffold e2e checks the built client bundle
+    // entry.server.tsx (server-only), and what only a route module's `loader` or
+    // `action` uses, which React Router removes from the client build together
+    // with them. The scaffold e2e checks the built client bundle
     // holds no framework or kernel code. Type imports are erased and fine anywhere.
     const allowed = new Map<string, readonly string[]>([
       ['app/entry.server.tsx', ['@setu-ts/common', '@setu-ts/react-router-plugin']],
       ['app/routes/_app/products._index.tsx', ['@setu-ts/react-router-plugin']],
+      ['app/routes/_auth/login.tsx', ['@setu-ts/common', '@setu-ts/react-router-plugin']],
     ]);
     for (const file of FULL_STACK_APP_FILES) {
       if (file.path.endsWith('.server.ts')) continue;
@@ -1248,23 +1249,31 @@ it('M139a executes the generated login with a real session and rotates its id', 
   const { SessionPlugin, getSession } = await import('@setu-ts/session-plugin');
   const login = contentsOf('app/routes/_auth/login.tsx');
   const action = login.slice(
-    login.indexOf('export async function action('),
+    login.indexOf('let warnedAboutPlaceholder'),
     login.indexOf('export default function LoginRoute'),
   );
   const compiled = await transform(
     `
     const getSession = (context) => context.session;
+    const CAPABILITIES = { LOGGER: 'logger' };
+    const servicesContext = Symbol();
+    const getService = (context) => context.logger;
     const redirect = (path) => new Response(null, { status: 302, headers: { location: path } });
     ${action}
   `,
-    { loader: 'ts', format: 'esm' },
+    { loader: 'ts', format: 'esm', define: { 'import.meta.env.PROD': 'true' } },
   );
   const module = (await import(`data:text/javascript;base64,${btoa(compiled.code)}`)) as {
     action: (args: {
       request: Request;
-      context: { session: import('@setu-ts/common').ISession };
+      context: {
+        session: import('@setu-ts/common').ISession;
+        get: () => { has: () => boolean };
+        logger: { warn: (text: string) => void };
+      };
     }) => Promise<Response>;
   };
+  const warnings: string[] = [];
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
@@ -1283,13 +1292,21 @@ it('M139a executes the generated login with a real session and rotates its id', 
   });
   app.router.post('/login', async (ctx) => {
     const session = getSession(ctx);
-    expect(session.id).toBe(ids[0]);
+    expect(session.id).toBe(ids.at(-1));
     const result = await module.action({
       request: new Request('http://localhost/login', {
         method: 'POST',
         body: new URLSearchParams({ email: 'ada@example.com' }),
       }),
-      context: { session },
+      context: {
+        session,
+        get: () => ({ has: () => true }),
+        logger: {
+          warn: (text) => {
+            warnings.push(text);
+          },
+        },
+      },
     });
     ids.push(session.id);
     expect(session.get('userEmail')).toBe('ada@example.com');
@@ -1312,7 +1329,19 @@ it('M139a executes the generated login with a real session and rotates its id', 
     expect(after.status).toBe(302);
     expect(ids).toHaveLength(2);
     expect(ids[1]).not.toBe(ids[0]);
+    const newCookie = after.headers
+      .getSetCookie()
+      .map((line) => line.split(';')[0])
+      .join('; ');
     await after.text();
+    await (
+      await app.fetch(
+        new Request('http://localhost/login', { method: 'POST', headers: { cookie: newCookie } }),
+      )
+    ).text();
+    expect(warnings).toEqual([
+      'Placeholder sign-in accepts any password. Replace the login action with a credential check.',
+    ]);
   } finally {
     await app.stop();
   }

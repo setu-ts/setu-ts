@@ -2348,9 +2348,28 @@ export function projectFiles(
     (host.transportNotes ?? []).length === 0
       ? ''
       : `\n${(host.transportNotes ?? []).map((note) => wrapProse(note)).join('\n\n')}\n`;
+  const localEnv =
+    manifest?.envFilePath ??
+    (runtime === 'cloudflare-workers' && (manifest?.envVariables?.length ?? 0) > 0
+      ? '.dev.vars'
+      : undefined);
+  const install =
+    runtime === 'deno' ? 'deno install' : runtime === 'bun' ? 'bun install' : 'npm install';
+  const envSetup =
+    localEnv === undefined
+      ? ''
+      : `\n\n${wrapProse(`Copy \`${localEnv}.example\` to \`${localEnv}\` and fill in your local values.`)}`;
+  const secretSetup =
+    generatedVariables.length === 0 || localEnv === undefined
+      ? ''
+      : `\n\n${wrapProse(`Set ${generatedVariables.map(({ name }) => '`' + name + '`').join(', ')} in \`${localEnv}\` to a random value of at least 32 characters. Run \`openssl rand -hex 32\` to generate each value. The test scripts load their own values from the tracked \`.env.test\`.`)}`;
   const readme = `# ${projectName}
 
 A [Setu-TS](${siteUrl('')}) project targeting \`${runtime}\`.
+
+## After cloning
+
+Run \`${install}\` to install dependencies.${envSetup}${secretSetup}
 ${
   hasBrokerServices
     ? // Wrapped exactly as `deno fmt` reflows markdown at the emitted
@@ -2858,7 +2877,9 @@ ${typeof host.wranglerToml === 'string' ? host.wranglerToml : host.wranglerToml(
     // Static template files can name a runnable CLI command for the target.
     files.push({
       path: extra.path,
-      contents: extra.contents.replaceAll('{{cliInvocation}}', cliInvocation(runtime)),
+      contents: extra.contents
+        .replaceAll('{{cliInvocation}}', cliInvocation(runtime))
+        .replace("{/* projectName */ 'Setu-TS'}", () => `{${JSON.stringify(projectName)}}`),
     });
   }
 

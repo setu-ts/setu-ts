@@ -2256,6 +2256,9 @@ importers:
         specifier: workspace:^
         version: link:../common
     devDependencies:
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../exceptions
       '@setu-ts/health-plugin':
         specifier: workspace:^
         version: link:../health-plugin
@@ -2350,6 +2353,9 @@ importers:
       '@setu-ts/events-plugin':
         specifier: workspace:^
         version: link:../events-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../exceptions
       '@setu-ts/feature-flags-plugin':
         specifier: workspace:^
         version: link:../feature-flags-plugin

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   Form,
   redirect,
@@ -78,6 +79,14 @@ export default function ProductsRoute() {
   const formAction = useFormAction();
   // Until the page has loaded again too, so a second click cannot send the form twice.
   const submitting = navigation.formAction === formAction;
+  const formRef = useRef<HTMLFormElement>(null);
+  const wasSubmitting = useRef(false);
+  useEffect(() => {
+    if (submitting) wasSubmitting.current = true;
+    if (navigation.state !== 'idle' || !wasSubmitting.current) return;
+    wasSubmitting.current = false;
+    if (actionData?.error === undefined) formRef.current?.reset();
+  }, [navigation.state, actionData, submitting]);
 
   return (
     <Card>
@@ -97,13 +106,18 @@ export default function ProductsRoute() {
             </li>
           ))}
         </ul>
-        <Form method="post" className="grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end">
+        <Form
+          ref={formRef}
+          method="post"
+          className="grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end"
+        >
           <input type="hidden" name="_csrf" value={csrfToken} />
           <label className="grid gap-2 text-sm font-medium">
             Name
             <input
               name="name"
               required
+              maxLength={200}
               className="h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs"
             />
           </label>

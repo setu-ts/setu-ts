@@ -22,6 +22,7 @@
 
 import { moduleRouteBase } from './module-route-base.ts';
 import type { TargetRuntime } from '../constants.ts';
+import { MODULE_TEXT_MAX_LENGTH } from '../constants.ts';
 import type { DerivedNames } from '../utils/names.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { MODULES_DIR } from '../utils/module-scanner.ts';
@@ -152,6 +153,9 @@ function parseBody(fields: readonly Field[], locals: ParseLocals): string {
     if (field.type === 'string') {
       lines.push(`        const ${f} = typeof ${raw}.${f} === 'string' ? ${raw}.${f}.trim() : '';`);
       lines.push(`        if (${f}.length === 0) return 'A non-empty ${f} is required.';`);
+      lines.push(
+        `        if (${f}.length > ${MODULE_TEXT_MAX_LENGTH}) return 'Use at most ${MODULE_TEXT_MAX_LENGTH} characters for ${f}.';`,
+      );
       lines.push(`        ${input}.${f} = ${f};`);
     } else if (field.type === 'number') {
       lines.push(
@@ -186,6 +190,9 @@ function parseBody(fields: readonly Field[], locals: ParseLocals): string {
         `        if (typeof ${raw}.${f} !== 'string') return 'Text is required for ${f}.';`,
       );
       lines.push(`        const ${f} = ${raw}.${f}.trim();`);
+      lines.push(
+        `        if (${f}.length > ${MODULE_TEXT_MAX_LENGTH}) return 'Use at most ${MODULE_TEXT_MAX_LENGTH} characters for ${f}.';`,
+      );
       lines.push(`        if (${f}.length > 0) ${input}.${f} = ${f};`);
       lines.push(`        ${clear}`);
     } else if (field.type === 'number') {
@@ -281,6 +288,7 @@ function service(names: DerivedNames, fields?: readonly Field[]): string {
       if (name.length === 0 && !(${partial} && ${raw}.name === undefined)) {
         return 'A non-empty name is required.';
       }
+      if (name.length > ${MODULE_TEXT_MAX_LENGTH}) return 'Use at most ${MODULE_TEXT_MAX_LENGTH} characters for name.';
       if (name.length > 0) ${input}.name = name;
       return undefined;`)
       : reIndent(parseBody(fields, [raw, input, text, partial]));
@@ -345,9 +353,7 @@ export function ${names.camel}Service(ctx: IRequestContext): ${p}Service {
   void ctx;
   // parse and parsePatch share ONE rule set (${apply}): the PATCH flag gates
   // every field rule on presence, so parsePatch applies only the fields the
-  // body carries while parse validates the whole shape. The names come from
-  // PARSE_LOCAL_NAMES: no --fields name can collide with them or with any
-  // binding the rules render.
+  // body carries while parse validates the whole shape.
   const ${apply} = (
     ${raw}: ${parseParam(fields)},
     ${partial}: boolean,
@@ -496,7 +502,7 @@ const CHECKBOX_LABEL_CLASS = 'flex items-center gap-2 text-sm font-medium';
 /** The form's inputs: one labelled input per field, the default name otherwise. */
 function formInputs(fields?: readonly Field[]): string {
   if (fields === undefined) {
-    return `          <label className='${LABEL_CLASS}'>\n            Name\n            ${styledInput("name='name'")}\n          </label>`;
+    return `          <label className='${LABEL_CLASS}'>\n            Name\n            ${styledInput("name='name'", `maxLength={${MODULE_TEXT_MAX_LENGTH}}`)}\n          </label>`;
   }
   return fields
     .map((field) => {
@@ -507,7 +513,11 @@ function formInputs(fields?: readonly Field[]): string {
       const required = field.optional ? [] : ['required'];
       const input =
         field.type === 'string'
-          ? styledInput(`name='${field.name}'`, ...required)
+          ? styledInput(
+              `name='${field.name}'`,
+              ...required,
+              `maxLength={${MODULE_TEXT_MAX_LENGTH}}`,
+            )
           : styledInput("type='number'", `name='${field.name}'`, ...required, "step='any'");
       return `          <label className='${LABEL_CLASS}'>\n            ${label}\n            ${input}\n          </label>`;
     })
@@ -548,11 +558,19 @@ function page(names: DerivedNames, fields?: readonly Field[]): string {
   const CardContent = own.local('CardContent', 'UiCardContent');
   const AppLoadContext = own.local('AppLoadContext', 'RouteLoadContext');
   const Request = own.global('Request');
+  const formElement = own.global('HTMLFormElement');
+  const useEffect = own.local('useEffect', 'useFormEffect');
+  const useRef = own.local('useRef', 'useFormRef');
+  const runPageAction = own.local('pageAction', 'runPageAction');
+  const createResult = own.local('result', 'createResult');
+  const formRef = own.local('formRef', 'pageFormRef');
+  const wasSubmitting = own.local('wasSubmitting', 'pageWasSubmitting');
   const navigation = own.local('navigation', 'routerNavigation');
   // `x` and `v2` spell their type and their token alike.
   const type = templateIdentifiers([names.screaming]);
   const record = type.local(p, `${p}Record`);
-  return `import {
+  return `import { ${own.specifier('useEffect', 'useFormEffect')}, ${own.specifier('useRef', 'useFormRef')} } from 'react';
+import {
   ${own.specifier('Form', 'RouterForm')},
   redirect,
   useActionData,
@@ -560,7 +578,7 @@ function page(names: DerivedNames, fields?: readonly Field[]): string {
   useLoaderData,
   useNavigation,
 } from 'react-router';
-import { getService } from '@setu-ts/react-router-plugin';
+import { getService, ${own.specifier('pageAction', 'runPageAction')} } from '@setu-ts/react-router-plugin';
 
 import { ${own.specifier('Button', 'UiButton')} } from '~/components/ui/button.tsx';
 import { ${own.specifier('Card', 'UiCard')}, ${own.specifier('CardContent', 'UiCardContent')} } from '~/components/ui/card.tsx';
@@ -597,8 +615,8 @@ export async function action({ request, context }: { request: ${Request}; contex
   const service = getService(context, ${names.screaming});
   const input = service.parse(${actionParse(fields)});
   if (typeof input === 'string') return { error: input };
-  await service.create(input);
-  return redirect('/${names.kebab}', 303);
+  const ${createResult} = await ${runPageAction}('create', () => service.create(input));
+  return ${createResult}.ok ? redirect('/${names.kebab}', 303) : { error: ${createResult}.error };
 }
 
 export default function ${p}Page() {
@@ -608,6 +626,17 @@ export default function ${p}Page() {
   const formAction = useFormAction();
   // Until the page has loaded again too, so a second click cannot send the form twice.
   const submitting = ${navigation}.formAction === formAction;
+  const ${formRef} = ${useRef}<${formElement}>(null);
+  const ${wasSubmitting} = ${useRef}(false);
+  ${useEffect}(() => {
+    if (submitting) ${wasSubmitting}.current = true;
+    if (${navigation}.state !== 'idle' || !${wasSubmitting}.current) return;
+    ${wasSubmitting}.current = false;
+    if (result?.error === undefined && ${formRef}.current !== null) {
+      ${formElement}.prototype.reset.call(${formRef}.current);
+    }
+  }, [${navigation}.state, result, submitting]);
+
   return (
     <${Card}>
       <${CardContent} className='grid gap-4'>
@@ -615,7 +644,7 @@ export default function ${p}Page() {
         <ul data-list='${names.kebab}' className='list-disc space-y-1 pl-5'>
           {items.map((item) => <li key={item.id}>${listItem(fields)}</li>)}
         </ul>
-        <${Form} method='post'>
+        <${Form} ref={${formRef}} method='post'>
           <input type='hidden' name='_csrf' value={csrfToken} />
 ${formInputs(fields)}
           <${Button} type='submit' disabled={submitting}>{submitting ? 'Creating…' : 'Create'}</${Button}>
@@ -1471,6 +1500,17 @@ function moduleTest(
       t.strictMessage === undefined
         ? ''
         : `      ${eq('service.parse({})', `'${t.strictMessage}'`)}\n`;
+    // Two short statements per number: the Deno output is written as `deno fmt` lays it out.
+    const requiredNumbers = fields.filter((field) => field.type === 'number' && !field.optional);
+    const invalidNumbers = requiredNumbers
+      .map((field, index) => {
+        const input = `invalid${index + 1}`;
+        return `      const ${input} = { ...valid, ${field.name}: 'invalid' };
+      ${eq(`service.parse(${input})`, `'A number is required for ${field.name}.'`)}\n`;
+      })
+      .join('');
+    const validInput =
+      requiredNumbers.length === 0 ? '' : `      const valid = ${t.payloadJson};\n`;
     return `${testHarnessFor(runtime).imports}
 import { withModuleContext } from '../../../test/support/context.ts';
 import { ${names.camel}Service } from './${names.kebab}.service.ts';
@@ -1480,7 +1520,7 @@ describe('${names.kebab} module', () => {
     await withModuleContext((context) => {
       const service = ${names.camel}Service(context);
       ${eq(`service.parse(${t.payloadJson})`, t.payloadJson)}
-${invalid}    });
+${invalid}${validInput}${invalidNumbers}    });
   });
   it('creates a record and reads it back through the service', async () => {
     await withModuleContext(async (context) => {
@@ -1499,6 +1539,7 @@ ${invalid}    });
       if (typeof parsed === 'string') throw new Error(parsed);
       const patched = await service.update(record.id, parsed);
       ${eq(`patched?.${t.first.name}`, patchExpected)}
+      ${eq('await service.get(record.id)', 'patched')}
 ${others.map((field) => `      ${eq(`patched?.${field.name}`, `record.${field.name}`)}\n`).join('')}    });
   });
 ${explicitFalseTest}${clearTest}});
@@ -1526,6 +1567,8 @@ describe('${names.kebab} module', () => {
       ${eq('record.name', "'Example'")}
       ${eq('await service.get(record.id)', 'record')}
       ${eq('(await service.list()).find((item) => item.id === record.id)', 'record')}
+      await service.update(record.id, { name: 'Renamed' });
+      ${eq('(await service.get(record.id))?.name', "'Renamed'")}
     });
   });
 });

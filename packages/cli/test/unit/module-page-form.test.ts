@@ -64,7 +64,9 @@ describe('generated module page form', () => {
         "<Button type='submit' disabled={submitting}>{submitting ? 'Creating…' : 'Create'}</Button>",
       );
       expect(page).toContain(`<label className='${LABEL_CLASS}'>`);
-      expect(flat(page)).toContain(`<input name='name' className='${INPUT_CLASS}' />`);
+      expect(flat(page)).toContain(
+        `<input name='name' maxLength={200} className='${INPUT_CLASS}' />`,
+      );
       expect(page).toContain(
         "{result?.error\n            ? <p role='alert' className='text-sm text-destructive'>{result.error}</p>\n            : null}",
       );
@@ -76,17 +78,22 @@ describe('generated module page form', () => {
   it('renders the default name field with the products classes and no required flag', () => {
     const page = pageFor('articles');
     expect(page).toContain(`<label className='${LABEL_CLASS}'>\n            Name`);
-    expect(flat(page)).toContain(`<input name='name' className='${INPUT_CLASS}' />`);
+    expect(flat(page)).toContain(
+      `<input name='name' maxLength={200} className='${INPUT_CLASS}' />`,
+    );
     expect(flat(page)).not.toContain("<input name='name' required");
     // One attribute a line, as Prettier and `deno fmt` lay an input of this length out.
     expect(page).toContain(
-      `            <input\n              name='name'\n              className='${INPUT_CLASS}'\n            />\n`,
+      `            <input\n              name='name'\n              maxLength={200}\n              className='${INPUT_CLASS}'\n            />\n`,
     );
   });
 
   it.each([
-    ['title:string', "<input name='title' required className='" + INPUT_CLASS + "' />"],
-    ['title:string?', "<input name='title' className='" + INPUT_CLASS + "' />"],
+    [
+      'title:string',
+      "<input name='title' required maxLength={200} className='" + INPUT_CLASS + "' />",
+    ],
+    ['title:string?', "<input name='title' maxLength={200} className='" + INPUT_CLASS + "' />"],
     [
       'price:number',
       "<input type='number' name='price' required step='any' className='" + INPUT_CLASS + "' />",
@@ -136,6 +143,117 @@ describe('generated module page form', () => {
     expect(flat(page)).not.toContain(
       `<input type='checkbox' name='active' className='${INPUT_CLASS}'`,
     );
+  });
+
+  it('returns a duplicate to the form and redirects after a successful write', async () => {
+    const page = pageFor('articles');
+    const { pageAction } = await import('@setu-ts/react-router-plugin');
+    const { conflict } = await import('@setu-ts/exceptions');
+    const compiled = await transform(
+      `export function pageActionUnderTest(getService, pageAction, redirect) {
+        ${page.slice(page.indexOf('export async function action('), page.indexOf('export default function')).replace('export async', 'async')}
+        const ARTICLES = Symbol();
+        return action;
+      }`,
+      { loader: 'ts', format: 'esm' },
+    );
+    const { pageActionUnderTest } = (await import(
+      `data:text/javascript,${encodeURIComponent(compiled.code)}`
+    )) as {
+      pageActionUnderTest: (
+        getService: () => { parse: (input: unknown) => unknown; create: () => void },
+        wrap: typeof pageAction,
+        redirect: (location: string, status: number) => Response,
+      ) => (args: { request: Request; context: object }) => Promise<unknown>;
+    };
+    let written = false;
+    const action = pageActionUnderTest(
+      () => ({
+        parse: (input) => input,
+        create: () => {
+          if (written) throw conflict('An article with that name already exists.');
+          written = true;
+        },
+      }),
+      pageAction,
+      (location, status) => new Response(null, { status, headers: { location } }),
+    );
+    const submit = () =>
+      action({
+        request: new Request('http://localhost/articles?index', {
+          method: 'POST',
+          body: new URLSearchParams({ name: 'Example' }),
+        }),
+        context: {},
+      });
+    expect(await submit()).toMatchObject({ status: 303 });
+    expect(await submit()).toEqual({ error: 'An article with that name already exists.' });
+  });
+
+  it.each([
+    ['module', pageFor('articles')],
+    ['products', byPath(FULL_STACK_APP_FILES, 'app/routes/_app/products._index.tsx')],
+  ])('resets the %s form after success and preserves it after refusal', async (kind, page) => {
+    const component = page.slice(page.indexOf('export default function'));
+    const compiled = await transform(
+      `export function render(useRef, useEffect, useLoaderData, useActionData, useNavigation, useFormAction, HTMLFormElement) {
+        ${component.slice(0, component.indexOf('  return (')).replace('export default function', 'function')}
+        }
+        ${component.match(/export default function (\w+)/)?.[1]}();
+      }`,
+      { loader: 'ts', format: 'esm' },
+    );
+    const { render } = (await import(
+      `data:text/javascript,${encodeURIComponent(compiled.code)}`
+    )) as {
+      render: (
+        useRef: (initial: unknown) => object,
+        useEffect: (effect: () => void) => void,
+        useLoaderData: () => object,
+        useActionData: () => { error: string } | undefined,
+        useNavigation: () => { state: string; formAction?: string },
+        useFormAction: () => string,
+        HTMLFormElement: { prototype: { reset: () => void } },
+      ) => void;
+    };
+    let resets = 0;
+    const formClass = {
+      prototype: {
+        reset: () => {
+          resets++;
+        },
+      },
+    };
+    // A generated module may have a field named reset, which hides the form's own method.
+    const formRef = {
+      current: kind === 'module' ? { reset: 'an input' } : formClass.prototype,
+    };
+    const wasSubmitting = { current: false };
+    const redraw = (state: string, formAction?: string, error?: string) =>
+      render(
+        (initial) => (initial === null ? formRef : wasSubmitting),
+        (effect) => effect(),
+        () => ({}),
+        () => (error === undefined ? undefined : { error }),
+        () => (formAction === undefined ? { state } : { state, formAction }),
+        () => '/articles',
+        formClass,
+      );
+    expect(page).toContain('ref={formRef}');
+    redraw('idle');
+    redraw('loading', '/other-form');
+    redraw('idle');
+    expect(resets).toBe(0);
+    redraw('submitting', '/articles');
+    redraw('loading', '/articles');
+    expect(resets).toBe(0);
+    redraw('idle', undefined, 'Try again');
+    expect(resets).toBe(0);
+    redraw('submitting', '/articles', 'Try again');
+    redraw('loading', '/articles');
+    redraw('idle');
+    redraw('idle');
+    expect(resets).toBe(1);
   });
 
   it('keeps the title and window layout already in the tree', () => {

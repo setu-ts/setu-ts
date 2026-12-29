@@ -12,9 +12,9 @@ client needs a bearer check added to `requireSignedIn`, as the guard in
 [the full-stack template](auth-sign-in.md#in-the-full-stack-template) does.
 
 The `full-stack` template and the [full-stack example](../apps/full-stack/README.md) follow this
-guide. `setu generate module <name> --page` writes a page with a loader, an action and a CSRF form;
-wrap its `create` in `pageAction` to show a service refusal in the form. `setu check` warns
-(`setu.W007`) when a module under `app/` calls `fetch` on a path under `/api/`.
+guide. `setu generate module <name> --page` writes a page with a loader, an action and a CSRF form.
+Its action uses `pageAction` to show service refusals in the form. `setu check` warns when a module
+under `app/` calls `fetch` on a path under `/api/`.
 
 ## Forms: an action and `pageAction`
 
@@ -61,6 +61,47 @@ boundary. On success the result is `{ ok: true, intent, value }`.
 
 The page's component renders `<Form method="post">`, the hidden `_csrf` input from `useLoaderData`,
 and `actionData?.error`. `app/routes/_app/products._index.tsx` in the template is a complete page.
+
+## Store page records in PostgreSQL
+
+Run `setu add database --type drizzle --dialect postgresql`. Define and export an `orders` table in
+`src/database/schema.ts` with a text primary key `id` and a required `varchar(200)` column `name`.
+Set `DATABASE_URL` and wire the PostgreSQL pool and database plugin as shown in
+[Drizzle pool setup](../packages/database-plugin/README.md#drizzle-pool-setup). Pass
+`drizzleTables: { Order: orders }` in the plugin options so `Order` resolves to that table.
+
+Run `npm run db:generate` to write the migration to `drizzle/`, then apply it with
+`npm run db:migrate`. In `src/modules/orders/orders.service.ts`, remove the sample `Map`, resolve
+the repository inside the request-bound service, and use it for storage:
+
+```ts
+import { CAPABILITIES, EntityNotFoundError, type IRequestContext } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+
+type Order = { readonly id: string; readonly name: string };
+
+function orderStorage(ctx: IRequestContext) {
+  const database = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+  const orders = database.getRepository<Order>('Order');
+  return {
+    list: () => orders.findAll({ orderBy: { name: 'asc' } }),
+    get: async (id: string) => (await orders.findById(id)) ?? undefined,
+    create: (input: Pick<Order, 'name'>) => orders.create({ ...input, id: crypto.randomUUID() }),
+    async update(id: string, input: Partial<Pick<Order, 'name'>>) {
+      try {
+        return await orders.update(id, input);
+      } catch (error) {
+        if (error instanceof EntityNotFoundError) return undefined;
+        throw error;
+      }
+    },
+  };
+}
+```
+
+Use the generated `Order` type in the service. Keep `parse` and `parsePatch` and add the storage
+methods to the object they are returned with. The repository raises a 404 when an update finds no
+row. See [Database errors](database-errors-health.md) for error handling.
 
 ## One intent of an action
 

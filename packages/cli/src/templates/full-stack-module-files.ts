@@ -11,6 +11,7 @@
  * @module
  */
 
+import { MODULE_TEXT_MAX_LENGTH } from '../constants.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { deriveNames } from '../utils/names.ts';
 import {
@@ -85,6 +86,7 @@ export function productsService(ctx: IRequestContext): ProductsService {
     parse: (value) => {
       const name = typeof value.name === 'string' ? value.name.trim() : '';
       if (name.length === 0) return 'A non-empty name is required.';
+      if (name.length > ${MODULE_TEXT_MAX_LENGTH}) return 'Use at most ${MODULE_TEXT_MAX_LENGTH} characters for name.';
       // A decimal amount with at most two places: Number() alone reads '' as 0 and '0x10' as 16.
       const price = typeof value.price === 'string' ? value.price.trim() : '';
       if (!/^\\d{1,9}(\\.\\d{1,2})?$/.test(price)) return 'The price must be an amount such as 4.99.';

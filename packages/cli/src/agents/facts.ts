@@ -61,7 +61,7 @@ export async function gatherFacts(
   } catch (cause) {
     if (!isMissingPath(cause)) throw cause;
   }
-  for (const path of ['src/modules', 'src/shared']) {
+  for (const path of ['src/modules', 'src/shared', 'app']) {
     try {
       if ((await fs.stat(joinPath(dir, path))).isDirectory) directories.push(path);
     } catch (cause) {

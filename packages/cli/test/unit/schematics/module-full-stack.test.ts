@@ -447,7 +447,7 @@ describe('generateModule in a full-stack project', () => {
         "redirect('/articles', 303)",
         "'routes/_app/articles._index'",
         "on: 'action'",
-        "<Form method='post'>",
+        "<Form ref={formRef} method='post'>",
         "name='_csrf'",
         'useActionData<typeof action>()',
       ])
@@ -741,7 +741,7 @@ describe('full-stack module --fields', () => {
     const page = byPath(files, modulePagePath(names));
     const flat = page.replace(/\s+/g, ' ');
     expect(flat).toContain(
-      "<input name='title' required className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
+      "<input name='title' required maxLength={200} className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
     );
     expect(flat).toContain(
       "<input type='number' name='price' required step='any' className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
@@ -911,6 +911,9 @@ describe('full-stack module --fields', () => {
     expect(svc.parsePatch({ name: '' })).toBe('A non-empty name is required.');
     expect(svc.parsePatch({ name: 'Renamed' })).toStrictEqual({ name: 'Renamed' });
     expect(svc.parse({})).toBe('A non-empty name is required.');
+    const name = 'a'.repeat(201);
+    expect(svc.parse({ name })).toBe('Use at most 200 characters for name.');
+    expect(svc.parsePatch({ name })).toBe('Use at most 200 characters for name.');
   });
 });
 
@@ -999,6 +1002,32 @@ describe('full-stack module --fields rendering arms', () => {
     expect(parsePatch({})).toStrictEqual({});
     expect(parsePatch({ title: '' })).toBe('A non-empty title is required.');
     expect(parsePatch({ active: false })).toStrictEqual({ active: false });
+  });
+
+  it('limits required and optional text on create and patch', async () => {
+    const fields = 'title:string,note:string?';
+    const parse = await parseOf(fields);
+    const parsePatch = await parsePatchOf(fields);
+    const limit = 'x'.repeat(200);
+    const over = limit + 'x';
+    expect(parse({ title: limit, note: limit })).toEqual({ title: limit, note: limit });
+    expect(parse({ title: over })).toBe('Use at most 200 characters for title.');
+    expect(parse({ title: limit, note: over })).toBe('Use at most 200 characters for note.');
+    expect(parsePatch({ title: over })).toBe('Use at most 200 characters for title.');
+    expect(parsePatch({ note: over })).toBe('Use at most 200 characters for note.');
+    expect(serviceOf(fields)).not.toContain('PARSE_LOCAL_NAMES');
+  });
+
+  it('generates persisted PATCH and numeric validation assertions for every required number', () => {
+    const test = byPath(
+      render('title:string,price:number,quantity:number'),
+      'src/modules/items/items.test.ts',
+    );
+    expect(test).toContain('await service.get(record.id), patched');
+    for (const field of ['price', 'quantity']) {
+      expect(test).toContain(`${field}: 'invalid'`);
+      expect(test).toContain(`A number is required for ${field}.`);
+    }
   });
 
   it('the PATCH route parses only what the body carries', () => {
@@ -1136,7 +1165,7 @@ describe('full-stack module --fields rendering arms', () => {
     expect(page).toContain("{String(item.so ?? '')}");
     const flat = page.replace(/\s+/g, ' ');
     expect(flat).toContain(
-      "<input name='so' className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
+      "<input name='so' maxLength={200} className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
     );
     expect(flat).not.toContain("<input name='so' required");
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');

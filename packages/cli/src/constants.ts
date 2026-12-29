@@ -26,6 +26,9 @@ export { VERSION };
  */
 export const PROGRAM_NAME = 'setu';
 
+/** Maximum length of a generated module's text fields. */
+export const MODULE_TEXT_MAX_LENGTH = 200;
+
 /** Exit code for a successful run. */
 export const EXIT_OK = 0;
 

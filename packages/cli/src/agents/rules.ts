@@ -15,9 +15,9 @@ export function verificationCommands(facts: ProjectFacts): readonly string[] {
         ...(has('check') ? ['check'] : []),
         'deno lint',
         'deno fmt --check',
-        ...(has('test') ? ['test'] : []),
+        ...['test', 'test:e2e'].filter(has),
       ]
-    : ['check', 'lint', 'format:check', 'test'].filter(has);
+    : ['check', 'lint', 'format:check', 'test', 'test:e2e'].filter(has);
 }
 
 /** A rule's applicability and the packages whose exports its prose uses. */
@@ -150,13 +150,13 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'full-stack',
     packages: ['react-router-plugin'],
     applies: (f) => hasPackage(f, 'react-router-plugin') && f.runtime !== 'cloudflare-workers',
-    text: "Routes: app/routes/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Dev: start:dev (Vite in-process; no build). Production: build then start on Node, Deno, Bun. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
+    text: "Routes: app/routes/{_app,_auth}/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Dev: start:dev (Vite in-process; no build). Production: build then start on Node, Deno, Bun. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
   },
   {
     id: 'full-stack-workers',
     packages: ['react-router-plugin'],
     applies: (f) => hasPackage(f, 'react-router-plugin') && f.runtime === 'cloudflare-workers',
-    text: "Routes: app/routes/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Develop: dev script (wrangler dev builds client and server first; no in-process Vite loop). Ship: deploy script. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs with /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
+    text: "Routes: app/routes/{_app,_auth}/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Develop: dev script (wrangler dev builds first; no in-process Vite loop). Ship: deploy script. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
   },
   {
     id: 'messaging',

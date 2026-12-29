@@ -7,6 +7,9 @@ import {
   useNavigation,
 } from 'react-router';
 
+import { CAPABILITIES } from '@setu-ts/common';
+import { getService, servicesContext } from '@setu-ts/react-router-plugin';
+
 import { Button } from '~/components/ui/button.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
 import { getCsrfToken, getSession } from '~/server/session.server.ts';
@@ -29,6 +32,9 @@ export function loader({ context }: { context: AppLoadContext }) {
   return { csrfToken: getCsrfToken(context) };
 }
 
+// Replace this placeholder sign-in action and its warning when you add a credential check.
+let warnedAboutPlaceholder = false;
+
 /**
  * Handles the sign-in post.
  *
@@ -50,6 +56,19 @@ export async function action({ request, context }: { request: Request; context: 
   // https://setu-ts.dev/docs/auth-sign-in/.
   if (email === '') {
     return { error: 'Email is required.' };
+  }
+
+  if (import.meta.env.PROD && !warnedAboutPlaceholder) {
+    warnedAboutPlaceholder = true;
+    try {
+      if (context.get(servicesContext)?.has(CAPABILITIES.LOGGER)) {
+        getService(context, CAPABILITIES.LOGGER).warn(
+          'Placeholder sign-in accepts any password. Replace the login action with a credential check.',
+        );
+      }
+    } catch {
+      // Logging does not change the sign-in response.
+    }
   }
 
   const session = getSession(context);
@@ -81,6 +100,7 @@ export default function LoginRoute() {
         <input
           type="email"
           name="email"
+          autoComplete="username"
           required
           className="h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs"
         />
@@ -90,6 +110,7 @@ export default function LoginRoute() {
         <input
           type="password"
           name="password"
+          autoComplete="current-password"
           required
           className="h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs"
         />
