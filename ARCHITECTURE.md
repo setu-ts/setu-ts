@@ -1051,6 +1051,9 @@ Node and Bun.
 
 ### Package Overview
 
+An arrow points from a package to the packages that depend on it. An arrow to a group covers every
+package in it. The starters also depend on the plugins that they bundle.
+
 ```mermaid
 graph TB
     subgraph Foundation
@@ -1059,12 +1062,12 @@ graph TB
         runtime[runtime]
     end
 
-    subgraph Optional Core
+    subgraph OptionalCore[Optional Core]
         di[di-plugin]
         decorator[decorator-plugin]
     end
 
-    subgraph Infrastructure Plugins
+    subgraph Infrastructure[Infrastructure Plugins]
         database[database-plugin]
         cache[cache-plugin]
         messaging[messaging-plugin]
@@ -1074,32 +1077,33 @@ graph TB
         cloudflare[cloudflare-plugin]
     end
 
-    subgraph Security Plugins
+    subgraph Security[Security Plugins]
         auth[auth-plugin]
         http-sec[http-security-plugin]
         secrets[secrets-plugin]
     end
 
-    subgraph Application Plugins
+    subgraph Application[Application Plugins]
         events[events-plugin]
         cqrs[cqrs-plugin]
         scheduler[scheduler-plugin]
     end
 
-    subgraph Observability Plugins
+    subgraph Observability[Observability Plugins]
         logger[logger-plugin]
         metrics[metrics-plugin]
         health[health-plugin]
         telemetry[telemetry-plugin]
         audit[audit-plugin]
+        diagnostics[diagnostics-plugin]
     end
 
-    subgraph Communication Plugins
+    subgraph Communication[Communication Plugins]
         mail[mail-plugin]
         notification[notification-plugin]
     end
 
-    subgraph Feature Plugins
+    subgraph Features[Feature Plugins]
         feature-flags[feature-flags-plugin]
         idempotency[idempotency-plugin]
         multi-tenancy[multi-tenancy-plugin]
@@ -1107,13 +1111,13 @@ graph TB
         session[session-plugin]
     end
 
-    subgraph Realtime Plugins
+    subgraph Realtime[Realtime Plugins]
         sse[sse-plugin]
         websocket[websocket-plugin]
         realtime[realtime-backplane-plugin]
     end
 
-    subgraph Platform Plugins
+    subgraph Platform[Platform Plugins]
         graphql[graphql-plugin]
         grpc[grpc-plugin]
         react-router[react-router-plugin]
@@ -1123,14 +1127,24 @@ graph TB
         worker-pool[worker-pool-plugin]
     end
 
-    subgraph Developer Tools
+    subgraph DeveloperTools[Developer Tools]
         validation[validation-plugin]
         config[config-plugin]
         openapi[openapi-plugin]
-        cli[cli]
         testing[testing]
         sdk[sdk]
         exceptions[exceptions]
+    end
+
+    subgraph AI[AI Plugins]
+        agent-runs[agent-runs-plugin]
+        mcp[mcp-plugin]
+        vector-store[vector-store-plugin]
+    end
+
+    subgraph CommandLine[Command Line]
+        cli[cli]
+        create[create]
     end
 
     subgraph Starters
@@ -1141,258 +1155,179 @@ graph TB
 
     common --> kernel
     common --> runtime
-    kernel --> runtime
-    common --> di
-    kernel --> di
-    common --> decorator
-    kernel --> decorator
-
-    common --> logger
-    kernel --> logger
-    common --> config
-    kernel --> config
-    common --> validation
-    kernel --> validation
-    common --> database
-    kernel --> database
-    common --> cache
-    kernel --> cache
-    common --> events
-    kernel --> events
-    common --> cqrs
-    kernel --> cqrs
-    common --> messaging
-    kernel --> messaging
-    common --> queue
-    kernel --> queue
-    common --> auth
-    kernel --> auth
-    common --> http-sec
-    kernel --> http-sec
-    common --> scheduler
-    kernel --> scheduler
-    common --> metrics
-    kernel --> metrics
-    common --> health
-    kernel --> health
-    common --> openapi
-    kernel --> openapi
-    common --> telemetry
-    kernel --> telemetry
-    common --> secrets
-    kernel --> secrets
-    common --> audit
-    kernel --> audit
-    common --> resilience
-    kernel --> resilience
-    common --> storage
-    kernel --> storage
-    common --> mail
-    kernel --> mail
-    common --> notification
-    kernel --> notification
-    common --> feature-flags
-    kernel --> feature-flags
-    common --> multi-tenancy
-    kernel --> multi-tenancy
-    common --> idempotency
-    common --> service-discovery
-    common --> cloudflare
-    common --> session
-    kernel --> session
-    common --> graphql
-    kernel --> graphql
-    common --> grpc
-    kernel --> grpc
-    common --> sse
-    kernel --> sse
-    common --> websocket
-    kernel --> websocket
-    common --> realtime
-    kernel --> realtime
-    common --> react-router
-    kernel --> react-router
-    common --> static
-    kernel --> static
-    common --> view
-    kernel --> view
-    common --> localization
-    kernel --> localization
-    common --> worker-pool
-    kernel --> worker-pool
-    common --> rest-starter
-    kernel --> rest-starter
-    common --> microservice-starter
-    kernel --> microservice-starter
-    common --> full-stack-starter
-    kernel --> full-stack-starter
+    common --> OptionalCore
+    common --> Infrastructure
+    common --> Security
+    common --> Application
+    common --> Observability
+    common --> Communication
+    common --> Features
+    common --> Realtime
+    common --> Platform
+    common --> AI
+    common --> DeveloperTools
+    common --> Starters
+    common --> cli
+    kernel --> testing
+    kernel --> Starters
+    runtime --> Starters
+    runtime --> cli
+    secrets --> cli
+    cli --> create
+    rest-starter --> microservice-starter
+    microservice-starter --> full-stack-starter
 ```
 
 ### Package Details
 
 #### @setu-ts/common
 
-| Aspect               | Detail                                                                                                                               |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Purpose**          | Shared types, interfaces, and capability tokens                                                                                      |
-| **Responsibilities** | Define all public interfaces; define capability token constants; provide shared utility types                                        |
-| **Dependencies**     | None                                                                                                                                 |
-| **Public API**       | All interfaces (`IPlugin`, `IPluginContext`, `ILogger`, `IConfig`, `IDatabaseService`, etc.); `CAPABILITIES` constant; utility types |
-| **Extension Points** | N/A (types only)                                                                                                                     |
-| **Rules**            | Zero dependencies; beyond contracts and constants, only small helpers that two or more packages need                                 |
+[README](packages/common/README.md)
+
+| Aspect               | Detail                                                                                               |
+| -------------------- | ---------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Shared types, interfaces, and capability tokens                                                      |
+| **Responsibilities** | Define all public interfaces; define capability token constants; provide shared utility types        |
+| **Rules**            | Zero dependencies; beyond contracts and constants, only small helpers that two or more packages need |
 
 #### @setu-ts/kernel
 
-| Aspect               | Detail                                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | Plugin orchestration and request processing                                                                                               |
-| **Responsibilities** | Plugin registry; service registry; middleware pipeline; router; application lifecycle; request context                                    |
-| **Dependencies**     | `common` only                                                                                                                             |
-| **Public API**       | `createApplication()`; `Application`; `ServiceRegistry`; `RouterApi`; `MiddlewareApi` (consumes `IPlugin`/`IPluginContext` from `common`) |
-| **Extension Points** | Custom plugins; custom middleware; custom routes; service override                                                                        |
-| **Rules**            | No runtime-specific APIs; no decorator support; no DI; zero features beyond orchestration                                                 |
+[README](packages/kernel/README.md)
+
+| Aspect               | Detail                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| **Purpose**          | Plugin orchestration and request processing                                                            |
+| **Responsibilities** | Plugin registry; service registry; middleware pipeline; router; application lifecycle; request context |
+| **Rules**            | No runtime-specific APIs; no decorator support; no DI; zero features beyond orchestration              |
 
 #### @setu-ts/runtime
+
+[README](packages/runtime/README.md)
 
 | Aspect               | Detail                                                                                               |
 | -------------------- | ---------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Runtime abstraction layer                                                                            |
 | **Responsibilities** | Provide `IRuntimeServices` for Node, Deno, Bun; provide HTTP server adapters; runtime auto-detection |
-| **Dependencies**     | `common`, `kernel`                                                                                   |
-| **Public API**       | `RuntimePlugin()`; `IRuntimeServices`; `IHttpAdapter`; `detectRuntime()`                             |
-| **Extension Points** | Custom runtime adapter (for new runtimes); custom HTTP adapter                                       |
 | **Rules**            | The only package allowed to use runtime-specific APIs                                                |
 
 #### @setu-ts/di-plugin
+
+[README](packages/di-plugin/README.md)
 
 | Aspect               | Detail                                                                                                      |
 | -------------------- | ----------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Optional dependency injection container                                                                     |
 | **Responsibilities** | Provide DI container with singleton, scoped, transient lifecycles; constructor injection; factory providers |
-| **Dependencies**     | `common`, `kernel`                                                                                          |
-| **Public API**       | `DiPlugin()`; `IContainer`; `ContainerBuilder`                                                              |
-| **Extension Points** | Custom provider types; custom scopes                                                                        |
 | **Rules**            | Optional; no other plugin depends on it; services resolve from ServiceRegistry, not container               |
 
 #### @setu-ts/decorator-plugin
+
+[README](packages/decorator-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                                |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Optional decorator and metadata system                                                                                                                                |
 | **Responsibilities** | Store decorator metadata in plain objects; read metadata and register routes, services, middleware, and explicit non-HTTP ingress classes through public capabilities |
-| **Dependencies**     | `common`, `kernel`                                                                                                                                                    |
-| **Public API**       | `DecoratorPlugin()`; `@Controller`, `@Get`, `@Post`, etc.; `@Injectable`, `@Inject`; `@Params(...)` with the `Body`/`Query`/`Param` sources; `createDecorator()`      |
-| **Extension Points** | Custom decorators via `createDecorator()`; custom parameter sources via `Custom()`                                                                                    |
 | **Rules**            | Optional; no reflection required; metadata stored in plain objects; decorators are syntactic sugar over programmatic API                                              |
 
 #### @setu-ts/logger-plugin
+
+[README](packages/logger-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                 |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Structured logging                                                                                                                     |
 | **Responsibilities** | Provide `ILogger` implementations (Pino, Console, Noop); request logging middleware; slow request detection; redaction of log metadata |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                          |
-| **Public API**       | `LoggerPlugin()`; `ILogger`                                                                                                            |
-| **Extension Points** | Custom logger implementation (override `logger` token); custom log formatters                                                          |
 | **Rules**            | Pino is optional (injected or lazy-loaded via a bare specifier); ConsoleLogger works on all runtimes                                   |
 
 #### @setu-ts/config-plugin
+
+[README](packages/config-plugin/README.md)
 
 | Aspect               | Detail                                                                                             |
 | -------------------- | -------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Configuration management                                                                           |
 | **Responsibilities** | Load environment variables; parse `.env` files; validate config with Zod; provide type-safe access |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                      |
-| **Public API**       | `ConfigPlugin()`; `IConfig`                                                                        |
-| **Extension Points** | Custom config sources (override `config` token); custom env file parsers                           |
 | **Rules**            | Environment access via `runtime.env`, not `process.env`                                            |
 
 #### @setu-ts/validation-plugin
+
+[README](packages/validation-plugin/README.md)
 
 | Aspect               | Detail                                                                                                               |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Request validation with Zod                                                                                          |
 | **Responsibilities** | Validate body, query, params, headers, cookies; sanitize input; format validation errors (RFC 9457, default, custom) |
-| **Dependencies**     | `common`, `kernel`                                                                                                   |
-| **Public API**       | `ValidationPlugin()`; `IValidationService`; `validateBody()`, `validateQuery()`, `validateParams()`                  |
-| **Extension Points** | Custom error formatters; custom sanitization rules                                                                   |
 | **Rules**            | Zod is the source of truth for validation; schemas are shared with OpenAPI plugin                                    |
 
 #### @setu-ts/exceptions
+
+[README](packages/exceptions/README.md)
 
 | Aspect               | Detail                                                                                                                  |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Exception types and global error handling                                                                               |
 | **Responsibilities** | `HttpError` type; factory functions (`badRequest()`, `notFound()`, etc.); error handler middleware; RFC 9457 formatting |
-| **Dependencies**     | `common` only                                                                                                           |
-| **Public API**       | `HttpError`; exception factory functions; `errorHandler()`                                                              |
-| **Extension Points** | Custom error formatters                                                                                                 |
 | **Rules**            | Plain package, not a plugin; composition (factories) over inheritance; registered by the application, not the kernel    |
 
 #### @setu-ts/database-plugin
+
+[README](packages/database-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Database access with repository pattern                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | **Responsibilities** | Provide `IDatabaseService`; repository pattern including portable expression filters and `findOne`; unit of work (transactions); backend adapters (Memory, Prisma, Drizzle, MongoDB, DynamoDB, Cosmos DB, Cloud Bigtable)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **Public API**       | `DatabasePlugin()`; `IDatabaseService`; `IRepository`; `IUnitOfWork`; Drizzle-specific `createDrizzleDatabase()`, `getDrizzleDatabase()`, and `getDrizzleTransaction()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| **Extension Points** | Custom ORM adapter; custom repository; custom transaction strategy                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | **Rules**            | Applications inject Prisma clients and opaque configured Drizzle identities with explicit Promise-aware transaction bridges; only Drizzle operators are lazy-loaded from bare specifiers. Portable repository operations stay backend-neutral, while released raw `query()` and distinct typed outer/transaction Drizzle accessors are explicit backend-specific escape hatches. Memory remains the zero-dependency default. Cloud Bigtable is the wide-column arm: it has no secondary index, so its row key — one lexicographically-sorted string composed from logical fields by the per-entity mapping — is the only ordering, and every non-key predicate is evaluated by the same portable evaluator the memory reference uses. |
 
 #### @setu-ts/cache-plugin
+
+[README](packages/cache-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Purpose**          | Caching abstraction with transparent response-caching middleware                                                                                             |
 | **Responsibilities** | Provide `ICacheStore`; Memory, Redis, Noop stores; `CacheService`; `cacheMiddleware`; TTL management                                                         |
-| **Dependencies**     | `common`, `kernel`                                                                                                                                           |
-| **Public API**       | `CachePlugin()`, `CacheService`, `MemoryStore`, `RedisStore`, `NoopStore`, `cacheMiddleware`, types in `src/interfaces/index`                                |
-| **Extension Points** | Custom cache store (override `cache` token); custom key generators; named multi-cache instances                                                              |
 | **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory store default; `ICacheStore` has 5 required methods and an optional `setNow` |
 
 #### @setu-ts/events-plugin
 
-| Aspect               | Detail                                                                                                                                                            |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | In-memory event bus for domain events                                                                                                                             |
-| **Responsibilities** | Publish/subscribe domain events; event handler registration; error handling                                                                                       |
-| **Dependencies**     | `common`, `kernel`                                                                                                                                                |
-| **Public API**       | `EventsPlugin()`; `IEventBus`; `DomainEvent`; `IntegrationEvent`; `defineDomainEvent`; `IDomainEvents`; `createDomainEvents`; `IEventHandler`; `subscribeHandler` |
-| **Extension Points** | Custom event bus (override `events` token); custom event handlers                                                                                                 |
-| **Rules**            | In-memory only; `IDomainEvents` records aggregate-local facts without publishing; for distributed events, use messaging plugin                                    |
+[README](packages/events-plugin/README.md)
+
+| Aspect               | Detail                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| **Purpose**          | In-memory event bus for domain events                                                                                          |
+| **Responsibilities** | Publish/subscribe domain events; event handler registration; error handling                                                    |
+| **Rules**            | In-memory only; `IDomainEvents` records aggregate-local facts without publishing; for distributed events, use messaging plugin |
 
 #### @setu-ts/cqrs-plugin
 
-| Aspect               | Detail                                                                                                                                                                                                                                                                   |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Purpose**          | Command Query Responsibility Segregation                                                                                                                                                                                                                                 |
-| **Responsibilities** | Command bus; query bus; pipeline behaviors; handler registration                                                                                                                                                                                                         |
-| **Dependencies**     | `common`, `kernel`                                                                                                                                                                                                                                                       |
-| **Public API**       | `CqrsPlugin()`; `ICommandBus`; `IQueryBus`; `ICqrsFacade`; `ICommandHandler`; `IQueryHandler`; `IPipelineBehavior`; `CqrsRequest`; `CqrsCommand`; `CqrsQuery`; `CommandBus`; `QueryBus`; `HandlerNotFoundError` (contracts owned by `common`, re-exported by the plugin) |
-| **Extension Points** | Custom pipeline behaviors; custom bus implementations                                                                                                                                                                                                                    |
-| **Rules**            | Optional; consumes the `events` capability via token for event sourcing (optional)                                                                                                                                                                                       |
+[README](packages/cqrs-plugin/README.md)
+
+| Aspect               | Detail                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------- |
+| **Purpose**          | Command Query Responsibility Segregation                                           |
+| **Responsibilities** | Command bus; query bus; pipeline behaviors; handler registration                   |
+| **Rules**            | Optional; consumes the `events` capability via token for event sourcing (optional) |
 
 #### @setu-ts/messaging-plugin
+
+[README](packages/messaging-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                                                                                                              |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Message broker abstraction for cross-service integration events                                                                                                                                                                                     |
 | **Responsibilities** | Provide `IMessageBroker`; in-memory, Redis Streams, RabbitMQ, NATS, Kafka, GCP Pub/Sub, Azure Service Bus, and custom-injected broker adapters; serializer interface (`ISerializer`); `EventsMessagingBridge`; request-reply via `RequestReplyCore` |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                                                                                                                                       |
-| **Public API**       | `MessagingPlugin()`; `EventsMessagingBridge()`; `InMemoryBroker`; `RedisStreamsBroker`; `RabbitMqBroker`; `NatsBroker`; `KafkaBroker`; `GcpPubSubBroker`; `ServiceBusBroker`; `JsonSerializer`; `IMessageBroker` (re-exported from `common`)        |
-| **Extension Points** | Custom broker adapter; custom serializers; custom SDK client injection; custom transport adapters                                                                                                                                                   |
 | **Rules**            | Cloud SDKs are optional (injected or lazy-loaded via a bare specifier); in-memory broker default for testing; decoupled from events plugin; named instances via `name` option; cloud brokers require provider credentials at runtime                |
 
 #### @setu-ts/queue-plugin
+
+[README](packages/queue-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Background job queue                                                                                                                                                                                                                                                                                                                                                |
 | **Responsibilities** | Add/process jobs; retry strategies; recurring jobs; concurrency control; Memory/Redis/RabbitMQ/SQS adapters; AWS SNS fan-out publisher; cloud DLQ promotion                                                                                                                                                                                                         |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                                                                                                                                                                                                                                                       |
-| **Public API**       | `QueuePlugin()`; `MemoryQueue`; `RedisQueue`; `RabbitMqQueue`; `SqsQueue`; `SnsPublisher`; `IQueue` (re-exported from `common`)                                                                                                                                                                                                                                     |
-| **Extension Points** | Custom queue adapter via internal `QueueAdapter` seam; custom retry strategies; custom SQS transport injection                                                                                                                                                                                                                                                      |
 | **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory queue for testing; RabbitMQ adapter (polling via basicGet, shared delay queues); SQS adapter via AWS SDK `@aws-sdk/client-sqs` (injected or lazy-loaded); SNS publisher via AWS SDK `@aws-sdk/client-sns` (injected or lazy-loaded); DLQ forwards original body then deletes source |
 
 <!-- version:history -->
@@ -1415,16 +1350,17 @@ helper (not a `QueueAdapter`): it publishes to a single topic and reuses the sam
 
 #### @setu-ts/idempotency-plugin
 
-| Aspect               | Detail                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Purpose**          | One idempotency core that answers a repeat of completed work from its record (or skips it), reachable from HTTP, ingress and plain code. It deduplicates; it cannot make a handler's external side effects atomic with the record                                                                                                                                                                                                                      |
-| **Responsibilities** | The `claim`/`complete`/`release` state machine; memory, Redis (three Lua scripts) and Cloudflare Durable Object stores; the HTTP `idempotent()` middleware; the `idempotentIngress()` behaviour; the `idempotency` health indicator                                                                                                                                                                                                                    |
-| **Dependencies**     | `common` only — ioredis is injected or lazy-loaded, and the Durable Object store lives in `cloudflare-plugin` because no plugin imports a plugin                                                                                                                                                                                                                                                                                                       |
-| **Public API**       | `IdempotencyPlugin()`; `idempotent()`; `derivedIdempotencyKey()`; `idempotentIngress()`; `IdempotencyRefusedError`; `IdempotencyConfigurationError`; `IDEMPOTENCY_KEY_HEADER`; `IDEMPOTENT_REPLAYED_HEADER`; and the types `IdempotencyPluginOptions`, `IdempotencyStoreConfig`, `IRedisIdempotencyClient`, `IdempotencyRefusalReason`. The stores and `IIdempotencyService`/`IIdempotencyStore` are internal or owned by `common`, not barrel exports |
-| **Extension Points** | A custom `IIdempotencyStore` through the `store` option; the `scope`, `key` and `fingerprint` callbacks; `@Idempotent()` in `decorator-plugin` resolves the same capability token                                                                                                                                                                                                                                                                      |
-| **Rules**            | `idempotent()` and `@Idempotent()` are appended AFTER guards and validation, so a refused request consumes no key; the Redis tier owns its client rather than widening `ICacheStore`; tier A is per process, so Workers HTTP uses the Durable Object store                                                                                                                                                                                             |
+[README](packages/idempotency-plugin/README.md)
+
+| Aspect               | Detail                                                                                                                                                                                                                                                     |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | One idempotency core that answers a repeat of completed work from its record (or skips it), reachable from HTTP, ingress and plain code. It deduplicates; it cannot make a handler's external side effects atomic with the record                          |
+| **Responsibilities** | The `claim`/`complete`/`release` state machine; memory, Redis (three Lua scripts) and Cloudflare Durable Object stores; the HTTP `idempotent()` middleware; the `idempotentIngress()` behaviour; the `idempotency` health indicator                        |
+| **Rules**            | `idempotent()` and `@Idempotent()` are appended AFTER guards and validation, so a refused request consumes no key; the Redis tier owns its client rather than widening `ICacheStore`; tier A is per process, so Workers HTTP uses the Durable Object store |
 
 #### @setu-ts/auth-plugin
+
+[README](packages/auth-plugin/README.md)
 
 <!-- version:history -->
 
@@ -1432,122 +1368,121 @@ helper (not a `QueueAdapter`): it publishes to a single topic and reuses the sam
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Authentication and authorization (JWT, API key, local credentials; RBAC; route guards)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | **Responsibilities** | JWT service (HS256/RS256) for self-issued tokens; an `issuers` strategy verifying outside-provider access tokens against their published, rotating key sets (RS256/PS256/ES256/ES384/EdDSA) — a strategy, not a service, so `IJwtService` stays self-issued only; API-key + local credential strategies; RBAC with role hierarchy; permission checks; short-circuiting guards; PBKDF2 password hashing                                                                                                                                                                                                      |
-| **Dependencies**     | `common`, `kernel`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| **Public API**       | `AuthPlugin()`; `IAuthService`; `IJwtService`; `IAuthorizationService`; `authMiddleware()`; `PasswordHasher`; guards `requireAuth()`, `requireRole()`, `requirePermission()`, `requireAnyRole()`, `requireAllPermissions()`, `publicRoute()`                                                                                                                                                                                                                                                                                                                                                                |
-| **Extension Points** | Custom `IAuthStrategy` strategies; RBAC role/permission models; app-supplied `apiKey.validate` / `local.verify`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | **Rules**            | Zero npm deps — JWT (HS256/RS256) and PBKDF2-SHA256 via Web Crypto (`runtime.subtle`/`runtime.randomBytes`); no JWT library. `authentication`, `authorization-diagnostics` and `authorization-policies` always register; `jwt` only when `jwt` is supplied, `authorization` only when `rbac` is supplied, `auth-session` only when `signIn` is supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403. Refresh tokens (`RefreshTokenService`) + rate limiting (`rateLimitMiddleware`) shipped in 0.1.0-alpha.1 as standalone additions — no new tokens |
 
 #### @setu-ts/http-security-plugin
+
+[README](packages/http-security-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                      |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | HTTP transport security                                                                                                                                     |
 | **Responsibilities** | CORS; security headers; CSRF; request size limiting; IP security                                                                                            |
-| **Dependencies**     | `common`, `kernel`                                                                                                                                          |
-| **Public API**       | `HttpSecurityPlugin()`; `corsMiddleware()`; `securityHeadersMiddleware()`; `csrfMiddleware()`; `requestSizeMiddleware()`; `ipSecurityMiddleware()`          |
-| **Extension Points** | Custom security headers; custom CORS policies; custom CSRF trusted origins                                                                                  |
 | **Rules**            | Secure defaults: security headers on by default; CORS/CSRF/request-size/IP-security are opt-in via their option blocks, each secure-by-default when enabled |
 
 #### @setu-ts/scheduler-plugin
+
+[README](packages/scheduler-plugin/README.md)
 
 | Aspect               | Detail                                                                                                         |
 | -------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Job scheduling                                                                                                 |
 | **Responsibilities** | Cron jobs; delayed jobs; recurring jobs; retry with backoff; distributed locking                               |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                  |
-| **Public API**       | `SchedulerPlugin()`; `IScheduler`                                                                              |
-| **Extension Points** | Custom distributed lock implementation; custom cron parser                                                     |
 | **Rules**            | Distributed locking for multi-instance deployments; Redis for lock storage (optional, injected or lazy-loaded) |
 
 #### @setu-ts/metrics-plugin
+
+[README](packages/metrics-plugin/README.md)
 
 | Aspect               | Detail                                                                                          |
 | -------------------- | ----------------------------------------------------------------------------------------------- |
 | **Purpose**          | Prometheus metrics                                                                              |
 | **Responsibilities** | Counter, gauge, histogram, summary; metrics registry; Prometheus rendering; built-in collectors |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                   |
-| **Public API**       | `MetricsPlugin()`; `IMetricsService`                                                            |
-| **Extension Points** | Custom metric collectors; custom renderers                                                      |
 | **Rules**            | Prometheus format only; OpenMetrics support in future                                           |
 
 #### @setu-ts/health-plugin
+
+[README](packages/health-plugin/README.md)
 
 | Aspect               | Detail                                                                                     |
 | -------------------- | ------------------------------------------------------------------------------------------ |
 | **Purpose**          | Health check endpoints                                                                     |
 | **Responsibilities** | `/health`, `/live`, `/ready` endpoints; health indicator registration; built-in indicators |
-| **Dependencies**     | `common`, `kernel`                                                                         |
-| **Public API**       | `HealthPlugin()`; `IHealthService`; `IHealthIndicator`                                     |
-| **Extension Points** | Custom health indicators                                                                   |
 | **Rules**            | Health indicators depend on capability tokens, not concrete packages                       |
 
 #### @setu-ts/openapi-plugin
+
+[README](packages/openapi-plugin/README.md)
 
 | Aspect               | Detail                                                                          |
 | -------------------- | ------------------------------------------------------------------------------- |
 | **Purpose**          | OpenAPI documentation generation                                                |
 | **Responsibilities** | Generate OpenAPI spec from route schemas; Zod to OpenAPI conversion; Swagger UI |
-| **Dependencies**     | `common`, `kernel`                                                              |
-| **Public API**       | `OpenApiPlugin()`; `IOpenApiService`                                            |
-| **Extension Points** | Custom schema transformers; custom UI                                           |
 | **Rules**            | Zod is the source of truth; no duplicated schemas; spec deduplication           |
 
 #### @setu-ts/telemetry-plugin
+
+[README](packages/telemetry-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                                                                                                                                                                                                                                                     |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Purpose**          | OpenTelemetry distributed tracing                                                                                                                                                                                                                                                                                                                                                          |
 | **Responsibilities** | Tracer provider; span management; context propagation; request-span middleware; safe request URL attributes                                                                                                                                                                                                                                                                                |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                                                                                                                                                                                                                                                                              |
-| **Public API**       | `TelemetryPlugin()`; `telemetryMiddleware`; `TELEMETRY_SPAN_KEY`; `NoopTelemetryService`; `InstrumentationsConfig`/`InstrumentationConfig`/`InstrumentationKind`/`SpanProcessorKind`                                                                                                                                                                                                       |
-| **Extension Points** | Custom exporters; injectable `tracerProviderFactory`; injectable per-instrumentation instances (`InstrumentationConfig.instrumentation`)                                                                                                                                                                                                                                                   |
 | **Rules**            | OpenTelemetry SDK is optional (injected or lazy-loaded via a bare specifier); noop default when no exporter; middleware priority 30; `TracerProviderFactory` injection seam for tests; auto-instrumentation is runtime-gated (Node-only kinds `http`/`fetch`/`ioredis`/`amqplib`/`kafkajs`) and degrades to a documented no-op elsewhere; `spanProcessor: 'simple'` (default) or `'batch'` |
 
+#### @setu-ts/diagnostics-plugin
+
+[README](packages/diagnostics-plugin/README.md)
+
+| Aspect               | Detail |
+| -------------------- | ------ |
+| **Purpose**          | TODO   |
+| **Responsibilities** | TODO   |
+| **Rules**            | TODO   |
+
 #### @setu-ts/secrets-plugin
+
+[README](packages/secrets-plugin/README.md)
 
 | Aspect               | Detail                                                                                              |
 | -------------------- | --------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Secret management                                                                                   |
 | **Responsibilities** | Retrieve secrets from KMS, Vault, env; secret rotation; caching                                     |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                       |
-| **Public API**       | `SecretsPlugin()`; `ISecretManager`                                                                 |
-| **Extension Points** | Custom secret provider                                                                              |
 | **Rules**            | Cloud SDKs are optional (injected or lazy-loaded via bare specifiers); env provider for development |
 
 #### @setu-ts/audit-plugin
+
+[README](packages/audit-plugin/README.md)
 
 | Aspect               | Detail                                                                                        |
 | -------------------- | --------------------------------------------------------------------------------------------- |
 | **Purpose**          | Audit trail logging                                                                           |
 | **Responsibilities** | Log audit events; redact entry bodies; store in database, file, or log; audit trail retrieval |
-| **Dependencies**     | `common`, `kernel` (consumes `logger` capability via token)                                   |
-| **Public API**       | `AuditPlugin()`; `IAuditLogger`                                                               |
-| **Extension Points** | Custom audit storage                                                                          |
 | **Rules**            | Audit logs are immutable; storage is pluggable                                                |
 
 #### @setu-ts/resilience-plugin
 
-| Aspect               | Detail                                                        |
-| -------------------- | ------------------------------------------------------------- |
-| **Purpose**          | Resilience patterns                                           |
-| **Responsibilities** | Circuit breaker; retry with backoff; timeout; bulkhead        |
-| **Dependencies**     | `common`, `kernel`                                            |
-| **Public API**       | `ResiliencePlugin()`; `IResilienceService`                    |
-| **Extension Points** | Custom resilience patterns; custom circuit breaker strategies |
-| **Rules**            | Patterns are composable; no external dependencies             |
+[README](packages/resilience-plugin/README.md)
+
+| Aspect               | Detail                                                 |
+| -------------------- | ------------------------------------------------------ |
+| **Purpose**          | Resilience patterns                                    |
+| **Responsibilities** | Circuit breaker; retry with backoff; timeout; bulkhead |
+| **Rules**            | Patterns are composable; no external dependencies      |
 
 #### @setu-ts/storage-plugin
+
+[README](packages/storage-plugin/README.md)
 
 | Aspect               | Detail                                                                                                        |
 | -------------------- | ------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | File storage abstraction                                                                                      |
 | **Responsibilities** | S3, GCS, local, memory providers; upload middleware; signed URLs                                              |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                 |
-| **Public API**       | `StoragePlugin()`; `IStorage`                                                                                 |
-| **Extension Points** | Custom storage provider                                                                                       |
 | **Rules**            | Cloud SDKs are optional (injected or lazy-loaded via bare specifiers); local and memory providers for testing |
 
 #### @setu-ts/mail-plugin
+
+[README](packages/mail-plugin/README.md)
 
 <!-- version:history -->
 
@@ -1555,42 +1490,36 @@ helper (not a `QueueAdapter`): it publishes to a single topic and reuses the sam
 | -------------------- | ----------------------------------------------------------------------------------------------- |
 | **Purpose**          | Email sending                                                                                   |
 | **Responsibilities** | SMTP, SES, SendGrid providers; template engine (`{{ variable }}` strings and view components)   |
-| **Dependencies**     | `common`, `kernel`; optionally the `view` capability (component templates, since 0.9.0)         |
-| **Public API**       | `MailPlugin()`; `IMailer`                                                                       |
-| **Extension Points** | Custom mail provider; component templates through `CAPABILITIES.VIEW`                           |
 | **Rules**            | Email SDKs are optional (injected or lazy-loaded via bare specifiers); log provider for testing |
 
 #### @setu-ts/notification-plugin
+
+[README](packages/notification-plugin/README.md)
 
 | Aspect               | Detail                                                                       |
 | -------------------- | ---------------------------------------------------------------------------- |
 | **Purpose**          | Multi-channel notifications                                                  |
 | **Responsibilities** | Email, SMS, push, Slack channels; multi-channel dispatch                     |
-| **Dependencies**     | `common`, `kernel`                                                           |
-| **Public API**       | `NotificationPlugin()`; `INotifier`                                          |
-| **Extension Points** | Custom notification channels                                                 |
 | **Rules**            | Channel providers are optional (injected or lazy-loaded via bare specifiers) |
 
 #### @setu-ts/feature-flags-plugin
+
+[README](packages/feature-flags-plugin/README.md)
 
 | Aspect               | Detail                                                                                    |
 | -------------------- | ----------------------------------------------------------------------------------------- |
 | **Purpose**          | Feature flag management                                                                   |
 | **Responsibilities** | Flag evaluation; percentage rollout; user targeting; multiple providers                   |
-| **Dependencies**     | `common`, `kernel`                                                                        |
-| **Public API**       | `FeatureFlagsPlugin()`; `IFeatureFlags`                                                   |
-| **Extension Points** | Custom flag provider                                                                      |
 | **Rules**            | Config provider for simple cases; DatabaseProvider or LaunchDarklyProvider for production |
 
 #### @setu-ts/realtime-backplane-plugin
+
+[README](packages/realtime-backplane-plugin/README.md)
 
 | Aspect               | Detail                                                                                   |
 | -------------------- | ---------------------------------------------------------------------------------------- |
 | **Purpose**          | Cross-replica fan-out for WebSocket rooms and SSE channels                               |
 | **Responsibilities** | Publish/subscribe transport; origin stamping and echo suppression; frame encoding        |
-| **Dependencies**     | `common`                                                                                 |
-| **Public API**       | `RealtimeBackplanePlugin()`; `IRealtimeBackplane`                                        |
-| **Extension Points** | Custom transport via the `'custom'` arm                                                  |
 | **Rules**            | Consumed OPTIONALLY — absent, rooms and channels stay in-process. Never imports a plugin |
 
 `cloudflare-plugin` is a **second provider** of `CAPABILITIES.REALTIME_BACKPLANE` (over a Durable
@@ -1601,27 +1530,27 @@ single capability token at startup. It is likewise a second provider of `CAPABIL
 
 #### @setu-ts/multi-tenancy-plugin
 
+[README](packages/multi-tenancy-plugin/README.md)
+
 | Aspect               | Detail                                                                            |
 | -------------------- | --------------------------------------------------------------------------------- |
 | **Purpose**          | Multi-tenancy support                                                             |
 | **Responsibilities** | Tenant resolution; tenant context; database isolation strategies; cache isolation |
-| **Dependencies**     | `common`, `kernel`                                                                |
-| **Public API**       | `MultiTenancyPlugin()`; `IMultiTenancyService`                                    |
-| **Extension Points** | Custom tenant resolver; custom database strategy                                  |
 | **Rules**            | Tenant resolution via middleware; tenant context via request context              |
 
 #### @setu-ts/testing
 
-| Aspect               | Detail                                                                                                                                                 |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Purpose**          | Testing utilities                                                                                                                                      |
-| **Responsibilities** | Test app factory; mock plugin; request injection; mock context                                                                                         |
-| **Dependencies**     | `common`, `kernel`                                                                                                                                     |
-| **Public API**       | `createTestApp()`; `createMockPlugin()`; `inject()`; `collectStream()`; `createTestContext()`; `MockResponse`; `MockServiceRegistry`; `FixtureManager` |
-| **Extension Points** | N/A (testing utility)                                                                                                                                  |
-| **Rules**            | No real external dependencies; in-memory adapters only                                                                                                 |
+[README](packages/testing/README.md)
+
+| Aspect               | Detail                                                         |
+| -------------------- | -------------------------------------------------------------- |
+| **Purpose**          | Testing utilities                                              |
+| **Responsibilities** | Test app factory; mock plugin; request injection; mock context |
+| **Rules**            | No real external dependencies; in-memory adapters only         |
 
 #### @setu-ts/cli
+
+[README](packages/cli/README.md)
 
 <!-- version:history -->
 
@@ -1629,185 +1558,206 @@ single capability token at startup. It is likewise a second provider of `CAPABIL
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Purpose**          | CLI tool with generators                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | **Responsibilities** | Project scaffolding; monorepo workspaces; code generation; plugin-aware generators                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| **Dependencies**     | `common`, `runtime` (NOT `kernel` — the CLI emits source text and loads the user's app through `IApplication`, never constructing one itself)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| **Public API**       | The `setu` command (`new`, `new --workspace`, `generate`, `generate app`, `commands`); `runCli`, `deriveNames`, `detectPlugins`, `PROGRAM_NAME`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| **Extension Points** | Custom schematics from `.setu-ts/schematics/`; plugin commands via `ICliApi`, read by loading the project's `setu.config.ts`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | **Rules**            | Generation reads the target project's manifest and its generated-artifact directories, and never boots it; schematics are pure functions returning files, so `--dry-run` writes nothing. A generate refuses to overwrite any existing file, except the CLI-owned seam barrels a schematic declares `managed` (one `index.ts` per generated family). It also refuses a name that would collide with an existing artifact's HTTP path or injection token. Generation has two coherent styles, selected by the template and persisted in the generated manifest: the default is FUNCTIONAL — no `DecoratorPlugin`, no `DiPlugin`, `ctx`-first handlers and plain-function services — while `--template class-based` installs both plugins together and switches every style-sensitive schematic to decorated classes. There is no independent `--di` axis; a project's installed package set IS the selector, so a later `generate` cannot silently revert to the other style. Every host — including the no-template one — wires the seams whose plugins it registers, so `setu generate route` is a first-class decorator-free path. Plugin-command discovery is the one path that DOES boot the app — via `setu.config.ts`, with no port and guaranteed teardown. A **workspace** is a Deno workspace by default, or an npm one under `--runtime node\|bun` (Cloudflare Workers is refused — each Worker is its own deploy unit), whose root declares members by GLOB (`"workspace": ["./apps/*"]`, or `"workspaces"` on the npm arm), so `setu generate app` creates a member directory and rewrites no manifest; framework pins live in each member's own manifest, because plugin detection reads one directory and never walks up. Cross-member service discovery is a CLI-owned `src/discovery/services.ts` per member, rendered from `setu.workspace.json` — the LOCAL development topology only; Compose and Kubernetes objects per member belong to the deployment tooling. A template that a runtime serves through a DIFFERENT plugin declares a `RuntimeSwap` rather than refusing the pairing: `microservice` on `cloudflare-workers` swaps `MessagingPlugin`/`QueuePlugin` for `CloudflarePlugin`, which serves both capabilities from Cloudflare Queues, and contributes the module-level `queue` export, the Durable Object class the platform requires the application to own, and the wrangler stanzas it needs. A standalone `setu new` may select its OWN message broker and job queue with `--broker`/`--queue`, derived from the SAME broker registry the workspace `--broker` flag reads (0.12.0 split the old workspace `--transport` into that workspace-wide broker and a per-member `--rpc http\|grpc`, both rendered into a CLI-owned `src/transport/index.ts` the member's config calls, so `setu workspace broker\|rpc` changes either without rewriting user source); each flag is REFUSED, never silently ignored, wherever it would be a no-op (Cloudflare Workers, starter-composed templates, templates registering no matching wiring), and the selected arm's Compose service ships with the scaffold so it can boot. Prompting is an OPTIONAL `ask` seam on `CliDependencies` that fails closed in three layers — absent by default, TTY-gated in the executable entry point, refused by Deno on a non-terminal — so every gate and script is non-interactive by construction |
+
+#### @setu-ts/create
+
+[README](packages/create/README.md)
+
+| Aspect               | Detail |
+| -------------------- | ------ |
+| **Purpose**          | TODO   |
+| **Responsibilities** | TODO   |
+| **Rules**            | TODO   |
 
 #### @setu-ts/sdk
 
-| Aspect               | Detail                                                                                                                                                                                                                                                                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | Portable, zero-npm-dependency client SDK for consuming Setu-TS APIs from browsers and servers                                                                                                                                                                                                                                               |
-| **Responsibilities** | Injectable HTTP client (`IHttpClient`); bearer/API-key auth interceptors; per-origin retry with backoff, circuit breaker, sliding-window rate limiting; pure OpenAPI 3.1 → TypeScript codegen                                                                                                                                               |
-| **Dependencies**     | `common` only (type-level imports of `RetryPolicy`, `CircuitBreakerPolicy`, `BackoffStrategy`, and value imports of the dependency-free `@setu-ts/common/breaker-window`, `@setu-ts/common/retry-delay` and `@setu-ts/common/trace-headers` subpaths; no kernel, no runtime, no plugins, no npm dependencies)                               |
-| **Public API**       | Interfaces + factory functions + error classes (`IHttpClient`, `createClient()`, interceptor types, `IClientTiming`, `createDefaultClientTiming()`, `ClientRateLimitPolicy`, re-exported policy types, auth factories, errors, `generateOpenApiClient`, `SdkOpenApi*` types, `OpenApiCodegenOptions`) — NOT the concrete `HttpClient` class |
-| **Extension Points** | Custom request/response interceptors (`ClientRequestInterceptor`, `ClientResponseInterceptor`); injected `fetch` and `IClientTiming` seams                                                                                                                                                                                                  |
-| **Rules**            | Not a plugin; does not register capabilities or resolve tokens; runtime-independent (web `URL`, `Headers`, `AbortSignal`, `performance.now()` only); zero npm dependencies                                                                                                                                                                  |
+[README](packages/sdk/README.md)
+
+| Aspect               | Detail                                                                                                                                                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Portable, zero-npm-dependency client SDK for consuming Setu-TS APIs from browsers and servers                                                                                                 |
+| **Responsibilities** | Injectable HTTP client (`IHttpClient`); bearer/API-key auth interceptors; per-origin retry with backoff, circuit breaker, sliding-window rate limiting; pure OpenAPI 3.1 → TypeScript codegen |
+| **Rules**            | Not a plugin; does not register capabilities or resolve tokens; runtime-independent (web `URL`, `Headers`, `AbortSignal`, `performance.now()` only); zero npm dependencies                    |
 
 #### @setu-ts/cloudflare-plugin
+
+[README](packages/cloudflare-plugin/README.md)
 
 | Aspect               | Detail                                                                                                               |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Cloudflare Workers platform bindings: KV, R2, D1, Queues, Messaging, Cron, Cache API, Durable Objects                |
 | **Responsibilities** | Bind platform-specific services to the service registry; split env bindings; throw on missing bindings               |
-| **Dependencies**     | `common`, `kernel`, `storage-plugin`, `cache-plugin`, `database-plugin`                                              |
-| **Public API**       | `CloudflarePlugin()`; `ICloudflareBindings`                                                                          |
-| **Extension Points** | N/A — platform-specific, not replaceable                                                                             |
 | **Rules**            | Workers-only; zero npm dependencies; bindings injected at app construction, never imported from `cloudflare:workers` |
 
 #### @setu-ts/graphql-plugin
+
+[README](packages/graphql-plugin/README.md)
 
 | Aspect               | Detail                                                                                                       |
 | -------------------- | ------------------------------------------------------------------------------------------------------------ |
 | **Purpose**          | GraphQL server with schema-first and code-first arms, over HTTP, WebSocket, and SSE                          |
 | **Responsibilities** | Schema parsing; query execution; subscription management; GraphiQL interface; depth limiting; APQ            |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                |
-| **Public API**       | `GraphqlPlugin()`; `IGraphqlService`                                                                         |
-| **Extension Points** | Custom schema; custom resolvers; custom scalar resolvers; custom document cache                              |
 | **Rules**            | `graphql` is inject-or-lazy; subscriptions require `CAPABILITIES.WEBSOCKET` or `CAPABILITIES.SSE` OPTIONALLY |
 
 #### @setu-ts/grpc-plugin
+
+[README](packages/grpc-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                  |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Co-serve gRPC, Connect, and gRPC-Web on the same port as ordinary Hono routes, and call other services through `grpcClient`                             |
 | **Responsibilities** | Connect-ES core + Protobuf-ES; reflection and health over embedded descriptors; RPC dispatch through the kernel pipeline                                |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                                           |
-| **Public API**       | `GrpcPlugin()`; `IGrpcService`                                                                                                                          |
-| **Extension Points** | Custom service definitions via embedded `FileDescriptorSet` constants                                                                                   |
 | **Rules**            | Connect-ES + Protobuf-ES from bare specifiers; detection is prefix-only; RPC dispatch runs in the kernel terminal handler after the middleware pipeline |
 
 #### @setu-ts/react-router-plugin
+
+[README](packages/react-router-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | React Router 8 framework-mode SSR embedded as a plugin                                                                 |
 | **Responsibilities** | File-based routing; SSR via `loadRequestHandler`; static asset serving over `runtime.fs` with symlink-safe containment |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                          |
-| **Public API**       | `ReactRouterPlugin()`; `SsrService`                                                                                    |
-| **Extension Points** | Custom `loadRequestHandler` seam; custom `loadContext`                                                                 |
 | **Rules**            | Vite is an app-level build tool, never imported by the plugin; `IFileSystem.realPath` is the symlink containment seam  |
 
 #### @setu-ts/sse-plugin
+
+[README](packages/sse-plugin/README.md)
 
 | Aspect               | Detail                                                                             |
 | -------------------- | ---------------------------------------------------------------------------------- |
 | **Purpose**          | Server-Sent Events with named channels, heartbeat, and Last-Event-ID replay        |
 | **Responsibilities** | Frame encoding; channel management; heartbeat interval; client disconnect handling |
-| **Dependencies**     | `common`, `kernel`                                                                 |
-| **Public API**       | `SsePlugin()`; `ISseService`                                                       |
-| **Extension Points** | Custom frame encoder; custom channel store                                         |
 | **Rules**            | One-way broadcast only; uses `IResponse.stream()` for the SSE body                 |
 
 #### @setu-ts/websocket-plugin
+
+[README](packages/websocket-plugin/README.md)
 
 | Aspect               | Detail                                                                                              |
 | -------------------- | --------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Full-duplex WebSocket on all four runtimes, with rooms, heartbeat, and admission control            |
 | **Responsibilities** | RFC 6455 handshake; room broadcast with `except`; idle sweeper; max connections / max message bytes |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                       |
-| **Public API**       | `WebSocketPlugin()`; `IWebSocketService`                                                            |
-| **Extension Points** | Custom room implementation; custom heartbeat; custom admission control                              |
 | **Rules**            | `setUpgradeRouter?` on `IHttpAdapter` is the interception seam; real-socket e2e on Deno is required |
 
 #### @setu-ts/worker-pool-plugin
+
+[README](packages/worker-pool-plugin/README.md)
 
 | Aspect               | Detail                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------- |
 | **Purpose**          | CPU-bound work on real worker threads, off the event loop                                         |
 | **Responsibilities** | Task handlers addressed by module specifier; structured clone I/O; per-specifier lazy task pools  |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                     |
-| **Public API**       | `WorkerPoolPlugin()`; `IWorkerPool`                                                               |
-| **Extension Points** | Custom `IWorkerHost` implementation; custom task handler modules                                  |
 | **Rules**            | `IRuntimeServices.workers?` is the seam; omitted on Workers (throws `WorkerPoolUnavailableError`) |
 
 #### @setu-ts/session-plugin
+
+[README](packages/session-plugin/README.md)
 
 | Aspect               | Detail                                                                                                          |
 | -------------------- | --------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Cookie sessions with pluggable stores and synchronizer-token form CSRF                                          |
 | **Responsibilities** | AES-256-GCM / HKDF-SHA256 cookie sealing; rolling / idle timeout; store strategy (memory / cache / custom)      |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                   |
-| **Public API**       | `SessionPlugin()`; `ISessionService`; `csrfTokenField()`                                                        |
-| **Extension Points** | Custom `ISessionStore`; custom cookie signing (`mode: 'sign'`)                                                  |
 | **Rules**            | Zero npm dependencies; `runtime.subtle` for crypto; commit-on-response is sound via `snapshot()` live `Headers` |
 
 #### @setu-ts/static-plugin
+
+[README](packages/static-plugin/README.md)
 
 | Aspect               | Detail                                                                                         |
 | -------------------- | ---------------------------------------------------------------------------------------------- |
 | **Purpose**          | Static file serving as a capability rather than a side effect of SSR                           |
 | **Responsibilities** | Conditional requests; single-range `206`; `.br`/`.gz` sidecar negotiation; SPA fallback        |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                  |
-| **Public API**       | `StaticPlugin()`; `IStaticFiles`                                                               |
-| **Extension Points** | Custom `IFileSystem` implementation; custom content-type map                                   |
 | **Rules**            | `IRuntimeServices.fs?` is the seam; strong ETag when `mtime` present, no validator without one |
 
 #### @setu-ts/view-plugin
+
+[README](packages/view-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                    |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Server-rendered HTML as a capability — views named by reference, never by path                                                                            |
 | **Responsibilities** | Register an `IViewEngine` under `CAPABILITIES.VIEW`; `'hono-jsx'` / `'hono-html'` / `'custom'` arms; `view` health indicator; the `Suspense` refusal      |
-| **Dependencies**     | `common`, `hono` (both default arms add no new third-party package to the resolution set)                                                                 |
-| **Public API**       | `ViewPlugin()`; `renderView()`; `raw`; `ViewRenderError`; `UnresolvedSuspenseError`; `ViewPluginOptions`                                                  |
-| **Extension Points** | The `'custom'` engine arm; `@Render(Component)` in `decorator-plugin` resolves the same token                                                             |
 | **Rules**            | No filesystem lookup, so Workers-portable by construction; output is a buffered primitive string, never a stream; rendering is stateless, so no `onClose` |
 
 #### @setu-ts/localization-plugin
+
+[README](packages/localization-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                                                                                                                                                   |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Message catalogues per locale, request locale resolution, and a formatter shared with the browser                                                                                                                                                        |
 | **Responsibilities** | Register an `ILocalizer` under `CAPABILITIES.LOCALIZATION`; validate catalogues at `register()`; resolve `IRequest.locale` in middleware at 45; write `Vary` and `Content-Language`; the opt-in catalogue route; `localization` health indicator         |
-| **Dependencies**     | `common` only; no npm package — plurals, numbers and dates come from the platform's `Intl`                                                                                                                                                               |
-| **Public API**       | `LocalizationPlugin()`; `localizerFor()`; `localeMiddleware()`; three error classes; the `/format` subpath (`format`, `negotiateLocale`, `parseAcceptLanguage`)                                                                                          |
-| **Extension Points** | `IMessageSource` for catalogues kept outside the code; `tenantLocale` for a per-tenant default; other plugins resolve `ILocalizer` from `common`                                                                                                         |
 | **Rules**            | Client text only ever selects a CONFIGURED locale and never reaches a header; the `/format` subpath has no runtime dependency outside itself (enforced by a `deno info` gate); the formatter escapes nothing; `cache-plugin` keys on the resolved locale |
 
 #### @setu-ts/service-discovery-plugin
+
+[README](packages/service-discovery-plugin/README.md)
 
 | Aspect               | Detail                                                                                                                 |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Service discovery over static config, Consul, Kubernetes, or DNS-SRV, with balancing and outlier ejection              |
 | **Responsibilities** | Read-through cache with per-service in-flight coalescing; stale-on-failure; watch-based invalidation                   |
-| **Dependencies**     | `common`, `kernel`, `runtime`                                                                                          |
-| **Public API**       | `ServiceDiscoveryPlugin()`; `IServiceDiscovery`                                                                        |
-| **Extension Points** | Custom `DiscoveryProvider` arm; custom `IDnsResolver`                                                                  |
 | **Rules**            | Zero npm dependencies; `IRuntimeServices.dns?` is the optional DNS seam; `ILifecycleApi.onStopping` for deregistration |
+
+#### @setu-ts/agent-runs-plugin
+
+[README](packages/agent-runs-plugin/README.md)
+
+| Aspect               | Detail |
+| -------------------- | ------ |
+| **Purpose**          | TODO   |
+| **Responsibilities** | TODO   |
+| **Rules**            | TODO   |
+
+#### @setu-ts/mcp-plugin
+
+[README](packages/mcp-plugin/README.md)
+
+| Aspect               | Detail |
+| -------------------- | ------ |
+| **Purpose**          | TODO   |
+| **Responsibilities** | TODO   |
+| **Rules**            | TODO   |
+
+#### @setu-ts/vector-store-plugin
+
+[README](packages/vector-store-plugin/README.md)
+
+| Aspect               | Detail |
+| -------------------- | ------ |
+| **Purpose**          | TODO   |
+| **Responsibilities** | TODO   |
+| **Rules**            | TODO   |
 
 #### @setu-ts/rest-starter
 
-| Aspect               | Detail                                                                                                                                 |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| **Purpose**          | Opinionated REST plugin composition library: `createRestApp` with pre-wired plugin set                                                 |
-| **Responsibilities** | Compose `RuntimePlugin`, `LoggerPlugin`, `ExceptionsPlugin`, `ValidationPlugin`, `HealthPlugin`, `MetricsPlugin`, `OpenApiPlugin`      |
-| **Dependencies**     | `common`, `kernel`, `runtime`, `logger-plugin`, `exceptions`, `validation-plugin`, `health-plugin`, `metrics-plugin`, `openapi-plugin` |
-| **Public API**       | `createRestApp()`; `RestStarterOptions`                                                                                                |
-| **Extension Points** | Per-plugin option arms; optional `realtime` / `di` gates                                                                               |
-| **Rules**            | Emits inline wiring, never imports a starter; `rest` = 9 plugins + `errorHandler()` middleware                                         |
+[README](packages/starters/rest-starter/README.md)
+
+| Aspect               | Detail                                                                                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| **Purpose**          | Opinionated REST plugin composition library: `createRestApp` with pre-wired plugin set                                            |
+| **Responsibilities** | Compose `RuntimePlugin`, `LoggerPlugin`, `ExceptionsPlugin`, `ValidationPlugin`, `HealthPlugin`, `MetricsPlugin`, `OpenApiPlugin` |
+| **Rules**            | Emits inline wiring, never imports a starter; `rest` = 9 plugins + `errorHandler()` middleware                                    |
 
 #### @setu-ts/microservice-starter
+
+[README](packages/starters/microservice-starter/README.md)
 
 | Aspect               | Detail                                                                                              |
 | -------------------- | --------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Opinionated microservice composition: REST set plus messaging, queues, resilience, telemetry        |
 | **Responsibilities** | Compose `rest` starter plus `MessagingPlugin`, `QueuePlugin`, `ResiliencePlugin`, `TelemetryPlugin` |
-| **Dependencies**     | `rest-starter`, `messaging-plugin`, `queue-plugin`, `resilience-plugin`, `telemetry-plugin`         |
-| **Public API**       | `createMicroserviceApp()`; `MicroserviceStarterOptions`                                             |
-| **Extension Points** | `serviceDiscovery` arm; `realtime` / `di` gates                                                     |
 | **Rules**            | Refused on `cloudflare-workers` because brokers need raw sockets                                    |
 
 #### @setu-ts/full-stack-starter
+
+[README](packages/starters/full-stack-starter/README.md)
 
 | Aspect               | Detail                                                                                                 |
 | -------------------- | ------------------------------------------------------------------------------------------------------ |
 | **Purpose**          | Opinionated full-stack composition: microservice set plus caching, CQRS, storage, and React Router SSR |
 | **Responsibilities** | Compose `microservice` starter plus `CachePlugin`, `CqrsPlugin`, `StoragePlugin`, `ReactRouterPlugin`  |
-| **Dependencies**     | `microservice-starter`, `cache-plugin`, `cqrs-plugin`, `storage-plugin`, `react-router-plugin`         |
-| **Public API**       | `createFullStackApp()`; `createFullStackAppFromConfig()`; `FullStackStarterOptions`                    |
-| **Extension Points** | `reactRouter`, `session`, `database` arms; config-driven composition via `ConfigPlugin`                |
 | **Rules**            | Vite is an app-level build tool; `tsconfig.base.json` enables `exactOptionalPropertyTypes`             |
 
 ---
@@ -1822,12 +1772,14 @@ graph TB
     kernel[kernel]
     runtime[runtime]
     plugins[All Plugins]
+    starters[Starters]
 
     common --> kernel
     common --> runtime
     common --> plugins
-    kernel --> runtime
-    kernel --> plugins
+    kernel --> starters
+    runtime --> starters
+    plugins --> starters
 
     style common fill:#e1f5fe
     style kernel fill:#e8f5e9
@@ -1837,11 +1789,13 @@ graph TB
 
 **Rules:**
 
-1. `common` depends on **nothing**.
-2. `kernel` depends on `common` only.
-3. `runtime` depends on `common` and `kernel`.
-4. All plugins depend on `common` and optionally `kernel`.
-5. **No plugin depends on another plugin** at the package level.
+1. `common` depends on **no other package** in this repository.
+2. `kernel` and `runtime` depend on `common` only.
+3. Every plugin depends on `common` only. **No plugin depends on another plugin** at the package
+   level.
+4. The starters depend on `kernel`, `runtime` and the plugins that they bundle.
+5. `testing` depends on `kernel`. `cli` depends on `runtime` and `secrets-plugin`, and `create`
+   depends on `cli`.
 6. Plugins communicate via capability tokens at runtime.
 
 ### Why Circular Dependencies Are Forbidden
