@@ -1062,3 +1062,70 @@ describe('a held discovery document beside a failing discovery read', () => {
     },
   );
 });
+
+describe('keys while discovery fails and the key-set address still answers', () => {
+  const MAX_STALE = 120_000;
+
+  /** One sign-in and one token check every `step` ms, with discovery failing while `down` says so. */
+  async function steadyUse(
+    platform: 'cloudflare-workers' | 'node',
+    until: number,
+    step: number,
+    down: (at: number) => boolean,
+  ) {
+    const runtime = { ...createFakeRuntime(), platform: () => platform, setTimeout: () => 1 };
+    let at = 0;
+    const keySet = new IssuerKeySet(
+      issuer({
+        keys: { discovery: true },
+        keySet: { ttlMs: 2000, minRefreshIntervalMs: 60_000, maxStaleMs: MAX_STALE },
+      }),
+      runtime,
+      getOnly((url) =>
+        Promise.resolve(
+          url === JWKS ? KEY_RESPONSE : down(at) ? FAILED_RESPONSE : DOCUMENT_RESPONSE,
+        ),
+      ),
+      { weakKeys: () => {}, failed: () => {}, recovered: () => {} },
+    );
+    const refusedAt: number[] = [];
+    let lastServed = -1;
+    for (; at <= until; at += step) {
+      runtime.setHrtime(at);
+      await keySet.discovery();
+      if ((await keySet.keys()) === null) refusedAt.push(at);
+      else lastServed = at;
+    }
+    return { refusedAt, lastServed };
+  }
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'stops using the keys within twice maxStaleMs of the last good discovery read (%s)',
+    async (platform) => {
+      const { refusedAt, lastServed } = await steadyUse(
+        platform,
+        5 * MAX_STALE,
+        500,
+        (at) => at > 0,
+      );
+      // The document may still supply its address until maxStaleMs, and the keys
+      // read with it last maxStaleMs more.
+      expect(lastServed).toBeGreaterThan(MAX_STALE);
+      expect(lastServed).toBeLessThanOrEqual(2 * MAX_STALE);
+      expect(refusedAt.at(-1)).toBe(5 * MAX_STALE);
+    },
+  );
+
+  it.each(['cloudflare-workers', 'node'] as const)(
+    'refuses nobody during an outage shorter than maxStaleMs (%s)',
+    async (platform) => {
+      const { refusedAt } = await steadyUse(
+        platform,
+        5 * MAX_STALE,
+        500,
+        (at) => at > 0 && at < MAX_STALE / 2,
+      );
+      expect(refusedAt).toEqual([]);
+    },
+  );
+});

@@ -811,6 +811,8 @@ All notable changes to this project are documented here. The format follows
   escaped form of it.
 - **auth-plugin** (PR pending) — An issuer's keys still refresh while reading its discovery document
   fails. An outage is logged as one warning.
+- **auth-plugin** (PR pending) — `keySet.maxStaleMs` limits how long a held discovery document is
+  used on every runtime.
 - **auth-plugin** (PR pending) — `TotpService`, `PasswordHasher`, `RefreshTokenService` and the
   stores that take a `runtime` name a missing or incomplete one when created, not at first use.
 - **common, session-plugin** (PR pending) — `createPathMatcher` and `csrf.exclude` accept a frozen

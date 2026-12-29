@@ -383,9 +383,8 @@ export class IssuerKeySet {
       this.#discoveryAttemptAt !== null &&
       now - this.#discoveryAttemptAt < this.#waitMs(this.#discoveryFailures, usable)
     ) {
-      if (this.#discovery === null || (this.#requestBound && !usable)) {
-        throw new RefreshError(DISCOVERY_COOLDOWN);
-      }
+      // Past `maxStaleMs` the held document supplies no key-set URL.
+      if (!usable) throw new RefreshError(DISCOVERY_COOLDOWN);
       return;
     }
     const attemptAt = this.#attemptAt(this.#discoveryAttemptAt, now, usable);
@@ -435,11 +434,11 @@ export class IssuerKeySet {
     try {
       await this.#ensureDiscovery();
     } catch (error) {
-      // A held document still answers: the key set refreshes from its
-      // `jwks_uri` although this discovery read failed. Only an unusable
-      // document rethrows, which also keeps every cooldown refusal a
-      // rethrow, so the caller reports it as before. After `close()` no
-      // further read may start.
+      // A held document answers until `maxStaleMs`: the key set refreshes from
+      // its `jwks_uri` although this discovery read failed. Without a usable
+      // one the error goes to the caller; a cooldown refusal always does,
+      // because it is raised only then. After `close()` no further read may
+      // start.
       if (this.#closed || !this.#discoveryUsable(this.#runtime.hrtime())) throw error;
       heldAfter(error instanceof RefreshError ? error.message : 'discovery-fetch-failed');
     }
