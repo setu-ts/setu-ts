@@ -1,11 +1,10 @@
 /**
  * Rendered-value normalization — the one conversion every arm funnels through.
  *
- * Two runtime facts (measured against `hono@4.13.0`, M92 §1) make the
- * obvious implementation a silent defect, invisible to the type-checker:
+ * Two runtime facts measured against `hono@5.0.6` explain the conversion:
  *
- * 1. `JSXNode.toString()` is statically typed `string` and returns a
- *    **Promise** at runtime whenever the tree holds an async component.
+ * 1. `JSXNode.toString()` returns a **Promise** whenever the tree holds an
+ *    async component.
  *    Skipping the `await` emits the literal text `[object Promise]` to the
  *    browser for exactly the case the port's `Promise<string>` arm exists to
  *    serve.
@@ -65,7 +64,7 @@ export async function normalizeRendered(
   }
   // The rendering runtime's own "render nothing" values, matched here so a
   // top-level return behaves exactly as the same expression does nested.
-  // Measured against hono@4.13.0: as a CHILD, false / true / null /
+  // Measured against hono@5.0.6: as a CHILD, false / true / null /
   // undefined / '' all render as nothing while 0 and NaN render their text.
   // Without this, `(p) => p.show && <Banner/>` served the four-character body
   // `false` under a 200 — the whole page being the word "false".

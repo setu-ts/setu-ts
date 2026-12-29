@@ -54,6 +54,9 @@ app.register(LoggerPlugin({ level: 'info' }));
 
 Register a GET route handler through the router.
 
+Routes support static segments, `:name` parameters, `*` segments and a final `prefix*`. A final
+`:name?` is allowed unless it directly follows `*`. Use `/files/*` in place of `/files/*/:name?`.
+
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
@@ -278,8 +281,9 @@ answers `500`. Use the Setu-TS equivalent:
 | `cache`                         | `cacheMiddleware` from `@setu-ts/cache-plugin`                         |
 | `logger`                        | `LoggerPlugin({ requestLogging: true })` from `@setu-ts/logger-plugin` |
 
-To keep an existing Hono app, run `npm install hono` and mount the whole app on a route. Its own
-middleware then works inside it:
+To keep an existing Hono app, run `npm install hono@5` and mount the whole app on a route. Its own
+middleware then works inside it. Coming from Hono 4, read
+[Hono's migration guide](https://github.com/honojs/hono/blob/main/docs/MIGRATION.md) first.
 
 ```typescript
 import type { IRequestContext, IRouterApi } from '@setu-ts/common';

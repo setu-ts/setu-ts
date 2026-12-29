@@ -5064,7 +5064,7 @@ describe('setu add view styling (M123)', () => {
       const path = runtime === 'deno' ? 'deno.json' : 'package.json';
       const manifest = JSON.parse(h.read(`/app/shop/${path}`));
       expect(manifest[runtime === 'deno' ? 'imports' : 'dependencies'].hono).toBe(
-        runtime === 'deno' ? 'npm:hono@^4.12.30' : '^4.12.30',
+        runtime === 'deno' ? 'npm:hono@^5.0.6' : '^5.0.6',
       );
       expect(h.read('/app/shop/src/controllers/views.controller.ts')).toContain("router.get('/ui'");
       expect(h.read('/app/shop/src/controllers/index.ts')).toContain(

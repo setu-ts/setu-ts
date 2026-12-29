@@ -76,8 +76,8 @@ async function fixture(): Promise<string> {
     {
       name: '@setu-ts/kernel',
       exports: { '.': { default: './dist/index.js' } },
-      dependencies: { '@setu-ts/common': 'workspace:^', hono: '^4.12.30' },
-      peerDependencies: { ioredis: '^5.0.0', hono: '^4.0.0' },
+      dependencies: { '@setu-ts/common': 'workspace:^', hono: '^5.0.6' },
+      peerDependencies: { ioredis: '^5.0.0', hono: '^5.0.0' },
     },
     { 'index.ts': "export * from '@setu-ts/common';\n" },
   );
@@ -123,14 +123,14 @@ describe('jsrImports', () => {
       jsrImports(
         'p',
         {
-          dependencies: { '@setu-ts/common': 'workspace:^', hono: '^4.12.30' },
-          peerDependencies: { ioredis: '5.x', hono: '^4.0.0' },
+          dependencies: { '@setu-ts/common': 'workspace:^', hono: '^5.0.6' },
+          peerDependencies: { ioredis: '5.x', hono: '^5.0.0' },
         },
         '1.2.3',
       ),
     ).toEqual({
       '@setu-ts/common': 'jsr:@setu-ts/common@^1.2.3',
-      hono: 'npm:hono@^4.12.30',
+      hono: 'npm:hono@^5.0.6',
       ioredis: 'npm:ioredis@5.x',
     });
     expect(jsrImports('p', {}, '1.2.3')).toEqual({});
@@ -270,7 +270,7 @@ describe('generateJsrTree', () => {
     const kernel = JSON.parse(await readFile(join(out, 'packages/kernel/deno.json'), 'utf8'));
     expect(kernel.imports).toEqual({
       '@setu-ts/common': 'jsr:@setu-ts/common@^0.14.0',
-      hono: 'npm:hono@^4.12.30',
+      hono: 'npm:hono@^5.0.6',
       ioredis: 'npm:ioredis@^5.0.0',
     });
     expect(kernel.publish.include).toEqual(['src/**']);

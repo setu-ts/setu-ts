@@ -120,15 +120,15 @@ Every ✅ row is a package in this repository with 90%+ test coverage on branch,
 
 ### Core
 
-| Feature             | Status | Package              | Description                                            |
-| ------------------- | ------ | -------------------- | ------------------------------------------------------ |
-| Plugin system       | ✅     | `kernel`             | Capability-token-based plugin architecture             |
-| Middleware pipeline | ✅     | `kernel`             | Ordered middleware with priority bands                 |
-| Routing             | ✅     | `kernel`             | Hono `LinearRouter` under the framework's own pipeline |
-| Runtime abstraction | ✅     | `runtime`            | Node.js, Deno, Bun, Cloudflare Workers with detection  |
-| Streaming responses | ✅     | `kernel` + `runtime` | `IResponse.stream()` with request `AbortSignal`        |
-| Exceptions          | ✅     | `exceptions`         | Error hierarchy, RFC 9457 Problem Details, handler     |
-| Testing             | ✅     | `testing`            | Test app factory, mock plugins, request injection      |
+| Feature             | Status | Package              | Description                                           |
+| ------------------- | ------ | -------------------- | ----------------------------------------------------- |
+| Plugin system       | ✅     | `kernel`             | Capability-token-based plugin architecture            |
+| Middleware pipeline | ✅     | `kernel`             | Ordered middleware with priority bands                |
+| Routing             | ✅     | `kernel`             | Hono `TrieRouter` under the framework's own pipeline  |
+| Runtime abstraction | ✅     | `runtime`            | Node.js, Deno, Bun, Cloudflare Workers with detection |
+| Streaming responses | ✅     | `kernel` + `runtime` | `IResponse.stream()` with request `AbortSignal`       |
+| Exceptions          | ✅     | `exceptions`         | Error hierarchy, RFC 9457 Problem Details, handler    |
+| Testing             | ✅     | `testing`            | Test app factory, mock plugins, request injection     |
 
 ### Request path
 

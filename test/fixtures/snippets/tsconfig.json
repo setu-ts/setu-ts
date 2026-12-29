@@ -20,8 +20,8 @@
       "@modelcontextprotocol/client": [
         "../../../node_modules/@modelcontextprotocol/client/dist/index.d.mts"
       ],
-      "hono": ["../../../node_modules/hono/dist/types/index.d.ts"],
-      "hono/http-exception": ["../../../node_modules/hono/dist/types/http-exception.d.ts"],
+      "hono": ["../../../node_modules/hono/dist/index.d.ts"],
+      "hono/http-exception": ["../../../node_modules/hono/dist/http-exception.d.ts"],
       "@setu-ts/common": ["../../../packages/common/src/index.ts"],
       "@opentelemetry/api": [
         "../../../packages/telemetry-plugin/node_modules/@opentelemetry/api/dist/index.d.mts"

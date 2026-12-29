@@ -18773,15 +18773,15 @@ authoritative export list (AI_GUIDELINES §10.5). All exports carry full JSDoc.
 <!-- version:history -->
 
 Route patterns are static segments, `:name` parameters (a word, `\w+`, other than `__proto__`), a
-final optional `:name?`, `*` segments and a final `prefix*`. Since 0.11.0 anything else is refused
-at registration with an error naming the unsupported part — a Hono regular-expression parameter
-(`:name{…}`, whose `/`-spanning form `TrieRouter` matches in time quadratic in the path length), an
-empty segment, a `*` inside a non-final segment, an optional parameter that is not last.
-`router.group()` joins its prefix and each path with exactly one `/`. A request may carry one extra
-trailing slash (`/users/` reaches `/users`); a static route registered with a trailing slash answers
-only that spelling, while a parameter route's trailing slash is not significant (`/users/:id/`
-answers `/users/42`). A pattern written without a leading slash is the same route as its
-slash-prefixed spelling.
+final optional `:name?` unless it directly follows a `*` segment, `*` segments and a final
+`prefix*`. Registration refuses regular-expression parameters (`:name{…}`, whose `/`-spanning form
+`TrieRouter` matches in time quadratic in the path length), empty segments, embedded wildcards
+outside a final `prefix*`, optional parameters that are not last, and optional parameters directly
+after a `*` segment. Use `/files/*` in place of `/files/*/:name?`. `router.group()` joins its prefix
+and each path with exactly one `/`. A request may carry one extra trailing slash (`/users/` reaches
+`/users`); a static route registered with a trailing slash answers only that spelling, while a
+parameter route's trailing slash is not significant (`/users/:id/` answers `/users/42`). A pattern
+written without a leading slash is the same route as its slash-prefixed spelling.
 
 ### Values (runtime exports)
 

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — kernel, cli, localization-plugin, mail-plugin, view-plugin** (PR pending) — Update
+  your direct `hono` dependency to `^5.0.6` to install one copy. Use `/files/*` in place of
+  `/files/*/:name?`, which registration now refuses
+  ([upgrade step](docs/upgrading.md#update-hono-to-5)).
 - **BREAKING — cli** (PR pending) — When Deno runs `setu generate custom` or loads a `--config`
   module, relative imports need their file extension, as Deno requires
   ([upgrade step](docs/upgrading.md#write-full-import-paths-for-setu-generate-custom-on-deno)).

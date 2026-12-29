@@ -235,7 +235,7 @@ function checkRouteDefinition(
  * Decodes Hono's raw (still percent-encoded) param values.
  *
  * Hono's low-level `router.match()` returns raw values — decoding normally
- * happens in Hono's Context layer, which the kernel bypasses — so this
+ * happens in `HonoRequest.param()`, which the kernel bypasses — so this
  * preserves pre-M22 parity with the from-scratch matcher, which decoded per
  * segment.
  *
@@ -336,11 +336,10 @@ const PARAMETER_NAME = /^\w+$/;
 
 /**
  * Names the first part of a pattern outside the route grammar — static
- * segments, `:name` parameters, a final optional `:name?`, `*` segments and a
- * final `prefix*` — or returns `undefined` for a pattern inside it. These
- * shapes were never documented, and each routes differently under TrieRouter
- * than it did under LinearRouter (security re-audit N4), so they are refused
- * at registration rather than left to route somewhere unexpected.
+ * segments, `:name` parameters, a final optional `:name?` away from a
+ * preceding `*` segment, `*` segments and a final `prefix*` — or returns
+ * `undefined` for a pattern inside it. Refused at registration rather than
+ * left to route somewhere unexpected.
  *
  * @param path - The pattern with a leading slash
  * @returns Why the pattern is refused, or `undefined`
@@ -365,6 +364,9 @@ function unsupportedPatternReason(path: string): string | undefined {
       }
       if (optional && index !== last) {
         return 'an optional parameter that is not the final segment';
+      }
+      if (optional && segments[index - 1] === '*') {
+        return `an optional parameter directly after '*' (use '${path.slice(0, -segment.length - 1)}')`;
       }
       continue;
     }
@@ -433,7 +435,7 @@ function withoutTrailingSlash(path: string): string | undefined {
 
 /**
  * One raw Hono match: `[[handler, routeInfo], params]`, where `routeInfo` is
- * `{ basePath, path, method }` and the handler carries the kernel's entry.
+ * `{ basePath, path, method, handler }`. The handler carries the kernel's entry.
  */
 type HonoCandidate = [
   handlerRouteTuple: [unknown, Record<string, unknown>],
@@ -565,9 +567,9 @@ export class Router implements IRouterApi {
         'unsupported-pattern',
         method,
         path,
-        `Route '${key}' uses ${unsupported}, which the router does not support. Route patterns ` +
-          `are static segments, ':name' parameters, a final optional ':name?', '*' segments and ` +
-          `a final 'prefix*'.`,
+        `Route '${key}' is not supported: it uses ${unsupported}. Route patterns ` +
+          `support static segments, ':name' parameters, '*' segments, and a final 'prefix*'. ` +
+          `A final ':name?' is allowed unless it directly follows '*'.`,
       );
     }
     if (this.#versioning.strategy !== 'uri' && version !== undefined && !isVersionId(version)) {
@@ -661,8 +663,7 @@ export class Router implements IRouterApi {
     // registration guard; this is a second, per-request-free route to the
     // same object, not a second source of truth.
     (stubHandler as unknown as { [ROUTE_ENTRY]: RouteEntry })[ROUTE_ENTRY] = entry;
-    // Hono's `on()` method is not typed in the public API; cast through unknown
-    // to avoid a direct `as any` while keeping the call site minimal.
+    // Narrow Hono's overloaded `on()` to the call used by this bridge.
     type HonoOnHandler = (c: HonoContext, next: HonoNext) => Response | Promise<Response> | void;
     interface HonoOn {
       on(method: string, path: string, handler: HonoOnHandler): Response | Promise<Response>;
@@ -785,9 +786,7 @@ export class Router implements IRouterApi {
    */
   match(method: HttpMethod, path: string, version?: string): RouteMatchResult | null {
     // Delegate to Hono's router for matching.
-    // honoMatch shape: [[[handler, routeInfo], params], ...]
-    // honoMatch[0] is the flat array of candidates.
-    // Each candidate: [[handler, routeInfo], params] where routeInfo = {basePath, path, method}.
+    // TrieRouter returns the array of candidates at index 0.
     let candidatesRaw = this.#candidates(method, path);
     // Every `GET` route answers `HEAD` too (RFC 9110 §9.1): its candidates join
     // the `HEAD` set and are ranked together, so a specific `GET /assets/*`

@@ -56,7 +56,7 @@
     "@setu-ts/testing": "workspace:^",
     "@setu-ts/view-plugin": "workspace:^",
     "@types/node": "^24",
-    "hono": "^4.12.30",
+    "hono": "^5.0.6",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
   }

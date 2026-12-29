@@ -12,6 +12,16 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Update `hono` to 5
+
+**Who:** Apps that declare `hono` in `package.json` or register routes like `/files/*/:name?`.
+
+- Update `hono` to `^5.0.6` in your app's `package.json` so it shares one installed copy with
+  Setu-TS. This applies to apps that import `hono/jsx`, `hono/html` or use Hono directly. See
+  [Hono's migration guide](https://github.com/honojs/hono/blob/main/docs/MIGRATION.md).
+- Use `/files/*` in place of `/files/*/:name?`. Registration now refuses an optional parameter
+  directly after a wildcard segment.
+
 ### Write full import paths for `setu generate custom` on Deno
 
 **Who:** Deno projects with a custom schematic, or a `--config` module, whose relative imports have
