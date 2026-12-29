@@ -129,7 +129,7 @@ describe('RedisStreamsBroker, disconnected while it connects', () => {
     await closing;
     expect(connect).not.toHaveBeenCalled(); // no connection was opened for it
     expect(disconnect).toHaveBeenCalledOnce(); // force-closed
-    expect(events.listenerCount('error')).toBe(0); // the watch came off
+    expect(events.listenerCount('error')).toBe(1); // a client the broker built keeps its reporter
     expect(broker.isReady()).toBe(false);
     expect(clock.timerCount()).toBe(0);
 
