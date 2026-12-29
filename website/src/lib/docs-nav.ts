@@ -117,7 +117,7 @@ export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'cli-check':
     'setu check and setu sync: the wiring check, its findings, and the files the CLI owns.',
   'cli-build':
-    'setu build, the typed API client, encrypted credentials and plugin-contributed commands.',
+    'setu build, the typed API client, generated route names, encrypted credentials and plugin-contributed commands.',
   'cli-agents':
     'setu agents: writing and checking the AGENTS.md brief a project gives coding agents.',
   'database-transactions':

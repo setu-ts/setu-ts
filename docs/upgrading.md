@@ -12,6 +12,28 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Read only the `ctx.params` a route declares
+
+**Who:** inline route handlers that read `ctx.params`.
+
+- Correct a parameter name the path does not have.
+- Handle `undefined` for a `:name?` parameter.
+- To read a key held in a variable, or one from a `version` or a generic path, annotate the
+  argument: `(ctx: IRequestContext) => …`.
+
+### Declare all of `urlFor` in a fake router
+
+**Who:** tests and custom code that implement `IRouterApi` or `IRouteUrls`.
+
+Declare `urlFor(name: string, params?, query?)`, or `(name: string, ..._: unknown[])` when it
+ignores them. A fake that stores the route it receives casts it to `RouteDefinition`.
+
+### Rename a plugin command called `types`
+
+**Who:** plugins that register a CLI command named `types`.
+
+Give the command another name, such as `app:types`.
+
 ### Pass options of the documented type, not `process.env` text or `null`
 
 **Who:** apps that pass environment text or `null` as an option, or a CORS `origin` that holds `*`

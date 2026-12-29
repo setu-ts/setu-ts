@@ -94,9 +94,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   },
   'docs/tutorial.md': { total: 38, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 29 },
   'docs/programmatic-api.md': {
-    total: 41,
-    ts: 41,
-    compile: 41,
+    total: 42,
+    ts: 42,
+    compile: 42,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -131,10 +131,11 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 7,
   },
   'docs/cli-build.md': {
-    // Shell fences for build, client, credentials and plugin commands, and the compiling plugin-command example.
-    total: 6,
-    ts: 1,
-    compile: 1,
+    // Shell fences for build, client, credentials and plugin commands, and the compiling route-name and
+    // plugin-command examples.
+    total: 7,
+    ts: 2,
+    compile: 2,
     external: 0,
     pseudocode: 0,
     skipped: 5,
@@ -453,9 +454,9 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
   // The sign-in exclusion in docs/tutorial.md (+1 skipped).
   // The NATS dead-letter command in docs/messaging-brokers.md (+1 skipped shell fence).
-  total: 538,
-  ts: 373,
-  compile: 331,
+  total: 540,
+  ts: 375,
+  compile: 333,
   external: 33,
   pseudocode: 0,
   skipped: 165,

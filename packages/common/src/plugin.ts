@@ -212,8 +212,8 @@ export interface IRouterApi<Prefix extends string = ''> {
    * Header and media-type strategies use the configured default for a neutral route.
    *
    * @param name - The route's registered name
-   * @param params - Parameter values, including `'*'` for a wildcard route
-   * @param query - Optional query-string entries, encoded and appended
+   * @param args - The parameter values, including `'*'` for a wildcard route, then optional
+   * query-string entries, encoded and appended
    * @returns The origin-relative path
    * @throws {TypeError} When the name is unknown or a required parameter is missing, an extra parameter is present, a value is empty or a dot segment, or the generated path does not select the named route
    * @since 0.14.0
@@ -267,8 +267,8 @@ export interface IRouteUrls {
    * Builds the path for a named route, percent-encoding every parameter value.
    *
    * @param name - The route's registered name
-   * @param params - Parameter values, including `'*'` for a wildcard route
-   * @param query - Optional query-string entries, encoded and appended
+   * @param args - The parameter values, including `'*'` for a wildcard route, then optional
+   * query-string entries, encoded and appended
    * @returns The origin-relative path
    * @throws {TypeError} When the name is unknown or a required parameter is missing, an extra parameter is present, a value is empty or a dot segment, or the generated path does not select the named route
    */

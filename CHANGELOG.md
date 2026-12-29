@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — common, kernel** (PR pending) — `ctx.params` is typed from the route's literal path,
+  so an inline handler that reads a parameter the path does not have no longer compiles
+  ([upgrade step](docs/upgrading.md#read-only-the-ctxparams-a-route-declares)).
+- **BREAKING — common** (PR pending) — A fake or custom `IRouterApi` or `IRouteUrls` needs the full
+  `urlFor` signature ([upgrade step](docs/upgrading.md#declare-all-of-urlfor-in-a-fake-router)).
+- **BREAKING — cli** (PR pending) — `types` is a built-in command, so a plugin command of that name
+  no longer runs ([upgrade step](docs/upgrading.md#rename-a-plugin-command-called-types)).
 - **BREAKING — logger-plugin** (#671) — With `transport: 'pino'`, lines go through `console.log`, so
   an application whose output nobody reads any more exits when it stops. On Node, a slow reader can
   now miss the last lines at exit; an injected `pinoFactory` keeps its own output
@@ -439,6 +446,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **common** (PR pending) — Types for code that forwards paths and names: `PathParams`,
+  `RouteParams`, `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and
+  `AppRoutes`.
+- **cli, common** (PR pending) — `setu types` generates your route names, so `urlFor` and
+  `methodFor` refuse a wrong name or parameter while you type. `--check` finds a stale file.
 - **common** (#671) — `guardLogger` wraps a logger you read from the registry, so that a line it
   fails to write never reaches your code. `ctx.logger` is wrapped already.
 - **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for

@@ -285,11 +285,11 @@ the configuration declares, never the committed `.env.test` — a new file creat
 Cloudflare Workers the key is never printed. Elsewhere it is printed only when the project loads no
 dotenv file but `.env.test`, the CLI finds it cannot read `envFilePath`, or a nested `.gitignore`
 brings that file back into Git. Outside Cloudflare Workers, plugin commands (`setu commands` and any
-command a plugin registers) and `setu client` load that dotenv file before booting the application,
-so they read the key from it too; a key already set in the shell wins over the file. To create or
-edit the file, run a script with the helpers that reads the key from your shell; export a printed
-key there, or load the dotenv file that holds it first (`node --env-file=.env script.ts` on Node
-22.18 or newer; add `--experimental-strip-types` on 22.15 to 22.17; `--env-file=.dev.vars` on
+command a plugin registers), `setu client` and `setu types` load that dotenv file before booting the
+application, so they read the key from it too; a key already set in the shell wins over the file. To
+create or edit the file, run a script with the helpers that reads the key from your shell; export a
+printed key there, or load the dotenv file that holds it first (`node --env-file=.env script.ts` on
+Node 22.18 or newer; add `--experimental-strip-types` on 22.15 to 22.17; `--env-file=.dev.vars` on
 Workers); never write the key into the repository:
 
 ```typescript

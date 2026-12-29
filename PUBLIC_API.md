@@ -14490,14 +14490,14 @@ target installs with its own package manager: `npm install` (Node, Workers), `bu
 
 The CLI loads a project's TypeScript — `setu.config.ts` for plugin commands, a custom schematic —
 through `tsx`, from the project's own `node_modules`. A Deno project sets `nodeModulesDir: "auto"`,
-so `deno install` creates that directory; until it has, plugin commands and `setu client` refuse by
-name, naming `deno install` and the `nodeModulesDir` setting it needs. A Deno project whose own
-manifest pins the framework from JSR (`jsr:@setu-ts/…`) with no `node_modules/@setu-ts/kernel` is
-refused the same way: the message says to import each package from `npm:` at the same version, set
-`"nodeModulesDir": "auto"` (in the Deno workspace root's `deno.json` or `deno.jsonc`, for a member
-of a Deno workspace) and run `deno install`, and points a pre-npm project at the upgrade guide. The
-CLI looks for the install at a workspace root only for a member at `apps/<name>` listed in that
-root's `setu.workspace.json`.
+so `deno install` creates that directory; until it has, plugin commands, `setu client` and
+`setu types` refuse by name, naming `deno install` and the `nodeModulesDir` setting it needs. A Deno
+project whose own manifest pins the framework from JSR (`jsr:@setu-ts/…`) with no
+`node_modules/@setu-ts/kernel` is refused the same way: the message says to import each package from
+`npm:` at the same version, set `"nodeModulesDir": "auto"` (in the Deno workspace root's `deno.json`
+or `deno.jsonc`, for a member of a Deno workspace) and run `deno install`, and points a pre-npm
+project at the upgrade guide. The CLI looks for the install at a workspace root only for a member at
+`apps/<name>` listed in that root's `setu.workspace.json`.
 
 ### `@setu-ts/cli/main` — the process boundary
 
@@ -14585,6 +14585,14 @@ writes: 0 current, 1 missing/stale/load failure, with the first differing line f
 roots refuse with member guidance. `setu add sdk` adds `client` and `client:check` scripts/tasks
 without replacing existing entries or changing `check`. See
 [typed client generation](docs/cli-build.md#typed-client-setu-client).
+
+`setu types [--output <path>] [--dir <path>] [--config <path>] [--dry-run] [--check]` (0.16.0)
+starts the application with no port, reads `listRoutes()`, stops it, and writes the name and pattern
+of each named route to `src/setu-types.ts` as an `AppRoutes` augmentation. It shares the output
+rules, first line ownership, lock, `--check` and exit codes of `setu client`. On Deno it prints the
+`compilerOptions.types` line that `deno.json` lacks, never edits that file, and fails `--check`
+until the line is there. It refuses before the start when the project has no `@setu-ts/common`, or
+one without `AppRoutes`. See [route names](docs/cli-build.md#route-names-setu-types).
 
 `setu credentials init [--file <path>] [--key-name <name>] [--dir <path>] [--dry-run]` creates the
 encrypted credentials file `SecretsPlugin({ provider: 'credentials-file' })` reads and writes its
@@ -17316,6 +17324,21 @@ arrays of middleware functions. `parseRange` takes a non-negative safe integer f
 | `writeUnshapedJson`                                                   | Writes error JSON without invoking the route response shaper.                                                                                                                                                                                                                  |
 | `IRouteUrls`                                                          | Available under `CAPABILITIES.ROUTE_URLS` after startup. `urlFor` returns an origin-relative path. Unknown names, invalid parameters and paths that fail to select the named route throw `TypeError`. `methodFor` returns the registered HTTP method.                          |
 | `SignRouteOptions`                                                    | URL signing options plus optional query entries. A named HEAD route throws `TypeError`. Name and sign the GET route for a link that also verifies on HEAD.                                                                                                                     |
+
+Since 0.16.0 these types describe route patterns. They are erased at run time.
+
+| Type                                            | Contract                                                                                                                                  |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `PathParams<P>`                                 | What a handler reads from `ctx.params`: `:name` is a `string`, `:name?` may be absent, `*` never appears. Any string for a computed path. |
+| `RouteParams<Prefix, P>`, `JoinPath<Prefix, P>` | The same under a group prefix, and the joined path.                                                                                       |
+| `UrlParams<P>`, `UrlArguments<Name>`            | The values `urlFor` needs, `'*'` included for a wildcard, and its arguments after the name.                                               |
+| `AppRoutes`                                     | Empty interface that the file from `setu types` fills with names and patterns.                                                            |
+| `RouteName`, `KnownRouteName<Name>`             | The generated names, or `string` while `AppRoutes` is empty. A partly computed name is accepted and checked at run time.                  |
+
+`IRequestContext<Params>`, `RouteHandler<Params>` and `RouteDefinition<Params>` default to
+`Readonly<Record<string, string>>`. `IRouterApi<Prefix>` types each handler from its literal path
+and hands `group` callbacks the joined prefix. TypeScript does not refuse a registrar typed for one
+prefix under another; its parameter is then `undefined`.
 
 `IRouterApi.urlFor` uses the same path builder. Required parameters must be present. Omitted
 optional parameters are allowed. Extra, empty and dot-segment values are refused. A named parameter

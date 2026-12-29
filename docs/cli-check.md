@@ -334,8 +334,8 @@ entry, and every finding carries both pointers:
   the project is loaded; otherwise the scaffold's options apply.
 - A Deno project's configuration is never loaded: its source is written in `deno fmt`'s layout, and
   its YAML files with the scaffold's options.
-- `setu client` formats with the project's own installed `prettier`, and with the CLI's copy only
-  when the project has none.
+- `setu client` and `setu types` format with the project's own installed `prettier`, and with the
+  CLI's copy only when the project has none.
 
 ### Silencing rules
 

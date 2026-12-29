@@ -34,16 +34,16 @@ unregistered.
 
 ## Commands
 
-| Command                                                               | What it does                                                                | Page                                              |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------- |
-| `setu new <name>`                                                     | Scaffold a project, or a monorepo root with `--workspace`                   | [Scaffolding projects](./cli-scaffolding.md)      |
-| `setu generate <schematic> <name>` (`setu g`)                         | Generate wired code: controllers, services, jobs, modules and more          | [Generating code and modules](./cli-generate.md)  |
-| `setu add <package>`                                                  | Install a Setu-TS package and register it                                   | [Adding packages](./cli-add.md)                   |
-| `setu generate app <name>`, `setu adopt`, `setu workspace …`          | Add members, convert a project, build and deploy every member               | [Workspaces](./cli-workspaces.md)                 |
-| `setu check`, `setu sync`                                             | Find unregistered code; rewrite CLI-owned files                             | [Wiring check](./cli-check.md)                    |
-| `setu build`, `setu client`, `setu credentials init`, `setu commands` | Production bundle, typed API client, encrypted credentials, plugin commands | [Builds, clients and credentials](./cli-build.md) |
-| `setu agents`                                                         | Write or check the project's `AGENTS.md` brief                              | [Agent briefs](./cli-agents.md)                   |
-| `setu devtool enable`                                                 | Enable the local diagnostics connector                                      | [Scaffolding projects](./cli-scaffolding.md)      |
+| Command                                                                             | What it does                                                                             | Page                                              |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `setu new <name>`                                                                   | Scaffold a project, or a monorepo root with `--workspace`                                | [Scaffolding projects](./cli-scaffolding.md)      |
+| `setu generate <schematic> <name>` (`setu g`)                                       | Generate wired code: controllers, services, jobs, modules and more                       | [Generating code and modules](./cli-generate.md)  |
+| `setu add <package>`                                                                | Install a Setu-TS package and register it                                                | [Adding packages](./cli-add.md)                   |
+| `setu generate app <name>`, `setu adopt`, `setu workspace …`                        | Add members, convert a project, build and deploy every member                            | [Workspaces](./cli-workspaces.md)                 |
+| `setu check`, `setu sync`                                                           | Find unregistered code; rewrite CLI-owned files                                          | [Wiring check](./cli-check.md)                    |
+| `setu build`, `setu client`, `setu types`, `setu credentials init`, `setu commands` | Production bundle, typed API client, route names, encrypted credentials, plugin commands | [Builds, clients and credentials](./cli-build.md) |
+| `setu agents`                                                                       | Write or check the project's `AGENTS.md` brief                                           | [Agent briefs](./cli-agents.md)                   |
+| `setu devtool enable`                                                               | Enable the local diagnostics connector                                                   | [Scaffolding projects](./cli-scaffolding.md)      |
 
 ## Options
 

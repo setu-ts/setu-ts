@@ -151,10 +151,21 @@ await app.stop();
 
 ## Router
 
-Set a unique `name` on a route definition to build its path with `app.router.urlFor`. Set `version`
-separately from the path. The default URI strategy places the version after any route group prefix.
-The header and media-type strategies select a version from the request at the registered path. See
-the
+`ctx.params` is typed from the path you register, group prefixes included. A misspelled parameter
+does not compile, and `:name?` may be `undefined`. Annotate the handler's argument as
+`IRequestContext` to read any key.
+
+```typescript
+app.router.group('/orders/:id', (orders) => {
+  orders.get('/items/:item', (ctx) => ctx.response.json([ctx.params.id, ctx.params.item]));
+});
+```
+
+Set a unique `name` on a route definition to build its path with `app.router.urlFor`. Run
+[`setu types`](./cli-build.md#route-names-setu-types) to have names and parameters checked. Set
+`version` separately from the path. The default URI strategy places the version after any route
+group prefix. The header and media-type strategies select a version from the request at the
+registered path. See the
 [kernel routing guide](../packages/kernel/README.md#named-routes-api-versioning-and-json-responses).
 
 ### Route Handler Context
@@ -168,7 +179,7 @@ Route handlers receive a context object with the following properties:
 //   request: IRequest           (see IRequest below)
 //   response: IResponse         (fluent terminal methods, no ResponseOptions bag)
 //   services: IServiceRegistry  (typed capability resolution)
-//   params: Readonly<Record<string, string>>
+//   params: typed from the route's literal path; otherwise Readonly<Record<string, string>>
 //   state: Map<string, unknown>
 //   signal: AbortSignal         (aborts when the client disconnects)
 ```
@@ -385,12 +396,12 @@ reading one body trigger a single parse.
 ### IRequestContext
 
 ```typescript
-interface IRequestContext {
+interface IRequestContext<Params = Readonly<Record<string, string>>> {
   readonly id: string;
   readonly request: IRequest;
   readonly response: IResponse;
   readonly services: IServiceRegistry;
-  readonly params: Readonly<Record<string, string>>;
+  readonly params: Params;
   readonly query: Readonly<Record<string, string>>;
   readonly state: Map<string, unknown>;
   readonly startTime: number;

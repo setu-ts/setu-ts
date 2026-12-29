@@ -520,12 +520,7 @@ export class Router implements IRouterApi {
     this.#responseSchemaInstaller = installer;
   }
 
-  #registerMethod(
-    method: HttpMethod,
-    path: string,
-    route: AnyRoute,
-    group?: string,
-  ): void {
+  #registerMethod(method: HttpMethod, path: string, route: AnyRoute, group?: string): void {
     const checks = routeChecks(method, path);
     // Outside a group the path is the whole pattern, so it cannot be empty;
     // inside a group an empty path is the group's own prefix and stays legal.
@@ -985,8 +980,8 @@ export class Router implements IRouterApi {
    * Builds a path that matches the named route for its method and effective version.
    *
    * @param name - The route's registered name
-   * @param params - Parameter values, including `'*'` for a wildcard route
-   * @param query - Optional query-string entries
+   * @param args - The parameter values, including `'*'` for a wildcard route, then optional
+   * query-string entries, encoded and appended
    * @returns The origin-relative encoded path
    * @throws {TypeError} When the name or parameters are invalid, or the generated path does not select the named route
    * @since 0.14.0

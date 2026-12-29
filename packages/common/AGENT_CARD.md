@@ -54,7 +54,8 @@ export const audit: MiddlewareFunction = async (ctx, next) => {
 ## Other options
 
 - Set `RouteDefinition.name` for `router.urlFor(name, params, query)`. Set `version` separately from
-  the route path. `IRouteUrls` exposes URL generation.
+  the route path. `IRouteUrls` exposes URL generation. `setu types` generates `AppRoutes`, which
+  types them. `ctx.params` is typed from a literal path.
 - `respondByAccept` and `negotiateMediaType` negotiate responses. `parseAcceptHeader` drops a range
   whose q is malformed.
 - New service contracts include `ICacheService` (getOrSet), `ITransactionRunner`,
