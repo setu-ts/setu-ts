@@ -3099,7 +3099,7 @@ describe('tenant database arm — the request-bound hand-over', () => {
 describe('tenant database pool — a request that waits for another request', () => {
   /** A pool of one slot whose connects wait for the test, and the timers it still has. */
   function pool(platform: RuntimePlatform) {
-    const pending = new Set<unknown>();
+    const pending = new Map<unknown, () => void>();
     const base = fakeRuntime();
     const runtime = Object.assign(base, {
       platform: () => platform,
@@ -3108,7 +3108,7 @@ describe('tenant database pool — a request that waits for another request', ()
           pending.delete(handle);
           callback();
         }, ms) as unknown as TimerHandle;
-        pending.add(handle);
+        pending.set(handle, callback);
         return handle;
       },
       clearTimeout: (handle: TimerHandle): void => {
@@ -3139,7 +3139,13 @@ describe('tenant database pool — a request that waits for another request', ()
     });
     /** The timers that still wait: a wait for a slot has one, and so has a held request. */
     const timers = (): number => pending.size;
-    return { databases, connect, late, timers };
+    /** Fires one pending timer now, counted in the order they were set. */
+    const fire = (index: number): void => {
+      const [handle, callback] = [...pending][index]!;
+      runtime.clearTimeout(handle as TimerHandle);
+      callback();
+    };
+    return { databases, connect, late, timers, fire };
   }
 
   it.each([
@@ -3225,6 +3231,33 @@ describe('tenant database pool — a request that waits for another request', ()
       });
       late.resolve();
       (await opening).release();
+      await databases.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the limit when a slot comes free between the two timers of a request', async () => {
+    vi.useFakeTimers();
+    try {
+      const { databases, connect, late, timers, fire } = pool('cloudflare-workers');
+      const first = databases.acquire('a');
+      const opening = databases.acquire('b');
+      let refused: unknown;
+      void databases.acquire('b').catch((reason: unknown) => {
+        refused = reason;
+      });
+      // Two for each request of `b`. Only the first one of the second request fires here.
+      expect(timers()).toBe(4);
+      fire(2);
+      // Now the slot comes free, and the older request opens the database.
+      connect.resolve();
+      (await first).release();
+      await vi.advanceTimersByTimeAsync(30);
+      expect(refused).toMatchObject({ reason: 'pool-saturated' });
+      late.resolve();
+      (await opening).release();
+      expect(timers()).toBe(0);
       await databases.close();
     } finally {
       vi.useRealTimers();

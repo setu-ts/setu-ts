@@ -402,7 +402,13 @@ export class TenantDatabases {
 
   /** Ends one waiter's wait for another request's build; the wait for a slot has its own deadline. */
   #endBuildWait(group: TenantGroup, waiter: Waiter): void {
-    if (group.build === undefined || group.owner === waiter) return;
+    if (group.owner === waiter) return;
+    if (group.build === undefined) {
+      // The slot deadline is due at this same moment; a build that starts first would cancel it.
+      this.#clearDeadline(waiter);
+      this.#refuseSlotWait(group, waiter);
+      return;
+    }
     group.waiters.delete(waiter);
     waiter.result.reject(
       new DatabaseUnavailableError(
@@ -413,24 +419,30 @@ export class TenantDatabases {
 
   /** Bounds one waiter's wait for a slot by `acquireTimeoutMs`. */
   #armDeadline(group: TenantGroup, waiter: Waiter): void {
-    waiter.timer = this.#runtime.setTimeout(() => {
-      group.waiters.delete(waiter);
-      waiter.result.reject(
-        new DatabaseUnavailableError(
-          `The per-tenant database pool stayed at its maxOpen bound of ${String(this.#maxOpen)} for longer than acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms); no service slot was freed.`,
-          { reason: 'pool-saturated' },
-        ),
-      );
-      if (group.owner === waiter) {
-        // The slot stays with the tenant while it has another waiter.
-        this.#giveTurn(group);
-      }
-      if (group.waiters.size === 0) {
-        this.#waiting.delete(group.tenantId);
-        this.#building.delete(group.tenantId);
-      }
-      this.#serve();
-    }, this.#acquireTimeoutMs);
+    waiter.timer = this.#runtime.setTimeout(
+      () => this.#refuseSlotWait(group, waiter),
+      this.#acquireTimeoutMs,
+    );
+  }
+
+  /** Refuses one waiter whose wait for a slot ran out. */
+  #refuseSlotWait(group: TenantGroup, waiter: Waiter): void {
+    group.waiters.delete(waiter);
+    waiter.result.reject(
+      new DatabaseUnavailableError(
+        `The per-tenant database pool stayed at its maxOpen bound of ${String(this.#maxOpen)} for longer than acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms); no service slot was freed.`,
+        { reason: 'pool-saturated' },
+      ),
+    );
+    if (group.owner === waiter) {
+      // The slot stays with the tenant while it has another waiter.
+      this.#giveTurn(group);
+    }
+    if (group.waiters.size === 0) {
+      this.#waiting.delete(group.tenantId);
+      this.#building.delete(group.tenantId);
+    }
+    this.#serve();
   }
 
   /** Gives a group's slot to its oldest waiter. */
