@@ -4680,7 +4680,7 @@ async function addRequests(
     // Each addOne reports an unreadable runtime marker in its own words.
   }
   const backings = await batchComposeBackings(requests, packages, batchRuntime, deps.fs, batchDir);
-  const untrackHints = new Set<string>();
+  const unhintedEnvFiles = new Set<string>();
   for (const request of requests) {
     const code = await addOne(
       { ...request, flags: { ...request.flags, 'dry-run': true } },
@@ -4693,7 +4693,7 @@ async function addRequests(
       () => {},
       backings,
       packages,
-      untrackHints,
+      unhintedEnvFiles,
     );
     if (code !== EXIT_OK) return code;
   }
@@ -4708,7 +4708,7 @@ async function addRequests(
       reportWorkspaceWarnings,
       backings,
       packages,
-      untrackHints,
+      unhintedEnvFiles,
     ).catch((cause: unknown) => {
       if (!(cause instanceof ConfigParseTimeoutError)) throw cause;
       timeout = cause;
@@ -4767,10 +4767,10 @@ async function addOne(
   /** Every bare package one batch adds, in order; a lone request carries only itself. */
   batchPackages?: readonly string[],
   /**
-   * The dotenv files a batch owes the untrack hint: its planning pass, which runs
-   * before any write, adds each one that exists, and the first hint takes it out.
+   * The dotenv files that get no untrack hint for the rest of a batch: one its
+   * planning pass, which runs before any write, found missing, and one already hinted at.
    */
-  untrackHints?: Set<string>,
+  unhintedEnvFiles?: Set<string>,
 ): Promise<number> {
   if (args.flags['help'] === true || args.flags['h'] === true) {
     printAddHelp(deps.log);
@@ -5572,11 +5572,11 @@ async function addOne(
     if (existing === null) return EXIT_ERROR;
     const secret = dotenvSecret(existing ?? '', variableName, runtime);
     const secretBytes = secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
-    let existedBefore = existing !== undefined;
-    if (untrackHints !== undefined && candidate !== undefined) {
-      if (args.flags['dry-run'] !== true) existedBefore = untrackHints.delete(candidate);
-      else if (existedBefore) untrackHints.add(candidate);
-    }
+    const existedBefore =
+      existing !== undefined && (candidate === undefined || !unhintedEnvFiles?.has(candidate));
+    // The write pass hints at a file once; the planning pass only notes a missing one.
+    if (candidate !== undefined && (existing === undefined || args.flags['dry-run'] !== true))
+      unhintedEnvFiles?.add(candidate);
     const guards =
       candidate === undefined
         ? undefined
