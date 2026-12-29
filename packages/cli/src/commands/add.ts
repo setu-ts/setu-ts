@@ -109,6 +109,7 @@ import {
 import {
   databaseFilePath,
   dotenvDestination,
+  lacksEnvValue,
   planEnvVariableAt,
   planIgnoreEntries,
   planMemberDatabaseIgnores,
@@ -3215,6 +3216,11 @@ function setWhereRead(names: readonly string[]): string {
   return `set ${list} where the app reads ${names.length > 1 ? 'them' : 'it'}`;
 }
 
+/** Says a dotenv file names a variable without a value the app can read. */
+function lacksValueNotice(name: string, file: string): string {
+  return `  ${name} still needs a value: ${escapeName(file)} has it empty or commented out. Set it where the app reads it.`;
+}
+
 /** Says why no dotenv file received the variables, and names them for the developer to set. */
 function unwrittenVariablesLine(declaration: EnvFileDeclaration, names: readonly string[]): string {
   const reason =
@@ -6156,6 +6162,7 @@ async function addOne(
     const lacking: string[] = [];
     const variables = brokerEnvVariables(selected);
     const addedVariables = new Set<string>();
+    let localText: string | undefined;
     if (envFile !== undefined) {
       for (const [file, example] of [
         [envFile, false],
@@ -6168,6 +6175,7 @@ async function addOne(
           lacking.push(file);
           continue;
         }
+        if (file === envFile) localText = text;
         let appended = text;
         for (const row of variables) {
           const next = withEnvVariable(appended, [row], example ? '' : (row.develop ?? ''));
@@ -6181,6 +6189,8 @@ async function addOne(
         updated.push(file);
       }
     }
+    if (envFile !== undefined && localText !== undefined && lacksEnvValue(localText, variable))
+      deps.log(lacksValueNotice(variable, envFile));
     deps.log(`Connection: ${variable} (local default ${localDefault}).`);
     for (const entry of selected.connection.emulator ?? [])
       deps.log(
@@ -6288,6 +6298,8 @@ async function addOne(
     for (const variable of MAIL_ENV[backendArm] ?? []) {
       const env = await planVariable(edits, variable, variable.develop ?? '');
       if (!env.ok) return EXIT_ERROR;
+      if (env.envFile !== undefined && variable.develop === '' && env.lacksValue)
+        deps.log(lacksValueNotice(variable.name, env.envFile));
       if (env.envFile === undefined) unwritten.push(variable.name);
     }
     if (backendArm === 'smtp') {
@@ -6398,6 +6410,8 @@ async function addOne(
       localDefault,
     );
     if (!env.ok) return EXIT_ERROR;
+    if (env.envFile !== undefined && env.lacksValue)
+      deps.log(lacksValueNotice(variable, env.envFile));
     if (env.envFile === undefined) unwritten.push(variable);
     if (
       !(await planComposeService(
@@ -6459,6 +6473,8 @@ async function addOne(
         config.localUrl,
       );
       if (!env.ok) return EXIT_ERROR;
+      if (env.envFile !== undefined && env.lacksValue)
+        deps.log(lacksValueNotice('DATABASE_URL', env.envFile));
       if (env.envFile === undefined)
         deps.log(
           `Set DATABASE_URL (local default ${config.localUrl}) in the environment that runs db:generate/db:migrate.`,

@@ -271,12 +271,13 @@ These are schema migrations. Data migrations come from `setu g migration` and li
     so a shell variable does not replace them.
 - The generated line ends in `# gitleaks:allow`. Another secret scanner needs its own rule for the
   file.
-- A secret's env file already in `.gitignore` gets a `git rm --cached` hint. A custom env path is
-  appended to an existing `.dockerignore`. When a `.gitignore` in a folder on that path brings the
-  file back (`!app.env`), the secret is not written: the run names that `.gitignore` and the
-  variable to set. If the file already holds a usable secret, the run names the `.gitignore`, keeps
-  that value and carries on, but adds no other secret to the file: `--signed-values` then needs a
-  usable `SIGNING_SECRET` already there.
+- A secret's env file that existed before the run gets a `git rm --cached` hint, whether
+  `.gitignore` already listed it or not. A custom env path is appended to an existing
+  `.dockerignore`. When a `.gitignore` in a folder on that path brings the file back (`!app.env`),
+  the secret is not written: the run names that `.gitignore` and the variable to set. If the file
+  already holds a usable secret, the run names the `.gitignore`, keeps that value and carries on,
+  but adds no other secret to the file: `--signed-values` then needs a usable `SIGNING_SECRET`
+  already there.
 - A `setu.config.ts` that takes longer than 5 seconds to parse refuses every `setu add` (exit 1,
   nothing written), with `--dry-run` too. Several packages are all checked before the first is
   written; if a parse times out only after that, the run lists the ones already added.
