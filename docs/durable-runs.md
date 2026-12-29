@@ -231,8 +231,8 @@ Await `sweep()` or pass its promise to the Cron Trigger's execution context. It 
 batch and purges retention first, then waits for the work it recovered to finish or park, keeping
 that invocation's lifetime attached to its recovered runs. A sweep started while another is still
 running on the same instance returns at once with zero counts. Called from a request, a sweep
-finishes after the response when its promise is handed to the runtime:
-`runtime.waitUntil?.(agentRuns.sweep());`.
+finishes after the response when its promise is handed to `runtime.waitUntil`. Where that is absent,
+as on Node, Deno and Bun by default, await the sweep.
 
 A run that fails is logged at `warn` (`Agent run failed.`) with its definition name, the error's
 original class name and any HTTP status hint, never its message, inputs or ids. A failed model call

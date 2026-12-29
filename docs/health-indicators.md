@@ -18,9 +18,9 @@ at a time.
 <!-- version:history -->
 
 The health plugin projects every indicator to `{ status, data }` and aggregates: `/ready` is `200`
-only when **every** indicator is `up`; `/health` is `503` only when any is `down` (`degraded` is
-`200`). The gRPC bridge maps the aggregate to `grpc.health.v1.Health/Check` — since 0.1.0-alpha.9,
-`degraded` maps to `NOT_SERVING`, agreeing with `/ready`.
+only when **every** indicator included in readiness is `up`; `/health` is `503` only when any is
+`down` (`degraded` is `200`). The gRPC bridge maps the aggregate to `grpc.health.v1.Health/Check` —
+since 0.1.0-alpha.9, `degraded` maps to `NOT_SERVING`, agreeing with `/ready`.
 
 | Classification          | Meaning                                                                                                                                                                                                                                            |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

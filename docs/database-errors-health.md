@@ -562,8 +562,7 @@ A probe that **exists and did not answer** inside the 2-second bound is evidence
 reports `degraded` — never `up`, which is the claim that let a stopped database keep taking traffic
 (the indicator used to read the lifecycle `isReady()`, which only says `connect()` once succeeded).
 An adapter that ships **no probe** is the opposite case: a probe that was never written is evidence
-of nothing, so the payload omits `reachable` and the status is today's: a probe that was never
-written says nothing about the backend.
+of nothing, so the payload omits `reachable` and the status stays `up`.
 
 <!-- version:history -->
 

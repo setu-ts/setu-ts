@@ -335,6 +335,9 @@ export function registerLegacy(router: IRouterApi): void {
 }
 ```
 
+On Cloudflare Workers, an app that reads `c.env` needs the bindings as the second argument:
+`legacy.fetch(new Request(url, init), env)`, with `import { env } from 'cloudflare:workers'`.
+
 Call `registerLegacy(app.router)` before `app.start()`. Setu-TS middleware runs first, and the
 server's body limit applies. Turn CORS on in only one place, Hono or `HttpSecurityPlugin`: with
 both, browsers refuse the response. Test it with `app.fetch()`, because `app.inject()` cannot read a

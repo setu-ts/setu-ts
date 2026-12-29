@@ -24,8 +24,9 @@ cutting a release renames that heading to the version and is a rename, not a rec
 **Who:** Apps with a queue or scheduler cron job whose step is larger than its field, such as `*/90`
 in minutes.
 
-Such a step never meant "every 90 minutes": the job ran every hour. Write `0 * * * *` to keep that.
-For another interval in the scheduler, use `every`.
+Such a step matched only the field's first value: `*/90 * * * *` ran every hour, and `0 */90 * * *`
+once a day. Write that value to keep it: `0`, or `1` for the day of the month and the month. For
+another interval in the scheduler, use `every`.
 
 ### Rename `timezone` to `timeZone` in job options
 

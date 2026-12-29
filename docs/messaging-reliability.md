@@ -1077,8 +1077,9 @@ skipped. A parse rejection parks at once — redelivery cannot fix it.
 The count is a lower bound (two concurrent failures can record one increment), so parking comes one
 attempt late, never early. On every external broker (Pub/Sub: with a `deadLetterTopic`)
 `consumerRetry` (default 5 attempts) also applies, and whichever budget runs out first wins: set
-`maxAttempts` at or below `consumerRetry.maxAttempts`, or set `consumerRetry: false` (Redis Streams
-has no `false`), or the broker dead-letters the delivery before it is ever parked.
+`maxAttempts` below `consumerRetry.maxAttempts`, to leave room for an uncounted failure, or set
+`consumerRetry: false` (Redis Streams has no `false`), or the broker dead-letters the delivery
+before it is ever parked.
 
 On Service Bus the subscription's platform `maxDeliveryCount` still applies even with
 `consumerRetry: false`: set it above the inbox `maxAttempts`. With `consumerRetry` on, each
