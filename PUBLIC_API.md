@@ -4074,10 +4074,11 @@ and the SQLite/D1 unique anchors.
 **Unavailable versus unknown outcome.** Connection limits (`53300`, `P2037`, kind
 `TooManyConnections`, `ER_CON_COUNT_ERROR`, `ER_TOO_MANY_USER_CONNECTIONS`) map to 503. Only
 pg-pool's exact acquire-timeout message, mysql2's `POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT` pool refusals
-and the per-tenant pool's bounded `acquireTimeoutMs` wait select `pool-saturated`; mariadb `45028`
-remains `unreachable`. `P1001`, `P2028`, kind `DatabaseNotReachable`, server/closed-connection
-refusals and MongoDB's `MongoPoolClearedError` remain 503; `PoolClearedOnNetworkError`, which
-interrupts a running call, maps to 504.
+and the per-tenant pool's bounded `acquireTimeoutMs` wait for a slot select `pool-saturated`. On
+Cloudflare Workers, a wait of `acquireTimeoutMs` for a database that another request is opening
+selects `unreachable`; mariadb `45028` remains `unreachable`. `P1001`, `P2028`, kind
+`DatabaseNotReachable`, server/closed-connection refusals and MongoDB's `MongoPoolClearedError`
+remain 503; `PoolClearedOnNetworkError`, which interrupts a running call, maps to 504.
 
 `TimeoutError` maps to 504, unless its own code and `syscall` name a failed connect. Structured
 database signals are checked before a generic name: an outer bare TimeoutError over `40001` stays a

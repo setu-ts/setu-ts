@@ -792,7 +792,8 @@ All notable changes to this project are documented here. The format follows
   `maxConcurrent`; a freed slot goes straight to the next waiting call.
 - **resilience-plugin, database-plugin** (PR pending) — On Cloudflare Workers, a call waiting for a
   bulkhead slot, and a request waiting for a tenant database that is being opened, wait for it as on
-  other runtimes instead of ending with an error.
+  other runtimes instead of ending with an error. The wait for a database lasts at most
+  `acquireTimeoutMs`, then the request gets a 503.
 - **service-discovery-plugin** (PR pending) — On Cloudflare Workers, a request no longer waits for
   another request's lookup, and an older answer does not replace a newer one.
 - **cloudflare-plugin** (PR pending) — On Workers, each request opens its own reply inbox until one

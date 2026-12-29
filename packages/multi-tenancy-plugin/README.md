@@ -292,6 +292,9 @@ tenant without a service arrives at the bound:
 - The wait for a slot lasts at most `acquireTimeoutMs` (default 30 000; an integer from 1 to
   2147483647). Past it the request gets `DatabaseUnavailableError` with `reason: 'pool-saturated'`,
   a 503 naming `maxOpen` and `acquireTimeoutMs`, never the tenant id.
+- On Cloudflare Workers, `acquireTimeoutMs` also limits the wait for a database that another request
+  is opening. Past it the request gets `DatabaseUnavailableError` with `reason: 'unreachable'`,
+  a 503.
 - A close that has run for a second no longer counts as a slot about to come free: the pool closes
   another idle service instead. So one stuck `onClose` costs one slot.
 - After a close has hung, the pool closes one service at a time for new tenants until a close

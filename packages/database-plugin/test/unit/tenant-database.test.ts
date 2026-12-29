@@ -2854,6 +2854,7 @@ describe('tenant database arm — the request-bound hand-over', () => {
     );
     // The operation is inside the lease: the slot is not free yet.
     expect(adapter.entered).toEqual(['findAll']);
+    await settle();
     expect(settled).toBe(false);
 
     gate.resolve();
@@ -2930,6 +2931,7 @@ describe('tenant database arm — the request-bound hand-over', () => {
       },
     );
     expect(first.disconnectAttempts).toBe(1);
+    await settle();
     expect(settled).toBe(false);
     closing.resolve();
     await settle();
@@ -3042,6 +3044,7 @@ describe('tenant database arm — the request-bound hand-over', () => {
           settled = true;
         },
       );
+      await settle();
       expect(settled).toBe(false);
       build.resolve();
       const lease = await acquire;
@@ -3094,15 +3097,18 @@ describe('tenant database arm — the request-bound hand-over', () => {
 });
 
 describe('tenant database pool — a request that waits for another request', () => {
-  /** A pool of one slot whose connects wait for the test, and the timers it holds. */
+  /** A pool of one slot whose connects wait for the test, and the timers it timers. */
   function pool(platform: RuntimePlatform) {
-    const pending = new Map<unknown, number>();
+    const pending = new Set<unknown>();
     const base = fakeRuntime();
     const runtime = Object.assign(base, {
       platform: () => platform,
       setTimeout: (callback: () => void, ms: number): TimerHandle => {
-        const handle = setTimeout(callback, ms) as unknown as TimerHandle;
-        pending.set(handle, ms);
+        const handle = setTimeout(() => {
+          pending.delete(handle);
+          callback();
+        }, ms) as unknown as TimerHandle;
+        pending.add(handle);
         return handle;
       },
       clearTimeout: (handle: TimerHandle): void => {
@@ -3111,12 +3117,14 @@ describe('tenant database pool — a request that waits for another request', ()
       },
     });
     const connect = Promise.withResolvers<void>();
+    /** Lets the database of tenant `b` open. */
+    const late = Promise.withResolvers<void>();
     const databases = new TenantDatabases({
-      databases: () => {
+      databases: (tenantId) => {
         const adapter = new RecordingDatabaseAdapter();
         const open = adapter.connect.bind(adapter);
         adapter.connect = async () => {
-          await connect.promise;
+          await (tenantId === 'b' ? late : connect).promise;
           await open();
         };
         return { type: 'custom', adapter };
@@ -3129,56 +3137,104 @@ describe('tenant database pool — a request that waits for another request', ()
       hooks: undefined,
       onClose: undefined,
     });
-    /** The timers that only keep a request open: far longer than any deadline. */
-    const holds = (): number => [...pending.values()].filter((ms) => ms > 1_000_000).length;
-    return { databases, connect, holds };
+    /** The timers that still wait: a wait for a slot has one, and so has a held request. */
+    const timers = (): number => pending.size;
+    return { databases, connect, late, timers };
   }
 
   it.each([
     ['cloudflare-workers', 1],
     ['node', 0],
   ] as const)('on %s the second request gets the database and held %i timer', async (on, count) => {
-    const { databases, connect, holds } = pool(on);
+    const { databases, connect, timers } = pool(on);
     const first = databases.acquire('a');
-    expect(holds()).toBe(0);
+    expect(timers()).toBe(0);
     const second = databases.acquire('a');
-    expect(holds()).toBe(count);
+    expect(timers()).toBe(count);
     connect.resolve();
     expect((await second).service).toBe((await first).service);
-    expect(holds()).toBe(0);
+    expect(timers()).toBe(0);
     await databases.close();
   });
 
   it('ends the hold when the build fails', async () => {
-    const { databases, connect, holds } = pool('cloudflare-workers');
+    const { databases, connect, timers } = pool('cloudflare-workers');
     const both = Promise.allSettled([databases.acquire('a'), databases.acquire('a')]);
-    expect(holds()).toBe(1);
+    expect(timers()).toBe(1);
     connect.reject(new Error('no such database'));
     expect((await both).map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
-    expect(holds()).toBe(0);
+    expect(timers()).toBe(0);
     await databases.close();
   });
 
   it('ends the hold when the wait for a slot runs out', async () => {
-    const { databases, connect, holds } = pool('cloudflare-workers');
+    const { databases, connect, timers } = pool('cloudflare-workers');
     const first = databases.acquire('a');
     const other = databases.acquire('b');
-    expect(holds()).toBe(1);
-    await expect(other).rejects.toThrow('acquireTimeoutMs');
-    expect(holds()).toBe(0);
+    expect(timers()).toBe(2);
+    // The database of `b` never got a slot, so this one is the full pool.
+    await expect(other).rejects.toMatchObject({ reason: 'pool-saturated' });
+    expect(timers()).toBe(0);
     connect.resolve();
     (await first).release();
     await databases.close();
   });
 
+  it('ends the wait with a 503 when the database does not open in time', async () => {
+    const { databases, connect, timers } = pool('cloudflare-workers');
+    // Nobody reads the first outcome: its request is gone.
+    void databases.acquire('a').catch(() => undefined);
+    const waiting = databases.acquire('a');
+    const error: unknown = await waiting.catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(DatabaseUnavailableError);
+    expect(error).toMatchObject({ reason: 'unreachable' });
+    expect((error as Error).message).toContain('acquireTimeoutMs (30 ms)');
+    expect((error as Error).message).not.toContain('maxOpen');
+    expect(httpStatusHintOf(error)).toMatchObject({
+      status: 503,
+      detail: 'The database is temporarily unavailable.',
+    });
+    expect(timers()).toBe(0);
+    // Once it is open, the next request gets it.
+    connect.resolve();
+    (await databases.acquire('a')).release();
+    await databases.close();
+  });
+
+  it('does not end the request that opens the database itself', async () => {
+    const { databases, connect, late } = pool('cloudflare-workers');
+    const first = databases.acquire('a');
+    const opening = databases.acquire('b');
+    const waiting = databases.acquire('b').catch((reason: unknown) => reason);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // `a` gives its slot up, so the first request of `b` opens the database from here on.
+    connect.resolve();
+    (await first).release();
+    expect(await waiting).toMatchObject({ reason: 'unreachable' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    late.resolve();
+    (await opening).release();
+    await databases.close();
+  });
+
+  it('has no limit on node, where the opening always goes on', async () => {
+    const { databases, connect } = pool('node');
+    const first = databases.acquire('a');
+    const second = databases.acquire('a');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    connect.resolve();
+    expect((await second).service).toBe((await first).service);
+    await databases.close();
+  });
+
   it('ends the hold when the pool closes', async () => {
-    const { databases, connect, holds } = pool('cloudflare-workers');
+    const { databases, connect, timers } = pool('cloudflare-workers');
     const outcomes = Promise.allSettled([databases.acquire('a'), databases.acquire('b')]);
-    expect(holds()).toBe(1);
+    expect(timers()).toBe(2);
     const closed = databases.close();
     connect.resolve();
     await closed;
     expect((await outcomes)[1]!.status).toBe('rejected');
-    expect(holds()).toBe(0);
+    expect(timers()).toBe(0);
   });
 });

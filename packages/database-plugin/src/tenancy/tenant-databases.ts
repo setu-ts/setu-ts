@@ -84,9 +84,6 @@ const WARNING_WINDOW_MS = 60_000;
  */
 const TENANT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-/** The longest delay every runtime's `setTimeout` accepts, in milliseconds. */
-const MAX_TIMER_MS = 2_147_483_647;
-
 /** What an `acquire` gets from a pool that has been closed. */
 const closedError = (): Error => new Error('TenantDatabases is closed');
 
@@ -108,7 +105,8 @@ export interface TenantDatabasesOptions {
    * Most an `acquire` waits at capacity, in ms; an integer from
    * 1 to 2147483647. It bounds the wait for a slot, not the build that
    * follows. Past it the acquire refuses with `DatabaseUnavailableError`
-   * (`reason: 'pool-saturated'`).
+   * (`reason: 'pool-saturated'`). On Cloudflare Workers it also bounds the
+   * wait for another request's build (`reason: 'unreachable'`).
    */
   readonly acquireTimeoutMs: number;
   /**
@@ -240,7 +238,9 @@ export class TenantDatabases {
    *   `404` hint — the same status the registry answers `Unknown Tenant`
    *   with by default
    * @throws {DatabaseUnavailableError} When no slot came free within
-   *   `acquireTimeoutMs` (`reason: 'pool-saturated'`)
+   *   `acquireTimeoutMs` (`reason: 'pool-saturated'`), or on Cloudflare
+   *   Workers when another request did not open the database within it
+   *   (`reason: 'unreachable'`)
    * @throws {Error} When the pool is closed, or when the build failed (the
    *   build error propagates unchanged, and the failed build is removed so
    *   the next call retries)
@@ -271,10 +271,11 @@ export class TenantDatabases {
     };
     const group = this.#join(tenantId, waiter);
     // A request that waits for a build of another request has nothing of its own left to run, and
-    // Cloudflare Workers would end it. One pending timer, which does nothing, keeps it open.
+    // Cloudflare Workers would end it. One pending timer keeps it open and ends the wait: the other
+    // request, and with it the build, may be gone.
     const holding =
       group.owner !== waiter && this.#runtime.platform() === 'cloudflare-workers'
-        ? this.#runtime.setTimeout(() => {}, MAX_TIMER_MS)
+        ? this.#runtime.setTimeout(() => this.#endBuildWait(group, waiter), this.#acquireTimeoutMs)
         : undefined;
     try {
       return await this.#wait(group, waiter);
@@ -396,6 +397,17 @@ export class TenantDatabases {
     this.#waiting.set(tenantId, group);
     this.#serve();
     return group;
+  }
+
+  /** Ends one waiter's wait for another request's build; the wait for a slot has its own deadline. */
+  #endBuildWait(group: TenantGroup, waiter: Waiter): void {
+    if (group.build === undefined || group.owner === waiter) return;
+    group.waiters.delete(waiter);
+    waiter.result.reject(
+      new DatabaseUnavailableError(
+        `The tenant database that another request is opening did not open within acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms).`,
+      ),
+    );
   }
 
   /** Bounds one waiter's wait for a slot by `acquireTimeoutMs`. */

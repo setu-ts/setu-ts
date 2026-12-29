@@ -1077,6 +1077,10 @@ export interface DatabaseTenantDataStoreOptions {
    * service is leased and nothing is closing or building, the build
    * proceeds past `maxOpen` — the documented overshoot; while a close or a
    * build is in flight, the acquire waits for it instead.
+   *
+   * On Cloudflare Workers it also bounds the wait for a database that another
+   * request is opening. Past it the acquire refuses with
+   * `DatabaseUnavailableError` (`reason: 'unreachable'`, a 503).
    */
   readonly acquireTimeoutMs?: number;
   /**
