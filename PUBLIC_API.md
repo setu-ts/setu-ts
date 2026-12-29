@@ -4075,10 +4075,11 @@ and the SQLite/D1 unique anchors.
 `TooManyConnections`, `ER_CON_COUNT_ERROR`, `ER_TOO_MANY_USER_CONNECTIONS`) map to 503. Only
 pg-pool's exact acquire-timeout message, mysql2's `POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT` pool refusals
 and the per-tenant pool's bounded `acquireTimeoutMs` wait for a slot select `pool-saturated`. On
-Cloudflare Workers, a wait of `acquireTimeoutMs` for a database that another request is opening
-selects `unreachable`; mariadb `45028` remains `unreachable`. `P1001`, `P2028`, kind
-`DatabaseNotReachable`, server/closed-connection refusals and MongoDB's `MongoPoolClearedError`
-remain 503; `PoolClearedOnNetworkError`, which interrupts a running call, maps to 504.
+Cloudflare Workers, a wait of `acquireTimeoutMs` for a database that another request is opening, a
+wait for a slot included, selects `unreachable`; mariadb `45028` remains `unreachable`. `P1001`,
+`P2028`, kind `DatabaseNotReachable`, server/closed-connection refusals and MongoDB's
+`MongoPoolClearedError` remain 503; `PoolClearedOnNetworkError`, which interrupts a running call,
+maps to 504.
 
 `TimeoutError` maps to 504, unless its own code and `syscall` name a failed connect. Structured
 database signals are checked before a generic name: an outer bare TimeoutError over `40001` stays a
@@ -13057,24 +13058,26 @@ A JWT claim that is a non-empty string names the tenant as given; a safe whole n
   factory and pooled under `maxOpen` (default 16, least-recently-used, idle only evicted, and only
   once open for `minOpenMs`, default 100; building, open and still-closing services all count, and
   at capacity an `acquire` waits in line for a slot up to `acquireTimeoutMs` — default 30 000 — then
-  refuses `DatabaseUnavailableError` `reason: 'pool-saturated'`, a 503 through `errorHandler`; when
-  every open service is leased and nothing is closing or building, it builds past `maxOpen` instead
-  of waiting), with `onClose(tenantId, options)` run after each service closes — or after a build
-  that failed once `databases(tenantId)` returned — so the application ends the pool it built there.
-  The database arm refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with
-  the exported `TenantIdRefusedError` — answered `404 Not Found`, the same status the registry
-  answers `Unknown Tenant` with by default — naming the grammar and never echoing the id, before
-  `databases(tenantId)` runs. Each tenant's service emits data changes when the registry's
-  `CAPABILITIES.DATA_CHANGES` source is the database package's own hooks, inside a transaction on
-  the tenant's service; a foreign or absent source leaves the services built without hooks, emitting
-  nothing. A strategy the bridge cannot serve in its current configuration still throws
-  `TenantStoreStrategyUnsupportedError` at startup, one unit of work bound to a tenant's schema
-  refuses a second with `TenantSchemaConflictError`, and a unit of work never joins the database
-  arm. The column arm's column is the strategy's (`new ColumnPerTenant('org_id')` names another),
-  and key lookups go through the repository's own `findById`, so a primary key not named `id` is
-  addressed as its adapter is configured. A `register()` warning fires when a non-`'column'`
-  strategy is selected with no `dataStore` injected, and the `JwtResolver` arm of `resolver` warns
-  that tenant identity comes from an UNVERIFIED claim.
+  refuses `DatabaseUnavailableError` `reason: 'pool-saturated'`, a 503 through `errorHandler`; on
+  Cloudflare Workers the same limit ends the wait for a database another request is opening, with
+  `reason: 'unreachable'`; when every open service is leased and nothing is closing or building, it
+  builds past `maxOpen` instead of waiting), with `onClose(tenantId, options)` run after each
+  service closes — or after a build that failed once `databases(tenantId)` returned — so the
+  application ends the pool it built there. The database arm refuses a tenant id that is not a
+  string matching `^[A-Za-z0-9_-]{1,128}$` with the exported `TenantIdRefusedError` — answered
+  `404 Not Found`, the same status the registry answers `Unknown Tenant` with by default — naming
+  the grammar and never echoing the id, before `databases(tenantId)` runs. Each tenant's service
+  emits data changes when the registry's `CAPABILITIES.DATA_CHANGES` source is the database
+  package's own hooks, inside a transaction on the tenant's service; a foreign or absent source
+  leaves the services built without hooks, emitting nothing. A strategy the bridge cannot serve in
+  its current configuration still throws `TenantStoreStrategyUnsupportedError` at startup, one unit
+  of work bound to a tenant's schema refuses a second with `TenantSchemaConflictError`, and a unit
+  of work never joins the database arm. The column arm's column is the strategy's
+  (`new ColumnPerTenant('org_id')` names another), and key lookups go through the repository's own
+  `findById`, so a primary key not named `id` is addressed as its adapter is configured. A
+  `register()` warning fires when a non-`'column'` strategy is selected with no `dataStore`
+  injected, and the `JwtResolver` arm of `resolver` warns that tenant identity comes from an
+  UNVERIFIED claim.
 - **Auto-added at priority 40.** Runs after observability (metrics 20 / telemetry 30), before auth
   (300). Exported for manual re-ordering.
 

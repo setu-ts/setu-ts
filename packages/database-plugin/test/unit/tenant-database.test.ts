@@ -3097,7 +3097,7 @@ describe('tenant database arm — the request-bound hand-over', () => {
 });
 
 describe('tenant database pool — a request that waits for another request', () => {
-  /** A pool of one slot whose connects wait for the test, and the timers it timers. */
+  /** A pool of one slot whose connects wait for the test, and the timers it still has. */
   function pool(platform: RuntimePlatform) {
     const pending = new Set<unknown>();
     const base = fakeRuntime();
@@ -3167,7 +3167,7 @@ describe('tenant database pool — a request that waits for another request', ()
     await databases.close();
   });
 
-  it('ends the hold when the wait for a slot runs out', async () => {
+  it('refuses as a full pool when the wait for a slot runs out', async () => {
     const { databases, connect, timers } = pool('cloudflare-workers');
     const first = databases.acquire('a');
     const other = databases.acquire('b');
@@ -3199,6 +3199,36 @@ describe('tenant database pool — a request that waits for another request', ()
     connect.resolve();
     (await databases.acquire('a')).release();
     await databases.close();
+  });
+
+  it('counts the wait for a slot in the same limit', async () => {
+    vi.useFakeTimers();
+    try {
+      const { databases, connect, late } = pool('cloudflare-workers');
+      const first = databases.acquire('a');
+      const opening = databases.acquire('b');
+      let refused: unknown;
+      void databases.acquire('b').catch((reason: unknown) => {
+        refused = reason;
+      });
+      await vi.advanceTimersByTimeAsync(20);
+      connect.resolve();
+      (await first).release();
+      await vi.advanceTimersByTimeAsync(9);
+      expect(refused).toBeUndefined();
+      // 30 ms of waiting, although `b` has been opening for only 10 ms.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(refused).toMatchObject({
+        reason: 'unreachable',
+        message:
+          'This request waited acquireTimeoutMs (30 ms) for a tenant database that another request is opening, including any wait for a slot.',
+      });
+      late.resolve();
+      (await opening).release();
+      await databases.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not end the request that opens the database itself', async () => {

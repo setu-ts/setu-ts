@@ -1079,7 +1079,7 @@ export interface DatabaseTenantDataStoreOptions {
    * build is in flight, the acquire waits for it instead.
    *
    * On Cloudflare Workers it also bounds the wait for a database that another
-   * request is opening. Past it the acquire refuses with
+   * request is opening; a wait for a slot counts too. Past it the acquire refuses with
    * `DatabaseUnavailableError` (`reason: 'unreachable'`, a 503).
    */
   readonly acquireTimeoutMs?: number;

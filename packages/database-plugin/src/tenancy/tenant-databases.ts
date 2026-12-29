@@ -106,7 +106,8 @@ export interface TenantDatabasesOptions {
    * 1 to 2147483647. It bounds the wait for a slot, not the build that
    * follows. Past it the acquire refuses with `DatabaseUnavailableError`
    * (`reason: 'pool-saturated'`). On Cloudflare Workers it also bounds the
-   * wait for another request's build (`reason: 'unreachable'`).
+   * wait for another request's build, a wait for a slot included
+   * (`reason: 'unreachable'`).
    */
   readonly acquireTimeoutMs: number;
   /**
@@ -239,7 +240,7 @@ export class TenantDatabases {
    *   with by default
    * @throws {DatabaseUnavailableError} When no slot came free within
    *   `acquireTimeoutMs` (`reason: 'pool-saturated'`), or on Cloudflare
-   *   Workers when another request did not open the database within it
+   *   Workers when another request was still opening the database at its end
    *   (`reason: 'unreachable'`)
    * @throws {Error} When the pool is closed, or when the build failed (the
    *   build error propagates unchanged, and the failed build is removed so
@@ -405,7 +406,7 @@ export class TenantDatabases {
     group.waiters.delete(waiter);
     waiter.result.reject(
       new DatabaseUnavailableError(
-        `The tenant database that another request is opening did not open within acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms).`,
+        `This request waited acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms) for a tenant database that another request is opening, including any wait for a slot.`,
       ),
     );
   }
