@@ -766,6 +766,10 @@ describe('a publish JetStream does not store', () => {
     ['oversize stream message', natsErrors.maxMessageSize],
     ['sixth entry', () => wrap(natsErrors.noResponders(), 4)],
     [
+      'status 503 of an error that is no server answer',
+      () => Object.assign(new Error('other'), { status: 503 }),
+    ],
+    [
       'repeated cause',
       () => {
         const error = new Error('repeated cause');
