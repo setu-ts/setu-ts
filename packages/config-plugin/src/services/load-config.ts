@@ -20,6 +20,7 @@ import {
   storeConfigProvenance,
 } from '../diagnostics/provenance.ts';
 import type { ConfigPluginOptions } from '../options.ts';
+import { storeConfigSectionFallback } from '../sections/config-section.ts';
 import { validateConfigSections } from '../sections/validate-sections.ts';
 import { ConfigService } from './config-service.ts';
 import type { EnvLoaderOptions } from './env-loader.ts';
@@ -132,6 +133,11 @@ export async function loadConfig(
     : raw;
 
   const config = new ConfigService(data);
+  if (validationSchema !== undefined) {
+    // Sections may still read loaded text a schema dropped, while
+    // `config.get()` keeps answering only the schema's output.
+    storeConfigSectionFallback(config, raw, data);
+  }
   if (policy !== null) {
     // Provenance is derived once, from the structures this pass already
     // produced — never from a second pass over values.

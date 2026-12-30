@@ -6,6 +6,7 @@
 
 import type { IConfig } from '@setu-ts/common';
 
+import { formatValidationIssueDetail } from '../validators/config-validator.ts';
 import {
   createConfigSectionCacheEntry,
   replaceConfigSectionCache,
@@ -31,7 +32,7 @@ export function validateConfigSections(
       const selected = selectConfigSectionValues(config, section);
       const value = section.schema.parse(selected);
       entries.set(section, createConfigSectionCacheEntry(section, value));
-    } catch {
+    } catch (error) {
       // Section schema diagnostics can contain configuration values. Never
       // attach their message or cause to an error that crosses startup.
       // An injected snapshot can be reused, so a failed revalidation must not
@@ -40,7 +41,13 @@ export function validateConfigSections(
         config,
         new Map<ConfigSection<unknown>, IConfigSectionCacheEntry<unknown>>(),
       );
-      throw new Error(`Configuration section "${section.prefix}" validation failed.`);
+      const detail = formatValidationIssueDetail(error, section.prefix);
+      // eslint-disable-next-line preserve-caught-error -- section errors may carry values; never attach a cause
+      throw new Error(
+        detail === undefined
+          ? `Configuration section "${section.prefix}" validation failed.`
+          : `Configuration section "${section.prefix}" validation failed: ${detail}.`,
+      );
     }
   }
 
