@@ -16,7 +16,7 @@ All notable changes to this project are documented here. The format follows
   constructor requires
   ([upgrade step](docs/upgrading.md#correct-the-classes-listed-in-decoratorplugin)).
 - **BREAKING — decorator-plugin** (PR pending) — A method that returns a web `Response`, bytes, a
-  `Blob` or a `ReadableStream` answers 500; the value was sent as JSON
+  `Blob` or a `ReadableStream` answers 500 instead of sending it as JSON; use `ctx.response`
   ([upgrade step](docs/upgrading.md#answer-bytes-and-streams-through-ctxresponse)).
 - **BREAKING — common, decorator-plugin** (PR pending) — `ctx.query` and `Query()` values are typed
   `string | undefined`, and `@Params` refuses a parameter that does not accept every value of its
