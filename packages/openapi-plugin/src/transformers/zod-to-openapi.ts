@@ -751,7 +751,6 @@ export type SchemaIo = 'input' | 'output';
  *
  * @param value - The already-detached tree to freeze
  * @returns The same tree, frozen
- * @since 0.14.1
  */
 function deepFreeze(value: unknown): unknown {
   if (Array.isArray(value)) {

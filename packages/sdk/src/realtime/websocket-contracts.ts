@@ -76,8 +76,15 @@ export interface RealtimeRequestOptions {
 
 /** Configuration for {@linkcode createRealtimeClient}. */
 export interface RealtimeClientOptions<TIncoming = unknown> {
-  /** Absolute WebSocket endpoint URL. */
-  readonly url: string;
+  /**
+   * Absolute WebSocket endpoint URL, or a function called before every
+   * connection whose answer is checked the same way at each one. A throw, a
+   * rejection or an unacceptable answer fails that connection: it is reported
+   * through `onError` and reconnected as usual, and no socket is opened if
+   * the client was closed while the answer was pending. A string keeps the
+   * first socket synchronous.
+   */
+  readonly url: string | (() => string | Promise<string>);
   /** Room name re-applied to the URL on every connection. */
   readonly room?: string;
   /** Query-string key for {@linkcode RealtimeClientOptions.room}. Defaults to `'room'`. */

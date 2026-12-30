@@ -5,6 +5,7 @@ import { checks, endpoint, reconnectOptions, requestChecks } from '../http/clien
 import { RealtimeDisconnectedError } from '../errors.ts';
 import { createDefaultClientTiming } from '../http/timing.ts';
 import type { IClientTiming } from '../http/contracts.ts';
+import { jitteredReconnectDelay } from './reconnect-jitter.ts';
 import { RealtimeRequests } from './realtime-requests.ts';
 import { STABLE_CONNECTION_MS } from './websocket-contracts.ts';
 import type {
@@ -21,6 +22,14 @@ const OPEN = 1;
 const DEFAULT_HEARTBEAT_PAYLOAD = 'ping';
 const DEFAULT_RECONNECT_DELAY_MS = 1_000;
 const DEFAULT_MAX_RECONNECT_DELAY_MS = 30_000;
+
+/**
+ * The close codes a server refuses the connection with — a policy violation
+ * (1008) and expired credentials (4401). Either stops the client for good
+ * instead of reconnecting.
+ */
+const REFUSED_CLOSE_CODE_POLICY = 1008;
+const REFUSED_CLOSE_CODE_CREDENTIALS = 4401;
 
 /** Creates and immediately connects a portable WebSocket realtime client. */
 export function createRealtimeClient<TIncoming = unknown, TOutgoing = unknown>(
@@ -58,7 +67,10 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
   constructor(options: RealtimeClientOptions<TIncoming>, timing: IClientTiming) {
     options = checks.required.object('options', options);
     this.#options = {
-      url: endpoint('url', options.url, ['ws:', 'wss:']).url.href,
+      url:
+        typeof options.url === 'function'
+          ? options.url.bind(options)
+          : endpoint('url', options.url, ['ws:', 'wss:']).url.href,
       reconnect: reconnectOptions(options.reconnect),
       parse: checks.func('parse', options.parse)?.bind(options),
       onError: checks.func('onError', options.onError)?.bind(options),
@@ -147,9 +159,45 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
   #connect(): void {
     if (this.#closed) return;
     this.#setState('connecting');
+    const url = this.#options.url;
+    if (typeof url === 'function') {
+      // The address is resolved per connection; a throw, a rejection or an
+      // unacceptable answer is a failed connection like a factory failure.
+      void this.#connectTo(url);
+      return;
+    }
+    this.#openSocket(this.#urlOf(url));
+  }
+
+  /** Resolves one connection's address from the caller's function, then opens. */
+  async #connectTo(resolve: () => string | Promise<string>): Promise<void> {
+    let address: string;
+    try {
+      address = await resolve();
+    } catch (error: unknown) {
+      if (this.#closed) return;
+      this.#reportFrameError(error);
+      void this.#scheduleReconnect();
+      return;
+    }
+    // The caller may have closed the client while the address was pending;
+    // no socket is opened then.
+    if (this.#closed) return;
+    let url: URL;
+    try {
+      url = endpoint('url', address, ['ws:', 'wss:']).url;
+    } catch (error: unknown) {
+      this.#reportFrameError(error);
+      void this.#scheduleReconnect();
+      return;
+    }
+    this.#openSocket(this.#urlOf(url.href));
+  }
+
+  #openSocket(url: string): void {
     let socket: IWebSocketTransport;
     try {
-      socket = this.#factory(this.#url());
+      socket = this.#factory(url);
     } catch (error: unknown) {
       this.#reportFrameError(error);
       void this.#scheduleReconnect();
@@ -169,8 +217,16 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     };
     this.#listenForMessages(socket);
     socket.onerror = () => this.#reportFrameError(new Error('Realtime WebSocket error.'));
-    socket.onclose = () => {
+    socket.onclose = (event: CloseEvent) => {
       if (!this.#isCurrentSocket(socket)) return;
+      const code = closeCodeOf(event);
+      if (code === REFUSED_CLOSE_CODE_POLICY || code === REFUSED_CLOSE_CODE_CREDENTIALS) {
+        // A refusal repeats identically, so the client stops for good instead
+        // of reconnecting.
+        this.#reportFrameError(new Error(`Realtime connection refused with close code ${code}.`));
+        this.close();
+        return;
+      }
       if (openedAt !== undefined && this.#timing.now() - openedAt >= STABLE_CONNECTION_MS) {
         this.#attempts = 0;
       }
@@ -360,24 +416,20 @@ class RealtimeClient<TIncoming, TOutgoing> implements IRealtimeClient<TOutgoing>
     }
     this.#attempts++;
     const baseDelay = this.#options.reconnect?.delayMs ?? DEFAULT_RECONNECT_DELAY_MS;
-    const delay =
-      baseDelay === 0
-        ? 0
-        : Math.min(
-            baseDelay * 2 ** (this.#attempts - 1),
-            this.#options.reconnect?.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS,
-          );
+    const maxDelay = this.#options.reconnect?.maxDelayMs ?? DEFAULT_MAX_RECONNECT_DELAY_MS;
+    const delay = baseDelay === 0 ? 0 : Math.min(baseDelay * 2 ** (this.#attempts - 1), maxDelay);
     this.#setState('connecting');
     try {
-      await this.#timing.sleep(delay, this.#controller.signal);
+      await this.#timing.sleep(jitteredReconnectDelay(delay), this.#controller.signal);
     } catch {
       return;
     }
     this.#connect();
   }
 
-  #url(): string {
-    const url = new URL(this.#options.url);
+  /** Applies the room to one connection's checked address. */
+  #urlOf(address: string): string {
+    const url = new URL(address);
     if (this.#options.room !== undefined) {
       url.searchParams.set(this.#options.roomParameter ?? 'room', this.#options.room);
     }
@@ -400,4 +452,18 @@ function defaultWebSocket(url: string): IWebSocketTransport {
 
 function canReconnect(attempts: number, options: RealtimeReconnectOptions | undefined): boolean {
   return options?.maxAttempts === undefined || attempts < options.maxAttempts;
+}
+
+/**
+ * Reads a close frame's code. A close event without a readable code — absent,
+ * not a number, or a getter that throws — reads as `undefined` and reconnects
+ * like any other code.
+ */
+function closeCodeOf(event: CloseEvent): number | undefined {
+  try {
+    const { code } = event as { code?: unknown };
+    return typeof code === 'number' ? code : undefined;
+  } catch {
+    return undefined;
+  }
 }

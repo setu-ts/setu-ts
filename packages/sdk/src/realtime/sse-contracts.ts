@@ -45,8 +45,13 @@ export interface RawSseEvent {
 export interface SseClientOptions<TEvents extends SseEventMap = SseEventMap> {
   /** Absolute SSE endpoint URL. A browser page may also use an address relative to the page. */
   readonly url: string;
-  /** Headers cloned into every initial and reconnect request. */
-  readonly headers?: HeadersInit;
+  /**
+   * Headers cloned into every initial and reconnect request, or a function
+   * called before every request — the first included — whose answer is read
+   * the same way. A throw, a rejection or an unreadable answer fails that
+   * connection: it is reported through `onError` and reconnected as usual.
+   */
+  readonly headers?: HeadersInit | (() => HeadersInit | Promise<HeadersInit>);
   /** Injectable streaming transport. Defaults to global `fetch`. */
   readonly fetch?: (input: RequestInfo, init?: RequestInit) => Promise<Response>;
   /** Injectable clock and sleep seam. Defaults to `createDefaultClientTiming()`. */
