@@ -32,6 +32,26 @@ describe('the API version in a generated client', () => {
     expect(source).not.toContain('ListArgs');
   });
 
+  it('is sent when an enum beside a $ref leaves one version', () => {
+    const source = generateOpenApiClient({
+      openapi: '3.1.0',
+      components: { schemas: { Version: { type: 'string', enum: ['1', '2'] } } },
+      paths: {
+        '/items': {
+          get: {
+            operationId: 'list',
+            responses: {},
+            parameters: [
+              version({ schema: { $ref: '#/components/schemas/Version', enum: ['2'] } }),
+            ],
+          },
+        },
+      },
+    });
+    expect(source).toContain("headers: { 'X-API-Version': '2' },");
+    expect(source).not.toContain('ListArgs');
+  });
+
   it('is sent beside the header arguments', () => {
     const source = sourceOf({
       parameters: [version(), { name: 'x-trace', in: 'header', schema: { type: 'string' } }],

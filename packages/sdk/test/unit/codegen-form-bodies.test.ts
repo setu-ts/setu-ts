@@ -329,6 +329,17 @@ describe('codegen form bodies', () => {
       expected: '(globalThis.Blob | null)[]',
     },
     {
+      name: 'a tuple of binary strings',
+      field: 'files',
+      schema: {
+        type: 'array',
+        prefixItems: [{ type: 'string', format: 'binary' }],
+        minItems: 1,
+        items: false,
+      },
+      expected: '[globalThis.Blob]',
+    },
+    {
       name: 'a nullable binary string',
       field: 'file',
       schema: { type: ['string', 'null'], format: 'binary' },
@@ -375,6 +386,15 @@ describe('codegen form bodies', () => {
     {
       name: 'a nullable array of objects',
       schema: { type: ['array', 'null'], items: { type: 'object' } },
+    },
+    {
+      name: 'a tuple holding an object',
+      schema: {
+        type: 'array',
+        prefixItems: [{ type: 'string' }, { type: 'object' }],
+        minItems: 2,
+        items: false,
+      },
     },
   ])('refuses $name as an unencoded multipart field', ({ schema }) => {
     const generate = () =>

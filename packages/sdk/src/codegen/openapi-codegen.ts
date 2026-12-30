@@ -791,8 +791,11 @@ function splitParams(
           continue;
         }
       }
+      // An `enum` written beside a `$ref` narrows the referenced schema.
       const values =
-        p['x-setu-api-version'] === true ? resolveComponentRef(p.schema, schemas)?.enum : undefined;
+        p['x-setu-api-version'] === true
+          ? (p.schema?.enum ?? resolveComponentRef(p.schema, schemas)?.enum)
+          : undefined;
       if (values?.length === 1 && typeof values[0] === 'string') {
         fixedHeaders.push([p.name, values[0]]);
         continue;
@@ -927,24 +930,24 @@ function getBodySchema(
     for (const [field, raw] of Object.entries(resolved.properties ?? {})) {
       const value = resolveComponentRef(raw, schemas);
       const valueType = multipartType(value);
-      const items =
-        valueType === 'array' && typeof value?.items === 'object'
-          ? resolveComponentRef(value.items, schemas)
-          : undefined;
+      // What the array can hold: its tuple positions and its `items`.
+      const elements =
+        valueType === 'array'
+          ? [...(value?.prefixItems ?? []), value?.items].map((element) =>
+              typeof element === 'object' ? resolveComponentRef(element, schemas) : undefined,
+            )
+          : [];
       const contentType = selectJsonPartType(multipart.encoding?.[field]?.contentType);
-      if (contentType !== undefined && !isBinaryString(value) && !isBinaryString(items)) {
+      if (contentType !== undefined && !isBinaryString(value) && !elements.some(isBinaryString)) {
         jsonParts.set(field, contentType);
         continue;
       }
       // Without a JSON wrapper these shapes can never reach the wire.
       // Composed, enum and untyped fields can still hold a flat value.
-      const itemType = multipartType(items);
       if (
         valueType === 'object' ||
         valueType === 'null' ||
-        itemType === 'object' ||
-        itemType === 'array' ||
-        itemType === 'null'
+        elements.some((element) => ['object', 'array', 'null'].includes(multipartType(element)!))
       ) {
         throw new OpenApiCodegenError(
           `multipart/form-data request body field '${sanitizeFieldForMessage(field)}' is not a flat form value: the generated method could not send it`,
