@@ -37,6 +37,13 @@ describe.each(LISTENERS)('closing while an answer is being sent on $name', (list
     return server;
   }
 
+  /** Counts the characters of the `/big` body; chunk framing holds none of them. */
+  const bodyBytes = (chunk: Uint8Array): number => {
+    let count = 0;
+    for (const byte of chunk) if (byte === 0x78) count++;
+    return count;
+  };
+
   /** Requests a path and stops reading after the first bytes. */
   async function open(port: number, path: string) {
     const socket = connect(port, '127.0.0.1');
@@ -48,8 +55,8 @@ describe.each(LISTENERS)('closing while an answer is being sent on $name', (list
     socket.write(`GET ${path} HTTP/1.1\r\nHost: a.test\r\n\r\n`);
     const [first] = (await once(socket, 'data')) as [Uint8Array];
     socket.pause();
-    state.bytes = first.length;
-    socket.on('data', (chunk) => (state.bytes += chunk.length));
+    state.bytes = bodyBytes(first.subarray(Buffer.from(first).indexOf('\r\n\r\n') + 4));
+    socket.on('data', (chunk) => (state.bytes += bodyBytes(chunk)));
     socket.pause();
     return state;
   }
@@ -71,7 +78,7 @@ describe.each(LISTENERS)('closing while an answer is being sent on $name', (list
     await wait(2_000);
     reader.socket.resume();
     await reader.closed;
-    expect(reader.bytes).toBeGreaterThan(BIG_BYTES);
+    expect(reader.bytes).toBe(BIG_BYTES);
     const ms = await stopped();
     expect(ms).toBeGreaterThan(1_500);
     expect(ms).toBeLessThan(5_000);

@@ -1349,6 +1349,7 @@ it.each(['an error status', 'a failing onEvent'])(
   'closes the previous stream before it reconnects after %s',
   async (cause) => {
     let open = 0;
+    let openAtReconnect: number | undefined;
     let calls = 0;
     const second = Promise.withResolvers<void>();
     const client = createSseClient({
@@ -1358,6 +1359,7 @@ it.each(['an error status', 'a failing onEvent'])(
       fetch: () => {
         calls++;
         if (calls === 2) {
+          openAtReconnect = open;
           second.resolve();
           return Promise.resolve(streamResponse(''));
         }
@@ -1378,7 +1380,7 @@ it.each(['an error status', 'a failing onEvent'])(
       },
     });
     await second.promise;
-    expect(open).toBe(0);
+    expect(openAtReconnect).toBe(0);
     client.close();
   },
 );

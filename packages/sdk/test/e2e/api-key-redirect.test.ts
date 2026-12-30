@@ -143,24 +143,27 @@ describe('key-protected redirects over real sockets', () => {
   });
 
   it('runs one deadline across the redirect hops of an attempt', async () => {
-    // Each hop answers in time on its own (40 ms against a 50 ms deadline), so
+    // Each hop answers in time on its own (300 ms against a 500 ms deadline), so
     // a per-hop deadline would succeed; the attempt as a whole runs past it.
+    const seen: string[] = [];
     const origin = createServer((req, res) => {
-      if (urlOf(req) === '/redirect') slowReply(res, 40, 307, { Location: '/target' });
-      else if (urlOf(req) === '/target') slowReply(res, 40, 204, {});
+      seen.push(urlOf(req));
+      if (urlOf(req) === '/redirect') slowReply(res, 300, 307, { Location: '/target' });
+      else if (urlOf(req) === '/target') slowReply(res, 300, 204, {});
       else reply(res, 404, {});
     });
     const originPort = await listen(origin);
     try {
       const client = createClient({
         baseUrl: `http://127.0.0.1:${originPort}`,
-        timeoutMs: 50,
+        timeoutMs: 500,
         requestInterceptors: [createApiKeyAuthInterceptor('secret')],
       });
       await expect(client.request({ method: 'GET', path: 'redirect' })).rejects.toMatchObject({
         name: 'TimeoutError',
-        message: 'No answer within 50 ms.',
+        message: 'No answer within 500 ms.',
       });
+      expect(seen).toEqual(['/redirect', '/target']);
     } finally {
       await stop(origin);
     }

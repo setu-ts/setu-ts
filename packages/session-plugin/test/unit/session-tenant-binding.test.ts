@@ -495,6 +495,9 @@ describe('tenant binding — only sessions holding application data are tied', (
         return Promise.resolve();
       });
       expect(ending.response.statusCode).toBe(200);
+      const expired = ending.response.setCookies()[0];
+      expect(cookiePair(expired)).toBe(`${cookie.split('=')[0]}=`);
+      expect(expired).toContain('Max-Age=0');
 
       const newVisit = makeContext();
       withTenant(newVisit.ctx, 'globex');

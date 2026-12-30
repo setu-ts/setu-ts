@@ -65,7 +65,8 @@ export function createFakeRequest(opts: FakeRequestOptions = {}): IRequest {
       return Promise.resolve((opts.body ?? {}) as T);
     },
     text(): Promise<string> {
-      if (opts.bodyError || opts.emptyBody) {
+      if (opts.emptyBody) return Promise.resolve('');
+      if (opts.bodyError) {
         throw new SyntaxError('Unexpected end of JSON input');
       }
       if (typeof opts.body === 'string') {

@@ -19,6 +19,7 @@ import { createClient } from '../../src/sdk.ts';
 const TIMER_MAX = 2_147_483_647;
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -446,7 +447,8 @@ describe('runWithRetry', () => {
   });
 
   it('waits until an HTTP-date Retry-After by the system clock without a Date header', async () => {
-    const retryAfter = new Date(Date.now() + 2_000).toUTCString();
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_800_000_000_000 });
+    const retryAfter = new Date(1_800_000_002_000).toUTCString();
     const { timing, sleepCalls } = createTiming();
     let attempts = 0;
     const fn = () => {
@@ -460,9 +462,7 @@ describe('runWithRetry', () => {
       'GET',
       timing,
     );
-    // The wait runs from the local clock, which only moves forward.
-    expect(sleepCalls[0].ms).toBeGreaterThan(1_000);
-    expect(sleepCalls[0].ms).toBeLessThanOrEqual(2_000);
+    expect(sleepCalls[0].ms).toBe(2_000);
   });
 
   it('clamps a past HTTP-date Retry-After to zero, with and without a Date header', async () => {
@@ -503,7 +503,8 @@ describe('runWithRetry', () => {
   });
 
   it('falls back to the system clock when the Date header is not a readable date', async () => {
-    const retryAfter = new Date(Date.now() + 2_000).toUTCString();
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_800_000_000_000 });
+    const retryAfter = new Date(1_800_000_002_000).toUTCString();
     const { timing, sleepCalls } = createTiming();
     let attempts = 0;
     const fn = () => {
@@ -519,8 +520,7 @@ describe('runWithRetry', () => {
       'GET',
       timing,
     );
-    expect(sleepCalls[0].ms).toBeGreaterThan(1_000);
-    expect(sleepCalls[0].ms).toBeLessThanOrEqual(2_000);
+    expect(sleepCalls[0].ms).toBe(2_000);
   });
 
   it.each([
