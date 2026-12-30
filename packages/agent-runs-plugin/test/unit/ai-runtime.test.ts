@@ -24,7 +24,8 @@ describe('guarded AI loader', () => {
     ).toBe(true);
     expect(ai.isModelMessage({ role: 'user' })).toBe(false);
     expect(ai.isModelMessage({ id: 'm', role: 'user', parts: [] })).toBe(false);
-    expect(ai.isModelMessage({ role: 'system', content: 's' })).toBe(false);
+    // A system message is one for the SDK; `inputMessages` refuses it before.
+    expect(ai.isModelMessage({ role: 'system', content: 's' })).toBe(true);
     expect(ai.isModelMessage(null)).toBe(false);
   });
   it('names the missing peer and loading package and keeps cause', async () => {

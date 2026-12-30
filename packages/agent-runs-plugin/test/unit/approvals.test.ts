@@ -449,7 +449,7 @@ describe('tool needsApproval', () => {
       expect((await h.store.get(runId))?.status).toBe('waiting');
       expect(captured?.input).toEqual({});
       expect(captured?.toolCallId).toBe('c');
-      expect(captured?.messages).toEqual(reply.messages);
+      expect(captured?.messages).toEqual([...MESSAGES, ...reply.messages]);
       expect(captured?.context).toEqual({ key: 'built' });
       expect(contextCall?.toolCallId).toBe('c');
       expect(contextCall?.toolName).toBe('act');

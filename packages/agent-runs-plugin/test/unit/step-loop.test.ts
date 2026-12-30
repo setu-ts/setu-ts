@@ -216,7 +216,7 @@ describe('step loop', () => {
       expect(ai.model.mock.calls[0]?.[0].tools.act?.execute).toBeUndefined();
       expect((await h.store.get(id))?.status).toBe('completed');
       const view = await h.service.get(h.ctx(), id);
-      expect(view.messages).toHaveLength(2);
+      expect(view.messages).toHaveLength(3);
     } finally {
       await h.close();
     }

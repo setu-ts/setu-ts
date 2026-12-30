@@ -264,13 +264,13 @@ describe('retry access and state', () => {
       h.advance(2 * retentionMs);
       const now = h.runtime.now();
       await h.store.create(
-        row({ id: 'old', status: 'failed', updatedAt: now - retentionMs - maxClockSkewMs - 1 }),
+        row({ id: 'old', status: 'failed', updatedAt: now - retentionMs + maxClockSkewMs - 1 }),
       );
       await expect(h.service.retry(h.ctx(), 'old')).rejects.toMatchObject({
         name: 'AgentRunStateError',
       });
       await h.store.create(
-        row({ id: 'young', status: 'failed', updatedAt: now - retentionMs - maxClockSkewMs }),
+        row({ id: 'young', status: 'failed', updatedAt: now - retentionMs + maxClockSkewMs }),
       );
       await h.service.retry(h.ctx(), 'young');
       await h.settle();
