@@ -398,9 +398,9 @@ ctx.lifecycle.onError((error, ctx) => {
 Shutdown lifecycle hooks. The kernel owns the guard, drain, and socket close. The actual shutdown
 order is: **stopping hooks while requests are still accepted → new requests refused with `503` and
 in-flight requests draining, up to `drainTimeoutMs` → the server close starts (new connections
-refused at once) → shutdown hooks (LIFO) and close hooks (registration order), while the close is in
-progress → `stop()` waits for the server to finish closing**. A rejecting stopping hook is reported
-only after the remaining shutdown phases finish. Refused requests carry the reserved
+refused at once) → shutdown hooks (LIFO) and close hooks (LIFO), while the close is in progress →
+`stop()` waits for the server to finish closing**. A rejecting stopping hook is reported only after
+the remaining shutdown phases finish. Refused requests carry the reserved
 `x-setu-unprocessed: shutdown` marker, independent of the error responder's status, before any
 request lifecycle hook, middleware or handler ran. An application setting that header makes the same
 not-processed claim and a client that honours the marker may send that request again.

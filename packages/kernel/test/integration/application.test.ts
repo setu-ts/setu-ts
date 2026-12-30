@@ -1790,11 +1790,6 @@ describe('Application review fixes', () => {
   });
 
   it('runs EVERY close hook even when an earlier one rejects', async () => {
-    // A close hook releases one plugin's resources. Aborting the loop at the
-    // first failure meant one plugin that could not disconnect kept every
-    // later plugin from releasing anything — the M50 `onStopping` defect in a
-    // second place. Reverting `runClose` to `await fn()` in a bare loop fails
-    // this: only 'a' runs.
     const ran: string[] = [];
     const app = createApplication({
       plugins: [
@@ -1805,7 +1800,6 @@ describe('Application review fixes', () => {
           register(ctx) {
             ctx.lifecycle.onClose(() => {
               ran.push('a');
-              throw new Error('a failed to disconnect');
             });
           },
         },
@@ -1815,6 +1809,7 @@ describe('Application review fixes', () => {
           register(ctx) {
             ctx.lifecycle.onClose(() => {
               ran.push('b');
+              throw new Error('b failed to disconnect');
             });
           },
         },
@@ -1824,8 +1819,8 @@ describe('Application review fixes', () => {
 
     // The caller still learns about it, and a lone failure is rethrown as
     // itself so an existing `instanceof` check still matches.
-    await expect(app.stop()).rejects.toThrow('a failed to disconnect');
-    expect(ran).toEqual(['a', 'b']);
+    await expect(app.stop()).rejects.toThrow('b failed to disconnect');
+    expect(ran).toEqual(['b', 'a']);
   });
 
   it('aggregates when more than one close hook rejects', async () => {

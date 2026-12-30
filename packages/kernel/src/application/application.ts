@@ -776,8 +776,7 @@ class Application implements IKernelApplication {
       try {
         await this.#lifecycle.runClose();
       } catch {
-        // Best effort. A broken cleanup must not hide the startup failure, and
-        // later hooks cannot be reached once `runClose()` rejects.
+        // Report the startup failure after all close hooks have run.
       }
       this.#unsubscribeFatalErrors();
       this.#started = false;

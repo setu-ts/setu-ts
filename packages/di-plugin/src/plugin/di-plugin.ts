@@ -126,7 +126,9 @@ export function DiPlugin(options?: DiPluginOptions): IPlugin {
           }
         });
       });
-      ctx.lifecycle.onClose(() => container.dispose());
+      const dispose = (): void | Promise<void> => container.dispose();
+      ctx.lifecycle.onClose(dispose);
+      ctx.lifecycle.onInit(() => ctx.lifecycle.onClose(dispose));
     },
   };
 }

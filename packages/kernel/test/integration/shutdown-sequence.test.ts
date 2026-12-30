@@ -74,8 +74,8 @@ describe('application shutdown sequence', () => {
       'shutdown-last',
       'shutdown-middle',
       'shutdown-first',
-      'close-first',
       'close-second',
+      'close-first',
     ]);
   });
 

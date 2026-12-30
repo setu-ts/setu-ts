@@ -224,7 +224,7 @@ export class LifecycleManager implements ILifecycleApi {
    * @throws {AggregateError} When more than one hook rejected
    */
   async runStopping(): Promise<void> {
-    await this.#runHooks('stopping', this.#stopping, true);
+    await this.#runHooks('stopping', this.#stopping);
   }
 
   /**
@@ -234,37 +234,27 @@ export class LifecycleManager implements ILifecycleApi {
    * @throws {AggregateError} When more than one hook rejected
    */
   async runShutdown(): Promise<void> {
-    await this.#runHooks('shutdown', this.#shutdown, true);
+    await this.#runHooks('shutdown', this.#shutdown);
   }
 
   /**
-   * Runs every close hook in registration order (after shutdown completes).
-   *
-   * EVERY hook runs, even when an earlier one rejects: a close hook releases
-   * one plugin's resources, and letting the first failure abort the loop meant
-   * one plugin that could not disconnect kept every later plugin from
-   * releasing anything — the M50 `onStopping` defect in a second place. The
-   * caller still learns about the failures, from an `AggregateError` raised
-   * once the whole list has run; a single failure is rethrown as itself, so an
-   * existing `instanceof` check on the hook's own error still matches.
+   * Runs every close hook in reverse registration order (LIFO).
+   * Reports failures after all hooks run, preserving a single failure as itself.
    *
    * @throws {AggregateError} When more than one hook rejected
    */
   async runClose(): Promise<void> {
-    await this.#runHooks('close', this.#close, false);
+    await this.#runHooks('close', this.#close);
   }
 
   /** Runs every hook in its phase order and reports all failures after the phase drains. */
   async #runHooks(
     phase: 'stopping' | 'shutdown' | 'close',
     hooks: readonly VoidHook[],
-    reverse: boolean,
   ): Promise<void> {
     const errors: unknown[] = [];
-    // Every phase runs the hooks registered when it starts (newest first when
-    // reversed): a hook registered during the phase is not run, so a hook that
-    // registers another cannot make the loop repeat or never end.
-    const order = reverse ? [...hooks].reverse() : [...hooks];
+    // Snapshot the hooks so registrations during the phase cannot extend it.
+    const order = [...hooks].reverse();
     for (let ordinal = 0; ordinal < order.length; ordinal++) {
       try {
         await this.#runObserved(phase, ordinal + 1, order[ordinal]!);

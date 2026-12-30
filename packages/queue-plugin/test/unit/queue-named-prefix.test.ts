@@ -31,6 +31,8 @@ function pluginContext(): {
     },
     health: { register: (): void => {} },
     lifecycle: {
+      onBootstrap: (): void => {},
+      onInit: (): void => {},
       onClose: (fn: () => void | Promise<void>): void => {
         close.push(fn);
       },

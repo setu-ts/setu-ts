@@ -328,8 +328,7 @@ describe('MessagingPlugin outbox wiring', () => {
     const app = buildApp({
       outbox: { store: store.entry, relay: { intervalMs: 20 } },
       messaging: { broker: 'custom', instance: broker },
-      // Registered BEFORE MessagingPlugin, so its close hook runs before the
-      // broker's — the position DatabasePlugin's disconnect takes.
+      // The recorder closes after the broker because it registered first.
       before: [closeRecorder('earlier-close', order)],
     });
     await app.start();
@@ -349,7 +348,7 @@ describe('MessagingPlugin outbox wiring', () => {
     expect(order).toEqual([]);
     release();
     await stopping;
-    expect(order).toEqual(['publish-settled', 'markSent', 'earlier-close', 'disconnect']);
+    expect(order).toEqual(['publish-settled', 'markSent', 'disconnect', 'earlier-close']);
     // The relay job is gone, and dispatch after stop does nothing.
     await expect(scheduler.getNextRun('outbox-relay')).rejects.toThrow();
     await expect(scheduler.getNextRun('outbox-purge')).rejects.toThrow();

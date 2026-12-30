@@ -292,7 +292,7 @@ describe('LifecycleManager — hooks registered during a phase', () => {
 
     await manager.runClose();
 
-    expect(ran).toEqual(['register-extra', 'second']);
+    expect(ran).toEqual(['second', 'register-extra']);
   });
 });
 
@@ -330,9 +330,9 @@ describe('LifecycleManager — observed ordinals', () => {
       'shutdown-c',
       'shutdown-b',
       'shutdown-a',
-      'close-a',
-      'close-b',
       'close-c',
+      'close-b',
+      'close-a',
     ]);
     expect(seen).toEqual([
       'stopping:1',

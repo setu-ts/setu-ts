@@ -9,13 +9,7 @@
  * @module
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  IInboxStore,
-  IMessageBroker,
-  IPlugin,
-  IPluginContext,
-  IServiceRegistry,
-} from '@setu-ts/common';
+import type { IInboxStore, IMessageBroker, IPlugin, IServiceRegistry } from '@setu-ts/common';
 import { CAPABILITIES, INBOX_RECORD_KIND } from '@setu-ts/common';
 import {
   createDatabaseInboxStore,
@@ -33,11 +27,13 @@ import { createMockPlugin } from '@setu-ts/testing';
 import {
   InboxPurgeUnscheduledError,
   InboxStoreVerifyTimeoutError,
+  InMemoryBroker,
   MessagingPlugin,
   onIntegrationEvent,
 } from '../../src/index.ts';
 import type { IInbox, InboxOptions, MessagingPluginOptions } from '../../src/index.ts';
 import type { SubscriptionEntry } from '../../src/index.ts';
+import { InboxService } from '../../src/inbox/inbox-service.ts';
 import { envelope, type Hired, hired } from '../fixtures/inbox.ts';
 
 /** Polls a predicate until true or the deadline, without a fixed sleep. */
@@ -376,33 +372,72 @@ describe('inbox through a real kernel app', () => {
     await waitFor(() => calls.length === 1, 'delivery');
   });
 
-  it('a delivery made during stop() still runs, because the inbox closes after the broker', async () => {
+  it('commits an inbox delivery while the broker disconnects', async () => {
     const calls: string[] = [];
-    const holder: { app?: IKernelApplication } = {};
-    // Registered BEFORE the messaging plugin, so its `onShutdown` runs AFTER
-    // messaging's (shutdown hooks run in reverse) — the window an inbox closed
-    // in `onShutdown` would refuse.
-    const publisher: IPlugin = {
-      name: 'shutdown-publisher',
-      version: '0.0.0',
-      register(ctx: IPluginContext) {
-        ctx.lifecycle.onShutdown(async () => {
-          await publish(holder.app!, 'e-stop');
-          await waitFor(() => calls.length === 1, 'delivery during shutdown');
-        });
-      },
-    };
     const app = buildApp({
       subscriptions: [
         onIntegrationEvent(hired, writingHandler(calls), { inbox: { consumer: 'payroll' } }),
       ],
-      before: [publisher],
     });
-    holder.app = app;
     await app.start();
-    await app.stop();
-    expect(calls).toEqual(['p-1']);
+    const disconnect = InMemoryBroker.prototype.disconnect;
+    const close = vi
+      .spyOn(InMemoryBroker.prototype, 'disconnect')
+      .mockImplementationOnce(async function (this: InMemoryBroker) {
+        try {
+          await publish(app, 'e-stop');
+          await vi.waitFor(async () => {
+            expect(await people(app)).toEqual([{ id: 'p-1' }]);
+          });
+        } finally {
+          await disconnect.call(this);
+        }
+      });
+    try {
+      await app.stop();
+      expect(calls).toEqual(['p-1']);
+    } finally {
+      close.mockRestore();
+    }
   });
+
+  it.each([false, true])(
+    'closes the inbox after disconnect rejects (inbox also rejects: %s)',
+    async (both) => {
+      const app = buildApp({});
+      await app.start();
+      const brokerError = new Error('broker close failed');
+      const inboxError = new Error('inbox close failed');
+      const disconnect = InMemoryBroker.prototype.disconnect;
+      const closeBroker = vi
+        .spyOn(InMemoryBroker.prototype, 'disconnect')
+        .mockImplementationOnce(async function (this: InMemoryBroker) {
+          await disconnect.call(this);
+          throw brokerError;
+        });
+      const close = InboxService.prototype.close;
+      const closeInbox = vi.spyOn(InboxService.prototype, 'close').mockImplementationOnce(function (
+        this: InboxService,
+      ) {
+        close.call(this);
+        if (both) throw inboxError;
+      });
+      try {
+        const stopped = app.stop();
+        if (both) {
+          await expect(stopped).rejects.toThrow(AggregateError);
+          await expect(stopped).rejects.toMatchObject({ errors: [brokerError, inboxError] });
+        } else {
+          await expect(stopped).rejects.toBe(brokerError);
+        }
+        expect(closeInbox).toHaveBeenCalledOnce();
+        expect(closeBroker).toHaveBeenCalledBefore(closeInbox);
+      } finally {
+        closeBroker.mockRestore();
+        closeInbox.mockRestore();
+      }
+    },
+  );
 });
 
 /** Every method of a store, bound, so a spread copy still works. */

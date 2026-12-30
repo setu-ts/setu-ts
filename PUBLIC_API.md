@@ -10406,10 +10406,9 @@ value out of range, `NaN` or a fraction throws a `RangeError` naming the option,
 - **Shutdown.** A scheduled sweep ends after its current row once the application begins to stop.
   The relay then drains in an `onShutdown` hook, which the kernel runs before ANY close hook — the
   broker's and the database's included: the outbox becomes closing (`dispatch()` is a no-op and a
-  failure writes no attempt), both jobs are removed, and the in-flight sweep is awaited. An
-  `onClose` hook repeats the same drain idempotently, because a failed `start()` runs close hooks
-  only; it is registered ahead of the broker's own close hook, so the drain precedes the disconnect
-  on that path too.
+  failure writes no attempt), both jobs are removed, and the in-flight sweep is awaited. A failed or
+  cancelled start runs close hooks. Messaging drains the relay before disconnecting the broker on
+  that path too.
 - **Health.** `down` with `ready: false` before the store is verified and once closing; `down` with
   `reachable: false` when `stats()` does not answer (cached 5 s, bounded 2 s); `up` with
   `data.reasons` from a fixed vocabulary — cluster-wide, from the store: `oldest-pending-age` (past
@@ -10544,8 +10543,7 @@ the store's.
   (`down` before verification and after close, `up` with `data.reasons: ['parked-rows']`,
   `up`/`reachable: 'unknown'` when the count does not answer within 2 s), verifies the store at
   `onInit` before any inbox subscription is resolved, schedules `inbox-purge[.<name>]`, and closes
-  in an `onClose` hook registered after the broker's, so a delivery in flight during `stop()` is not
-  refused.
+  after the broker disconnects, so deliveries can finish while the broker is disconnecting.
 - **Backends.** Memory, Prisma, Drizzle, D1, a MongoDB replica set and DynamoDB; Cosmos and Bigtable
   are refused. The DDL is in the messaging plugin README.
 
@@ -17316,9 +17314,8 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
 }
 // stop() runs onStopping hooks, refuses new requests and drains in-flight
 // requests (up to drainTimeoutMs), starts the server close (Node sends HTTP/2
-// GOAWAY), runs onShutdown hooks (LIFO) and onClose hooks (registration
-// order) while the close is in progress, and then waits for the server to
-// finish closing.
+// GOAWAY), runs onShutdown and onClose hooks (both LIFO) while the close is
+// in progress, and then waits for the server to finish closing.
 ```
 
 ### Composition Over Configuration
@@ -18146,17 +18143,17 @@ Contract notes:
   while the application is still serving normally. It exists for "tell the outside world to stop
   routing here" work, most obviously deregistering from service discovery; doing that in
   `onShutdown` leaves callers routed at a closed port for up to one health-check interval.
-  `onStopping` and `onShutdown` hooks run in reverse registration order (last registered first);
-  every other phase runs in registration order. A hook registered while the stopping, shutdown or
-  close phase runs is not run in it, so a hook that registers another cannot make a phase repeat or
-  never end. In the stopping, shutdown and close phases every hook runs even when an earlier one
-  rejects — the failures are reported when `stop()` settles, one failure as itself and several as an
-  `AggregateError`. Hooks are awaited, so a slow hook delays shutdown. A rejecting hook surfaces
-  from `stop()`, but only after the drain, the socket close, and the `onShutdown`/`onClose` phases
-  have run: a failing hook must not be able to prevent the application from stopping. A failing
-  socket close is observed at the same `stop()` settlement point, reported alongside the phase
-  failures the same way. With no hook registered the phase is skipped and `stop()` behaves exactly
-  as before.
+  `onStopping`, `onShutdown` and `onClose` hooks run in reverse registration order (last registered
+  first). Every other phase runs in registration order. A hook registered while the stopping,
+  shutdown or close phase runs is not run in it, so a hook that registers another cannot make a
+  phase repeat or never end. In the stopping, shutdown and close phases every hook runs even when an
+  earlier one rejects — the failures are reported when `stop()` settles, one failure as itself and
+  several as an `AggregateError`. Hooks are awaited, so a slow hook delays shutdown. A rejecting
+  hook surfaces from `stop()`, but only after the drain, the socket close, and the
+  `onShutdown`/`onClose` phases have run: a failing hook must not be able to prevent the application
+  from stopping. A failing socket close is observed at the same `stop()` settlement point, reported
+  alongside the phase failures the same way. With no hook registered the phase is skipped and
+  `stop()` behaves exactly as before.
 - Schema positions (`RouteSchema`, `IValidationService`, `IOpenApiApi`) are typed `unknown` so
   `common` carries no validator dependency; the validation plugin narrows them (Zod by default).
 - `RouteSchema.operationId?: string` and `RouteSchema.description?: string` (since 0.10.0) declare

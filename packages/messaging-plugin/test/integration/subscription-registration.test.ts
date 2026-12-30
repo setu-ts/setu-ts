@@ -80,6 +80,7 @@ function createHarness(): Harness {
       register: (_name: string, _check: () => Promise<HealthCheckResult>): void => {},
     },
     lifecycle: {
+      onBootstrap: (): void => {},
       onClose: (_hook: () => void | Promise<void>): void => {},
       onStopping: (): void => {},
       onShutdown: (): void => {},
@@ -212,9 +213,9 @@ describe('MessagingCommonOptions arms are inherited by every MessagingPluginOpti
 });
 
 describe('MessagingPlugin({ subscriptions }) registration arms', () => {
-  it('registers an instance entry at register() timing, with no onInit hook', async () => {
+  it('registers an instance entry at register() timing, before any onInit hook runs', async () => {
     const received: unknown[] = [];
-    const { harness, broker } = await boot({
+    const { broker } = await boot({
       broker: 'memory',
       subscriptions: [
         {
@@ -226,8 +227,7 @@ describe('MessagingPlugin({ subscriptions }) registration arms', () => {
       ],
     });
 
-    // Instance timing: no init hook was registered at all.
-    expect(harness.initHooks).toHaveLength(0);
+    // Instance timing: no init hook has run.
 
     // A message published after start() reaches the arm-registered handler.
     await broker.publish('orders', { orderId: 1 });

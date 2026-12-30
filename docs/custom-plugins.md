@@ -452,8 +452,9 @@ export function MyPlugin(): IPlugin {
 
 ## Testing Custom Plugins
 
-The examples use [Vitest](https://vitest.dev). Elsewhere only the import line changes: `bun:test` on
-Bun, or `describe` and `it` from `@std/testing/bdd` and `expect` from `@std/expect` on Deno.
+The examples use [Vitest](https://vitest.dev). In a project that runs on Bun or Deno, only the
+import line changes: `bun:test`, or `@std/testing/bdd` for `describe` and `it` and `@std/expect` for
+`expect`.
 
 ### Unit Tests
 

@@ -619,29 +619,27 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         broker = asBrokerAdapter(opts.instance, warn, ctx.runtime);
       }
 
-      // M107 §3.8: the outbox drain is registered BEFORE the broker's close
-      // hook. On a normal stop it runs in `onShutdown`, which the kernel runs
-      // before ANY close hook; on a failed start only close hooks run, and
-      // close hooks run in registration order — so registering here, ahead of
-      // the broker's, keeps the drain ahead of the broker disconnect on that
-      // path too. Both hooks share one memoized drain.
       let outboxRuntime: OutboxRuntime | undefined;
       const outboxDrain =
         outboxOptions === undefined ? undefined : createOutboxDrain(ctx, () => outboxRuntime);
-      if (outboxDrain !== undefined) {
-        ctx.lifecycle.onShutdown(outboxDrain);
-        ctx.lifecycle.onClose(outboxDrain);
-      }
+      if (outboxDrain !== undefined) ctx.lifecycle.onShutdown(outboxDrain);
 
-      // The close hook is registered BEFORE connecting. When startup fails or is
-      // stopped, the kernel runs the close hooks it knows: a connect that fails
-      // or takes long, and a declared subscription below that rejects, must
-      // each find this one, or the open connection keeps the process alive. It
-      // reads `broker` at close time, so it reaches the decorators applied below.
+      // Register before connecting and read the composed broker and inbox at close time.
       let isClosed = false;
+      let closeInbox: (() => Promise<void>) | undefined;
       ctx.lifecycle.onClose(async () => {
         isClosed = true;
-        await broker.disconnect();
+        const errors: unknown[] = [];
+        for (const close of [outboxDrain, () => broker.disconnect(), closeInbox]) {
+          if (close === undefined) continue;
+          try {
+            await close();
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) throw new AggregateError(errors, 'Messaging close failed');
       });
       await broker.connect();
       if (isClosed) {
@@ -712,15 +710,26 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         });
       }
 
-      // M108: registered AFTER the broker's close hook, so the inbox closes
-      // only once consumption has stopped, and BEFORE the subscription hook
-      // below, so the store is verified before any inbox subscription is
-      // resolved.
       if (inboxOptions !== undefined) {
-        registerInbox(ctx, { options: inboxOptions, inboxToken, purgeJobName: inboxPurgeJobName });
+        closeInbox = registerInbox(ctx, {
+          options: inboxOptions,
+          inboxToken,
+          purgeJobName: inboxPurgeJobName,
+        });
       }
 
-      registerDrain(ctx, broker, drainTimeoutMs);
+      const waitForHandlers = registerDrain(ctx, broker, drainTimeoutMs);
+      // Drain before resource close hooks on a failed or cancelled start.
+      const registerCloseDrain = (): void =>
+        ctx.lifecycle.onClose(async () => {
+          try {
+            await waitForHandlers();
+          } finally {
+            await outboxDrain?.();
+          }
+        });
+      ctx.lifecycle.onInit(registerCloseDrain);
+      ctx.lifecycle.onBootstrap(registerCloseDrain);
 
       // Declared subscription INSTANCES register now, exactly as an
       // imperative `broker.subscribe()` call made before this arm existed
@@ -986,16 +995,13 @@ function registerOutbox(ctx: IPluginContext, registration: OutboxRegistration): 
 }
 
 /**
- * Builds the inbox at `register()` and wires its lifecycle (M108 §3.11):
- * registers the `IInbox` and the `inbox` health indicator; at `onInit`
- * resolves the store, runs its bounded `verify()` (a refusal fails
- * `start()`), activates the inbox and schedules the purge. The purge job is
- * removed in `onShutdown`; the inbox closes in an `onClose` hook registered
- * after the broker's, so a delivery still in flight while the broker
- * disconnects is not refused.
+ * Registers the inbox and its health indicator. At `onInit`, verifies the
+ * store, activates the inbox and schedules the purge. Removes the purge job
+ * during shutdown or close.
  *
  * @param ctx - The plugin context
  * @param registration - The resolved options, the token and the job name
+ * @returns The inbox cleanup to run after the broker disconnects
  */
 function registerInbox(
   ctx: IPluginContext,
@@ -1004,7 +1010,7 @@ function registerInbox(
     readonly inboxToken: string;
     readonly purgeJobName: string;
   },
-): void {
+): () => Promise<void> {
   const { options, inboxToken, purgeJobName } = registration;
   const service = new InboxService({
     runtime: ctx.runtime,
@@ -1032,10 +1038,6 @@ function registerInbox(
     }
   };
   ctx.lifecycle.onShutdown(unschedule);
-  ctx.lifecycle.onClose(async () => {
-    service.close();
-    await unschedule();
-  });
 
   ctx.lifecycle.onInit(async () => {
     // Checked first, before any store I/O: a purge that can never run is a
@@ -1062,6 +1064,14 @@ function registerInbox(
     });
     scheduler = purgeScheduler;
   });
+
+  return async () => {
+    try {
+      service.close();
+    } finally {
+      await unschedule();
+    }
+  };
 }
 
 /**
@@ -1096,8 +1106,7 @@ function resolveOutboxStores(
 }
 
 /**
- * Builds the outbox drain (M107 §3.8), shared by the `onShutdown` and
- * `onClose` hooks and memoized, so the second call awaits the first.
+ * Builds the memoized outbox drain shared by shutdown and close.
  *
  * It sets the outbox closing FIRST — synchronously, so `dispatch()` is a
  * no-op and a scheduled fire that lands meanwhile sweeps nothing — then

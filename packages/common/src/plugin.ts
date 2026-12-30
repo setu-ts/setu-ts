@@ -455,8 +455,8 @@ export interface ICliApi {
 }
 
 /**
- * Lifecycle hook registration surface. `onStopping` and `onShutdown` hooks
- * run in reverse registration order (last registered first); every other
+ * Lifecycle hook registration surface. `onStopping`, `onShutdown` and `onClose`
+ * hooks run in reverse registration order (last registered first). Every other
  * phase runs in registration order. In the stopping, shutdown and close
  * phases every hook runs even when an earlier one rejects; the failures are
  * reported when `stop()` settles, one failure as itself and several as an
@@ -543,8 +543,9 @@ export interface ILifecycleApi {
    */
   onShutdown(fn: () => void | Promise<void>): void;
   /**
-   * Runs after shutdown completes. Hooks run in registration order; a hook
-   * registered while this phase runs is not run in it. A rejecting hook does
+   * Runs after shutdown or during cleanup of a failed or cancelled start. Hooks
+   * run in reverse registration order (LIFO). A hook registered while this
+   * phase runs does not join it. A rejecting hook does
    * not stop the later ones: every hook runs, and the failures are reported
    * when `stop()` settles, one failure as itself and several as an
    * `AggregateError`.

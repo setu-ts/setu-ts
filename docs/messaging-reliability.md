@@ -751,7 +751,8 @@ does not hold up the scheduler's wait for running jobs. The rows left stay `pend
 drains in an `onShutdown` hook, before any `onClose` hook closes the broker or the database: the
 jobs are removed, `dispatch()` becomes a no-op, and the in-flight sweep finishes within its deadline
 plus, when a pause made it overrun, one `storeTimeoutMs`. A failure caused by the application
-stopping is never counted against `maxAttempts`.
+stopping is never counted against `maxAttempts`. After a failed or cancelled start, the close hooks
+drain the relay before the broker disconnects.
 
 <!-- version:history -->
 

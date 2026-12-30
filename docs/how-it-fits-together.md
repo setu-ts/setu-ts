@@ -117,7 +117,7 @@ everything the application registered.
    the Node or Bun server has still not closed 1000 ms after that, `stop()` resolves anyway and a
    warning is reported. Deno waits up to 1000 ms for its server and does not end connections.
 4. **`onShutdown`** hooks, last-registered first, while the close is in progress.
-5. **`onClose`** hooks, in registration order.
+5. **`onClose`** hooks, last-registered first.
 6. `stop()` waits for the server to finish closing.
 
 Every hook runs even when one rejects — a stopping, a shutdown or a close hook that fails does not
@@ -127,7 +127,7 @@ single `AggregateError` (`One or more stopping hooks failed.` / `One or more shu
 `AggregateError('One or more shutdown steps failed.')`.
 
 Release connections (database, broker, Redis) in `onClose`. That way a failed `start()` releases
-them too, because `onClose` also runs when startup fails part-way.
+them too. Close hooks also run when startup is cancelled.
 
 ## Where a Service Lives
 

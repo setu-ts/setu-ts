@@ -58,6 +58,7 @@ function createHarness(): Harness {
       register: (_name: string, _check: () => Promise<HealthCheckResult>): void => {},
     },
     lifecycle: {
+      onBootstrap: (): void => {},
       onClose: (_hook: () => void | Promise<void>): void => {},
       onInit: (hook: () => void | Promise<void>): void => {
         initHooks.push(hook);
@@ -139,9 +140,9 @@ function recorder(log: string[], label: string): IIngressBehavior {
 }
 
 describe('QueuePlugin({ processors }) registration arms', () => {
-  it('registers an instance entry at register() timing, with no onInit hook', async () => {
+  it('registers an instance entry at register() timing, before any onInit hook runs', async () => {
     const delivered: string[] = [];
-    const { harness, queue, runtime } = await boot({
+    const { queue, runtime } = await boot({
       processors: [
         {
           name: 'email',
@@ -153,7 +154,6 @@ describe('QueuePlugin({ processors }) registration arms', () => {
     });
 
     // Instance timing: no init hook has run, and the processor already answers.
-    expect(harness.initHooks).toHaveLength(0);
     await queue.add('email', {});
     await runtime.advanceMs(POLL_MS * 2);
     expect(delivered).toHaveLength(1);
@@ -247,7 +247,7 @@ describe('QueuePlugin({ behaviors }) registration arms', () => {
     await expect(runInitHooks(harness)).rejects.toThrow('behavior exploded');
   });
 
-  it('hands behavior instances to the chain at register() with no onInit hook', async () => {
+  it('hands behavior instances to the chain at register() before any onInit hook runs', async () => {
     const envelopes: IngressContext[] = [];
     const behavior: IIngressBehavior = {
       handle(ctx: IngressContext, next: () => Promise<void>): void | Promise<void> {
@@ -255,12 +255,10 @@ describe('QueuePlugin({ behaviors }) registration arms', () => {
         return next();
       },
     };
-    const { harness, queue, runtime } = await boot({ behaviors: [behavior] });
+    const { queue, runtime } = await boot({ behaviors: [behavior] });
     queue.process('echo', () => {});
 
-    // Instances need no resolution, so no lifecycle hook is registered at all.
-    expect(harness.initHooks).toHaveLength(0);
-
+    // Instances need no resolution, so they work before any init hook runs.
     await queue.add('echo', {});
     await runtime.advanceMs(POLL_MS * 2);
 

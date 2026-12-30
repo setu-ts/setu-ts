@@ -686,17 +686,17 @@ Plugins never communicate directly. They communicate through:
 
 Plugins register lifecycle hooks via `ctx.lifecycle`:
 
-| Hook          | Order          | When                               | Use Case                           |
-| ------------- | -------------- | ---------------------------------- | ---------------------------------- |
-| `onRegister`  | registration   | Plugin registration                | Initialize plugin state            |
-| `onInit`      | registration   | All plugins registered             | Validate cross-plugin state        |
-| `onBootstrap` | registration   | Server about to start              | Final preparation                  |
-| `onRequest`   | registration   | Every request                      | Per-request setup                  |
-| `onResponse`  | registration   | Every response                     | Per-response cleanup               |
-| `onError`     | registration   | Unhandled error                    | Error logging, alerting            |
-| `onStopping`  | reverse (LIFO) | `stop()` begins, **still serving** | Deregister from a service registry |
-| `onShutdown`  | reverse (LIFO) | Application shutting down          | Close connections, flush buffers   |
-| `onClose`     | registration   | Application closed                 | Final cleanup                      |
+| Hook          | Order          | When                                  | Use Case                           |
+| ------------- | -------------- | ------------------------------------- | ---------------------------------- |
+| `onRegister`  | registration   | Plugin registration                   | Initialize plugin state            |
+| `onInit`      | registration   | All plugins registered                | Validate cross-plugin state        |
+| `onBootstrap` | registration   | Server about to start                 | Final preparation                  |
+| `onRequest`   | registration   | Every request                         | Per-request setup                  |
+| `onResponse`  | registration   | Every response                        | Per-response cleanup               |
+| `onError`     | registration   | Unhandled error                       | Error logging, alerting            |
+| `onStopping`  | reverse (LIFO) | `stop()` begins, **still serving**    | Deregister from a service registry |
+| `onShutdown`  | reverse (LIFO) | Application shutting down             | Close connections, flush buffers   |
+| `onClose`     | reverse (LIFO) | After shutdown or an incomplete start | Final cleanup                      |
 
 `onStopping` is the only hook that runs while the application is still answering requests normally:
 it fires at the very start of `stop()`, **before** the application begins refusing new requests with

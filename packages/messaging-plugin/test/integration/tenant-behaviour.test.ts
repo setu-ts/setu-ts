@@ -139,6 +139,7 @@ function createHarness(service: IMultiTenancyService): Harness {
       register: (): void => {},
     },
     lifecycle: {
+      onBootstrap: (): void => {},
       onClose: (): void => {},
       onStopping: (): void => {},
       onShutdown: (): void => {},
