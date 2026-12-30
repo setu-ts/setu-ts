@@ -218,12 +218,14 @@ const CONSTRUCTIONS: readonly Row[] = [
       /async cancel\(\): Promise<void> \{\s*release\(\);\s*(?:\/\/[^\n]*\n\s*)*await iterator\.return\?\.\(\);/,
   },
   {
-    // One buffered read, for a file system without `readStream`.
+    // One buffered read of the whole file or of a part, for a file system
+    // without `readStream`.
     file: 'packages/storage-plugin/src/providers/local-provider.ts',
-    count: 1,
+    count: 2,
     cancelSettles: 'always',
     kind: 'push',
-    evidence: /start\(controller\) \{\s*controller\.enqueue\(data\);\s*controller\.close\(\);/,
+    evidence:
+      /controller\.enqueue\(data\);\s*controller\.close\(\);[\s\S]*controller\.enqueue\(slice\);\s*controller\.close\(\);/,
   },
   {
     // A copied part of the stored bytes.
