@@ -210,6 +210,12 @@ export const STATUS_PROBLEM_TYPES: readonly ProblemType[] = [
     'Send the body in a type the endpoint documents, with a matching Content-Type.',
   ),
   status(
+    416,
+    'Range Not Satisfiable',
+    'The part of the file asked for starts past its end.',
+    'Ask for a range that starts inside the file, or for the whole file.',
+  ),
+  status(
     422,
     'Unprocessable Entity',
     'The body was read, but its content is not acceptable.',

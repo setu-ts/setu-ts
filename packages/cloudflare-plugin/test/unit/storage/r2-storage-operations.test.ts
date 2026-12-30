@@ -402,3 +402,26 @@ describe('R2Storage.copy and move', () => {
     expect(bucket.store.get('same')?.bytes).toEqual(new Uint8Array([4, 5]));
   });
 });
+
+describe('R2 answers that leave fields out', () => {
+  const storage = (bucket: object): R2Storage => new R2Storage(bucket as IR2Bucket);
+
+  it('gives details and a listing without a time or type', async () => {
+    const sparse = storage({
+      head: () => Promise.resolve({ key: 'a', size: 1 }),
+      list: () => Promise.resolve({ objects: [{ key: 'a', size: 1 }], truncated: false }),
+    });
+    expect(await sparse.stat('a')).toEqual({ key: 'a', size: 1, metadata: {} });
+    expect(await sparse.list()).toEqual({ objects: [{ key: 'a', size: 1 }] });
+  });
+
+  it('an object removed between the two calls of a partial read is a 404', async () => {
+    const removed = storage({
+      head: () => Promise.resolve({ key: 'a', size: 3 }),
+      get: () => Promise.resolve(null),
+    });
+    await expect(removed.getRange('a', { start: 0 })).rejects.toBeInstanceOf(
+      StorageObjectNotFoundError,
+    );
+  });
+});

@@ -1,5 +1,6 @@
 /**
- * Cloud signing without a clock, and the second half of a `move` on the backends that copy and then delete: what
+ * Cloud signing without a clock, and the second half of a `move` on the
+ * backends that copy and then delete: what
  * the caller learns when the delete meets an outage, and that a call its caller
  * was told had failed deletes nothing afterwards.
  *

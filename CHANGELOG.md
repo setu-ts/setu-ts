@@ -29,7 +29,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#use-plain-ascii-in-storage-metadata)).
 - **BREAKING — notification-plugin** (PR pending) — `send()` with a channel name that is not
   configured rejects before any channel is called
-  ([upgrade step](docs/upgrading.md#name-only-configured-channels-in-a-notification)).
+  ([upgrade step](docs/upgrading.md#name-only-configured-channels-in-send)).
 - **BREAKING — storage-plugin** (PR pending) — A file field left empty is no upload:
   `getUploadedFile` returns `undefined`
   ([upgrade step](docs/upgrading.md#handle-undefined-from-getuploadedfile)).
