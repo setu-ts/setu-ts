@@ -209,6 +209,12 @@ cases<DatabaseProviderOptions['options']>(
       controls: [1, 60_000, 2_147_483_647, undefined],
       refused: [0, 1.5, 2_147_483_648],
     },
+    requestTimeoutMs: {
+      kind: 'number',
+      accept: optional,
+      controls: [0, 1.5, 5000, 2_147_483_647, undefined],
+      refused: [-1, 2_147_483_648],
+    },
   },
   (option, value) => [
     nested('database')(option, value),
@@ -511,12 +517,12 @@ describe('unknown option keys per provider', () => {
     },
     {
       name: 'database options through the plugin',
-      allowed: ['store', 'refreshIntervalMs'],
+      allowed: ['store', 'refreshIntervalMs', 'requestTimeoutMs'],
       run: (value) => register({ provider: 'database', options: { store, bogus: value } }),
     },
     {
       name: 'database options through the class',
-      allowed: ['store', 'refreshIntervalMs'],
+      allowed: ['store', 'refreshIntervalMs', 'requestTimeoutMs'],
       run: (value) =>
         new DatabaseProvider({ store, bogus: value } as never, new FakeRuntimeServices()),
     },

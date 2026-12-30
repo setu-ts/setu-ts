@@ -422,7 +422,7 @@ describe('DatabaseProvider', () => {
       expect(
         () => new DatabaseProvider({ store, bogus: 1 } as never, new FakeRuntimeServices()),
       ).toThrow(
-        `'options' has unknown key 'bogus'; allowed keys are 'store', 'refreshIntervalMs'.`,
+        `'options' has unknown key 'bogus'; allowed keys are 'store', 'refreshIntervalMs', 'requestTimeoutMs'.`,
       );
       expect(
         () => new DatabaseProvider({ store, bogus: undefined } as never, new FakeRuntimeServices()),

@@ -59,6 +59,12 @@ function statusTitle(statusCode: number): string {
  * `fallback` is set. The refusal title comes from a local table — `Error` for
  * any status without one — so the title always describes the status served.
  *
+ * `context` may be a function, called once per request before the flag is
+ * read; its `undefined` answer means no context, not the derived one. A
+ * throwing or rejecting function propagates to the error handler and the
+ * handler does not run. Any other `context` type than object or function is
+ * refused when the guard is created.
+ *
  * @example
  * ```typescript
  * app.router.get('/dashboard', {
@@ -71,7 +77,8 @@ function statusTitle(statusCode: number): string {
  * @param options - Guard options (fallback URL, status code, context override).
  * @returns A middleware function.
  * @throws {RangeError} When `options.statusCode` is not an integer from 400 to 599.
- * @throws {TypeError} When `options.fallback` is not clean text.
+ * @throws {TypeError} When `options.fallback` is not clean text, or
+ *   `options.context` is neither an object nor a function.
  * @throws {Error} If `CAPABILITIES.FEATURE_FLAGS` is not registered.
  * @since 0.1.0
  */
@@ -83,6 +90,13 @@ export function createFlagGuard(flag: string, options?: FlagGuardOptions): Middl
   const statusCode = options?.statusCode;
   const fallback = checks.text('fallback', options?.fallback);
   const contextOverride = options?.context;
+  if (
+    contextOverride !== undefined &&
+    typeof contextOverride !== 'function' &&
+    (typeof contextOverride !== 'object' || contextOverride === null)
+  ) {
+    throw new TypeError('feature-flags: createFlagGuard context must be an object or a function');
+  }
   if (statusCode !== undefined) {
     if (!Number.isInteger(statusCode) || statusCode < 400 || statusCode > 599) {
       throw new RangeError(
@@ -102,7 +116,10 @@ export function createFlagGuard(flag: string, options?: FlagGuardOptions): Middl
     // `exactOptionalPropertyTypes`), so a request with no tenant still
     // evaluates a tenant-scoped flag as `false` rather than passing one through.
     let context: FlagContext | undefined;
-    if (contextOverride !== undefined) {
+    if (typeof contextOverride === 'function') {
+      // A throw or rejection propagates: the handler never runs.
+      context = await contextOverride(ctx);
+    } else if (contextOverride !== undefined) {
       context = contextOverride;
     } else {
       const userId = ctx.request.user?.id;

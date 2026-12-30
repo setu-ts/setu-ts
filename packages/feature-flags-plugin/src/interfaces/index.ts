@@ -4,7 +4,7 @@
  * @module
  */
 
-import type { FlagContext } from '@setu-ts/common';
+import type { FlagContext, IRequestContext } from '@setu-ts/common';
 import type { ILaunchDarklyClient } from '../providers/launchdarkly-module.ts';
 
 // ── Flag definition ────────────────────────────────────────────────────────
@@ -149,6 +149,13 @@ export interface DatabaseProviderOptions {
     readonly store: IFlagStore;
     /** Poll interval: a whole number of milliseconds from 1 to 2147483647 (default 30000). */
     readonly refreshIntervalMs?: number;
+    /**
+     * How long one load of the store may run, in milliseconds (default 5000);
+     * `0` means no limit. A load past it is a failed load.
+     *
+     * @since 0.15.0
+     */
+    readonly requestTimeoutMs?: number;
   };
 }
 
@@ -249,6 +256,13 @@ export interface FlagGuardOptions {
    * `fallback` is set.
    */
   statusCode?: number;
-  /** Static context override for the flag evaluation. */
-  context?: FlagContext;
+  /**
+   * Context override for the flag evaluation: a static context, or a function
+   * called once per request with the request context before the flag is read.
+   * The function may return a context, or `undefined` for no context, or a
+   * promise of either.
+   */
+  context?:
+    | FlagContext
+    | ((ctx: IRequestContext) => FlagContext | undefined | Promise<FlagContext | undefined>);
 }

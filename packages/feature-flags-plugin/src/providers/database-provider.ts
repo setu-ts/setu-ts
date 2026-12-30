@@ -11,7 +11,12 @@ import type {
   FlagProviderStatus,
   IFlagStore,
 } from '../interfaces/index.ts';
-import { observeCallback } from '@setu-ts/common';
+import {
+  deadlineRangeError,
+  observeCallback,
+  resolveProbeTiming,
+  withDeadline,
+} from '@setu-ts/common';
 import { evaluateFlag, ownFlag } from '../evaluation/flag-evaluator.ts';
 import { readFlagMap } from '../evaluation/flag-rows.ts';
 import { checks, PROVIDER_OPTION_KEYS, refuseUnknownKeys } from '../option-values.ts';
@@ -53,34 +58,50 @@ export class DatabaseProvider implements FlagProvider {
   private readonly _runtime: IRuntimeServices;
   private readonly _logger: ILogger | undefined;
   private readonly _refreshIntervalMs: number;
+  private readonly _requestTimeoutMs: number;
 
   private _snapshot: Readonly<Record<string, FlagDefinition>> = {};
   private _lastError: string | undefined;
   private _timer: PollTimer | undefined;
   /** Last problem text logged per flag, so a repeated problem is logged once. */
   private _lastProblems: Map<string, string> = new Map();
+  /** Bumped by `stop()`, so a load still running writes nothing into a later start. */
+  private _generation = 0;
+  /** The poll load in flight, if any; a poll due while it runs is skipped. */
+  private _activeLoad: object | undefined;
 
   /**
-   * @param options - The store and the refresh interval; the interval is a
-   *   whole number of milliseconds from 1 to 2147483647
+   * @param options - The store, the refresh interval and the load bound; the
+   *   interval is a whole number of milliseconds from 1 to 2147483647, and
+   *   `requestTimeoutMs` is a finite number from 0 to 2147483647 (default 5000)
    * @param runtime - The runtime's timer services
    * @param logger - Receives each malformed definition and each failed poll
-   * @throws {TypeError} When the options carry a key other than `store` and
-   *   `refreshIntervalMs`
-   * @throws {RangeError} When `refreshIntervalMs` is not a whole number from 1 to 2147483647
+   * @throws {TypeError} When the options carry a key other than `store`,
+   *   `refreshIntervalMs` and `requestTimeoutMs`
+   * @throws {RangeError} When `refreshIntervalMs` is not a whole number from 1 to 2147483647,
+   *   or `requestTimeoutMs` is not a finite number from 0 to 2147483647
    */
   constructor(
-    options: { readonly store: IFlagStore; readonly refreshIntervalMs?: number },
+    options: {
+      readonly store: IFlagStore;
+      readonly refreshIntervalMs?: number;
+      readonly requestTimeoutMs?: number;
+    },
     runtime: IRuntimeServices,
     logger?: ILogger,
   ) {
     checks.required.object('options', options);
     refuseUnknownKeys('options', options, PROVIDER_OPTION_KEYS.database);
+    if (options.requestTimeoutMs !== undefined) {
+      const refusal = deadlineRangeError('options.requestTimeoutMs', options.requestTimeoutMs);
+      if (refusal !== null) throw refusal;
+    }
     this._store = options.store;
     this._runtime = runtime;
     this._logger = logger;
     this._refreshIntervalMs =
       checks.timerMs('options.refreshIntervalMs', options.refreshIntervalMs) ?? 30_000;
+    this._requestTimeoutMs = options.requestTimeoutMs ?? 5000;
   }
 
   /**
@@ -100,8 +121,17 @@ export class DatabaseProvider implements FlagProvider {
    * @throws {TypeError} When the store's first answer is not a plain object
    */
   async start(): Promise<void> {
-    // Initial synchronous load from the injected store
-    this._snapshot = await this.load();
+    const generation = this._generation;
+    let flags: Readonly<Record<string, FlagDefinition>> | undefined;
+    try {
+      flags = await this._load(generation);
+    } catch (err) {
+      // A stop() during the load cancels this start: it arms no timer.
+      if (generation !== this._generation) return;
+      throw err;
+    }
+    if (flags === undefined || generation !== this._generation) return;
+    this._snapshot = flags;
     this._lastError = undefined;
 
     // Arm the repeating interval exactly once (never inside _poll).
@@ -114,9 +144,13 @@ export class DatabaseProvider implements FlagProvider {
 
   /**
    * Stops the poll timer. Guards against stop()-before-arm (no-op if start
-   * was never called or the timer is already cleared).
+   * was never called or the timer is already cleared). Bumping the generation
+   * makes a load still running write nothing when it finishes.
    */
   stop(): Promise<void> {
+    this._generation += 1;
+    // The old load is ignored from here on, so it must not hold back a later start's polls.
+    this._activeLoad = undefined;
     if (this._timer) {
       this._runtime.clearInterval(this._timer.handle);
       this._timer = undefined;
@@ -135,14 +169,28 @@ export class DatabaseProvider implements FlagProvider {
   }
 
   /**
-   * Reads one answer of the store. The answer that is not a plain object is a
-   * failed load; each malformed definition it holds is left out and logged
-   * once per distinct problem text per flag, naming the flag and the member.
-   * Replacing the remembered problems with this load's forgets flags that
-   * were fine or are no longer in the answer.
+   * Reads one answer of the store, bounded by `requestTimeoutMs`. The answer
+   * that is not a plain object is a failed load; each malformed definition it
+   * holds is left out and logged once per distinct problem text per flag,
+   * naming the flag and the member. Replacing the remembered problems with
+   * this load's forgets flags that were fine or are no longer in the answer.
+   * Returns `undefined` when a `stop()` made this load stale: it logs nothing
+   * and changes nothing.
+   *
+   * @param generation - The lifecycle generation this load started under
    */
-  private async load(): Promise<Readonly<Record<string, FlagDefinition>>> {
-    const answer: unknown = await this._store.loadFlags();
+  private async _load(
+    generation: number,
+  ): Promise<Readonly<Record<string, FlagDefinition>> | undefined> {
+    const answer: unknown = await withDeadline(() => this._store.loadFlags(), {
+      timeoutMs: this._requestTimeoutMs,
+      onTimeout: () =>
+        new Error(
+          `[feature-flags] DatabaseProvider load timed out after ${this._requestTimeoutMs} ms`,
+        ),
+      timing: resolveProbeTiming(this._runtime),
+    });
+    if (generation !== this._generation) return undefined;
     const problems = new Map<string, string>();
     const flags = readFlagMap('store.loadFlags()', answer, (flag, problem) => {
       problems.set(flag, problem);
@@ -168,12 +216,23 @@ export class DatabaseProvider implements FlagProvider {
    * Does NOT re-arm the interval.
    */
   private _poll = async (): Promise<void> => {
+    // A poll due while a load runs is skipped, so an older answer can never
+    // replace a newer one.
+    if (this._activeLoad !== undefined) return;
+    const generation = this._generation;
+    const token: object = {};
+    this._activeLoad = token;
     try {
-      this._snapshot = await this.load();
+      const flags = await this._load(generation);
+      if (flags === undefined || generation !== this._generation) return;
+      this._snapshot = flags;
       this._lastError = undefined;
     } catch (err) {
+      if (generation !== this._generation) return;
       this._lastError = err instanceof Error ? err.message : String(err);
       this._logger?.warn(`[feature-flags] DatabaseProvider poll failed: ${this._lastError}`);
+    } finally {
+      if (this._activeLoad === token) this._activeLoad = undefined;
     }
   };
 }

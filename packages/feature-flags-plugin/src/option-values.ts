@@ -17,7 +17,7 @@ export const PROVIDER_OPTION_KEYS: Readonly<
 > = {
   static: ['flags'],
   memory: ['flags'],
-  database: ['store', 'refreshIntervalMs'],
+  database: ['store', 'refreshIntervalMs', 'requestTimeoutMs'],
   launchdarkly: ['sdkKey', 'client', 'module', 'fallbackValue', 'initTimeoutSeconds', 'ldOptions'],
   custom: ['instance'],
 };
