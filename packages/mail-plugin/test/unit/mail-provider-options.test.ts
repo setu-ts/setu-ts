@@ -70,6 +70,9 @@ describe('SMTP timeouts (V13-119)', () => {
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
       socketTimeout: 15_000,
+      pool: true,
+      maxConnections: 5,
+      maxMessages: 100,
     });
     expect(
       buildTransportConfig({
@@ -114,6 +117,9 @@ describe('SMTP timeouts (V13-119)', () => {
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
       socketTimeout: 15_000,
+      pool: true,
+      maxConnections: 5,
+      maxMessages: 100,
     });
   });
 });
@@ -259,6 +265,9 @@ describe('SMTP dnsTtlMs on real nodemailer (V13-119)', () => {
       expect(server.received).toEqual(['127.0.0.1']);
       expect(lookups).toBe(0);
     } finally {
+      // Pooled connections stay open until disconnect, so the server would
+      // otherwise wait for their idle timeout before closing.
+      await provider.disconnect();
       await new Promise<void>((resolve) => server.server.close(() => resolve()));
     }
   }, 20_000);

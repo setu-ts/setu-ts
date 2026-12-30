@@ -9,7 +9,12 @@ import {
 import { SesProvider } from '../../src/providers/ses-provider.ts';
 
 const fake = vi.hoisted(() => ({
-  created: [] as { host: unknown; transport: ISmtpTransport; closed: boolean }[],
+  created: [] as {
+    host: unknown;
+    config: Record<string, unknown>;
+    transport: ISmtpTransport;
+    closed: boolean;
+  }[],
   onCreate: undefined as (() => void) | undefined,
   send: undefined as (() => Promise<unknown>) | undefined,
   sendTo: undefined as ((host: unknown) => Promise<unknown>) | undefined,
@@ -17,7 +22,7 @@ const fake = vi.hoisted(() => ({
 }));
 vi.mock('nodemailer', () => ({
   createTransport(config: Record<string, unknown>) {
-    const entry = { host: config.host, closed: false, transport: {} as ISmtpTransport };
+    const entry = { host: config.host, config, closed: false, transport: {} as ISmtpTransport };
     entry.transport = {
       sendMail: () => fake.sendTo?.(config.host) ?? fake.send?.() ?? Promise.resolve({}),
       verify: () => fake.verifyAt?.(config.host) ?? Promise.resolve(true),
@@ -343,6 +348,50 @@ describe('SMTP transport ownership', () => {
     await provider.disconnect();
     await tick();
     expect(fake.created).toHaveLength(1);
+    expect(fake.created[0]!.closed).toBe(true);
+  });
+  it('each address under dnsTtlMs gets its own pooled transport', async () => {
+    fake.sendTo = (host) =>
+      host === '10.0.0.1'
+        ? Promise.reject(
+            Object.assign(new Error('refused'), {
+              code: 'ESOCKET',
+              command: 'CONN',
+              syscall: 'connect',
+            }),
+          )
+        : Promise.resolve({});
+    const provider = new SmtpProvider(
+      { host: 'smtp.test', dnsTtlMs: 60_000 },
+      runtime(
+        () => Promise.resolve(['10.0.0.1', '10.0.0.2']),
+        () => 0,
+        () => 0,
+      ),
+    );
+    await provider.connect();
+    await provider.send(mail);
+    expect(fake.created.map((entry) => entry.host)).toEqual(['10.0.0.1', '10.0.0.2']);
+    for (const entry of fake.created) {
+      expect(entry.config).toMatchObject({ pool: true, maxConnections: 5, maxMessages: 100 });
+    }
+    await provider.disconnect();
+  });
+  it('a send running during disconnect completes, and the pool closes only after it settles', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.send = () => held.then(() => ({}));
+    const provider = new SmtpProvider({ host: '127.0.0.1' });
+    await provider.connect();
+    const sending = provider.send(mail);
+    await tick();
+    await provider.disconnect();
+    expect(fake.created[0]!.closed).toBe(false);
+    release();
+    await expect(sending).resolves.toEqual({ rejected: [] });
+    await tick();
     expect(fake.created[0]!.closed).toBe(true);
   });
 });

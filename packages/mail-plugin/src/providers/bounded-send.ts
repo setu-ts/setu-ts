@@ -216,13 +216,18 @@ export function toSmtpError(error: unknown, notSent: boolean, requireTls = false
   if (notSent || shape.code === 'EDNS' || isAggregateConnectFailure(error)) {
     return new BackendUnavailableError(label, { cause: error });
   }
+  // The pool giving up ("Reached maximum number of retries after connection
+  // was closed") rejects with `ECONNECTION` and no `command` at all; like a
+  // lost connection it may have followed the message body.
   const lost =
-    shape.command === 'CONN' &&
-    ((shape.code === 'ECONNECTION' && shape.originalCode !== 'ERR_SOCKET_BAD_PORT') ||
-      (shape.code === 'ESOCKET' &&
-        (typeof shape.syscall === 'string' ||
-          shape.originalCode === 'ECONNRESET' ||
-          shape.originalCode === 'EPIPE')));
+    (shape.code === 'ECONNECTION' &&
+      (shape.command === 'CONN' || shape.command === undefined) &&
+      shape.originalCode !== 'ERR_SOCKET_BAD_PORT') ||
+    (shape.command === 'CONN' &&
+      shape.code === 'ESOCKET' &&
+      (typeof shape.syscall === 'string' ||
+        shape.originalCode === 'ECONNRESET' ||
+        shape.originalCode === 'EPIPE'));
   if (lost) return new BackendOutcomeUnknownError(label, { cause: error });
   return toMailError(error, 'smtp');
 }

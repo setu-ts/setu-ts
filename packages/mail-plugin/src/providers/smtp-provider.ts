@@ -30,6 +30,15 @@ const REQUIRED_METHODS = ['sendMail'] as const;
 /** Default SMTP submission port. */
 const DEFAULT_PORT = 587;
 
+/**
+ * Pool bounds for a transport the provider builds itself: connections are
+ * reused across sends instead of opening one per mail, capped so a busy
+ * sender cannot hold the server's connections unboundedly, and a pooled
+ * connection is retired after this many messages.
+ */
+const SMTP_POOL_MAX_CONNECTIONS = 5;
+const SMTP_POOL_MAX_MESSAGES = 100;
+
 /** The subset of `nodemailer` the adapter uses. */
 export interface NodemailerModule {
   createTransport: (options: Record<string, unknown>) => ISmtpTransport;
@@ -276,6 +285,12 @@ export function buildTransportConfig(
   config.connectionTimeout = options.connectionTimeoutMs ?? DEFAULT_MAIL_REQUEST_TIMEOUT_MS;
   config.greetingTimeout = options.greetingTimeoutMs ?? DEFAULT_MAIL_REQUEST_TIMEOUT_MS;
   config.socketTimeout = options.socketTimeoutMs ?? DEFAULT_MAIL_REQUEST_TIMEOUT_MS;
+  // Only transports built here are pooled; an injected transport is used as
+  // given. Each address under `dnsTtlMs` builds its own transport, so each
+  // gets its own pool.
+  config.pool = true;
+  config.maxConnections = SMTP_POOL_MAX_CONNECTIONS;
+  config.maxMessages = SMTP_POOL_MAX_MESSAGES;
   return config;
 }
 

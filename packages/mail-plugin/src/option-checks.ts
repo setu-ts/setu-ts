@@ -180,6 +180,46 @@ export function readSmtpOptions(options: SmtpOptionInput): void {
 }
 
 /**
+ * Refuses SMTP plugin options that name neither a host nor an injected
+ * transport. Only {@linkcode MailPlugin} calls this — a directly built
+ * {@linkcode SmtpProvider} still refuses in `connect()` — and only after
+ * {@linkcode readSmtpOptions} has refused an empty or non-string host.
+ *
+ * @param options - The raw `options` value, or `undefined` when missing
+ * @throws {TypeError} When neither `host` nor `transport` is present
+ * @since 0.15.0
+ */
+export function requireSmtpTarget(options: unknown): void {
+  const target =
+    typeof options === 'object' && options !== null
+      ? (options as { readonly host?: unknown; readonly transport?: unknown })
+      : undefined;
+  if (target?.host === undefined && target?.transport === undefined) {
+    throw new TypeError(
+      "mail-plugin: 'options.host' must be a non-empty string, or 'options.transport' must be an injected transport; received neither.",
+    );
+  }
+}
+
+/**
+ * Refuses SendGrid plugin options with no non-empty `apiKey`. Only
+ * {@linkcode MailPlugin} calls this — a directly built
+ * {@linkcode SendGridProvider} still refuses in `connect()` — and only after
+ * {@linkcode readSendGridOptions} has refused an empty or non-string one.
+ *
+ * @param options - The raw `options` value, or `undefined` when missing
+ * @throws {TypeError} When `apiKey` is not a non-empty string
+ * @since 0.15.0
+ */
+export function requireSendGridApiKey(options: unknown): void {
+  const apiKey =
+    typeof options === 'object' && options !== null
+      ? (options as { readonly apiKey?: unknown }).apiKey
+      : undefined;
+  checks.required.text('apiKey', apiKey);
+}
+
+/**
  * Checks SES options. Only checks; the provider keeps reading the object it was given.
  *
  * @param options - The SES options object

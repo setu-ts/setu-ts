@@ -273,7 +273,8 @@ cases<MailEventOptions>(
 describe('smtp auth credentials', () => {
   const builds = [
     (auth: unknown) => new SmtpProvider({ auth } as unknown as SmtpProviderOptions),
-    (auth: unknown) => MailPlugin({ provider: 'smtp', options: { auth } as never }),
+    (auth: unknown) =>
+      MailPlugin({ provider: 'smtp', options: { host: 'smtp.example.com', auth } as never }),
   ];
   for (const [index, build] of builds.entries()) {
     it(`accepts a password with spaces at the edges (${index})`, () => {

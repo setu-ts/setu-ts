@@ -42,6 +42,52 @@ describe('createProvider', () => {
   });
 });
 
+describe('MailPlugin creation — required provider target', () => {
+  it('refuses smtp with no options, no host and no transport', () => {
+    expect(() => MailPlugin({ provider: 'smtp' } as never)).toThrow(TypeError);
+    expect(() => MailPlugin({ provider: 'smtp' } as never)).toThrow(/options\.host/);
+    expect(() => MailPlugin({ provider: 'smtp', options: {} } as never)).toThrow(
+      /options\.host.*options\.transport/,
+    );
+    expect(() => MailPlugin({ provider: 'smtp', options: { port: 587 } } as never)).toThrow(
+      TypeError,
+    );
+  });
+  it('accepts smtp with a host or a transport alone', () => {
+    expect(() =>
+      MailPlugin({ provider: 'smtp', options: { host: 'smtp.example.com' } }),
+    ).not.toThrow();
+    expect(() =>
+      MailPlugin({
+        provider: 'smtp',
+        options: { transport: { sendMail: () => Promise.resolve({}) } },
+      }),
+    ).not.toThrow();
+  });
+  it('refuses an empty host from an unset variable, naming the option', () => {
+    expect(() => MailPlugin({ provider: 'smtp', options: { host: '' } as never })).toThrow(
+      TypeError,
+    );
+    expect(() => MailPlugin({ provider: 'smtp', options: { host: '' } as never })).toThrow(
+      /'host'/,
+    );
+  });
+  it('refuses sendgrid with no options, no apiKey, or an empty apiKey', () => {
+    expect(() => MailPlugin({ provider: 'sendgrid' } as never)).toThrow(TypeError);
+    expect(() => MailPlugin({ provider: 'sendgrid' } as never)).toThrow(/'apiKey'/);
+    expect(() => MailPlugin({ provider: 'sendgrid', options: {} } as never)).toThrow(/'apiKey'/);
+    expect(() => MailPlugin({ provider: 'sendgrid', options: { apiKey: '' } as never })).toThrow(
+      /'apiKey'/,
+    );
+    expect(() => MailPlugin({ provider: 'sendgrid', options: { apiKey: 'key' } })).not.toThrow();
+  });
+  it('does not require a target from log or ses', () => {
+    expect(() => MailPlugin({ provider: 'log' })).not.toThrow();
+    expect(() => MailPlugin({ provider: 'ses' })).not.toThrow();
+    expect(() => MailPlugin({ provider: 'ses', options: {} })).not.toThrow();
+  });
+});
+
 describe('MailPlugin.register', () => {
   it('declares mail outside readiness while preserving its indicator', async () => {
     const fake = createFakeContext();

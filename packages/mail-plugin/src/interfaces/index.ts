@@ -228,14 +228,23 @@ export interface SmtpTlsOptions {
 }
 
 /**
- * Provider-specific options. Fields are consumed only by the matching provider;
- * unrelated fields are ignored (mirrors `SecretsProviderOptions`).
+ * Options for the `log` provider's `options`.
  *
- * @since 0.1.0
+ * @since 0.15.0
  */
-export interface MailProviderOptions {
+export interface LogMailProviderOptions {
+  /** (`log`) Called with each sent message — a read-back seam for tests/hooks. */
+  sink?: (message: OutgoingMail) => void;
+}
+
+/**
+ * SMTP `options` naming a server to connect to.
+ *
+ * @since 0.15.0
+ */
+export interface SmtpHostOptions {
   /** (`smtp`) SMTP server host. */
-  host?: string;
+  host: string;
   /** (`smtp`) SMTP server port. Default `587`. */
   port?: number;
   /**
@@ -245,20 +254,18 @@ export interface MailProviderOptions {
   secure?: boolean;
   /** (`smtp`) SMTP auth credentials. */
   auth?: { user: string; pass: string };
-  /** (`smtp`) Injected transport facade; bypasses the lazy `nodemailer` import. */
-  transport?: ISmtpTransport;
+  /** Never present on the host arm. */
+  transport?: never;
   /**
    * (`smtp`) Require an encrypted connection (nodemailer `requireTLS`). When
    * absent, encryption is required only when `auth` is set and the configured
-   * `host` is not local; never set when `secure` is `true`. Refused with an
-   * injected `transport`.
+   * `host` is not local; never set when `secure` is `true`.
    *
    * @since 0.15.0
    */
   requireTls?: boolean;
   /**
-   * (`smtp`) TLS options copied by name into nodemailer's `tls`. Refused with
-   * an injected `transport`.
+   * (`smtp`) TLS options copied by name into nodemailer's `tls`.
    *
    * @since 0.15.0
    */
@@ -294,11 +301,52 @@ export interface MailProviderOptions {
    * @since 0.14.0
    */
   dnsTtlMs?: number;
-  /**
-   * (`ses` | `sendgrid`) Bound on one send, in milliseconds. Default `15000`.
-   *
-   * @since 0.14.0
-   */
+}
+
+/**
+ * SMTP `options` injecting a transport instead of a server.
+ *
+ * @since 0.15.0
+ */
+export interface SmtpTransportOptions {
+  /** (`smtp`) Injected transport facade; bypasses the lazy `nodemailer` import. */
+  transport: ISmtpTransport;
+  /** Never present on the transport arm. */
+  host?: never;
+  /** Never present on the transport arm. */
+  port?: never;
+  /** Never present on the transport arm. */
+  secure?: never;
+  /** Never present on the transport arm. */
+  auth?: never;
+  /** Never present on the transport arm. */
+  requireTls?: never;
+  /** Never present on the transport arm. */
+  tls?: never;
+  /** Never present on the transport arm. */
+  connectionTimeoutMs?: never;
+  /** Never present on the transport arm. */
+  greetingTimeoutMs?: never;
+  /** Never present on the transport arm. */
+  socketTimeoutMs?: never;
+  /** Never present on the transport arm. */
+  dnsTtlMs?: never;
+}
+
+/**
+ * SMTP `options`: a server to connect to, or an injected transport alone.
+ *
+ * @since 0.15.0
+ */
+export type SmtpMailProviderOptions = SmtpHostOptions | SmtpTransportOptions;
+
+/**
+ * Options for the `ses` provider's `options`.
+ *
+ * @since 0.15.0
+ */
+export interface SesMailProviderOptions {
+  /** (`ses`) Bound on one send, in milliseconds. Default `15000`. @since 0.14.0 */
   requestTimeoutMs?: number;
   /** (`ses`) AWS region for the lazily-loaded client. */
   region?: string;
@@ -308,38 +356,56 @@ export interface MailProviderOptions {
   secretAccessKey?: string;
   /** (`ses`) Injected client facade; bypasses the lazy SDK import. */
   client?: ISesClient;
-  /** (`sendgrid`) SendGrid API key sent as a Bearer token. */
-  apiKey?: string;
   /**
-   * (`sendgrid` | `ses`) Endpoint. For `sendgrid` the full send URL, default
-   * `https://api.sendgrid.com/v3/mail/send`; for `ses` (since 0.14.0) the SES v2
-   * endpoint, default AWS.
+   * (`ses`) Endpoint. The SES v2 endpoint, default AWS.
+   * @since 0.14.0
+   */
+  endpoint?: string;
+}
+
+/**
+ * Options for the `sendgrid` provider's `options`.
+ *
+ * @since 0.15.0
+ */
+export interface SendGridMailProviderOptions {
+  /** (`sendgrid`) SendGrid API key sent as a Bearer token. */
+  apiKey: string;
+  /**
+   * (`sendgrid`) Endpoint. The full send URL, default
+   * `https://api.sendgrid.com/v3/mail/send`.
    */
   endpoint?: string;
   /** (`sendgrid`) Injected `fetch`-shaped function; defaults to global `fetch`. */
   http?: IMailHttp;
-  /** (`log`) Called with each sent message — a read-back seam for tests/hooks. */
-  sink?: (message: OutgoingMail) => void;
+  /** (`sendgrid`) Bound on one send, in milliseconds. Default `15000`. @since 0.14.0 */
+  requestTimeoutMs?: number;
 }
 
 /**
- * Options for the {@linkcode MailPlugin} factory.
+ * Provider-specific options: the union of the four providers' option
+ * objects, selected by the `provider` of the {@linkcode MailPluginOptions}
+ * arm that carries them.
  *
- * @example
- * ```typescript
- * app.register(MailPlugin({
- *   provider: 'smtp',
- *   options: { host: 'smtp.example.com', port: 587, auth: { user, pass } },
- *   defaults: { from: 'noreply@myapp.com' },
- * }));
- * ```
+ * Retained as a named type because it is the parameter type of the internal
+ * provider factory and appears in the package's documented surface; the arm
+ * a configuration takes is selected by `MailPluginOptions`, never by
+ * matching against this union.
+ *
  * @since 0.1.0
  */
-export interface MailPluginOptions {
-  /** Provider backend. Defaults to `'log'`. */
-  provider?: MailProviderType;
-  /** Provider-specific options. */
-  options?: MailProviderOptions;
+export type MailProviderOptions =
+  | LogMailProviderOptions
+  | SmtpMailProviderOptions
+  | SesMailProviderOptions
+  | SendGridMailProviderOptions;
+
+/**
+ * Members every {@linkcode MailPluginOptions} arm shares.
+ *
+ * @since 0.15.0
+ */
+export interface MailPluginSharedOptions {
   /**
    * Message defaults applied when a message omits the field. `from` must be
    * one address, alone or as `"Name" <address>`; refused at creation otherwise.
@@ -372,6 +438,81 @@ export interface MailPluginOptions {
    */
   events?: MailEventOptions;
 }
+
+/**
+ * The `log` arm: the default backend, which takes no configuration beyond an
+ * optional sink.
+ *
+ * The arm declares a real `options` object rather than `options?: never`
+ * (or a `Record<string, never>`): a never-typed member would bind every
+ * object literal to this arm and report every property of it as
+ * `not assignable to type 'never'`, never naming the offending key. With a
+ * real shape, one unknown key inside another arm's `options` reports once,
+ * on that key.
+ *
+ * @since 0.15.0
+ */
+export interface LogMailOptions extends MailPluginSharedOptions {
+  /** Provider backend. Optional — an omitted provider means `'log'`. */
+  provider?: 'log';
+  /** Provider-specific options. */
+  options?: LogMailProviderOptions;
+}
+
+/**
+ * The `smtp` arm: `options` is required — a host, or an injected transport.
+ *
+ * @since 0.15.0
+ */
+export interface SmtpMailOptions extends MailPluginSharedOptions {
+  /** Provider backend. */
+  provider: 'smtp';
+  /** Provider-specific options. */
+  options: SmtpMailProviderOptions;
+}
+
+/**
+ * The `ses` arm.
+ *
+ * @since 0.15.0
+ */
+export interface SesMailOptions extends MailPluginSharedOptions {
+  /** Provider backend. */
+  provider: 'ses';
+  /** Provider-specific options. */
+  options?: SesMailProviderOptions;
+}
+
+/**
+ * The `sendgrid` arm: `options` is required, with a non-empty `apiKey`.
+ *
+ * @since 0.15.0
+ */
+export interface SendGridMailOptions extends MailPluginSharedOptions {
+  /** Provider backend. */
+  provider: 'sendgrid';
+  /** Provider-specific options. */
+  options: SendGridMailProviderOptions;
+}
+
+/**
+ * Options for the {@linkcode MailPlugin} factory: a union discriminated on
+ * `provider`, so each backend's `options` are checked against that backend's
+ * own shape. The `log` arm keeps `provider` optional, so an omitted provider
+ * still means `'log'` and `MailPlugin()` is unchanged.
+ *
+ * @example
+ * ```typescript
+ * app.register(MailPlugin({
+ *   provider: 'smtp',
+ *   options: { host: 'smtp.example.com', port: 587, auth: { user, pass } },
+ *   defaults: { from: 'noreply@myapp.com' },
+ * }));
+ * ```
+ * @since 0.1.0
+ */
+export type MailPluginOptions =
+  LogMailOptions | SmtpMailOptions | SesMailOptions | SendGridMailOptions;
 
 /**
  * Limits of the mail event delivery. Each listener has its own queue and gets

@@ -179,6 +179,9 @@ describe('adaptNodemailerModule', () => {
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
       socketTimeout: 15_000,
+      pool: true,
+      maxConnections: 5,
+      maxMessages: 100,
     });
 
     await transport.sendMail({ from: 'me@x.com', to: 'a@x.com', subject: 'Hi' });
@@ -201,7 +204,16 @@ describe('adaptNodemailerModule', () => {
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
       socketTimeout: 15_000,
+      pool: true,
+      maxConnections: 5,
+      maxMessages: 100,
     });
+  });
+
+  it('pools every built transport, including one for a resolved address', () => {
+    const { mod, configs } = fakeModule();
+    adaptNodemailerModule(mod, { host: 'smtp.x.test' }, '10.0.0.9');
+    expect(configs[0]).toMatchObject({ pool: true, maxConnections: 5, maxMessages: 100 });
   });
 });
 
@@ -364,11 +376,16 @@ describe('requireTls and tls with an injected transport', () => {
     }
   });
   it('MailPlugin refuses requireTls and tls with a transport', () => {
+    // Cast past the union: the type refuses these too, and the runtime
+    // refusal is what is under test here.
     expect(() =>
-      MailPlugin({ provider: 'smtp', options: { transport, requireTls: true } }),
+      MailPlugin({ provider: 'smtp', options: { transport, requireTls: true } } as never),
     ).toThrow(/the transport decides encryption itself/);
     expect(() =>
-      MailPlugin({ provider: 'smtp', options: { transport, tls: { minVersion: 'TLSv1.2' } } }),
+      MailPlugin({
+        provider: 'smtp',
+        options: { transport, tls: { minVersion: 'TLSv1.2' } },
+      } as never),
     ).toThrow(/the transport decides encryption itself/);
   });
   it('accepts a transport alone', () => {
@@ -439,6 +456,29 @@ describe('ETLS when encryption was required', () => {
   it('does not convert a different code or command', () => {
     const other = Object.assign(new Error('x'), { code: 'ETLS', command: 'EHLO' });
     expect(toSmtpError(other, false, true)).toBe(other);
+  });
+});
+
+describe('pool give-up classification', () => {
+  it('ECONNECTION with no command is outcome-unknown (504)', () => {
+    const gaveUp = Object.assign(
+      new Error('Reached maximum number of retries after connection was closed'),
+      { code: 'ECONNECTION' },
+    );
+    const error = toSmtpError(gaveUp, false);
+    expect(error.name).toBe('BackendOutcomeUnknownError');
+    expect(httpStatusHintOf(error)?.status).toBe(504);
+    expect(error.cause).toBe(gaveUp);
+  });
+  it('ECONNECTION with a CONN command still is, and a bad port stays masked', () => {
+    const lost = Object.assign(new Error('gone'), { code: 'ECONNECTION', command: 'CONN' });
+    expect(httpStatusHintOf(toSmtpError(lost, false))?.status).toBe(504);
+    const badPort = Object.assign(new Error('bad port'), {
+      code: 'ECONNECTION',
+      command: 'CONN',
+      originalCode: 'ERR_SOCKET_BAD_PORT',
+    });
+    expect(httpStatusHintOf(toSmtpError(badPort, false))).toBeUndefined();
   });
 });
 
