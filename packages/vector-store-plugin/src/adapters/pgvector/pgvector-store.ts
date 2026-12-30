@@ -89,7 +89,7 @@ export interface PgVectorStoreOptions {
   /**
    * `'create'` (default) creates the extension, tables and indexes when
    * missing; `'verify'` only checks them, for applications whose migrations
-   * create them (replicas starting together can race on DDL).
+   * create them.
    */
   readonly ensure?: 'create' | 'verify';
   /** Called once from `close()` at shutdown, e.g. to end a pool the app created for this store. */
@@ -558,8 +558,8 @@ function vectorMatchOf(row: QueryRow): VectorMatch {
 }
 
 /**
- * A copy of the records in plain code unit order by id. Writes that share records then lock their
- * rows in one order, so none waits for another that waits for it.
+ * A copy of the records in plain code unit order by id, so two upserts that share records lock
+ * their rows in one order. Deletes don't, so one beside such a write can still end in a deadlock.
  */
 function byIdOrder(records: readonly VectorRecord[]): VectorRecord[] {
   return [...records].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

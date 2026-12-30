@@ -652,7 +652,7 @@ describe('PgVectorStore', () => {
       '"x"',
       '[1,0,0]',
       50,
-      0.2,
+      0.2 - 1e-6,
     ]);
     // No transaction and no HNSW settings: the exact statement's distance
     // expression keeps PostgreSQL off the index on its own.
@@ -890,7 +890,7 @@ describe('PgVectorStore', () => {
     await indexStore.query(spec, 'tenant-a', query);
     const index = indexRecording.statements.at(-1)!;
     expect(index.text).toContain('AND 1 - b.d >= $7) ON true');
-    expect(index.params.at(-1)).toBe(0.2);
+    expect(index.params.at(-1)).toBe(0.2 - 1e-6);
     expect(index.text.endsWith('ORDER BY b.d, b.id COLLATE "C"')).toBe(true);
   });
 

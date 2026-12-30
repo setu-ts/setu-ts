@@ -251,7 +251,8 @@ without the field never matches a comparison on it.
 | Scope                            | 64 UTF-8 bytes    |
 | Record or source id              | 256 UTF-8 bytes   |
 | Record `content`                 | 8,192 UTF-8 bytes |
-| String metadata or filter value  | 64 UTF-8 bytes    |
+| Filterable text or filter value  | 64 UTF-8 bytes    |
+| `stored` text                    | 2,048 UTF-8 bytes |
 | Values in one `in` clause        | 100               |
 | `and` nesting depth              | 4                 |
 | Clauses in one filter            | 32                |

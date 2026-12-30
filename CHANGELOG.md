@@ -838,14 +838,15 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **mcp-plugin** (#PENDING) — When a call succeeds with another result than the tool declares, the
-  model is told that it succeeded and must not be repeated; it read as a failure.
+  model is told that it succeeded and must not be repeated; it read as a failure. The same holds for
+  a result that is too large or cannot be delivered.
 - **vector-store-plugin** (#PENDING) — pgvector finds the right matches when tenants share a table.
   A tenant with up to `exactSearchLimit` records is searched exactly; above it, the index collects
   more candidates.
 - **vector-store-plugin** (#PENDING) — Several replicas can start at once with pgvector's
-  `ensure: 'create'`, and writes to the same records no longer deadlock.
-- **vector-store-plugin, cloudflare-plugin** (#PENDING) — `minScore: 1` finds an identical vector in
-  the memory, Qdrant and Vectorize stores, whose scores are rounded.
+  `ensure: 'create'`, and two upserts of the same records no longer deadlock.
+- **vector-store-plugin, cloudflare-plugin** (#PENDING) — `minScore: 1` finds a vector of the same
+  direction in every store, although scores are rounded.
 - **vector-store-plugin** (#PENDING) — The error of a failed pgvector statement no longer carries
   the statement's values.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream

@@ -397,7 +397,7 @@ describe.each(ARMS.filter((arm) => arm.enabled).map((arm) => [arm.name, arm] as 
       expect(await adapter.isHealthy?.()).toBe(true);
     });
 
-    it('an identical vector is found at minScore 1, whatever its direction', async () => {
+    it('a vector of the same direction is found at minScore 1, whatever its length', async () => {
       const scope = `same-${RUN}`;
       const records: VectorRecord[] = Array.from({ length: 60 }, (_, i) => ({
         id: `same-${i}`,
@@ -406,8 +406,12 @@ describe.each(ARMS.filter((arm) => arm.enabled).map((arm) => [arm.name, arm] as 
       await store.upsert(COLLECTION, scope, records);
       const lost: string[] = [];
       for (const { id, vector } of records) {
-        const found = await store.query(COLLECTION, scope, { vector, topK: 5, minScore: 1 });
-        if (!found.some((match) => match.id === id)) lost.push(id);
+        for (const scale of [1, 3]) {
+          const question = vector.map((n) => n * scale);
+          const query = { vector: question, topK: 5, minScore: 1 };
+          const found = await store.query(COLLECTION, scope, query);
+          if (!found.some((match) => match.id === id)) lost.push(`${id} x${scale}`);
+        }
       }
       expect(lost).toEqual([]);
       await store.delete(

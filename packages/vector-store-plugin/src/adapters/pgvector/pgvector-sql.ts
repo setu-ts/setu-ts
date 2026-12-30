@@ -10,6 +10,7 @@
  *
  * @module
  */
+import { SCORE_ROUNDING } from '../../services/limits.ts';
 import type {
   VectorCollectionSpec,
   VectorFilter,
@@ -338,7 +339,9 @@ export function exactQueryStatement(
   const where =
     query.filter === undefined ? sql`` : sql` AND ${filterCondition(sql, query.filter)}`;
   const minScore =
-    query.minScore === undefined ? sql`` : sql` WHERE candidates.score >= ${query.minScore}`;
+    query.minScore === undefined
+      ? sql``
+      : sql` WHERE candidates.score >= ${query.minScore - SCORE_ROUNDING}`;
   return sql`SELECT candidates.id, candidates.source_id, candidates.content, candidates.metadata, candidates.score FROM (SELECT id, source_id, content, metadata, 1 - (embedding <=> ${vector}::vector) AS score FROM ${sql.identifier(tableNames(spec).table)} WHERE scope = ${scope}${where} ORDER BY (embedding <=> ${vector}::vector) + 0, id COLLATE "C" LIMIT ${query.topK}) AS candidates${minScore} ORDER BY candidates.score DESC, candidates.id COLLATE "C" ASC`;
 }
 
@@ -363,7 +366,8 @@ export function indexQueryStatement(
   const where =
     query.filter === undefined ? sql`` : sql` AND ${filterCondition(sql, query.filter)}`;
   const table = sql.identifier(tableNames(spec).table);
-  const minScore = query.minScore === undefined ? sql`` : sql` AND 1 - b.d >= ${query.minScore}`;
+  const minScore =
+    query.minScore === undefined ? sql`` : sql` AND 1 - b.d >= ${query.minScore - SCORE_ROUNDING}`;
   return sql`WITH a AS MATERIALIZED (SELECT id, embedding <=> ${vector}::vector AS d FROM ${table} WHERE scope = ${scope}${where} ORDER BY embedding <=> ${vector}::vector LIMIT ${INDEX_CANDIDATES}), b AS (SELECT id, d FROM a ORDER BY d + 0, id COLLATE "C" LIMIT ${query.topK}) SELECT m.id, m.source_id, m.content, m.metadata, 1 - b.d AS score, n.candidates FROM (SELECT count(*) AS candidates FROM a) n LEFT JOIN (b JOIN ${table} m ON m.scope = ${scope} AND m.id = b.id${minScore}) ON true ORDER BY b.d, b.id COLLATE "C"`;
 }
 

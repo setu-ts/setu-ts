@@ -95,7 +95,7 @@ it.skipIf(!PGVECTOR_URL)(
           query: { vector: near(topic(1)), topK: 10 },
         },
         {
-          label: 'a narrow filter is redone exactly when the index comes up short',
+          label: 'a narrow filter with exactSearchLimit 0',
           store: indexed,
           scope: LARGE,
           query: {
