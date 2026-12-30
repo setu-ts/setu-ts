@@ -69,8 +69,8 @@ Register `ConfigPlugin({ envFilePath: '.env' })` to make `.env`-only secrets ava
 CONFIG dependency orders its provider before secrets regardless of their order in the plugin list,
 including replacement CONFIG providers. The fallback defaults to `true`; opt out with
 `SecretsPlugin({ options: { configFallback: false } })`. A non-boolean `options.configFallback`
-throws at plugin construction for the env provider; other providers ignore it. With no CONFIG
-capability, reads silently use the environment only.
+throws at plugin construction; other providers refuse the option. With no CONFIG capability, reads
+silently use the environment only.
 
 Config values retain ConfigPlugin's loading rules:
 
@@ -144,9 +144,9 @@ SecretsPlugin({
 A name without `#` reads and writes the KV item's `value` field; `db/main#password` addresses the
 `password` field of the item `db/main`. `rotate` reads the item first, changes that one field and
 sends the version it read, keeping every other field: if another writer changed the item in between,
-the write fails instead of dropping that change, so the token needs read as well as create/update
-rights on the path. A write is also refused when one of the fields it must keep holds a number that
-cannot be written back exactly; store such numbers as text.
+it reads again and tries again, and fails after three conflicts, so the token needs read as well as
+create/update rights on the path. A write is also refused when one of the fields it must keep holds
+a number that cannot be written back exactly; store such numbers as text.
 
 Use one spelling per field: `db/main` and `db/main#value` name the same field, but each has its own
 cached value, so a rotation through one leaves the other's until `cacheTtlSeconds` ends.
@@ -269,6 +269,7 @@ cloud-provider outages; 4xx handling is unchanged (404 reads return null).
 | Option                                               | Provider                                       | Description                                                                                                                                                    |
 | ---------------------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                                           | —                                              | `'env'` (default), `'aws-secrets-manager'`, `'gcp'`, `'azure'`, `'vault'`, `'credentials-file'`, `'custom'`.                                                   |
+| `instance`                                           | —                                              | A manager from `loadSecrets`, in place of `provider` and `options`; giving both is refused.                                                                    |
 | `options.cacheTtlSeconds`                            | all                                            | Read-cache TTL in seconds; `0` disables. Default `300`.                                                                                                        |
 | `options.staleOnOutage`                              | all                                            | Serve the last value while the provider cannot be reached. Default `true`.                                                                                     |
 | `options.prefix`                                     | `env`                                          | Prefix prepended to the derived env key.                                                                                                                       |
@@ -296,7 +297,8 @@ Reads of one secret share one provider read: concurrent `get`/`has` calls for th
 the read already running instead of asking the backend again (on Workers, where one request must not
 await another's work, each request reads for itself). While the provider cannot be reached, the last
 value of a secret stays in use and the provider is asked again every 10 seconds; an answer that the
-secret is not found, or a refusal, ends the stale value for that name and the next read reports it.
+secret is not found, or a refusal, ends the stale value for that name and is reported by that read.
+A secret that was never read, or `cacheTtlSeconds: 0`, leaves no value to keep.
 `staleOnOutage: false` turns the behaviour off, so a refresh that fails fails the read. An outage is
 logged once per secret, at `warn`, naming the secret and never the value.
 
@@ -322,7 +324,7 @@ can then be registered through `SecretsPlugin({ instance })`:
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
-import { createRuntimeServices } from '@setu-ts/runtime';
+import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
 import { SessionPlugin } from '@setu-ts/session-plugin';
 import { SecretsPlugin, loadSecrets } from '@setu-ts/secrets-plugin';
 
@@ -335,6 +337,7 @@ const sessionSecret = await secrets.get('session/secret');
 
 const app = createApplication({
   plugins: [
+    RuntimePlugin(),
     SessionPlugin({ secret: sessionSecret }),
     SecretsPlugin({ instance: secrets }),
   ],

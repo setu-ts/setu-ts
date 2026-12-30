@@ -92,7 +92,7 @@ function recordingGcpModule(store: Map<string, string>): {
   return { configs, mod: { SecretManagerServiceClient: Client } as unknown as GcpSdkModule };
 }
 
-describe('AwsSecretsManagerProvider endpoint (M99d)', () => {
+describe('AwsSecretsManagerProvider endpoint', () => {
   it('passes no endpoint key when the option is absent', () => {
     const { configs, mod } = recordingAwsModule(new Map([['k', 'v']]));
     adaptAwsModule(mod, { region: 'us-east-1' });
@@ -124,7 +124,7 @@ describe('AwsSecretsManagerProvider endpoint (M99d)', () => {
   });
 });
 
-describe('GcpSecretManagerProvider endpoint (M99d)', () => {
+describe('GcpSecretManagerProvider endpoint', () => {
   it('passes no constructor argument when the option is absent', () => {
     const { configs, mod } = recordingGcpModule(new Map([['k', 'v']]));
     adaptGcpModule(mod, { projectId: 'p' });

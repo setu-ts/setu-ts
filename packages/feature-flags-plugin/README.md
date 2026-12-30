@@ -132,11 +132,10 @@ The rules run in this order:
 To open a flag for a few users only, use `{ enabled: true, users: ['user-1'], percentage: 0 }`.
 
 The rollout bucket is a deterministic MurmurHash3 x86 32-bit hash over 10,000 steps: the flag seeds
-the hash of the `userId`, so two flags pick different users and a colon in a name cannot move a pair
-onto another pair's placement. The threshold is `Math.round(percentage * 100)` steps of 0.01, so
-shares down to 0.01% work; a percentage above 0 that rounds to 0 steps is off. `percentage: 100` and
-above is on for everyone, `0` and below is off, and a partial rollout with **no `userId` evaluates
-to `false`**.
+the hash of the `userId`, so each flag places users independently. The threshold is
+`Math.round(percentage * 100)` steps of 0.01, so shares down to 0.01% work; a percentage above 0
+that rounds to 0 steps is off. `percentage: 100` and above is on for everyone, `0` and below is off,
+and a partial rollout with **no `userId` evaluates to `false`**.
 
 ## Guard behaviour
 

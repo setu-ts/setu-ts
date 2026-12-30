@@ -9,9 +9,15 @@ All notable changes to this project are documented here. The format follows
 ### Breaking changes
 
 - **BREAKING — config-plugin** (PR pending) — `${NAME}` references are filled only in values that
-  come from files; a value from the real environment arrives as it was set. Set
-  `expandVariables: 'all'` to fill both
+  come from files, where `\$` now gives a plain `$`; a value from the real environment arrives as it
+  was set. Set `expandVariables: 'all'` to fill both
   ([upgrade step](docs/upgrading.md#fill-name-references-in-environment-values-only-with-all)).
+- **BREAKING — config-plugin** (PR pending) — `JSON.stringify(config)` gives `{}`, `default: null`
+  is returned as `null`, and names such as `toString` read as missing
+  ([upgrade step](docs/upgrading.md#read-settings-with-get-not-by-printing-the-configuration)).
+- **BREAKING — feature-flags-plugin** (PR pending) — A flag load from a store ends after 5 seconds,
+  the first one at start included; `requestTimeoutMs` changes that
+  ([upgrade step](docs/upgrading.md#raise-requesttimeoutms-when-flags-take-over-five-seconds-to-load)).
 - **BREAKING — feature-flags-plugin** (PR pending) — A `percentage` rollout places users by a
   MurmurHash3 hash over 10,000 steps, so shares down to 0.01% work and two flags place users
   independently; the users a share holds change once on upgrade
@@ -47,7 +53,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#include-secrets-in-readiness-when-an-outage-must-withdraw-a-replica)).
 - **BREAKING — secrets-plugin** (PR pending) — In a Vault secret name `#` names one field of the
   item: `db/main#password` reads the field `password`, a name without `#` the field `value`; a path
-  that carried `#` can no longer be addressed
+  that itself has a `#` needs the field added
   ([upgrade step](docs/upgrading.md#name-one-vault-field-with-)).
 - **BREAKING — secrets-plugin** (PR pending) — A Vault write reads the item first and keeps its
   other fields, so the token needs read as well as create/update rights
@@ -59,8 +65,8 @@ All notable changes to this project are documented here. The format follows
   holds a number that cannot be written back exactly
   ([upgrade step](docs/upgrading.md#store-large-vault-numbers-as-text)).
 - **BREAKING — auth-plugin** (PR pending) — A `JWT_SECRET` that holds commas resolves as a rotation
-  list: the first key signs and every key verifies, each needing 32 bytes; `jwt.secret` in code is
-  never split ([upgrade step](docs/upgrading.md#split-jwt_secret-on-commas-into-a-rotation-list)).
+  list, and spaces around a key are ignored; `jwt.secret` in code is never split
+  ([upgrade step](docs/upgrading.md#split-jwt_secret-on-commas-into-a-rotation-list)).
 
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
@@ -521,6 +527,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **auth-plugin** (PR pending) — `jwt.secret` takes a list of keys: the first signs, all verify.
+  `jwt.secretName` changes the name `JWT_SECRET`.
 - **secrets-plugin** (PR pending) — `loadSecrets(runtime, options)` returns a ready manager built
   outside an application, from the same options `SecretsPlugin` takes; `SecretsPlugin({ instance })`
   registers it.

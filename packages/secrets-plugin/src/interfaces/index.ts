@@ -45,7 +45,10 @@ export interface CredentialsFileOptions {
    * Workers: import the file as text). Exactly one of `path` and `contents`.
    */
   readonly contents?: string;
-  /** The environment variable holding the key. Default `'SETU_CREDENTIALS_KEY'`. */
+  /**
+   * The name the key is read under: from the environment, then from the
+   * configuration. Default `'SETU_CREDENTIALS_KEY'`.
+   */
   readonly keyName?: string;
 }
 

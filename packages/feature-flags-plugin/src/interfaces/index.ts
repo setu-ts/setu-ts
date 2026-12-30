@@ -37,8 +37,9 @@ export interface FlagDefinition {
   /**
    * Optional tenant restriction. When present, the flag is `false` for any
    * context whose `tenantId` is not in this list — including a context with
-   * no tenant — and this restriction is evaluated ahead of every other rule
-   * (it is not an allowlist: it cannot be overridden by `users`). When
+   * no tenant — and this restriction is evaluated after `enabled: false`
+   * and ahead of `users` and `percentage` (it is not an allowlist: `users`
+   * cannot override it). When
    * absent, evaluation is unchanged. A list of strings naming at least one
    * tenant; an empty list is refused.
    *

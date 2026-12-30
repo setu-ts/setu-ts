@@ -1584,11 +1584,21 @@ RabbitMQ connection wrappers (`queue-plugin`, `common`).
 
 ### Fill `${NAME}` references in environment values only with `'all'`
 
-**Who:** `config-plugin` apps that set `${NAME}` references in real environment variables.
+**Who:** `config-plugin` apps that set `${NAME}` references in real environment variables, or that
+have `\$` in a dotenv file.
 
 - Set `ConfigPlugin({ expandVariables: 'all' })` to keep filling references in environment values.
-- In a file, a backslash before the dollar sign keeps the reference as text.
+- In a file, `\$` is now read as a plain `$`, so `\${NAME}` stays text. Before, the backslash was
+  kept; `expandVariables: false` still keeps it.
 - An unknown or circular reference names the variable that holds it.
+
+### Read settings with `get`, not by printing the configuration
+
+**Who:** `config-plugin` apps that serialize the service or pass `default: null`.
+
+- `JSON.stringify(config)` gives `{}`. Read each setting with `get`.
+- `get(name, { default: null })` returns `null` for a missing setting instead of `undefined`.
+- A name every object has, such as `toString`, reads as missing unless you set it.
 
 ### Expect a `percentage` rollout's membership to change once
 
@@ -1616,11 +1626,23 @@ once, on this upgrade. Two flags now place users independently, and shares down 
 - Give every `users` and `tenants` list at least one entry.
 - In code the definition is refused; from a store the flag is off, the other flags still load, and
   the problem is logged once until the flag loads cleanly.
-- Select only the known fields in your store's query, not every column:
+- Copy only the known fields in your store, not every column, and leave out what is empty or `null`:
 
 ```typescript
-flags[row.name] = { enabled: row.enabled, percentage: row.percentage };
+flags[row.name] = {
+  enabled: row.enabled,
+  ...(row.percentage != null ? { percentage: row.percentage } : {}),
+  ...(row.users?.length ? { users: row.users } : {}),
+  ...(row.tenants?.length ? { tenants: row.tenants } : {}),
+};
 ```
+
+### Raise `requestTimeoutMs` when flags take over five seconds to load
+
+**Who:** `feature-flags-plugin` apps on the `database` provider with a slow store.
+
+A load now ends after 5 seconds, and the application does not start when its first load does. Set
+`options.requestTimeoutMs` higher, or to `0` for no limit.
 
 ### Rename the `config` flag provider to `static`
 
@@ -1640,8 +1662,8 @@ Replace an import of `ConfigProvider` with `StaticProvider`, and of `ConfigProvi
 
 **Who:** `feature-flags-plugin` apps that pass options the plugin does not document.
 
-The unknown option is refused by name at construction, in the plugin options and in a provider's
-`options`. Remove it, or move it into the arm of the provider it belongs to.
+The unknown option is refused by name when the application starts, in the plugin options and in a
+provider's `options`. Remove it, or move it into the arm of the provider it belongs to.
 
 ### Expect `false` from `isEnabledAsync` for an unknown LaunchDarkly flag
 
@@ -1692,7 +1714,8 @@ Without it the indicator stays in `/health` only, and the last cached values kee
 **Who:** `secrets-plugin` Vault users whose secret paths carry a `#`.
 
 A name with `#` now names a field of the item: `db/main#password` reads the field `password`, and a
-name without `#` the field `value`. A path that carried `#` as text must move to a name without it.
+name without `#` the field `value`. The last `#` separates the field, so for a path that itself has
+a `#`, add the field: `team#1/db` becomes `team#1/db#value`.
 
 ### Give the Vault token read as well as write rights
 
@@ -1718,10 +1741,13 @@ value as a JSON string.
 
 ### Split `JWT_SECRET` on commas into a rotation list
 
-**Who:** `auth-plugin` deployments whose `JWT_SECRET` value contains commas.
+**Who:** `auth-plugin` deployments whose `JWT_SECRET` value contains commas, or spaces or line
+breaks at its ends.
 
 - A value with commas is a rotation list now: the first key signs, every key verifies, and each
   needs 32 bytes; spaces around a part are ignored.
+- Spaces and line breaks at the ends of a value without commas are ignored too. A key stored with
+  them changes, so tokens issued before the upgrade stop verifying.
 - To keep one literal key, remove the commas, or pass it as `jwt.secret` in code, which is never
   split.
 

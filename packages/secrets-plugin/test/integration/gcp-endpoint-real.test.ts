@@ -53,7 +53,7 @@ function resolvedAddress(mod: GcpSdkModule, endpoint?: string): string {
   return `${captured._opts.servicePath}:${captured._opts.port}`;
 }
 
-describe('GcpSecretManagerProvider endpoint against the real SDK (M99d)', () => {
+describe('GcpSecretManagerProvider endpoint against the real SDK', () => {
   it('defaults to the production service on 443', { skip: sdk === undefined }, () => {
     expect(resolvedAddress(sdk!)).toBe('secretmanager.googleapis.com:443');
   });

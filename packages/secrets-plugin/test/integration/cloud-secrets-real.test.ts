@@ -78,7 +78,7 @@ async function expectUnavailableWithin(
   expect(performance.now() - started).toBeLessThan(limitMs);
 }
 
-describe('aws-secrets-manager on the real SDK (V13-216, V13-217)', () => {
+describe('aws-secrets-manager on the real SDK', () => {
   const base = { region: 'us-east-1', accessKeyId: 'k', secretAccessKey: 's' } as const;
 
   it('a hung endpoint is a 503 within the bound, for get and set', async () => {
@@ -100,7 +100,7 @@ describe('aws-secrets-manager on the real SDK (V13-216, V13-217)', () => {
   });
 });
 
-describe('gcp on the real SDK (V13-216, V13-217)', () => {
+describe('gcp on the real SDK', () => {
   it('a hung endpoint is a 503 within the bound', async () => {
     const provider = new GcpSecretManagerProvider({
       projectId: 'p',
@@ -123,7 +123,7 @@ describe('gcp on the real SDK (V13-216, V13-217)', () => {
   }, 20_000);
 });
 
-describe('azure on the real SDK (V13-216, V13-217)', () => {
+describe('azure on the real SDK', () => {
   it('a hung vault is a 503 within the bound', async () => {
     const provider = new AzureKeyVaultProvider({
       vaultUrl: `https://127.0.0.1:${port}`,

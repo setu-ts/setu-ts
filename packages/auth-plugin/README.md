@@ -51,9 +51,10 @@ environment. `jwt.secret` takes one HS256 key or a rotation list: the first key 
 verifies. A key is at least 32 UTF-8 bytes for a string or 32 raw bytes for a byte array (RFC 7518
 §3.2). A value found under the name is split on commas into a rotation list, with spaces around a
 part ignored; a key passed in code is never split. Missing, short or wrongly typed keys throw
-`AuthPluginConfigurationError` during registration. Rotate in three steps: add the new key, wait out
-the longest token lifetime, then remove the old key. RS256 keys skip secret lookup. Configure `jwt`
-explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication strategy.
+`AuthPluginConfigurationError` during registration. To rotate, add the new key second on every
+instance, then move it first, wait out the longest token lifetime, and remove the old key. RS256
+keys skip secret lookup. Configure `jwt` explicitly to enable self-issued tokens; RBAC alone
+supplies no passive authentication strategy.
 
 RS256 keys are read, compared and tried while the application starts. A key that cannot be read, one
 under 2048 bits, or a public key that does not belong to the private one stops the start with

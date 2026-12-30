@@ -79,8 +79,7 @@ export function murmur3(input: string | Uint8Array, seed: number): number {
 /**
  * Deterministic bucket value [0, 9999] for a `(flag, userId)` pair.
  *
- * The flag seeds the hash of the user id, so the two texts are never joined
- * and a colon in one text cannot move a pair onto another pair's placement.
+ * The flag seeds the hash of the user id, so each flag places users independently.
  *
  * @param flag - Flag name.
  * @param userId - User identifier.
