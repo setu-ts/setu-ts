@@ -58,7 +58,14 @@ describe('rfc9457Formatter', () => {
 
     it('is the validation problem type when the error carries an errors extension', () => {
       const error = validationError([{ field: 'email', message: 'Invalid email' }]);
-      expect(rfc9457Formatter(error).type).toBe(`${ERROR_TYPE_BASE}/validation`);
+      const body = rfc9457Formatter(error);
+      expect(body).toEqual({
+        type: `${ERROR_TYPE_BASE}/validation`,
+        title: 'Validation Error',
+        status: 400,
+        detail: 'Validation failed with 1 error(s).',
+        errors: [{ field: 'email', message: 'Invalid email' }],
+      });
     });
 
     it('reads ERROR_TYPE_BASE on a live path, so it is not dead surface', () => {
@@ -74,6 +81,19 @@ describe('rfc9457Formatter', () => {
       // is what makes it a distinct problem type.
       const error = new HttpError(422, 'unprocessable');
       expect(rfc9457Formatter(error).type).toBe('about:blank');
+    });
+
+    it('serves an errors detail on another status like any error of that status', () => {
+      // The errors member survives, but the type and title are the status's:
+      // only a 400 carrying the extension is the validation problem.
+      const error = new HttpError(422, 'cannot process', {
+        errors: [{ field: 'a', message: 'b' }],
+      });
+      const body = rfc9457Formatter(error);
+      expect(body.type).toBe('about:blank');
+      expect(body.title).toBe('Unprocessable Entity');
+      expect(body.status).toBe(422);
+      expect(body.errors).toEqual([{ field: 'a', message: 'b' }]);
     });
   });
 
@@ -144,17 +164,26 @@ describe('rfc9457Formatter', () => {
     it('produces identical bodies whether reached by alias or by reference', () => {
       // Drives the two exported formatters over the same non-default input
       // (a request context AND a validation extension), asserting the shared
-      // core in problem-details.ts is what both go through.
+      // core in problem-details.ts is what both go through. The validation
+      // problem is identified alike in both specification versions, so even
+      // `type` agrees; a status-only problem is where the two differ.
       const error = validationError([{ field: 'email', message: 'Invalid email' }]);
       const { ctx } = createFakeContext({ request: { path: '/signup' } });
 
       const viaRfc9457 = rfc9457Formatter(error, ctx);
       const viaRfc7807 = rfc7807Formatter(error, ctx);
 
-      for (const key of ['title', 'status', 'detail', 'instance', 'errors'] as const) {
-        expect(viaRfc9457[key]).toEqual(viaRfc7807[key]);
+      for (const key of ['type', 'title', 'status', 'detail', 'instance', 'errors'] as const) {
+        expect(viaRfc9457[key], key).toEqual(viaRfc7807[key]);
       }
-      expect(viaRfc9457.type).not.toBe(viaRfc7807.type);
+      expect(viaRfc9457.type).toBe('https://setu-ts.dev/errors/validation');
+    });
+
+    it('differ only in type for a status-only problem', () => {
+      const error = notFound('gone');
+      expect(rfc9457Formatter(error).type).toBe('about:blank');
+      expect(rfc7807Formatter(error).type).toBe(`${ERROR_TYPE_BASE}/404`);
+      expect(rfc9457Formatter(error).title).toBe(rfc7807Formatter(error).title);
     });
   });
 });

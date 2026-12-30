@@ -172,20 +172,22 @@ export function unsupportedMediaType(
 }
 
 /**
- * Creates a `422 Unprocessable Entity` error wrapping a list of validation
- * failures.
+ * Creates a `400 Bad Request` error wrapping a list of validation failures.
  *
  * The `errors` array is stored in the error's `details.errors` so it survives
- * serialization into both the default and RFC 7807 error bodies.
+ * serialization into both the default and Problem Details error bodies. In a
+ * Problem Details body this error is the validation problem type
+ * (`https://setu-ts.dev/errors/validation`) with the title `Validation Error`.
+ * Each entry may also carry where the value came from as `location`.
  *
  * @param errors - The validation failures that caused this error
  * @param message - Optional custom message (defaults to a count-based summary)
- * @returns A `422` {@linkcode HttpError}
+ * @returns A `400` {@linkcode HttpError}
  * @since 0.1.0
  */
 export function validationError(errors: readonly ValidationError[], message?: string): HttpError {
   const summary = message ?? `Validation failed with ${errors.length} error(s).`;
-  return new HttpError(422, summary, { errors });
+  return new HttpError(400, summary, { errors });
 }
 
 /**

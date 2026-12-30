@@ -119,8 +119,10 @@ describe('served error bodies', () => {
               errors: [{ field: 'connection', message: MASKED_URL }],
             });
           } else {
-            expect(body.type).toBe('https://setu-ts.dev/errors/validation');
-            expect(body.title).toBe(status === 400 ? 'Bad Request' : 'Bad Gateway');
+            expect(body.type).toBe(
+              status === 400 ? 'https://setu-ts.dev/errors/validation' : 'about:blank',
+            );
+            expect(body.title).toBe(status === 400 ? 'Validation Error' : 'Bad Gateway');
             expect(body.status).toBe(status);
             expect(body.detail).toBe(`Driver failed at ${MASKED_URL}`);
             expect(body.instance).toBe('/');

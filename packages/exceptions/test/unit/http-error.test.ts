@@ -6,7 +6,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { HTTP_STATUS_HINT, httpStatusHintOf } from '@setu-ts/common';
+import { HTTP_STATUS_HINT, httpStatusHintOf, withHttpStatusHint } from '@setu-ts/common';
+import type { HttpStatusHint } from '@setu-ts/common';
 import { HttpError } from '../../src/errors/http-error.ts';
 import {
   badRequest,
@@ -111,11 +112,7 @@ describe('HttpError status hint', () => {
     [conflict('clash'), 409, 'Conflict'],
     [payloadTooLarge('too big'), 413, 'Payload Too Large'],
     [unsupportedMediaType('wrong type'), 415, 'Unsupported Media Type'],
-    [
-      validationError([{ field: 'a', message: 'required' }], 'invalid'),
-      422,
-      'Unprocessable Entity',
-    ],
+    [validationError([{ field: 'a', message: 'required' }], 'invalid'), 400, 'Bad Request'],
     [tooManyRequests('slow down'), 429, 'Too Many Requests'],
     [new HttpError(418, 'teapot'), 418, 'Error'],
   ];
@@ -131,9 +128,7 @@ describe('HttpError status hint', () => {
     internalServerError('db password=x'),
     notImplemented('later'),
     serviceUnavailable('down'),
-    new HttpError(4004, 'typo'),
-    new HttpError(302, 'moved'),
-    new HttpError(400.5, 'fraction'),
+    new HttpError(502, 'upstream'),
   ];
 
   for (const error of UNBRANDED) {
@@ -146,5 +141,85 @@ describe('HttpError status hint', () => {
     const error = notFound('gone');
     expect(Object.getOwnPropertyDescriptor(error, HTTP_STATUS_HINT)?.enumerable).toBe(false);
     expect(JSON.stringify(error)).not.toContain('Not Found');
+  });
+});
+
+/**
+ * A second library's error class: it carries a `statusCode` like an
+ * `HttpError` would, but the framework brands nothing it did not build. The
+ * odd values an `HttpError` no longer accepts — a typo like `4004`, a
+ * redirect, a fraction — live here, where handling them is the READER's
+ * business (a foreign error with a conforming hint is served as hinted; an
+ * odd hint is treated as absent, which `status-hint.test.ts` pins).
+ */
+class ForeignStatusError extends Error {
+  readonly statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.name = 'ForeignStatusError';
+    this.statusCode = statusCode;
+  }
+}
+
+describe('a foreign error class carrying a status', () => {
+  for (const status of [4004, 302, 400.5]) {
+    it(`is not branded on its own for ${String(status)}`, () => {
+      expect(httpStatusHintOf(new ForeignStatusError(status, 'odd'))).toBeUndefined();
+    });
+  }
+
+  it('is served as hinted when its brand conforms', () => {
+    // The reader, not the constructor, decides what a foreign error means: a
+    // conforming hint is read from any error the reader is given.
+    const hint: HttpStatusHint = { status: 501, title: 'Not Implemented', detail: 'D' };
+    const branded = withHttpStatusHint(new ForeignStatusError(500, 'fault'), hint);
+    expect(httpStatusHintOf(branded)).toEqual(hint);
+  });
+});
+
+describe('HttpError refuses a status that is not a whole number from 400 to 599', () => {
+  const REFUSED: readonly number[] = [
+    0,
+    -1,
+    302,
+    399,
+    600,
+    999,
+    400.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ];
+
+  for (const status of REFUSED) {
+    it(`refuses ${String(status)} with the documented RangeError`, () => {
+      expect(() => new HttpError(status, 'nope')).toThrow(RangeError);
+      expect(() => new HttpError(status, 'nope')).toThrow(
+        'HttpError status must be a whole number from 400 to 599.',
+      );
+    });
+
+    it(`HttpError.from refuses ${String(status)} too`, () => {
+      expect(() => HttpError.from({ statusCode: status, message: 'nope' })).toThrow(RangeError);
+    });
+  }
+
+  it('constructs at both boundaries', () => {
+    expect(new HttpError(400, 'floor').statusCode).toBe(400);
+    expect(new HttpError(599, 'ceiling').statusCode).toBe(599);
+  });
+
+  it('leaves odd HINT values from other errors to the reader, as before', () => {
+    // The hint mechanism, not the constructor, decides what a foreign value
+    // means: a hint carrying an odd status is treated as absent, which the
+    // status-hint tests pin against the handler and the kernel fallback.
+    const hint: HttpStatusHint = {
+      status: 4004,
+      title: 'Not Found',
+      detail: 'D',
+    };
+    const branded = httpStatusHintOf(
+      withHttpStatusHint(new ForeignStatusError(4004, 'typo'), hint),
+    );
+    expect(branded).toBeUndefined();
   });
 });

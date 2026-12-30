@@ -71,6 +71,9 @@ async function buildApp(format: 'default' | 'rfc9457'): Promise<IKernelApplicati
     ['/no-content', 204],
     ['/reset', 205],
     ['/not-modified', 304],
+    // Served by the web platform, but not an error status.
+    ['/ok', 200],
+    ['/found', 302],
     ['/sane', 404],
   ];
   let priority = 100;
@@ -96,13 +99,31 @@ describe('an unserveable status written by application code', () => {
   it('answers 500 instead of throwing RangeError out of app.fetch (default format)', async () => {
     const app = await buildApp('default');
     try {
-      // Each of these threw before the clamp existed.
-      for (const path of ['/typo', '/nan', '/huge', '/no-content', '/reset', '/not-modified']) {
+      for (const path of [
+        '/typo',
+        '/nan',
+        '/huge',
+        '/no-content',
+        '/reset',
+        '/not-modified',
+        '/ok',
+        '/found',
+      ]) {
         const res = await drive(app, path);
         expect(res.status).toBe(500);
         // The body's own status member agrees with the written status.
         expect(res.body.statusCode).toBe(500);
       }
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('keeps the title of an answer whose status is no error status', async () => {
+    const app = await buildApp('default');
+    try {
+      const res = await drive(app, '/found');
+      expect(res).toEqual({ status: 500, body: { statusCode: 500, message: 'Error' } });
     } finally {
       await app.stop();
     }
@@ -149,9 +170,11 @@ describe('an unserveable status written by application code', () => {
 
 describe('an unserveable status on a thrown HttpError', () => {
   /**
-   * `HttpError`'s constructor validates nothing — its own JSDoc says the
-   * factory functions are what guarantee a correct status — so this is a
-   * SECOND door to the identical crash, reached without `respondWithError`.
+   * The `HttpError` constructor refuses a status that is not a whole number
+   * from 400 to 599, so the typo never reaches the response writer. The
+   * construction itself is the fault now, and the handler contains it: the
+   * `RangeError` from inside the route is normalized into the masked `500`
+   * the old clamp served.
    */
   async function throwingApp(format: 'default' | 'rfc9457'): Promise<IKernelApplication> {
     const app = await createTestApp({ plugins: [RuntimePlugin()], autoStart: false });
@@ -175,16 +198,15 @@ describe('an unserveable status on a thrown HttpError', () => {
     return app;
   }
 
-  it('answers 500 instead of throwing RangeError out of the handler catch', async () => {
+  it('answers 500 when the constructor refuses the status inside a route', async () => {
     const app = await throwingApp('default');
     try {
       const typo = await drive(app, '/typo');
       expect(typo.status).toBe(500);
-      // The status is clamped; only the number was wrong, so the message the
-      // thrower deliberately wrote survives.
-      expect(typo.body).toEqual({ statusCode: 500, message: 'typo' });
+      // The refusal is contained as the masked 500: the RangeError is not an
+      // HttpError, so its text is not served.
+      expect(typo.body).toEqual({ statusCode: 500, message: 'Internal Server Error' });
       expect((await drive(app, '/nan')).status).toBe(500);
-      // The null-body statuses reach this door too.
       expect((await drive(app, '/no-content')).status).toBe(500);
     } finally {
       await app.stop();

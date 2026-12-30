@@ -86,19 +86,34 @@ describe('rfc7807Formatter', () => {
   });
 
   describe('errors extension', () => {
-    it('includes errors for validation errors (422)', () => {
+    it('includes errors for a validation error, identified like the RFC 9457 body', () => {
+      // The validation problem — a 400 carrying the errors extension — is
+      // identified and titled alike in both specification versions; the
+      // status-derived type remains for every status-only problem.
       const error = validationError([
         { field: 'email', message: 'Invalid email', code: 'invalid_type' },
         { field: 'age', message: 'Must be positive' },
       ]);
       const body = rfc7807Formatter(error);
 
-      expect(body.errors).toBeDefined();
+      expect(body.type).toBe('https://setu-ts.dev/errors/validation');
+      expect(body.title).toBe('Validation Error');
+      expect(body.status).toBe(400);
       expect(body.errors).toHaveLength(2);
       expect(body.errors).toEqual([
         { field: 'email', message: 'Invalid email', code: 'invalid_type' },
         { field: 'age', message: 'Must be positive' },
       ]);
+    });
+
+    it('keeps the status-derived type for an errors detail on another status', () => {
+      const error = new HttpError(422, 'cannot process', {
+        errors: [{ field: 'a', message: 'b' }],
+      });
+      const body = rfc7807Formatter(error);
+      expect(body.type).toBe(`${ERROR_TYPE_BASE}/422`);
+      expect(body.title).toBe('Unprocessable Entity');
+      expect(body.errors).toEqual([{ field: 'a', message: 'b' }]);
     });
 
     it('omits errors when the HttpError has no validation details', () => {
@@ -129,7 +144,8 @@ describe('rfc7807Formatter', () => {
     });
 
     it('agrees with the RFC 9457 formatter on every member except type', () => {
-      const error = validationError([{ field: 'email', message: 'Invalid email' }]);
+      // For a status-only problem the two disagree on `type` alone.
+      const error = notFound('gone');
       const { ctx } = createFakeContext({ request: { path: '/signup' } });
 
       const deprecated = { ...rfc7807Formatter(error, ctx) };
@@ -138,6 +154,17 @@ describe('rfc7807Formatter', () => {
       delete current.type;
 
       expect(deprecated).toEqual(current);
+      expect(rfc7807Formatter(error).type).toBe(`${ERROR_TYPE_BASE}/404`);
+      expect(rfc9457Formatter(error).type).toBe('about:blank');
+    });
+
+    it('agrees with the RFC 9457 formatter on every member for a validation error', () => {
+      // The validation problem is identified and titled alike in both
+      // specification versions, so even `type` agrees here.
+      const error = validationError([{ field: 'email', message: 'Invalid email' }]);
+      const { ctx } = createFakeContext({ request: { path: '/signup' } });
+
+      expect(rfc7807Formatter(error, ctx)).toEqual(rfc9457Formatter(error, ctx));
     });
   });
 });
