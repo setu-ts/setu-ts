@@ -12,6 +12,68 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Check `DecoratorPlugin` classes that extend a decorated class
+
+**Who:** Apps with `DecoratorPlugin` whose controllers, services or ingress classes extend another
+decorated class.
+
+- Remove a guard, interceptor or middleware from the subclass when the base class has the same one;
+  it would run twice.
+- Give an overriding method its own `@RouteName` when both classes are listed.
+- Move HTTP guards off a base class that ingress-only classes extend; the start is refused.
+- Keep `@Controller` on every class that `autoDiscover` should find.
+
+### Correct the classes listed in `DecoratorPlugin`
+
+**Who:** Apps whose start is now refused.
+
+- **Two classes with one token:** give one its own `@Injectable({ token })`. The default token is
+  the class name.
+- **A class with `scope: 'scoped'`:** register `DiPlugin` before `DecoratorPlugin`, or remove the
+  scope. Without a container, one object served every request.
+- **An `@Inject` list shorter than the constructor:** name a token for each required argument, or
+  give the argument a default value.
+
+### Answer bytes and streams through `ctx.response`
+
+**Who:** Decorated controllers that return a web `Response`, bytes, a `Blob` or a `ReadableStream`.
+
+```typescript
+// Before
+@Get('/report')
+report() { return new Response(bytes); }
+// After
+@Get('/report')
+@Params(Ctx())
+report(ctx: IRequestContext) { return ctx.response.send(bytes); }
+```
+
+For a stream, return `ctx.response.stream(body)`.
+
+### Handle a missing `ctx.query` value
+
+**Who:** Code that reads `ctx.query`, and controllers that use `Query('name')` or `Header('name')`.
+
+```typescript
+// Before
+@Params(Query('page'))
+list(page: string) { … }
+// After
+@Params(Query('page'))
+list(page = '1') { … }
+```
+
+On a validated route, name the schema's type: `Query<number>('page')`.
+
+### Check `onStopping`, `onShutdown` and `onClose` hooks
+
+**Who:** Apps and plugins that register these hooks.
+
+- Hooks now also run after a start that failed. Register a hook that needs the finished start inside
+  `onBootstrap`.
+- `onClose` hooks run newest first. Close a resource in the plugin that opens it, and list that
+  plugin in `dependencies` of the plugins that use it.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

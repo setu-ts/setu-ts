@@ -26,7 +26,7 @@ describe('@Params positional binding', () => {
     class C {
       @Post('/:id')
       @Params(Param('id'), Body(), Query('page'))
-      create(_id: string, _body: unknown, _page: string): void {}
+      create(_id: string, _body: unknown, _page: string | undefined): void {}
     }
     const params = metadataStore.getRoutesFor(C)[0].params;
     expect(params).toHaveLength(3);
@@ -57,7 +57,7 @@ describe('@Params positional binding', () => {
     class C {
       @Get('/')
       @Params(Query())
-      list(_all: Readonly<Record<string, string>>): void {}
+      list(_all: Readonly<Record<string, string | undefined>>): void {}
     }
     const p = metadataStore.getRoutesFor(C)[0].params[0];
     expect(p.type).toBe('query');

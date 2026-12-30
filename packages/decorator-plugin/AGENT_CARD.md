@@ -33,10 +33,13 @@ app.register(DecoratorPlugin({ controllers: [OrdersController] }));
 - `@Transactional`, `@Cacheable`, `@CacheEvict`, `@Retryable` need plugin-built instances; other
   calls reject with `DecoratedMethodUnboundError`.
 - `@Params(...)` supplies one source per method argument; constructor injection uses class-level
-  `@Inject(...)`; singletons take scoped services via `@Params(Service(token))`.
-- Plain returns serialize as JSON; `Ctx()` gives the response writer, overriding shaping.
+  `@Inject(...)`, one token per required argument; singletons take scoped services via
+  `@Params(Service(token))`.
+- Plain returns serialize as JSON; for bytes, streams or a status take `Ctx()` and answer through
+  `ctx.response`. A returned `Response` or `Uint8Array` is a 500.
+- `Query`, `Header` and `Cookie` values can be `undefined`.
 - `enforceSchemas` and `enforceRoles` default true: missing validation warns; no authz plugin yields
-  501 on protected routes.
+  501 (401 anonymous) on protected routes.
 - `McpPlugin({})` from @setu-ts/mcp-plugin discovers `@McpTool`; declare security or `@Public()`.
 - `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` need the class in
   `controllers` with HTTP routes; not gateway/gRPC.

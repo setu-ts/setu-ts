@@ -56,6 +56,18 @@ class UsersController {
 app.register(DecoratorPlugin({ controllers: [UsersController] }));
 ```
 
+## Constructor injection
+
+List constructor dependencies in argument order with `@Inject(...)`. Name each required argument up
+to the first default or rest parameter. Use string tokens with either composition. Register
+`DiPlugin` before `DecoratorPlugin` to use tokens from `createToken()` or scope `'scoped'`.
+`Optional(token)` also accepts typed tokens.
+
+The default token is the class name. If two listed classes supply the same token, give one a
+distinct `@Injectable({ token })`. An existing provider can supply the token for one listed class.
+Without a container, list services before their dependents. Break dependency cycles in either
+composition.
+
 ## Route middleware
 
 `@UseMiddleware(...)` attaches middleware to a controller or route, in the band between interceptors
@@ -521,6 +533,11 @@ it, each writing to the response builder before the handler runs. `@HttpCode(sta
 route state something FIXED about its response in its declaration, instead of accepting a request
 context purely to say it.
 
+For bytes or a stream, take the context with `@Params(Ctx())`. Return `ctx.response.send(bytes)`
+with a `Uint8Array` or `ctx.response.stream(body)` with a `ReadableStream<Uint8Array>`. Returning a
+web `Response`, `ArrayBuffer`, array-buffer view, `Blob`, or `ReadableStream` directly logs
+`UnsupportedReturnValueError` and answers `500`, including on a rendered route.
+
 ```typescript
 import {
   Controller,
@@ -830,10 +847,9 @@ principal and `403` when the check fails — the same statuses and bodies the eq
 `@UseGuards(requireRole(...))` spelling produces. A route carrying both decorators requires any of
 the roles AND any of the permissions; method-level declarations override class-level ones.
 
-When **no authorization provider is registered**, a decorated route **fails closed**: it answers
-`501` and the handler never runs — it is never served unguarded — and `register()` warns once per
-affected route naming both remedies (register a provider under `CAPABILITIES.AUTHORIZATION`, or set
-`enforceRoles: false`).
+Without an authorization provider, a restricted route answers `401` to anonymous callers and `501`
+to authenticated callers. The plugin warns once per affected route. Register a provider under
+`CAPABILITIES.AUTHORIZATION` or set `enforceRoles: false`.
 
 `@Public` contributes `security: []` to the OpenAPI document only when the route has no enforced
 `@Roles`/`@Permissions` restriction. It does **not** exempt a route from a guard or from that

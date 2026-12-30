@@ -57,6 +57,9 @@ Register a GET route handler through the router.
 Routes support static segments, `:name` parameters, `*` segments and a final `prefix*`. A final
 `:name?` is allowed unless it directly follows `*`. Use `/files/*` in place of `/files/*/:name?`.
 
+A path without a route for the request's method answers 404, not 405. `*` adds nothing to
+`ctx.params`; read the rest of the path from `ctx.request.url`.
+
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
@@ -472,7 +475,7 @@ interface IRequestContext<Params = Readonly<Record<string, string>>> {
   readonly response: IResponse;
   readonly services: IServiceRegistry;
   readonly params: Params;
-  readonly query: Readonly<Record<string, string>>;
+  readonly query: Readonly<Record<string, string | undefined>>;
   readonly state: Map<string, unknown>;
   readonly startTime: number;
   readonly signal: AbortSignal;

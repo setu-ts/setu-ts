@@ -474,8 +474,8 @@ export interface IRequestContext<Params = Readonly<Record<string, string>>> {
    * @since 0.14.0
    */
   readonly route?: string | undefined;
-  /** Query string parameters. */
-  readonly query: Readonly<Record<string, string>>;
+  /** Query string parameters. A name the request does not have is `undefined`. */
+  readonly query: Readonly<Record<string, string | undefined>>;
   /** Request-scoped state for passing data between middleware and handlers. */
   readonly state: Map<string, unknown>;
   /** High-resolution timestamp captured when the context was created. */

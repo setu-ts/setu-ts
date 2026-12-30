@@ -8,6 +8,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — decorator-plugin** (PR pending) — A class listed in `DecoratorPlugin` uses the
+  decorators of its base classes; an overriding method keeps those of the method it overrides
+  ([upgrade step](docs/upgrading.md#check-decoratorplugin-classes-that-extend-a-decorated-class)).
+- **BREAKING — decorator-plugin** (PR pending) — The start is refused for two listed classes with
+  one token, a `scoped` class without `DiPlugin`, and an `@Inject` that names fewer tokens than the
+  constructor requires
+  ([upgrade step](docs/upgrading.md#correct-the-classes-listed-in-decoratorplugin)).
+- **BREAKING — decorator-plugin** (PR pending) — A method that returns a web `Response`, bytes, a
+  `Blob` or a `ReadableStream` answers 500; the value was sent as JSON
+  ([upgrade step](docs/upgrading.md#answer-bytes-and-streams-through-ctxresponse)).
+- **BREAKING — common, decorator-plugin** (PR pending) — `ctx.query` and `Query()` values are typed
+  `string | undefined`, and `@Params` refuses a parameter that does not accept every value of its
+  source ([upgrade step](docs/upgrading.md#handle-a-missing-ctxquery-value)).
+- **BREAKING — kernel** (PR pending) — After a start that fails or is cancelled, the `onStopping`
+  and `onShutdown` hooks registered so far run before the close hooks, so running work finishes
+  first ([upgrade step](docs/upgrading.md#check-onstopping-onshutdown-and-onclose-hooks)).
+- **BREAKING — kernel** (PR pending) — `onClose` hooks run newest first, like `onStopping` and
+  `onShutdown` ([upgrade step](docs/upgrading.md#check-onstopping-onshutdown-and-onclose-hooks)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -467,6 +485,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **decorator-plugin** (PR pending) — `@Inject` and `Optional` accept tokens from `createToken()`
+  when `DiPlugin` is registered.
+- **decorator-plugin** (PR pending) — A class listed in `services` or `policies` that also has
+  ingress decorators, such as `@Every` or `@OnEvent`, logs a warning when it is not in `ingress`.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -778,6 +800,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **di-plugin** (PR pending) — The start check visits a dependency shared by many services once; its
+  time no longer doubles with every shared layer.
+- **runtime** (PR pending) — `randomBytes` accepts any length, a custom resolver of
+  `createGuardedFetch` that answers something other than a list of addresses fails its own request
+  with a clear error, and the published types compile without `skipLibCheck`.
+- **decorator-plugin** (PR pending) — Without `DiPlugin`, a service listed before the one it needs
+  is refused with the order that works, and a circle of services is named.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

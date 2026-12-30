@@ -87,7 +87,11 @@ class WidgetController {
   @ApiOperation({ summary: 'list', operationId: 'listWidgets' })
   @Cacheable(60)
   @Params(Query('page'), Query(), Ctx())
-  list(_p: string, _all: Readonly<Record<string, string>>, _c: unknown): void {}
+  list(
+    _p: string | undefined,
+    _all: Readonly<Record<string, string | undefined>>,
+    _c: unknown,
+  ): void {}
 
   @Get('/:id')
   @Public()

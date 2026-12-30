@@ -16,6 +16,7 @@ import type {
   BatchSubscribeOptions,
   Component,
   Constructor,
+  InjectionToken,
   CronScheduleOptions,
   IdempotentRouteOptions,
   IIngressBehavior,
@@ -198,7 +199,7 @@ export interface ServiceMetadata {
   /** Capability token to register the service under. */
   token?: string;
   /** Constructor injection tokens, in argument order. */
-  inject?: readonly string[];
+  inject?: readonly (string | InjectionToken<unknown>)[];
 }
 
 /**
