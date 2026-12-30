@@ -265,21 +265,15 @@ describe('SecretsPlugin({ instance })', () => {
       provider: 'custom',
       options: { instance: store, cacheTtlSeconds: 1 },
     });
-    const { ctx } = createFakeContext();
-    const warnings: string[] = [];
-    (ctx as { logger: unknown }).logger = {
-      debug: (): void => {},
-      warn: (message: string): void => {
-        warnings.push(message);
-      },
-    };
+    const { ctx, logs } = createFakeContext({}, true);
     await SecretsPlugin({ instance: manager }).register(ctx);
     expect(await manager.get('k')).toBe('v');
     now = 1001;
     store.get = (): Promise<never> =>
       Promise.reject(new SecretProviderUnavailableError('Store', new Error('down')));
     expect(await manager.get('k')).toBe('v');
-    expect(warnings).toEqual([
+    expect(logs.map((log) => log.message)).toEqual([
+      'SecretsPlugin registered',
       "SecretsPlugin: the provider is unreachable; using the last value of 'k'.",
     ]);
   });
@@ -384,7 +378,7 @@ describe('behaviour loadSecrets leaves as it is', () => {
   });
 
   it('keeps the env provider fallback rules', async () => {
-    const config = createFakeConfig({ PRESENT: 'config-value', NUMERIC: 42 });
+    const config = createFakeConfig({ PRESENT: 'config-value', ONLY_IN_CONFIG: 'config-value' });
     const manager = await loadSecrets(createRuntimeDouble({ PRESENT: 'env-value' }), {
       provider: 'env',
       options: {},

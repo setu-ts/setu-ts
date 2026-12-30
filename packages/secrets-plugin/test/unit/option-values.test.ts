@@ -146,7 +146,7 @@ cases<SecretsPluginOptions>(
     provider: { kind: 'oneOf', accept: ['undefined'], control: 'vault' },
     options: object,
     fieldKeys: { ...object, control: { current: 'primary', keys: { primary: 'KEY' } } },
-    instance: { kind: 'object', accept: [], control: managerForOptionValues },
+    instance: { ...object, control: managerForOptionValues },
   },
   (key, value) => SecretsPlugin({ [key]: value } as unknown as SecretsPluginOptions),
 );

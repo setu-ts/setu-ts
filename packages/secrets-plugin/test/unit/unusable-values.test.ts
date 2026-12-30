@@ -122,7 +122,9 @@ describe('values the providers cannot serve', () => {
     expect((error as Error).message).not.toContain('\uFFFD');
     expect((error as Error).message).not.toContain('0xff');
     expect((error as Error).cause).toBeUndefined();
-    await expect(new GcpSecretManagerProvider({ client: facade }).get('api/key')).rejects.toThrow(
+    const provider = new GcpSecretManagerProvider({ client: facade });
+    await provider.connect();
+    await expect(provider.get('api/key')).rejects.toThrow(
       /^GcpSecretManagerProvider get failed: the secret 'api\/key' is not text/,
     );
   });
@@ -297,6 +299,7 @@ describe('credentials-file key sources', () => {
       true,
       createFakeConfig({ SETU_CREDENTIALS_KEY: key }),
     );
+    (ctx.runtime as { subtle: SubtleCrypto }).subtle = subtle;
     await SecretsPlugin({
       provider: 'credentials-file',
       options: { credentialsFile: { contents: text } },
