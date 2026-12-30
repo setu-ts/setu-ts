@@ -251,16 +251,24 @@ export class LocalStorageProvider implements StorageProvider {
     if (this.#fs === null) {
       throw new Error('LocalStorageProvider is not connected');
     }
-    const joined = this.#joinPath(this.#root, path);
-    const fs = this.#fs;
-    if (!fs.realPath) return joined;
-    let realRoot: string;
+    return this.#resolveUnder(await this.#realRoot(this.#fs), path);
+  }
+
+  /** The root's real path, or `undefined` when it cannot be resolved. */
+  async #realRoot(fs: IFileSystem): Promise<string | undefined> {
     try {
-      realRoot = await fs.realPath(this.#root);
+      return await fs.realPath?.(this.#root);
     } catch {
-      // The root itself cannot be resolved: fall back to the lexical join.
-      return joined;
+      return undefined;
     }
+  }
+
+  /** {@linkcode #resolvePath} with the root already resolved, for a walk. */
+  async #resolveUnder(realRoot: string | undefined, path: string): Promise<string> {
+    const joined = this.#joinPath(this.#root, path);
+    const fs = this.#fs!;
+    // Without a resolved root there is only the lexical join.
+    if (!fs.realPath || realRoot === undefined) return joined;
     let existing = joined;
     let rest = '';
     let real: string | undefined;
@@ -280,6 +288,28 @@ export class LocalStorageProvider implements StorageProvider {
       throw new Error('Path traversal attempt blocked: the key resolves outside the storage root');
     }
     return real + rest;
+  }
+
+  /** Whether a file that was there a moment ago has been removed since. */
+  async #isGone(resolved: string): Promise<boolean> {
+    try {
+      await this.#fs!.stat(resolved);
+      return false;
+    } catch (error) {
+      return isMissingFileError(error);
+    }
+  }
+
+  /**
+   * The path a stored object is renamed onto: its folder resolved, its own name
+   * as it is, so a link already there is replaced and what it names is kept.
+   * The key itself is resolved first, which refuses a link out of the root.
+   */
+  async #resolveTarget(path: string): Promise<string> {
+    await this.#resolvePath(path);
+    const joined = this.#joinPath('', path);
+    const slash = joined.lastIndexOf('/');
+    return `${await this.#resolvePath(joined.slice(1, slash))}${joined.slice(slash)}`;
   }
 
   #joinPath(base: string, relative: string): string {
@@ -303,7 +333,7 @@ export class LocalStorageProvider implements StorageProvider {
    * Writes a sibling temporary file and renames it into place, as
    * `putStream` does: a failed write leaves the destination unchanged, and a
    * symlink already at the object's own path is replaced by the rename rather
-   * than followed, so a dangling link cannot carry the write outside the root.
+   * than followed. A link that leads out of the root is refused.
    * A file system without `rename` is refused with
    * `StorageOperationUnsupportedError` before anything is written.
    *
@@ -333,7 +363,7 @@ export class LocalStorageProvider implements StorageProvider {
     }
     // Resolved again once the folders exist, as `putStream` does, so a folder
     // that became a symlink in between is still checked.
-    const resolved = await this.#resolvePath(path);
+    const resolved = await this.#resolveTarget(path);
     const slash = resolved.lastIndexOf('/');
     const temp = `${resolved.slice(0, slash)}/.setu-upload-${crypto.randomUUID()}`;
     try {
@@ -389,7 +419,7 @@ export class LocalStorageProvider implements StorageProvider {
       void body.cancel(error).catch(() => {});
       throw error;
     }
-    const resolved = await this.#resolvePath(path);
+    const resolved = await this.#resolveTarget(path);
     const slash = resolved.lastIndexOf('/');
     const parent = resolved.slice(0, slash);
     const leaf = resolved.slice(slash + 1);
@@ -569,16 +599,17 @@ export class LocalStorageProvider implements StorageProvider {
   }
 
   /**
-   * Lists one page of objects in UTF-8 byte order of the whole key. The
-   * walk collects every matching key first and sorts once, so `a/b` comes
-   * before `a1` (`/` is below `1`) and `a-b` before `a/b`; folders the
-   * prefix rules out are never descended into.
+   * Lists one page of objects in UTF-8 byte order of the whole key, so `a/b`
+   * comes before `a1` (`/` is below `1`) and `a-b` before `a/b`. The walk ends
+   * once the page is full, and never enters a folder that the prefix or the
+   * cursor rules out.
    *
    * Hidden temporary files (`.setu-upload-*`, `.setu-write-probe-*`) are
    * not objects and are never listed. A link that resolves outside the
-   * root is skipped, and so is a link back to a folder the walk is inside
-   * of, so the walk cannot loop. Entries that vanish between the folder
-   * listing and the `stat` are ignored.
+   * root or to itself is skipped, and so is a link back to a folder the walk
+   * is inside of, so the walk cannot loop. Entries that vanish between the folder
+   * listing and the `stat` are ignored. A folder the process may not read
+   * rejects the call with the system's error, never a shorter list.
    *
    * The provider's own cursor names the last key of the previous page,
    * encoded with a `local:` marker; a malformed one rejects with a `400`
@@ -607,43 +638,42 @@ export class LocalStorageProvider implements StorageProvider {
     }
     const limit = resolveListLimit(options?.limit);
     const after = options?.cursor === undefined ? undefined : decodeLocalCursor(options.cursor);
-    const collected: StorageObjectSummary[] = [];
-    await this.#walkDirectory(fs, this.#root, '', prefix, new Set<string>(), collected);
-    collected.sort((left, right) => compareUtf8Bytes(left.key, right.key));
-    const remaining =
-      after === undefined
-        ? collected
-        : collected.filter((object) => compareUtf8Bytes(object.key, after) > 0);
-    const page = remaining.slice(0, limit);
-    if (remaining.length > page.length) {
-      return { objects: page, cursor: encodeLocalCursor(page[page.length - 1]!.key) };
+    const page: StorageObjectSummary[] = [];
+    const walk: LocalWalk = { fs, realRoot: await this.#realRoot(fs), prefix, after };
+    for await (const object of this.#walkDirectory(walk, this.#root, '', new Set<string>())) {
+      // One more than the page exists: the page ends here, with a cursor.
+      if (page.length === limit) {
+        return { objects: page, cursor: encodeLocalCursor(page[page.length - 1]!.key) };
+      }
+      page.push(object);
     }
     return { objects: page };
   }
 
   /**
-   * Walks one folder, collecting the files whose key starts with the
-   * prefix. `dirKey` is the folder's key prefix (`''` for the root,
-   * `'a/'` below it). A folder is descended into only when the prefix can
-   * still match inside it: the prefix starts with the folder's key, or
-   * the folder's key starts with the prefix.
+   * Walks one folder in key order, yielding the files whose key starts with the
+   * prefix and comes after the cursor. The caller stops reading once its page is
+   * full, so a page looks only at the files it returns and the folders above
+   * them. `dirKey` is the folder's key prefix (`''` for the root, `'a/'` below
+   * it).
    *
-   * @param fs - The file system
+   * A name is a file until its `stat` says otherwise: it waits at its own key,
+   * and a folder is put back at `key/`, where its files belong — after `key-b`
+   * and before `key0`.
+   *
+   * @param walk - What stays the same for the whole listing
    * @param dirPath - The folder's resolved path
    * @param dirKey - The folder's key prefix
-   * @param prefix - The asked prefix, when any
    * @param ancestors - Canonical paths of the folders this one is inside of.
    *   Not every folder seen: a linked folder must not hide the real one
-   * @param collected - Receives each matching file
    */
-  async #walkDirectory(
-    fs: IFileSystem,
+  async *#walkDirectory(
+    walk: LocalWalk,
     dirPath: string,
     dirKey: string,
-    prefix: string | undefined,
     ancestors: ReadonlySet<string>,
-    collected: StorageObjectSummary[],
-  ): Promise<void> {
+  ): AsyncGenerator<StorageObjectSummary> {
+    const { fs, realRoot, prefix, after } = walk;
     let identity = dirPath;
     if (fs.realPath !== undefined) {
       try {
@@ -656,45 +686,69 @@ export class LocalStorageProvider implements StorageProvider {
     const inside = new Set(ancestors).add(identity);
     let names: readonly string[];
     try {
-      names = await fs.readdir(dirPath);
+      names = await fs.readdir!(dirPath);
     } catch (error) {
       if (isMissingFileError(error)) return;
       throw error;
     }
-    for (const name of names) {
-      if (name.startsWith('.setu-upload-') || name.startsWith('.setu-write-probe-')) continue;
-      const key = dirKey + name;
-      let resolved: string;
-      try {
-        resolved = await this.#resolvePath(key);
-      } catch (error) {
-        // A link resolving outside the root is not an object here.
-        if (error instanceof Error && error.message.startsWith('Path traversal attempt blocked'))
-          continue;
-        throw error;
+    /** Whether a key below `folder` can still be on this page or a later one. */
+    const mayHold = (folder: string): boolean =>
+      (prefix === undefined || prefix.startsWith(folder) || folder.startsWith(prefix)) &&
+      (after === undefined || after.startsWith(folder) || compareUtf8Bytes(folder, after) > 0);
+    const files = names
+      .filter((name) => !name.startsWith('.setu-upload-') && !name.startsWith('.setu-write-probe-'))
+      .map((name) => dirKey + name)
+      .sort(compareUtf8Bytes);
+    // Folders found so far, in key order. Each waits for the names that sort
+    // before its `key/`, and those are read after it was found.
+    const folders: { readonly key: string; readonly path: string }[] = [];
+    let next = 0;
+    while (next < files.length || folders.length > 0) {
+      const folder = folders[0];
+      if (
+        folder !== undefined &&
+        (next === files.length || compareUtf8Bytes(folder.key, files[next]!) < 0)
+      ) {
+        folders.shift();
+        yield* this.#walkDirectory(walk, folder.path, folder.key, inside);
+        continue;
       }
+      const key = files[next]!;
+      next += 1;
+      const listed =
+        (prefix === undefined || key.startsWith(prefix)) &&
+        (after === undefined || compareUtf8Bytes(key, after) > 0);
+      if (!listed && !mayHold(`${key}/`)) continue;
+      let resolved: string;
       let found: StatResult;
       try {
+        resolved = await this.#resolveUnder(realRoot, key);
         found = await fs.stat(resolved);
       } catch (error) {
-        // Vanished between the listing and the stat: not an object.
-        if (isMissingFileError(error)) continue;
+        // A link out of the root, a link that leads back to itself, or an entry
+        // removed since the folder was read: not an object here.
+        if (
+          isMissingFileError(error) ||
+          (error as { code?: unknown }).code === 'ELOOP' ||
+          (error instanceof Error && error.message.startsWith('Path traversal attempt blocked'))
+        ) {
+          continue;
+        }
         throw error;
       }
       if (found.isDirectory) {
         const childKey = `${key}/`;
-        if (prefix === undefined || prefix.startsWith(childKey) || childKey.startsWith(prefix)) {
-          await this.#walkDirectory(fs, resolved, childKey, prefix, inside, collected);
+        if (mayHold(childKey)) {
+          const at = folders.findIndex((entry) => compareUtf8Bytes(childKey, entry.key) < 0);
+          folders.splice(at === -1 ? folders.length : at, 0, { key: childKey, path: resolved });
         }
-        continue;
+      } else if (found.isFile && listed) {
+        yield {
+          key,
+          size: found.size,
+          ...(found.mtime === undefined ? {} : { lastModified: found.mtime }),
+        };
       }
-      if (!found.isFile) continue;
-      if (prefix !== undefined && !key.startsWith(prefix)) continue;
-      collected.push({
-        key,
-        size: found.size,
-        ...(found.mtime === undefined ? {} : { lastModified: found.mtime }),
-      });
     }
   }
 
@@ -783,7 +837,7 @@ export class LocalStorageProvider implements StorageProvider {
     } catch {
       // The write below reports a parent that cannot be created.
     }
-    const resolvedTarget = await this.#resolvePath(to);
+    const resolvedTarget = await this.#resolveTarget(to);
     const slash = resolvedTarget.lastIndexOf('/');
     const temp = `${resolvedTarget.slice(0, slash)}/.setu-upload-${crypto.randomUUID()}`;
     try {
@@ -799,6 +853,7 @@ export class LocalStorageProvider implements StorageProvider {
       } catch {
         // Preserve the copy error if cleanup also fails.
       }
+      if (await this.#isGone(source)) return false;
       throw error;
     }
     return true;
@@ -808,7 +863,8 @@ export class LocalStorageProvider implements StorageProvider {
    * Moves an object by renaming it, creating the target folder first.
    * Returns `false` when the source is no stored file — a folder is not
    * an object. Moving onto itself returns whether it exists and never
-   * deletes it. A file system without `rename` is refused with
+   * deletes it. A source that is a link keeps the file it names: the bytes are
+   * copied and the link is removed. A file system without `rename` is refused with
    * `StorageOperationUnsupportedError` before anything is touched.
    *
    * @param from - Source object path/key
@@ -840,7 +896,23 @@ export class LocalStorageProvider implements StorageProvider {
     } catch {
       // The rename below reports a parent that cannot be created.
     }
-    await fs.rename(await this.#resolvePath(from), await this.#resolvePath(to));
+    const resolvedTarget = await this.#resolveTarget(to);
+    // Already the file the target names: nothing to move.
+    if (source === resolvedTarget) return true;
+    // A linked source keeps the file it names: the bytes are copied and only
+    // the link is removed.
+    const link = await this.#resolveTarget(from);
+    if (link !== source) {
+      if (!(await this.copy(from, to))) return false;
+      await fs.rm(link);
+      return true;
+    }
+    try {
+      await fs.rename(source, resolvedTarget);
+    } catch (error) {
+      if (await this.#isGone(source)) return false;
+      throw error;
+    }
     return true;
   }
 
@@ -872,15 +944,30 @@ function plainBytes(data: Uint8Array): Uint8Array {
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 
-/** Compares two keys in UTF-8 byte order. */
+/** What stays the same for one whole listing. */
+interface LocalWalk {
+  readonly fs: IFileSystem;
+  readonly realRoot: string | undefined;
+  readonly prefix: string | undefined;
+  readonly after: string | undefined;
+}
+
+/**
+ * Compares two keys in UTF-8 byte order, which is code point order. Only the
+ * first difference decides, so no key is encoded.
+ */
 function compareUtf8Bytes(left: string, right: string): number {
-  const leftBytes = new TextEncoder().encode(left);
-  const rightBytes = new TextEncoder().encode(right);
-  const shared = Math.min(leftBytes.length, rightBytes.length);
+  const shared = Math.min(left.length, right.length);
   for (let index = 0; index < shared; index += 1) {
-    if (leftBytes[index] !== rightBytes[index]) return leftBytes[index]! - rightBytes[index]!;
+    const a = left.charCodeAt(index);
+    const b = right.charCodeAt(index);
+    if (a === b) continue;
+    // A surrogate stands for a code point above every single unit.
+    const aHigh = a >= 0xd800 && a <= 0xdfff;
+    const bHigh = b >= 0xd800 && b <= 0xdfff;
+    return aHigh === bHigh ? a - b : aHigh ? 1 : -1;
   }
-  return leftBytes.length - rightBytes.length;
+  return left.length - right.length;
 }
 
 /** Encodes the last key of a page as this provider's own cursor. */
@@ -904,7 +991,7 @@ function decodeLocalCursor(cursor: string): string {
   try {
     const padded = encoded.replaceAll('-', '+').replaceAll('_', '/');
     const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
-    const key = new TextDecoder().decode(
+    const key = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
       Uint8Array.from(binary, (character) => character.charCodeAt(0)),
     );
     if (key === '') throw refuse();

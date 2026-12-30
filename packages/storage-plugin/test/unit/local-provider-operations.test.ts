@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { httpStatusHintOf, StorageOperationUnsupportedError } from '@setu-ts/common';
@@ -393,5 +393,161 @@ describe('local stat, copy and move at the provider', () => {
     expect(await provider.move!('same', 'same')).toBe(true);
     expect(await provider.move!('gone', 'gone')).toBe(false);
     expect(store.get('/root/same')).toEqual(new Uint8Array([4, 5]));
+  });
+});
+
+describe('local list reads only what its page needs', () => {
+  it('pages every key once, in byte order, whatever the page size', async () => {
+    await withRealRoot(async (provider) => {
+      const keys = [
+        'a-b',
+        'a.txt',
+        'a/b',
+        'a/b0',
+        'a/c/d',
+        'a0',
+        'b',
+        '\u{feff}bom',
+        '\u{e000}private',
+        '\u{1f600}emoji',
+      ];
+      const encoder = new TextEncoder();
+      const inOrder = [...keys].sort((left, right) =>
+        Buffer.compare(encoder.encode(left), encoder.encode(right)),
+      );
+      for (const key of keys) await provider.put(key, new Uint8Array([1]));
+      for (const limit of [1, 2, 3, 100]) {
+        const seen: string[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = await provider.list({ limit, ...(cursor === undefined ? {} : { cursor }) });
+          seen.push(...page.objects.map((object) => object.key));
+          cursor = page.cursor;
+        } while (cursor !== undefined && seen.length <= keys.length);
+        expect(seen).toEqual(inOrder);
+      }
+    });
+  });
+
+  it('looks at no file before the cursor and at one past the page', async () => {
+    const { fs, calls } = manyFiles(1_000);
+    const provider = new LocalStorageProvider(fs, { rootDir: '/root' });
+    await provider.connect();
+    const first = await provider.list({ limit: 10 });
+    expect(calls.stat).toBeLessThanOrEqual(12);
+    calls.stat = 0;
+    const second = await provider.list({ limit: 10, cursor: first.cursor! });
+    expect(second.objects[0]!.key).toBe('f0010');
+    expect(calls.stat).toBeLessThanOrEqual(12);
+  });
+
+  /** A root holding `count` files, counting each `stat`. */
+  function manyFiles(count: number): { fs: IFileSystem; calls: { stat: number } } {
+    const names = Array.from({ length: count }, (_, at) => `f${String(at).padStart(4, '0')}`);
+    const calls = { stat: 0 };
+    const fs = {
+      readdir: () => Promise.resolve(names),
+      stat: (path: string) => {
+        calls.stat += 1;
+        return Promise.resolve({
+          isFile: path !== '/root',
+          isDirectory: path === '/root',
+          size: 1,
+        });
+      },
+      realPath: (path: string) => Promise.resolve(path),
+      mkdir: () => Promise.resolve(),
+      writeFile: () => Promise.resolve(),
+      rename: () => Promise.resolve(),
+      rm: () => Promise.resolve(),
+    } as unknown as IFileSystem;
+    return { fs, calls };
+  }
+
+  it('skips a link that leads back to itself', async () => {
+    await withRealRoot(async (provider, root) => {
+      await provider.put('real', new Uint8Array([1]));
+      await symlink(`${root}/loop`, `${root}/loop`);
+      expect((await provider.list()).objects.map((object) => object.key)).toEqual(['real']);
+    });
+  });
+
+  it.skipIf(process.getuid?.() === 0)('rejects on a folder it may not read', async () => {
+    await withRealRoot(async (provider, root) => {
+      await provider.put('real', new Uint8Array([1]));
+      await mkdir(`${root}/closed`);
+      await chmod(`${root}/closed`, 0);
+      try {
+        await expect(provider.list()).rejects.toMatchObject({ code: 'EACCES' });
+      } finally {
+        await chmod(`${root}/closed`, 0o700);
+      }
+    });
+  });
+});
+
+describe('local copy and move with a link in the root', () => {
+  const one = new Uint8Array([1]);
+  const two = new Uint8Array([2]);
+
+  it.each(['put', 'copy', 'move'] as const)(
+    '%s replaces a link at the target and keeps the file it names',
+    async (method) => {
+      await withRealRoot(async (provider, root) => {
+        await provider.put('data', one);
+        await provider.put('source', two);
+        await symlink(`${root}/data`, `${root}/alias`);
+        if (method === 'put') await provider.put('alias', two);
+        else await provider[method]('source', 'alias');
+        expect(await provider.get('data')).toEqual(one);
+        expect(await provider.get('alias')).toEqual(two);
+        expect((await lstat(`${root}/alias`)).isSymbolicLink()).toBe(false);
+      });
+    },
+  );
+
+  it('moving a link keeps the file it names', async () => {
+    await withRealRoot(async (provider, root) => {
+      await provider.put('data', one);
+      await symlink(`${root}/data`, `${root}/alias`);
+      expect(await provider.move('alias', 'folder/new')).toBe(true);
+      expect(await provider.get('data')).toEqual(one);
+      expect(await provider.get('folder/new')).toEqual(one);
+      expect(await provider.exists('alias')).toBe(false);
+    });
+  });
+
+  it('moving a file onto a link to it keeps the bytes', async () => {
+    await withRealRoot(async (provider, root) => {
+      await provider.put('data', one);
+      await symlink(`${root}/data`, `${root}/alias`);
+      expect(await provider.move('data', 'alias')).toBe(true);
+      expect(await provider.get('alias')).toEqual(one);
+      expect(await provider.exists('data')).toBe(false);
+    });
+  });
+
+  it('moving a link onto the file it names changes nothing', async () => {
+    await withRealRoot(async (provider, root) => {
+      await provider.put('data', one);
+      await symlink(`${root}/data`, `${root}/alias`);
+      expect(await provider.move('alias', 'data')).toBe(true);
+      expect(await provider.get('data')).toEqual(one);
+    });
+  });
+});
+
+describe('a source removed while local copy or move runs', () => {
+  it('answers false from the call that lost', async () => {
+    await withRealRoot(async (provider) => {
+      for (let round = 0; round < 20; round += 1) {
+        await provider.put('a', new Uint8Array([1]));
+        const results = await Promise.all([provider.move('a', 'b'), provider.move('a', 'c')]);
+        expect(results.filter(Boolean)).toHaveLength(1);
+        await provider.put('a', new Uint8Array([1]));
+        const [copied] = await Promise.all([provider.copy('a', 'd'), provider.delete('a')]);
+        expect(typeof copied).toBe('boolean');
+      }
+    });
   });
 });

@@ -26,6 +26,7 @@ import {
   destroyOnAbort,
   resolveRequestTimeout,
   runBounded,
+  removeMovedSource,
   toStorageError,
 } from './fault.ts';
 import { createBoundedNodeStream, looksLikeNodeReadable } from './provider-stream.ts';
@@ -1007,7 +1008,7 @@ export class S3Provider implements StorageProvider {
     if (from === to) return await this.exists(from);
     return await this.#call('move', async (client, signal) => {
       if (!(await client.copy!(from, to, signal))) return false;
-      await client.delete(from, signal);
+      await removeMovedSource(signal, this.providerType, () => client.delete(from, signal));
       return true;
     });
   }

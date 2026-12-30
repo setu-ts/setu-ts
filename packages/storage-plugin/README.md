@@ -135,7 +135,7 @@ The cloud arms share one bound and take an endpoint:
 
 | Option             | Arms                       | Default                                       | Description                                                                                                                                                                                                                                                                                      |
 | ------------------ | -------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `requestTimeoutMs` | `s3`, `b2`, `gcs`, `azure` | `30000`                                       | Bound on each call, the SDK's own retries included. `0` disables it. Raise it for large `put`/`get`; `getStream` is bounded until the stream is handed back; on `gcs` each later wait for a chunk is bounded too.                                                                                |
+| `requestTimeoutMs` | `s3`, `b2`, `gcs`, `azure` | `30000`                                       | Bound on each call, the SDK's own retries included. `0` disables it. Raise it for large `put`/`get`; for `getStream` it bounds the first answer and each later wait for a chunk.                                                                                                                 |
 | `endpoint`         | `s3`, `b2`                 | AWS                                           | S3-compatible endpoint (MinIO, R2, B2). Requests use path-style addressing.                                                                                                                                                                                                                      |
 | `endpoint`         | `gcs`                      | Google                                        | Passed to the SDK as `apiEndpoint`. Refused with `RangeError` while `STORAGE_EMULATOR_HOST` is set (the SDK sends JSON requests to the variable and uploads here); set one or the other. An injected `client` is not checked. Set `endpointAuth: false` with an emulator.                        |
 | `endpointAuth`     | `gcs`                      | `true`                                        | Send credentials to a custom `endpoint`. The SDK sends none to one unless told to; set `false` only for an emulator that checks none. With it on, `put` uploads in one multipart request: the SDK's resumable upload sends no credential to a host outside Google's domain (measured on 7.22.0). |
@@ -186,7 +186,7 @@ Backends differ in what they can hold, and that is a property of the backend rat
 `stat` reads them back, with metadata names in lower case. Local storage keeps bytes only: `stat`
 guesses the type from the file name and gives empty metadata.
 
-On S3, B2, GCS and Azure a metadata name may contain only ASCII letters, digits, `-` and `_`, and on
+With every provider a metadata name may contain only ASCII letters, digits, `-` and `_`, and on
 Azure it must be an identifier such as `order_id`. A value is printable ASCII without a space at
 either end. Anything else is refused with a `400` that names the rule; encode other text first, for
 example with `encodeURIComponent`.
@@ -227,12 +227,15 @@ backend:
 - `list` returns keys in byte order (Azure may place characters such as emoji elsewhere), `limit`
   from 1 to 1000 (default 1000). A page may hold fewer: go on until `cursor` is absent. Pass
   `cursor` back with the same `prefix`; a changed cursor, or one of another prefix, is a `400`.
-- `getRange` counts from 0 and includes `end`. An `end` past the object is cut; a `start` past it is
-  a `416`.
+- `getRange` counts from 0 and includes `end`. An `end` past the object is cut; a `start` at or past
+  its size is a `416`.
 - `copy` and `move` replace the target and keep type and metadata. Onto itself they only check that
   the object exists. When a move copied the object but could not remove the source, it rejects and
   both exist.
 - One copy handles at most 5 GB on S3 and B2, and 5 GiB on R2.
+- Local storage never lists a file whose own name starts with `.setu-upload-` or
+  `.setu-write-probe-`. A folder the process may not read rejects the whole `list`, so use a folder
+  of your own as the root rather than the top of a mounted disk.
 
 ## Signed URLs
 
@@ -412,12 +415,11 @@ refused credential or an outage rejects before a response begins; after that it 
 on demand.
 
 **A download cut short.** On `gcs` and `azure`, a connection lost after the stream was handed back
-errors the stream with `BackendUnavailableError`, and rejects `get` with it. On `gcs` a wait for the
-next chunk longer than `requestTimeoutMs` ends the stream the same way; time your code takes to read
-does not count. With `requestTimeoutMs: 0`, a GCS answer with a `Content-Length` that is cut short
-is never noticed, because the SDK does not report it. On `s3`, `b2` and `azure` a backend that stops
-sending without closing the connection is not bounded once the stream is handed back, so bound the
-response yourself where that matters.
+errors the stream with `BackendUnavailableError`, and rejects `get` with it. On every cloud arm a
+wait for the next chunk longer than `requestTimeoutMs` ends the stream the same way; time your code
+takes to read does not count. With `requestTimeoutMs: 0`, a GCS answer with a `Content-Length` that
+is cut short is never noticed, because the SDK does not report it. A backend you pass in as `client`
+on `s3` or `b2` bounds its own streams.
 
 For the Azure and memory providers a large object is resident in memory regardless of how slowly the
 client reads; cancelling an Azure download releases the upstream stream but cannot undo the bytes

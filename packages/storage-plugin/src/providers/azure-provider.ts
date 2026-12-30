@@ -34,6 +34,7 @@ import {
   destroyOnAbort,
   resolveRequestTimeout,
   runBounded,
+  removeMovedSource,
   toStorageError,
 } from './fault.ts';
 import { assertDownloadName, contentDispositionHeader } from '../services/download-name.ts';
@@ -292,15 +293,23 @@ export function validateAzureBlobClient(client: unknown): boolean {
 
 const HTTP_NOT_FOUND = 404;
 
-/** A blob miss, never a container or other explicitly named 404. */
+/**
+ * A blob miss, never a container or other explicitly named 404. A copy whose
+ * source is missing answers `CannotVerifyCopySource` and names the source's own
+ * code beside it.
+ */
 export function isAzureNotFound(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const record = error as {
     statusCode?: unknown;
-    details?: { errorCode?: unknown };
+    details?: { errorCode?: unknown; copySourceErrorCode?: unknown };
     code?: unknown;
   };
   const code = record.details?.errorCode ?? record.code;
+  if (code === 'CannotVerifyCopySource') {
+    const source = record.details?.copySourceErrorCode;
+    return source === undefined ? record.statusCode === HTTP_NOT_FOUND : source === 'BlobNotFound';
+  }
   return (
     record.statusCode === HTTP_NOT_FOUND && (typeof code !== 'string' || code === 'BlobNotFound')
   );
@@ -828,8 +837,11 @@ export class AzureBlobProvider implements StorageProvider {
     }
     const now = this.#now;
     // A client with its own signer computes its own expiry, so only the SDK
-    // signing path needs the clock.
-    if (now === undefined && this.#client.getSignedUrl === undefined) {
+    // signing path needs the clock; a download name always takes that path.
+    if (
+      now === undefined &&
+      (this.#client.getSignedUrl === undefined || options.downloadName !== undefined)
+    ) {
       throw new Error(
         'AzureBlobProvider.getSignedUrl needs a clock: pass now to the constructor, or ' +
           'register the provider through StoragePlugin',
@@ -1180,7 +1192,7 @@ export class AzureBlobProvider implements StorageProvider {
         if (isAzureNotFound(error)) return false;
         throw error;
       }
-      await source.delete({ abortSignal });
+      await removeMovedSource(abortSignal, 'azure', () => source.delete({ abortSignal }));
       return true;
     });
   }

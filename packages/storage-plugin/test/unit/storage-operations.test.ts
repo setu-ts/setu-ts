@@ -232,6 +232,8 @@ describe('byte range checks', () => {
       { start: 1.5 },
       { start: 3, end: 2 },
       { start: 0, end: -1 },
+      { start: 1e21 },
+      { start: 0, end: 1e21 },
       null,
       'bytes=0-1',
     ] as const) {

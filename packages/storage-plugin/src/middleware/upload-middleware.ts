@@ -344,16 +344,19 @@ export function getUploadedFile(
  *   none
  * @example
  * ```typescript
- * import { getUploadedFiles } from '@setu-ts/storage-plugin';
+ * import { createUploadMiddleware, getUploadedFiles } from '@setu-ts/storage-plugin';
  *
  * // A multi-file input under the default 'file' field:
- * app.post('/upload', async (ctx) => {
- *   const files = getUploadedFiles(ctx);
- *   for (const file of files) {
- *     // Your own key: `file.filename` is whatever the client sent.
- *     await storage.put(`uploads/${runtime.uuid()}`, file.data);
- *   }
- *   return ctx.json({ stored: files.length });
+ * app.router.post('/upload', {
+ *   middleware: [createUploadMiddleware()],
+ *   handler: async (ctx) => {
+ *     const files = getUploadedFiles(ctx);
+ *     for (const file of files) {
+ *       // Your own key: `file.filename` is whatever the client sent.
+ *       await storage.put(`uploads/${runtime.uuid()}`, file.data);
+ *     }
+ *     return ctx.response.json({ stored: files.length });
+ *   },
  * });
  * ```
  * @since 0.15.0

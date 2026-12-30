@@ -223,6 +223,34 @@ export function toStorageError(
 }
 
 /**
+ * The second half of a `move`: removes the source once the copy is stored.
+ * Nothing is removed when the call was already given up, since its caller may
+ * have stored a new object under the source's name since. An outage here is
+ * `BackendOutcomeUnknownError`, whatever the backend answered: the copy landed.
+ *
+ * @param signal - The call's own signal, aborted when its bound expired
+ * @param provider - The provider name (`s3`, `b2`, `gcs`, `azure`)
+ * @param remove - Deletes the source
+ * @throws {BackendOutcomeUnknownError} When the backend could not be reached or
+ *   did not answer
+ */
+export async function removeMovedSource(
+  signal: AbortSignal,
+  provider: string,
+  remove: () => Promise<unknown>,
+): Promise<void> {
+  signal.throwIfAborted();
+  try {
+    await remove();
+  } catch (error) {
+    const fault = toStorageError(error, provider, 'move');
+    throw fault instanceof BackendUnavailableError
+      ? new BackendOutcomeUnknownError(`storage-plugin (${provider}): move`, { cause: error })
+      : fault;
+  }
+}
+
+/**
  * A backend's text for a message: control characters (CR/LF, C1 and the Unicode
  * line separators included) are replaced, so it cannot forge a log line, and it
  * is cut to `max` characters.

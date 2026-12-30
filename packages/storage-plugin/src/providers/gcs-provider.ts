@@ -29,6 +29,7 @@ import {
   answeredStatus,
   resolveRequestTimeout,
   runBounded,
+  removeMovedSource,
   toStorageError,
 } from './fault.ts';
 import {
@@ -1140,7 +1141,7 @@ export class GcsProvider implements StorageProvider {
       throw new StorageOperationUnsupportedError('gcs', 'move');
     }
     if (from === to) return await this.exists(from);
-    return await this.#call('move', async () => {
+    return await this.#call('move', async (signal) => {
       try {
         await file.copy(this.#getFile(to));
       } catch (error) {
@@ -1149,7 +1150,7 @@ export class GcsProvider implements StorageProvider {
         if (isGcsNotFound(error)) return false;
         throw error;
       }
-      await this.#getFile(from).delete();
+      await removeMovedSource(signal, 'gcs', () => this.#getFile(from).delete());
       return true;
     });
   }

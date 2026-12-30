@@ -320,7 +320,7 @@ function decodeMemoryCursor(cursor: string): string {
   try {
     const padded = encoded.replaceAll('-', '+').replaceAll('_', '/');
     const binary = atob(padded + '='.repeat((4 - (padded.length % 4)) % 4));
-    const key = new TextDecoder().decode(
+    const key = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
       Uint8Array.from(binary, (character) => character.charCodeAt(0)),
     );
     if (key === '') throw refuse();

@@ -371,12 +371,12 @@ export function assertR2ByteRange(range: unknown): ByteRange {
     throw new RangeError('cloudflare-plugin: a byte range must be an object');
   }
   const { start, end } = range as { start?: unknown; end?: unknown };
-  if (typeof start !== 'number' || !Number.isInteger(start) || start < 0) {
+  if (typeof start !== 'number' || !Number.isSafeInteger(start) || start < 0) {
     throw new RangeError(
       'cloudflare-plugin: a byte range start must be a whole number of at least 0',
     );
   }
-  if (end !== undefined && (typeof end !== 'number' || !Number.isInteger(end) || end < start)) {
+  if (end !== undefined && (typeof end !== 'number' || !Number.isSafeInteger(end) || end < start)) {
     throw new RangeError(
       'cloudflare-plugin: a byte range end must be a whole number of at least the start',
     );

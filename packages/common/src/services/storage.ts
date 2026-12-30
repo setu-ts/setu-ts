@@ -52,9 +52,10 @@ export interface PutObjectOptions {
   readonly contentType?: string;
   /**
    * Arbitrary user metadata recorded alongside the object, read back by
-   * {@linkcode IStorage.stat} with names in lower case. S3, B2, GCS and Azure
-   * carry it in headers: a name or value that cannot travel in one rejects
-   * with an `Error` carrying a `400` status hint. Backends limit its size.
+   * {@linkcode IStorage.stat} with names in lower case. Cloud backends carry it
+   * in headers, so every `StoragePlugin` provider rejects a name or value that
+   * cannot travel in one, with an `Error` carrying a `400` status hint.
+   * Backends limit its size.
    */
   readonly metadata?: Readonly<Record<string, string>>;
 }
