@@ -296,7 +296,8 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   },
   // The budget recipe uses modules generated from the AI guide; replacing
   // its existing fence preserves these inventory counts.
-  'docs/durable-runs.md': { total: 3, ts: 2, compile: 2, external: 0, pseudocode: 0, skipped: 1 },
+  // +2: the chat page's route and its browser transport.
+  'docs/durable-runs.md': { total: 5, ts: 4, compile: 4, external: 0, pseudocode: 0, skipped: 1 },
   // +1: the write-stamps `actor()` example (the signed-in user from an async context).
   // +1: the savepoint inside a transaction whose statement may fail.
   'docs/database-transactions.md': {
@@ -463,9 +464,9 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // tsconfig's paths, the way the other third-party imports do).
   // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
   // The NATS client install command in the same guide (+1 skipped shell fence).
-  total: 543,
-  ts: 377,
-  compile: 335,
+  total: 545,
+  ts: 379,
+  compile: 337,
   external: 33,
   pseudocode: 0,
   skipped: 166,
