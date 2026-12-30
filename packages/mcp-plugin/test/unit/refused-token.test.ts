@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IAuthService, IPrincipal, IRequest, IRequestContext } from '@setu-ts/common';
-import { AUTHENTICATION_FAILURE_STATE_KEY, CAPABILITIES, HTTP_STATUS_HINT } from '@setu-ts/common';
+import {
+  AUTHENTICATION_FAILURE_STATE_KEY,
+  CAPABILITIES,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import { createTestContext, MockServiceRegistry } from '@setu-ts/testing';
 import { refusedTokenChallenge, refusesToken } from '../../src/serve/refused-token.ts';
 
@@ -205,7 +209,11 @@ describe('refusesToken', () => {
   });
 
   it.each([true, false])('lets an outage out unchanged (own service: %s)', async (own) => {
-    const outage = Object.assign(new Error('down'), { [HTTP_STATUS_HINT]: { status: 503 } });
+    const outage = withHttpStatusHint(new Error('down'), {
+      status: 503,
+      title: 'Service Unavailable',
+      detail: 'down',
+    });
     const ctx = contextWith({
       headers: { authorization: 'Bearer good' },
       service: throwing(outage, own),

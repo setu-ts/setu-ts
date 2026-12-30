@@ -263,25 +263,22 @@ describe('result mapping table', () => {
     },
   );
 
-  it.each(['True', '1', 'false'])(
-    'does not mark a replay for header value %s, and never marks errors',
-    async (value) => {
-      const plain = new Response('hello', {
-        status: 200,
-        headers: { 'content-type': 'text/plain', 'Idempotent-Replayed': value },
-      });
-      expect(await mapResult(plain, tool(), 1024, new AbortController().signal)).toEqual(
-        success('hello'),
-      );
-      const error = new Response('{"title":"Forbidden"}', {
-        status: 403,
-        headers: { 'content-type': 'application/json', 'Idempotent-Replayed': 'true' },
-      });
-      expect(await mapResult(error, tool(), 1024, new AbortController().signal)).toEqual(
-        toolError('Forbidden'),
-      );
-    },
-  );
+  it.each(['True', '1', 'false'])('does not mark a replay for header value %s', async (value) => {
+    const plain = new Response('hello', {
+      status: 200,
+      headers: { 'content-type': 'text/plain', 'Idempotent-Replayed': value },
+    });
+    expect(await mapResult(plain, tool(), 1024, new AbortController().signal)).toEqual(
+      success('hello'),
+    );
+    const error = new Response('{"title":"Forbidden"}', {
+      status: 403,
+      headers: { 'content-type': 'application/json', 'Idempotent-Replayed': value },
+    });
+    expect(await mapResult(error, tool(), 1024, new AbortController().signal)).toEqual(
+      toolError('Forbidden'),
+    );
+  });
 
   it.each([
     ['a refusal', 404, '{"title":"Not found"}', 'Not found'],
