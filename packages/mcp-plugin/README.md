@@ -86,9 +86,9 @@ outer MCP request, so one tool invocation consumes both budgets.
 ## Declaring tools
 
 Place `mcpTool(meta?)` in the route's middleware. Its optional metadata is
-`{ name?, description?, title?, repeatable?: true }`. The name defaults to `schema.operationId`;
-description defaults to `schema.description`, then `schema.summary`. Names are never derived from
-paths.
+`{ name?, description?, title?, repeatable?: true, readOnly?, destructive? }`. The name defaults to
+`schema.operationId`; description defaults to `schema.description`, then `schema.summary`. Names are
+never derived from paths.
 
 For class controllers, decorator-plugin supplies method-only `@McpTool(meta?)`. Its name defaults to
 `@ApiOperation`'s `operationId`, then the method name. Description uses the same schema fallbacks.
@@ -134,14 +134,22 @@ until it settles or the shutdown drain cap, just like a hung HTTP request. A cli
 returns `The tool failed.`; the first abort wins.
 
 A declaration contains `name`, `description`, optional `title`, `route: { method, path }` and
-optional `repeatable: true`. Methods are GET, POST, PUT, PATCH and DELETE. Names are unique,
-case-sensitive, 1–64 ASCII letters, digits, underscores, dots or hyphens. A declaration cannot bind
-to the MCP endpoint. `readOnlyHint` and `idempotentHint` are derived, never application options.
-POST/PATCH requires the idempotency brand or `repeatable: true`; POST/PUT/PATCH requires a body
-validation brand. An idempotency-branded tool must also carry an authenticating security brand;
-startup refuses anonymous idempotency scopes. An anonymous side-effecting tool uses
-`repeatable: true` without an idempotency brand and receives no derived key. An app without
-`IApplication.dispatch` refuses startup.
+optional `repeatable: true`, `readOnly` and `destructive`. Methods are GET, POST, PUT, PATCH and
+DELETE. Names are unique, case-sensitive, 1–64 ASCII letters, digits, underscores, dots or hyphens.
+A declaration cannot bind to the MCP endpoint. POST/PATCH requires the idempotency brand,
+`repeatable: true` or `readOnly: true`; POST/PUT/PATCH requires a body validation brand. An
+idempotency-branded tool must also carry an authenticating security brand; startup refuses anonymous
+idempotency scopes. An anonymous side-effecting tool uses `repeatable: true` without an idempotency
+brand and receives no derived key. An app without `IApplication.dispatch` refuses startup.
+
+Tell the model what a tool does to your data. These are hints for the client; your route still
+enforces everything:
+
+- `readOnly: true`: a POST tool that only reads, such as a search. A GET tool is read-only already,
+  unless you set `readOnly: false` or `destructive: true`.
+- `destructive: true`: a tool that deletes data or cannot be undone. `false` says it only adds.
+
+Both true is refused at startup. `idempotentHint` is derived from the method and the route.
 
 ## Schemas and arguments
 
@@ -151,16 +159,21 @@ The last validation brand for a target wins. Path parameters are required, excep
 segment. A name in two sources, a non-object body/query schema, a non-scalar query property (arrays
 of scalars are allowed), or `$defs` in more than one of params, query and body refuses startup. The
 advertised schema is always closed (`additionalProperties: false`), whatever the body schema allows,
-because an argument with no source has nowhere to go. Unknown arguments and unusable path values
-become generic tool errors. Query arrays use repeated keys. Paths are encoded as single segments;
-empty, `.` and `..` values are refused. Validation still runs on the route, and validation refusals
-become `isError` results.
+because an argument with no source has nowhere to go. An unknown or unusable argument is answered
+with an error that names the argument, never its value, and the route does not run. Query arrays use
+repeated keys. Paths are encoded as single segments; empty, `.` and `..` values are refused.
+Validation still runs on the route, and validation refusals become `isError` results.
 
-The success status is the handler's response metadata status, or 200. A Zod object response schema
-at that status supplies `outputSchema`; other response roots do not. Output that fails its schema is
-a generic tool error. JSON without an output schema and text responses become text blocks; redirects
-and unsupported media types are errors, and 5xx/thrown errors never reveal their body or message.
-Only caller-visible 4xx Problem Details/default errors carry titles, details and field lines.
+Declare **exactly one** success status with a Zod object schema to give the tool an `outputSchema`.
+A route that declares two (`200` and `204`, say) or another kind of schema gets none.
+
+A tool with an `outputSchema` must answer with that result. When the route succeeds with something
+else, such as an empty `204`, the model is told that the call succeeded and must not be repeated,
+and one warning per tool names the route to correct.
+
+JSON without an output schema and text responses become text blocks; redirects and unsupported media
+types are errors, and 5xx/thrown errors never reveal their body or message. Only caller-visible 4xx
+Problem Details/default errors carry titles, details and field lines.
 
 ## The OpenAPI document
 
@@ -172,11 +185,12 @@ body — `jsonrpc: '2.0'`, `method`, an optional `id` (a string or an integer) a
 `application/json` and `text/event-stream`), `202` (a notification, which carries no response body),
 `400` (a JSON-RPC error: a parse error, an invalid message, an already-initialized session, an empty
 batch, a batch over 100 messages, or a batch carrying a 2026-07-28 request), `401` (the request is
-not authenticated), `403` (the request origin is not allowed, or the caller lacks the privileges the
-tool requires), `406` (the `Accept` header lacks either `application/json` or `text/event-stream`),
-`413` (the body exceeds the size limit), `415` (the `Content-Type` is not `application/json`) and
-`500` (an internal server error). A JSON-RPC batch is a legacy-era form: one of 1 to 100 messages,
-none of them a 2026-07-28 request (one whose `params._meta` carries
+not authenticated, or its Bearer token is invalid), `403` (the request origin is not allowed, or the
+caller lacks the privileges the tool requires), `406` (the `Accept` header lacks either
+`application/json` or `text/event-stream`), `413` (the body exceeds the size limit), `415` (the
+`Content-Type` is not `application/json`), `500` (an internal server error) and `503` (the token
+cannot be checked now). A JSON-RPC batch is a legacy-era form: one of 1 to 100 messages, none of
+them a 2026-07-28 request (one whose `params._meta` carries
 `io.modelcontextprotocol/protocolVersion`), is passed to the SDK. `GET` and `DELETE` on the MCP path
 answer `405` with `Allow: POST` and are left out of the document: per the 2026-07-28 revision, a
 server that supports only that revision SHOULD answer them with `405`, so they are not operations a
@@ -204,6 +218,10 @@ re-enter the MCP endpoint.
 
 Tool output is untrusted model input; prompt-injection defence belongs to the agent host.
 
+A request without a token sees the public tools. A request with a Bearer token that is expired or
+invalid is answered `401`, also for a list, so the client knows to get a new token. When the token
+cannot be checked because its store is down, the answer is `503`.
+
 Lists vary only by authentication and required OAuth scopes and have explicit private, zero-TTL
 cache hints. That filtering reads the route's branded guards (`requireAuth()`, `requireScopes()` and
 the other auth-plugin and decorator guards): a route that declares security only through
@@ -216,17 +234,19 @@ registered on their per-request server.
 
 For branded routes the key is `mcp-` plus base64url SHA-256 of canonical JSON
 `[toolName, arguments]`. The idempotency plugin scopes the record by principal and tenant. Two
-intentional identical calls within its TTL replay too. Include a changing argument such as a client
-reference when a separate operation is intended. The derived key is sent in the header the route
-reads its key from (`Idempotency-Key`, or the header named in `idempotent({ key: { header } })`); a
-route whose key comes from a body field or a function refuses startup, because MCP cannot supply it.
-The replay guarantee is only as durable as the idempotency store: the default in-memory store is per
-process, so a retry that reaches another replica, or arrives after a restart, can run the handler
-again, and a call whose record could not be completed can run again once its lease expires. Use a
-shared store (see the idempotency plugin's README) for multi-replica deployments, and keep handlers
-safe to repeat where those windows matter. Forwarding credentials means JWT verification runs again
-on the inner call; issuer key sets remain cached. This trades additional verification work for the
-same HTTP controls.
+intentional identical calls within its TTL replay too. A replayed answer says so to the model: "This
+is the stored answer of an earlier identical call. Nothing ran this time.", with
+`_meta: { 'setu-ts.dev/replayed': true }`. Include a changing argument such as a client reference
+when a separate operation is intended. The derived key is sent in the header the route reads its key
+from (`Idempotency-Key`, or the header named in `idempotent({ key: { header } })`); a route whose
+key comes from a body field or a function refuses startup, because MCP cannot supply it. The replay
+guarantee is only as durable as the idempotency store: the default in-memory store is per process,
+so a retry that reaches another replica, or arrives after a restart, can run the handler again, and
+a call whose record could not be completed can run again once its lease expires. Use a shared store
+(see the idempotency plugin's README) for multi-replica deployments, and keep handlers safe to
+repeat where those windows matter. Forwarding credentials means JWT verification runs again on the
+inner call; issuer key sets remain cached. This trades additional verification work for the same
+HTTP controls.
 
 <!-- version:history -->
 

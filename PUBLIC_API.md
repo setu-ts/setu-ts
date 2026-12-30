@@ -18800,7 +18800,8 @@ declares a header of that name itself.
 ### Route MCP tool metadata
 
 `MCP_TOOL_METADATA` is `Symbol.for('setu.mcp-tool.metadata')`. `RouteMcpToolMetadata` contains
-optional `name: string`, `description: string`, `title: string` and `repeatable: true`.
+optional `name: string`, `description: string`, `title: string`, `repeatable: true`, and since
+0.15.0 the hints `readOnly: boolean` and `destructive: boolean`.
 `withMcpToolMetadata<T extends MiddlewareFunction>(middleware: T, metadata: RouteMcpToolMetadata): T`
 brands and returns the same closure, non-enumerably. `mcpToolMetadataOf(middleware)` returns valid
 metadata or `undefined` for foreign or ill-typed values. Functional `mcpTool()` and
@@ -22229,7 +22230,7 @@ duck-types `toJSONSchema`.
 | `McpPlugin`                   | function  | Registers the endpoint and compiles explicit route bindings at bootstrap                                         |
 | `mcpTool`                     | function  | Branded pass-through middleware for opt-in route discovery                                                       |
 | `McpPluginOptions`            | interface | `tools?`, `path?`, `serverInfo?`, `instructions?`, `allowedOrigins?`, `legacy?`, `maxResultBytes?`, `timeoutMs?` |
-| `McpToolDeclaration`          | interface | `name`, `description`, `title?`, `route: { method, path }`, `repeatable?: true`                                  |
+| `McpToolDeclaration`          | interface | `name`, `description`, `title?`, `route: { method, path }`, `repeatable?: true`, `readOnly?`, `destructive?`     |
 | `McpPluginConfigurationError` | class     | Construction and bootstrap refusals                                                                              |
 | `VERSION`                     | const     | Package version and default server version                                                                       |
 
@@ -22239,7 +22240,10 @@ no extra allowed origins, `legacy: 'stateless'`, `maxResultBytes: 1048576`, and 
 (a safe integer from 1 to 600000). `legacy: 'reject'` refuses 2025 clients. Names are unique,
 case-sensitive and match `^[A-Za-z0-9_.-]{1,64}$`. Methods are GET/POST/PUT/PATCH/DELETE; method and
 registered pattern must match exactly. No tool may target the MCP endpoint. POST/PUT/PATCH requires
-body validation; POST/PATCH also requires an idempotency brand or `repeatable: true`.
+body validation; POST/PATCH also requires an idempotency brand, `repeatable: true` or
+`readOnly: true`. `readOnly` and `destructive` become the tool's `readOnlyHint` and
+`destructiveHint`; both true refuses startup. Without `readOnly`, a GET tool is read-only unless
+`destructive` is true.
 
 `mcpTool(meta?: RouteMcpToolMetadata): MiddlewareFunction` is a pass-through route marker. It
 resolves name from metadata, then `schema.operationId`; description from metadata, then
@@ -22250,12 +22254,14 @@ markers, and no tools. Both sources feed the same compiler.
 
 Path parameters and branded query/body properties form one flat input object. Collisions, non-object
 body/query roots, non-scalar query properties other than scalar arrays, and `$defs` in both
-query/body refuse bootstrap. Conversion uses the last brand per target. Routes own validation.
-Object response schemas at the handler's success status (default 200) supply `outputSchema`;
-successful conforming results return `structuredContent` plus JSON text. Other JSON/text successes
-return text, and 4xx Problem Details/default errors return caller-visible titles, details and field
-lines. Redirects, unsupported media, oversized results, invalid output, 5xx and thrown failures
-become generic `isError` results. The executor never throws into the SDK.
+query/body refuse bootstrap. Conversion uses the last brand per target. Routes own validation. An
+object response schema supplies `outputSchema` when the route declares exactly one 2xx status;
+conforming results return `structuredContent` plus JSON text. Any other success of such a tool is an
+`isError` result that says the call succeeded and must not be repeated. A stored idempotent answer
+gains a note and `_meta: { 'setu-ts.dev/replayed': true }`. Other JSON/text successes return text,
+and 4xx Problem Details/default errors return caller-visible titles, details and field lines.
+Redirects, unsupported media, oversized results, 5xx and thrown failures become generic `isError`
+results. The executor never throws into the SDK.
 
 Calls use `IApplication.dispatch` with the bound route pattern, outer IP and a signal combining the
 runtime deadline with the SDK abort signal. The deadline races dispatch and result reading, so a

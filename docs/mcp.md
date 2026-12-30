@@ -701,8 +701,9 @@ origins receive 403 before JSON parsing. The request's Host does not establish t
 
 ## Markers, explicit bindings and decorators
 
-The feature above uses `mcpTool({ name, description })` markers. A marker can also supply `title`
-and `repeatable: true`. Without a name it reads `schema.operationId`; descriptions fall back to
+The feature above uses `mcpTool({ name, description })` markers. A marker can also supply `title`,
+`repeatable: true`, `readOnly: true` for a tool that only reads, and `destructive: true` for one
+that deletes. Without a name it reads `schema.operationId`; descriptions fall back to
 `schema.description`, then `schema.summary`. Names are never inferred from paths.
 
 Alternatively, remove the marker and bind an exact method and registered path through `tools` in the
@@ -726,14 +727,14 @@ intent and an empty combined tool set.
 
 ## Idempotency and retries
 
-POST/PATCH tools require `idempotent()` or explicit `repeatable: true`. POST/PUT/PATCH tools also
-require branded body validation, even a small archive body. `repeatable: true` acknowledges that
-repeating the handler is safe; it does not supply a stored replay.
+POST/PATCH tools require `idempotent()`, `repeatable: true` or `readOnly: true`. POST/PUT/PATCH
+tools also require branded body validation, even a small archive body. `repeatable: true`
+acknowledges that repeating the handler is safe; it does not supply a stored replay.
 
 For an idempotency-branded tool, MCP derives a key as `mcp-` plus base64url SHA-256 of canonical
 JSON `[toolName, arguments]`. The store scopes the record by principal and tenant. Repeating an
-intentional identical operation within its TTL also replays; use a changing argument such as a
-client reference when a second operation is intended.
+intentional identical operation within its TTL also replays, and the model is told that nothing ran;
+use a changing argument such as a client reference when a second operation is intended.
 
 The default idempotency store is in-memory per process. A retry on another replica or after a
 restart can execute again; an incomplete record can execute again after its lease expires. Use a
@@ -744,9 +745,9 @@ demonstration store; replace it with a repository before deployment.
 ## Results and limits
 
 Successful calls return structured content conforming to the object response schema plus a text
-block containing the JSON. Read-only hints and idempotent hints are derived by the plugin. A missing
-item returns an `isError` text result, `Not Found: Items not found.`. Validation refusals include
-field lines and never a stack.
+block containing the JSON. Declare one success status for each tool route: with two, the tool has no
+output schema and returns text only. A missing item returns an `isError` text result,
+`Not Found: Items not found.`. Validation refusals include field lines and never a stack.
 
 In this app's RFC 9457 error format, a rate refusal is exactly
 `Quota Exceeded: Rate limit exceeded`. An archive quota refusal is exactly

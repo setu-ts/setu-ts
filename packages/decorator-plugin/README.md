@@ -156,9 +156,9 @@ app.register(DecoratorPlugin({ controllers: [SearchController] }));
 ## MCP tools
 
 `@McpTool(meta?)` marks one route method for MCP discovery. It accepts common's
-`RouteMcpToolMetadata`: `name?`, `description?`, `title?`, `repeatable?: true`. The name defaults to
-`@ApiOperation`'s `operationId`, then the method name. Description defaults to the operation
-description, then summary. It has no class-level form.
+`RouteMcpToolMetadata`: `name?`, `description?`, `title?`, `repeatable?: true`, `readOnly?`,
+`destructive?`. The name defaults to `@ApiOperation`'s `operationId`, then the method name.
+Description defaults to the operation description, then summary. It has no class-level form.
 
 ```typescript
 import { requireScopes } from '@setu-ts/auth-plugin';
