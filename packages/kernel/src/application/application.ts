@@ -1782,7 +1782,10 @@ class Application implements IKernelApplication {
       const { version } = this.#selectVersion(request);
       const result = this.#router.match(request.method, path, version);
       prematch = { version, method: request.method, result };
-      Reflect.set(request, 'routeMaxBodyBytes', bodyLimitOf(result));
+      // A request the gRPC service answers never runs the route it matched.
+      if (this.#claimingRpc(ctx) === undefined) {
+        Reflect.set(request, 'routeMaxBodyBytes', bodyLimitOf(result));
+      }
     }
 
     if (requestHooks.length === 0 && responseHooks.length === 0 && chain.length === 0) {
@@ -2892,6 +2895,27 @@ class Application implements IKernelApplication {
   }
 
   /**
+   * The gRPC service that will answer this request, when there is one.
+   *
+   * @param ctx - The live request context
+   * @returns The available service claiming the request, or `undefined`
+   */
+  #claimingRpc(ctx: IRequestContext): IGrpcService | undefined {
+    const raw = ctx.raw;
+    // Resolved optionally — absent the capability, nothing changes. `has`
+    // rather than a try/catch around `get`, for the reason given in
+    // `#tryUpgrade`.
+    if (raw === undefined || !this.#registry.has(CAPABILITIES.GRPC)) return undefined;
+    const grpcService = this.#registry.get<IGrpcService>(CAPABILITIES.GRPC);
+    // Prefix guard, BEFORE dispatch. `handleRequest` returns `Promise<Response>`
+    // and never `null`, so without this every unmatched route in the
+    // application would be answered by gRPC's plain-text 404 instead of the
+    // kernel's own JSON one. An implementor that predates `claims` claims
+    // nothing, which is the safe default.
+    return grpcService.available && grpcService.claims?.(raw) === true ? grpcService : undefined;
+  }
+
+  /**
    * Tries gRPC dispatch after the middleware pipeline and before route
    * matching. Resolves `IGrpcService` from the registry, asks whether it
    * claims the path, and dispatches with a reconstructed web `Request`.
@@ -2905,24 +2929,8 @@ class Application implements IKernelApplication {
       return false;
     }
 
-    // Resolved optionally — absent the capability, nothing changes. `has`
-    // rather than a try/catch around `get`, for the reason given in
-    // `#tryUpgrade`.
-    if (!this.#registry.has(CAPABILITIES.GRPC)) {
-      return false;
-    }
-    const grpcService = this.#registry.get<IGrpcService>(CAPABILITIES.GRPC);
-
-    if (!grpcService.available) {
-      return false;
-    }
-
-    // Prefix guard, BEFORE dispatch. `handleRequest` returns `Promise<Response>`
-    // and never `null`, so without this every unmatched route in the
-    // application would be answered by gRPC's plain-text 404 instead of the
-    // kernel's own JSON one. An implementor that predates `claims` claims
-    // nothing, which is the safe default.
-    if (grpcService.claims === undefined || !grpcService.claims(raw)) {
+    const grpcService = this.#claimingRpc(ctx);
+    if (grpcService === undefined) {
       return false;
     }
 

@@ -250,7 +250,7 @@ class FrameworkRequest implements IRequest {
       options?.maxBytes === undefined
         ? this.#effective === undefined
           ? {}
-          : { maxBytes: this.#effective }
+          : { maxBytes: this.#effective, ...this.#namedLimit() }
         : { maxBytes: options.maxBytes, limitName: 'maxBytes' };
     if (this.#body !== undefined) return boundedBodyStream(this.#body, bound);
     const stream = boundedBodyStream(this.#bodyless() ? null : this.#raw.body, {
@@ -285,6 +285,11 @@ class FrameworkRequest implements IRequest {
     );
   }
 
+  /** Names the route as the source of the bound, when it is not the server's own. */
+  #namedLimit(): { readonly limitName?: string } {
+    return this.#effective === this.#maxBodyBytes ? {} : { limitName: "the route's maxBodyBytes" };
+  }
+
   /** Reads the whole body, under the route's bound, else the server's. */
   #readBody(): Promise<Uint8Array> {
     if (this.#streamed) return Promise.reject(bodyTakenError());
@@ -304,7 +309,7 @@ class FrameworkRequest implements IRequest {
       );
     }
     const cancelOnRefusal = !releasesOnRefusal(this.ip, this.#raw.headers.get('content-type'));
-    return readBounded(this.#raw, bound, cancelOnRefusal).then(
+    return readBounded(this.#raw, bound, cancelOnRefusal, this.#namedLimit().limitName).then(
       (body) => {
         this.#received = true;
         return body;
@@ -348,6 +353,7 @@ async function readBounded(
   raw: Request,
   maxBodyBytes: number,
   cancelOnRefusal: boolean,
+  limitName: string | undefined,
 ): Promise<Uint8Array> {
   const stream = raw.body;
   if (stream === null) {
@@ -364,7 +370,7 @@ async function readBounded(
       if (done) break;
       assertBodyChunk(value);
       if (total + value.byteLength > maxBodyBytes) {
-        throw new RequestBodyTooLargeError(maxBodyBytes);
+        throw new RequestBodyTooLargeError(maxBodyBytes, limitName);
       }
       total += value.byteLength;
       chunks.push(value);

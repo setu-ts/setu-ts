@@ -6,6 +6,9 @@
  * @module
  */
 
+/** What a refusal at a route's own limit names as the setting. */
+export const ROUTE_LIMIT_NAME = "the route's maxBodyBytes";
+
 /**
  * Returns the lower of two optional limits.
  *

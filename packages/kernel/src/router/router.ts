@@ -1090,13 +1090,14 @@ function listedDefinition(entry: RouteEntry): RouteDefinition {
     return definition;
   }
   // The members a class declares on its prototype are not copied by the spread.
-  const { handler, schema, name, version } = definition;
+  const { handler, schema, name, version, maxBodyBytes } = definition;
   const listed: { -readonly [Member in keyof RouteDefinition]: RouteDefinition[Member] } = {
     ...definition,
     handler,
     ...(schema === undefined ? {} : { schema }),
     ...(name === undefined ? {} : { name }),
     ...(version === undefined ? {} : { version }),
+    ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
   };
   // Dispatch runs no stage that the route was not registered with.
   if (middleware.length === 0) delete listed.middleware;

@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CAPABILITIES, installRequestIdentityGuard, RouteRegistrationError } from '@setu-ts/common';
 import type {
   HandlerResult,
+  IGrpcService,
   IPlugin,
   IPluginContext,
   IPrincipal,
@@ -546,5 +547,133 @@ describe('a frozen hand-made request', () => {
     } finally {
       await app.stop();
     }
+  });
+});
+
+describe('a request the gRPC service answers', () => {
+  /** Answers claimed calls with the byte count it could read, or the refusal's name. */
+  function grpc(claims: IGrpcService['claims'], available = true): IPlugin {
+    const service = {
+      available,
+      addService: () => undefined,
+      ...(claims === undefined ? {} : { claims }),
+      handleRequest: async (request: Request) => {
+        const body = await request.arrayBuffer().catch((error: Error) => error.name);
+        return new Response(typeof body === 'string' ? body : String(body.byteLength));
+      },
+    } as unknown as IGrpcService;
+    return {
+      name: 'fake-grpc',
+      version: '1.0.0',
+      provides: [CAPABILITIES.GRPC],
+      register: (ctx) => ctx.services.register(CAPABILITIES.GRPC, service),
+    };
+  }
+
+  /** The limit a global middleware sees on a POST the wildcard route matches. */
+  async function seenLimit(service: IPlugin): Promise<{ limit: unknown }> {
+    const { plugin, adapter } = runtimePlugin();
+    const seen: { limit: unknown } = { limit: 'middleware did not run' };
+    const app = createApplication({
+      plugins: [
+        plugin,
+        service,
+        {
+          name: 'routes',
+          version: '1.0.0',
+          register(ctx: IPluginContext) {
+            ctx.middleware.add((c, next) => {
+              seen.limit = c.request.routeMaxBodyBytes;
+              return next();
+            });
+            ctx.router.post('/*', { maxBodyBytes: 4, handler: echoLimit });
+          },
+        },
+      ],
+    });
+    await app.start();
+    try {
+      const raw = new Request('http://localhost/pkg.Svc/Call', { method: 'POST', body: 'ab' });
+      await adapter.handler!(
+        Object.assign(
+          {
+            method: 'POST',
+            url: raw.url,
+            path: '/pkg.Svc/Call',
+            headers: raw.headers,
+            query: new URLSearchParams(),
+            raw,
+            bytes: () => Promise.resolve(new Uint8Array(2)),
+          } as unknown as IRequest,
+          {},
+        ),
+      );
+      return seen;
+    } finally {
+      await app.stop();
+    }
+  }
+
+  it('does not get the limit of the HTTP route that matches its path', async () => {
+    expect((await seenLimit(grpc(() => true))).limit).toBeUndefined();
+  });
+
+  it.each([
+    ['does not claim it', grpc(() => false)],
+    ['is not available', grpc(() => true, false)],
+    ['has no claims method', grpc(undefined)],
+  ])('gets the route limit when the service %s', async (_label, service) => {
+    expect((await seenLimit(service)).limit).toBe(4);
+  });
+});
+
+describe('what a refusal and the route list say', () => {
+  it('names the route as the source of the bound, by either reader', async () => {
+    const failures: string[] = [];
+    const app = await boot((ctx) => {
+      for (const read of ['bytes', 'stream'] as const) {
+        ctx.router.post(`/${read}`, {
+          maxBodyBytes: 2,
+          handler: async (c) => {
+            try {
+              if (read === 'bytes') await c.request.bytes();
+              else await new Response(c.request.bodyStream!()).arrayBuffer();
+            } catch (error) {
+              failures.push((error as Error).message);
+            }
+            return c.response.text('done');
+          },
+        });
+      }
+    });
+    try {
+      for (const read of ['bytes', 'stream']) {
+        await app.inject({ method: 'POST', url: `/${read}`, body: 'four' });
+        await app.dispatch!(
+          new Request(`http://localhost/${read}`, { method: 'POST', body: 'four' }),
+        );
+      }
+      expect(failures).toHaveLength(4);
+      for (const message of failures) expect(message).toContain("the route's maxBodyBytes");
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('lists the limit of a route object that declares it on its prototype', () => {
+    class Definition {
+      get maxBodyBytes(): number {
+        return 7;
+      }
+      get middleware(): [] {
+        return [];
+      }
+      handler(ctx: IRequestContext): HandlerResult {
+        return ctx.response.text('ok');
+      }
+    }
+    const router = new Router();
+    router.post('/x', new Definition());
+    expect(router.listRoutes()[0]!.definition.maxBodyBytes).toBe(7);
   });
 });

@@ -23,7 +23,7 @@ import {
   RequestBodyTooLargeError,
 } from '@setu-ts/common';
 import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
-import { lowerBound } from './body-bound.ts';
+import { lowerBound, ROUTE_LIMIT_NAME } from './body-bound.ts';
 
 import type { InjectRequest } from './application.ts';
 
@@ -260,7 +260,7 @@ export class InjectedRequest implements IRequest {
         ? { maxBytes: options.maxBytes, limitName: 'maxBytes' }
         : this.#effective === undefined
           ? {}
-          : { maxBytes: this.#effective };
+          : { maxBytes: this.#effective, limitName: ROUTE_LIMIT_NAME };
     const stream = boundedBodyStream(Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)), bound);
     this.#streamed = !this.#read;
     return stream;
@@ -276,7 +276,7 @@ export class InjectedRequest implements IRequest {
       this.#bodyBytes !== undefined &&
       this.#bodyBytes.byteLength > bound
     ) {
-      return Promise.reject(new RequestBodyTooLargeError(bound));
+      return Promise.reject(new RequestBodyTooLargeError(bound, ROUTE_LIMIT_NAME));
     }
     return Promise.resolve(this.#bodyBytes);
   }

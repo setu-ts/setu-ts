@@ -5,7 +5,7 @@ import {
   boundedBodyStream,
   isInProcessFormData,
 } from '@setu-ts/common/body-stream';
-import { lowerBound } from './body-bound.ts';
+import { lowerBound, ROUTE_LIMIT_NAME } from './body-bound.ts';
 import type {
   DispatchOptions,
   FormBody,
@@ -79,6 +79,7 @@ export class DispatchedRequest implements IRequest {
     }
     const stream = boundedBodyStream(this.raw.body, {
       maxBytes: bound,
+      limitName: ROUTE_LIMIT_NAME,
       release: isInProcessFormData(this.raw.headers.get('content-type')),
     });
     return new Uint8Array(await new Response(stream).arrayBuffer());
@@ -94,7 +95,7 @@ export class DispatchedRequest implements IRequest {
         ? { maxBytes: options.maxBytes, limitName: 'maxBytes' }
         : this.#effective === undefined
           ? {}
-          : { maxBytes: this.#effective };
+          : { maxBytes: this.#effective, limitName: ROUTE_LIMIT_NAME };
     if (this.#bytes !== undefined) return boundedBodyStream(this.#bytes, bound);
     const stream = boundedBodyStream(this.raw.body, {
       ...bound,
