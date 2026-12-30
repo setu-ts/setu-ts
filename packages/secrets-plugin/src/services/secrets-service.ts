@@ -35,6 +35,8 @@ interface CacheEntry {
   readonly expiresAt: number;
   /** Set by an outage: until this monotonic-clock time the entry is served without a read. */
   retryAt: number | undefined;
+  /** When the read that gave the value started, or its rotation ended. */
+  readonly order: number;
 }
 
 /** In-flight reads and rotations of one secret name, and its rotation epoch. */
@@ -230,6 +232,8 @@ export class SecretsService implements ISecretManager {
   readonly #cache = new Map<string, CacheEntry>();
   readonly #ledger = new RotationLedger();
   readonly #inflight = new Map<string, Promise<string | null>>();
+  /** Counts reads and rotations, in the order they started or ended. */
+  #order = 0;
   readonly #staleOnOutage: boolean;
   readonly #shareReads: boolean;
   readonly #onStale: ((name: string) => void) | undefined;
@@ -315,8 +319,10 @@ export class SecretsService implements ISecretManager {
       try {
         // Dropped first, so a clock that throws leaves no older value cached.
         this.#cache.delete(name);
-        if (applied && rotation.wasSole()) this.#writeCache(name, value);
+        if (applied && rotation.wasSole()) this.#writeCache(name, value, ++this.#order);
       } finally {
+        // A read that started during the rotation may still give the older value.
+        this.#inflight.delete(name);
         rotation.done();
       }
     }
@@ -383,6 +389,7 @@ export class SecretsService implements ISecretManager {
    */
   async #fetch(name: string, captured: CacheEntry | undefined): Promise<string | null> {
     const read = this.#ledger.beginRead(name);
+    const order = ++this.#order;
     try {
       let value: string | null;
       try {
@@ -412,8 +419,9 @@ export class SecretsService implements ISecretManager {
         this.#dropIfCurrent(name, captured);
         return null;
       }
-      if (read.mayCache()) {
-        this.#writeCache(name, value);
+      // Unshared reads may end out of order: the one started last is kept.
+      if (read.mayCache() && order > (this.#cache.get(name)?.order ?? 0)) {
+        this.#writeCache(name, value, order);
       }
       return value;
     } finally {
@@ -441,12 +449,13 @@ export class SecretsService implements ISecretManager {
   }
 
   /** Stores a value with a fresh expiry, unless caching is disabled. */
-  #writeCache(name: string, value: string): void {
+  #writeCache(name: string, value: string, order: number): void {
     if (this.#cacheTtlMs === 0) {
       return;
     }
     this.#cache.set(name, {
       value,
+      order,
       expiresAt: this.#now() + this.#cacheTtlMs,
       retryAt: undefined,
     });

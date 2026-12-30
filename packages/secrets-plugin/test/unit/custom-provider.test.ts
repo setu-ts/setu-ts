@@ -145,6 +145,17 @@ describe('custom provider lifecycle and reads', () => {
     expect(instance.isReady()).toBe(false);
   });
 
+  it('closes the instance again when its start fails', async () => {
+    const instance = new MemoryStore();
+    const failure = new Error('start failed');
+    instance.connect = () => Promise.reject(failure);
+    const { ctx } = createFakeContext();
+    await expect(
+      SecretsPlugin({ provider: 'custom', options: { instance } }).register(ctx),
+    ).rejects.toBe(failure);
+    expect(instance.calls).toEqual(['disconnect']);
+  });
+
   it('keeps methods bound to the instance through the plugin', async () => {
     const instance = new MemoryStore();
     instance.store.set('k', 'v');

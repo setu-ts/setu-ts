@@ -159,8 +159,7 @@ export function resolveSecretsOptions(
 /**
  * Builds the provider for options {@linkcode resolveSecretsOptions} already
  * checked — the one build path `SecretsPlugin.register()` and `loadSecrets`
- * share. The caller connects the returned provider itself, so `loadSecrets`
- * can close a failed start again while `register()` leaves the error bare.
+ * share. {@linkcode connectProvider} opens what it returns.
  *
  * @param runtime - The runtime services (env map, timers, file system, Web Crypto)
  * @param config - Config fallback for the `'env'` provider and the
@@ -386,6 +385,27 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
   };
 }
 
+/**
+ * Connects a provider. After a failed start, whatever it opened is closed
+ * again and the caller gets the original error.
+ *
+ * @param provider - The provider to connect
+ * @throws {Error} The provider's own start error
+ * @since 0.15.0
+ */
+export async function connectProvider(provider: SecretProvider): Promise<void> {
+  try {
+    await provider.connect();
+  } catch (error) {
+    try {
+      await provider.disconnect();
+    } catch {
+      // The start error is the one to report.
+    }
+    throw error;
+  }
+}
+
 /** What the plugin registers: a manager, and the provider it closes and checks. */
 interface OpenedSecrets {
   readonly manager: ISecretManager;
@@ -409,7 +429,7 @@ function openProvider(
         ? ctx.services.get<IConfig>(CAPABILITIES.CONFIG)
         : undefined;
     const provider = prepareSecretsProvider(ctx.runtime, config, resolved);
-    await provider.connect();
+    await connectProvider(provider);
     return {
       manager: new SecretsService(
         provider,

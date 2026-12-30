@@ -238,6 +238,45 @@ describe('shared provider reads', () => {
     await rotating;
   });
 
+  it.each([
+    ['without a cache', 0, 1, false],
+    ['after two overlapping rotations', 60, 2, false],
+    ['after a rotation that failed', 60, 1, true],
+  ])('a caller after a rotation ends reads again, %s', async (_name, ttl, rotations, fails) => {
+    const provider = new GatedProvider();
+    const service = new SecretsService(provider, { cacheTtlSeconds: ttl, clock: () => 0 });
+    const rotating = Array.from({ length: rotations }, () => service.rotate('k', 'new'));
+    const during = service.get('k');
+    for (const { deferred } of provider.setCalls) {
+      if (fails) deferred.reject(new Error('write failed'));
+      else deferred.resolve();
+    }
+    await Promise.allSettled(rotating);
+
+    const after = service.get('k');
+    expect(provider.getCalls).toHaveLength(2);
+    provider.getCalls[0].deferred.resolve('old');
+    provider.getCalls[1].deferred.resolve('new');
+    expect([await during, await after]).toEqual(['old', 'new']);
+  });
+
+  it('keeps the value of the read that started last when reads are not shared', async () => {
+    const provider = new GatedProvider();
+    const service = new SecretsService(provider, {
+      cacheTtlSeconds: 60,
+      clock: () => 0,
+      shareReads: false,
+    });
+    const first = service.get('k');
+    const second = service.get('k');
+    provider.getCalls[1].deferred.resolve('new');
+    expect(await second).toBe('new');
+    provider.getCalls[0].deferred.resolve('old');
+    expect(await first).toBe('old');
+    expect(await service.get('k')).toBe('new');
+    expect(provider.getCalls).toHaveLength(2);
+  });
+
   it('a shared read that fails rejects every caller and the next call reads again', async () => {
     const provider = new GatedProvider();
     const service = new SecretsService(provider, { cacheTtlSeconds: 60, clock: () => 0 });

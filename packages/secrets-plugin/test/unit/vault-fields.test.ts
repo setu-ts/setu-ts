@@ -344,8 +344,27 @@ describe('Vault set keeps the other fields', () => {
 });
 
 describe('Vault set refuses a read it cannot write back', () => {
+  it('writes ordinary numbers of other fields back as they were', async () => {
+    const calls: Call[] = [];
+    const data = '{"value":"old","a":0.1,"b":1.50,"c":1e3,"d":-7,"e":0,"f":0.000001,"g":100}';
+    const provider = providerWith(
+      recordingHttp(
+        () => new Response(`{"data":{"data":${data},"metadata":{"version":1}}}`, { status: 200 }),
+        calls,
+      ),
+    );
+    await provider.connect();
+    await provider.set('db/main', 'new');
+    expect(posts(calls)).toHaveLength(1);
+    expect(JSON.parse(String(posts(calls)[0].init?.body)).data).toEqual({
+      ...JSON.parse(data),
+      value: 'new',
+    });
+  });
+
   it.each([
     ['a number too large to keep exactly', '{"value":"kept-text","id":12345678901234567890}', 1],
+    ['a decimal with too many digits', '{"value":"t","rate":0.12345678901234567890}', 1],
     [
       'a large number inside another field',
       '{"value":"kept-text","ids":[{"id":-9007199254740993}]}',

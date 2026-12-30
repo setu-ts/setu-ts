@@ -177,18 +177,43 @@ function versionFromNotFoundBody(text: string | null): number {
 }
 
 /**
+ * Reports whether a parsed number is written back with the digits it was read
+ * with. Where the runtime doesn't give the number's text, only its size is
+ * checked.
+ */
+function keepsNumber(value: number, source: string | undefined): boolean {
+  if (source === undefined) return Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+  return (
+    Number.isFinite(value) &&
+    source.length <= MAX_NUMBER_LENGTH &&
+    significantDigits(source) === significantDigits(String(value))
+  );
+}
+
+/** The digits of a number's text without sign, point, exponent and outer zeros. */
+function significantDigits(text: string): string {
+  return text
+    .replace(/e.*$/i, '')
+    .replace(/[-.]/g, '')
+    .replace(/^0+|0+$/g, '');
+}
+
+/** The longest number text compared digit by digit; a longer one is refused. */
+const MAX_NUMBER_LENGTH = 400;
+
+/**
  * The fields and version of a read that a write builds on. Refused when they
  * cannot be written back as they were: the write would change other fields.
  */
 function currentVersion(text: string, name: string): CurrentVersion {
   let exact = true;
-  const body = readVaultBody(text, (_key, value: unknown) => {
-    if (typeof value === 'number' && Math.abs(value) > Number.MAX_SAFE_INTEGER) exact = false;
+  const body = readVaultBody(text, (_key, value: unknown, context?: { source?: string }) => {
+    if (typeof value === 'number' && !keepsNumber(value, context?.source)) exact = false;
     return value;
   });
   if (!exact) {
     throw new Error(
-      `Vault secret ${printableSecretName(name)} was not written: a field holds a number too large to keep exactly; store it as text`,
+      `Vault secret ${printableSecretName(name)} was not written: a field holds a number that can't be kept exactly; store it as text`,
     );
   }
   const fields = body.data?.data === null ? {} : dataFields(body);
@@ -204,7 +229,7 @@ function currentVersion(text: string, name: string): CurrentVersion {
 /** Parses a read response. A parser's own message quotes the text, which may hold the secret. */
 function readVaultBody(
   text: string,
-  reviver?: (key: string, value: unknown) => unknown,
+  reviver?: (key: string, value: unknown, context?: { source?: string }) => unknown,
 ): VaultReadBody {
   let body: unknown;
   try {

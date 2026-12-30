@@ -22,7 +22,7 @@ import { readFlagMap } from '../evaluation/flag-rows.ts';
  *   'new-dashboard': { enabled: true },
  * });
  * ```
- * @since 0.1.0
+ * @since 0.15.0
  */
 export class StaticProvider implements FlagProvider {
   readonly type = 'static' as const;

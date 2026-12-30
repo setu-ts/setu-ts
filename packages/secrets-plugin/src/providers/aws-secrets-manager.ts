@@ -54,7 +54,7 @@ export interface AwsSdkModule {
 /**
  * Options for {@linkcode AwsSecretsManagerProvider}.
  *
- * @since 0.1.0
+ * @since 0.15.0
  */
 export interface AwsSecretsManagerProviderOptions {
   /** AWS region for the lazily-loaded client. */
@@ -222,7 +222,7 @@ function buildAwsConfig(
 /**
  * AWS Secrets Manager provider.
  *
- * @since 0.1.0
+ * @since 0.15.0
  */
 export class AwsSecretsManagerProvider implements SecretProvider {
   #client: IAwsSecretsClient | null = null;

@@ -10,6 +10,7 @@ import type { IConfig, IRuntimeServices, ISecretManager } from '@setu-ts/common'
 import type { SecretsPluginOptions } from '../interfaces/index.ts';
 import {
   buildServiceOptions,
+  connectProvider,
   prepareSecretsProvider,
   resolveSecretsOptions,
 } from '../plugin/secrets-plugin.ts';
@@ -77,14 +78,7 @@ export async function loadSecrets(
   const providerConfig =
     resolved.providerType === 'credentials-file' || resolved.useConfigFallback ? config : undefined;
   const provider = prepareSecretsProvider(runtime, providerConfig, resolved);
-  try {
-    await provider.connect();
-  } catch (error) {
-    // A failed start closes whatever connect opened; the caller sees the
-    // original error, untouched.
-    await provider.disconnect().catch(() => undefined);
-    throw error;
-  }
+  await connectProvider(provider);
   const loaded: LoadedSecretsProvider = { provider, providerType: resolved.providerType };
   const manager = new SecretsService(
     provider,
