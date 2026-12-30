@@ -1,8 +1,34 @@
-import { deadlineRangeError, describeValueKind, optionChecks } from '@setu-ts/common';
+import {
+  deadlineRangeError,
+  describeValueKind,
+  optionChecks,
+  parseMailAddress,
+} from '@setu-ts/common';
 import type { MailTemplate } from './interfaces/index.ts';
 
 /** Reads this package's option values. @since 0.15.0 */
 export const checks: ReturnType<typeof optionChecks> = optionChecks('mail-plugin');
+
+/**
+ * Checks a default sender and returns it trimmed. `MailPlugin` (`defaults.from`)
+ * and a directly built `MailService` (`defaultFrom`) refuse through this one
+ * helper, so the two entry points cannot disagree about what one address is.
+ * The refusal does not offer a list: a message has one sender.
+ *
+ * @param value - The raw option value
+ * @returns The trimmed sender, or `undefined` when absent
+ * @throws {TypeError} When the value is present and is not one address
+ * @since 0.15.0
+ */
+export function readDefaultFrom(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || parseMailAddress(value) === undefined) {
+    throw new TypeError(
+      'defaults.from must be one address, such as a@example.com or "Name" <a@example.com>',
+    );
+  }
+  return value.trim();
+}
 
 /** Input shape for {@linkcode readSmtpOptions}, before checking. @since 0.15.0 */
 interface SmtpOptionInput {

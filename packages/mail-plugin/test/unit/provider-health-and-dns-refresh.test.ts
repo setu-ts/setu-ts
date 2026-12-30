@@ -379,7 +379,7 @@ const FAILURE_PHASES: readonly { name: string; error: object; retried: boolean }
   { name: 'refused envelope', error: { code: 'EENVELOPE', command: 'MAIL FROM' }, retried: false },
 ];
 
-const failureOf = (sending: Promise<void>): Promise<Error> =>
+const failureOf = (sending: Promise<unknown>): Promise<Error> =>
   sending.then(
     () => new Error('sent'),
     (error: Error) => error,

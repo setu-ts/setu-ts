@@ -42,7 +42,7 @@ async function listen(server: Server): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-const statusOf = (sending: Promise<void>): Promise<number | undefined | 'sent'> =>
+const statusOf = (sending: Promise<unknown>): Promise<number | undefined | 'sent'> =>
   sending.then(
     () => 'sent' as const,
     (error: unknown) => httpStatusHintOf(error)?.status,

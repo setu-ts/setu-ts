@@ -45,8 +45,8 @@ class ProbingProvider implements MailProvider {
   isReady(): boolean {
     return true;
   }
-  send(_message: OutgoingMail): Promise<void> {
-    return Promise.resolve();
+  send(_message: OutgoingMail): Promise<{ rejected: string[] }> {
+    return Promise.resolve({ rejected: [] });
   }
 }
 

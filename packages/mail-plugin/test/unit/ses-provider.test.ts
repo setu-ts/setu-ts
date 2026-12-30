@@ -166,6 +166,43 @@ describe('toSesInput', () => {
       Content: { Simple: { Subject: { Data: 'S' }, Body: {} } },
     });
   });
+
+  it('maps replyTo to ReplyToAddresses at the top level, one or many', () => {
+    const one = toSesInput({
+      from: 'me@x.com',
+      to: 'a@x.com',
+      subject: 'S',
+      replyTo: 'help@x.com',
+    });
+    expect(one.ReplyToAddresses).toEqual(['help@x.com']);
+    const many = toSesInput({
+      from: 'me@x.com',
+      to: 'a@x.com',
+      subject: 'S',
+      replyTo: ['r1@x.com', 'r2@x.com'],
+    });
+    expect(many.ReplyToAddresses).toEqual(['r1@x.com', 'r2@x.com']);
+  });
+
+  it('maps headers to Content.Simple.Headers as { Name, Value }, and omits both when absent', () => {
+    const input = toSesInput({
+      from: 'me@x.com',
+      to: 'a@x.com',
+      subject: 'S',
+      replyTo: 'help@x.com',
+      headers: { 'List-Unsubscribe': '<mailto:unsub@x.com>', 'X-Trace': 't-1' },
+    }) as { Content: { Simple: Record<string, unknown> } };
+    expect(input.Content.Simple.Headers).toEqual([
+      { Name: 'List-Unsubscribe', Value: '<mailto:unsub@x.com>' },
+      { Name: 'X-Trace', Value: 't-1' },
+    ]);
+    const absent = toSesInput({ from: 'me@x.com', to: 'a@x.com', subject: 'S' }) as {
+      ReplyToAddresses?: unknown;
+      Content: { Simple: Record<string, unknown> };
+    };
+    expect(absent).not.toHaveProperty('ReplyToAddresses');
+    expect(absent.Content.Simple).not.toHaveProperty('Headers');
+  });
 });
 
 describe('adaptSesModule', () => {
@@ -192,6 +229,35 @@ describe('adaptSesModule', () => {
   });
 });
 
+describe('adaptSesModule — the message id the SDK answers', () => {
+  /** A fake SDK module whose client answers the given SendEmail output. */
+  function moduleAnswering(answer: unknown): SesSdkModule {
+    class SendEmailCommand {
+      constructor(readonly input: Record<string, unknown>) {}
+    }
+    class SESv2Client {
+      send(_command: unknown): Promise<unknown> {
+        return Promise.resolve(answer);
+      }
+    }
+    return { SESv2Client, SendEmailCommand } as unknown as SesSdkModule;
+  }
+
+  const message: OutgoingMail = { from: 'me@x.com', to: 'a@x.com', subject: 'S' };
+
+  it('reads MessageId into messageId when the SDK gives a non-empty string', async () => {
+    const facade = adaptSesModule(moduleAnswering({ MessageId: 'ses-123' }), {});
+    expect(await facade.sendEmail(message)).toEqual({ messageId: 'ses-123' });
+  });
+
+  it('answers no id for an empty, non-string or absent MessageId, or a void output', async () => {
+    for (const answer of [{ MessageId: '' }, { MessageId: 42 }, {}, null, undefined]) {
+      const facade = adaptSesModule(moduleAnswering(answer), {});
+      expect(await facade.sendEmail(message)).toBeUndefined();
+    }
+  });
+});
+
 describe('SesProvider', () => {
   it('uses an injected client for send and reports readiness', async () => {
     const client = new FakeSesClient();
@@ -206,6 +272,22 @@ describe('SesProvider', () => {
 
     await provider.disconnect();
     expect(provider.isReady()).toBe(false);
+  });
+
+  it('reports the injected client messageId, and an empty refusal list for a void client', async () => {
+    const answering: ISesClient = { sendEmail: () => Promise.resolve({ messageId: 'ses-9' }) };
+    const provider = new SesProvider({ client: answering });
+    await provider.connect();
+    expect(await provider.send({ from: 'me@x.com', to: 'a@x.com', subject: 'Hi' })).toEqual({
+      rejected: [],
+      messageId: 'ses-9',
+    });
+
+    const voidProvider = new SesProvider({ client: new FakeSesClient() });
+    await voidProvider.connect();
+    expect(await voidProvider.send({ from: 'me@x.com', to: 'a@x.com', subject: 'Hi' })).toEqual({
+      rejected: [],
+    });
   });
 
   it('throws when the injected client is malformed', async () => {

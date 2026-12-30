@@ -5,10 +5,12 @@
  *
  * @module
  */
-import type { DeadlineOptions } from '@setu-ts/common';
+import type { DeadlineOptions, MailSendResult } from '@setu-ts/common';
+import { parseMailAddress } from '@setu-ts/common';
 import type { IMailHttp, MailProvider, OutgoingMail } from '../interfaces/index.ts';
 import { readSendGridOptions } from '../option-checks.ts';
 import { toBase64 } from './encoding.ts';
+import { splitContentType } from './content-type.ts';
 import type { MailDeadline } from './bounded-send.ts';
 import { resolveMailDeadline, runMailCall, toAnsweredFault, toMailError } from './bounded-send.ts';
 
@@ -20,6 +22,9 @@ const DEFAULT_ENDPOINT = 'https://api.sendgrid.com/v3/mail/send';
 
 /** Lowest non-successful HTTP status. */
 const HTTP_MULTIPLE_CHOICES = 300;
+
+/** The response header SendGrid names a message with, lower case for `Headers.get`. */
+const MESSAGE_ID_HEADER = 'x-message-id';
 
 /**
  * Options for {@linkcode SendGridProvider}.
@@ -53,17 +58,71 @@ export interface SendGridProviderOptions {
   timing?: DeadlineOptions['timing'];
 }
 
+/**
+ * One SendGrid address object: `{ email }`, plus `name` only when the address
+ * carries a display name.
+ */
+interface SendGridAddress {
+  readonly email: string;
+  readonly name?: string;
+}
+
+/**
+ * Reads one address the service already validated into SendGrid's `{ email,
+ * name }` shape.
+ *
+ * @param value - The address, alone or as `"Name" <address>`
+ * @returns The SendGrid address object
+ * @throws {TypeError} When the value is not one address — only a caller
+ *   bypassing the service can produce that
+ */
+function sendGridAddress(value: string): SendGridAddress {
+  const parsed = parseMailAddress(value);
+  if (parsed === undefined) {
+    throw new TypeError(
+      'SendGrid addresses must be one address each, such as a@example.com or "Name" <a@example.com>',
+    );
+  }
+  return parsed.name === undefined
+    ? { email: parsed.address }
+    : { email: parsed.address, name: parsed.name };
+}
+
+/**
+ * The bare type/subtype SendGrid's `attachments[].type` takes: the API
+ * refuses `;` in it, so a validated `charset` parameter is stripped here.
+ *
+ * @param contentType - The validated `contentType`, parameters included
+ * @returns The type/subtype alone
+ * @throws {Error} When the type carries a calendar `method`, which SendGrid
+ *   cannot carry
+ */
+function sendGridAttachmentType(contentType: string): string {
+  const parts = splitContentType(contentType);
+  if (parts === undefined) {
+    // The service refuses a contentType outside the grammar before any
+    // provider runs; a caller bypassing it gets the refusal here too.
+    throw new TypeError('SendGrid attachment type must be a MIME type, such as text/plain');
+  }
+  if (parts.parameters.has('method')) {
+    throw new Error(
+      'SendGrid cannot carry a calendar method on an attachment; send calendar parts with a method over SMTP or SES',
+    );
+  }
+  return parts.type;
+}
+
 /** Maps an {@linkcode OutgoingMail} to a SendGrid v3 request body. */
 export function toSendGridBody(message: OutgoingMail): Record<string, unknown> {
   const toAddresses = Array.isArray(message.to) ? message.to : [message.to as string];
   const personalization: Record<string, unknown> = {
-    to: toAddresses.map((email) => ({ email })),
+    to: toAddresses.map((value) => sendGridAddress(value)),
   };
   if (message.cc !== undefined) {
-    personalization.cc = message.cc.map((email) => ({ email }));
+    personalization.cc = message.cc.map((value) => sendGridAddress(value));
   }
   if (message.bcc !== undefined) {
-    personalization.bcc = message.bcc.map((email) => ({ email }));
+    personalization.bcc = message.bcc.map((value) => sendGridAddress(value));
   }
   const content: Array<{ type: string; value: string }> = [];
   if (message.text !== undefined) {
@@ -72,11 +131,26 @@ export function toSendGridBody(message: OutgoingMail): Record<string, unknown> {
   if (message.html !== undefined) {
     content.push({ type: 'text/html', value: message.html });
   }
+  // One reply-to address goes in `reply_to`; several go in `reply_to_list`.
+  // The API refuses both at once, so exactly one of the two is ever present.
+  const replyTo =
+    message.replyTo === undefined
+      ? undefined
+      : Array.isArray(message.replyTo)
+        ? message.replyTo
+        : [message.replyTo];
   return {
     personalizations: [personalization],
-    from: { email: message.from },
+    from: sendGridAddress(message.from),
     subject: message.subject,
     content,
+    ...(replyTo === undefined
+      ? {}
+      : replyTo.length === 1
+        ? // The length check proves the one entry present.
+          { reply_to: sendGridAddress(replyTo[0]!) }
+        : { reply_to_list: replyTo.map((value) => sendGridAddress(value)) }),
+    ...(message.headers === undefined ? {} : { headers: message.headers }),
     ...(message.attachments === undefined
       ? {}
       : {
@@ -84,7 +158,9 @@ export function toSendGridBody(message: OutgoingMail): Record<string, unknown> {
             content: toBase64(attachment.content),
             filename: attachment.filename,
             disposition: attachment.contentId === undefined ? 'attachment' : 'inline',
-            ...(attachment.contentType === undefined ? {} : { type: attachment.contentType }),
+            ...(attachment.contentType === undefined
+              ? {}
+              : { type: sendGridAttachmentType(attachment.contentType) }),
             ...(attachment.contentId === undefined ? {} : { content_id: attachment.contentId }),
           })),
         }),
@@ -169,7 +245,12 @@ export class SendGridProvider implements MailProvider {
   /**
    * Sends a message via the SendGrid v3 API.
    *
+   * SendGrid takes or refuses a request as a whole, so a delivered send
+   * reports an empty refusal list; the message id is the `x-message-id`
+   * response header, when the answer carries it.
+   *
    * @param message - The outgoing mail
+   * @returns What SendGrid reported about the message
    * @throws {Error} If the provider is not connected, or on any other non-2xx
    *   HTTP response (the message names the status and SendGrid's own first error)
    * @throws {BackendUnavailableError} When the connection was refused, the host
@@ -179,7 +260,7 @@ export class SendGridProvider implements MailProvider {
    *   connecting), or SendGrid answers 500, 502
    *   or 504
    */
-  async send(message: OutgoingMail): Promise<void> {
+  async send(message: OutgoingMail): Promise<MailSendResult> {
     // Without this a send after `app.stop()` still POSTed a real email.
     if (!this.#ready) {
       throw new Error('SendGridProvider is not connected');
@@ -189,6 +270,7 @@ export class SendGridProvider implements MailProvider {
     // when the bound expires during the text, the refusal is reported without
     // it, and the aborted signal releases the connection.
     let refusedWith: number | undefined;
+    let messageId: string | undefined;
     let reason = '';
     try {
       await runMailCall(this.#deadline, 'sendgrid', async (signal) => {
@@ -202,6 +284,10 @@ export class SendGridProvider implements MailProvider {
           signal,
         });
         if (res.status < HTTP_MULTIPLE_CHOICES) {
+          // Read like the body below: an injected http may answer a minimal
+          // Response, and a missing header list simply carries no id.
+          const id = res.headers?.get(MESSAGE_ID_HEADER) ?? null;
+          if (id !== null && id !== '') messageId = id;
           await res.body?.cancel().catch(() => undefined);
           return;
         }
@@ -217,6 +303,7 @@ export class SendGridProvider implements MailProvider {
       );
       throw toAnsweredFault(refusedWith, refusal, 'sendgrid');
     }
+    return { rejected: [], ...(messageId === undefined ? {} : { messageId }) };
   }
 }
 

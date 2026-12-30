@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { MailSendResult } from '@setu-ts/common';
 
 import {
   adaptNodemailerModule,
@@ -134,6 +135,33 @@ describe('toNodemailerMessage', () => {
       subject: 'S',
     });
   });
+
+  it('joins replyTo like to and passes headers, omitting both when absent', () => {
+    const message: OutgoingMail = {
+      from: 'me@x.com',
+      to: ['a@x.com', 'b@x.com'],
+      subject: 'Hi',
+      replyTo: ['r1@x.com', 'r2@x.com'],
+      headers: { 'List-Unsubscribe': '<mailto:unsub@x.com>' },
+    };
+    expect(toNodemailerMessage(message)).toEqual({
+      from: 'me@x.com',
+      to: 'a@x.com, b@x.com',
+      subject: 'Hi',
+      replyTo: 'r1@x.com, r2@x.com',
+      headers: { 'List-Unsubscribe': '<mailto:unsub@x.com>' },
+    });
+    const lone = toNodemailerMessage({
+      from: 'me@x.com',
+      to: 'a@x.com',
+      subject: 'S',
+      replyTo: 'r@x.com',
+    });
+    expect(lone.replyTo).toBe('r@x.com');
+    const absent = toNodemailerMessage({ from: 'me@x.com', to: 'a@x.com', subject: 'S' });
+    expect(absent).not.toHaveProperty('replyTo');
+    expect(absent).not.toHaveProperty('headers');
+  });
 });
 
 describe('adaptNodemailerModule', () => {
@@ -213,6 +241,32 @@ describe('SmtpProvider', () => {
     } catch (error) {
       expect(error).toBeInstanceOf(Error);
     }
+  });
+});
+
+describe('SmtpProvider — the transport answer read defensively', () => {
+  const answerOf = async (answer: unknown): Promise<MailSendResult> => {
+    const transport: ISmtpTransport = { sendMail: () => Promise.resolve(answer) };
+    const provider = new SmtpProvider({ transport });
+    await provider.connect();
+    return provider.send({ from: 'me@x.com', to: 'a@x.com', subject: 'S' });
+  };
+
+  it('reports rejected and messageId from the transport answer', async () => {
+    expect(await answerOf({ rejected: ['b@x.com'], messageId: '<m@x.com>' })).toEqual({
+      rejected: ['b@x.com'],
+      messageId: '<m@x.com>',
+    });
+  });
+
+  it('normalises an absent, partial or odd answer to an empty refusal list', async () => {
+    for (const answer of [undefined, null, 'delivered', 42, {}]) {
+      expect(await answerOf(answer)).toEqual({ rejected: [] });
+    }
+    // Non-string entries drop out; an empty messageId is left out.
+    expect(await answerOf({ rejected: ['b@x.com', 42, null], messageId: '' })).toEqual({
+      rejected: ['b@x.com'],
+    });
   });
 });
 

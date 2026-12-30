@@ -648,7 +648,10 @@ export type {
   MailEvent,
   MailInterceptor,
   MailMessage,
+  MailSendResult,
 } from './services/mail.ts';
+export type { ParsedMailAddress } from './services/mail.ts';
+export { parseMailAddress } from './services/mail.ts';
 export type {
   ChannelSendResult,
   INotificationInbox,

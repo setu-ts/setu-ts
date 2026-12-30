@@ -35,6 +35,7 @@ import { SendGridProvider } from '../providers/sendgrid-provider.ts';
 import type { MailPluginOptions } from '../interfaces/index.ts';
 import {
   checks,
+  readDefaultFrom,
   readLogOptions,
   readSendGridOptions,
   readSesOptions,
@@ -190,9 +191,10 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
     }
   }
   const defaults = checks.object('defaults', checked?.defaults);
-  if (defaults !== undefined) {
-    checks.text('defaults.from', defaults.from);
-  }
+  // Refused at creation with the same text a directly built MailService
+  // refuses its `defaultFrom` with: one helper, so neither entry point can
+  // drift from the other.
+  const defaultFrom = defaults === undefined ? undefined : readDefaultFrom(defaults.from);
   const templates = readTemplates(
     checked?.templates as Readonly<Record<string, unknown>> | undefined,
   );
@@ -240,7 +242,7 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
       // email channel in `notification-plugin` ask the same question, and the
       // cache has to sit where they meet or each caller hits the transport.
       const service = new MailService(provider, engine, {
-        ...buildServiceOptions(defaults),
+        ...buildServiceOptions(defaultFrom),
         ...(interceptors === undefined ? {} : { interceptors }),
         onEvent: (event) => eventSource.dispatch(event),
         probeTiming: resolveProbeTiming(ctx.runtime),
@@ -328,11 +330,10 @@ function buildLogOptions(options: MailProviderOptions, ctx: IPluginContext): Log
 }
 
 /** Builds {@linkcode MailService} options without assigning `undefined`. */
-function buildServiceOptions(defaults?: { from?: string }): { defaultFrom?: string } {
+function buildServiceOptions(defaultFrom?: string): { defaultFrom?: string } {
   const result: { defaultFrom?: string } = {};
-  const from = defaults?.from;
-  if (from !== undefined) {
-    result.defaultFrom = from;
+  if (defaultFrom !== undefined) {
+    result.defaultFrom = defaultFrom;
   }
   return result;
 }

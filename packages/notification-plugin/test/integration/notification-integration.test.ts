@@ -31,11 +31,11 @@ function MailStubPlugin(sent: MailMessage[]): IPlugin {
     provides: [CAPABILITIES.MAIL],
     register(ctx: IPluginContext): void {
       const mailer: IMailer = {
-        send(message: MailMessage): Promise<void> {
+        send(message: MailMessage) {
           sent.push(message);
-          return Promise.resolve();
+          return Promise.resolve({ rejected: [] });
         },
-        sendTemplate(): Promise<void> {
+        sendTemplate() {
           return Promise.reject(new Error('sendTemplate is not used by the email channel'));
         },
       };

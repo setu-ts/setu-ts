@@ -6,13 +6,14 @@
  *
  * @module
  */
-import type { DeadlineOptions } from '@setu-ts/common';
+import type { DeadlineOptions, MailSendResult } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { ISesClient, MailProvider, OutgoingMail } from '../interfaces/index.ts';
 import { readSesOptions } from '../option-checks.ts';
 import { hasMethods } from './shape.ts';
 import type { MailDeadline } from './bounded-send.ts';
 import { resolveMailDeadline, runMailCall, toMailError } from './bounded-send.ts';
+import { readSendResult } from './send-result.ts';
 
 /** Methods an injected SES client facade must expose. */
 const REQUIRED_METHODS = ['sendEmail'] as const;
@@ -95,8 +96,12 @@ export function adaptSesModule(mod: SesSdkModule, options: SesProviderOptions): 
     runMailCall(deadline, 'ses', (abortSignal) => client.send(command, { abortSignal }));
   const GetAccount = mod.GetAccountCommand;
   const facade: ISesClient = {
-    async sendEmail(message: OutgoingMail): Promise<void> {
-      await send(new mod.SendEmailCommand(toSesInput(message)));
+    async sendEmail(message: OutgoingMail): Promise<{ readonly messageId?: string } | void> {
+      // The SDK answers `{ MessageId }`; clients written before ids were read
+      // return nothing, which means "no id".
+      const output: unknown = await send(new mod.SendEmailCommand(toSesInput(message)));
+      const messageId = (output as { MessageId?: unknown } | null | undefined)?.MessageId;
+      return typeof messageId === 'string' && messageId !== '' ? { messageId } : undefined;
     },
   };
   if (GetAccount === undefined) return facade;
@@ -155,10 +160,22 @@ export function toSesInput(message: OutgoingMail): Record<string, unknown> {
   return {
     FromEmailAddress: message.from,
     Destination: destination,
+    ...(message.replyTo === undefined
+      ? {}
+      : {
+          ReplyToAddresses: Array.isArray(message.replyTo)
+            ? [...message.replyTo]
+            : [message.replyTo],
+        }),
     Content: {
       Simple: {
         Subject: { Data: message.subject },
         Body: body,
+        ...(message.headers === undefined
+          ? {}
+          : {
+              Headers: Object.entries(message.headers).map(([Name, Value]) => ({ Name, Value })),
+            }),
         ...(message.attachments === undefined
           ? {}
           : {
@@ -268,7 +285,12 @@ export class SesProvider implements MailProvider {
   /**
    * Sends a message through SES v2.
    *
+   * SES refuses a send whose recipients it will not take as a whole, so a
+   * delivered send reports an empty refusal list; the message id comes from
+   * the client's answer when it gives one.
+   *
    * @param message - The outgoing mail
+   * @returns What SES reported about the message
    * @throws {Error} If the provider is not connected, or on any other refusal
    * @throws {BackendUnavailableError} When the connection was refused or the
    *   host is unreachable or unknown, or SES throttles the send or answers 503, on the
@@ -277,13 +299,14 @@ export class SesProvider implements MailProvider {
    *   `requestTimeoutMs`, SES answers 500, 502 or 504, the connection is lost
    *   (also while connecting), or one of the cases above follows an SDK retry
    */
-  async send(message: OutgoingMail): Promise<void> {
+  async send(message: OutgoingMail): Promise<MailSendResult> {
     const client = this.#client;
     if (client === null) throw new Error('SesProvider is not connected');
     try {
-      await (this.#injected
+      const answer: unknown = await (this.#injected
         ? runMailCall(this.#deadline, 'ses', () => client.sendEmail(message))
         : client.sendEmail(message));
+      return readSendResult(answer);
     } catch (error) {
       throw toMailError(error, 'ses');
     }

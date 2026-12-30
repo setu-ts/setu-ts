@@ -439,7 +439,7 @@ describe('SendGrid tolerates a body that cannot be cancelled', () => {
       http: (url) => Promise.resolve(unCancellable(url.endsWith('/scopes') ? 200 : 202)),
     });
     await provider.connect();
-    await expect(provider.send(mail)).resolves.toBeUndefined();
+    await expect(provider.send(mail)).resolves.toEqual({ rejected: [] });
     expect(await provider.isHealthy()).toBe(true);
   });
 });

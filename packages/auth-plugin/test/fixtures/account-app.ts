@@ -5,7 +5,7 @@
  * @module
  */
 import { CAPABILITIES } from '@setu-ts/common';
-import type { ILogger, IMailer, IPlugin, MailMessage } from '@setu-ts/common';
+import type { ILogger, IMailer, IPlugin, MailMessage, MailSendResult } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -39,19 +39,19 @@ export type SentMail =
 export class RecordingMailer implements IMailer {
   readonly sent: SentMail[] = [];
   fail = false;
-  send(message: MailMessage): Promise<void> {
+  send(message: MailMessage): Promise<MailSendResult> {
     if (this.fail) return Promise.reject(new Error(`smtp refused ${String(message.to)}`));
     this.sent.push({ kind: 'message', message });
-    return Promise.resolve();
+    return Promise.resolve({ rejected: [] });
   }
   sendTemplate(
     template: string,
     envelope: Omit<MailMessage, 'html' | 'text'>,
     data: Readonly<Record<string, unknown>>,
-  ): Promise<void> {
+  ): Promise<MailSendResult> {
     if (this.fail) return Promise.reject(new Error('template refused'));
     this.sent.push({ kind: 'template', template, envelope, data });
-    return Promise.resolve();
+    return Promise.resolve({ rejected: [] });
   }
 }
 

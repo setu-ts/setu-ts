@@ -445,8 +445,8 @@ class AnswerProvider implements MailProvider {
   isReady(): boolean {
     return true;
   }
-  send(): Promise<void> {
-    return Promise.resolve();
+  send(): Promise<{ rejected: string[] }> {
+    return Promise.resolve({ rejected: [] });
   }
 }
 

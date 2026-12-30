@@ -6,13 +6,14 @@
  *
  * @module
  */
-import type { DeadlineOptions, IDnsResolver } from '@setu-ts/common';
+import type { DeadlineOptions, IDnsResolver, MailSendResult } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError, withDeadline } from '@setu-ts/common';
 import type { ISmtpTransport, MailProvider, OutgoingMail } from '../interfaces/index.ts';
 import { readSmtpOptions } from '../option-checks.ts';
 import { hasMethods } from './shape.ts';
 import { toBase64 } from './encoding.ts';
 import { toSmtpError } from './bounded-send.ts';
+import { readSendResult } from './send-result.ts';
 
 /** Methods an injected transport facade must expose. */
 const REQUIRED_METHODS = ['sendMail'] as const;
@@ -235,6 +236,12 @@ export function toNodemailerMessage(
   }
   if (message.bcc !== undefined) {
     mail.bcc = message.bcc.join(', ');
+  }
+  if (message.replyTo !== undefined) {
+    mail.replyTo = joinAddresses(message.replyTo);
+  }
+  if (message.headers !== undefined) {
+    mail.headers = message.headers;
   }
   if (message.attachments !== undefined) {
     mail.attachments = message.attachments.map((attachment) => ({
@@ -538,17 +545,26 @@ export class SmtpProvider implements MailProvider {
   /**
    * Sends a message over SMTP.
    *
+   * A server that refuses SOME recipients does not fail the send: the answer's
+   * `rejected` addresses are reported and the rest were delivered. A server
+   * that refuses EVERY recipient fails it (nodemailer answers
+   * "all recipients were rejected").
+   *
    * @param message - The outgoing mail
+   * @returns What the transport answered — the refused recipients and the
+   *   message id, read defensively: an injected transport answering
+   *   `undefined`, `null` or anything else reports an empty refusal list
    * @throws {Error} If the provider is not connected or the server refuses the mail
    * @throws {BackendUnavailableError} When the connection could not be opened,
    *   the host is unknown, the greeting timed out, or on a `4yz` reply
    * @throws {BackendOutcomeUnknownError} When an opened connection was otherwise
    *   lost or stalled: the server may have accepted the mail
    */
-  async send(message: OutgoingMail): Promise<void> {
+  async send(message: OutgoingMail): Promise<MailSendResult> {
     const mail = toNodemailerMessage(message);
     try {
-      await this.#onAnyAddress((transport) => transport.sendMail(mail));
+      const answer: unknown = await this.#onAnyAddress((transport) => transport.sendMail(mail));
+      return readSendResult(answer);
     } catch (error) {
       throw toSmtpError(error, isPreCommandFailure(error));
     }
@@ -559,9 +575,10 @@ export class SmtpProvider implements MailProvider {
    * that takes it.
    *
    * @param run - The operation, given the transport to use
+   * @returns The operation's answer, from the address that took it
    * @throws The last address's failure, or the first one that is not a failed connection
    */
-  async #onAnyAddress(run: (transport: ISmtpTransport) => Promise<unknown>): Promise<void> {
+  async #onAnyAddress(run: (transport: ISmtpTransport) => Promise<unknown>): Promise<unknown> {
     // Under `dnsTtlMs` a connection that fails before any command is tried on
     // the next resolved address (RFC 5321 §5.1), each address at most once and
     // at most `SMTP_MAX_ADDRESS_TRIES` in all; the last failure is the answer.
@@ -572,11 +589,12 @@ export class SmtpProvider implements MailProvider {
     for (let round = 0; round < SMTP_MAX_ADDRESS_TRIES * 2; round++) {
       let used: ISmtpTransport | undefined;
       let stale = false;
+      let answer: unknown;
       try {
         // A retry runs on the address `#failover` chose, with no refresh: a
         // fresh answer (or another call) could otherwise put it back on one
         // this call already tried.
-        await this.#useTransport((transport) => {
+        answer = await this.#useTransport((transport) => {
           used = transport;
           const address = this.#addressOf.get(transport);
           if (address !== undefined && tried.has(address)) {
@@ -585,7 +603,7 @@ export class SmtpProvider implements MailProvider {
           }
           return run(transport);
         }, tried.size === 0);
-        if (!stale) return;
+        if (!stale) return answer;
       } catch (error) {
         const address = used === undefined ? undefined : this.#addressOf.get(used);
         if (address === undefined || !isPreCommandFailure(error)) throw error;
@@ -604,7 +622,7 @@ export class SmtpProvider implements MailProvider {
   async #useTransport(
     run: (transport: ISmtpTransport) => Promise<unknown>,
     refresh = true,
-  ): Promise<void> {
+  ): Promise<unknown> {
     const generation = this.#generation;
     const transport = await this.#currentTransport(refresh);
     // A disconnect while the transport was chosen retires it (and closes it,
@@ -612,7 +630,7 @@ export class SmtpProvider implements MailProvider {
     if (generation !== this.#generation) throw notConnected();
     this.#users.set(transport, (this.#users.get(transport) ?? 0) + 1);
     try {
-      await run(transport);
+      return await run(transport);
     } finally {
       const remaining = this.#users.get(transport)! - 1;
       if (remaining > 0) this.#users.set(transport, remaining);

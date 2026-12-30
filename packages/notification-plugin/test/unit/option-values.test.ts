@@ -436,8 +436,8 @@ describe('ids and unreadOnly', () => {
 describe('health probe answers', () => {
   it('reports a channel whose isHealthy answers yes as unreachable', async () => {
     const mailer = {
-      send: () => Promise.resolve(),
-      sendTemplate: () => Promise.resolve(),
+      send: () => Promise.resolve({ rejected: [] }),
+      sendTemplate: () => Promise.resolve({ rejected: [] }),
       isHealthy: () => Promise.resolve('yes' as unknown as boolean),
     };
     const fake = createFakeContext({ [CAPABILITIES.MAIL]: mailer });

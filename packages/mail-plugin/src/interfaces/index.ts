@@ -9,6 +9,7 @@ import type {
   MailAttachment,
   MailInterceptor,
   MailMessage,
+  MailSendResult,
 } from '@setu-ts/common';
 
 /**
@@ -66,6 +67,10 @@ export interface ISmtpTransport {
     html?: string;
     cc?: string;
     bcc?: string;
+    /** Where replies go, joined like `to`. @since 0.15.0 */
+    replyTo?: string;
+    /** Extra header lines, as a nodemailer `headers` object. @since 0.15.0 */
+    headers?: Readonly<Record<string, string>>;
     /** Portable nodemailer attachments using base64 content. @since 0.13.0 */
     attachments?: {
       /** Attachment filename. @since 0.13.0 */
@@ -113,9 +118,12 @@ export interface ISesClient {
    * Sends one message via SES.
    *
    * @param message - The already-resolved outgoing mail
-   * @returns Resolves when SES accepts the message
+   * @returns The message id SES gave, when it gives one. A `void` answer —
+   *   what clients written before `MailSendResult` existed return — is read
+   *   as "no id", so every client that type-checked before still fits.
+   * @since 0.1.0
    */
-  sendEmail(message: OutgoingMail): Promise<void>;
+  sendEmail(message: OutgoingMail): Promise<{ readonly messageId?: string } | void>;
   /**
    * M70c: reports whether the SES account is reachable — the real adapter
    * issues `GetAccount`. Optional so a minimal injected fake still
@@ -291,7 +299,10 @@ export interface MailPluginOptions {
   provider?: MailProviderType;
   /** Provider-specific options. */
   options?: MailProviderOptions;
-  /** Message defaults applied when a message omits the field. */
+  /**
+   * Message defaults applied when a message omits the field. `from` must be
+   * one address, alone or as `"Name" <address>`; refused at creation otherwise.
+   */
   defaults?: { from?: string };
   /**
    * Named body templates available to `sendTemplate` — `{{ variable }}`
@@ -363,9 +374,12 @@ export interface MailProvider {
    * Sends one message.
    *
    * @param message - The outgoing mail with a resolved `from`
-   * @throws {Error} If the provider rejects the message
+   * @returns What the backend reported about the message — the refused
+   *   recipients, and the message id when the backend gives one
+   * @throws {Error} If the provider rejects the message — including when it
+   *   refused every recipient
    */
-  send(message: OutgoingMail): Promise<void>;
+  send(message: OutgoingMail): Promise<MailSendResult>;
   /**
    * M70c: reports whether the provider's backend is reachable right now, for
    * the plugin's health indicator.
