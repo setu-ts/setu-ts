@@ -12,6 +12,88 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Give each mail address its own list entry
+
+**Who:** apps that send mail, and mail sent through `notification-plugin`.
+
+```typescript
+// Before
+{ to: 'ada@example.com, lin@example.com' }
+// After
+{ to: ['ada@example.com', 'Lin Lee <lin@example.com>'] }
+```
+
+- Pass a name as `Name <address>`; put it in double quotes when it contains a comma or a similar
+  sign.
+- Check text a user typed with `parseMailAddress` from `@setu-ts/common`: it returns `undefined` for
+  anything but one address.
+
+### Encrypt SMTP logins or set `requireTls: false`
+
+**Who:** apps that use `provider: 'smtp'` with `auth`.
+
+- Nothing changes when the server offers STARTTLS or listens on port 465.
+- For a server with its own certificate authority, pass the certificate as `tls: { ca }`.
+- For a server without encryption, set `requireTls: false`. The login then travels unencrypted.
+- A `transport` you pass in decides this itself.
+
+### Raise the SMTP waits for a slow server
+
+**Who:** apps whose SMTP server answers slowly.
+
+Set `connectionTimeoutMs`, `greetingTimeoutMs` or `socketTimeoutMs` to the time it needs.
+
+### Use local storage keys without empty parts
+
+**Who:** apps with `provider: 'local'`.
+
+Remove the empty parts from the keys you pass. The files stay where they are: `a//b` was always
+stored as `a/b`, so use `a/b` to read it.
+
+### Store plain ASCII metadata
+
+**Who:** apps that pass `metadata` to `put` or `putStream`.
+
+Use letters, digits, `-` and `_` in names, and printable ASCII in values. Encode other text
+yourself, for example with `encodeURIComponent`. On Azure, a name is letters, digits and `_`, and
+does not start with a digit.
+
+### Handle a missing upload
+
+**Who:** apps that use `createUploadMiddleware`.
+
+Answer the request yourself when `getUploadedFile(ctx)` returns `undefined`. It returned an empty
+file without a name when the form's file field was left empty.
+
+### Add `storage` to readiness if you rely on it
+
+**Who:** apps that take a replica out of service when storage is down.
+
+Add `HealthPlugin({ readiness: { include: ['storage'] } })`.
+
+### Set `cacheControl` for hashed files
+
+**Who:** apps that serve build output with `StaticPlugin`.
+
+A name with a hash in it was cached for a year. Say which files may be:
+
+```typescript
+StaticPlugin({
+  root: './dist/assets',
+  urlPrefix: '/assets',
+  cacheControl: 'public, max-age=31536000, immutable',
+});
+```
+
+Use it only for a folder whose file names change with their content. The React Router build folder
+keeps its long cache without a change.
+
+### Follow the folder redirect
+
+**Who:** clients and tests that ask for a folder without its closing slash.
+
+Follow the redirect, or ask for `/docs/` in place of `/docs`.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

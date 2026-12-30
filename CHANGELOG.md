@@ -8,6 +8,32 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — mail-plugin, common** (PR pending) — `from`, `to`, `cc`, `bcc` and `replyTo` take one
+  address each, with an optional name; several people go in a list. Anything else is refused with a
+  400 ([upgrade step](docs/upgrading.md#give-each-mail-address-its-own-list-entry)).
+- **BREAKING — mail-plugin** (PR pending) — With `auth`, SMTP needs an encrypted connection unless
+  the host is `localhost`, `127.0.0.1` or `::1`. `requireTls` decides otherwise, and port 465 is
+  encrypted from the start
+  ([upgrade step](docs/upgrading.md#encrypt-smtp-logins-or-set-requiretls-false)).
+- **BREAKING — mail-plugin** (PR pending) — SMTP waits 15 seconds for a connection, a greeting and
+  each answer; the connection wait was two minutes and the answer wait ten
+  ([upgrade step](docs/upgrading.md#raise-the-smtp-waits-for-a-slow-server)).
+- **BREAKING — storage-plugin** (PR pending) — The local provider refuses a key with an empty part,
+  such as `a//b` or `a/`, with a 400
+  ([upgrade step](docs/upgrading.md#use-local-storage-keys-without-empty-parts)).
+- **BREAKING — storage-plugin** (PR pending) — S3, B2, GCS and Azure refuse metadata that cannot
+  travel in a header with a 400 that names the rule
+  ([upgrade step](docs/upgrading.md#store-plain-ascii-metadata)).
+- **BREAKING — storage-plugin** (PR pending) — A file field left empty is no upload:
+  `getUploadedFile` returns `undefined` ([upgrade step](docs/upgrading.md#handle-a-missing-upload)).
+- **BREAKING — storage-plugin** (PR pending) — A storage outage no longer turns `/ready` to 503;
+  `/health` still shows it
+  ([upgrade step](docs/upgrading.md#add-storage-to-readiness-if-you-rely-on-it)).
+- **BREAKING — static-plugin** (PR pending) — Every file is sent with
+  `public, max-age=0, must-revalidate`. File names no longer decide; `cacheControl` opts into a long
+  cache ([upgrade step](docs/upgrading.md#set-cachecontrol-for-hashed-files)).
+- **BREAKING — static-plugin** (PR pending) — A folder asked for without its closing slash answers
+  with a redirect to the slash ([upgrade step](docs/upgrading.md#follow-the-folder-redirect)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -467,6 +493,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **kernel, decorator-plugin, runtime, http-security-plugin, common** (PR pending) — `maxBodyBytes`
+  on a route, or `@MaxBodyBytes` on a controller method, sets the body limit of that route in place
+  of the application's limits. Middleware reads it as `ctx.request.routeMaxBodyBytes`.
+- **mail-plugin, common, testing** (PR pending) — `send()` reports the refused recipients and the
+  message id as a `MailSendResult`. When only some recipients are refused it resolves and logs a
+  warning; when all are, it rejects.
+- **mail-plugin, common** (PR pending) — Messages take `replyTo` and `headers`, and
+  `parseMailAddress` returns a `ParsedMailAddress`. Attachment types accept a charset, and
+  `text/calendar` a `method`.
+- **mail-plugin** (PR pending) — `tls` (`SmtpTlsOptions`) sets the certificates, server name and
+  lowest TLS version of an SMTP connection.
+- **storage-plugin, common, cloudflare-plugin** (PR pending) — Storage gains `stat`, `list`,
+  `getRange`, `copy` and `move`, and signed links take a `downloadName`. New types:
+  `StorageObjectSummary`, `StorageObjectDetails`, `ListObjectsOptions`, `ListObjectsResult`,
+  `ByteRange`.
+- **storage-plugin** (PR pending) — `getUploadedFiles` returns every upload of a field.
+- **static-plugin** (PR pending) — `contentTypes` adds or replaces types by file extension, and
+  about 30 more extensions have one.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -778,6 +822,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **static-plugin, react-router-plugin, common** (PR pending) — `Accept-Encoding` weights decide
+  between Brotli, gzip and the plain file, and a failed `If-Match` or `If-Unmodified-Since`
+  answers 412.
+- **storage-plugin** (PR pending) — A folder in local storage answers as a missing file, and local
+  downloads are streamed.
+- **storage-plugin** (PR pending) — A download that stops arriving ends with an error after
+  `requestTimeoutMs`, on S3, B2 and Azure as on GCS.
+- **storage-plugin** (PR pending) — The memory provider stores and returns copies, and `%22` in an
+  upload's file name is a double quote again.
+- **mail-plugin** (PR pending) — A mail server that refuses the connection on every address
+  answers 503.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`
