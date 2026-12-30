@@ -73,25 +73,30 @@ export function readAzureOptions(
   };
 }
 
+/** Whether text is one or more visible ASCII characters, without spaces. @since 0.15.0 */
+export function isVisibleAscii(value: string): boolean {
+  return /^[\x21-\x7e]+$/.test(value);
+}
+
 /**
- * Reads a Vault token: visible ASCII, the characters a header value takes. An
- * absent or empty one is left to `connect()`, which refuses it. The value is
- * never quoted.
+ * Reads a Vault token: a string of visible ASCII, the characters a header
+ * value takes, or a function that supplies one. An absent or empty string is
+ * left to `connect()`, which refuses it. The value is never quoted.
  */
-function readVaultToken(value: unknown): string | undefined {
+function readVaultToken(value: unknown, options: object): HashiCorpVaultProviderOptions['token'] {
   if (value === undefined || value === '') return value;
+  if (typeof value === 'function') {
+    return (value as () => string | Promise<string>).bind(options);
+  }
   if (typeof value !== 'string') {
     throw new TypeError(
       "secrets-plugin: 'token' must be visible ASCII characters without spaces; received a non-string value.",
     );
   }
-  for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index);
-    if (code < 0x21 || code > 0x7e) {
-      throw new TypeError(
-        "secrets-plugin: 'token' must be visible ASCII characters without spaces; received a string.",
-      );
-    }
+  if (!isVisibleAscii(value)) {
+    throw new TypeError(
+      "secrets-plugin: 'token' must be visible ASCII characters without spaces; received a string.",
+    );
   }
   return value;
 }
@@ -103,10 +108,12 @@ export function readVaultOptions(
   options = checks.required.object('options', options);
   return {
     address: checks.text('address', options.address),
-    token: readVaultToken(options.token),
+    token: readVaultToken(options.token, options),
     mount: checks.text('mount', options.mount),
     http: checks.func('http', options.http)?.bind(options),
     requestTimeoutMs: readTimeout(options.requestTimeoutMs),
     timing: options.timing,
+    clock: checks.func('clock', options.clock)?.bind(options),
+    requestBound: checks.boolean('requestBound', options.requestBound),
   };
 }

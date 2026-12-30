@@ -58,6 +58,10 @@ const object = { kind: 'object', accept: ['undefined'], control: {} } as const;
 const func = { kind: 'func', accept: ['undefined'], control: () => new Response() } as const;
 const client = { skip: 'Injected clients use each provider’s facade check.' } as const;
 const timing = { skip: 'Injected runtime timing surface.' } as const;
+const clock = { skip: 'Injected monotonic clock.' } as const;
+const vaultToken = {
+  skip: 'Vault token is a string or a function; covered by the vault token tests.',
+} as const;
 const ttl = { kind: 'number', accept: ['undefined'], control: 0.5 } as const;
 const timeout = { kind: 'number', accept: ['undefined'], control: 0.5 } as const;
 const aws = {
@@ -85,11 +89,13 @@ const azure = {
 } satisfies Record<keyof Required<AzureKeyVaultProviderOptions>, Case>;
 const vault = {
   address: text,
-  token: text,
+  token: vaultToken,
   mount: text,
   http: func,
   requestTimeoutMs: timeout,
   timing,
+  clock,
+  requestBound: boolean,
 } satisfies Record<keyof Required<HashiCorpVaultProviderOptions>, Case>;
 
 function awsOptions(key: string, value: unknown): AwsKmsProviderOptions {
@@ -161,7 +167,7 @@ cases<SecretsProviderOptions>(
     vaultUrl: text,
     disableChallengeResourceVerification: boolean,
     address: text,
-    token: text,
+    token: vaultToken,
     mount: text,
     client,
     http: func,

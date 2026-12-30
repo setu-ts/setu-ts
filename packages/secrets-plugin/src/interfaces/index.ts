@@ -198,8 +198,14 @@ export interface SecretsProviderOptions {
   disableChallengeResourceVerification?: boolean;
   /** (`vault`) Vault server address, e.g. `https://vault.example.com`. */
   address?: string;
-  /** (`vault`) Vault auth token sent as `X-Vault-Token`. */
-  token?: string;
+  /**
+   * (`vault`) Vault auth token sent as `X-Vault-Token`, or a function that
+   * supplies it. A function is called once by `connect()`, and again after a
+   * `403` so a fresh token can retry the request once.
+   *
+   * @since 0.15.0
+   */
+  token?: string | (() => string | Promise<string>);
   /** (`vault`) KV v2 mount path. Default `secret`. */
   mount?: string;
   /**

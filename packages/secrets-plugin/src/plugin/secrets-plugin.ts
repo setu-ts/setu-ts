@@ -5,13 +5,13 @@
  * @module
  */
 import type {
-  DeadlineOptions,
   IConfig,
   IFileSystem,
   IPlugin,
   IPluginContext,
   IRuntimeServices,
   ISecretManager,
+  ProbeTiming,
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
@@ -63,8 +63,9 @@ const DEFAULT_PROVIDER: SecretsProviderType = 'env';
  * @param type - The provider backend id
  * @param options - Provider-specific options
  * @param env - The runtime environment map (for `EnvProvider`)
- * @param timing - The runtime's timers, which bound each request of the Vault,
- *   AWS, GCP and Azure providers
+ * @param timing - The runtime's probe timing, which bounds each request of
+ *   the Vault, AWS, GCP and Azure providers, and supplies the Vault token
+ *   function's clock and request-bound flag
  * @param config - Config fallback for the env provider (strings only); pass it
  *   only when the fallback is enabled
  * @param files - The file system and Web Crypto, for the credentials-file provider
@@ -75,7 +76,7 @@ export function createProvider(
   type: SecretsProviderType,
   options: ProviderOptions,
   env: Readonly<Record<string, string | undefined>>,
-  timing?: DeadlineOptions['timing'],
+  timing?: ProbeTiming,
   config?: IConfig,
   files?: { readonly fs: IFileSystem | undefined; readonly subtle: SubtleCrypto },
 ): SecretProvider {
@@ -124,7 +125,11 @@ export function createProvider(
         mount: options.mount,
         http: options.http,
         requestTimeoutMs: options.requestTimeoutMs,
-        ...(timing !== undefined && { timing }),
+        ...(timing !== undefined && {
+          timing,
+          clock: timing.hrtime,
+          ...(timing.requestBound !== undefined && { requestBound: timing.requestBound }),
+        }),
       });
     case 'env':
       // The caller decides whether to pass `config`; `options.configFallback`

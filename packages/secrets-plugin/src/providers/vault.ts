@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { readVaultOptions } from './options.ts';
+import { isVisibleAscii, readVaultOptions } from './options.ts';
 import { withDeadline } from '@setu-ts/common';
 import type { DeadlineOptions } from '@setu-ts/common';
 import type { IVaultHttp, SecretProvider } from '../interfaces/index.ts';
@@ -20,6 +20,12 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 
 /** HTTP status signalling an absent secret. */
 const HTTP_NOT_FOUND = 404;
+
+/** HTTP status signalling a refused token. */
+const HTTP_FORBIDDEN = 403;
+
+/** How long a refused fresh token blocks asking the token function again. */
+const TOKEN_RETRY_WAIT_MS = 10_000;
 
 /** Default KV v2 mount path. */
 const DEFAULT_MOUNT = 'secret';
@@ -53,8 +59,15 @@ const MAX_SECRET_PATH_LENGTH = 4096;
 export interface HashiCorpVaultProviderOptions {
   /** Vault server address, e.g. `https://vault.example.com`. */
   address?: string | undefined;
-  /** Vault auth token sent as `X-Vault-Token`. */
-  token?: string | undefined;
+  /**
+   * Vault auth token sent as `X-Vault-Token`, or a function that supplies
+   * it. A function is called once by `connect()` and again after a `403`
+   * so a fresh token can retry the request once; it is not called at
+   * construction.
+   *
+   * @since 0.15.0
+   */
+  token?: string | (() => string | Promise<string>) | undefined;
   /** KV v2 mount path. Default `secret`. */
   mount?: string | undefined;
   /** Injected `fetch`-shaped function; defaults to global `fetch`. */
@@ -78,6 +91,24 @@ export interface HashiCorpVaultProviderOptions {
    * @since 0.9.0
    */
   timing?: DeadlineOptions['timing'];
+  /**
+   * Monotonic clock, in milliseconds, used to time the wait after a freshly
+   * fetched token is refused. `SecretsPlugin` supplies the runtime's
+   * `hrtime`; a directly constructed provider falls back to
+   * `performance.now()`.
+   *
+   * @since 0.15.0
+   */
+  clock?: (() => number) | undefined;
+  /**
+   * Whether one request's unfinished token fetch must not be shared with
+   * another request (Cloudflare Workers). Internal: `SecretsPlugin` sets it
+   * from the runtime's `requestBound`. When true, each `403` asks the token
+   * function for itself.
+   *
+   * @since 0.15.0
+   */
+  requestBound?: boolean | undefined;
 }
 
 /** Shape of a Vault KV v2 read response body. */
@@ -264,6 +295,34 @@ function failureContainsToken(value: unknown, token: string, seen: Set<object>):
   }
 }
 
+/** The class name of a thrown value, and nothing else: its message may hold a secret. */
+function errorClassName(error: unknown): string {
+  if (error instanceof Error) {
+    const name: unknown = error.constructor?.name;
+    if (typeof name === 'string' && name !== '') return name;
+  }
+  return 'Error';
+}
+
+/**
+ * Checks a token function's answer like a string token, empty included.
+ * The answer is never quoted.
+ */
+function checkTokenAnswer(answer: unknown): string {
+  if (typeof answer !== 'string') {
+    throw new Error('Vault token function failed: it returned a non-string value.');
+  }
+  if (answer === '') {
+    throw new Error('Vault token function failed: it returned an empty token.');
+  }
+  if (!isVisibleAscii(answer)) {
+    throw new Error(
+      'Vault token function failed: it returned a token that is not visible ASCII characters without spaces.',
+    );
+  }
+  return answer;
+}
+
 /**
  * HashiCorp Vault (KV v2) provider.
  *
@@ -271,12 +330,21 @@ function failureContainsToken(value: unknown, token: string, seen: Set<object>):
  */
 export class HashiCorpVaultProvider implements SecretProvider {
   readonly #address: string;
-  readonly #token: string;
+  readonly #tokenSource: string | (() => string | Promise<string>) | undefined;
+  #currentToken = '';
   readonly #mount: string;
   readonly #http: IVaultHttp;
   readonly #timeoutMs: number;
   readonly #timing: DeadlineOptions['timing'];
+  readonly #clock: () => number;
+  readonly #requestBound: boolean;
   #ready = false;
+  /** Bumped by `disconnect()`, so a token fetch settling after it stores nothing. */
+  #generation = 0;
+  /** The one token fetch in flight, shared unless `requestBound`. */
+  #tokenFetch: Promise<string> | null = null;
+  /** When a freshly fetched token was refused, on the monotonic clock. */
+  #refusedAt: number | undefined;
 
   /**
    * @param options - Vault connection/injection options
@@ -285,33 +353,44 @@ export class HashiCorpVaultProvider implements SecretProvider {
   constructor(options?: HashiCorpVaultProviderOptions) {
     const checked = readVaultOptions(options);
     this.#address = (checked.address ?? '').replace(/\/+$/, '');
-    this.#token = checked.token ?? '';
+    this.#tokenSource = checked.token;
+    this.#currentToken = typeof checked.token === 'string' ? checked.token : '';
     this.#mount = checked.mount ?? DEFAULT_MOUNT;
     this.#http = checked.http ?? ((url, init): Promise<Response> => fetch(url, init));
     this.#timeoutMs = checked.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.#timing = checked.timing;
+    this.#clock = checked.clock ?? (() => performance.now());
+    this.#requestBound = checked.requestBound ?? false;
   }
 
-  connect(): Promise<void> {
+  async connect(): Promise<void> {
     if (this.#address === '') {
-      return Promise.reject(new Error('HashiCorpVaultProvider requires options.address'));
+      throw new Error('HashiCorpVaultProvider requires options.address');
     }
     if (!isValidAddress(this.#address)) {
       // The value is not echoed: an address can carry credentials in its
       // userinfo, and the message reaches logs.
-      return Promise.reject(
-        new Error('HashiCorpVaultProvider requires options.address to be an http(s) URL'),
-      );
+      throw new Error('HashiCorpVaultProvider requires options.address to be an http(s) URL');
     }
-    if (this.#token === '') {
-      return Promise.reject(new Error('HashiCorpVaultProvider requires options.token'));
+    if (typeof this.#tokenSource === 'function') {
+      const generation = this.#generation;
+      await this.#startTokenFetch();
+      // A disconnect while the function ran wins: the late answer is stored
+      // nowhere, and readiness stays cleared.
+      if (generation === this.#generation) this.#ready = true;
+      return;
+    }
+    if (this.#currentToken === '') {
+      throw new Error('HashiCorpVaultProvider requires options.token');
     }
     this.#ready = true;
-    return Promise.resolve();
   }
 
   disconnect(): Promise<void> {
+    this.#generation++;
     this.#ready = false;
+    this.#tokenFetch = null;
+    this.#refusedAt = undefined;
     return Promise.resolve();
   }
 
@@ -329,14 +408,10 @@ export class HashiCorpVaultProvider implements SecretProvider {
    * @throws {Error} On a non-404 4xx response or a body that is not JSON
    */
   async get(name: string): Promise<string | null> {
-    const res = await this.#request(
-      this.#dataUrl(name),
-      {
-        method: 'GET',
-        headers: { 'X-Vault-Token': this.#token },
-      },
+    const res = await this.#authedRequest(
+      name,
+      (token) => ({ method: 'GET', headers: { 'X-Vault-Token': token } }),
       true,
-      false,
     );
     if (res.status === HTTP_NOT_FOUND) {
       return null;
@@ -373,17 +448,16 @@ export class HashiCorpVaultProvider implements SecretProvider {
    * @throws {Error} On an HTTP 4xx response
    */
   async set(name: string, value: string): Promise<void> {
-    const res = await this.#request(
-      this.#dataUrl(name),
-      {
+    const res = await this.#authedRequest(
+      name,
+      (token) => ({
         method: 'POST',
         headers: {
-          'X-Vault-Token': this.#token,
+          'X-Vault-Token': token,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ data: { [VALUE_FIELD]: value } }),
-      },
-      false,
+      }),
       false,
     );
     if (res.status >= 500) {
@@ -439,6 +513,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
     init: RequestInit,
     readBody: boolean,
     isProbe: boolean,
+    token = '',
   ): Promise<VaultAnswer> {
     try {
       return await withDeadline(
@@ -489,13 +564,98 @@ export class HashiCorpVaultProvider implements SecretProvider {
         },
       );
     } catch (error) {
-      // The error names the outage only; it never holds the token.
+      // The error names the outage only; it never holds the token used here.
       const cause =
-        this.#token !== '' && failureContainsToken(error, this.#token, new Set())
+        token !== '' && failureContainsToken(error, token, new Set())
           ? new Error('Vault request failed')
           : error;
       throw new SecretProviderUnavailableError(PROVIDER_NAME, cause);
     }
+  }
+
+  /**
+   * Sends one authenticated request, retrying once with a fresh token after
+   * a `403` when the token is a function. A string token never retries.
+   */
+  async #authedRequest(
+    name: string,
+    buildInit: (token: string) => RequestInit,
+    readBody: boolean,
+  ): Promise<VaultAnswer> {
+    const url = this.#dataUrl(name);
+    const used = this.#currentToken;
+    const res = await this.#request(url, buildInit(used), readBody, false, used);
+    if (res.status !== HTTP_FORBIDDEN || typeof this.#tokenSource !== 'function') {
+      return res;
+    }
+    const token = await this.#refreshToken(used);
+    if (token === null) return res;
+    const retry = await this.#request(url, buildInit(token), readBody, false, token);
+    if (retry.status === HTTP_FORBIDDEN) {
+      // The newest token was refused as well: wait before asking again.
+      this.#refusedAt = this.#clock();
+    }
+    return retry;
+  }
+
+  /**
+   * The token to retry with after a `403` for `used`: the current one when
+   * another call replaced `used` meanwhile, otherwise a new one from the token
+   * function. `null` when the wait after a refused token is running, or when
+   * a `disconnect()` intervened.
+   */
+  async #refreshToken(used: string): Promise<string | null> {
+    if (this.#currentToken !== used) return this.#currentToken;
+    if (this.#refusedAt !== undefined && this.#clock() - this.#refusedAt < TOKEN_RETRY_WAIT_MS) {
+      return null;
+    }
+    const generation = this.#generation;
+    const shared = this.#requestBound ? null : this.#tokenFetch;
+    const token = await (shared ?? this.#startTokenFetch());
+    return generation === this.#generation ? token : null;
+  }
+
+  /** Starts one token-function call, sharing it unless `requestBound`. */
+  #startTokenFetch(): Promise<string> {
+    const generation = this.#generation;
+    const promise = this.#fetchTokenOnce(generation);
+    if (!this.#requestBound) {
+      this.#tokenFetch = promise;
+      const clear = (): void => {
+        if (this.#tokenFetch === promise) this.#tokenFetch = null;
+      };
+      void promise.then(clear, clear);
+    }
+    return promise;
+  }
+
+  /** Calls the token function once, bounded, and stores a good answer. */
+  async #fetchTokenOnce(generation: number): Promise<string> {
+    const source = this.#tokenSource;
+    if (typeof source !== 'function') {
+      throw new Error('Vault token function failed: no token function is configured.');
+    }
+    const timeoutError = new Error(
+      `Vault token function did not answer within ${this.#timeoutMs} ms`,
+    );
+    let answer: unknown;
+    try {
+      answer = await withDeadline(() => Promise.resolve(source()), {
+        timeoutMs: this.#timeoutMs,
+        onTimeout: () => timeoutError,
+        ...(this.#timing !== undefined && { timing: this.#timing }),
+      });
+    } catch (error) {
+      const message =
+        error === timeoutError
+          ? `Vault token function failed: ${timeoutError.message}`
+          : `Vault token function failed: ${errorClassName(error)}`;
+      // eslint-disable-next-line preserve-caught-error -- only the class name is kept: the message may hold a token
+      throw new Error(message);
+    }
+    const token = checkTokenAnswer(answer);
+    if (generation === this.#generation) this.#currentToken = token;
+    return token;
   }
 
   /** Builds the KV v2 data URL for a secret path. */
