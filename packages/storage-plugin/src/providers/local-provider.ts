@@ -290,17 +290,6 @@ export class LocalStorageProvider implements StorageProvider {
     return real + rest;
   }
 
-  /** Whether two paths lead to one file; a path that leads nowhere counts as such. */
-  async #sameFile(left: string, right: string): Promise<boolean> {
-    const fs = this.#fs!;
-    try {
-      return (await fs.realPath!(left)) === (await fs.realPath!(right));
-    } catch (error) {
-      if (isMissingFileError(error)) return true;
-      throw error;
-    }
-  }
-
   /** Whether a file that was there a moment ago has been removed since. */
   async #isGone(resolved: string): Promise<boolean> {
     try {
@@ -881,9 +870,8 @@ export class LocalStorageProvider implements StorageProvider {
    * Moves an object by renaming it, creating the target folder first.
    * Returns `false` when the source is no stored file — a folder is not
    * an object. Moving onto itself returns whether it exists and never
-   * deletes it. A source that is a link keeps the file it names: the bytes are
-   * copied and the link is removed. Moving a link onto the file it names changes
-   * nothing. A file system without `rename` is refused with
+   * deletes it. A source that is a link stands for the file
+   * it leads to, as in `delete`: that file is moved. A file system without `rename` is refused with
    * `StorageOperationUnsupportedError` before anything is touched.
    *
    * @param from - Source object path/key
@@ -918,16 +906,6 @@ export class LocalStorageProvider implements StorageProvider {
     const resolvedTarget = await this.#resolveTarget(to);
     // Already the file the target names: nothing to move.
     if (source === resolvedTarget) return true;
-    // A linked source keeps the file it names: the bytes are copied and only
-    // the link is removed.
-    const link = await this.#resolveTarget(from);
-    if (link !== source) {
-      if (!(await this.copy(from, to))) return false;
-      // Two spellings of one path (letter case, a linked folder) name the file
-      // just written: only a name that still leads elsewhere is removed.
-      if (!(await this.#sameFile(link, resolvedTarget))) await fs.rm(link);
-      return true;
-    }
     try {
       await fs.rename(source, resolvedTarget);
     } catch (error) {

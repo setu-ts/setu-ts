@@ -506,13 +506,13 @@ describe('local copy and move with a link in the root', () => {
     },
   );
 
-  it('moving a link keeps the file it names', async () => {
+  it('moving a link moves the file it leads to', async () => {
     await withRealRoot(async (provider, root) => {
       await provider.put('data', one);
       await symlink(`${root}/data`, `${root}/alias`);
       expect(await provider.move('alias', 'folder/new')).toBe(true);
-      expect(await provider.get('data')).toEqual(one);
       expect(await provider.get('folder/new')).toEqual(one);
+      expect(await provider.exists('data')).toBe(false);
       expect(await provider.exists('alias')).toBe(false);
     });
   });
@@ -534,7 +534,6 @@ describe('local copy and move with a link in the root', () => {
       await symlink('.', `${root}/here`);
       expect(await provider.move('alias', 'here/alias')).toBe(true);
       expect(await provider.get('alias')).toEqual(one);
-      expect(await provider.get('data')).toEqual(one);
     });
   });
 
