@@ -50,6 +50,8 @@ import {
 
 /** The `conn.data` key holding the per-connection state machine. */
 const WS_STATE_ENTRY = '__wsState';
+const SUBSCRIPTION_BUFFER_LIMIT = 1024 * 1024;
+const SUBSCRIPTION_BUFFER_POLL_MS = 50;
 
 /** One in-flight or streaming operation, keyed by its id. */
 interface SubscriptionEntry {
@@ -572,11 +574,14 @@ export function createWsHandlers(
             return releasing;
           };
           const source: ActiveSource = {
+            end: () => {
+              entry.suppressed = true;
+            },
             release: releaseStream,
           };
           entry.source = source;
           activeSources?.add(source);
-          void pumpWsSubscription(conn, id, iterator, state, entry, releaseStream)
+          void pumpWsSubscription(conn, id, iterator, state, entry, releaseStream, runtime)
             // A source that finished by itself is never released.
             .finally(() => {
               if (releasing === undefined) activeSources?.remove(source);
@@ -628,7 +633,7 @@ export function createWsHandlers(
 }
 
 /**
- * Pump a subscription stream to a WebSocket connection.
+ * Pumps a subscription stream once the socket has room to buffer more data.
  */
 async function pumpWsSubscription(
   conn: IWebSocketConnection,
@@ -637,6 +642,7 @@ async function pumpWsSubscription(
   state: ConnectionState,
   entry: SubscriptionEntry,
   release: () => Promise<void>,
+  runtime: IRuntimeServices,
 ): Promise<void> {
   // E2: terminal .catch() so a conn.send throw in the catch block does not
   // become an unhandled rejection.
@@ -647,7 +653,18 @@ async function pumpWsSubscription(
   // nothing — neither a `next` nor a `complete` — under that id.
   try {
     while (true) {
-      if (entry.suppressed) {
+      while (
+        !entry.suppressed &&
+        conn.isOpen &&
+        (conn.bufferedAmount ?? 0) > SUBSCRIPTION_BUFFER_LIMIT
+      ) {
+        await new Promise<void>((resolve) => {
+          runtime.setTimeout(resolve, SUBSCRIPTION_BUFFER_POLL_MS);
+        });
+      }
+      if (entry.suppressed) break;
+      if (!conn.isOpen) {
+        void release();
         break;
       }
 
