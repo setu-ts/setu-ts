@@ -76,7 +76,7 @@ The service installs no routes; your middleware decides who may start a run.
   `uiMessages` for the chat component, and the open approvals.
 - **Lists.** `list()` returns the runs the caller may see, newest first. `listApprovals()` returns
   the open approvals the caller may see or decide. Pass the returned `cursor` to read on; a page can
-  be empty and still have one.
+  be empty and still have one. A cursor is a time and an id, and gives no access.
 - **Input.** Send model messages. For a chat's messages, call the SDK's `convertToModelMessages()`
   first. Anything else is a 400 and stores no run.
 - **What is kept.** Messages are `user` or `assistant`; the system prompt belongs in the
@@ -237,7 +237,9 @@ does not run.
   decision is a 409 with one general text.
 - **Notice.** The plugin option `onApprovalPending(approval, run)` is called for each approval a run
   waits for, for example to send a mail. It is not repeated after a crash, so show people
-  `listApprovals()`.
+  `listApprovals()`. A stop waits for it up to the application's `hookTimeoutMs`. The approval is
+  stored either way, and `listApprovals()` still shows it. For slow mail, put the message on a queue
+  inside the callback.
 
 ## Recovery and stream resume
 

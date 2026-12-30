@@ -655,7 +655,8 @@ Plugin defaults: `leaseMs` 30000 (renew every third; greater than three skew mar
 `sweepBatch` 25, `retentionMs` 86400000, `flushIntervalMs` 100, `flushChunks` 64, `maxLogBytes`
 8388608, `pollIntervalMs` 250, `maxInputBytes` 262144; all integers. `background(ctx, work)?`
 receives detached execution promises. `onApprovalPending(approval, run)?` is called once for each
-approval a run waits for; it does not hold the run up, and a stop waits for it.
+approval a run waits for; it does not hold the run up, and a stop waits for it up to
+`hookTimeoutMs`.
 
 A tool gets the value its `inputSchema` produces, checked again when a run is resumed. A tool named
 in `transactionalTools` runs inside `IIdempotencyService.within`, and its database writes commit

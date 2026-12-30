@@ -100,7 +100,8 @@ on Workers the next sweep continues a run that was cut off.
 
 `onApprovalPending` does not hold up the run, and an error in it is one warning in the log. It is
 not called again after a crash, so use `listApprovals()` as the list of open work. A stop waits for
-it.
+it up to the application's `hookTimeoutMs`. The approval is stored either way, and `listApprovals()`
+still shows it. For slow mail, put the message on a queue inside the callback.
 
 ### A definition
 

@@ -211,6 +211,41 @@ describe('onApprovalPending', () => {
       await h.close();
     }
   });
+  it('a callback that never settles holds back no run, lease or timer during a drain', async () => {
+    const ai = fakeAi([reply]);
+    const h = await harness(waitingDefinition(), ai);
+    const service = new AgentRunService({
+      ...h.deps,
+      onApprovalPending: () => new Promise<never>(() => {}),
+    });
+    try {
+      const waiting = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
+      await vi.waitFor(async () => expect((await h.store.get(waiting.runId))?.leaseOwner).toBe(''));
+      ai.model.mockImplementationOnce(() => ({
+        chunks: new ReadableStream(),
+        result: () => new Promise<never>(() => {}),
+        failure: () => undefined,
+      }));
+      const busy = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
+      await vi.waitFor(() => expect(ai.model).toHaveBeenCalledTimes(2));
+      expect(h.timers.size).toBeGreaterThan(0);
+      let drained = false;
+      void service.drain().then(() => {
+        drained = true;
+      });
+      await vi.waitFor(async () =>
+        expect(await h.store.get(busy.runId)).toMatchObject({ status: 'ready', leaseOwner: '' }),
+      );
+      await vi.waitFor(() => expect(service.work.size).toBe(0));
+      expect((await h.store.get(waiting.runId))?.status).toBe('waiting');
+      expect(service.active.size).toBe(0);
+      expect(h.timers.size).toBe(0);
+      expect(drained).toBe(false);
+    } finally {
+      service.close();
+      await h.close();
+    }
+  });
   it('is not called again for a stored approval on resume', async () => {
     const called = vi.fn();
     const { h, service } = await waitingService(called);
