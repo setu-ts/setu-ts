@@ -168,6 +168,17 @@ export function moduleRoutes(
     validation
       ? `middleware: [${validator}],\n      schema: { response: { ${status}: ${response} } },`
       : '';
+  // Laid out over several lines, which both formatters keep whatever the name's length.
+  const optionsWithNotFound = (validators: string): string =>
+    validation
+      ? `middleware: [${validators}],
+      schema: {
+        response: {
+          200: ${p}Response,
+          404: { description: '${p} not found.' },
+        },
+      },`
+      : '';
   return cleanSource(`import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';
 ${exceptions ? "import { notFound } from '@setu-ts/exceptions';\n" : ''}${validation ? `import { validateBody, validateParams, validateQuery } from '@setu-ts/validation-plugin';\n${schemaImport(names, schemas)}\n` : ''}
 ${renderSeamImports(
@@ -189,7 +200,7 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
         }),
     });
     routes.get('/:id', {
-      ${options('params', `${p}Response`)}
+      ${optionsWithNotFound('params')}
       handler: (ctx) => {
         const id = ${validation ? 'params.value(ctx).id' : "ctx.params['id'] ?? ''"};
         const record = get${p}(id);
@@ -205,7 +216,7 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
         ),
     });
     routes.patch('/:id', {
-      ${validation ? `middleware: [params, ${updateBody}],\n      schema: { response: { 200: ${p}Response } },` : ''}
+      ${optionsWithNotFound(`params, ${updateBody}`)}
       handler: ${validation ? '' : 'async '}(ctx) => {
         const id = ${validation ? 'params.value(ctx).id' : "ctx.params['id'] ?? ''"};
         const record = update${p}(id, ${validation ? `${updateBody}.value(ctx)` : 'await ctx.request.json<Record<string, unknown>>()'});
@@ -241,6 +252,7 @@ export function moduleController(
   const record = validation ? `${p}Response` : 'Record<string, unknown>';
   const create = validation ? `Create${p}Body` : 'Record<string, unknown>';
   const update = validation ? `Update${p}Body` : 'Record<string, unknown>';
+  const missing = `@${responseDecorator}({ status: 404, description: '${p} not found.' })`;
   return cleanSource(`${renderSeamImports(
     [names.kebab],
     () => [
@@ -282,7 +294,7 @@ export class ${p}Controller {
   }
 
   @Get('/:id')
-  ${validation ? `@${paramsDecorator}(${p}Params)\n  @${responseDecorator}({ status: 200, schema: ${p}Response })` : ''}
+  ${validation ? `@${paramsDecorator}(${p}Params)\n  @${responseDecorator}({ status: 200, schema: ${p}Response })\n  ${missing}` : ''}
   @Params(Param('id'), Ctx())
   get(id: string, ctx: IRequestContext): unknown {
     const record = this.service.get(id);
@@ -298,7 +310,7 @@ export class ${p}Controller {
   }
 
   @Patch('/:id')
-  ${validation ? `@${paramsDecorator}(${p}Params)\n  @ValidateBody(Update${p}Body)\n  @${responseDecorator}({ status: 200, schema: ${p}Response })` : ''}
+  ${validation ? `@${paramsDecorator}(${p}Params)\n  @ValidateBody(Update${p}Body)\n  @${responseDecorator}({ status: 200, schema: ${p}Response })\n  ${missing}` : ''}
   @Params(Param('id'), Body<${update}>(), Ctx())
   update(id: string, body: ${update}, ctx: IRequestContext): unknown {
     const record = this.service.update(id, body);
