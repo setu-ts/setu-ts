@@ -610,3 +610,51 @@ describe('ZodToOpenApi — a $ref inside instance data is not a pointer (review)
     expect((result as Record<string, unknown>)['examples']).toEqual([{ $ref: '#' }]);
   });
 });
+
+describe('a string schema with the email format carries no pattern', () => {
+  it('strips the pattern beside the email format and keeps the format', () => {
+    const result = new ZodToOpenApi().transform(
+      z4.object({ email: z4.email(), id: z4.string().uuid() }),
+    ) as { properties: Record<string, { format?: string; pattern?: string }> };
+
+    expect(result.properties.email).toEqual({ type: 'string', format: 'email' });
+    // Another format keeps its pattern, and a pattern without the email
+    // format keeps it too.
+    expect(result.properties.id.format).toBe('uuid');
+    expect(result.properties.id.pattern).toBeDefined();
+    const bare = new ZodToOpenApi().transform(z4.string().regex(/^x$/));
+    expect(bare).toEqual({ type: 'string', pattern: '^x$' });
+  });
+
+  it('strips it nested and inside allOf/anyOf members', () => {
+    const nested = new ZodToOpenApi().transform(z4.object({ list: z4.array(z4.email()) })) as {
+      properties: { list: { items: { pattern?: string } } };
+    };
+    expect(nested.properties.list.items).toEqual({ type: 'string', format: 'email' });
+
+    const conjoined = new ZodToOpenApi().transform(
+      z4.intersection(z4.email(), z4.object({ ok: z4.boolean() })),
+    ) as { allOf: { format?: string; pattern?: string }[] };
+    expect(conjoined.allOf[0]).toEqual({ type: 'string', format: 'email' });
+    expect(conjoined.allOf[1]?.pattern).toBeUndefined();
+  });
+
+  it('keeps the extra checks a caller adds beside the email', () => {
+    // An added `.regex()` is conjoined under `allOf` by zod, and the outer
+    // object then carries no email format — so every pattern stays, on the
+    // members and nowhere else.
+    const result = new ZodToOpenApi().transform(z4.email().regex(/^x$/)) as {
+      type?: string;
+      format?: string;
+      pattern?: string;
+      allOf?: { pattern?: string }[];
+    };
+    expect(result.type).toBe('string');
+    expect(result.format).toBeUndefined();
+    expect(result.pattern).toBeUndefined();
+    expect(result.allOf?.length).toBe(2);
+    for (const member of result.allOf ?? []) {
+      expect(typeof member.pattern).toBe('string');
+    }
+  });
+});

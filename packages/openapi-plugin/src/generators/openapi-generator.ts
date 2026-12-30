@@ -18,7 +18,11 @@ import { constrains, isObjectSchema, objectFieldsOf } from './object-fields.ts';
 import { checkGeneratorOptions } from './read-options.ts';
 import type { ObjectFields } from './object-fields.ts';
 import type { OpenApiSchemaObject } from '../transformers/zod-to-openapi.ts';
-import { isStructuralShape, ZodToOpenApi } from '../transformers/zod-to-openapi.ts';
+import {
+  isStructuralShape,
+  ZodToOpenApi,
+  zodAcceptsUndefined,
+} from '../transformers/zod-to-openapi.ts';
 import type { SchemaIo } from '../transformers/zod-to-openapi.ts';
 import {
   claimDeclaredOperationIds,
@@ -89,6 +93,173 @@ const UPLOAD_BODY_OWN_KEYWORDS: ReadonlySet<string> = new Set([
   '$ref',
   'allOf',
 ]);
+
+/** A parameter segment of a registered route pattern, e.g. `:id`. */
+const PATH_PARAM_PATTERN = /:([a-zA-Z_][a-zA-Z0-9_]*)/g;
+
+/** The name of the parameter a `*` wildcard segment contributes. */
+const WILDCARD_PARAM_NAME = 'wildcard';
+
+/**
+ * One path parameter a registered route pattern documents.
+ */
+interface PathParameterSpec {
+  /** The parameter's name in the OpenAPI template. */
+  readonly name: string;
+  /**
+   * What a `*` wildcard segment matches: the `'rest'` of the path (a value
+   * may contain slashes) or exactly one `'segment'`. Absent for a `:name`
+   * parameter.
+   */
+  readonly wildcard?: 'rest' | 'segment';
+}
+
+/** The OpenAPI template of a registered route pattern and its path parameters. */
+interface OpenApiPathTemplate {
+  /** The template as the document carries it, e.g. `/users/{id}`. */
+  readonly template: string;
+  /** The path parameters the template documents, in path order. */
+  readonly parameters: readonly PathParameterSpec[];
+}
+
+/**
+ * The next free parameter name for a `*` wildcard: `wildcard`, then
+ * `wildcard2`, `wildcard3`, … — a second star, or a star in a template that
+ * already gives `wildcard` to a parameter, takes the next one.
+ *
+ * @param taken - The names the template already gives to parameters; extended
+ *   with the name returned
+ * @returns A wildcard parameter name not in `taken`
+ */
+function nextWildcardName(taken: Set<string>): string {
+  let candidate = WILDCARD_PARAM_NAME;
+  for (let n = 2; taken.has(candidate); n++) candidate = `${WILDCARD_PARAM_NAME}${n}`;
+  taken.add(candidate);
+  return candidate;
+}
+
+/**
+ * Converts a registered route pattern into the OpenAPI path template the
+ * document carries, and names the path parameters it documents.
+ *
+ * A `:name` segment becomes `{name}`. A `*` segment becomes a path parameter
+ * instead of a literal star, because that is what the router matches: a `*` in
+ * the last named segment matches THE REST OF THE PATH and documents
+ * `{wildcard}` (a final `prefix*` documents `prefix{wildcard}`), while a `*`
+ * earlier in the path matches ONE segment. The wildcard parameter is named
+ * `wildcard`, unless the template already gives that name to a parameter or a
+ * second star needs one — then `wildcard2`, `wildcard3`, …
+ *
+ * @param path - The registered route pattern (e.g. `/users/:id`, `/files/*`)
+ * @returns The template and its path parameters, in path order
+ */
+function openApiPathOf(path: string): OpenApiPathTemplate {
+  const segments = path.split('/');
+  // The names a `*` must not take: every `:name` of the template claims its
+  // own first.
+  const taken = new Set<string>();
+  for (const segment of segments) {
+    for (const match of segment.matchAll(PATH_PARAM_PATTERN)) taken.add(match[1]!);
+  }
+  // The last segment that names anything: a `*` there matches the rest of the
+  // path, one earlier matches exactly one segment. Trailing slash-only
+  // segments name nothing.
+  let last = segments.length - 1;
+  while (last >= 0 && segments[last] === '') last -= 1;
+  const parameters: PathParameterSpec[] = [];
+  const template = segments
+    .map((segment, index) => {
+      if (segment.includes(':')) {
+        return segment.replace(PATH_PARAM_PATTERN, (_match, name: string) => {
+          parameters.push({ name });
+          return `{${name}}`;
+        });
+      }
+      if (segment === '*') {
+        const name = nextWildcardName(taken);
+        parameters.push({ name, wildcard: index === last ? 'rest' : 'segment' });
+        return `{${name}}`;
+      }
+      if (segment.endsWith('*')) {
+        const name = nextWildcardName(taken);
+        parameters.push({ name, wildcard: 'rest' });
+        return `${segment.slice(0, -1)}{${name}}`;
+      }
+      return segment;
+    })
+    .join('/');
+  return { template, parameters };
+}
+
+/**
+ * The shape of a registered route pattern with every `:name` parameter
+ * replaced by one placeholder, so two patterns differing ONLY in their
+ * parameter names (`/users/:id`, `/users/:userId`) share a shape and one
+ * documented path item. Anything else keeps patterns apart: segment count, a
+ * literal, a final parameter's `?`, and a `*` wildcard, whose shape is its own
+ * segment so a wildcard route never merges with a `:name` one.
+ *
+ * @param path - The registered route pattern
+ * @returns The name-insensitive shape key
+ */
+function pathItemShape(path: string): string {
+  return path
+    .split('/')
+    .map((segment) => {
+      if (segment.includes('*')) return segment;
+      if (segment.startsWith(':')) return `\u0000${segment.endsWith('?') ? '?' : ''}`;
+      return segment;
+    })
+    .join('/');
+}
+
+/**
+ * Renames a merged operation's path parameters to the first template's names,
+ * by position: the k-th path parameter takes the k-th name and keeps its own
+ * schema, description and extensions. A parameter with no corresponding name
+ * keeps its own.
+ *
+ * @param operation - The operation of the LATER route
+ * @param names - The first template's path parameter names, in path order
+ * @returns The operation with the renamed parameters
+ */
+function withPathParameterNames(
+  operation: OpenApiOperation,
+  names: readonly string[],
+): OpenApiOperation {
+  let position = 0;
+  const parameters = operation.parameters?.map((parameter) => {
+    if (parameter.in !== 'path') return parameter;
+    const name = names[position];
+    position += 1;
+    return name === undefined || name === parameter.name ? parameter : { ...parameter, name };
+  });
+  return parameters === undefined ? operation : { ...operation, parameters };
+}
+
+/**
+ * The schema a route's `params` object supplies for one path parameter: the
+ * property of the parameter's name — or, for a `*` wildcard parameter, the
+ * property named `'*'`, which is how a params schema addresses the star, with
+ * the parameter's own name still consulted when no `'*'` is declared.
+ *
+ * @param spec - The path parameter to look up
+ * @param paramsTransformed - The route's transformed `params` object fields
+ * @returns The declared schema, or the empty schema
+ */
+function declaredPathParamSchema(
+  spec: PathParameterSpec,
+  paramsTransformed: Readonly<Record<string, OpenApiSchemaObject>> | undefined,
+): OpenApiSchemaObject {
+  if (paramsTransformed === undefined) return {};
+  // A params schema addresses the star parameter under the `'*'` key; its
+  // assigned name is consulted when no `'*'` is declared.
+  const keys = spec.wildcard === undefined ? [spec.name] : ['*', spec.name];
+  for (const key of keys) {
+    if (Object.hasOwn(paramsTransformed, key)) return paramsTransformed[key]!;
+  }
+  return {};
+}
 
 /**
  * Schema emitted for a path parameter the route's `params` schema does not
@@ -324,6 +495,14 @@ export interface OpenApiParameter {
    */
   readonly 'x-setu-idempotency-key'?: boolean;
   /**
+   * Marks the path parameter a `*` wildcard segment contributes, which matches
+   * the rest of the path — its value may contain slashes, which the `schema`
+   * alone cannot say. A `*` that is not the last segment matches one path
+   * segment and carries no extension.
+   * @since 0.15.0
+   */
+  readonly 'x-setu-wildcard'?: true;
+  /**
    * Marks the header that selects the operation's API version. The generated
    * client sends its one allowed value by itself.
    * @since 0.15.0
@@ -390,9 +569,11 @@ export interface OpenApiResponse {
   /**
    * Response content, keyed by media type. A declared response names its own
    * media types (M143l §3.1); a bare-schema response is documented under
-   * `application/json`, and a generated error response under
-   * `application/problem+json` when
-   * {@linkcode OpenApiGeneratorOptions.errorSchema} is `'rfc9457'`.
+   * `application/json`, and — with
+   * {@linkcode OpenApiGeneratorOptions.errorSchema} set — a bare-schema
+   * response at a status from 400 to 599 under `application/problem+json`
+   * beside it. A generated error response carries `application/problem+json`
+   * when `errorSchema` is `'rfc9457'`.
    */
   readonly content?: Readonly<Record<string, OpenApiResponseMediaTypeObject>>;
 }
@@ -600,8 +781,13 @@ export interface OpenApiGeneratorOptions {
    * {@linkcode OpenApiGeneratorOptions.deriveErrorResponses}). Set it when the
    * application answers errors in RFC 9457 format (`ValidationPlugin({
    * errorFormat: 'rfc9457' })` and `errorHandler({ format: 'rfc9457' })`), which
-   * the generator cannot read. Declared responses are untouched; omitted,
-   * error responses carry no body schema.
+   * the generator cannot read. A DECLARED response that names only a bare
+   * schema at a status from 400 to 599 documents the same body under BOTH
+   * `application/problem+json` — the thrown-error answer — and
+   * `application/json` — the handler's own `json()` answer; a response that
+   * declares its own `content`, and every 2xx/3xx, are untouched. Omitted,
+   * error responses carry no body schema and a declared one stays
+   * `application/json` only.
    * @since 0.13.0
    */
   readonly errorSchema?: 'rfc9457';
@@ -1080,7 +1266,22 @@ export class OpenApiGenerator {
         }
       > = {};
 
-      // Group routes by path
+      // Group routes by path. Two routes whose templates differ only in their
+      // parameter names (`/users/:id`, `/users/:userId`) share ONE path item
+      // under the FIRST registered template: OpenAPI keys an operation by
+      // `paths[path][method]`, so two items for one resource would document
+      // the same operations twice under names that differ by a parameter name
+      // only. The later route's operations join the first item with their
+      // path parameters renamed to the first template's names, by position;
+      // their operationIds stay derived from their own template.
+      const shapeOwners = new Map<
+        string,
+        {
+          readonly registered: string;
+          readonly template: string;
+          readonly parameters: readonly PathParameterSpec[];
+        }
+      >();
       for (const route of routes) {
         // Excluded paths are dropped for every method registered on them. The
         // plugin's own `/docs` and `/openapi.json` arrive here pre-excluded, so
@@ -1089,13 +1290,51 @@ export class OpenApiGenerator {
 
         const openApiPath = this.#convertPath(route.path);
         const method = route.method.toLowerCase() as keyof typeof paths;
+        const shape = pathItemShape(route.path);
+        const owner = shapeOwners.get(shape);
 
-        if (!paths[openApiPath]) {
-          paths[openApiPath] = {};
+        if (owner === undefined || owner.template === openApiPath) {
+          if (owner === undefined) {
+            shapeOwners.set(shape, {
+              registered: route.path,
+              template: openApiPath,
+              parameters: this.#pathParameters(route.path),
+            });
+          }
+          if (!paths[openApiPath]) {
+            paths[openApiPath] = {};
+          }
+
+          const operation = this.#createOperation(route, openApiPath);
+          (paths[openApiPath] as Record<string, OpenApiOperation>)[method] = operation;
+          continue;
         }
 
-        const operation = this.#createOperation(route, openApiPath);
-        (paths[openApiPath] as Record<string, OpenApiOperation>)[method] = operation;
+        // A later template differing only in parameter names joins the first
+        // one. The method the first template already documents stays; the
+        // warning names both templates and says what happened.
+        const item = paths[owner.template] as Record<string, OpenApiOperation>;
+        if (item[method] !== undefined) {
+          this.#warn(
+            `The route templates ${JSON.stringify(owner.registered)} and ` +
+              `${JSON.stringify(route.path)} differ only in their path parameter names and share ` +
+              `the path item ${JSON.stringify(owner.template)}: ${method.toUpperCase()} is already ` +
+              `documented there, so the ${method.toUpperCase()} operation of ` +
+              `${JSON.stringify(route.path)} is left out.`,
+          );
+          continue;
+        }
+        item[method] = withPathParameterNames(
+          this.#createOperation(route, openApiPath),
+          owner.parameters.map((spec) => spec.name),
+        );
+        this.#warn(
+          `The route templates ${JSON.stringify(owner.registered)} and ` +
+            `${JSON.stringify(route.path)} differ only in their path parameter names; the document ` +
+            `keeps one path item under ${JSON.stringify(owner.template)} and documents the ` +
+            `${method.toUpperCase()} operation of ${JSON.stringify(route.path)} there, with its ` +
+            `path parameters renamed to the first template's names.`,
+        );
       }
 
       if (this.#problemUsed) {
@@ -1145,13 +1384,15 @@ export class OpenApiGenerator {
   }
 
   /**
-   * Converts router-style path to OpenAPI path template syntax.
+   * Converts a router-style path to the OpenAPI path template syntax, naming
+   * the parameter every `*` wildcard segment matches — see
+   * {@linkcode openApiPathOf}.
    *
-   * @param path - Router-style path (e.g., `/users/:id`)
-   * @returns OpenAPI path template (e.g., `/users/{id}`)
+   * @param path - Router-style path (e.g., `/users/:id`, `/files/*`)
+   * @returns OpenAPI path template (e.g., `/users/{id}`, `/files/{wildcard}`)
    */
   #convertPath(path: string): string {
-    return path.replace(/:([a-zA-Z_][a-zA-Z0-9_]*)/g, '{$1}');
+    return openApiPathOf(path).template;
   }
 
   /**
@@ -1332,8 +1573,14 @@ export class OpenApiGenerator {
       const files = formFileFieldsOf(schema.body);
       const jsons = formJsonFieldsOf(schema.body);
       const media = { schema: resolved };
+      // A body whose outermost zod wrapper accepts `undefined` — `.optional()`,
+      // `.default()`, `.prefault()`, `.catch()`, through the transparent
+      // `.nullable()`/`.readonly()`/`.lazy()`/`.pipe()` wrappers — is
+      // documented optional; every other schema stays required. The multipart
+      // upload arm above and the file-field arm below stay required.
+      const bodyRequired = !zodAcceptsUndefined(schema.body);
       if (!forms) {
-        requestBody = { required: true, content: { 'application/json': media } };
+        requestBody = { required: bodyRequired, content: { 'application/json': media } };
       } else if (files.size === 0) {
         // No file field: the body is accepted as JSON, urlencoded and multipart
         // (a formJson part validates the object directly on the JSON arm and a
@@ -1345,7 +1592,7 @@ export class OpenApiGenerator {
           [...jsons.keys()].map((key) => [key, { contentType: 'application/json' }]),
         );
         requestBody = {
-          required: true,
+          required: bodyRequired,
           content: {
             'application/json': media,
             'application/x-www-form-urlencoded': {
@@ -1387,7 +1634,10 @@ export class OpenApiGenerator {
     // the route also declares that target's schema — so the document says so
     // unless the route declares its own 400. Redocly flags an operation with
     // no 4XX and is right.
-    const responses = this.#buildResponses(route, schema?.response, operationId);
+    // Statuses whose DECLARED response named only a bare schema, so the
+    // `errorSchema` pass can document their body under both media types.
+    const bareStatuses = new Set<string>();
+    const responses = this.#buildResponses(route, schema?.response, operationId, bareStatuses);
     // Statuses the generator adds, as opposed to ones the route declared; only
     // these carry the `errorSchema` body (M137b §3.7).
     const generated = new Set<string>();
@@ -1406,7 +1656,7 @@ export class OpenApiGenerator {
         description: this.#getStatusDescription(derivedStatus),
       };
     }
-    this.#addDerivedErrorResponses(route, responses, generated);
+    this.#addDerivedErrorResponses(route, responses, generated, bareStatuses);
     const accept =
       selector?.in === 'media-type' && version !== undefined
         ? versionMediaTypes(selector, version, responses, (status, type, kept) =>
@@ -1460,8 +1710,13 @@ export class OpenApiGenerator {
 
   /**
    * Adds the error statuses and headers the route's branded middleware answers
-   * with (M137b §3.2–§3.6), then attaches the Problem Details body to every
-   * generated error response when `errorSchema` is set.
+   * with (M137b §3.2–§3.6), then attaches the Problem Details body when
+   * `errorSchema` is set: to every generated error response, and — beside its
+   * `application/json` arm — to every DECLARED response that named only a bare
+   * schema at a status from 400 to 599, under both media types with the same
+   * schema (a thrown error is answered as `application/problem+json`, the
+   * handler's own `json()` answer as `application/json`). A response that
+   * declares `content` itself, and every 2xx/3xx, are untouched.
    *
    * A status already in `responses` — declared by the route, or the derived
    * validation `400` — is never replaced. Derived success-response headers
@@ -1471,11 +1726,14 @@ export class OpenApiGenerator {
    * @param route - The route being documented
    * @param responses - The operation's responses so far, mutated in place
    * @param generated - Statuses the generator added, extended in place
+   * @param bareStatuses - Statuses whose declared response named only a bare
+   *   schema (see {@linkcode #buildResponses})
    */
   #addDerivedErrorResponses(
     route: RouteInfo,
     responses: Record<string, OpenApiResponse>,
     generated: Set<string>,
+    bareStatuses: ReadonlySet<string>,
   ): void {
     if (this.#options.deriveErrorResponses !== false) {
       const challenge = documentsBearerChallenge(
@@ -1516,6 +1774,20 @@ export class OpenApiGenerator {
           content: {
             'application/problem+json': { schema: this.#problemRef as OpenApiSchemaObject },
           },
+        };
+      }
+      // A DECLARED response that named only a bare schema documents the same
+      // body under both media types: a thrown error is answered as
+      // `application/problem+json`, the handler's own `json()` answer as
+      // `application/json`. One media type object is shared, so both keys
+      // carry the same schema.
+      for (const [key, response] of Object.entries(responses)) {
+        if (!bareStatuses.has(key) || !/^[45]\d\d$/.test(key)) continue;
+        const media = response.content?.['application/json'];
+        if (media === undefined) continue;
+        responses[key] = {
+          ...response,
+          content: { 'application/problem+json': media, 'application/json': media },
         };
       }
     }
@@ -1692,7 +1964,7 @@ export class OpenApiGenerator {
     const parameters: OpenApiParameter[] = [];
 
     // Extract path parameters from the path template
-    const pathParams = this.#extractPathParams(route.path);
+    const pathParams = this.#pathParameters(route.path);
 
     // Hoist transform of params schema to avoid repeated transforms
     let paramsTransformed: Record<string, OpenApiSchemaObject> | undefined;
@@ -1711,20 +1983,32 @@ export class OpenApiGenerator {
     // schema, which OpenAPI reads as "any type": every path segment arrives as
     // a string, so an untyped parameter renders as `any` in Swagger UI and
     // generates an `unknown` argument in client codegen for no reason.
-    for (const paramName of pathParams) {
-      const declared =
-        paramsTransformed !== undefined && Object.hasOwn(paramsTransformed, paramName)
-          ? paramsTransformed[paramName]
-          : {};
+    //
+    // A `*` wildcard parameter carries what the segment matches as its
+    // description (the rest of the path, or one segment) and, for the rest
+    // form, the `x-setu-wildcard` extension. A params schema addresses the
+    // star under the `'*'` key, which supplies that parameter's schema — and
+    // only that one, never a second parameter.
+    for (const spec of pathParams) {
+      const declared = declaredPathParamSchema(spec, paramsTransformed);
       const paramSchema = constrains(declared)
         ? declared
         : { ...defaultPathParamSchema(), ...declared };
 
       parameters.push({
-        name: paramName,
+        name: spec.name,
         in: 'path',
         required: true,
         schema: paramSchema,
+        ...(spec.wildcard === undefined
+          ? {}
+          : {
+              description:
+                spec.wildcard === 'rest'
+                  ? 'The rest of the path. It may contain slashes.'
+                  : 'One path segment.',
+            }),
+        ...(spec.wildcard === 'rest' ? { 'x-setu-wildcard': true } : {}),
       });
     }
 
@@ -1833,14 +2117,16 @@ export class OpenApiGenerator {
   }
 
   /**
-   * Extracts path parameter names from a path template.
+   * The path parameters a route template documents, in path order: one per
+   * `:name` segment, and one per `*` wildcard segment named `wildcard` (then
+   * `wildcard2`, …) and marked with what it matches — see
+   * {@linkcode openApiPathOf}.
    *
    * @param path - Route path
-   * @returns Array of parameter names
+   * @returns The path parameter specs
    */
-  #extractPathParams(path: string): readonly string[] {
-    const matches = path.match(/:([a-zA-Z_][a-zA-Z0-9_]*)/g) || [];
-    return matches.map((m) => m.slice(1));
+  #pathParameters(path: string): readonly PathParameterSpec[] {
+    return openApiPathOf(path).parameters;
   }
 
   /**
@@ -1853,6 +2139,8 @@ export class OpenApiGenerator {
    * @param route - The route being documented (named in the refusal)
    * @param responseSchema - Response schema map
    * @param operationId - The operation's id (name hint for resolved schemas)
+   * @param bareStatuses - Filled with the statuses whose declared response
+   *   named only a bare schema, for the `errorSchema` pass
    * @returns Responses object
    * @throws {OpenApiDocumentOptionsError} If a response carries both a schema and content
    */
@@ -1860,6 +2148,7 @@ export class OpenApiGenerator {
     route: RouteInfo,
     responseSchema: Readonly<Record<number, unknown>> | undefined,
     operationId: string,
+    bareStatuses: Set<string>,
   ): Record<string, OpenApiResponse> {
     const responses: Record<string, OpenApiResponse> = {};
 
@@ -1897,6 +2186,11 @@ export class OpenApiGenerator {
                   },
                 }
               : undefined;
+        // Only the bare-schema arm counts for the `errorSchema` pass: a
+        // response that declares `content` itself keeps exactly what it named.
+        if (contentOut !== undefined && content === undefined && schema !== undefined) {
+          bareStatuses.add(String(statusCode));
+        }
 
         responses[String(statusCode)] = {
           description,

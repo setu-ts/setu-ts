@@ -745,21 +745,130 @@ function expandTypeUnions(node: unknown): void {
 export type SchemaIo = 'input' | 'output';
 
 /**
- * Recursively copies `value`, deep-freezing every object and array level, so
- * a consumer mutating the copy cannot mutate the branded source.
+ * Deep-freezes `value` in place — every object and array level — so a consumer
+ * mutating the (already copied) result cannot reach the branded source through
+ * it.
  *
- * @param value - The value to copy and freeze
- * @returns The deep-frozen copy
+ * @param value - The already-detached tree to freeze
+ * @returns The same tree, frozen
  * @since 0.14.1
  */
-function deepFreezeCopy<T>(value: T): T {
-  if (typeof value !== 'object' || value === null) return value;
+function deepFreeze(value: unknown): unknown {
   if (Array.isArray(value)) {
-    return Object.freeze(value.map((entry) => deepFreezeCopy(entry))) as unknown as T;
+    Object.freeze(value);
+    for (const entry of value) deepFreeze(entry);
+    return value;
   }
-  const copy: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(value)) setOwn(copy, key, deepFreezeCopy(entry));
-  return Object.freeze(copy) as T;
+  if (typeof value !== 'object' || value === null) return value;
+  Object.freeze(value);
+  for (const entry of Object.values(value)) deepFreeze(entry);
+  return value;
+}
+
+/**
+ * Removes `pattern` from every schema object that carries `format: 'email'`,
+ * in place and at any depth.
+ *
+ * A string schema constrained to the email format is emitted with the format
+ * alone: a consumer applies one address check rather than two — the format and
+ * a regular expression beside it — that can disagree on edge cases. The walk
+ * descends ONLY into schema positions, exactly like {@linkcode expandTypeUnions}:
+ * `default`, `const`, `enum`, `examples` and vendor extensions hold instance
+ * VALUES, and an object there that happens to carry a `format` key is
+ * application data. A `pattern` on a schema without the email format, and the
+ * `pattern` of any other format, are kept.
+ *
+ * This one walk serves BOTH ways a schema enters a document — the zod v4
+ * conversion (where {@linkcode ZodToOpenApi.#adaptDocument} calls it before the
+ * `$defs` section is detached, so hoisted components are stripped too) and a
+ * JSON Schema passed through by brand (where `transform` runs it over a fresh
+ * copy, so the caller's object is never changed).
+ *
+ * @param node - The schema tree, mutated in place
+ */
+function dropEmailPatterns(node: unknown): void {
+  if (node === null || typeof node !== 'object' || Array.isArray(node)) return;
+  const record = node as Record<string, unknown>;
+  for (const [keyword, value] of Object.entries(record)) {
+    if (SUBSCHEMA_KEYWORDS.has(keyword)) {
+      if (Array.isArray(value)) value.forEach(dropEmailPatterns);
+      else dropEmailPatterns(value);
+    } else if (SUBSCHEMA_LIST_KEYWORDS.has(keyword) && Array.isArray(value)) {
+      value.forEach(dropEmailPatterns);
+    } else if (SUBSCHEMA_MAP_KEYWORDS.has(keyword) && isSchemaMap(value)) {
+      for (const item of Object.values(value)) dropEmailPatterns(item);
+    }
+  }
+  if (record.format === 'email') delete record.pattern;
+}
+
+/**
+ * The zod v4 wrapper types that decide whether the OUTERMOST schema accepts
+ * `undefined`: these make an omitted input valid.
+ */
+const UNDEFINED_ACCEPTING_WRAPPER_TYPES: ReadonlySet<string> = new Set([
+  'optional',
+  'default',
+  'prefault',
+  'catch',
+]);
+
+/**
+ * The zod v4 wrapper types that neither accept nor refuse `undefined` by
+ * themselves: the walk continues into the schema they hold.
+ */
+const TRANSPARENT_WRAPPER_TYPES: ReadonlySet<string> = new Set([
+  'nullable',
+  'readonly',
+  'lazy',
+  'pipe',
+]);
+
+/**
+ * Whether the OUTERMOST zod v4 wrapper chain of `schema` accepts `undefined`.
+ *
+ * `.optional()`, `.default()`, `.prefault()` and `.catch()` make an omitted
+ * input valid, so a request body wrapped in one of them is optional.
+ * `.nullable()`, `.readonly()`, `.lazy()` and `.pipe()` say nothing about
+ * `undefined` by themselves, so the walk continues into the schema they hold —
+ * for a pipe, into its INPUT side, which is what a client sends. Any other
+ * schema — a plain object, a union that happens to carry a `z.undefined()`
+ * arm, a branded JSON Schema — is not a wrapper, and the answer is no: the
+ * decision comes from the wrapper list only. A `.nonoptional()` wrapper
+ * re-requires the value, so it also ends the walk with no.
+ *
+ * Detection is duck-typed on zod's public `_zod.def` shape, the same way the
+ * rest of this transformer recognizes zod, so it stays dependency-free
+ * (AI_GUIDELINES §12.2). A `lazy` getter is called once per distinct schema
+ * node; a cycle among lazy wrappers ends the walk with no rather than
+ * recursing forever.
+ *
+ * @param schema - The schema to read, usually a request body schema
+ * @returns `true` when an omitted input is valid
+ */
+export function zodAcceptsUndefined(schema: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = schema;
+  while (current !== null && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const def = (current as { _zod?: { def?: Record<string, unknown> } })._zod?.def;
+    if (def === undefined) return false;
+    if (UNDEFINED_ACCEPTING_WRAPPER_TYPES.has(String(def.type))) return true;
+    if (!TRANSPARENT_WRAPPER_TYPES.has(String(def.type))) return false;
+    switch (def.type) {
+      case 'nullable':
+      case 'readonly':
+        current = def.innerType;
+        break;
+      case 'lazy':
+        current = typeof def.getter === 'function' ? (def.getter as () => unknown)() : undefined;
+        break;
+      default:
+        current = def.in;
+        break;
+    }
+  }
+  return false;
 }
 
 /**
@@ -975,7 +1084,13 @@ export class ZodToOpenApi {
     const branded = jsonSchemaOf(schema);
     if (branded !== undefined) {
       refuseLocalDefinitions(branded);
-      return deepFreezeCopy(branded);
+      // The copy is what reaches the document, so it gets the same
+      // email-pattern rule as the zod path (see dropEmailPatterns) — the
+      // caller's object is never changed, and the copy is frozen so a
+      // consumer cannot reach the branded source through it.
+      const copy = copyValue(branded) as Record<string, unknown>;
+      dropEmailPatterns(copy);
+      return deepFreeze(copy) as OpenApiSchemaObject;
     }
 
     // Recognize schemas by the public conversion method.
@@ -1163,7 +1278,8 @@ export class ZodToOpenApi {
    * Adapts a draft-2020-12 document to OpenAPI 3.1 (design rows R1–R10).
    *
    * OpenAPI 3.1's Schema Object IS draft 2020-12, so everything except the
-   * dialect key, collapsed `type` arrays, the `$defs` section and root-cycle
+   * dialect key, collapsed `type` arrays, the `pattern` beside an email
+   * format, the `$defs` section and root-cycle
    * pointers passes through verbatim. With definition channels attached,
    * surviving `$defs` are hoisted into `components/schemas` through the
    * channels and their pointers rewritten; a `$def` that a hook splice already
@@ -1192,6 +1308,7 @@ export class ZodToOpenApi {
     // walk reaches the main tree AND every definition — and both return
     // paths, the plain one and the hoisting one, are normalized.
     expandTypeUnions(root);
+    dropEmailPatterns(root);
 
     const claim = this.#channels?.onDefinitionClaim;
     const deliver = this.#channels?.onDefinition;

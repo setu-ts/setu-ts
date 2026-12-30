@@ -186,7 +186,7 @@ describe('the WWW-Authenticate scheme condition', () => {
 });
 
 describe('declared responses win', () => {
-  it('leaves a declared error status and its content untouched', () => {
+  it('documents a declared error status under both media types, and still derives the rest', () => {
     const declared = { description: 'Custom unauthorized', schema: z.object({ code: z.string() }) };
     const op = operation(
       route('GET', '/r', [requireScopes('a')], { response: { 401: declared } }),
@@ -197,10 +197,20 @@ describe('declared responses win', () => {
     );
     expect(op.responses['401']?.description).toBe('Custom unauthorized');
     expect(op.responses['401']?.headers).toBeUndefined();
-    expect(op.responses['401']?.content?.['application/problem+json']).toBeUndefined();
-    expect(op.responses['401']?.content?.['application/json']).toBeDefined();
-    // The undeclared 403 is still derived.
-    expect(op.responses['403']?.content?.['application/problem+json']).toBeDefined();
+    // The declared bare-schema 401 documents the same body under both media
+    // types: the thrown-error answer first, the handler's `json()` answer
+    // second.
+    const content = op.responses['401']?.content as Record<string, { schema?: unknown }>;
+    expect(Object.keys(content)).toEqual(['application/problem+json', 'application/json']);
+    expect(content['application/problem+json']).toBe(content['application/json']);
+    expect(content['application/json'].schema).toEqual({
+      type: 'object',
+      properties: { code: { type: 'string' } },
+      required: ['code'],
+      additionalProperties: false,
+    });
+    // The undeclared 403 is still derived, with the problem body only.
+    expect(Object.keys(op.responses['403']?.content ?? {})).toEqual(['application/problem+json']);
   });
 
   it('keeps a declared success header over a derived one of the same name, any case', () => {
