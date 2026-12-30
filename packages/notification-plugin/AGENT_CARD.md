@@ -39,7 +39,7 @@ await notifier.send({
 
 ## Behaviour the types do not show
 
-- Channel keys are your own names; `provider` selects the delivery. `send` refuses an unknown one
+- Channel keys are your names; `provider` selects the delivery. `send` refuses an unknown one
   first.
 - `send` waits for all channels, then throws an `AggregateError`; only outages answer 503 or 504.
 - `sendSettled` returns results in requested channel order without rejecting. Retry only failed
