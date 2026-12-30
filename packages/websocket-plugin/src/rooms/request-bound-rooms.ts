@@ -220,10 +220,11 @@ export class RequestBoundRooms {
 
   /**
    * Closes a room's members, each through its own link. Until a handler first
-   * awaits, the frame follows its broadcasts over the same link, in order. A
-   * call after that, or outside a handler, goes through the hub, which gives
-   * no order between two calls. The connection that is being dispatched is
-   * closed here: neither way is sure to reach it.
+   * awaits, the frame follows its broadcasts over the same link, in order,
+   * unless the link refuses one. A refused frame, a call after that, or one
+   * outside a handler goes through the hub, which gives no order between two
+   * calls. The connection that is being dispatched is closed here: neither
+   * way is sure to reach it.
    *
    * @param room - The room
    * @param code - WebSocket close code

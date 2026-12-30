@@ -522,8 +522,8 @@ with another operator than `eq`, `contains`, `gt`, `gte`, `lt`, `lte` and `in`, 
 than `comparison`, `and` and `or`. Through a repository, `@setu-ts/database-plugin` checks every
 query option first, `where` and filter values included, and answers `InvalidQueryError`. A caller
 that holds the data source itself passes `where` and filter values unchecked, apart from a `Date` in
-an ordered comparison, which D1 refuses; pass a time as the text or number it is stored as. A
-`limit` of `0` returns no rows.
+an ordered comparison, which D1 refuses; pass a time as the text or number it is stored as, unless
+the table's `types` declares the column `'date'`. A `limit` of `0` returns no rows.
 
 A name in `select`, `orderBy`, `where`, `filter` or a write condition that is no column of the table
 is refused with `UnknownPayloadFieldError` (`400`), and nothing is written. A configured key column
