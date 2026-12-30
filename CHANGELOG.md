@@ -8,29 +8,29 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
-- **BREAKING — cache-plugin, decorator-plugin** (PR pending) — `getOrSet`, `@Cacheable` and
+- **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
   ([upgrade step](docs/upgrading.md#choose-whenunavailable-for-cache-reads)).
-- **BREAKING — queue-plugin, scheduler-plugin** (PR pending) — A cron step larger than its field,
-  such as `*/90` in minutes, is refused; it ran every hour
+- **BREAKING — queue-plugin, scheduler-plugin** (#673) — A cron step larger than its field, such as
+  `*/90` in minutes, is refused; it ran every hour
   ([upgrade step](docs/upgrading.md#replace-a-cron-step-larger-than-its-field-such-as-90)).
-- **BREAKING — scheduler-plugin** (PR pending) — A job whose options contain `timezone`, the name of
+- **BREAKING — scheduler-plugin** (#673) — A job whose options contain `timezone`, the name of
   `timeZone` before 0.14.0, is refused; the key was ignored
   ([upgrade step](docs/upgrading.md#rename-timezone-to-timezone-in-job-options)).
-- **BREAKING — common, kernel** (PR pending) — `ctx.params` is typed from the route's path, so an
-  inline handler that reads a parameter the path does not have no longer compiles
+- **BREAKING — common, kernel** (#673) — `ctx.params` is typed from the route's path, so an inline
+  handler that reads a parameter the path does not have no longer compiles
   ([upgrade step](docs/upgrading.md#read-only-the-ctxparams-a-route-declares)).
-- **BREAKING — common** (PR pending) — A fake or custom `IRouterApi` or `IRouteUrls` needs the full
+- **BREAKING — common** (#673) — A fake or custom `IRouterApi` or `IRouteUrls` needs the full
   `urlFor` signature ([upgrade step](docs/upgrading.md#declare-all-of-urlfor-in-a-fake-router)).
-- **BREAKING — cli** (PR pending) — `types` is a built-in command, so a plugin command of that name
-  no longer runs ([upgrade step](docs/upgrading.md#rename-a-plugin-command-called-types)).
-- **BREAKING — kernel, cli, localization-plugin, mail-plugin, view-plugin** (PR pending) — Update
-  your direct `hono` dependency to `^5.0.6` to install one copy. Use `/files/*` in place of
+- **BREAKING — cli** (#673) — `types` is a built-in command, so a plugin command of that name no
+  longer runs ([upgrade step](docs/upgrading.md#rename-a-plugin-command-called-types)).
+- **BREAKING — kernel, cli, localization-plugin, mail-plugin, view-plugin** (#673) — Update your
+  direct `hono` dependency to `^5.0.6` to install one copy. Use `/files/*` in place of
   `/files/*/:name?`, which registration now refuses
   ([upgrade step](docs/upgrading.md#update-hono-to-5)).
-- **BREAKING — cli** (PR pending) — When Deno runs `setu generate custom` or loads a `--config`
-  module, relative imports need their file extension, as Deno requires
+- **BREAKING — cli** (#673) — When Deno runs `setu generate custom` or loads a `--config` module,
+  relative imports need their file extension, as Deno requires
   ([upgrade step](docs/upgrading.md#write-full-import-paths-for-setu-generate-custom-on-deno)).
 - **BREAKING — messaging-plugin, cli** (#672) — The NATS broker uses `@nats-io/transport-node` and
   `@nats-io/jetstream` (3.5 or a later 3.x) instead of `nats` 2.x, and refuses a 2.x connection you
@@ -61,9 +61,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — database-plugin** (#671) — A connection lost during a call answers `504`
   (`DatabaseTimeoutError`) instead of `503`
   ([upgrade step](docs/upgrading.md#handle-databasetimeouterror-for-a-lost-connection)).
-- **BREAKING — database-plugin** (#671, PR pending) — On PostgreSQL and Bigtable, a connection error
-  after which a write may have been stored answers `504` `database-unconfirmed` instead of `503` or
-  `500`. Reads answer the same
+- **BREAKING — database-plugin** (#671, #673) — On PostgreSQL and Bigtable, a connection error after
+  which a write may have been stored answers `504` `database-unconfirmed` instead of `503` or `500`.
+  Reads answer the same
   ([upgrade step](docs/upgrading.md#handle-database-unconfirmed-like-a-timeout)).
 - **BREAKING — database, cloudflare** (#671) — A `tenantColumn` or `blindIndex.column` that the
   table lacks is refused with a `500` on Drizzle, Prisma and D1
@@ -467,11 +467,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **common** (PR pending) — Types for code that forwards paths and names: `PathParams`,
-  `RouteParams`, `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and
-  `AppRoutes`.
-- **cli, common** (PR pending) — `setu types` generates your route names, so `urlFor` and
-  `methodFor` refuse a wrong name or parameter while you type. `--check` finds a stale file.
+- **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
+  `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
+- **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
+  refuse a wrong name or parameter while you type. `--check` finds a stale file.
 - **common** (#671) — `guardLogger` wraps a logger you read from the registry, so that a line it
   fails to write never reaches your code. `ctx.logger` is wrapped already.
 - **messaging-plugin** (#663) — `drainTimeoutMs` (default 5000) sets how long a stop waits for
@@ -665,18 +664,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **cache-plugin, queue-plugin** (PR pending) — One warning at start names the options that the
-  selected cache store or queue adapter ignores.
-- **auth-plugin** (PR pending) — One warning at start names the roles of static grants that give no
-  access because the role is not defined.
-- **http-security-plugin** (PR pending) — The first request logs the `trustedProxies` entries that
-  are no IP address or CIDR range.
-- **cli** (PR pending) — A generated page shows a service refusal in its form, clears the form after
-  a save and limits text to 200 characters.
-- **cli** (PR pending) — In new full-stack projects the header shows the project name, error pages
-  link home, the login fields work with autofill, and a production build warns once that the
-  placeholder sign-in checks no password.
-- **cli** (PR pending) — Generated READMEs explain the setup after cloning, and agent briefs name
+- **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
+  cache store or queue adapter ignores.
+- **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
+  because the role is not defined.
+- **http-security-plugin** (#673) — The first request logs the `trustedProxies` entries that are no
+  IP address or CIDR range.
+- **cli** (#673) — A generated page shows a service refusal in its form, clears the form after a
+  save and limits text to 200 characters.
+- **cli** (#673) — In new full-stack projects the header shows the project name, error pages link
+  home, the login fields work with autofill, and a production build warns once that the placeholder
+  sign-in checks no password.
+- **cli** (#673) — Generated READMEs explain the setup after cloning, and agent briefs name
   `test:e2e` and the page folders.
 - **database-plugin** (#667) — A field the entity does not have answers `UnknownPayloadFieldError`
   (400), not a 500: in `select`, `orderBy`, `where` and `filter` on Drizzle, and in `select` and
@@ -779,57 +778,57 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **messaging-plugin** (PR pending) — `JetStreamUnavailableError` no longer blames a missing
-  JetStream when the NATS connection is reconnecting, draining or closed.
-- **auth-plugin** (PR pending) — `verify()` rejects a token that is not text as malformed, and
-  `decode()` returns `null` for it.
-- **resilience-plugin, sdk** (PR pending) — While a half-open trial runs, other calls are refused
-  until it is older than `resetTimeout` (`timeout` when that is 0); then the next call becomes the
-  new trial. A replaced trial that succeeds closes a breaker that is still half-open.
-- **resilience-plugin** (PR pending) — A queued bulkhead call that is admitted continues after its
+- **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
+  when the NATS connection is reconnecting, draining or closed.
+- **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`
+  returns `null` for it.
+- **resilience-plugin, sdk** (#673) — While a half-open trial runs, other calls are refused until it
+  is older than `resetTimeout` (`timeout` when that is 0); then the next call becomes the new trial.
+  A replaced trial that succeeds closes a breaker that is still half-open.
+- **resilience-plugin** (#673) — A queued bulkhead call that is admitted continues after its
   response, through the runtime's `waitUntil`.
-- **resilience-plugin** (PR pending) — Off Cloudflare Workers, a bulkhead never runs more calls than
+- **resilience-plugin** (#673) — Off Cloudflare Workers, a bulkhead never runs more calls than
   `maxConcurrent`; a freed slot goes straight to the next waiting call.
-- **resilience-plugin, database-plugin** (PR pending) — On Cloudflare Workers, a call waiting for a
+- **resilience-plugin, database-plugin** (#673) — On Cloudflare Workers, a call waiting for a
   bulkhead slot, and a request waiting for a tenant database that is being opened, wait for it as on
   other runtimes instead of ending with an error. The wait for a database lasts at most
   `acquireTimeoutMs`, then the request gets a 503.
-- **service-discovery-plugin** (PR pending) — On Cloudflare Workers, a request no longer waits for
-  another request's lookup, and an older answer does not replace a newer one.
-- **cloudflare-plugin** (PR pending) — On Workers, each request opens its own reply inbox until one
-  is stored; extra ones are closed.
-- **database-plugin** (PR pending) — The per-tenant database pool frees a slot once its work ends,
-  also when the request ended first.
-- **database-plugin** (PR pending) — On Cloudflare Workers, a Cosmos request no longer waits for
-  another request's partition key read.
-- **vector-store-plugin** (PR pending) — On Cloudflare Workers, each versioned Qdrant write reads
-  the server version for itself until the answer "new enough" is held.
-- **cache-plugin** (PR pending) — On Cloudflare Workers, cache work that follows a transaction runs
-  in order within each request, and no longer waits for the work of another request.
-- **database-plugin** (PR pending) — The DynamoDB `endpoint` accepts an `http://` address on any
-  host, such as `http://dynamodb-local:8000` in Docker Compose. Plain `http://` is not encrypted.
-- **database-plugin** (PR pending) — mysql2's query timeout (`PROTOCOL_SEQUENCE_TIMEOUT`) answers
-  `504` instead of `500`.
-- **database-plugin** (PR pending) — Errors that name a field of a query show at most a short,
-  escaped form of it.
-- **auth-plugin** (PR pending) — An issuer's keys still refresh while reading its discovery document
+- **service-discovery-plugin** (#673) — On Cloudflare Workers, a request no longer waits for another
+  request's lookup, and an older answer does not replace a newer one.
+- **cloudflare-plugin** (#673) — On Workers, each request opens its own reply inbox until one is
+  stored; extra ones are closed.
+- **database-plugin** (#673) — The per-tenant database pool frees a slot once its work ends, also
+  when the request ended first.
+- **database-plugin** (#673) — On Cloudflare Workers, a Cosmos request no longer waits for another
+  request's partition key read.
+- **vector-store-plugin** (#673) — On Cloudflare Workers, each versioned Qdrant write reads the
+  server version for itself until the answer "new enough" is held.
+- **cache-plugin** (#673) — On Cloudflare Workers, cache work that follows a transaction runs in
+  order within each request, and no longer waits for the work of another request.
+- **database-plugin** (#673) — The DynamoDB `endpoint` accepts an `http://` address on any host,
+  such as `http://dynamodb-local:8000` in Docker Compose. Plain `http://` is not encrypted.
+- **database-plugin** (#673) — mysql2's query timeout (`PROTOCOL_SEQUENCE_TIMEOUT`) answers `504`
+  instead of `500`.
+- **database-plugin** (#673) — Errors that name a field of a query show at most a short, escaped
+  form of it.
+- **auth-plugin** (#673) — An issuer's keys still refresh while reading its discovery document
   fails. An outage is logged as one warning.
-- **auth-plugin** (PR pending) — `keySet.maxStaleMs` limits how long a held discovery document is
-  used on every runtime.
-- **auth-plugin** (PR pending) — `TotpService`, `PasswordHasher`, `RefreshTokenService` and the
-  stores that take a `runtime` name a missing or incomplete one when created, not at first use.
-- **common, session-plugin** (PR pending) — `createPathMatcher` and `csrf.exclude` accept a frozen
+- **auth-plugin** (#673) — `keySet.maxStaleMs` limits how long a held discovery document is used on
+  every runtime.
+- **auth-plugin** (#673) — `TotpService`, `PasswordHasher`, `RefreshTokenService` and the stores
+  that take a `runtime` name a missing or incomplete one when created, not at first use.
+- **common, session-plugin** (#673) — `createPathMatcher` and `csrf.exclude` accept a frozen
   `RegExp` and leave the `lastIndex` of yours as it is.
-- **queue-plugin, messaging-plugin** (PR pending) — A Redis connection error after the queue or
-  broker disconnects goes to the log, not to the console.
-- **common, queue, cache, scheduler, messaging** (PR pending) — Connecting again with a client from
+- **queue-plugin, messaging-plugin** (#673) — A Redis connection error after the queue or broker
+  disconnects goes to the log, not to the console.
+- **common, queue, cache, scheduler, messaging** (#673) — Connecting again with a client from
   `fromNodeRedis` that the plugin already closed is refused instead of appearing to work.
-- **multi-tenancy, auth** (PR pending) — A tenant or grant lookup slower than its cache lifetime no
-  longer pushes a current entry out of a full cache.
-- **cli** (PR pending) — On Deno, `setu client` and plugin commands start a project that logs with
-  pino. They failed with "PinoLogger requires Pino" although it was installed.
-- **sdk** (PR pending) — A generated client compiles when a property name holds U+2E2F. That and
-  other invisible or special characters are written as `\uXXXX`.
+- **multi-tenancy, auth** (#673) — A tenant or grant lookup slower than its cache lifetime no longer
+  pushes a current entry out of a full cache.
+- **cli** (#673) — On Deno, `setu client` and plugin commands start a project that logs with pino.
+  They failed with "PinoLogger requires Pino" although it was installed.
+- **sdk** (#673) — A generated client compiles when a property name holds U+2E2F. That and other
+  invisible or special characters are written as `\uXXXX`.
 - **exceptions, logger-plugin, session-plugin and other packages** (#671) — A registered logger that
   throws or rejects no longer fails a request, stops `start()` or ends the process through the lines
   a package writes itself. `audit.log()` still reports a failed audit record.
@@ -928,13 +927,13 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#671) — `setu add mail` and `setu add vector-store` name the variables they did not write
   to a dotenv file, and why. `setu add database` with Drizzle or Prisma says so when it creates the
   tool's config and cannot tell which dotenv file the application loads.
-- **cli** (PR pending) — `setu add` names a connection variable or API key whose line in the dotenv
-  file is empty or commented out, and leaves the line as it is. Mail settings with a default, such
-  as `SMTP_HOST`, are not named.
-- **cli** (PR pending) — `setu add` and `setu credentials init` print the `git rm --cached` hint for
-  a generated secret's dotenv file that existed before the run, also when `.gitignore` already lists
+- **cli** (#673) — `setu add` names a connection variable or API key whose line in the dotenv file
+  is empty or commented out, and leaves the line as it is. Mail settings with a default, such as
+  `SMTP_HOST`, are not named.
+- **cli** (#673) — `setu add` and `setu credentials init` print the `git rm --cached` hint for a
+  generated secret's dotenv file that existed before the run, also when `.gitignore` already lists
   it.
-- **cli** (PR pending) — When listing a dotenv file, a SQLite file or `drizzle/`, the CLI reads
+- **cli** (#673) — When listing a dotenv file, a SQLite file or `drizzle/`, the CLI reads
   `.gitignore` and `.prettierignore` as Git does: a line with a leading space or a trailing tab does
   not count.
 - **cli** (#671) — `setu add` and `setu credentials init` do not write a secret into a dotenv file
