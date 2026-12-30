@@ -254,6 +254,8 @@ interface StartOptions {
   hostname?: string;
   /** Longest wait for in-flight requests in stop(); 0–2147483647 ms, default 10000. @since 0.14.0 */
   drainTimeoutMs?: number;
+  /** Time per stopping, shutdown or close hook. 0 waits without a limit. Default 30000. */
+  hookTimeoutMs?: number;
 }
 ```
 
@@ -263,20 +265,21 @@ wait for their own running work before the HTTP drain.
 **The shutdown waits, in one place.** Everything `app.stop()` waits for must fit inside the
 orchestrator's grace period (the time between `SIGTERM` and `SIGKILL`) minus the pre-stop delay:
 
-| Wait                     | Option                                | Default                |
-| ------------------------ | ------------------------------------- | ---------------------- |
-| running jobs of a queue  | `QueuePluginOptions.drainTimeoutMs`   | 10,000 ms              |
-| running message handlers | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms               |
-| running scheduled jobs   | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms               |
-| open HTTP requests       | `StartOptions.drainTimeoutMs`         | 10,000 ms              |
-| shutdown and close hooks | —                                     | what your plugins need |
+| Wait                                  | Option                                | Default   |
+| ------------------------------------- | ------------------------------------- | --------- |
+| running jobs of a queue               | `QueuePluginOptions.drainTimeoutMs`   | 10,000 ms |
+| running message handlers              | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms  |
+| running scheduled jobs                | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms  |
+| open HTTP requests                    | `StartOptions.drainTimeoutMs`         | 10,000 ms |
+| each stopping, shutdown or close hook | `StartOptions.hookTimeoutMs`          | 30,000 ms |
 
 The waits run one after another, and each plugin instance has its own, so two named queues count
 twice. A wait ends as soon as nothing is running; the numbers are upper bounds. The manifests
 `setu new` generates give 45 s of grace and a 5 s pre-stop sleep. That leaves 40 s: 30 s for the
 four waits and 10 s for the hooks. On Node, up to 2 s of those 10 s go to a slow log reader, which
-the generated entry waits for last. With more instances, or longer waits, raise the grace period
-too.
+the generated entry waits for last. Several hooks reaching their deadlines in a row can exceed the
+40 s available after pre-stop. When a queue has `drainTimeoutMs` above 30 s, set `hookTimeoutMs`
+higher than its drain bound. Raise the platform grace period to fit the total.
 
 When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
 connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
@@ -17469,13 +17472,13 @@ is encoded as one segment. A wildcard value keeps slash separators and encodes e
 version independently of the selected strategy.
 
 `RouteSchema.response` maps status codes to schemas or documentation wrappers. Parseable schemas,
-including wrapped `schema` values, require a provider. `json()` shapes at the current status and a
-later `status()` change to a status with an enforced schema re-checks the original body; a change to
-any other status leaves the body, and any failed re-check, as they were. A failed `json()` throws
-`ResponseSchemaError` at the call. A failed status re-check throws when the handler, middleware, or
-`onResponse` hook returns with the rejected body still in place. Branded JSON Schema and
-metadata-only wrappers remain documentation. Streams, raw responses and framework error writers
-bypass shaping.
+including wrapped `schema` values, require a provider. When a route declares a 2xx status and has an
+enforced schema, declare every 2xx status it serves with `json()`. `json()` shapes at the current
+status. A later `status()` change re-checks the original body at an enforced status and rejects a
+missing 2xx declaration when required. A failed `json()` throws `ResponseSchemaError` at the call. A
+failed status re-check throws when the handler, middleware, or `onResponse` hook returns with the
+rejected body still in place. Branded JSON Schema and metadata-only wrappers remain documentation.
+Streams, raw responses and framework error writers bypass shaping.
 
 <!-- version:history -->
 
@@ -18106,7 +18109,11 @@ Contract notes:
   to the `register` closure — and a hand-built `IPluginContext` in a test must not carry it.
 - `StartOptions.port?: number` is a whole number from 0 to 65 535, and
   `StartOptions.drainTimeoutMs?: number` (0.14.0) is the shutdown drain bound: a whole number from 0
-  to 2 147 483 647, default 10 000; `start()` refuses any other value before a plugin registers.
+  to 2 147 483 647, default 10 000. `StartOptions.hookTimeoutMs?: number` uses the same range,
+  defaults to 30 000, and applies to each stopping, shutdown and close hook, including cleanup after
+  a failed or cancelled start. Use 0 to wait without a hook limit. At expiry the kernel logs the
+  plugin and phase and runs the remaining hooks. `stop()` reports the timeout, and a failed
+  `start()` keeps its original error. Invalid option values fail before any plugin registers.
 - `IHttpAdapter.beginDrain?(handle)` (0.14.0) starts the drain while in-flight requests continue:
   the Node adapter sends HTTP/2 `GOAWAY` to every session (and to any that opens later) and closes
   idle HTTP/1.1 connections. Since 0.15.0 an HTTP/1.1 response during the drain closes its
@@ -18115,13 +18122,16 @@ Contract notes:
   carries `Connection: close` and the client closes. Deno sends no `GOAWAY` (`Deno.serve` has no
   session control) and says so once at `listen` when HTTP/2 is configured; Bun serves HTTP/2 through
   the Node adapter. Workers omits the method.
-- `IHttpAdapter.close(handle)` stops accepting requests at once and resolves when the adapter has
-  finished closing: the promise settles when the adapter finished closing, or when its bound is
-  reached. On Node and Bun, connections still open after 1 000 ms are ended — Node also ends the
-  HTTP/2 sessions and WebSocket clients; Node and Bun both resolve and report a warning once the
-  second bound passes; on Deno the wait ends after 1 000 ms and open connections are left to finish.
-  A handle that is not one of the adapter's rejects the returned promise rather than throwing before
-  it is returned.
+- `IHttpAdapter.close(handle, { graceMs }?)` stops accepting requests at once and resolves when the
+  adapter has finished closing: the promise settles when the adapter finished closing, or when its
+  bound is reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on
+  Node, Bun and Deno, answers that are still being sent get that time to finish. A streamed body
+  does not count (on Deno, one that stays open ends the extra time), Workers ignores the option, and
+  so may a custom adapter. After that, on Node and Bun, connections still open after 1 000 ms are
+  ended — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve and
+  report a warning once the second bound passes; on Deno the wait ends after 1 000 ms and open
+  connections are left to finish. A handle that is not one of the adapter's rejects the returned
+  promise rather than throwing before it is returned.
 - `EnvVarSpec.default` (0.14.0) is written into `runtime.env` as a string when the variable is
   absent, or present as blank text and a declaration requires it — `process.env` on Node and Bun —
   after it is type-checked, so a default that fails its `type` fails the start. All plugins' specs
@@ -18389,8 +18399,10 @@ Contract notes:
 - `IResponse.html(body: string): HandlerResult` — sends an HTML response with
   `content-type: text/html; charset=utf-8`. The charset is not optional: a bare `text/html` lets a
   browser sniff the encoding. Added because every CSRF-protected form example was setting the header
-  by hand. **Breaking for out-of-repo `IResponse` implementors** (both in-repo implementors — the
-  kernel's `ResponseBuilder` and `testing`'s `MockResponse` — implement it).
+  by hand. Since 0.15.0 `html()`, `json()` and `text()` keep a `content-type` the application set
+  before; error answers write their own. **Breaking for out-of-repo `IResponse` implementors** (both
+  in-repo implementors — the kernel's `ResponseBuilder` and `testing`'s `MockResponse` — implement
+  it).
 - `IResponse.stream(body: ReadableStream<Uint8Array>): HandlerResult` — sends a streaming response
   body. The runtime maps this to `new Response(streamBody, { status, headers })`; streaming is free
   on every platform (Node via Hono, Deno, Bun, Cloudflare Workers) with no buffer-then-send. Added

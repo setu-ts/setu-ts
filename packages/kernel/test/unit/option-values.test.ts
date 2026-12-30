@@ -276,11 +276,17 @@ optionCases<StartOptions>('StartOptions', {
     build: (value) => start({ hostname: value as string }),
   },
   drainTimeoutMs: {
-    // An existing check, `resolveDrainTimeout`, refuses the same values.
+    // The shutdown timeout check refuses the same values.
     kind: 'timerMs',
     control: 0,
     accept: ['undefined', 'zero'],
     build: (value) => start({ drainTimeoutMs: value as number }),
+  },
+  hookTimeoutMs: {
+    kind: 'timerMs',
+    control: 0,
+    accept: ['undefined', 'zero'],
+    build: (value) => start({ hookTimeoutMs: value as number }),
   },
 });
 

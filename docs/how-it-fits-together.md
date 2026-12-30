@@ -112,16 +112,18 @@ everything the application registered.
 2. New requests get `503` from here on, and in-flight requests drain, up to `drainTimeoutMs` (10
    seconds by default).
 3. The server close starts — new connections are refused at once and the close is already in
-   progress while the next hooks run. On Node and Bun, connections still open 1000 ms after the
-   close started are ended (Node also destroys HTTP/2 sessions and terminates WebSocket clients); if
-   the Node or Bun server has still not closed 1000 ms after that, `stop()` resolves anyway and a
-   warning is reported. Deno waits up to 1000 ms for its server and does not end connections.
+   progress while the next hooks run. An answer still being sent gets what is left of
+   `drainTimeoutMs`. On Node and Bun, connections still open 1000 ms after that are ended (Node also
+   destroys HTTP/2 sessions and terminates WebSocket clients); if the Node or Bun server has still
+   not closed 1000 ms after that, `stop()` resolves anyway and a warning is reported. Deno waits up
+   to 1000 ms for its server and does not end connections.
 4. **`onShutdown`** hooks, last-registered first, while the close is in progress.
 5. **`onClose`** hooks, last-registered first.
 6. `stop()` waits for the server to finish closing.
 
-Every hook runs even when one rejects — a stopping, a shutdown or a close hook that fails does not
-skip the rest; `stop()` rejects with one failure as itself, several failures inside one phase as a
+Each stopping, shutdown or close hook may take up to `hookTimeoutMs` (30 seconds by default); then
+the kernel logs the plugin and the phase and goes on. Every hook runs even when one rejects or runs
+out of time; `stop()` rejects with one failure as itself, several failures inside one phase as a
 single `AggregateError` (`One or more stopping hooks failed.` / `One or more shutdown hooks failed.`
 / `One or more close hooks failed.`), and more than one failed step as an
 `AggregateError('One or more shutdown steps failed.')`.

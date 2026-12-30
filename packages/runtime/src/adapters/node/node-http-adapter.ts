@@ -101,6 +101,10 @@ export interface NodeOutgoing {
    * @since 0.15.0
    */
   shouldKeepAlive?: boolean;
+  /** `close` fires once the response is out or its connection is gone. */
+  once?(event: 'close', listener: () => void): unknown;
+  /** Whether the exchange has already closed. */
+  readonly destroyed?: boolean;
   /**
    * The HTTP/2 stream behind an `Http2ServerResponse`. A failed body resets
    * it with an error code: `destroy()` sends `RST_STREAM(NO_ERROR)`, which an
@@ -254,9 +258,8 @@ export interface NodeServer {
   /** Destroys tracked HTTP/2 sessions after the graceful bound. */
   forceCloseSessions?(): void;
   /**
-   * Starts the drain: GOAWAY to every HTTP/2 session, idle HTTP/1.1
-   * connections closed, in-flight requests left to finish. Present on the
-   * HTTP/2 listeners this adapter builds.
+   * Starts the drain: GOAWAY to every HTTP/2 session, in-flight requests left
+   * to finish. Present on the HTTP/2 listeners this adapter builds.
    * @since 0.14.0
    */
   drain?(): void;
@@ -424,10 +427,7 @@ async function serveHttp2(
         closeSessions();
         return closeServer(callback);
       }) as typeof server.close;
-      (server as unknown as NodeServer).drain = tlsDrain(
-        closeSessions,
-        server as unknown as NodeServer,
-      );
+      (server as unknown as NodeServer).drain = () => closeSessions();
       (server as unknown as NodeServer).forceCloseSessions = () => closeSessions.destroy();
       function ready(): void {
         server.removeListener('error', failed);
@@ -453,24 +453,6 @@ async function serveHttp2(
       resolve(server);
     });
   });
-}
-
-/**
- * The drain for the TLS HTTP/2 listener: GOAWAY to every HTTP/2 session, and
- * idle HTTP/1.1 connections (`allowHTTP1`) closed too, since those never
- * enter `trackHttp2Sessions` and `beginDrain` skips its own fallback when a
- * listener has `drain`.
- *
- * @param closeSessions - Sends GOAWAY to the tracked HTTP/2 sessions
- * @param server - The secure server
- * @returns The listener's `drain`
- * @internal - Not exported from package index
- */
-export function tlsDrain(closeSessions: () => void, server: NodeServer): () => void {
-  return () => {
-    closeSessions();
-    server.closeIdleConnections?.();
-  };
 }
 
 /**
@@ -651,6 +633,8 @@ export class NodeHttpServerHandle {
   readonly #coordinator: NodeUpgradeCoordinator;
   readonly #maxBodyBytes: number | undefined;
   #draining = false;
+  readonly #bufferedResponses = new Set<NodeOutgoing>();
+  #allSent: PromiseWithResolvers<void> | undefined;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
   /**
    * The listener's scheme: `https` only when this adapter terminates TLS. A
@@ -1020,7 +1004,13 @@ export class NodeHttpServerHandle {
     }
     // Trailers only where the request said they reach the client — an HTTP/2
     // stream, whose node-server response is the one with `addTrailers`.
-    if (!snapshot.streaming) return mapSnapshotToWebResponse(snapshot);
+    if (!snapshot.streaming) {
+      const response = mapSnapshotToWebResponse(snapshot);
+      if (frameworkRequest.method !== 'HEAD' && snapshot.body !== null) {
+        this.#trackBufferedResponse(outgoing);
+      }
+      return response;
+    }
     let body = snapshot.body;
     if (
       snapshot.trailers !== undefined &&
@@ -1049,6 +1039,30 @@ export class NodeHttpServerHandle {
     return body === snapshot.body
       ? mapSnapshotToWebResponse(snapshot)
       : mapSnapshotToWebResponse(snapshot, body);
+  }
+
+  /** Counts one buffered response as unsent until its exchange closes. */
+  #trackBufferedResponse(outgoing: NodeOutgoing | undefined): void {
+    if (outgoing?.once === undefined || outgoing.destroyed === true || this.#server === null)
+      return;
+    this.#bufferedResponses.add(outgoing);
+    outgoing.once('close', () => {
+      this.#bufferedResponses.delete(outgoing);
+      if (this.#bufferedResponses.size > 0) return;
+      this.#allSent?.resolve();
+      this.#allSent = undefined;
+    });
+  }
+
+  /**
+   * When every buffered response handed to the native server is out.
+   *
+   * @returns The wait, or `undefined` when none is left to send
+   */
+  responsesSent(): Promise<void> | undefined {
+    if (this.#bufferedResponses.size === 0) return undefined;
+    this.#allSent ??= Promise.withResolvers<void>();
+    return this.#allSent.promise;
   }
 
   /**
@@ -1154,11 +1168,16 @@ export class NodeHttpAdapter implements IHttpAdapter {
     const server = handle.server;
     if (server === null) return;
     handle.beginDrain();
-    if (server.drain !== undefined) server.drain();
-    else server.closeIdleConnections?.();
+    server.drain?.();
+    // Node counts a connection as idle once its response is written, even when
+    // the client has not read it yet, so the responses have to be out first.
+    const sent = handle.responsesSent();
+    if (sent === undefined) server.closeIdleConnections?.();
+    else void sent.then(() => server.closeIdleConnections?.());
   }
 
-  async close(handle: ServerHandle): Promise<void> {
+  /** Closes the listener, giving buffered responses their remaining grace. */
+  async close(handle: ServerHandle, options?: { readonly graceMs?: number }): Promise<void> {
     if (!isNodeHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for NodeHttpAdapter');
     }
@@ -1167,6 +1186,9 @@ export class NodeHttpAdapter implements IHttpAdapter {
     const server = handle.server;
     handle.server = null;
     if (server === null) return;
+    // Before `server.close()`, which ends connections that Node counts as idle.
+    const sent = handle.responsesSent();
+    if (sent !== undefined && options?.graceMs) await settlesWithin(sent, options.graceMs);
 
     let complete!: () => void;
     let fail!: (error: Error) => void;

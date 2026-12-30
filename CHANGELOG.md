@@ -32,6 +32,15 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — kernel** (PR pending) — `ctx.response.status()` and `redirect()` throw a `RangeError`
   at the call for a status that is not a whole number from 200 to 599
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
+- **BREAKING — common, kernel** (PR pending) — A route that declares a 2xx response and has an
+  enforced schema answers 500 when `json()` is sent at a 2xx status it does not declare
+  ([upgrade step](docs/upgrading.md#declare-every-2xx-status-a-route-answers)).
+- **BREAKING — common, kernel** (PR pending) — Each stopping, shutdown and close hook may take up to
+  `hookTimeoutMs`, 30 seconds by default
+  ([upgrade step](docs/upgrading.md#raise-hooktimeoutms-for-slow-shutdown-hooks)).
+- **BREAKING — kernel, testing** (PR pending) — `json()`, `text()` and `html()` keep a
+  `content-type` that the application set before
+  ([upgrade step](docs/upgrading.md#set-the-content-type-you-want-before-json)).
 - **BREAKING — kernel** (PR pending) — A path with a malformed percent-escape passes the request
   hooks and global middleware before its 400, so CORS and security headers are on the answer
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
@@ -812,6 +821,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **common, kernel, runtime** (PR pending) — During `stop()`, an answer that is still being sent
+  gets what is left of `drainTimeoutMs` to finish; before, its connection was closed after 1 second.
 - **di-plugin** (PR pending) — The start check visits a dependency shared by many services once; its
   time no longer doubles with every shared layer.
 - **runtime** (PR pending) — `randomBytes` accepts any length, a custom resolver of

@@ -801,8 +801,10 @@ export interface IHttpAdapter {
    * promise rather than throwing before it is returned.
    *
    * @param handle - The server handle returned by `listen`
+   * @param options - `graceMs`: how long, in milliseconds, answers that are
+   *   still being sent may take to finish. An adapter may ignore it.
    */
-  close(handle: ServerHandle): Promise<void>;
+  close(handle: ServerHandle, options?: { readonly graceMs?: number }): Promise<void>;
   /**
    * Starts the drain: tells clients with persistent connections that this
    * server is going away, while every request already in flight continues.

@@ -123,11 +123,13 @@ const defaultBunServeHost: BunServeHost = (globalThis as { Bun?: BunServeHost })
  * failure through the application's logger.
  *
  * @param body - The response body
+ * @param onEnd - Called when the body ends, fails or is cancelled
  * @returns The wrapping stream
  * @internal - Not exported from package index
  */
 export function abortSilentlyOnSourceError(
   body: ReadableStream<Uint8Array>,
+  onEnd: () => void = () => {},
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   return new ReadableStream<Uint8Array>(
@@ -137,13 +139,17 @@ export function abortSilentlyOnSourceError(
         try {
           next = await reader.read();
         } catch {
+          onEnd();
           controller.error(undefined);
           return;
         }
-        if (next.done) controller.close();
-        else controller.enqueue(next.value);
+        if (next.done) {
+          onEnd();
+          controller.close();
+        } else controller.enqueue(next.value);
       },
       cancel(reason) {
+        onEnd();
         return reader.cancel(reason);
       },
     },
@@ -164,6 +170,8 @@ export class BunHttpServerHandle {
   #handler: ((request: IRequest) => IResponse | Promise<IResponse>) | null = null;
   #server: BunServer | null = null;
   #draining = false;
+  /** Streamed responses whose body has not ended. */
+  #openStreams = 0;
   readonly #upgrades = new UpgradeRouterStore();
   readonly #maxBodyBytes: number | undefined;
   readonly #ceiling: WebSocketCeilingReport;
@@ -224,6 +232,34 @@ export class BunHttpServerHandle {
    */
   setRpcHandler(_handler: RpcFetchHandler): void {
     // No-op — the handler is no longer used (M70a).
+  }
+
+  /** Counts one streamed response as open until its body ends. */
+  #countStream(body: ReadableStream<Uint8Array>, method: string): ReadableStream<Uint8Array> {
+    // The body of a HEAD answer is never read, so its end would not be seen.
+    if (method === 'HEAD') return abortSilentlyOnSourceError(body);
+    let open = true;
+    this.#openStreams++;
+    return abortSilentlyOnSourceError(body, () => {
+      if (open) this.#openStreams--;
+      open = false;
+    });
+  }
+
+  /**
+   * Waits until no buffered response is left to send, for at most `graceMs`.
+   *
+   * Bun counts a request as pending until its answer is out and reports no
+   * event for it, so the count is read every 10 ms.
+   */
+  async drainBufferedResponses(server: BunServer, graceMs: number): Promise<void> {
+    const counted: BunServer & { readonly pendingRequests?: number } = server;
+    const until = performance.now() + graceMs;
+    while ((counted.pendingRequests ?? 0) > this.#openStreams) {
+      const left = until - performance.now();
+      if (left <= 0) return;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(10, left)));
+    }
   }
 
   /** Makes every later response close its connection. */
@@ -342,7 +378,7 @@ export class BunHttpServerHandle {
             server.timeout?.(request, 0);
             response = mapSnapshotToWebResponse(
               snapshot,
-              abortSilentlyOnSourceError(snapshot.body),
+              this.#countStream(snapshot.body, request.method),
             );
           } else {
             response = mapSnapshotToWebResponse(snapshot);
@@ -494,7 +530,8 @@ export class BunHttpAdapter implements IHttpAdapter {
     handle.beginDrain();
   }
 
-  async close(handle: ServerHandle): Promise<void> {
+  /** Closes the listener, giving buffered responses their remaining grace. */
+  async close(handle: ServerHandle, options?: { readonly graceMs?: number }): Promise<void> {
     if (!isBunHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for BunHttpAdapter');
     }
@@ -506,13 +543,13 @@ export class BunHttpAdapter implements IHttpAdapter {
     // forced one, which some Bun releases can leave pending forever (a known
     // Bun issue after a WebSocket close). Past the second bound `close()`
     // resolves anyway and reports a warning, as the Node adapter does.
-    if (
-      await settlesWithin(
-        Promise.resolve().then(() => server.stop()),
-        1_000,
-      )
-    )
-      return;
+    const stopped = Promise.resolve().then(() => server.stop());
+    if (options?.graceMs !== undefined) {
+      // A failing stop is reported by the bounded wait below.
+      stopped.catch(() => {});
+      await handle.drainBufferedResponses(server, options.graceMs);
+    }
+    if (await settlesWithin(stopped, 1_000)) return;
     if (
       await settlesWithin(
         Promise.resolve().then(() => server.stop(true)),

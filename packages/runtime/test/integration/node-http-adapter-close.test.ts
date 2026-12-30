@@ -3,10 +3,12 @@ import { readFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { connect as connectNet } from 'node:net';
 import { connect as connectTls } from 'node:tls';
+import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
 import { describe, expect, it } from 'vitest';
-import { setUpgradeIntent } from '@setu-ts/common';
+import { CAPABILITIES, setUpgradeIntent } from '@setu-ts/common';
 import type { IResponse, ServerHandle, WebSocketEventSink } from '@setu-ts/common';
+import { createApplication } from '@setu-ts/kernel';
 import { createTestContext } from '@setu-ts/testing';
 
 import {
@@ -14,6 +16,9 @@ import {
   NodeHttpAdapter,
 } from '../../src/adapters/node/node-http-adapter.ts';
 import type { NodeServer } from '../../src/adapters/node/node-http-adapter.ts';
+
+import { createRuntimeServices } from '../../src/adapters/shared/runtime-services-factory.ts';
+import { readSlowResponse } from '../fixtures/slow-http-reader.ts';
 
 /** Returns the TCP port from an adapter's real Node listener. */
 function portOf(handle: ServerHandle): number {
@@ -157,7 +162,9 @@ describe('NodeHttpAdapter.close with real sockets', () => {
     await new Promise<void>((resolve) => socket.once('data', () => resolve()));
 
     try {
-      await adapter.close(handle);
+      const startedAt = performance.now();
+      await adapter.close(handle, { graceMs: 3000 });
+      expect(performance.now() - startedAt).toBeLessThan(1000);
       expect(await closesWithin(closed, 250)).toBe(true);
     } finally {
       socket.destroy();
@@ -224,5 +231,133 @@ describe('NodeHttpAdapter.close with real sockets', () => {
       closing = adapter.close({} as ServerHandle);
     }).not.toThrow();
     await expect(closing).rejects.toThrow('Invalid server handle');
+  });
+});
+
+const BODY_SIZE = 16 * 1024 * 1024;
+
+describe.each([{ label: 'HTTP/1.1' }, { label: 'shared port', http2: true as const }])(
+  'buffered responses over $label',
+  ({ http2 }) => {
+    it.each([
+      { graceMs: 3500, pauseMs: 1300, complete: true },
+      { graceMs: 200, pauseMs: 1800, complete: false },
+    ])('uses $graceMs ms of grace for a slow reader', async ({ graceMs, pauseMs, complete }) => {
+      const adapter = new NodeHttpAdapter(
+        undefined,
+        undefined,
+        http2 === undefined ? {} : { http2 },
+      );
+      adapter.setHandler(() =>
+        response('x'.repeat(BODY_SIZE)).header('content-length', String(BODY_SIZE)),
+      );
+      const handle = await adapter.listen(0, '127.0.0.1');
+      try {
+        const read = await readSlowResponse(
+          portOf(handle),
+          () => adapter.close(handle, { graceMs }),
+          pauseMs,
+        );
+        if (complete) {
+          expect(read.bodyBytes).toBe(BODY_SIZE);
+          expect(read.closeMs).toBeGreaterThan(1_000);
+          expect(read.closeMs).toBeLessThan(graceMs);
+        } else {
+          expect(read.bodyBytes).toBeLessThan(BODY_SIZE);
+          expect(read.closeMs).toBeLessThan(pauseMs);
+        }
+      } finally {
+        await adapter.close(handle);
+      }
+    });
+  },
+);
+
+it('finishes stop after an onClose hook ends an open SSE response', async () => {
+  const adapter = new NodeHttpAdapter();
+  let closeStream: (() => void) | undefined;
+  let port = 0;
+  const app = createApplication({
+    plugins: [
+      {
+        name: 'event-stream-server',
+        version: '1.0.0',
+        provides: [CAPABILITIES.RUNTIME, CAPABILITIES.HTTP_ADAPTER],
+        register(ctx) {
+          ctx.services.register(CAPABILITIES.RUNTIME, createRuntimeServices());
+          ctx.services.register(CAPABILITIES.HTTP_ADAPTER, {
+            setHandler: adapter.setHandler.bind(adapter),
+            fetch: adapter.fetch.bind(adapter),
+            beginDrain: adapter.beginDrain.bind(adapter),
+            close: adapter.close.bind(adapter),
+            async listen(requestedPort, host) {
+              const handle = await adapter.listen(requestedPort, host);
+              port = portOf(handle);
+              return handle;
+            },
+          });
+          ctx.lifecycle.onClose(() => closeStream?.());
+        },
+      },
+    ],
+  });
+  app.router.get('/events', (ctx) => {
+    ctx.response.header('content-type', 'text/event-stream');
+    return ctx.response.stream(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: first\n\n'));
+          closeStream = () => controller.close();
+        },
+      }),
+    );
+  });
+  await app.start({ port: 0, hostname: '127.0.0.1', drainTimeoutMs: 3500 });
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/events`);
+    const body = response.text();
+    const startedAt = performance.now();
+    await app.stop();
+    expect(performance.now() - startedAt).toBeLessThan(2000);
+    expect(await body).toBe('data: first\n\n');
+  } finally {
+    await app.stop();
+  }
+});
+
+describe('buffered HTTP/2 responses', () => {
+  it.each([
+    { graceMs: 3500, complete: true },
+    { graceMs: 200, complete: false },
+  ])('uses $graceMs ms of grace for a slow stream reader', async ({ graceMs, complete }) => {
+    const adapter = new NodeHttpAdapter(undefined, undefined, { http2: true });
+    adapter.setHandler(() => response('x'.repeat(BODY_SIZE)));
+    const handle = await adapter.listen(0, '127.0.0.1');
+    const session = connectHttp2(`http://127.0.0.1:${portOf(handle)}`);
+    const stream = session.request({ ':path': '/' });
+    let bytes = 0;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        stream.once('response', () => resolve());
+        stream.once('error', reject);
+      });
+      stream.pause();
+      stream.on('data', (chunk: Buffer) => {
+        bytes += chunk.length;
+      });
+      const closed = new Promise<void>((resolve) => {
+        stream.on('error', () => stream.destroy());
+        stream.once('close', () => resolve());
+      });
+      const stopping = adapter.close(handle, { graceMs });
+      await sleep(1300);
+      stream.resume();
+      await Promise.all([stopping, closed]);
+      if (complete) expect(bytes).toBe(BODY_SIZE);
+      else expect(bytes).toBeLessThan(BODY_SIZE);
+    } finally {
+      session.destroy();
+      await adapter.close(handle);
+    }
   });
 });

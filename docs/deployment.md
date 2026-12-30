@@ -629,24 +629,27 @@ its deadline. An ordinary application 503 has no such guarantee.
    scheduler plugins first wait for the work they are running. Add up every wait your application
    can have:
 
-   | Wait                     | Option                                | Default   |
-   | ------------------------ | ------------------------------------- | --------- |
-   | running jobs             | `QueuePlugin({ drainTimeoutMs })`     | 10,000 ms |
-   | running message handlers | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms  |
-   | running scheduled jobs   | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms  |
-   | open HTTP requests       | `app.start({ drainTimeoutMs })`       | 10,000 ms |
+   | Wait                                  | Option                                | Default   |
+   | ------------------------------------- | ------------------------------------- | --------- |
+   | running jobs                          | `QueuePlugin({ drainTimeoutMs })`     | 10,000 ms |
+   | running message handlers              | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms  |
+   | running scheduled jobs                | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms  |
+   | open HTTP requests                    | `app.start({ drainTimeoutMs })`       | 10,000 ms |
+   | each stopping, shutdown or close hook | `app.start({ hookTimeoutMs })`        | 30,000 ms |
 
    The waits run one after another, and every named instance has its own. The generated manifests
    give 45 s: 5 s before the signal, 30 s for these four, and 10 s for the shutdown and close hooks.
-   On Node, up to 2 s of those 10 s go to a slow log reader, which the generated entry waits for
-   last. With more instances or longer waits, raise `terminationGracePeriodSeconds` or
+   Several hooks reaching their 30 s limits in a row exceed the 40 s after pre-stop. If a queue uses
+   a drain above 30 s, set `hookTimeoutMs` higher than its drain and raise the platform grace period
+   to fit. On Node, up to 2 s of the 10 s budget go to a slow log reader, which the generated entry
+   waits for last. With more instances or longer waits, raise `terminationGracePeriodSeconds` or
    `stop_grace_period`. When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in
    its close hook for a connection it opened; count it under hooks. Other plugins can wait in their
-   hooks too, and those waits add up. For example: a Kafka server that stops answering (about a
-   minute), an OTLP collector that does not answer (up to 10 s for traces and 20 s for metrics;
-   `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an authentication event
-   listener that hangs (twice `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each
-   by default), and a password reset whose account lookup or mail hangs (10 s).
+   hooks too, and those waits add up. For example: a Kafka server that stops answering (cut at the
+   30 s hook limit), an OTLP collector that does not answer (up to 10 s for traces and 20 s for
+   metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an authentication
+   event listener that hangs (twice `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s
+   each by default), and a password reset whose account lookup or mail hangs (10 s).
 
 5. If the process has not exited after `terminationGracePeriodSeconds` (45 in the generated
    manifests; Kubernetes' own default is 30), it is killed.

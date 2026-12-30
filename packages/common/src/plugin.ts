@@ -515,14 +515,10 @@ export interface ILifecycleApi {
    * interval on every rolling deploy.
    *
    * Hooks run LIFO; a hook registered while this phase runs is not run in it.
-   * Hooks are awaited, so a slow hook delays the whole shutdown
-   * and a rejecting one surfaces from `stop()` — but only after the shutdown
-   * has completed, because a hook failure must not be able to prevent the
-   * application stopping. A rejecting hook does not stop the later ones:
-   * every hook runs, and the failures are reported when `stop()` settles, one
-   * failure as itself and several as an `AggregateError`. With no hooks
-   * registered this window has zero width and `stop()` behaves exactly as it
-   * did before.
+   * Each hook has the deadline set by `StartOptions.hookTimeoutMs`. A rejecting
+   * or timed-out hook surfaces from `stop()` after the remaining hooks and
+   * shutdown steps finish. One failure is thrown as itself and several as an
+   * `AggregateError`.
    *
    * Also runs after a failed or cancelled start. Register a hook inside
    * {@linkcode onBootstrap} when it only makes sense once the start got that far.
@@ -588,7 +584,8 @@ export interface StartOptions {
   readonly hostname?: string;
   /**
    * The longest `stop()` waits for in-flight requests to finish before it
-   * closes the server, in milliseconds. A whole number from 0 to
+   * closes the server, in milliseconds. An answer still being sent gets the
+   * time that is left. A whole number from 0 to
    * 2 147 483 647; `0` does not wait. `start()` refuses any other value with a
    * `TypeError` before a plugin registers. Defaults to 10 000.
    *
@@ -601,6 +598,15 @@ export interface StartOptions {
    * @since 0.14.0
    */
   readonly drainTimeoutMs?: number;
+  /**
+   * Time allowed for each stopping, shutdown or close hook, in milliseconds.
+   * A whole number from 0 to 2 147 483 647. Defaults to 30 000. Use 0 to
+   * wait without a limit. A hook that runs out of time is logged with its plugin
+   * and phase, the next hooks still run, and `stop()` rejects.
+   *
+   * @since 0.15.0
+   */
+  readonly hookTimeoutMs?: number;
 }
 
 /** Options for in-process dispatch through the application's request pipeline.

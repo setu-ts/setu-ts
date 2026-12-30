@@ -110,6 +110,7 @@ interface ResolvedStartOptions {
   readonly port?: number;
   readonly hostname?: string;
   readonly drainTimeoutMs: number;
+  readonly hookTimeoutMs: number;
 }
 
 /**
@@ -132,7 +133,16 @@ function resolveStartOptions(options?: StartOptions): ResolvedStartOptions {
   return {
     ...(port === undefined ? {} : { port }),
     ...(hostname === undefined ? {} : { hostname }),
-    drainTimeoutMs: resolveDrainTimeout(options?.drainTimeoutMs),
+    drainTimeoutMs: resolveShutdownTimeout(
+      'drainTimeoutMs',
+      options?.drainTimeoutMs,
+      DEFAULT_DRAIN_TIMEOUT_MS,
+    ),
+    hookTimeoutMs: resolveShutdownTimeout(
+      'hookTimeoutMs',
+      options?.hookTimeoutMs,
+      DEFAULT_HOOK_TIMEOUT_MS,
+    ),
   };
 }
 
@@ -216,28 +226,32 @@ export function collectorOf(app: IApplication): DiagnosticsCollector | undefined
 
 /** Drain bound when `start()` names none. */
 const DEFAULT_DRAIN_TIMEOUT_MS = 10_000;
-/** Largest drain bound a runtime timer can honour. */
-const MAX_DRAIN_TIMEOUT_MS = 2_147_483_647;
+/** Per-hook bound when `start()` names none. */
+const DEFAULT_HOOK_TIMEOUT_MS = 30_000;
+/** Largest shutdown bound a runtime timer can honour. */
+const MAX_SHUTDOWN_TIMEOUT_MS = 2_147_483_647;
 /** Interval between drain polls. */
 const DRAIN_POLL_MS = 50;
 
 /**
- * Validates `StartOptions.drainTimeoutMs`.
+ * Validates a shutdown timeout in `StartOptions`.
  *
+ * @param name - The option name
  * @param value - The supplied option
+ * @param defaultMs - The bound when omitted
  * @returns The bound to use
  * @throws {TypeError} When it is not a whole number from 0 to 2 147 483 647
  */
-function resolveDrainTimeout(value: unknown): number {
-  if (value === undefined) return DEFAULT_DRAIN_TIMEOUT_MS;
+function resolveShutdownTimeout(name: string, value: unknown, defaultMs: number): number {
+  if (value === undefined) return defaultMs;
   if (
     typeof value !== 'number' ||
     !Number.isInteger(value) ||
     value < 0 ||
-    value > MAX_DRAIN_TIMEOUT_MS
+    value > MAX_SHUTDOWN_TIMEOUT_MS
   ) {
     throw new TypeError(
-      `start(): drainTimeoutMs must be a whole number of milliseconds from 0 to ${MAX_DRAIN_TIMEOUT_MS}.`,
+      `start(): ${name} must be a whole number of milliseconds from 0 to ${MAX_SHUTDOWN_TIMEOUT_MS}.`,
     );
   }
   return value;
@@ -498,6 +512,7 @@ class Application implements IKernelApplication {
   #unsubscribeFatal: (() => void) | undefined;
   /** The drain bound `start()` accepted, read by `stop()`. */
   #drainTimeoutMs = DEFAULT_DRAIN_TIMEOUT_MS;
+  #hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS;
   /** Set once startup passed its last cancellation check; a stop then shuts down normally. */
   #startCommitted = false;
   /** Requests whose streamed RPC reply holds the shutdown drain until it ends. */
@@ -766,6 +781,7 @@ class Application implements IKernelApplication {
     // Refused before any plugin runs, so a wrong value is retryable.
     const startOptions = resolveStartOptions(options);
     this.#drainTimeoutMs = startOptions.drainTimeoutMs;
+    this.#hookTimeoutMs = startOptions.hookTimeoutMs;
     // Mark as started up-front so plugins cannot register more plugins during
     // startup, but roll it back if any startup step throws (see the catch
     // below) so a start that failed before any plugin registered can be
@@ -958,11 +974,13 @@ class Application implements IKernelApplication {
     // `environment.validate` to attribute each env-var declaration. `undefined`
     // outside the registration loop (e.g. a `validate` call from a lifecycle
     // hook), which the fallback message covers.
-    const base: Omit<IPluginContext, 'config' | 'logger' | 'metadata' | 'container' | 'runtime'> = {
+    const base: Omit<
+      IPluginContext,
+      'config' | 'logger' | 'metadata' | 'container' | 'runtime' | 'lifecycle'
+    > = {
       services: registry,
       middleware: this.#pipeline,
       router: this.#router,
-      lifecycle: this.#lifecycle,
       health: {
         register(
           name: string,
@@ -1032,9 +1050,8 @@ class Application implements IKernelApplication {
         validate(spec: Readonly<Record<string, EnvVarSpec>>): void {
           // Each specification is checked as it is declared, before it is kept.
           // Attribute the declaration to the plugin currently registering, so a
-          // violation message names the plugin that asked for the variable. One
-          // context object is shared by every plugin, so the declaring plugin is
-          // read from the registration cursor rather than captured per context.
+          // violation message names the plugin that asked for the variable.
+          // The registration cursor is shared by every plugin context.
           const given = checks.required.record('spec', spec);
           // Without a prototype, every name is a plain key.
           const checked: Record<string, EnvVarSpec> = Object.create(null);
@@ -1067,7 +1084,7 @@ class Application implements IKernelApplication {
       container: () => registry.has(CAPABILITIES.DI_CONTAINER),
     };
 
-    const ctx: IPluginContext = new Proxy(base as Record<string, unknown>, {
+    const contextTraps: ProxyHandler<Record<string, unknown>> = {
       get(target, prop: string, receiver) {
         if (prop in lazyGetters) {
           return lazyAvailable[prop]() ? lazyGetters[prop]() : undefined;
@@ -1103,7 +1120,7 @@ class Application implements IKernelApplication {
         }
         return Reflect.getOwnPropertyDescriptor(target, prop);
       },
-    }) as unknown as IPluginContext;
+    };
 
     // 3. Register each plugin in resolved order, then run the onRegister
     //    hooks it just added — these run "during the owning plugin's
@@ -1133,6 +1150,10 @@ class Application implements IKernelApplication {
         this.#continueStart();
         const registerOperation = collector?.beginOperation();
         try {
+          const lifecycle = this.#lifecycle.forPlugin((phase, hook) =>
+            this.#runShutdownHook(plugin.name, phase, hook),
+          );
+          const ctx = new Proxy({ ...base, lifecycle }, contextTraps) as unknown as IPluginContext;
           await this.#raceStart(Promise.resolve(plugin.register(ctx)));
           this.#finishedPlugins.add(plugin);
           // The runtime provider registers first; observe fatal errors from
@@ -1359,7 +1380,7 @@ class Application implements IKernelApplication {
     this.#logSafely('info', 'Server stopping', { inFlight: this.#inFlight });
     let shutdownFailed = false;
     try {
-      await this.#runShutdownSequence();
+      await this.#runShutdownSequence(runtime);
       this.#logSafely('info', 'Server stopped', { durationMs: runtime.hrtime() - startedAt });
     } catch (error) {
       shutdownFailed = true;
@@ -1377,7 +1398,7 @@ class Application implements IKernelApplication {
     }
   }
 
-  async #runShutdownSequence(): Promise<void> {
+  async #runShutdownSequence(runtime: IRuntimeServices): Promise<void> {
     // Runs FIRST, while the application is still serving normally, so a hook
     // can tell the outside world to stop routing here before that becomes
     // true — deregistering from a service registry, for instance.
@@ -1412,7 +1433,7 @@ class Application implements IKernelApplication {
     // successfully-started application always has a runtime registered
     // (start() requires a runtime provider) and stop() short-circuits before
     // this when never started, so the runtime is always available here.
-    const drain = await this.#drainRequests();
+    const { deadline, ...drain } = await this.#drainRequests(runtime);
     this.#logSafely(drain.timedOut ? 'warn' : 'info', 'Shutdown drain finished', drain);
 
     // Start closing immediately, but observe its rejection before running
@@ -1423,7 +1444,8 @@ class Application implements IKernelApplication {
       const handle = this.#serverHandle;
       this.#serverHandle = null;
       try {
-        closePromise = adapter.close(handle).then(
+        const graceMs = Math.max(0, deadline - runtime.hrtime());
+        closePromise = adapter.close(handle, { graceMs }).then(
           () => null,
           (error: unknown) => ({ cause: error }),
         );
@@ -1457,6 +1479,32 @@ class Application implements IKernelApplication {
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) {
       throw new AggregateError(errors, 'One or more shutdown steps failed.');
+    }
+  }
+
+  async #runShutdownHook(
+    plugin: string,
+    phase: 'stopping' | 'shutdown' | 'close',
+    hook: () => void | Promise<void>,
+  ): Promise<void> {
+    const timeoutMs = this.#hookTimeoutMs;
+    if (timeoutMs === 0 || !this.#registry.has(CAPABILITIES.RUNTIME)) {
+      await hook();
+      return;
+    }
+
+    const runtime = this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
+    const deadline = Promise.withResolvers<never>();
+    const timer = runtime.setTimeout(() => {
+      const error = new Error(`Plugin '${plugin}' ${phase} hook timed out after ${timeoutMs} ms.`);
+      deadline.reject(error);
+      this.#logSafely('warn', 'Shutdown hook timed out', { plugin, phase, timeoutMs });
+    }, timeoutMs);
+    try {
+      const result = new Promise<void>((resolve) => resolve(hook()));
+      await Promise.race([result, deadline.promise]);
+    } finally {
+      runtime.clearTimeout(timer);
     }
   }
 
@@ -3518,8 +3566,12 @@ class Application implements IKernelApplication {
     }
   }
 
-  async #drainRequests(): Promise<{ durationMs: number; remaining: number; timedOut: boolean }> {
-    const runtime = this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
+  async #drainRequests(runtime: IRuntimeServices): Promise<{
+    durationMs: number;
+    remaining: number;
+    timedOut: boolean;
+    deadline: number;
+  }> {
     // Monotonic clock: this is a duration budget, so it must not be measured
     // with `now()` (wall clock), which an NTP step can move backwards — cutting
     // the drain short or extending it past the configured bound.
@@ -3541,7 +3593,12 @@ class Application implements IKernelApplication {
       });
     }
     const remaining = this.#inFlight;
-    return { durationMs: runtime.hrtime() - startedAt, remaining, timedOut: remaining > 0 };
+    return {
+      durationMs: runtime.hrtime() - startedAt,
+      remaining,
+      timedOut: remaining > 0,
+      deadline,
+    };
   }
 }
 

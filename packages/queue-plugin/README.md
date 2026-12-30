@@ -585,7 +585,9 @@ processors, together, up to `drainTimeoutMs` (default `10000`; a whole number fr
   generated deployment manifests).
 
 Budget the queue drain with the kernel's own `drainTimeoutMs` and the shutdown hooks: queue, kernel
-and hooks together must fit inside the orchestrator's grace period minus the pre-stop delay.
+and hooks together must fit inside the orchestrator's grace period minus the pre-stop delay. For a
+queue drain above 30 seconds, set `app.start({ hookTimeoutMs })` higher than the queue's
+`drainTimeoutMs`.
 
 ## Queue observations
 

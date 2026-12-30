@@ -623,10 +623,11 @@ export interface RouteSchema {
   readonly headers?: unknown;
   /**
    * Response declarations keyed by status code. Parseable schemas require a
-   * response schema provider. `json()` shapes at the current status, and changing
-   * `status()` afterward to a status with an enforced schema re-checks the
-   * original JSON body against it; any other status leaves the body, and any
-   * failed re-check, as they were.
+   * response schema provider. If the route declares a 2xx status and has an
+   * enforced schema, declare every 2xx status it serves with `json()`.
+   * `json()` shapes at the current status. Changing `status()` afterward
+   * re-checks the original body at an enforced status and rejects a missing
+   * 2xx declaration when required.
    * A failed re-check surfaces when the handler, middleware, or `onResponse`
    * hook returns with the rejected body still in place. A new body replaces it.
    * Branded JSON Schema and metadata-only declarations document the response.

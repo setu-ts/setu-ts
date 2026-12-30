@@ -15,6 +15,8 @@ const checks = optionChecks('kernel');
 type VoidHook = () => void | Promise<void>;
 type RequestHook = (ctx: IRequestContext) => void | Promise<void>;
 type ErrorHook = (error: Error, ctx: IRequestContext) => void | Promise<void>;
+type ShutdownPhase = 'stopping' | 'shutdown' | 'close';
+type ShutdownHookRunner = (phase: ShutdownPhase, hook: VoidHook) => void | Promise<void>;
 
 /**
  * The lifecycle phases the manager itself drains, named exactly as the
@@ -110,6 +112,21 @@ export class LifecycleManager implements ILifecycleApi {
     this.#lateClose = runLateClose;
   }
 
+  /** Binds shutdown hook registration to the plugin's hook runner. */
+  forPlugin(run: ShutdownHookRunner): ILifecycleApi {
+    return {
+      onRegister: this.onRegister.bind(this),
+      onInit: this.onInit.bind(this),
+      onBootstrap: this.onBootstrap.bind(this),
+      onRequest: this.onRequest.bind(this),
+      onResponse: this.onResponse.bind(this),
+      onError: this.onError.bind(this),
+      onStopping: (fn) => this.onStopping(fn, run),
+      onShutdown: (fn) => this.onShutdown(fn, run),
+      onClose: (fn) => this.onClose(fn, run),
+    };
+  }
+
   onRegister(fn: () => void | Promise<void>): void {
     checks.required.func('onRegister', fn);
     if (this.#lateClose !== undefined) return;
@@ -146,25 +163,26 @@ export class LifecycleManager implements ILifecycleApi {
     this.#error.push(fn);
   }
 
-  onStopping(fn: () => void | Promise<void>): void {
+  onStopping(fn: VoidHook, run?: ShutdownHookRunner): void {
     checks.required.func('onStopping', fn);
     if (this.#lateClose !== undefined) return;
-    this.#stopping.push(fn);
+    this.#stopping.push(run === undefined ? fn : () => run('stopping', fn));
   }
 
-  onShutdown(fn: () => void | Promise<void>): void {
+  onShutdown(fn: VoidHook, run?: ShutdownHookRunner): void {
     checks.required.func('onShutdown', fn);
     if (this.#lateClose !== undefined) return;
-    this.#shutdown.push(fn);
+    this.#shutdown.push(run === undefined ? fn : () => run('shutdown', fn));
   }
 
-  onClose(fn: () => void | Promise<void>): void {
+  onClose(fn: VoidHook, run?: ShutdownHookRunner): void {
     checks.required.func('onClose', fn);
+    const hook = run === undefined ? fn : (): void | Promise<void> => run('close', fn);
     if (this.#lateClose !== undefined && this.#closeStarted) {
-      this.#lateClose(fn);
+      this.#lateClose(hook);
       return;
     }
-    this.#close.push(fn);
+    this.#close.push(hook);
   }
 
   /**
@@ -251,10 +269,7 @@ export class LifecycleManager implements ILifecycleApi {
   }
 
   /** Runs every hook in its phase order and reports all failures after the phase drains. */
-  async #runHooks(
-    phase: 'stopping' | 'shutdown' | 'close',
-    hooks: readonly VoidHook[],
-  ): Promise<void> {
+  async #runHooks(phase: ShutdownPhase, hooks: readonly VoidHook[]): Promise<void> {
     const errors: unknown[] = [];
     // Snapshot the hooks so registrations during the phase cannot extend it.
     const order = [...hooks].reverse();

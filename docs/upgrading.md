@@ -90,6 +90,27 @@ that pass a computed status.
 - Catch the error when a global middleware or request hook passes `ctx.request.path` to
   `decodeURIComponent`: paths with a malformed escape reach it now.
 
+### Declare every 2xx status a route answers
+
+**Who:** Apps with routes that declare response schemas.
+
+- Add each 2xx status that the handler sends with `json()` to `schema.response`. A description
+  without a schema is enough, but then the body is sent as it is.
+- Call `status(201)` before `json()`; the body is checked at the status that is set at that moment.
+
+### Set the content type you want before `json()`
+
+**Who:** Apps that set a `content-type` before `json()`, `text()` or `html()`.
+
+- Remove the header, or correct it: it is sent now, where the method's own type replaced it before.
+
+### Raise `hookTimeoutMs` for slow shutdown hooks
+
+**Who:** Apps with a stopping, shutdown or close hook that can take longer than 30 seconds, such as
+a queue with a longer `drainTimeoutMs`.
+
+- Pass `app.start({ hookTimeoutMs })` with a higher number of milliseconds, or `0` for no limit.
+
 ### Set caching headers for errors in `respond`
 
 **Who:** Apps that set `cache-control`, `etag` or another header about the body before an error is

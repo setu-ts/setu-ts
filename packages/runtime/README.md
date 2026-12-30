@@ -195,10 +195,15 @@ waiting for events, keeps it, as does a request whose body never ends — as in 
 bounds an open stream), and HTTP/1.1 on the shared port keeps `node:http`'s own `headersTimeout` (60
 s) and `requestTimeout` (300 s), as on the plain listener.
 
-`close()` is bounded on every listener: it waits up to 1000 ms for the server to close, then ends
-connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket clients); if
-the Node or Bun server has still not closed 1000 ms after that, shutdown resolves anyway and a
-warning is reported. Deno waits up to 1000 ms for its server and does not end connections.
+`close(handle, { graceMs })` stops accepting connections at once and lets answers that are still
+being sent finish, for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`.
+Streams such as SSE do not count. With no such answer, or without `graceMs`, there is no extra wait.
+
+`close()` is bounded on every listener: it then waits up to 1000 ms for the server to close, then
+ends connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket
+clients); if the Node or Bun server has still not closed 1000 ms after that, shutdown resolves
+anyway and a warning is reported. Deno waits up to 1000 ms for its server and does not end
+connections.
 
 An HTTP/2 request on the Node adapter carries `IRequest.responseTrailers: true`, and a streamed
 response's trailers (`IResponse.stream(body, { trailers })`) are written after its last chunk. That
