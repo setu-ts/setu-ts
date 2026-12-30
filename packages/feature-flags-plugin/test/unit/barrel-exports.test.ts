@@ -28,9 +28,10 @@ describe('barrel exports', () => {
     expect(typeof barrel.createFlagGuard).toBe('function');
   });
 
-  it('exports ConfigProvider', () => {
-    expect(barrel.ConfigProvider).toBeDefined();
-    expect(typeof barrel.ConfigProvider).toBe('function');
+  it('exports StaticProvider', () => {
+    expect(barrel.StaticProvider).toBeDefined();
+    expect(typeof barrel.StaticProvider).toBe('function');
+    expect((barrel as Record<string, unknown>).ConfigProvider).toBeUndefined();
   });
 
   it('exports MemoryProvider', () => {

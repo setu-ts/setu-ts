@@ -16,7 +16,7 @@ describe('feature-flags-e2e', () => {
   it('kernel integration — flag evaluation end-to-end', async () => {
     const runtimePlugin = RuntimePlugin();
     const flagPlugin = FeatureFlagsPlugin({
-      provider: 'config',
+      provider: 'static',
       options: {
         flags: {
           'e2e-flag': { enabled: true },
@@ -49,7 +49,7 @@ describe('feature-flags-e2e', () => {
   it('createFlagGuard factory is accessible from barrel', async () => {
     const runtimePlugin = RuntimePlugin();
     const flagPlugin = FeatureFlagsPlugin({
-      provider: 'config',
+      provider: 'static',
       options: {
         flags: { test: { enabled: true } },
       },

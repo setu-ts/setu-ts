@@ -15,7 +15,7 @@ describe('feature-flags-integration', () => {
   it('evaluates flags through the public surface', async () => {
     const runtimePlugin = RuntimePlugin();
     const flagPlugin = FeatureFlagsPlugin({
-      provider: 'config',
+      provider: 'static',
       options: {
         flags: {
           'always-on': { enabled: true },
@@ -59,7 +59,7 @@ describe('feature-flags-integration', () => {
   it('guard short-circuit — real kernel route, flag off returns 302 to fallback, handler NOT run', async () => {
     const runtimePlugin = RuntimePlugin();
     const flagPlugin = FeatureFlagsPlugin({
-      provider: 'config',
+      provider: 'static',
       options: {
         flags: {
           'guarded-flag': { enabled: false },
@@ -95,7 +95,7 @@ describe('feature-flags-integration', () => {
   it('guard short-circuit — real kernel route, flag off, no fallback returns 404', async () => {
     const runtimePlugin = RuntimePlugin();
     const flagPlugin = FeatureFlagsPlugin({
-      provider: 'config',
+      provider: 'static',
       options: {
         flags: {
           'guarded-flag-2': { enabled: false },
@@ -130,7 +130,7 @@ describe('feature-flags-integration', () => {
   it('health indicator resolves and reports "up"', async () => {
     const runtimePlugin = RuntimePlugin();
     const flagPlugin = FeatureFlagsPlugin({
-      provider: 'config',
+      provider: 'static',
       options: {
         flags: { test: { enabled: true } },
       },
@@ -148,7 +148,7 @@ describe('feature-flags-integration', () => {
       expect(flagIndicator).toBeDefined();
       const result = await flagIndicator!.check();
       expect(result.status).toBe('up');
-      expect(result.data?.provider as string | undefined).toBe('config');
+      expect(result.data?.provider as string | undefined).toBe('static');
     } finally {
       await app.stop();
     }
@@ -161,7 +161,7 @@ describe('feature-flags-integration', () => {
       provider: 'custom',
       options: {
         instance: {
-          type: 'config',
+          type: 'custom',
           isEnabled: () => false,
           start: (): Promise<void> => Promise.resolve(),
           stop: (): Promise<void> => {

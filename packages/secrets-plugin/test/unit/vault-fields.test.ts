@@ -345,11 +345,15 @@ describe('Vault set keeps the other fields', () => {
 
 describe('Vault set refuses a read it cannot write back', () => {
   it.each([
-    ['a number too large to keep exactly', '{"value":"old","id":12345678901234567890}', 1],
-    ['a large number inside another field', '{"value":"old","ids":[{"id":-9007199254740993}]}', 1],
-    ['fields that are not an object', '["old"]', 1],
-    ['no version', '{"value":"old"}', undefined],
-    ['a version that is not a whole number', '{"value":"old"}', 1.5],
+    ['a number too large to keep exactly', '{"value":"kept-text","id":12345678901234567890}', 1],
+    [
+      'a large number inside another field',
+      '{"value":"kept-text","ids":[{"id":-9007199254740993}]}',
+      1,
+    ],
+    ['fields that are not an object', '["kept-text"]', 1],
+    ['no version', '{"value":"kept-text"}', undefined],
+    ['a version that is not a whole number', '{"value":"kept-text"}', 1.5],
   ])('refuses %s and writes nothing', async (_label, data, version) => {
     const calls: Call[] = [];
     const provider = providerWith(
@@ -365,7 +369,7 @@ describe('Vault set refuses a read it cannot write back', () => {
     const error = await provider.set('db/main', 'new').catch((error: unknown) => error);
     expect(error).not.toBeInstanceOf(SecretProviderUnavailableError);
     expect((error as Error).message).toContain('Vault secret db/main was not written');
-    expect((error as Error).message).not.toContain('old');
+    expect((error as Error).message).not.toContain('kept-text');
     expect(posts(calls)).toHaveLength(0);
   });
 

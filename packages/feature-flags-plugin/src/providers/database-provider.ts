@@ -14,7 +14,7 @@ import type {
 import { observeCallback } from '@setu-ts/common';
 import { evaluateFlag, ownFlag } from '../evaluation/flag-evaluator.ts';
 import { readFlagMap } from '../evaluation/flag-rows.ts';
-import { checks } from '../option-values.ts';
+import { checks, PROVIDER_OPTION_KEYS, refuseUnknownKeys } from '../option-values.ts';
 
 interface PollTimer {
   readonly handle: unknown;
@@ -28,10 +28,12 @@ interface PollTimer {
  * logs via the injected logger, and exposes unhealthy `status()`.
  *
  * A loaded flag map is read once per load. A definition that is not of its
- * documented form is off for everyone and logged once per flag and load,
- * naming the flag and the member. An answer that is not a plain object is a
- * failed load: the first one stops `start()`, a later one keeps the last
- * good snapshot.
+ * documented form is off for everyone and logged once per distinct problem
+ * text per flag, naming the flag and the member: the provider remembers the
+ * last problem text per flag, logs again only when the text changes or the
+ * flag was fine in between, and forgets flags that are no longer in the
+ * answer. An answer that is not a plain object is a failed load: the first
+ * one stops `start()`, a later one keeps the last good snapshot.
  *
  * @example
  * ```typescript
@@ -55,12 +57,16 @@ export class DatabaseProvider implements FlagProvider {
   private _snapshot: Readonly<Record<string, FlagDefinition>> = {};
   private _lastError: string | undefined;
   private _timer: PollTimer | undefined;
+  /** Last problem text logged per flag, so a repeated problem is logged once. */
+  private _lastProblems: Map<string, string> = new Map();
 
   /**
    * @param options - The store and the refresh interval; the interval is a
    *   whole number of milliseconds from 1 to 2147483647
    * @param runtime - The runtime's timer services
    * @param logger - Receives each malformed definition and each failed poll
+   * @throws {TypeError} When the options carry a key other than `store` and
+   *   `refreshIntervalMs`
    * @throws {RangeError} When `refreshIntervalMs` is not a whole number from 1 to 2147483647
    */
   constructor(
@@ -69,6 +75,7 @@ export class DatabaseProvider implements FlagProvider {
     logger?: ILogger,
   ) {
     checks.required.object('options', options);
+    refuseUnknownKeys('options', options, PROVIDER_OPTION_KEYS.database);
     this._store = options.store;
     this._runtime = runtime;
     this._logger = logger;
@@ -130,17 +137,26 @@ export class DatabaseProvider implements FlagProvider {
   /**
    * Reads one answer of the store. The answer that is not a plain object is a
    * failed load; each malformed definition it holds is left out and logged
-   * once, naming the flag and the member.
+   * once per distinct problem text per flag, naming the flag and the member.
+   * Replacing the remembered problems with this load's forgets flags that
+   * were fine or are no longer in the answer.
    */
   private async load(): Promise<Readonly<Record<string, FlagDefinition>>> {
     const answer: unknown = await this._store.loadFlags();
-    return readFlagMap('store.loadFlags()', answer, (problem) => {
+    const problems = new Map<string, string>();
+    const flags = readFlagMap('store.loadFlags()', answer, (flag, problem) => {
+      problems.set(flag, problem);
+    });
+    for (const [flag, problem] of problems) {
+      if (this._lastProblems.get(flag) === problem) continue;
       // A failing logger must not keep the checked definitions from being used.
       observeCallback(
         () => this._logger?.warn(problem),
         () => undefined,
       );
-    });
+    }
+    this._lastProblems = problems;
+    return flags;
   }
 
   /**

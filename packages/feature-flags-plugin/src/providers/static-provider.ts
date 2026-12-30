@@ -1,5 +1,5 @@
 /**
- * ConfigProvider — immutable inline flag definitions.
+ * StaticProvider — immutable inline flag definitions.
  *
  * @module
  */
@@ -10,22 +10,22 @@ import { evaluateFlag, ownFlag } from '../evaluation/flag-evaluator.ts';
 import { readFlagMap } from '../evaluation/flag-rows.ts';
 
 /**
- * Immutable config-backed flag provider.
+ * Immutable static flag provider.
  *
  * Flags are set at construction time and never change. Useful for simple,
  * static flag sets defined in application configuration.
  *
  * @example
  * ```typescript
- * const provider = new ConfigProvider({
+ * const provider = new StaticProvider({
  *   'beta-features': { enabled: true, users: ['user1'], percentage: 0 },
  *   'new-dashboard': { enabled: true },
  * });
  * ```
  * @since 0.1.0
  */
-export class ConfigProvider implements FlagProvider {
-  readonly type = 'config' as const;
+export class StaticProvider implements FlagProvider {
+  readonly type = 'static' as const;
 
   private readonly _flags: Readonly<Record<string, FlagDefinition>>;
 

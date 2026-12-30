@@ -335,4 +335,98 @@ describe('DatabaseProvider', () => {
       expect(clearedHandle).toBe(capturedHandle);
     });
   });
+
+  describe('malformed definitions from the store', () => {
+    function recordingLogger(): { logger: ILogger; warnings: string[] } {
+      const warnings: string[] = [];
+      const logger: ILogger = {
+        level: 'debug',
+        fatal: (): void => {},
+        error: (): void => {},
+        warn: (msg: string): void => {
+          warnings.push(msg);
+        },
+        info: (): void => {},
+        debug: (): void => {},
+        trace: (): void => {},
+        child: (): ILogger => logger,
+      };
+      return { logger, warnings };
+    }
+
+    it('keeps other flags of a load when a definition has an unknown key or an empty list', async () => {
+      const { logger, warnings } = recordingLogger();
+      const store: IFlagStore = {
+        loadFlags: (): Promise<Readonly<Record<string, FlagDefinition>>> =>
+          Promise.resolve({
+            badKey: { enabled: true, extra: 1 },
+            badList: { enabled: true, users: [] },
+            good: { enabled: true },
+          } as never),
+      };
+      const provider = new DatabaseProvider({ store }, new FakeRuntimeServices(), logger);
+      await provider.start();
+      expect(provider.isEnabled('badKey')).toBe(false);
+      expect(provider.isEnabled('badList')).toBe(false);
+      expect(provider.isEnabled('good')).toBe(true);
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toContain(`'store.loadFlags()["badKey"]' has unknown key 'extra'`);
+      expect(warnings[1]).toContain(
+        `'store.loadFlags()["badList"].users' must name at least one id; leave the list out or name somebody.`,
+      );
+      await provider.stop();
+    });
+
+    it('logs a repeated problem once, again when it changes or the flag was fine in between', async () => {
+      const { logger, warnings } = recordingLogger();
+      const answers: ReadonlyArray<Record<string, FlagDefinition>> = [
+        { bad: { enabled: 'yes' }, good: { enabled: true } },
+        { bad: { enabled: 'yes' }, good: { enabled: true } },
+        { bad: { enabled: true, users: null }, good: { enabled: true } },
+        { bad: { enabled: true }, good: { enabled: true } },
+        { bad: { enabled: 'yes' }, good: { enabled: true } },
+        { good: { enabled: true } },
+        { bad: { enabled: 'yes' }, good: { enabled: true } },
+      ] as never;
+      let call = 0;
+      const store: IFlagStore = {
+        loadFlags: (): Promise<Readonly<Record<string, FlagDefinition>>> =>
+          Promise.resolve(answers[Math.min(call++, answers.length - 1)]!),
+      };
+      const runtime = new FakeRuntimeServices();
+      const provider = new DatabaseProvider({ store }, runtime, logger);
+      await provider.start();
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(`'store.loadFlags()["bad"].enabled'`);
+      await runtime.capturedCallback!();
+      expect(warnings).toHaveLength(1);
+      await runtime.capturedCallback!();
+      expect(warnings).toHaveLength(2);
+      expect(warnings[1]).toContain(`'store.loadFlags()["bad"].users'`);
+      await runtime.capturedCallback!();
+      expect(warnings).toHaveLength(2);
+      await runtime.capturedCallback!();
+      expect(warnings).toHaveLength(3);
+      await runtime.capturedCallback!();
+      expect(warnings).toHaveLength(3);
+      await runtime.capturedCallback!();
+      expect(warnings).toHaveLength(4);
+      await provider.stop();
+    });
+
+    it('refuses unknown option keys at construction, and treats an undefined-valued one as absent', () => {
+      const store: IFlagStore = { loadFlags: () => Promise.resolve({}) };
+      expect(
+        () => new DatabaseProvider({ store, bogus: 1 } as never, new FakeRuntimeServices()),
+      ).toThrow(TypeError);
+      expect(
+        () => new DatabaseProvider({ store, bogus: 1 } as never, new FakeRuntimeServices()),
+      ).toThrow(
+        `'options' has unknown key 'bogus'; allowed keys are 'store', 'refreshIntervalMs'.`,
+      );
+      expect(
+        () => new DatabaseProvider({ store, bogus: undefined } as never, new FakeRuntimeServices()),
+      ).not.toThrow();
+    });
+  });
 });

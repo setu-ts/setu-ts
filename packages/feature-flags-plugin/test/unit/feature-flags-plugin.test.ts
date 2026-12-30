@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createProvider, FeatureFlagsPlugin } from '../../src/plugin/feature-flags-plugin.ts';
-import { ConfigProvider } from '../../src/providers/config-provider.ts';
+import { StaticProvider } from '../../src/providers/static-provider.ts';
 import { MemoryProvider } from '../../src/providers/memory-provider.ts';
 import { DatabaseProvider } from '../../src/providers/database-provider.ts';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
@@ -18,17 +18,17 @@ import type { IFeatureFlags } from '@setu-ts/common';
 
 describe('FeatureFlagsPlugin', () => {
   it('has correct name, provides, priority, optionalDependencies', () => {
-    const plugin = FeatureFlagsPlugin({ provider: 'config', options: { flags: {} } });
+    const plugin = FeatureFlagsPlugin({ provider: 'static', options: { flags: {} } });
     expect(plugin.name).toBe('feature-flags-plugin');
     expect(plugin.provides).toContain(CAPABILITIES.FEATURE_FLAGS);
     expect(plugin.priority).toBe(PLUGIN_PRIORITY.NORMAL);
     expect(plugin.optionalDependencies).toContain(CAPABILITIES.LOGGER);
   });
 
-  it('createProvider returns ConfigProvider for "config" arm', () => {
+  it('createProvider returns StaticProvider for "static" arm', () => {
     const ctx = createFakeContext();
-    const provider = createProvider({ provider: 'config', options: { flags: {} } }, ctx.ctx);
-    expect(provider).toBeInstanceOf(ConfigProvider);
+    const provider = createProvider({ provider: 'static', options: { flags: {} } }, ctx.ctx);
+    expect(provider).toBeInstanceOf(StaticProvider);
   });
 
   it('createProvider returns MemoryProvider for "memory" arm', () => {
@@ -61,6 +61,17 @@ describe('FeatureFlagsPlugin', () => {
       ctx.ctx,
     );
     expect(provider).toBe(customInstance);
+  });
+
+  it("refuses the provider 'config' as now 'static'", () => {
+    const ctx = createFakeContext();
+    const legacy = Object.freeze({ provider: 'config', options: { flags: {} } });
+    expect(() => createProvider(legacy as unknown as FeatureFlagsPluginOptions, ctx.ctx)).toThrow(
+      TypeError,
+    );
+    expect(() => createProvider(legacy as unknown as FeatureFlagsPluginOptions, ctx.ctx)).toThrow(
+      "provider 'config' is now 'static'",
+    );
   });
 
   it('createProvider throws on unknown arm', () => {
@@ -99,14 +110,14 @@ describe('FeatureFlagsPlugin', () => {
 
   it('health indicator returns "up" for a provider with no status()', async () => {
     const ctx = createFakeContext();
-    const plugin = FeatureFlagsPlugin({ provider: 'config', options: { flags: {} } });
+    const plugin = FeatureFlagsPlugin({ provider: 'static', options: { flags: {} } });
     await plugin.register(ctx.ctx);
 
     const indicator = ctx.healthIndicators.get('feature-flags');
     expect(indicator).toBeDefined();
     const result = await indicator!();
     expect(result.status).toBe('up');
-    expect(result.data).toEqual({ provider: 'config' });
+    expect(result.data).toEqual({ provider: 'static' });
   });
 
   it('health indicator returns "up" for a healthy provider', async () => {

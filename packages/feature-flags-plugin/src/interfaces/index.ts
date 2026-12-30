@@ -30,15 +30,17 @@ export interface FlagDefinition {
   /**
    * Optional user allowlist. When the flag is enabled and the tenant
    * restriction passes, a listed user is on ahead of any percentage
-   * rollout. A list of strings.
+   * rollout. A list of strings naming at least one user; an empty list is
+   * refused.
    */
   readonly users?: readonly string[];
   /**
-   * Optional tenant restriction. When present and non-empty, the flag is
-   * `false` for any context whose `tenantId` is not in this list — including a
-   * context with no tenant — and this restriction is evaluated ahead of every
-   * other rule (it is not an allowlist: it cannot be overridden by `users`).
-   * When absent, evaluation is unchanged. A list of strings.
+   * Optional tenant restriction. When present, the flag is `false` for any
+   * context whose `tenantId` is not in this list — including a context with
+   * no tenant — and this restriction is evaluated ahead of every other rule
+   * (it is not an allowlist: it cannot be overridden by `users`). When
+   * absent, evaluation is unchanged. A list of strings naming at least one
+   * tenant; an empty list is refused.
    *
    * @since 0.2.0
    */
@@ -55,7 +57,7 @@ export interface FlagDefinition {
  * can report its own identity honestly rather than masquerading as one of the
  * three built-ins — otherwise the health indicator would name the wrong provider.
  */
-export type FlagProviderType = 'config' | 'memory' | 'database' | 'launchdarkly' | 'custom';
+export type FlagProviderType = 'static' | 'memory' | 'database' | 'launchdarkly' | 'custom';
 
 /** Status reported by a flag provider. */
 export interface FlagProviderStatus {
@@ -122,10 +124,10 @@ export interface IFlagStore {
 
 // ── Plugin options ─────────────────────────────────────────────────────────
 
-/** Options for the `'config'` provider arm. */
-export interface ConfigProviderOptions {
+/** Options for the `'static'` provider arm. */
+export interface StaticProviderOptions {
   /** Provider type discriminant. */
-  provider: 'config';
+  provider: 'static';
   /** Static flag map. */
   options: { readonly flags: Readonly<Record<string, FlagDefinition>> };
 }
@@ -224,7 +226,7 @@ export interface CustomProviderOptions {
  * @since 0.1.0
  */
 export type FeatureFlagsPluginOptions =
-  | ConfigProviderOptions
+  | StaticProviderOptions
   | MemoryProviderOptions
   | DatabaseProviderOptions
   | LaunchDarklyProviderOptions

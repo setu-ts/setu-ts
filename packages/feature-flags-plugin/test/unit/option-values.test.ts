@@ -14,7 +14,7 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 import { ODD_VALUE_MARKER, refusedValues } from '../../../common/test/fixtures/odd-values.ts';
 import { createFlagGuard, FeatureFlagsPlugin } from '../../src/index.ts';
 import type {
-  ConfigProviderOptions,
+  StaticProviderOptions,
   CustomProviderOptions,
   DatabaseProviderOptions,
   FeatureFlagsPluginOptions,
@@ -25,7 +25,7 @@ import type {
   LaunchDarklyProviderOptions,
   MemoryProviderOptions,
 } from '../../src/index.ts';
-import { ConfigProvider } from '../../src/providers/config-provider.ts';
+import { StaticProvider } from '../../src/providers/static-provider.ts';
 import { DatabaseProvider } from '../../src/providers/database-provider.ts';
 import { LaunchDarklyProvider } from '../../src/providers/launchdarkly-provider.ts';
 import { MemoryProvider } from '../../src/providers/memory-provider.ts';
@@ -105,7 +105,7 @@ const sdk = { init: () => client };
 
 /** Complete, valid plugin options per provider. */
 const BASE = {
-  config: { flags: {} },
+  static: { flags: {} },
   memory: {},
   database: { store },
   launchdarkly: { client },
@@ -147,10 +147,10 @@ describe('FeatureFlagsPlugin', () => {
   });
 });
 
-cases<ConfigProviderOptions>(
-  'ConfigProviderOptions',
-  { provider: provider('config'), options: { ...required, controls: [{ flags: {} }] } },
-  outer('config'),
+cases<StaticProviderOptions>(
+  'StaticProviderOptions',
+  { provider: provider('static'), options: { ...required, controls: [{ flags: {} }] } },
+  outer('static'),
 );
 cases<MemoryProviderOptions>(
   'MemoryProviderOptions',
@@ -186,9 +186,9 @@ cases<LaunchDarklyProviderOptions>(
 );
 
 const flags: Case = { kind: 'object', controls: [{}, { beta: { enabled: true } }] };
-cases<ConfigProviderOptions['options']>('Config options', { flags }, (option, value) => [
-  nested('config')(option, value),
-  () => new ConfigProvider(value as never),
+cases<StaticProviderOptions['options']>('Static options', { flags }, (option, value) => [
+  nested('static')(option, value),
+  () => new StaticProvider(value as never),
 ]);
 cases<NonNullable<MemoryProviderOptions['options']>>(
   'Memory options',
@@ -281,9 +281,11 @@ it('FlagGuardOptions refuses a value that is no object', () => {
 
 const ids: Case = {
   kind: 'textList',
-  // A blank or padded id is still text; it matches nobody.
+  // A blank or padded id is still text; it matches nobody. An empty list is
+  // refused: leave the list out or name somebody.
   accept: ['undefined', ...listsOfText()],
-  controls: [[], ['acme'], ['', ' padded '], undefined],
+  controls: [['acme'], ['', ' padded '], undefined],
+  refused: [[]],
 };
 cases<FlagDefinition>(
   'FlagDefinition',
@@ -300,12 +302,44 @@ cases<FlagDefinition>(
   (option, value) => {
     const beta = { enabled: true, [option]: value } as never;
     return [
-      () => new ConfigProvider({ beta }),
+      () => new StaticProvider({ beta }),
       () => new MemoryProvider({ beta }),
       () => new MemoryProvider().setFlag('beta', beta),
     ];
   },
 );
+
+it('refuses a definition with an unknown key through every code entry point', () => {
+  const beta = { enabled: true, rollout: 50 } as never;
+  for (const run of [
+    () => new StaticProvider({ beta }),
+    () => new MemoryProvider({ beta }),
+    () => new MemoryProvider().setFlag('beta', beta),
+  ]) {
+    expect(run).toThrow(TypeError);
+    expect(run).toThrow(
+      `has unknown key 'rollout'; allowed keys are 'enabled', 'percentage', 'users', 'tenants'.`,
+    );
+  }
+  // An unknown key whose value is undefined counts as absent.
+  const absent = { enabled: true, rollout: undefined } as never;
+  expect(new StaticProvider({ beta: absent }).isEnabled('beta')).toBe(true);
+  expect(new MemoryProvider().setFlag('beta', absent)).toBeUndefined();
+});
+
+it('refuses an empty users or tenants list through every code entry point', () => {
+  for (const list of ['users', 'tenants'] as const) {
+    const beta = { enabled: true, [list]: [] } as never;
+    for (const run of [
+      () => new StaticProvider({ beta }),
+      () => new MemoryProvider({ beta }),
+      () => new MemoryProvider().setFlag('beta', beta),
+    ]) {
+      expect(run).toThrow(TypeError);
+      expect(run).toThrow('must name at least one id; leave the list out or name somebody.');
+    }
+  }
+});
 
 it('uses the checked definitions of a store when the logger fails', async () => {
   const warn = vi.fn(() => {
@@ -356,7 +390,7 @@ describe('stored definitions', () => {
     const late = Promise.resolve('user-2');
     expect(
       () =>
-        new ConfigProvider({
+        new StaticProvider({
           flag: { enabled: true, users: ['user-1', late] },
         } as never),
     ).toThrow(
@@ -365,7 +399,7 @@ describe('stored definitions', () => {
     );
   });
 
-  it('leave a malformed row off for everyone, with one warning per row and load', async () => {
+  it('leave a malformed row off for everyone, logging each problem once per distinct text', async () => {
     const logger = recordingLogger();
     const runtime = new FakeRuntimeServices();
     const rows = {
@@ -382,8 +416,9 @@ describe('stored definitions', () => {
     ]);
     const on = (flag: string): boolean => database.isEnabled(flag, { userId: 'user-1' });
     expect([on('bad'), on('worse'), on('good')]).toEqual([false, false, true]);
+    // The same problems again are not logged again.
     await runtime.capturedCallback!();
-    expect(logger.warn).toHaveBeenCalledTimes(4);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
     await database.stop();
   });
 
@@ -410,7 +445,7 @@ describe('stored definitions', () => {
   });
 
   it('keep the documented order for a well-formed row', () => {
-    const config = new ConfigProvider({
+    const config = new StaticProvider({
       restricted: { enabled: true, users: ['user-1'], tenants: ['acme'] },
       allowed: { enabled: true, percentage: 0, users: ['user-1'] },
       off: { enabled: false, users: ['user-1'] },
@@ -440,12 +475,103 @@ describe('stored definitions', () => {
         new FakeRuntimeServices(),
       );
       await database.start();
-      for (const source of [new ConfigProvider(rows), new MemoryProvider(rows), database]) {
+      for (const source of [new StaticProvider(rows), new MemoryProvider(rows), database]) {
         for (const name of names) expect(source.isEnabled(name), name).toBe(expected);
       }
       await database.stop();
     }
   });
+});
+
+describe('unknown option keys per provider', () => {
+  const rows: ReadonlyArray<{
+    readonly name: string;
+    readonly allowed: readonly string[];
+    readonly run: (value: unknown) => unknown;
+  }> = [
+    {
+      name: 'static options',
+      allowed: ['flags'],
+      run: (value) => register({ provider: 'static', options: { flags: {}, bogus: value } }),
+    },
+    {
+      name: 'static top level',
+      allowed: ['provider', 'options'],
+      run: (value) => register({ provider: 'static', options: { flags: {} }, bogus: value }),
+    },
+    {
+      name: 'memory options',
+      allowed: ['flags'],
+      run: (value) => register({ provider: 'memory', options: { flags: {}, bogus: value } }),
+    },
+    {
+      name: 'memory top level',
+      allowed: ['provider', 'options'],
+      run: (value) => register({ provider: 'memory', options: {}, bogus: value }),
+    },
+    {
+      name: 'database options through the plugin',
+      allowed: ['store', 'refreshIntervalMs'],
+      run: (value) => register({ provider: 'database', options: { store, bogus: value } }),
+    },
+    {
+      name: 'database options through the class',
+      allowed: ['store', 'refreshIntervalMs'],
+      run: (value) =>
+        new DatabaseProvider({ store, bogus: value } as never, new FakeRuntimeServices()),
+    },
+    {
+      name: 'database top level',
+      allowed: ['provider', 'options'],
+      run: (value) => register({ provider: 'database', options: { store }, bogus: value }),
+    },
+    {
+      name: 'launchdarkly options through the plugin',
+      allowed: ['sdkKey', 'client', 'module', 'fallbackValue', 'initTimeoutSeconds', 'ldOptions'],
+      run: (value) => register({ provider: 'launchdarkly', options: { client, bogus: value } }),
+    },
+    {
+      name: 'launchdarkly options through the class',
+      allowed: ['sdkKey', 'client', 'module', 'fallbackValue', 'initTimeoutSeconds', 'ldOptions'],
+      run: (value) => new LaunchDarklyProvider({ client, bogus: value } as never),
+    },
+    {
+      name: 'launchdarkly top level',
+      allowed: ['provider', 'options', 'maxCachedContexts'],
+      run: (value) => register({ provider: 'launchdarkly', options: { client }, bogus: value }),
+    },
+    {
+      name: 'custom options',
+      allowed: ['instance'],
+      run: (value) => register({ provider: 'custom', options: { instance, bogus: value } }),
+    },
+    {
+      name: 'custom top level',
+      allowed: ['provider', 'options'],
+      run: (value) => register({ provider: 'custom', options: { instance }, bogus: value }),
+    },
+  ];
+
+  for (const row of rows) {
+    it(`refuses an unknown key in ${row.name}, naming the key and the allowed ones`, async () => {
+      const error: unknown = await Promise.resolve()
+        .then(() => row.run(1))
+        .then(
+          () => undefined,
+          (reason: unknown) => reason,
+        );
+      expect(error).toBeInstanceOf(TypeError);
+      expect((error as Error).message).toBe(
+        `feature-flags-plugin: '${row.name.endsWith('top level') ? 'plugin options' : 'options'}' ` +
+          `has unknown key 'bogus'; ` +
+          `allowed keys are ${row.allowed.map((name) => `'${name}'`).join(', ')}.`,
+      );
+    });
+
+    it(`treats an unknown key whose value is undefined as absent in ${row.name}`, async () => {
+      await Promise.resolve().then(() => row.run(undefined));
+    });
+  }
 });
 
 describe('provider answers', () => {

@@ -8,12 +8,12 @@ import type { IPlugin, IPluginContext } from '@setu-ts/common';
 import { CAPABILITIES, describeValueKind, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { HealthCheckResult, HealthIndicatorFn } from '@setu-ts/common';
 import type { FeatureFlagsPluginOptions, FlagProvider } from '../interfaces/index.ts';
-import { ConfigProvider } from '../providers/config-provider.ts';
+import { StaticProvider } from '../providers/static-provider.ts';
 import { MemoryProvider } from '../providers/memory-provider.ts';
 import { DatabaseProvider } from '../providers/database-provider.ts';
 import { LaunchDarklyProvider } from '../providers/launchdarkly-provider.ts';
 import { FeatureFlagService } from '../services/feature-flags-service.ts';
-import { checks } from '../option-values.ts';
+import { checks, PROVIDER_OPTION_KEYS, refuseUnknownKeys } from '../option-values.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
@@ -29,19 +29,36 @@ const PLUGIN_NAME = 'feature-flags-plugin';
  * @param options - Plugin options (discriminated union).
  * @param ctx - Plugin context (for `runtime` / `logger`).
  * @returns A configured `FlagProvider`.
+ * @throws {TypeError} When `provider` is `'config'`, or an options object
+ *   carries a key other than its provider's own
  * @throws If the provider discriminant is unrecognized.
  */
 export function createProvider(
   options: FeatureFlagsPluginOptions,
   ctx: IPluginContext,
 ): FlagProvider {
+  const provider: unknown = options.provider;
+  if (provider === 'config') {
+    throw new TypeError("feature-flags-plugin: provider 'config' is now 'static'.");
+  }
+  if (Object.hasOwn(PROVIDER_OPTION_KEYS, options.provider)) {
+    refuseUnknownKeys('plugin options', options, [
+      'provider',
+      'options',
+      ...(provider === 'launchdarkly' ? ['maxCachedContexts'] : []),
+    ]);
+    const nested = checks.object('options', options.options);
+    if (nested !== undefined) {
+      refuseUnknownKeys('options', nested, PROVIDER_OPTION_KEYS[options.provider]);
+    }
+  }
   switch (options.provider) {
-    case 'config': {
-      return new ConfigProvider(checks.required.object('options', options.options).flags);
+    case 'static': {
+      return new StaticProvider(checks.required.object('options', options.options).flags);
     }
 
     case 'memory': {
-      return new MemoryProvider(checks.object('options', options.options)?.flags);
+      return new MemoryProvider(options.options?.flags);
     }
 
     case 'database': {
@@ -61,7 +78,7 @@ export function createProvider(
 
     default:
       throw new Error(
-        "Unrecognized feature flags provider: 'provider' must be one of 'config', 'memory', " +
+        "Unrecognized feature flags provider: 'provider' must be one of 'static', 'memory', " +
           `'database', 'launchdarkly', 'custom'; received ` +
           `${describeValueKind((options as { readonly provider: unknown }).provider)}.`,
       );
@@ -80,7 +97,7 @@ export function createProvider(
  * import { FeatureFlagsPlugin } from '@setu-ts/feature-flags-plugin';
  *
  * app.register(FeatureFlagsPlugin({
- *   provider: 'config',
+ *   provider: 'static',
  *   options: {
  *     flags: {
  *       'beta': { enabled: true },

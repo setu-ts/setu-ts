@@ -13,7 +13,7 @@ describe('FeatureFlagService', () => {
     let capturedFlag = '';
     let capturedContext: object | undefined;
     const fakeProvider: FlagProvider = {
-      type: 'config',
+      type: 'custom',
       isEnabled: (flag: string, context?: object): boolean => {
         capturedFlag = flag;
         capturedContext = context;
@@ -37,7 +37,7 @@ describe('FeatureFlagService', () => {
   it('await service.start() calls provider.start()', async () => {
     let started = false;
     const fakeProvider: FlagProvider = {
-      type: 'config',
+      type: 'custom',
       isEnabled: () => false,
       start: (): Promise<void> => {
         started = true;
@@ -54,7 +54,7 @@ describe('FeatureFlagService', () => {
   it('await service.stop() calls provider.stop()', async () => {
     let stopped = false;
     const fakeProvider: FlagProvider = {
-      type: 'config',
+      type: 'custom',
       isEnabled: () => false,
       start: (): Promise<void> => Promise.resolve(),
       stop: (): Promise<void> => {
@@ -70,7 +70,7 @@ describe('FeatureFlagService', () => {
 
   it('status() forwards the provider status when present', () => {
     const fakeProvider: FlagProvider = {
-      type: 'config',
+      type: 'custom',
       isEnabled: () => false,
       start: (): Promise<void> => Promise.resolve(),
       stop: (): Promise<void> => Promise.resolve(),
@@ -83,7 +83,7 @@ describe('FeatureFlagService', () => {
 
   it('status() returns undefined when provider has no status()', () => {
     const fakeProvider: FlagProvider = {
-      type: 'config',
+      type: 'custom',
       isEnabled: () => false,
       start: (): Promise<void> => Promise.resolve(),
       stop: (): Promise<void> => Promise.resolve(),
@@ -95,7 +95,7 @@ describe('FeatureFlagService', () => {
 });
 
 describe('FeatureFlagService.isEnabledAsync', () => {
-  /** A provider with no async path — the config/memory/database shape. */
+  /** A provider with no async path — the static/memory/database shape. */
   function syncOnlyProvider(value: boolean, seen: string[]): FlagProvider {
     return {
       type: 'memory',
