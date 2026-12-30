@@ -498,6 +498,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **mail-plugin, common** (PR pending) — A mail template may have its own `subject`, used when
+  `sendTemplate` gets none, and placeholders read nested data such as `{{ user.name }}`.
 - **mail-plugin** (PR pending) — Option types: `LogMailOptions`, `SmtpMailOptions`,
   `SesMailOptions`, `SendGridMailOptions` and `MailPluginSharedOptions`; for `options` alone,
   `LogMailProviderOptions`, `SmtpMailProviderOptions` (`SmtpHostOptions` or `SmtpTransportOptions`),
@@ -717,6 +719,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **notification-plugin** (PR pending) — `send()` with a channel name that is not configured rejects
+  before any channel is called. `sendSettled()` still sends on the others.
 - **mail-plugin** (PR pending) — SMTP connections are reused: up to five at a time, and up to 100
   mails on each. A `transport` you pass in is used as it is.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
