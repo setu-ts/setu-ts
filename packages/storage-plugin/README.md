@@ -74,7 +74,8 @@ app.router.post('/upload', {
     const file = getUploadedFile(ctx, 'avatar');
     if (!file) return ctx.response.status(400).json({ error: 'No file' });
 
-    await storage.put(`avatars/${file.filename}`, file.data, {
+    // Your own key: `file.filename` is whatever the client sent.
+    await storage.put(`avatars/${crypto.randomUUID()}`, file.data, {
       contentType: file.mimeType,
     });
     return ctx.response.json({ ok: true });
@@ -90,8 +91,13 @@ different point:
   `undefined`.
 - **The option is `maxSize`, not `maxFileSize`** — and the compiler's suggestion for the misspelling
   is `maxFiles`, a file-COUNT cap, so taking it silently changes the meaning.
-- **`getUploadedFile` returns `UploadedFile | undefined`**, so it needs the guard before
-  `file.filename` is read.
+- **`getUploadedFile` returns `UploadedFile | undefined`**, so it needs the guard before the file is
+  read. A field the user left empty is `undefined` too.
+
+`getUploadedFiles(ctx, 'avatar')` returns every file of the field, for an input with `multiple`.
+
+The name, the type and the size in the form are the client's claims. Choose your own key, keep the
+original name in your database if you need it, and check the bytes when the real type matters.
 
 Passing `contentType` is what makes a signed URL render the image rather than download it; the field
 on `UploadedFile` is `mimeType`.
@@ -173,11 +179,59 @@ Backends differ in what they can hold, and that is a property of the backend rat
 | S3 / B2    | `ContentType`                     | `Metadata`              |
 | GCS        | `contentType`                     | `metadata`              |
 | Azure Blob | `blobHTTPHeaders.blobContentType` | `metadata`              |
-| Memory     | accepted, not persisted           | accepted, not persisted |
+| R2         | `httpMetadata.contentType`        | `customMetadata`        |
+| Memory     | kept                              | kept                    |
 | Local      | accepted, not persisted           | accepted, not persisted |
 
-Memory and local store bytes only: `IStorage.get` returns bytes, the local provider's `getSignedUrl`
-rejects, and the memory provider's URL is synthetic, so nothing could read an attribute back.
+`stat` reads them back, with metadata names in lower case. Local storage keeps bytes only: `stat`
+guesses the type from the file name and gives empty metadata.
+
+On S3, B2, GCS and Azure a metadata name may contain only ASCII letters, digits, `-` and `_`, and on
+Azure it must be an identifier such as `order_id`. A value is printable ASCII without a space at
+either end. Anything else is refused with a `400` that names the rule; encode other text first, for
+example with `encodeURIComponent`.
+
+## Lists, details, parts, copies and moves
+
+```typescript
+import { CAPABILITIES, type IStorage } from '@setu-ts/common';
+
+const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
+
+const { size, lastModified, contentType } = await storage.stat!('reports/may.pdf');
+
+let cursor: string | undefined;
+do {
+  const page = await storage.list!({
+    prefix: 'reports/',
+    limit: 100,
+    ...(cursor === undefined ? {} : { cursor }),
+  });
+  for (const object of page.objects) console.log(object.key, object.size);
+  cursor = page.cursor;
+} while (cursor !== undefined);
+
+const firstKilobyte = await storage.getRange!('reports/may.pdf', { start: 0, end: 1023 });
+
+await storage.copy!('reports/may.pdf', 'archive/may.pdf');
+await storage.move!('reports/june-draft.pdf', 'reports/june.pdf');
+```
+
+They are optional on `IStorage`, so that a storage of your own may leave them out: call them with
+`!` or check first. `StorageService` always has them, and refuses with
+`StorageOperationUnsupportedError` when the backend cannot do it. They behave the same on every
+backend:
+
+- `stat`, `getRange`, `copy` and `move` of a missing object throw `StorageObjectNotFoundError`
+  (`404`).
+- `list` returns keys in byte order, `limit` from 1 to 1000 (default 1000). Pass `cursor` back with
+  the same `prefix`; a changed cursor, or one of another prefix, is a `400`.
+- `getRange` counts from 0 and includes `end`. An `end` past the object is cut; a `start` past it is
+  a `416`.
+- `copy` and `move` replace the target and keep type and metadata. Onto itself they only check that
+  the object exists. When a move copied the object but could not remove the source, it rejects and
+  both exist.
+- One copy handles at most 5 GB on S3 and B2, and 5 GiB on R2.
 
 ## Signed URLs
 
@@ -191,6 +245,23 @@ deliberately:
 | Local         | **rejects** — nothing to sign |
 | S3 / B2 / GCS | real presigned URL            |
 | Azure Blob    | real SAS URL                  |
+
+`downloadName` sets the name a browser saves the file under, on every backend that signs. Any text
+without control characters works; quotes and other languages are encoded for the header.
+
+```typescript
+import { CAPABILITIES, type IStorage } from '@setu-ts/common';
+
+const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
+
+const url = await storage.getSignedUrl('invoices/8f14e45f', {
+  expiresIn: 300,
+  downloadName: 'Invoice May 2026.pdf',
+});
+```
+
+Local storage has nothing to sign. For a time-limited link to a local file, sign a route of your own
+with `requireSignedUrl()` from `@setu-ts/auth-plugin`, and stream the object there.
 
 A presigned URL serves the object under whatever content type it was stored with, which is why `put`
 takes one — see [Object metadata](#object-metadata).
@@ -254,19 +325,21 @@ An outage is an error, never "not there". On every cloud arm:
   URL, so such a key could reach another container. An empty key or one of only `/`, or one that is
   not a string (a `String` object included), is refused the same way. `assertStorageKey` and
   `storageKeyRefusal` are exported by `@setu-ts/common` for a custom provider.
-- `local` `get` resolves `null` (`404`) only for an absent file; a permission or I/O failure
+- On local storage a folder is not an object: reading one is a `404` and `exists` is `false`. A key
+  with an empty part, such as `a//b` or `a/`, is refused with a `400`. A permission or I/O failure
   rejects.
 - A refused connection, a lost connection, an expired `requestTimeoutMs`, or a `500`/`502`/`503`/
-  `504` from the backend rejects with `BackendUnavailableError` (`503`) for a read, and for `put` or
-  `delete` with `BackendUnavailableError` when the request was refused before it was sent or
-  answered `503` on the SDK's only attempt, and `BackendOutcomeUnknownError` (`504`) when it may
-  have been applied, including HTTP `500`/`502`/`504` and any refusal after the SDK retried, or from
-  an injected client whose attempts are unknown (the AWS SDK records its attempts), so an S3 or B2
-  write refused at connection time answers `504` under the SDK's default retries. The Azure client
-  the arm builds makes one attempt per call (the SDK's retry is off, as on GCS), so its `503` still
-  means not sent; an injected client keeps its own retries. A GCS upload past its bound answers
-  `504` and cancels the request that opens its resumable session; an upload already streaming its
-  data, and a single-request upload (`resumable: false`), is not cancelled and may still finish.
+  `504` from the backend rejects with `BackendUnavailableError` (`503`) for a read, and for `put`,
+  `delete`, `copy` or `move` with `BackendUnavailableError` when the request was refused before it
+  was sent or answered `503` on the SDK's only attempt, and `BackendOutcomeUnknownError` (`504`)
+  when it may have been applied, including HTTP `500`/`502`/`504` and any refusal after the SDK
+  retried, or from an injected client whose attempts are unknown (the AWS SDK records its attempts),
+  so an S3 or B2 write refused at connection time answers `504` under the SDK's default retries. The
+  Azure client the arm builds makes one attempt per call (the SDK's retry is off, as on GCS), so its
+  `503` still means not sent; an injected client keeps its own retries. A GCS upload past its bound
+  answers `504` and cancels the request that opens its resumable session; an upload already
+  streaming its data, and a single-request upload (`resumable: false`), is not cancelled and may
+  still finish.
 - Anything else — a refused credential, a missing bucket — rejects with an `Error` whose message
   starts `storage-plugin (<provider>): <call> failed:` and ends with the backend's status and code
   when it gave them, so the masked `500` names the backend and the reason in the log.
@@ -322,8 +395,8 @@ The optional `getStream?` reads an object as a `ReadableStream<Uint8Array>`, wir
 
 Demand-driven streaming is **not** a property of `getStream?` in general. It holds for `S3Provider`
 and is measured there; the other providers reach the object differently: `AzureBlobProvider` reads
-as fast as the backend will send regardless of what the consumer is doing, and the memory and local
-providers buffer the whole object.
+as fast as the backend will send regardless of what the consumer is doing, and the memory provider
+holds the whole object. `LocalStorageProvider` streams the file from disk.
 
 | Provider                      | Streaming                | Bounded memory for a slow consumer                                                                                 |
 | ----------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------ |
@@ -331,7 +404,7 @@ providers buffer the whole object.
 | `GcsProvider`                 | Native, pulled           | Not measured — read on demand after the first chunk; cancelling destroys the source and waits for its read to end. |
 | `AzureBlobProvider`           | Native, but eager        | **No** — drains eagerly; cancelling releases the upstream stream.                                                  |
 | `MemoryProvider`              | None — buffered fallback | **No** — the whole object is already in memory.                                                                    |
-| `LocalStorageProvider`        | None — buffered fallback | **No** — `StorageService` reads it whole, then emits one chunk.                                                    |
+| `LocalStorageProvider`        | Native, from disk        | Not measured.                                                                                                      |
 
 `GcsProvider` waits for the first chunk before it answers, so a missing object is `null` and a
 refused credential or an outage rejects before a response begins; after that it reads the SDK stream
@@ -345,9 +418,9 @@ is never noticed, because the SDK does not report it. On `s3`, `b2` and `azure` 
 sending without closing the connection is not bounded once the stream is handed back, so bound the
 response yourself where that matters.
 
-For the Azure provider and the two fallbacks a large object is resident in memory regardless of how
-slowly the client reads; cancelling an Azure download releases the upstream stream but cannot undo
-the bytes already drained. Only the S3 path is measured for a large-object relay.
+For the Azure and memory providers a large object is resident in memory regardless of how slowly the
+client reads; cancelling an Azure download releases the upstream stream but cannot undo the bytes
+already drained. Only the S3 path is measured for a large-object relay.
 
 Measured for `S3Provider` against real MinIO: it stays 2-3 MiB ahead of the reader — 3.1 MiB at 1
 MiB/s, 1.9-2.5 MiB at 2 MiB/s — and that figure is constant, moving by at most 0.30 MiB over an
@@ -454,6 +527,10 @@ provider's lifecycle (`isReady()`) and its reachability (`isHealthy()`).
 | ------ | ------------------------------------------------------------------------------------------ |
 | `up`   | The provider is connected and reachable, or cannot be probed (`reachable` is `'unknown'`). |
 | `down` | The provider is not connected, or is connected but unreachable.                            |
+
+The indicator is not part of readiness: every replica shares the backend, and a storage outage does
+not stop requests that need no file. `/health` shows it, `/ready` ignores it. Put it back with
+`HealthPlugin({ readiness: { include: ['storage'] } })`.
 
 `data` reports `{ provider, reachable }`, where `reachable` is `true`, `false`, or `'unknown'` when
 the provider has no liveness check. The probe is cached for 5 s and bounded at 2 s.

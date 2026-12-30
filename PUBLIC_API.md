@@ -12010,7 +12010,8 @@ app.register(
 
 The upload surface is a **free exported middleware factory** (`createUploadMiddleware`), NOT a
 method on `IStorage`. Parsed files are exposed through the committed per-request `ctx.state` bag
-plus a typed `getUploadedFile()` helper.
+plus typed `getUploadedFile()` and, since 0.15.0, `getUploadedFiles()` helpers; a field left empty
+is no upload.
 
 ```typescript
 const uploadMw = createUploadMiddleware({
@@ -12029,8 +12030,9 @@ app.router.post('/upload', {
     if (!file) return ctx.response.status(400).json({ error: 'No file' });
 
     const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
-    // `file.name` is the form field name; `file.filename` is the client's original file name.
-    const key = `uploads/${file.filename}`;
+    // `file.name` is the form field name; `file.filename` and `file.mimeType` are what the
+    // client sent, so choose your own key.
+    const key = `uploads/${crypto.randomUUID()}`;
     // Without `contentType` the object is stored as `application/octet-stream`
     // and the signed URL below downloads it instead of rendering it.
     await storage.put(key, file.data, { contentType: file.mimeType });
@@ -12111,10 +12113,11 @@ so an absent object is `null` and a refused credential or an outage found by tha
 before a response begins (a failure after the first chunk arrives mid-response and cannot), then
 reads the SDK stream on demand (not measured), each wait for a chunk bounded by `requestTimeoutMs`,
 while its `get()` buffers the whole object into one `Uint8Array`, so use `getStream` for a large GCS
-download; and `MemoryProvider` and `LocalStorageProvider` have no native `getStream` at all and take
-`StorageService`'s buffered fallback. The storage-plugin README carries the per-provider table. Note
-also that process RSS does not measure any of this — a large download raises the allocator
-high-water mark while retaining nothing, and importing the AWS SDK costs ~29 MiB by itself.
+download; `MemoryProvider` has no native `getStream` and takes `StorageService`'s buffered fallback;
+and `LocalStorageProvider` streams from disk (since 0.15.0, not measured). The storage-plugin README
+carries the per-provider table. Note also that process RSS does not measure any of this — a large
+download raises the allocator high-water mark while retaining nothing, and importing the AWS SDK
+costs ~29 MiB by itself.
 
 ### Providers
 
@@ -12196,14 +12199,19 @@ compiling; new code should use `IS3Backend`.
 
 | Method                                                                              | Description                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `put(path, data, options?: PutObjectOptions): Promise<void>`                        | Stores an object. `options` carries `contentType` and `metadata`; S3, GCS, Azure and Cloudflare R2 record them on the object, while the memory and local providers accept and do not persist them.                                                                                                                                                                                                                                  |
+| `put(path, data, options?: PutObjectOptions): Promise<void>`                        | Stores an object. `options` carries `contentType` and `metadata`; S3, GCS, Azure, Cloudflare R2 and the memory provider record them on the object; the local provider accepts and does not persist them. Metadata that cannot travel in a header is refused with a `400` hint on S3, B2, GCS and Azure (since 0.15.0).                                                                                                              |
 | `get(path: string): Promise<Uint8Array>`                                            | Retrieves an object. **Throws** if absent.                                                                                                                                                                                                                                                                                                                                                                                          |
 | `delete(path: string): Promise<boolean>`                                            | Deletes an object. Returns `true` if present.                                                                                                                                                                                                                                                                                                                                                                                       |
 | `exists(path: string): Promise<boolean>`                                            | Checks existence.                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `getSignedUrl(path: string, options: SignedUrlOptions): Promise<string>`            | Creates a time-limited URL; `expiresIn` is a whole number of seconds, at least 1 and on S3 and B2 at most 604800; anything else rejects with `RangeError`. Per-provider semantics: Memory → synthetic `memory://…?expires=…`; LocalStorage → rejects; S3 → presigned GET; GCS → signed URL; Azure → SAS (requires `accountKey`).                                                                                                    |
-| `getStream?(path: string): Promise<ReadableStream<Uint8Array>>`                     | **Optional.** Streams an object for zero-copy downloads. Native on S3/GCS/Azure; Memory/Local fall back to wrapping `get(path)` in a one-chunk stream. Absent objects throw.                                                                                                                                                                                                                                                        |
+| `getSignedUrl(path: string, options: SignedUrlOptions): Promise<string>`            | Creates a time-limited URL; `downloadName` (since 0.15.0) names the saved file; `expiresIn` is a whole number of seconds, at least 1 and on S3 and B2 at most 604800; anything else rejects with `RangeError`. Per-provider semantics: Memory → synthetic `memory://…?expires=…`; LocalStorage → rejects; S3 → presigned GET; GCS → signed URL; Azure → SAS (requires `accountKey`).                                                |
+| `getStream?(path: string): Promise<ReadableStream<Uint8Array>>`                     | **Optional.** Streams an object for zero-copy downloads. Native on S3/GCS/Azure/R2 and, since 0.15.0, on local storage; Memory falls back to wrapping `get(path)` in a one-chunk stream. Absent objects throw.                                                                                                                                                                                                                      |
 | `getSignedUploadUrl?(path, options: SignedUploadUrlOptions): Promise<SignedUpload>` | **Optional (since 0.14.0).** A time-limited browser upload sent straight to the backend. `options` carries `expiresIn` (seconds), an optional `contentType` (the only type the upload may carry) and an optional `maxBytes` (size bound). Returns `{ url, method, headers, fields? }`. `StorageService` always implements it and refuses per provider/option with `StorageOperationUnsupportedError`. Per-provider semantics below. |
 | `putStream?(path, body: ReadableStream<Uint8Array>, options?): Promise<void>`       | **Optional (since 0.14.0).** Stores an object from a stream without buffering it whole. `options` carries `contentType` and `metadata`, as for `put`. `StorageService` always implements it and refuses with `StorageOperationUnsupportedError` when the provider cannot stream. Per-provider semantics below.                                                                                                                      |
+| `stat?(path): Promise<StorageObjectDetails>`                                        | **Optional (since 0.15.0).** Key, size, `lastModified`, `contentType` and `metadata` (names in lower case). On local storage the type is a guess from the name and the metadata is empty. Absent objects throw.                                                                                                                                                                                                                     |
+| `list?(options?: ListObjectsOptions): Promise<ListObjectsResult>`                   | **Optional (since 0.15.0).** One page of `StorageObjectSummary` in byte order of key: `prefix`, `limit` (1–1000, default 1000) and `cursor`. A changed cursor, or one of another prefix, rejects with a `400` hint.                                                                                                                                                                                                                 |
+| `getRange?(path, range: ByteRange): Promise<ReadableStream<Uint8Array>>`            | **Optional (since 0.15.0).** Streams `start` to `end`, both included; `end` past the object is cut, `start` at or past its size rejects with a `416` hint.                                                                                                                                                                                                                                                                          |
+| `copy?(from, to): Promise<void>`                                                    | **Optional (since 0.15.0).** Copies the object with its type and metadata and replaces the target. At most 5 GB on S3 and B2, 5 GiB on R2.                                                                                                                                                                                                                                                                                          |
+| `move?(from, to): Promise<void>`                                                    | **Optional (since 0.15.0).** Copies, then removes the source (a rename on local storage). When only the removal fails it rejects and both objects exist.                                                                                                                                                                                                                                                                            |
 
 ### Per-provider `getSignedUrl` behavior
 
@@ -21491,6 +21499,9 @@ validates its binding too, where the adapter is built.
   `CloudflareObjectNotFoundError` is removed.
 - **`R2Storage.getSignedUrl` rejects.** The R2 Workers binding exposes no presign operation at all.
   `getStream` is implemented, so serving through a route is a zero-copy alternative.
+- **`R2Storage` has `stat`, `list`, `getRange`, `copy` and `move` (0.15.0).** Keys in and out leave
+  `storage.prefix` off. The binding has no copy operation, so `copy` and `move` stream the object
+  through the Worker, at most 5 GiB each.
 - **`R2Storage.delete` heads first.** R2's `delete` returns void and reports nothing, so the
   committed `Promise<boolean>` costs one extra round trip rather than a constant `true`.
 - **`KvSessionStore` is constructed by the application**, not registered by the plugin:

@@ -38,21 +38,20 @@ const url = await storage.getSignedUrl('avatars/user-1', { expiresIn: 3600 });
 
 ## Behaviour the types do not show
 
-- `maxSize` is bytes per file and defaults to 10485760; oversized files or bodies answer 413.
-  `maxSize` and `maxFiles` are whole numbers of at least 1. A disallowed type answers 415; too many
-  files 400. Outages reject (503/504).
-- Upload field names must match; the default `fieldname` is `'file'`. Non-multipart requests pass
-  through without uploading anything.
-- Missing reads throw `StorageObjectNotFoundError` (404, @setu-ts/common). Memory download URLs are
-  synthetic.
+- `maxSize` is bytes per file and defaults to 10485760; oversized files or bodies answer 413. A
+  disallowed type answers 415; too many files 400. Outages reject (503/504).
+- Upload field names must match; the default `fieldname` is `'file'`. An empty field is `undefined`;
+  `getUploadedFiles` returns all. The client chose `filename` and `mimeType`.
+- Missing reads throw `StorageObjectNotFoundError` (404, @setu-ts/common).
 - Signed URL `expiresIn` is whole seconds; S3 and B2 allow at most 604800. Local storage rejects
   signed URL requests.
 
 ## Other options
 
+- `stat`, `list`, `getRange`, `copy` and `move` are optional on `IStorage`; call them with `!`. Pass
+  a `cursor` back with the same `prefix`. `downloadName` names a signed download.
 - `provider` selects local, s3, b2, gcs or azure. Cloud arms accept requestTimeoutMs.
 - `allowedMimeTypes`, `maxFiles` and `maxBodyBytes` constrain upload parsing.
-- `getStream` reads. Without native streaming it wraps buffered bytes. `putStream` accepts a
-  ReadableStream. Memory buffers it.
+- `getStream` and `putStream` stream; memory buffers.
 - `getSignedUploadUrl` creates direct client uploads. Memory/local/R2 refuse. B2/Azure refuse
   maxBytes, and Azure refuses contentType. Both upload methods are optional on `IStorage`.
