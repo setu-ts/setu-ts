@@ -43,6 +43,8 @@ export class ResponseSchemaProviderMissingError extends Error {
  */
 const WARN_CAP = 20;
 
+const UNDECLARED = Symbol('undeclared success response');
+
 /**
  * Unwraps a declared response value to the schema it documents.
  *
@@ -112,7 +114,8 @@ function isParseable(value: unknown): boolean {
  * Builds the per-route shaper from its compiled schemas.
  *
  * A failure or a throwing schema becomes a {@linkcode ResponseSchemaError}
- * whose message names the route and status only.
+ * whose message names the route and status only. The builder also re-checks
+ * a staged body at a success status that requires a declaration.
  *
  * @param route - The route, as `METHOD path`
  * @param schemas - Compiled schemas keyed by status
@@ -120,11 +123,18 @@ function isParseable(value: unknown): boolean {
  */
 function buildShaper(
   route: string,
-  schemas: ReadonlyMap<number, CompiledResponseSchema>,
+  schemas: ReadonlyMap<number, CompiledResponseSchema | typeof UNDECLARED>,
 ): ResponseShaper {
   const shaper = (status: number, body: unknown): unknown => {
     const compiled = schemas.get(status);
     if (compiled === undefined) return body;
+    if (compiled === UNDECLARED) {
+      throw new ResponseSchemaError(route, status, [], {
+        cause: new Error(
+          `Status ${status} has no declared response. Declare it in schema.response.`,
+        ),
+      });
+    }
     let result;
     try {
       result = compiled.shape(body);
@@ -163,9 +173,13 @@ export function prepareRouteResponseSchemas(
     const declared = entry.definition.schema?.response;
     if (declared === undefined) continue;
     const route = `${entry.method} ${withLeadingSlash(entry.pattern)}`;
-    const schemas = new Map<number, CompiledResponseSchema>();
+    const schemas = new Map<number, CompiledResponseSchema | typeof UNDECLARED>();
+    let declaresSuccess = false;
     for (const [key, value] of Object.entries(declared)) {
       const status = Number(key);
+      if (status >= 200 && status <= 299 && String(status) === key && Number.isInteger(status)) {
+        declaresSuccess = true;
+      }
       const candidate = unwrapDeclaredResponse(value);
       if (candidate === undefined) {
         if (!declaresNoSchema(value)) unenforced.push({ route, status });
@@ -186,6 +200,11 @@ export function prepareRouteResponseSchemas(
       schemas.set(status, compiled);
     }
     if (schemas.size > 0) {
+      if (declaresSuccess) {
+        for (let status = 200; status <= 299; status++) {
+          if (!Object.hasOwn(declared, status)) schemas.set(status, UNDECLARED);
+        }
+      }
       entry.shapeResponse = buildShaper(route, schemas);
     }
   }
