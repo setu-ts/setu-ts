@@ -4681,22 +4681,22 @@ refusal is legible.
 > tried again after 1 s, 2 s, 4 s and so on, up to `keySet.minRefreshIntervalMs`. RSA keys under
 > 2048 bits are left out, with one `warn`. Every refusal — duplicate name or issuer, empty or
 > duplicate audience, unsupported algorithm, non-boolean `requireAccessTokenType`, out-of-range
-> tolerance or timing, a `keySet.ttlMs` above `keySet.maxStaleMs`, `http` without `issuers` or
-> `signIn`, non-`https` non-loopback URL — throws `AuthPluginConfigurationError` from
-> `AuthPlugin(...)`. `http?: IAuthHttp` replaces the default `fetch` seam. The `auth` health
-> indicator stays `up` with `data.current: boolean` and `data.issuers` carrying per-issuer
-> `stale`/`expired`/`unfetched` states. It performs no I/O. RFC 9068 `typ: at+jwt` is opt-in per
-> issuer with `requireAccessTokenType: true`: the verifier then refuses a JOSE header `typ` that is
-> not `at+jwt` or `application/at+jwt` (ASCII-case-insensitive) before any key lookup, reporting the
-> fixed reason `typ-mismatch`. The default is `false` because Entra, Keycloak and others do not
-> stamp it; without it, a provider's ID token whose `aud` equals a configured audience could verify,
-> so give the API an audience distinct from any sign-in client id (a Keycloak `typ: "ID"` claim is
-> refused either way). Multi-tenant Entra ID is not supported. `IJwtService` remains self-issued
-> only. `sub` is unique only within its issuer, so whenever an issuer is not the only identity
-> source — another issuer, a self-issued `jwt` (whose strategy also maps `sub` to the id), an API
-> key, a session or a custom strategy — `toPrincipal` should namespace the id
-> (`` `${claims.iss}|${claims.sub}` ``) — and every other source too (or keep their ids free of the
-> separator), since namespacing one side does not stop a local id of the same form colliding.
+> tolerance or timing, a `keySet.ttlMs` or (since 0.15.0) `keySet.minRefreshIntervalMs` above
+> `keySet.maxStaleMs`, `http` without `issuers` or `signIn`, non-`https` non-loopback URL — throws
+> `AuthPluginConfigurationError` from `AuthPlugin(...)`. `http?: IAuthHttp` replaces the default
+> `fetch` seam. The `auth` health indicator stays `up` with `data.current: boolean` and
+> `data.issuers` carrying per-issuer `stale`/`expired`/`unfetched` states. It performs no I/O. RFC
+> 9068 `typ: at+jwt` is opt-in per issuer with `requireAccessTokenType: true`: the verifier then
+> refuses a JOSE header `typ` that is not `at+jwt` or `application/at+jwt` (ASCII-case-insensitive)
+> before any key lookup, reporting the fixed reason `typ-mismatch`. The default is `false` because
+> Entra, Keycloak and others do not stamp it; without it, a provider's ID token whose `aud` equals a
+> configured audience could verify, so give the API an audience distinct from any sign-in client id
+> (a Keycloak `typ: "ID"` claim is refused either way). Multi-tenant Entra ID is not supported.
+> `IJwtService` remains self-issued only. `sub` is unique only within its issuer, so whenever an
+> issuer is not the only identity source — another issuer, a self-issued `jwt` (whose strategy also
+> maps `sub` to the id), an API key, a session or a custom strategy — `toPrincipal` should namespace
+> the id (`` `${claims.iss}|${claims.sub}` ``) — and every other source too (or keep their ids free
+> of the separator), since namespacing one side does not stop a local id of the same form colliding.
 > `keySet.fetchTimeoutMs` may not exceed 2147483647, since a larger timer delay overflows.
 >
 > **Sign-in with an outside provider:** `signIn: SignInConfig` —

@@ -3524,6 +3524,24 @@ const BACKPLANE_TOPIC = "topic: 'app.realtime'";
 /** The realtime backplane registration `--backplane messaging` selects. */
 const MESSAGING_BACKPLANE_CALL = `RealtimeBackplanePlugin({ transport: 'messaging', ${BACKPLANE_TOPIC} })`;
 
+/** What to know about the options of a first registration, per package. */
+const FIRST_OPTIONS_NOTES: ReadonlyMap<string, readonly string[]> = new Map([
+  [
+    'session-plugin',
+    [
+      "  The session is kept in the cookie. To keep it on the server, pass store: 'cache', with a cache every replica shares.",
+      '  To protect HTML forms with a session token, pass csrf: {}.',
+    ],
+  ],
+  [
+    'multi-tenancy-plugin',
+    [
+      "  resolver: 'header' takes the tenant from the client's x-tenant-id header, so check that the signed-in user belongs to it.",
+      "  A browser app on another origin also needs 'x-tenant-id' in the allowedHeaders of HttpSecurityPlugin's cors option.",
+    ],
+  ],
+]);
+
 /**
  * The D1 guidance `add database` prints on Cloudflare Workers, where the
  * database is served from a D1 binding: every driver but the memory one opens
@@ -5042,8 +5060,11 @@ async function addOne(
   // refused, so a project never drifts to a second Redis driver.
   const usesNodeRedis = initialConfig !== undefined && importsNodeRedisHelper(initialConfig);
   const schedulerRedis = bare === 'scheduler-plugin' && args.flags['lock'] === 'redis';
+  // Both arms scope their Redis keys by the project's name.
+  const namesKeys =
+    schedulerRedis || (bare === 'idempotency-plugin' && args.flags['store'] === 'redis');
   const manifestSources =
-    schedulerRedis && searchDirs.length === 1 ? new Map<string, string>() : undefined;
+    namesKeys && searchDirs.length === 1 ? new Map<string, string>() : undefined;
   const redisManifest =
     !usesNodeRedis || manifestSources !== undefined
       ? await redisProject(deps.fs, dir, manifestSources)
@@ -7376,6 +7397,13 @@ async function addOne(
       deps.log(
         "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
       );
+    // Asked of the configuration as it was read: a call this run wrote is a first one.
+    const registeredBefore =
+      configText !== undefined &&
+      printedFactory !== undefined &&
+      factoryCallsProvider(configText, bare, printedFactory);
+    if (!registeredBefore && wiredArm === undefined)
+      for (const line of FIRST_OPTIONS_NOTES.get(bare) ?? []) deps.log(line);
     // Rooms on Workers need the Durable Object backplane, the same arm the
     // realtime-backplane restriction names; the note repeats it beside the
     // registration, because single-socket routes work without it.

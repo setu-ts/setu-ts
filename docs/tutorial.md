@@ -276,8 +276,8 @@ client is counted by its address and an IPv6 client by its /64 network, because 
 usually holds a whole /64. The count is kept in this process.
 
 Behind a proxy, all clients would share one count. Before you deploy, add
-`ipSecurity: { trustProxy: true, trustedProxies: ['10.0.0.0/8'] }`, with your own proxies'
-addresses, to the `HttpSecurityPlugin` call in `setu.config.ts`.
+`ipSecurity: { trustProxy: true, trustedProxies: ['10.0.0.5'] }`, with your own proxy's address and
+not its whole network, to the `HttpSecurityPlugin` call in `setu.config.ts`.
 [Behind a reverse proxy](./deployment.md#behind-a-reverse-proxy) explains these settings.
 
 ```typescript
