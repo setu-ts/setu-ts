@@ -215,9 +215,6 @@ interface IPluginContext {
   metadata?: IMetadataStore;
   container?: IContainer;
 
-  // Plugin-specific options
-  options: Readonly<Record<string, unknown>>;
-
   // Application instance
   app: IApplication;
 }

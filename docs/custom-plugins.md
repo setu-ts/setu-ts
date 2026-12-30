@@ -127,6 +127,24 @@ ctx.services.register('my-extensions', new MyService(), { multi: true });
 const extensions = ctx.services.getAll<MyService>('my-extensions');
 ```
 
+Export a typed token for your service, so that callers need no type argument:
+
+```typescript
+import { serviceToken } from '@setu-ts/common';
+
+export interface Greeter {
+  greet(name: string): string;
+}
+
+export const GREETER = serviceToken<Greeter>('acme.greeter');
+
+// In register():
+ctx.services.register(GREETER, { greet: (name) => `Hello, ${name}!` });
+
+// Anywhere with a registry, typed as Greeter:
+const greeter = ctx.services.get(GREETER);
+```
+
 ### Middleware
 
 ```typescript
@@ -434,12 +452,14 @@ export function MyPlugin(): IPlugin {
 
 ## Testing Custom Plugins
 
+The examples use [Vitest](https://vitest.dev). Elsewhere only the import line changes: `bun:test` on
+Bun, or `describe` and `it` from `@std/testing/bdd` and `expect` from `@std/expect` on Deno.
+
 ### Unit Tests
 
 ```typescript
 import type { IPlugin } from '@setu-ts/common';
-import { describe, it } from '@std/testing/bdd';
-import { expect } from '@std/expect';
+import { describe, expect, it } from 'vitest';
 
 // Self-contained plugin for testing (no relative import)
 function MyPlugin(): IPlugin {
@@ -487,8 +507,7 @@ describe('MyPlugin', () => {
 import type { IPlugin } from '@setu-ts/common';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { createTestApp, inject } from '@setu-ts/testing';
-import { describe, it } from '@std/testing/bdd';
-import { expect } from '@std/expect';
+import { describe, expect, it } from 'vitest';
 
 // Self-contained plugin for testing (no relative import)
 function MyPlugin(): IPlugin {
