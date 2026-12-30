@@ -36,13 +36,12 @@ sse.peek('deploys')?.publish({ id: '412', event: 'deployment', data: { build: 41
 
 - `open` sets stream headers; return the connection's `result` from the handler. Disconnects remove
   channel membership automatically.
-- `channel` creates a channel; `peek` returns `undefined` without creating one. Channel names
-  persist until shutdown even when empty — avoid unbounded names.
+- `channel` creates a channel; `peek` returns `undefined` without creating one. An empty channel is
+  forgotten. `channel.close()` ends its streams on every server; `EventSource` then reconnects.
 - String `data` is written literally, split at any line break; other values are JSON-encoded.
   `send`/`publish` throw TypeError for undefined or circular data, a non-string or line-broken
   `id`/`event`, or bad `retry`; `publish` delivers nothing. Closed connections are ignored.
-- The incoming last-event-id header is exposed as `lastEventId` (or `null`); no automatic replay —
-  application code must supply missed events.
+- The last-event-id header is `lastEventId` (or `null`); your code must replay missed events.
 - Channels are process-local without a cross-process backplane. A backplane failure logs and
   preserves local delivery; channel size still counts only local connections.
 - `heartbeatMs` defaults to 30000 milliseconds; `0` disables its comment heartbeat. `retryMs` is
@@ -53,5 +52,6 @@ sse.peek('deploys')?.publish({ id: '412', event: 'deployment', data: { build: 41
 ## Other options
 
 - `SsePlugin({ heartbeatMs: 15000, retryMs: 3000 })` configures connection keepalive and retries.
-- `send`, `comment` and `close` operate on one connection; channel `remove` detaches a member.
-- `diagnostics` enables observations; `scalingNotice: false` suppresses the local-only notice.
+- `send`, `comment` and `close` operate on one connection; channel `remove` detaches a member and
+  `members()` lists those of this server.
+- `diagnostics` enables observations; `scalingNotice: false` hides the local-only notice.

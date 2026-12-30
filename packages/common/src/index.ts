@@ -902,6 +902,7 @@ export type {
   RealtimeFrame,
   RealtimeFrameHandler,
   RealtimeFrameKind,
+  RealtimeLinkChange,
 } from './services/realtime.ts';
 export { REALTIME_FRAME_EXCEPT_IDS_LIMIT } from './services/realtime.ts';
 export { hasConnectionLinks } from './services/realtime-links.ts';

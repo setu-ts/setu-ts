@@ -383,3 +383,205 @@ describe('SseService.deliverRemoteFrame', () => {
     expect(received).toEqual([]);
   });
 });
+
+describe('SseService backplane publish outage log', () => {
+  /** One log line per publish outcome turn; the sends settle asynchronously. */
+  async function tick(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  interface ToggleBackplane {
+    readonly backplane: IRealtimeBackplane;
+    fail(): void;
+    succeed(): void;
+  }
+
+  /** A backplane whose publishes fail or succeed as the test switches it. */
+  function toggleBackplane(): ToggleBackplane {
+    let failing = false;
+    return {
+      backplane: {
+        origin: 'node-a',
+        connect: () => Promise.resolve(),
+        publish: () =>
+          failing ? Promise.reject(new Error('redis unreachable')) : Promise.resolve(),
+        subscribe: () => Promise.resolve(() => {}),
+        close: () => Promise.resolve(),
+      },
+      fail: () => {
+        failing = true;
+      },
+      succeed: () => {
+        failing = false;
+      },
+    };
+  }
+
+  function recordingLogger(options?: { breakWarnFirst?: boolean }): {
+    logger: ILogger;
+    warnings: string[];
+    infos: Array<{ message: string; meta: Record<string, unknown> | undefined }>;
+    unbreak(): void;
+  } {
+    const warnings: string[] = [];
+    const infos: Array<{ message: string; meta: Record<string, unknown> | undefined }> = [];
+    let broken = options?.breakWarnFirst === true;
+    const logger = {
+      warn: (message: string, _meta?: Record<string, unknown>): void => {
+        if (broken) throw new Error('logger broken');
+        warnings.push(message);
+      },
+      info: (message: string, meta?: Record<string, unknown>): void => {
+        infos.push({ message, meta });
+      },
+    } as unknown as ILogger;
+    return {
+      logger,
+      warnings,
+      infos,
+      unbreak: (): void => {
+        broken = false;
+      },
+    };
+  }
+
+  it('warns on the first failure of a run and counts the rest', async () => {
+    const plane = toggleBackplane();
+    const { logger, warnings, infos } = recordingLogger();
+    const service = new SseService(
+      {},
+      createFakeRuntime({ uuidPrefix: 'svc' }),
+      plane.backplane,
+      logger,
+    );
+    const member = service.open(createFakeContext({ runtime: createFakeRuntime() }));
+    service.channel('news').add(member);
+    plane.fail();
+
+    service.channel('news').publish({ data: '1' });
+    await tick();
+    service.channel('news').publish({ data: '2' });
+    await tick();
+    service.channel('news').publish({ data: '3' });
+    await tick();
+
+    expect(warnings).toEqual(['sse: backplane publish failed']);
+    expect(infos).toEqual([]);
+  });
+
+  it('reports a transport that throws instead of rejecting, without failing the publish', async () => {
+    const { logger, warnings } = recordingLogger();
+    const backplane = {
+      ...toggleBackplane().backplane,
+      publish: (): Promise<void> => {
+        throw new Error('no transport');
+      },
+    };
+    const service = new SseService({}, createFakeRuntime({ uuidPrefix: 'svc' }), backplane, logger);
+
+    expect(() => service.channel('news').publish({ data: '1' })).not.toThrow();
+    await tick();
+    expect(warnings).toEqual(['sse: backplane publish failed']);
+  });
+
+  it('logs one info with the counted failures when a publish succeeds again', async () => {
+    const plane = toggleBackplane();
+    const { logger, warnings, infos } = recordingLogger();
+    const service = new SseService(
+      {},
+      createFakeRuntime({ uuidPrefix: 'svc' }),
+      plane.backplane,
+      logger,
+    );
+    const member = service.open(createFakeContext({ runtime: createFakeRuntime() }));
+    service.channel('news').add(member);
+
+    plane.fail();
+    service.channel('news').publish({ data: '1' });
+    await tick();
+    service.channel('news').publish({ data: '2' });
+    await tick();
+    service.channel('news').publish({ data: '3' });
+    await tick();
+
+    plane.succeed();
+    service.channel('news').publish({ data: '4' });
+    await tick();
+
+    expect(warnings).toEqual(['sse: backplane publish failed']);
+    expect(infos).toEqual([{ message: 'sse: backplane publish recovered', meta: { failures: 3 } }]);
+  });
+
+  it('warns again when the logger threw and never reports an unlogged run', async () => {
+    const plane = toggleBackplane();
+    const { logger, warnings, infos, unbreak } = recordingLogger({ breakWarnFirst: true });
+    const service = new SseService(
+      {},
+      createFakeRuntime({ uuidPrefix: 'svc' }),
+      plane.backplane,
+      logger,
+    );
+    const member = service.open(createFakeContext({ runtime: createFakeRuntime() }));
+    service.channel('news').add(member);
+
+    // Both failures try to warn; the throwing logger marks nothing, so no
+    // recovery line follows.
+    plane.fail();
+    service.channel('news').publish({ data: '1' });
+    await tick();
+    service.channel('news').publish({ data: '2' });
+    await tick();
+    plane.succeed();
+    service.channel('news').publish({ data: '3' });
+    await tick();
+    expect(warnings).toEqual([]);
+    expect(infos).toEqual([]);
+
+    // Once the logger works again, the next failure starts a fresh run.
+    unbreak();
+    plane.fail();
+    service.channel('news').publish({ data: '4' });
+    await tick();
+    plane.succeed();
+    service.channel('news').publish({ data: '5' });
+    await tick();
+
+    expect(warnings).toEqual(['sse: backplane publish failed']);
+    expect(infos).toEqual([{ message: 'sse: backplane publish recovered', meta: { failures: 1 } }]);
+  });
+
+  it('logs nothing while every publish succeeds', async () => {
+    const plane = toggleBackplane();
+    const { logger, warnings, infos } = recordingLogger();
+    const service = new SseService(
+      {},
+      createFakeRuntime({ uuidPrefix: 'svc' }),
+      plane.backplane,
+      logger,
+    );
+    const member = service.open(createFakeContext({ runtime: createFakeRuntime() }));
+    service.channel('news').add(member);
+
+    service.channel('news').publish({ data: '1' });
+    await tick();
+    service.channel('news').publish({ data: '2' });
+    await tick();
+
+    expect(warnings).toEqual([]);
+    expect(infos).toEqual([]);
+  });
+
+  it('reports nothing and does not throw when no logger is registered', async () => {
+    const plane = toggleBackplane();
+    const service = new SseService({}, createFakeRuntime({ uuidPrefix: 'svc' }), plane.backplane);
+    const member = service.open(createFakeContext({ runtime: createFakeRuntime() }));
+    service.channel('news').add(member);
+
+    plane.fail();
+    expect(() => service.channel('news').publish({ data: '1' })).not.toThrow();
+    await tick();
+    plane.succeed();
+    expect(() => service.channel('news').publish({ data: '2' })).not.toThrow();
+    await tick();
+  });
+});

@@ -13,7 +13,13 @@ import { REALTIME_FRAME_EXCEPT_IDS_LIMIT } from '@setu-ts/common';
 export function isRealtimeFrame(value: unknown): value is RealtimeFrame {
   if (typeof value !== 'object' || value === null) return false;
   const frame = value as Record<string, unknown>;
-  if (frame['kind'] !== 'ws-room' && frame['kind'] !== 'sse-channel') return false;
+  if (
+    frame['kind'] !== 'ws-room' &&
+    frame['kind'] !== 'sse-channel' &&
+    frame['kind'] !== 'ws-room-close' &&
+    frame['kind'] !== 'sse-channel-close'
+  )
+    return false;
   if (typeof frame['origin'] !== 'string') return false;
   if (typeof frame['name'] !== 'string') return false;
   if (typeof frame['data'] !== 'string') return false;

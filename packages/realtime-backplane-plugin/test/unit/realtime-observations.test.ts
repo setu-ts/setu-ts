@@ -92,11 +92,11 @@ class FakeRedis implements IRedisBackplaneClient {
   unsubscribe(): Promise<unknown> {
     return Promise.resolve(0);
   }
-  on(_event: string, listener: (channel: string, message: string) => void): void {
-    this.#listener = listener;
+  on(event: string, listener: (channel: string, message: string) => void): void {
+    if (event === 'message') this.#listener = listener;
   }
-  off(): void {
-    this.#listener = undefined;
+  off(event: string): void {
+    if (event === 'message') this.#listener = undefined;
   }
   quit(): Promise<unknown> {
     return Promise.resolve('OK');

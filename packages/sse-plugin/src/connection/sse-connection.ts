@@ -32,6 +32,41 @@ type CloseCause = 'normal' | 'backpressure' | 'error';
 const checks = optionChecks('sse-plugin');
 
 /**
+ * Decodes a `Last-Event-ID` header value that arrived as one character per
+ * byte into the UTF-8 text those bytes encode (`é` arrives as two characters).
+ *
+ * A value with a character above one byte, or bytes that are not valid UTF-8,
+ * was not sent this way and is kept as it came. ASCII values are unchanged.
+ *
+ * @param value - The header value as the runtime handed it over
+ * @returns The decoded value, or the value as it came
+ */
+function decodeLastEventId(value: string): string {
+  const bytes = new Uint8Array(value.length);
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code > 0xff) return value;
+    bytes[index] = code;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Reads the client's `Last-Event-ID` header, decoded from its bytes.
+ *
+ * @param ctx - The request the stream is written to
+ * @returns The header value, or `null` when it is absent
+ */
+function readLastEventId(ctx: IRequestContext): string | null {
+  const value = ctx.request.headers.get('last-event-id');
+  return value === null ? null : decodeLastEventId(value);
+}
+
+/**
  * Implements {@linkcode IConn}.
  *
  * @since 0.1.0
@@ -72,7 +107,7 @@ export class SseConnection implements IConn {
     const beat = checks.timerMs('heartbeatMs', heartbeatMs, { zero: true });
     const retry = checks.timerMs('retryMs', retryMs, { zero: true });
     this.id = runtime.uuid();
-    this.lastEventId = ctx.request.headers.get('last-event-id') ?? null;
+    this.lastEventId = readLastEventId(ctx);
     this.#onClosed = onClosed;
     this.#runtime = runtime;
 

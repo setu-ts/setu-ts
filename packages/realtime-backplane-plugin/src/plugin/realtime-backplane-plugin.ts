@@ -12,6 +12,7 @@ import type {
   IPluginContext,
   IRealtimeBackplane,
   IRealtimeDiagnosticsSource,
+  RealtimeLinkChange,
 } from '@setu-ts/common';
 import {
   callbackAnswers,
@@ -21,6 +22,7 @@ import {
   createRealtimeHandlerErrorReporter,
   createCachedProbe,
   createRealtimeObservationCollector,
+  observeCallback,
   PLUGIN_PRIORITY,
   resolveProbeTiming,
 } from '@setu-ts/common';
@@ -29,6 +31,7 @@ import {
   detachRealtimeObserver,
 } from '../diagnostics/realtime-observations.ts';
 import type { RealtimeBackplanePluginOptions } from '../interfaces/index.ts';
+import { DEFAULT_TOPIC } from '../interfaces/index.ts';
 import { checkBackplaneOptions } from '../options.ts';
 import { createBackplane } from '../transports/backplane-factory.ts';
 import { VERSION } from '../version.ts';
@@ -104,6 +107,22 @@ export function RealtimeBackplanePlugin(
         );
       }
 
+      // Said once at register (the fact is fixed for the application's
+      // lifetime): without a topic of its own, this application shares its
+      // rooms and channels with every application on the same server that
+      // also stayed on the default topic. A topic set by hand — even to the
+      // default text — is a deliberate choice and stays silent.
+      if (
+        (options.transport === 'redis' || options.transport === 'messaging') &&
+        options.topic === undefined
+      ) {
+        ctx.logger?.warn(
+          `realtime-backplane: no topic set — every application on the same server that ` +
+            `uses the default topic '${DEFAULT_TOPIC}' shares its rooms and channels with ` +
+            `this one. Set the topic option to a name of this application's own.`,
+        );
+      }
+
       // The redis arm's built connections report reconnect failures to the
       // logger (read at call time) unless the caller routed them elsewhere,
       // rather than being dropped.
@@ -133,7 +152,14 @@ export function RealtimeBackplanePlugin(
       );
 
       let collector: ReturnType<typeof createRealtimeObservationCollector> | undefined = undefined;
+      let removeLinkHandler: (() => void) | undefined;
       ctx.lifecycle.onClose(async () => {
+        // First, so the transport's own closing is not logged as an outage. A
+        // custom transport's function may throw; the transport still closes.
+        observeCallback(
+          () => removeLinkHandler?.(),
+          () => undefined,
+        );
         if (collector !== undefined) {
           detachRealtimeObserver(backplane);
           collector.close();
@@ -147,6 +173,44 @@ export function RealtimeBackplanePlugin(
       if (ctx.signal?.aborted) return;
 
       ctx.services.register<IRealtimeBackplane>(CAPABILITIES.REALTIME_BACKPLANE, backplane);
+
+      // Log the link state of the transport, whichever arm built it — a
+      // transport that cannot know its link omits the member and stays
+      // silent. A custom transport's subscription may misbehave, so both the
+      // registration and every handler call are guarded. The close hook above
+      // removes the handler before it closes the transport.
+      if (typeof backplane.onLinkChange === 'function') {
+        let reported: boolean | undefined;
+        try {
+          removeLinkHandler = backplane.onLinkChange((change: RealtimeLinkChange) => {
+            observeCallback(
+              () => {
+                // A misbehaving transport may hand over anything; only a
+                // readable change is logged.
+                if (typeof change !== 'object' || change === null) return;
+                const connected = (change as Partial<RealtimeLinkChange>).connected;
+                if (typeof connected !== 'boolean' || connected === reported) return;
+                reported = connected;
+                if (connected) {
+                  ctx.logger?.info(
+                    'realtime-backplane: backplane link restored — frames reach the other ' +
+                      'instances again. Frames sent while the link was lost are gone.',
+                  );
+                } else {
+                  ctx.logger?.warn(
+                    'realtime-backplane: backplane link lost — frames published now do not ' +
+                      'reach the other instances until it is restored.',
+                  );
+                }
+              },
+              () => undefined,
+            );
+          });
+        } catch {
+          // The transport refused the subscription; the log line is lost, the
+          // transport itself is unaffected.
+        }
+      }
 
       // M98l: one realtime source as a MULTI provider, describing THIS
       // transport only. A backplane has no gauges. Opted out (and always on

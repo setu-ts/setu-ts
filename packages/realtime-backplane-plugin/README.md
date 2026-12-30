@@ -36,7 +36,7 @@ import { SsePlugin } from '@setu-ts/sse-plugin';
 const app = createApplication({
   plugins: [
     RuntimePlugin(),
-    RealtimeBackplanePlugin({ transport: 'redis', url: 'redis://localhost:6379' }),
+    RealtimeBackplanePlugin({ transport: 'redis', topic: 'shop.realtime', url: 'redis://localhost:6379' }),
     WebSocketPlugin(),
     SsePlugin(),
   ],
@@ -63,7 +63,7 @@ errors, oldest first. Delivery continues to other subscribers when a handler thr
 ### `'messaging'`
 
 ```typescript
-RealtimeBackplanePlugin({ transport: 'messaging' });
+RealtimeBackplanePlugin({ transport: 'messaging', topic: 'shop.realtime' });
 ```
 
 <!-- version:history -->
@@ -90,10 +90,10 @@ Pub/Sub accepts at most 1 MB a second per ordering key, so from one instance.
 ### `'redis'`
 
 ```typescript
-RealtimeBackplanePlugin({ transport: 'redis', url: 'redis://localhost:6379' });
+RealtimeBackplanePlugin({ transport: 'redis', topic: 'shop.realtime', url: 'redis://localhost:6379' });
 
 // Or inject clients — both are required together:
-RealtimeBackplanePlugin({ transport: 'redis', client, subscriber });
+RealtimeBackplanePlugin({ transport: 'redis', topic: 'shop.realtime', client, subscriber });
 ```
 
 Two connections, deliberately: a Redis connection in subscriber mode refuses every command other
@@ -142,6 +142,28 @@ wrong type is a `TypeError` that names the option, and a time that is no number 
 `RangeError`. A Redis client or a custom `instance` must have every method of its interface. When a
 custom `instance` has `isHealthy()`, `true` is reported as reachable, no answer as `'unknown'`, and
 anything else as not reachable, with one `warn` for an answer that is no boolean.
+
+**Set `topic` to a name of your application's own.** Applications on one Redis or broker that share
+a topic also share their rooms and channels. Leaving it out on `'redis'` or `'messaging'` keeps the
+default and logs one `warn` at startup.
+
+## When the link is lost
+
+Frames sent while a server's link to Redis is lost do not reach it later. The plugin logs one `warn`
+when the link is lost and one `info` when it is back. `onLinkChange` tells your code, for example to
+end the streams, so that the clients reconnect and load what they missed:
+
+```typescript
+import { CAPABILITIES, type IRealtimeBackplane } from '@setu-ts/common';
+
+const backplane = app.services.get<IRealtimeBackplane>(CAPABILITIES.REALTIME_BACKPLANE);
+const stop = backplane.onLinkChange?.(({ connected }) => {
+  if (connected) sse.peek('deploys')?.close();
+});
+```
+
+Only the `'redis'` transport reports its link. The member is missing on the others, the Durable
+Object backplane included, and on a custom transport that does not implement it.
 
 ## Diagnostics
 

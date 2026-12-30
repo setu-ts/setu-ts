@@ -10,7 +10,7 @@ export function createApp(redisUrl: string): IKernelApplication {
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
-      RealtimeBackplanePlugin({ transport: 'redis', url: redisUrl }),
+      RealtimeBackplanePlugin({ transport: 'redis', topic: 'realtime-example', url: redisUrl }),
       SsePlugin(),
     ],
   });

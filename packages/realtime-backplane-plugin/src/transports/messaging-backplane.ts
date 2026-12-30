@@ -42,7 +42,10 @@ export function isRealtimeFrame(value: unknown): value is RealtimeFrame {
   }
   const frame = value as Partial<RealtimeFrame>;
   return (
-    (frame.kind === 'ws-room' || frame.kind === 'sse-channel') &&
+    (frame.kind === 'ws-room' ||
+      frame.kind === 'sse-channel' ||
+      frame.kind === 'ws-room-close' ||
+      frame.kind === 'sse-channel-close') &&
     typeof frame.origin === 'string' &&
     typeof frame.name === 'string' &&
     typeof frame.data === 'string' &&

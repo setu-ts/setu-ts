@@ -65,6 +65,11 @@ app.router.get('/subscribers/:build', (ctx) => {
 });
 ```
 
+`close()` ends the streams of every member, on this server first and then on the others through the
+backplane. A browser `EventSource` reconnects by itself, so refuse the new request when a client
+must stay out. `members()` returns the open connections of this server, for example to close one of
+them.
+
 **`SseMessage.data` is typed `JsonValue`** — a recursive JSON-safe type, so the compiler admits
 exactly what the frame encoder can write. A `bigint` (which `JSON.stringify` throws on) and a
 function or symbol value (which it silently drops) are compile errors rather than runtime surprises.
@@ -103,7 +108,7 @@ import { RealtimeBackplanePlugin } from '@setu-ts/realtime-backplane-plugin';
 createApplication({
   plugins: [
     RuntimePlugin(),
-    RealtimeBackplanePlugin({ transport: 'redis', url: 'redis://localhost:6379' }),
+    RealtimeBackplanePlugin({ transport: 'redis', topic: 'shop.realtime', url: 'redis://localhost:6379' }),
     SsePlugin(),
   ],
 });
@@ -129,6 +134,9 @@ socket cannot open, or is lost, stays open: the socket keeps reopening, backing 
 frames published by other isolates meanwhile do not reach that stream. Keep `heartbeatMs` above `0`
 there: a departed client is noticed only when something is written to it, and until then its stream
 and hub socket stay open.
+
+A publish the backplane cannot take logs one `warn` when an outage starts and one `info`, with the
+number of failures, when publishing works again. Local delivery goes on.
 
 When no backplane is registered this plugin logs one `info` line at startup stating the limitation.
 If you are running a single replica, that line is informational and safe to ignore — and if you have

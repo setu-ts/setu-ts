@@ -61,6 +61,7 @@ export class SseChannelImpl implements SseChannel {
   readonly #membership: IChannelMembership;
   readonly #name: string;
   readonly #publish: ChannelPublisher | undefined;
+  readonly #publishClose: ((name: string) => void) | undefined;
 
   /**
    * @param name - The channel name, needed so a published message can name its
@@ -68,10 +69,19 @@ export class SseChannelImpl implements SseChannel {
    * @param publish - Forwards publishes to other replicas. Omit for a channel
    *   that stays in-process.
    * @param membership - Internal registry membership resolver; omitted for a standalone channel
+   * @param publishClose - Publishes the channel's close frame to the other
+   *   replicas. Omit for a channel that stays in-process; its close then
+   *   closes the members of this server only.
    */
-  constructor(name = '', publish?: ChannelPublisher, membership?: IChannelMembership) {
+  constructor(
+    name = '',
+    publish?: ChannelPublisher,
+    membership?: IChannelMembership,
+    publishClose?: (name: string) => void,
+  ) {
     this.#name = name;
     this.#publish = publish;
+    this.#publishClose = publishClose;
     const members = new Set<ISseConnection>();
     this.#membership = membership ?? {
       members: () => members,
@@ -99,6 +109,47 @@ export class SseChannelImpl implements SseChannel {
 
   remove(conn: ISseConnection): void {
     this.#membership.remove(conn);
+  }
+
+  /**
+   * The open members on this server, as a copy.
+   *
+   * @returns Every member whose {@linkcode ISseConnection.isOpen} is `true`
+   * @since 0.15.0
+   */
+  members(): readonly ISseConnection[] {
+    const members = this.#membership.members();
+    if (members === undefined) return [];
+    return [...members].filter((conn) => conn.isOpen);
+  }
+
+  /**
+   * Closes the channel: the open members on this server first, then a close
+   * frame so the other servers close their own members.
+   *
+   * @since 0.15.0
+   */
+  close(): void {
+    this.closeLocal();
+    this.#publishClose?.(this.#name);
+  }
+
+  /**
+   * Closes every open member on this server, without publishing a close
+   * frame. This is the delivery path for a close frame that ARRIVED from
+   * another replica: re-publishing it would echo it around the cluster.
+   *
+   * @since 0.15.0
+   */
+  closeLocal(): void {
+    // A copy: closing a member removes it from the channel while this runs.
+    for (const conn of this.members()) {
+      try {
+        conn.close();
+      } catch {
+        // One member whose close throws must not keep the others open.
+      }
+    }
   }
 
   /**
@@ -164,14 +215,18 @@ export class ChannelRegistry {
   readonly #channels = new Map<string, { channel: SseChannelImpl; members: Set<ISseConnection> }>();
   #joined = new WeakMap<ISseConnection, Set<string>>();
   readonly #publish: ChannelPublisher | undefined;
+  readonly #publishClose: ((name: string) => void) | undefined;
 
   /**
    * @param publish - Forwards every channel publish to other replicas. Omit for
    *   purely in-process channels, which is the behavior when no backplane
    *   capability is registered.
+   * @param publishClose - Publishes a channel's close frame to other replicas.
+   *   Omit for purely in-process channels, whose close has nothing to forward.
    */
-  constructor(publish?: ChannelPublisher) {
+  constructor(publish?: ChannelPublisher, publishClose?: (name: string) => void) {
     this.#publish = publish;
+    this.#publishClose = publishClose;
   }
 
   /**
@@ -186,11 +241,16 @@ export class ChannelRegistry {
     requireChannelName(name);
     const existing = this.#channels.get(name);
     if (existing !== undefined) return existing.channel;
-    const channel = new SseChannelImpl(name, this.#publish, {
-      members: () => this.#channels.get(name)?.members,
-      add: (conn) => this.#add(name, conn, channel),
-      remove: (conn) => this.#remove(name, conn),
-    });
+    const channel = new SseChannelImpl(
+      name,
+      this.#publish,
+      {
+        members: () => this.#channels.get(name)?.members,
+        add: (conn) => this.#add(name, conn, channel),
+        remove: (conn) => this.#remove(name, conn),
+      },
+      this.#publishClose,
+    );
     return channel;
   }
 
@@ -222,6 +282,19 @@ export class ChannelRegistry {
    */
   deliverRemote(name: string, msg: SseMessage): void {
     this.#channels.get(name)?.channel.publishLocal(msg);
+  }
+
+  /**
+   * Closes a channel's members on this server, without publishing a close
+   * frame — the delivery path for a close frame that arrived from another
+   * replica. A channel is looked up but never created here, exactly as in
+   * {@linkcode ChannelRegistry.deliverRemote}.
+   *
+   * @param name - The channel the close frame was addressed to
+   * @since 0.15.0
+   */
+  closeLocal(name: string): void {
+    this.#channels.get(name)?.channel.closeLocal();
   }
 
   /**

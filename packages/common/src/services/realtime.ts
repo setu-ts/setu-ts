@@ -25,9 +25,14 @@
  * rather than assume every frame is its own — a WebSocket room and an SSE
  * channel may legitimately share a name.
  *
+ * The two `-close` kinds ask the receivers to close a group's members; an
+ * `sse-channel-close` frame carries `data: ''`. A server of an older version
+ * drops a frame of a kind it does not know, so its members stay open until
+ * every server has been upgraded.
+ *
  * @since 0.2.0
  */
-export type RealtimeFrameKind = 'ws-room' | 'sse-channel';
+export type RealtimeFrameKind = 'ws-room' | 'sse-channel' | 'ws-room-close' | 'sse-channel-close';
 
 /**
  * One broadcast crossing the backplane.
@@ -104,6 +109,19 @@ export interface RealtimeFrame {
 export const REALTIME_FRAME_EXCEPT_IDS_LIMIT = 16;
 
 /**
+ * One change of a transport's link to its backend.
+ *
+ * @since 0.15.0
+ */
+export interface RealtimeLinkChange {
+  /**
+   * `true` when the link came back and the transport delivers again, `false`
+   * when the link was lost.
+   */
+  readonly connected: boolean;
+}
+
+/**
  * Receives frames published by other instances.
  * Returned promises and thenables are observed by dispatchRealtimeFrame:
  * rejection is reported per subscriber without escaping the transport callback.
@@ -178,4 +196,17 @@ export interface IRealtimeBackplane {
    * @since 0.2.0
    */
   isHealthy?(): Promise<boolean>;
+  /**
+   * Registers a handler for changes of the transport's link to its backend.
+   *
+   * Messages sent while the link was lost are gone, so on a change with
+   * `connected: true` an application can close its streams and let the
+   * clients reconnect, or tell them to load their data again. A transport
+   * that cannot know its link omits this member.
+   *
+   * @param handler - Invoked on each change of the link state
+   * @returns The function that removes this handler
+   * @since 0.15.0
+   */
+  onLinkChange?(handler: (change: RealtimeLinkChange) => void): () => void;
 }

@@ -406,7 +406,7 @@ import { RealtimeBackplanePlugin } from '@setu-ts/realtime-backplane-plugin';
 createApplication({
   plugins: [
     RuntimePlugin(),
-    RealtimeBackplanePlugin({ transport: 'redis', url: 'redis://localhost:6379' }),
+    RealtimeBackplanePlugin({ transport: 'redis', topic: 'shop.realtime', url: 'redis://localhost:6379' }),
     WebSocketPlugin(),
   ],
 });

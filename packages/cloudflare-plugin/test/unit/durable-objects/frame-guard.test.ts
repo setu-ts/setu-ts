@@ -40,6 +40,11 @@ describe('isRealtimeFrame', () => {
     expect(isRealtimeFrame({ ...FRAME, exceptIds: [] })).toBe(true);
   });
 
+  it('accepts the close kinds, which carry no payload', () => {
+    expect(isRealtimeFrame({ ...FRAME, kind: 'ws-room-close', data: '' })).toBe(true);
+    expect(isRealtimeFrame({ ...FRAME, kind: 'sse-channel-close', data: '' })).toBe(true);
+  });
+
   it('rejects a non-object', () => {
     expect(isRealtimeFrame(null)).toBe(false);
     expect(isRealtimeFrame('frame')).toBe(false);
@@ -48,6 +53,7 @@ describe('isRealtimeFrame', () => {
 
   it('rejects an unknown kind, so another application sharing the object is ignored', () => {
     expect(isRealtimeFrame({ ...FRAME, kind: 'chat-room' })).toBe(false);
+    expect(isRealtimeFrame({ ...FRAME, kind: 'sse-channel-closed' })).toBe(false);
   });
 
   it('rejects a missing or mistyped required field', () => {
