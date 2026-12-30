@@ -319,6 +319,26 @@ When `csrf` is enabled, this `POST` is itself an unsafe method and needs the for
 can run — a bare `POST /login` is refused `403` before it can mint a session. See the sequence in
 [Form CSRF](#form-csrf): a safe request first, then the mutation carrying the token.
 
+### Start again with `clear()` and `regenerate()`
+
+When you set new values after `clear()`, also call `regenerate()`. `clear()` keeps the session id,
+so requests that are already running can still save to the same session. This matters with and
+without tenants.
+
+```typescript
+app.router.post('/start-again', (ctx) => {
+  const session = getSession(ctx);
+  session.clear();
+  session.regenerate(); // new id: with a `store`, a save to the old one is refused
+  session.set('step', 1);
+  return ctx.response.json({ ok: true });
+});
+```
+
+This is not a sign-out: a value is left. With a `store`, a running request that itself calls
+`regenerate()` or `setPersistence()` keeps its own separate session. The cookie strategy has no
+stored session: the last response's cookie wins.
+
 ## Tenant binding
 
 When the application is multi-tenant, a session should stay bound to the tenant it was minted under.
@@ -336,8 +356,8 @@ When the application is multi-tenant, a session should stay bound to the tenant 
   tied the session to a different tenant does not save its changes and sends no session cookie. A
   sign-out still ends the session, and so does a `regenerate()`, `setPersistence()` or `clear()` in
   a request refused this way. A request without a tenant that loaded a session tied to none keeps
-  the tenant another request tied it to meanwhile, also under a new id, unless it signs out. Two
-  saves in the same instant can still cross.
+  the tenant another request tied it to meanwhile, also when it calls `regenerate()` itself, unless
+  it signs out. Two saves in the same instant can still cross.
 
 The compare runs on **whichever side sees the tenant second**, so the middleware priority the tenant
 resolver runs at does not matter: when the tenant is resolved before the session loads (the shipped

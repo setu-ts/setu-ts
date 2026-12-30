@@ -232,9 +232,10 @@ export interface SessionPluginOptions {
    * token, is not tied to a tenant; a value stored by any plugin (for example
    * a pending sign-in) counts as application data. A bound session is never
    * rebound; a commit that finds the stored session tied to a different tenant
-   * meanwhile is refused. When either the session or the request carries no tenant, nothing
-   * is compared, so an application without tenancy is inert. `false` restores
-   * the previous behaviour (no seal, no compare).
+   * meanwhile is refused, unless it signs the session out. When either the
+   * session or the request carries no tenant, nothing is compared, so an
+   * application without tenancy is inert. `false` restores the previous
+   * behaviour (no seal, no compare).
    */
   readonly tenantBinding?: boolean;
   /**
