@@ -280,8 +280,9 @@ describe('parseFormBody — urlencoded pairs', () => {
       const pairs = 1000;
       const form = parseFormBody(utf8.encode('a&'.repeat(pairs)), URLENCODED);
       parseFormBody(utf8.encode('a=1&b=2'), URLENCODED);
+      parseFormBody(utf8.encode('a&b&c=1&d&&e'), URLENCODED);
       expect(form.getAll('a')).toHaveLength(pairs);
-      expect(parsed).toEqual([`a${'&a='.repeat(pairs - 1)}&`, 'a=1&b=2']);
+      expect(parsed).toEqual([`a${'&a='.repeat(pairs - 1)}&`, 'a=1&b=2', 'a&b=&c=1&d=&&e=']);
     } finally {
       globalThis.URLSearchParams = Original;
     }
