@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — mail-plugin** (PR pending) — `MailPluginOptions` checks `options` against the chosen
+  provider. SMTP without `host` or `transport`, and SendGrid without `apiKey`, are refused when the
+  plugin is created ([upgrade step](docs/upgrading.md#give-mailplugin-the-options-of-its-provider)).
 - **BREAKING — mail-plugin, common** (PR pending) — `from`, `to`, `cc`, `bcc` and `replyTo` take one
   address each, with an optional name; several people go in a list. Anything else is refused with a
   400 ([upgrade step](docs/upgrading.md#give-to-cc-and-bcc-one-address-per-list-entry)).
@@ -495,6 +498,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **mail-plugin** (PR pending) — Option types per provider: `LogMailOptions`, `SmtpMailOptions`
+  (`SmtpHostOptions` or `SmtpTransportOptions`), `SesMailOptions` and `SendGridMailOptions`.
 - **kernel, decorator-plugin, runtime, http-security-plugin, common** (PR pending) — `maxBodyBytes`
   on a route, or `@MaxBodyBytes` on a controller method, sets the body limit of that route in place
   of the application's limits. Middleware reads it as `ctx.request.routeMaxBodyBytes`.
@@ -710,6 +715,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **mail-plugin** (PR pending) — SMTP connections are reused: up to five at a time, and up to 100
+  mails on each. A `transport` you pass in is used as it is.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access

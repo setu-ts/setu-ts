@@ -12,6 +12,16 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Give `MailPlugin` the options of its provider
+
+**Who:** apps that register `MailPlugin`.
+
+- Remove the options that belong to another provider, such as `region` for SMTP. They were ignored.
+- Make sure `options.host` and `options.apiKey` have a value: an empty variable now stops the start.
+- With `transport`, leave out `host`, `port`, `auth` and the time limits: the transport has its own.
+- Write `provider` as a literal, or choose between whole option objects. A `provider` that is any of
+  several names no longer compiles.
+
 ### Give `to`, `cc` and `bcc` one address per list entry
 
 **Who:** apps that send mail, and mail sent through `notification-plugin`.
