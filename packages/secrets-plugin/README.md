@@ -317,6 +317,10 @@ the application out of `/ready`: the last values keep traffic flowing during an 
 is not withdrawn for it. To fail readiness on a secrets outage again, name the indicator in the
 health plugin's readiness include list: `HealthPlugin({ readiness: { include: ['secrets'] } })`.
 
+The plugin passes a name to the store as you wrote it; only `env` rewrites it. `database/password`
+works with AWS and Vault. Azure Key Vault accepts only letters, digits and `-`, and Google Secret
+Manager also `_`: use a name such as `database-password` there.
+
 ## Loading secrets before the application starts
 
 `loadSecrets(runtime, options)` builds and connects a manager outside an application, from the same
