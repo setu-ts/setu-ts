@@ -46,7 +46,10 @@ import { npmInstall, npmRun, startOverlay } from '../fixtures/node-project.ts';
  * shipped only in a newer wrangler leaves it green: when wrangler releases,
  * check whether its miniflare still needs the entry, and move the pin.
  */
-const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map();
+const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map([
+  ['GHSA-rx28-c24h-x234', 'every miniflare release pins ws 8.23.1; it runs in `wrangler dev` only'],
+  ['GHSA-w7p6-25gg-jppr', 'every miniflare release pins ws 8.23.1; it runs in `wrangler dev` only'],
+]);
 
 /** Whether `npm` can be spawned on this machine. */
 async function npmAvailable(): Promise<boolean> {

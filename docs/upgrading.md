@@ -1874,6 +1874,17 @@ RabbitMQ connection wrappers (`queue-plugin`, `common`).
 - The channels of an injected RabbitMQ connection must also provide `assertExchange`, `bindQueue`,
   `bindExchange`, `checkQueue`, `nack` and `on`; a missing one is refused when the adapter connects.
 
+### Upgrade `ws` to 8.23.2 or later
+
+**Who:** Node applications with the optional `ws` package installed (`@setu-ts/runtime`,
+`@setu-ts/websocket-plugin`, `@setu-ts/cli`).
+
+- `ws` 8.x below 8.23.2 has two High advisories, GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr: the
+  other side of a connection can use up memory or end the process.
+- Raise `ws` in your `package.json` to `^8.23.2` and install, so that an older lockfile moves too.
+- A Workers project still gets `ws` 8.23.1 through `wrangler`, in its local development server only,
+  until `wrangler` updates it.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

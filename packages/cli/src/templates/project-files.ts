@@ -1961,7 +1961,7 @@ function runtimeDevDependencies(runtime: TargetRuntime): Readonly<Record<string,
   // this pin. The guarded `npm install` in `workers-install-e2e.test.ts` is what
   // fails first when an upstream release breaks the set. 4.172.1's
   // miniflare pins ws 8.23.1, undici 7.30.2 and sharp 0.35.5: older
-  // pins carry High advisories that land in every generated project.
+  // pins carry more High advisories that land in every generated project.
   if (runtime === 'cloudflare-workers') {
     return {
       wrangler: WRANGLER_PIN,

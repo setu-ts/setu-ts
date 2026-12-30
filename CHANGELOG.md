@@ -909,6 +909,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **runtime, websocket-plugin, cli** (PR pending) — The optional `ws` package starts at `^8.23.2`,
+  which fixes GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr. Not breaking: 8.23 has the same API
+  ([upgrade step](docs/upgrading.md#upgrade-ws-to-8232-or-later)).
 - **common, kernel, runtime** (PR pending) — During `stop()`, an answer that is still being sent
   gets what is left of `drainTimeoutMs` to finish; before, its connection was closed after 1 second.
   On Deno no extra time is given while a stream is open.
