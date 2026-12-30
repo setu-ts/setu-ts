@@ -21,7 +21,7 @@ describe('feature-flags-e2e', () => {
         flags: {
           'e2e-flag': { enabled: true },
           'e2e-off': { enabled: false },
-          'e2e-allowlist': { enabled: false, users: ['allowed-user'] },
+          'e2e-allowlist': { enabled: true, users: ['allowed-user'], percentage: 0 },
         },
       },
     });

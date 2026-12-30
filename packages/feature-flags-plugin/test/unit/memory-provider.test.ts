@@ -44,15 +44,15 @@ describe('MemoryProvider', () => {
   it('write → read-back through isEnabled covers evaluateFlag path', () => {
     const provider = new MemoryProvider();
     const def: FlagDefinition = {
-      enabled: false,
+      enabled: true,
       users: ['user1'],
       percentage: 50,
     };
     provider.setFlag('targeted', def);
-    // user1 is in the allowlist, so overridden to true
+    // user1 is in the allowlist, so on ahead of the percentage
     expect(provider.isEnabled('targeted', { userId: 'user1' })).toBe(true);
-    // "other" has bucket("targeted", "other") = 69 (pinned from flag-evaluator),
-    // which is >= 50% threshold → false.
+    // "other" has bucket("targeted", "other") = 5340 (pinned from flag-evaluator),
+    // which is >= the 5000 steps for 50% → false.
     expect(provider.isEnabled('targeted', { userId: 'other' })).toBe(false);
   });
 

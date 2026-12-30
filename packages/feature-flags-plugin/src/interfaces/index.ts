@@ -22,10 +22,16 @@ export interface FlagDefinition {
   readonly enabled: boolean;
   /**
    * Optional percentage rollout (0-100): a finite number. 100 and above is on
-   * for everyone, 0 and below is off.
+   * for everyone, 0 and below is off. The threshold is taken in steps of
+   * 0.01 (`Math.round(percentage * 100)`), so a percentage above 0 that
+   * rounds to 0 steps is off.
    */
   readonly percentage?: number;
-  /** Optional user allowlist — overrides `enabled: false`. A list of strings. */
+  /**
+   * Optional user allowlist. When the flag is enabled and the tenant
+   * restriction passes, a listed user is on ahead of any percentage
+   * rollout. A list of strings.
+   */
   readonly users?: readonly string[];
   /**
    * Optional tenant restriction. When present and non-empty, the flag is

@@ -18,7 +18,7 @@ import { readFlagMap } from '../evaluation/flag-rows.ts';
  * @example
  * ```typescript
  * const provider = new ConfigProvider({
- *   'beta-features': { enabled: false, users: ['user1'] },
+ *   'beta-features': { enabled: true, users: ['user1'], percentage: 0 },
  *   'new-dashboard': { enabled: true },
  * });
  * ```

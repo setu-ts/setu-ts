@@ -20,7 +20,7 @@ describe('feature-flags-integration', () => {
         flags: {
           'always-on': { enabled: true },
           'new-dashboard': { enabled: true, percentage: 50 },
-          'beta-features': { enabled: false, users: ['user1'] },
+          'beta-features': { enabled: true, users: ['user1'], percentage: 0 },
           'off-flag': { enabled: false },
         },
       },
@@ -45,7 +45,7 @@ describe('feature-flags-integration', () => {
       // enabled:false flag → false for unknown user
       expect(flags.isEnabled('off-flag')).toBe(false);
 
-      // C5 semantics — allowlisted user on an off flag
+      // Allowlisted user on an enabled flag at 0 percent
       expect(flags.isEnabled('beta-features', { userId: 'user1' })).toBe(true);
       expect(flags.isEnabled('beta-features', { userId: 'other' })).toBe(false);
 
