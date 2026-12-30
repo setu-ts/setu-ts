@@ -81,7 +81,12 @@ describe('static-plugin dotfiles option', () => {
   it('answers a percent-encoded dot and a hidden folder as missing', async () => {
     expect((await get({}, '/%2eenv')).statusCode).toBe(404);
     expect((await get({}, '/.site')).statusCode).toBe(404);
-    expect((await get({ dotfiles: true }, '/.site')).body).toBe('file .site/index.html');
+    // With dotfiles on, the hidden folder's index serves at its slashed form;
+    // the bare form redirects to it like any other folder.
+    expect((await get({ dotfiles: true }, '/.site/')).body).toBe('file .site/index.html');
+    const bare = await get({ dotfiles: true }, '/.site');
+    expect(bare.statusCode).toBe(301);
+    expect(bare.headers.get('location')).toBe('/.site/');
   });
 
   it('answers a hidden path with the fallback, as it does a missing one', async () => {

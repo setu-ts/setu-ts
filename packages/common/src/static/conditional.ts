@@ -53,6 +53,12 @@ export function computeETag(stat: StatResult): string {
   return `W/"${stat.size}"`;
 }
 
+/** Splits an entity-tag list on commas that sit outside quotes. */
+function listedTags(value: string): readonly string[] {
+  // An entity tag may contain a comma, so split only outside its quotes.
+  return value.match(/(?:"[^"]*"|[^,"])+/g) ?? [];
+}
+
 /**
  * Whether an `If-None-Match` value names an entity tag, by the weak comparison (RFC 9110 §13.1.2):
  * `W/"a"` and `"a"` match. `*` matches every tag.
@@ -70,9 +76,54 @@ export function ifNoneMatchMatches(ifNoneMatch: string, etag: string): boolean {
   if (ifNoneMatch.trim() === '*') return true;
   const strong = (tag: string): string => (tag.startsWith('W/"') ? tag.slice(2) : tag);
   const wanted = strong(etag);
-  // An entity tag may contain a comma, so split only outside its quotes.
-  const tags = ifNoneMatch.match(/(?:"[^"]*"|[^,"])+/g) ?? [];
-  return tags.some((tag) => strong(tag.trim()) === wanted);
+  return listedTags(ifNoneMatch).some((tag) => strong(tag.trim()) === wanted);
+}
+
+/**
+ * Whether an `If-Match` precondition fails against a file's tag (RFC 9110
+ * §13.1.1). Only `*` and the file's STRONG tag satisfy it: a weak tag listed
+ * in the header never matches, and a file whose tag is weak — a stat without
+ * an `mtime` — matches nothing, so any list, and any tag at all, answers 412.
+ *
+ * @param ifMatch - The request header value
+ * @param etag - The entity tag of the current representation
+ * @returns `true` when the precondition fails and the request must be refused with 412
+ * @example
+ * ```typescript
+ * ifMatchFails('"a", W/"b"', '"b"'); // true — the only match offered is weak
+ * ifMatchFails('*', '"b"'); // false — the file exists
+ * ```
+ * @since 0.15.0
+ */
+export function ifMatchFails(ifMatch: string, etag: string): boolean {
+  if (ifMatch.trim() === '*') return false;
+  // A weak comparison could pair `W/"a"` with `"a"`, but If-Match guards a
+  // byte-identical body, so only the strong comparison applies here — and a
+  // weak file tag is never a strong validator for anything.
+  if (etag.startsWith('W/')) return true;
+  return !listedTags(ifMatch).some((tag) => !tag.trim().startsWith('W/') && tag.trim() === etag);
+}
+
+/**
+ * Whether an `If-Unmodified-Since` precondition fails (RFC 9110 §13.1.2): the
+ * file's modification time, at whole-second precision, is NEWER than the date
+ * the request names. A value that is not an HTTP-date is ignored, as is a file
+ * without an `mtime` — neither proves the file changed.
+ *
+ * @param ifUnmodifiedSince - The request header value
+ * @param mtime - The file's modification time, when the stat reported one
+ * @returns `true` when the precondition fails and the request must be refused with 412
+ * @since 0.15.0
+ */
+export function ifUnmodifiedSinceFails(
+  ifUnmodifiedSince: string,
+  mtime: Date | undefined,
+): boolean {
+  if (mtime === undefined) return false;
+  const sinceMs = parseHttpDate(ifUnmodifiedSince);
+  if (sinceMs === undefined) return false;
+  // Compare at whole-second precision (RFC 9110 §5.6.7 has no fractions).
+  return Math.floor(mtime.getTime() / 1000) > Math.floor(sinceMs / 1000);
 }
 
 /**

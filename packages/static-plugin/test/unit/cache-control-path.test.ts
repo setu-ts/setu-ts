@@ -72,7 +72,14 @@ function harness(urlPrefix: string): Harness {
   return { handler, received };
 }
 
-async function serve(h: Harness, requestPath: string): Promise<void> {
+/** What a redirect recorded, when the handler answered with one. */
+interface Redirect {
+  readonly url: string;
+  readonly status: number;
+}
+
+async function serve(h: Harness, requestPath: string): Promise<Redirect | undefined> {
+  let redirect: Redirect | undefined;
   const ctx = {
     id: 'test-id',
     request: {
@@ -97,20 +104,28 @@ async function serve(h: Harness, requestPath: string): Promise<void> {
       stream() {
         return { kind: 'streamed' };
       },
+      redirect(url: string, status: number) {
+        redirect = { url, status };
+        return { kind: 'redirected' };
+      },
     },
   };
   await h.handler(ctx as never);
+  return redirect;
 }
 
 describe('the cacheControl callback receives the full request path (R13)', () => {
-  it('prefixed mount: file, bare-prefix directory, and slash-suffixed directory', async () => {
+  it('prefixed mount: file, bare-prefix redirect, and slash-suffixed directory', async () => {
     const h = harness('/assets');
 
     await serve(h, '/assets/app-A9acsx54.js');
     expect(h.received.at(-1)).toBe('/assets/app-A9acsx54.js');
 
-    await serve(h, '/assets');
-    expect(h.received.at(-1)).toBe('/assets/index.html');
+    // The bare mount redirects to its slashed form; the callback is not called.
+    const before = h.received.length;
+    const redirect = await serve(h, '/assets');
+    expect(redirect).toEqual({ url: '/assets/', status: 301 });
+    expect(h.received.length).toBe(before);
 
     await serve(h, '/assets/');
     expect(h.received.at(-1)).toBe('/assets/index.html');
@@ -129,10 +144,12 @@ describe('the cacheControl callback receives the full request path (R13)', () =>
   it('for a directory root, never receives the literal "/" — the index is resolved (R14)', async () => {
     for (const urlPrefix of ['/assets', '/']) {
       const h = harness(urlPrefix);
-      await serve(h, urlPrefix);
+      // The slashed directory request resolves the index; the bare mount
+      // redirects (or, at root, serves the index) — neither hands the callback
+      // a literal '/'.
       await serve(h, urlPrefix === '/' ? '/' : `${urlPrefix}/`);
       await serve(h, `${urlPrefix === '/' ? '' : urlPrefix}/app-A9acsx54.js`);
-      expect(h.received.length).toBe(3);
+      expect(h.received.length).toBe(2);
       expect(h.received).not.toContain('/');
     }
   });

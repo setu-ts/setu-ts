@@ -74,9 +74,13 @@ function makeFs(
   counters: { opened: number; cancelled: number; stats: number },
   withReadStream = true,
 ): IFileSystem {
+  // A real filesystem collapses repeated slashes and a trailing slash, so a
+  // slashed directory request (`/docs/`) and its index (`/docs//index.html`)
+  // resolve the same entries as their canonical forms.
+  const normalize = (p: string): string => p.replace(/\/{2,}/g, '/').replace(/(.)\/$/, '$1');
   const stat = (p: string): Promise<StatResult> => {
     counters.stats++;
-    const entry = entries[p];
+    const entry = entries[normalize(p)];
     if (!entry) return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
     return Promise.resolve({
       isFile: !entry.isDirectory,
@@ -87,7 +91,7 @@ function makeFs(
   };
 
   const fs: IFileSystem = {
-    readFile: (p: string) => Promise.resolve(new Uint8Array(entries[p]?.size ?? 0)),
+    readFile: (p: string) => Promise.resolve(new Uint8Array(entries[normalize(p)]?.size ?? 0)),
     writeFile: () => Promise.resolve(),
     stat,
     readdir: () => Promise.resolve([]),
@@ -176,14 +180,21 @@ describe('HEAD filesystem reads', () => {
 
 describe('review regression — Cache-Control follows the original resource', () => {
   const HASHED = '/srv/index-a1b2c3d4.js';
+  const IMMUTABLE = 'public, max-age=31536000, immutable';
+  // A path-dependent policy: the original `.js` path earns the long cache, a
+  // `.br`/`.gz` sidecar path would not. If the callback ever received the
+  // sidecar path, the assertions below would read must-revalidate instead.
+  const policy = (requestPath: string): string =>
+    requestPath.endsWith('.js') ? IMMUTABLE : 'public, max-age=0, must-revalidate';
 
-  it('keeps immutable when the brotli sidecar is served', async () => {
+  it('keeps the caller policy when the brotli sidecar is served', async () => {
     const counters = { opened: 0, cancelled: 0, stats: 0 };
     const handler = createStaticHandler({
       fs: makeFs({ [HASHED]: { size: 10 }, [`${HASHED}.br`]: { size: 5 } }, counters),
       root: '/srv',
       urlPrefix: '/',
       index: 'index.html',
+      cacheControl: policy,
     });
 
     const { ctx, captured } = makeCtx('GET', '/index-a1b2c3d4.js', {
@@ -191,13 +202,11 @@ describe('review regression — Cache-Control follows the original resource', ()
     });
     await handler(ctx);
 
-    // Without the fix this is `public, max-age=0, must-revalidate`, because the
-    // sidecar path `…-a1b2c3d4.js.br` does not match the content-hash pattern.
     expect(captured.headers.get('Content-Encoding')).toBe('br');
-    expect(captured.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
+    expect(captured.headers.get('Cache-Control')).toBe(IMMUTABLE);
   });
 
-  it('keeps immutable on 304 for both compressed sidecars', async () => {
+  it('keeps the caller policy on 304 for both compressed sidecars', async () => {
     for (const [format, encoding] of [
       ['br', 'br'],
       ['gz', 'gzip'],
@@ -214,6 +223,7 @@ describe('review regression — Cache-Control follows the original resource', ()
         root: '/srv',
         urlPrefix: '/',
         index: 'index.html',
+        cacheControl: policy,
       });
       const { ctx, captured } = makeCtx('GET', '/index-a1b2c3d4.js', {
         'Accept-Encoding': encoding,
@@ -224,7 +234,7 @@ describe('review regression — Cache-Control follows the original resource', ()
 
       expect(captured.status).toBe(304);
       expect(captured.headers.get('Content-Encoding')).toBe(encoding);
-      expect(captured.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
+      expect(captured.headers.get('Cache-Control')).toBe(IMMUTABLE);
     }
   });
 
@@ -235,12 +245,13 @@ describe('review regression — Cache-Control follows the original resource', ()
       root: '/srv',
       urlPrefix: '/',
       index: 'index.html',
+      cacheControl: policy,
     });
 
     const { ctx, captured } = makeCtx('GET', '/index-a1b2c3d4.js');
     await handler(ctx);
 
-    expect(captured.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
+    expect(captured.headers.get('Cache-Control')).toBe(IMMUTABLE);
   });
 
   it('passes the ROOT-RELATIVE path with a LEADING SLASH to a cacheControl function', async () => {
@@ -286,7 +297,8 @@ describe('review regression — Cache-Control follows the original resource', ()
       },
     });
 
-    const { ctx } = makeCtx('GET', '/docs');
+    // The slashed form serves the index; the bare `/docs` now redirects to it.
+    const { ctx } = makeCtx('GET', '/docs/');
     await handler(ctx);
 
     expect(seen).toEqual(['/docs/index.html']);

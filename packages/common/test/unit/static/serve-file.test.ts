@@ -357,3 +357,105 @@ it('serves a sidecar only when contains returns exactly true', async () => {
   expect(rejected.body).toEqual(BYTES);
   expect(accepted.body).toEqual(br);
 });
+
+describe('sendStaticFile preconditions (RFC 9110 §13.2.2)', () => {
+  const TAG = `"20-${MTIME.getTime()}"`;
+  const older = new Date(MTIME.getTime() - 1000).toUTCString();
+  const equal = MTIME.toUTCString();
+  const newer = new Date(MTIME.getTime() + 1000).toUTCString();
+
+  it('passes a matching strong If-Match and serves the file', async () => {
+    expect((await send('GET', { 'If-Match': TAG })).status).toBe(200);
+  });
+
+  it('answers 412 with no body and the current tag when If-Match lists no equal strong tag', async () => {
+    const c = await send('GET', { 'If-Match': '"999-1"' });
+    expect(c.status).toBe(412);
+    expect(c.body).toBeUndefined();
+    expect(c.headers.get('etag')).toBe(TAG);
+    expect(c.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+  });
+
+  it('answers 412 when the only If-Match tag offered is weak', async () => {
+    expect((await send('GET', { 'If-Match': `W/${TAG}` })).status).toBe(412);
+  });
+
+  it('passes If-Match: * for an existing file', async () => {
+    expect((await send('GET', { 'If-Match': '*' })).status).toBe(200);
+  });
+
+  it('evaluates If-Match before If-None-Match: a failing If-Match is 412, not 304', async () => {
+    expect((await send('GET', { 'If-Match': '"999-1"', 'If-None-Match': TAG })).status).toBe(412);
+  });
+
+  it('evaluates If-Match before Range: a failing If-Match is 412, not 206', async () => {
+    expect((await send('GET', { 'If-Match': '"999-1"', Range: 'bytes=0-3' })).status).toBe(412);
+  });
+
+  it('answers 412 when If-Unmodified-Since names a date older than the file', async () => {
+    const c = await send('GET', { 'If-Unmodified-Since': older });
+    expect(c.status).toBe(412);
+    expect(c.body).toBeUndefined();
+    expect(c.headers.get('etag')).toBe(TAG);
+  });
+
+  it('serves when If-Unmodified-Since is the file age or newer', async () => {
+    expect((await send('GET', { 'If-Unmodified-Since': equal })).status).toBe(200);
+    expect((await send('GET', { 'If-Unmodified-Since': newer })).status).toBe(200);
+  });
+
+  it('ignores If-Unmodified-Since when If-Match is present', async () => {
+    // If-Match passes; the older If-Unmodified-Since would fail on its own.
+    expect((await send('GET', { 'If-Match': TAG, 'If-Unmodified-Since': older })).status).toBe(200);
+  });
+
+  it('ignores a malformed If-Unmodified-Since', async () => {
+    expect((await send('GET', { 'If-Unmodified-Since': MTIME.toISOString() })).status).toBe(200);
+  });
+
+  it('answers 412 on HEAD with no body', async () => {
+    const c = await send('HEAD', { 'If-Match': '"999-1"' });
+    expect(c.status).toBe(412);
+    expect(c.body).toBeUndefined();
+    expect(c.headers.get('etag')).toBe(TAG);
+  });
+
+  it('answers 412 against the selected sidecar representation', async () => {
+    const br = new Uint8Array([9, 9, 9]);
+    const c = await send(
+      'GET',
+      { 'Accept-Encoding': 'br', 'If-Match': TAG },
+      { [PATH]: BYTES, [`${PATH}.br`]: br },
+    );
+    // The sidecar's tag differs from the original's, so the original tag fails
+    // and the failure carries the sidecar's tag.
+    expect(c.status).toBe(412);
+    expect(c.headers.get('etag')).toBe(`"3-${MTIME.getTime()}"`);
+  });
+
+  it('answers 412 without validators when the file has no mtime', async () => {
+    const base = makeFs({ [PATH]: BYTES }, []);
+    // A stat without an mtime yields a weak tag, which no If-Match list can
+    // satisfy (RFC 9110 §13.1.1), so any tag answers 412.
+    const fs: IFileSystem = {
+      ...base,
+      stat: async (path) => {
+        const full = await base.stat(path);
+        return { isFile: full.isFile, isDirectory: full.isDirectory, size: full.size };
+      },
+    };
+    const stat = await fs.stat(PATH);
+    const { ctx, captured } = makeCtx('GET', { 'If-Match': '"20"' });
+    await sendStaticFile(ctx, { fs, path: PATH, stat, requestPath: '/app.js' });
+    expect(captured.status).toBe(412);
+    expect(captured.headers.get('etag')).toBeNull();
+    expect(captured.headers.get('last-modified')).toBeNull();
+  });
+
+  it('answers 412 without validators when ETags are off', async () => {
+    const c = await send('GET', { 'If-Match': '"999-1"' }, undefined, { etag: false });
+    expect(c.status).toBe(412);
+    expect(c.headers.get('etag')).toBeNull();
+    expect(c.headers.get('last-modified')).toBeNull();
+  });
+});
