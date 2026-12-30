@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { asSchema } from 'ai';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
   AgentRunRow,
@@ -139,6 +140,7 @@ export function fakeAi(
   let index = 0;
   return {
     headers: { 'content-type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
+    asSchema: (schema) => asSchema(schema),
     model: vi.fn(() => {
       const reply = replies[index++] ?? replies.at(-1)!;
       return {

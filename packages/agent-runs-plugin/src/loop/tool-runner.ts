@@ -87,7 +87,7 @@ export async function runTool(
   key: string,
   call: { toolCallId: string; toolName: string; input: AgentRunJson },
   history: ModelMessage[],
-): Promise<{ output: AgentRunJson; error: boolean }> {
+): Promise<{ output: AgentRunJson; error: boolean; cause?: unknown }> {
   try {
     const result = await deps.idempotency.within(
       {
@@ -135,7 +135,12 @@ export async function runTool(
     );
     return { output: json(result.value), error: false };
   } catch (error) {
-    if (error instanceof ToolFailure) return { output: 'Agent tool failed.', error: true };
+    if (error instanceof ToolFailure)
+      return {
+        output: 'Agent tool failed.',
+        error: true,
+        ...(error.cause === undefined ? {} : { cause: error.cause }),
+      };
     if (httpStatusHintOf(error)?.status === 409) throw new ToolConflict();
     throw error;
   }

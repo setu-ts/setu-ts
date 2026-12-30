@@ -1,9 +1,18 @@
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
-import type { LanguageModel, ModelMessage, ToolSet, UIMessageChunk } from 'ai';
+import type {
+  FlexibleSchema,
+  LanguageModel,
+  ModelMessage,
+  Schema,
+  ToolSet,
+  UIMessageChunk,
+} from 'ai';
 
 /** Minimal real-SDK seam; fake implementations must honour these signatures. @internal */
 export interface AiRuntime {
   readonly headers: Readonly<Record<string, string>>;
+  /** Describe a tool input schema as JSON Schema, as the SDK does. */
+  asSchema(schema: FlexibleSchema<unknown> | undefined): Schema<unknown>;
   model(options: {
     model: LanguageModel;
     messages: ModelMessage[];
@@ -28,6 +37,7 @@ export async function loadAi(): Promise<AiRuntime> {
     const ai = await import('ai');
     return {
       headers: ai.UI_MESSAGE_STREAM_HEADERS,
+      asSchema: (schema) => ai.asSchema(schema),
       model(options) {
         let failure: unknown;
         // The SDK's default onError logs provider text. The UI error below

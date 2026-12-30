@@ -1,7 +1,8 @@
 /* eslint-disable require-await -- Fakes preserve asynchronous provider and tool contracts. */
 import { describe, it, expect, vi } from 'vitest';
 import { jsonSchema } from 'ai';
-import { withHttpStatusHint } from '@setu-ts/common';
+import { z } from 'zod';
+import { AgentRunLeaseLostError, withHttpStatusHint } from '@setu-ts/common';
 import { harness, definition, fakeAi, row, entry, failureLogger } from '../fixtures/harness.ts';
 import { calls, messages, schemaOnly, inputMessages } from '../../src/loop/messages.ts';
 describe('step loop', () => {
@@ -430,6 +431,331 @@ describe('step loop: settled and void tool calls', () => {
         .filter((e) => e.kind === 'tool')
         .map((e) => e.toolCallId);
       expect(outputs).toEqual(['c1', 'c2', 'c3']);
+    } finally {
+      await h.close();
+    }
+  });
+});
+describe('step loop: failed tool log lines', () => {
+  function toolReply(calls: { toolCallId: string; toolName: string; input?: unknown }[]) {
+    return {
+      messages: [
+        {
+          role: 'assistant' as const,
+          content: calls.map((call) => ({
+            type: 'tool-call' as const,
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            input: call.input ?? {},
+          })),
+        },
+      ],
+      finishReason: 'tool-calls',
+      usage: {},
+    };
+  }
+  const done = {
+    messages: [{ role: 'assistant' as const, content: 'done' }],
+    finishReason: 'stop',
+    usage: {},
+  };
+  function logged(h: Awaited<ReturnType<typeof harness>>) {
+    const logger = failureLogger();
+    const warn = vi.spyOn(logger, 'warn');
+    Object.assign(h.deps, { logger });
+    return warn;
+  }
+  function failed(warn: { readonly mock: { readonly calls: readonly unknown[][] } }) {
+    return warn.mock.calls.filter((call) => call[0] === 'Agent tool failed.');
+  }
+  it('logs one value-free line for a throwing tool and keeps the stored result', async () => {
+    const ai = fakeAi([
+      toolReply([{ toolCallId: 'c', toolName: 'act', input: { secret: 'MARKER-INPUT' } }]),
+      done,
+    ]);
+    const h = await harness(
+      definition({
+        tools: {
+          act: {
+            inputSchema: jsonSchema({}),
+            execute: () => {
+              throw new Error('MARKER-MESSAGE');
+            },
+          },
+        },
+      }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(failed(warn)).toEqual([
+        ['Agent tool failed.', { definition: 'demo', tool: 'act', error: 'Error' }],
+      ]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('MARKER');
+      expect(JSON.stringify(ai.model.mock.calls[1]?.[0].messages)).toContain('"type":"error-text"');
+      expect(JSON.stringify(ai.model.mock.calls[1]?.[0].messages)).toContain('Agent tool failed.');
+    } finally {
+      await h.close();
+    }
+  });
+  it('logs the status hint for a refused input', async () => {
+    const ai = fakeAi([
+      toolReply([{ toolCallId: 'c', toolName: 'act', input: { amount: -5 } }]),
+      done,
+    ]);
+    const h = await harness(
+      definition({
+        tools: {
+          act: {
+            inputSchema: jsonSchema({}),
+            execute: (input: unknown) => {
+              if ((input as { amount: number }).amount < 0)
+                throw withHttpStatusHint(new Error('MARKER-REFUSED'), {
+                  status: 422,
+                  title: 'Unprocessable',
+                  detail: 'MARKER-REFUSED',
+                });
+              return 'ok';
+            },
+          },
+        },
+      }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(failed(warn)).toEqual([
+        ['Agent tool failed.', { definition: 'demo', tool: 'act', error: 'Error', status: 422 }],
+      ]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('MARKER');
+    } finally {
+      await h.close();
+    }
+  });
+  it('logs a context refusal without a status and does not run the tool', async () => {
+    const execute = vi.fn(() => 'unreached');
+    const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
+    const h = await harness(
+      definition({
+        tools: {
+          act: {
+            inputSchema: jsonSchema({}),
+            contextSchema: z.object({ key: z.string() }),
+            execute,
+          },
+        },
+        toolsContext: () => ({ act: { key: 42 } }),
+      }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(execute).not.toHaveBeenCalled();
+      expect(failed(warn)).toEqual([
+        ['Agent tool failed.', { definition: 'demo', tool: 'act', error: 'TypeError' }],
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+  it('names the tool in the one line of a tool deadline', async () => {
+    let started!: () => void;
+    const begun = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const execute = vi.fn(
+      (_input: unknown, options: import('ai').ToolExecutionOptions<unknown>) => {
+        started();
+        return new Promise<never>((_resolve, reject) => {
+          options.abortSignal!.addEventListener(
+            'abort',
+            () => reject(options.abortSignal!.reason),
+            { once: true },
+          );
+        });
+      },
+    );
+    const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
+    const h = await harness(
+      definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute } },
+        timeouts: { toolMs: 10 },
+        maxSteps: 1,
+      }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await begun;
+      h.fire(10);
+      await h.settle();
+      expect(await h.store.get(runId)).toMatchObject({ status: 'running', toolTimeouts: 1 });
+      expect(warn.mock.calls).toEqual([
+        ['Agent tool timed out.', { definition: 'demo', tool: 'act', attempt: 1, limit: 3 }],
+      ]);
+    } finally {
+      await h.close();
+    }
+  });
+  it('logs one line per failing tool and names an unknown tool', async () => {
+    const ai = fakeAi([
+      toolReply([
+        { toolCallId: 'c1', toolName: 'act' },
+        { toolCallId: 'c2', toolName: 'act' },
+      ]),
+      done,
+    ]);
+    const h = await harness(
+      definition({
+        tools: {
+          act: {
+            inputSchema: jsonSchema({}),
+            execute: () => {
+              throw new Error('boom');
+            },
+          },
+        },
+      }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(failed(warn)).toHaveLength(2);
+      expect(failed(warn).every((call) => JSON.stringify(call[1]).includes('"tool":"act"'))).toBe(
+        true,
+      );
+    } finally {
+      await h.close();
+    }
+    const ghost = await harness(
+      definition(),
+      fakeAi([toolReply([{ toolCallId: 'g', toolName: 'ghost' }]), done]),
+    );
+    try {
+      const warn = logged(ghost);
+      const { runId } = await ghost.service.start(ghost.ctx(), 'demo', { messages: [] });
+      await ghost.settle();
+      expect((await ghost.store.get(runId))?.status).toBe('completed');
+      expect(failed(warn)).toEqual([
+        ['Agent tool failed.', { definition: 'demo', tool: 'unknown', error: 'Error' }],
+      ]);
+    } finally {
+      await ghost.close();
+    }
+  });
+  it('does not log for a denied approval', async () => {
+    const execute = vi.fn(() => 'effect');
+    const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
+    const h = await harness(
+      definition({
+        maxSteps: 1,
+        tools: { act: { inputSchema: jsonSchema({}), execute } },
+        approval: { tools: { act: true } },
+      }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
+      await h.service.decide(h.ctx(), runId, approval.id, { approved: false });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(execute).not.toHaveBeenCalled();
+      expect(failed(warn)).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
+  it('does not log for a cancelled in-flight tool', async () => {
+    let started!: () => void;
+    const begun = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const execute = vi.fn(
+      (_input: unknown, options: import('ai').ToolExecutionOptions<unknown>) => {
+        started();
+        return new Promise<never>((_resolve, reject) => {
+          options.abortSignal!.addEventListener(
+            'abort',
+            () => reject(options.abortSignal!.reason),
+            { once: true },
+          );
+        });
+      },
+    );
+    const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
+    const h = await harness(
+      definition({ tools: { act: { inputSchema: jsonSchema({}), execute } } }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await begun;
+      await h.service.cancel(h.ctx(), runId);
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('cancelled');
+      expect(failed(warn)).toEqual([]);
+    } finally {
+      await h.close();
+    }
+  });
+  it('does not log for a lost lease', async () => {
+    const execute = vi.fn(() => 'effect');
+    const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
+    const h = await harness(
+      definition({ tools: { act: { inputSchema: jsonSchema({}), execute } } }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const within = vi
+        .spyOn(h.deps.idempotency, 'within')
+        .mockRejectedValueOnce(new AgentRunLeaseLostError());
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('running');
+      expect(execute).not.toHaveBeenCalled();
+      expect(failed(warn)).toEqual([]);
+      within.mockRestore();
+    } finally {
+      await h.close();
+    }
+  });
+  it('does not log for a replayed result', async () => {
+    const execute = vi.fn(() => 'effect');
+    const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
+    const h = await harness(
+      definition({ tools: { act: { inputSchema: jsonSchema({}), execute } } }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const within = vi
+        .spyOn(h.deps.idempotency, 'within')
+        .mockResolvedValueOnce({ value: 'replayed', replayed: true } as never);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(execute).not.toHaveBeenCalled();
+      expect(JSON.stringify(ai.model.mock.calls[1]?.[0].messages)).toContain('replayed');
+      expect(failed(warn)).toEqual([]);
+      within.mockRestore();
     } finally {
       await h.close();
     }

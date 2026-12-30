@@ -5,7 +5,7 @@ import type {
   ILogger,
   IServiceRegistry,
 } from '@setu-ts/common';
-import { AgentRunLeaseLostError, httpStatusHintOf } from '@setu-ts/common';
+import { AgentRunLeaseLostError } from '@setu-ts/common';
 import type { AgentRunContext, AgentRunDefinition } from '../definitions/define-agent-run.ts';
 import type { AiRuntime } from '../runtime/ai-runtime.ts';
 import type { Lease } from '../lease/lease.ts';
@@ -14,7 +14,13 @@ import { prepareApprovals } from '../approvals/approvals.ts';
 import { calls, childId, json, messages, schemaOnly } from './messages.ts';
 import { runTool, toolKey, ToolConflict } from './tool-runner.ts';
 import { CallTimeout, timed } from './timed.ts';
-import { errorLabel } from '../log/error-label.ts';
+import { errorLabelWithStatus } from '../log/error-label.ts';
+
+/** The tool's name when the definition has it: a name the model made up is not logged. */
+function knownTool(definition: AgentRunDefinition | undefined, name: string | undefined): string {
+  const tools = definition?.tools;
+  return name !== undefined && tools !== undefined && Object.hasOwn(tools, name) ? name : 'unknown';
+}
 
 /** Internal crash seam; never exported from the package barrel. @internal */
 export interface LoopHooks {
@@ -43,6 +49,7 @@ export async function stepLoop(
     signal: lease.controller.signal,
   };
   let activeToolKey: string | undefined;
+  let activeToolName: string | undefined;
   try {
     await log.restore();
     if (
@@ -122,6 +129,7 @@ export async function stepLoop(
                 call.toolCallId,
               );
               activeToolKey = key;
+              activeToolName = call.toolName;
               const result = await timed(lease, definition.timeouts?.toolMs, (signal) =>
                 runTool(
                   { idempotency: deps.idempotency },
@@ -133,6 +141,16 @@ export async function stepLoop(
                 ),
               );
               activeToolKey = undefined;
+              activeToolName = undefined;
+              if (result.error) {
+                // Value-free: the error class and status hint, never its
+                // message, the input or an id. The stored result is unchanged.
+                deps.logger?.warn('Agent tool failed.', {
+                  definition: definition.name,
+                  tool: knownTool(definition, call.toolName),
+                  ...errorLabelWithStatus(result.cause),
+                });
+              }
               output = result.error
                 ? { type: 'error-text', value: result.output }
                 : { type: 'json', value: result.output };
@@ -267,6 +285,7 @@ export async function stepLoop(
     }
   } catch (error) {
     const key = activeToolKey;
+    const toolName = activeToolName;
     // With a tool deadline, a conflict means another transaction still holds
     // this call (usually a timed-out attempt): count it as an attempt, or one
     // that never settles would keep the run running forever. Not keyed on the
@@ -295,6 +314,7 @@ export async function stepLoop(
       const limit = definition?.timeouts?.toolAttempts ?? 3;
       deps.logger?.warn('Agent tool timed out.', {
         definition: definition?.name ?? '',
+        tool: knownTool(definition, toolName),
         attempt: attempts,
         limit,
       });
@@ -308,11 +328,9 @@ export async function stepLoop(
     } else if (!cancelled) {
       // Value-free: the error class and status hint, never its message, inputs
       // or ids (plan §8a O6); the SDK's own onError log is suppressed.
-      const status = httpStatusHintOf(error)?.status;
       deps.logger?.warn('Agent run failed.', {
         definition: definition?.name ?? '',
-        error: errorLabel(error),
-        ...(status === undefined ? {} : { status }),
+        ...errorLabelWithStatus(error),
       });
     }
     await log.emit(

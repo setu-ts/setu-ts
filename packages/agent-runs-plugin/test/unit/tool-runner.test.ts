@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { z as z3 } from 'zod/v3';
 import { harness, definition } from '../fixtures/harness.ts';
 import { buildToolContext, runTool, toolKey, ToolConflict } from '../../src/loop/tool-runner.ts';
+import { CallTimeout } from '../../src/loop/timed.ts';
 import { IdempotencyWithinError } from '@setu-ts/idempotency-plugin';
 describe('transactional tool runner', () => {
   it('builds and validates context through buildToolContext', async () => {
@@ -151,41 +152,39 @@ describe('transactional tool runner', () => {
           [],
         ),
       ).toEqual({ output: 2, error: false });
+      const thrown = new Error('secret');
       const d = definition({
         tools: {
           act: {
             inputSchema: jsonSchema({}),
             execute: async (_input: unknown, opts: import('ai').ToolExecutionOptions<unknown>) => {
               await (opts.context as IUnitOfWork).getRepository('Business').create({ id: 'write' });
-              throw new Error('secret');
+              throw thrown;
             },
           },
         },
         toolsContext: (_run, call) => ({ act: call.unitOfWork }),
       });
-      expect(
-        await runTool(
-          h.deps,
-          d,
-          context,
-          await toolKey(h.runtime, context.runId, 0, 'throw'),
-          { toolCallId: 'throw', toolName: 'act', input: {} },
-          [],
-        ),
-      ).toEqual({ output: 'Agent tool failed.', error: true });
+      const failed = await runTool(
+        h.deps,
+        d,
+        context,
+        await toolKey(h.runtime, context.runId, 0, 'throw'),
+        { toolCallId: 'throw', toolName: 'act', input: {} },
+        [],
+      );
+      expect(failed).toEqual({ output: 'Agent tool failed.', error: true, cause: thrown });
       expect(await h.db.getRepository('Business').count()).toBe(0);
-      expect(
-        (
-          await runTool(
-            h.deps,
-            definition(),
-            context,
-            await toolKey(h.runtime, context.runId, 0, 'absent'),
-            { toolCallId: 'absent', toolName: 'absent', input: {} },
-            [],
-          )
-        ).error,
-      ).toBe(true);
+      const absent = await runTool(
+        h.deps,
+        definition(),
+        context,
+        await toolKey(h.runtime, context.runId, 0, 'absent'),
+        { toolCallId: 'absent', toolName: 'absent', input: {} },
+        [],
+      );
+      expect(absent.error).toBe(true);
+      expect(absent.cause).toBeInstanceOf(Error);
     } finally {
       await h.close();
     }
@@ -273,6 +272,59 @@ describe('transactional tool runner', () => {
         );
         expect(result.error).toBe(![0, 4, 6, 7].includes(i));
       }
+    } finally {
+      await h.close();
+    }
+  });
+  it('hands the context refusal and deadline cause beside the error result', async () => {
+    const h = await harness();
+    try {
+      const context = {
+        runId: 'run',
+        tenantId: '',
+        principalId: null,
+        services: h.deps.services,
+        signal: new AbortController().signal,
+      };
+      const d = definition({
+        tools: {
+          act: {
+            inputSchema: jsonSchema({}),
+            contextSchema: z.object({ key: z.string() }),
+            execute: () => 'unreached',
+          },
+        },
+        toolsContext: () => ({ act: { key: 42 } }),
+      });
+      const refused = await runTool(
+        h.deps,
+        d,
+        context,
+        await toolKey(h.runtime, 'run', 0, 'refused'),
+        { toolCallId: 'refused', toolName: 'act', input: {} },
+        [],
+      );
+      expect(refused).toEqual({
+        output: 'Agent tool failed.',
+        error: true,
+        cause: expect.any(TypeError),
+      });
+      const timedOut = new CallTimeout('Agent call timed out.');
+      const controller = new AbortController();
+      controller.abort(timedOut);
+      const expired = await runTool(
+        h.deps,
+        definition({ tools: { act: { inputSchema: jsonSchema({}), execute: () => 'x' } } }),
+        { ...context, signal: controller.signal },
+        await toolKey(h.runtime, 'run', 1, 'expired'),
+        { toolCallId: 'expired', toolName: 'act', input: {} },
+        [],
+      );
+      expect(expired).toEqual({
+        output: 'Agent tool failed.',
+        error: true,
+        cause: timedOut,
+      });
     } finally {
       await h.close();
     }

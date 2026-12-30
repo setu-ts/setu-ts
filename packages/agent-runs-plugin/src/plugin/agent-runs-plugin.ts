@@ -1,4 +1,4 @@
-import { CAPABILITIES, guardLogger } from '@setu-ts/common';
+import { AgentRunDefinitionError, CAPABILITIES, guardLogger } from '@setu-ts/common';
 import type {
   IAgentRunStore,
   IIdempotencyService,
@@ -98,6 +98,19 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
         typeof store === 'function' ? await store.call(supplied, ctx.services) : store;
       await resolvedStore.verify();
       const ai = await loadAi();
+      for (const definition of definitions.values())
+        for (const [toolName, tool] of Object.entries(definition.tools ?? {})) {
+          if (tool.inputSchema === undefined || tool.type === 'provider') continue;
+          try {
+            await ai.asSchema(tool.inputSchema).jsonSchema;
+          } catch (cause) {
+            const error = new AgentRunDefinitionError(
+              `agent-runs-plugin: definition '${definition.name}' tool '${toolName}' has an inputSchema that cannot be described as JSON Schema.`,
+            );
+            error.cause = cause;
+            throw error;
+          }
+        }
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
         ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
         : undefined;

@@ -86,7 +86,7 @@ describe('tool timeout sweep recovery', () => {
       expect(run.leaseUntil).toBe(h.runtime.now() + h.deps.options.leaseMs);
       expect([...h.timers.values()].filter((t) => t.interval)).toEqual([]);
       expect(warn.mock.calls).toEqual([
-        ['Agent tool timed out.', { definition: 'demo', attempt: 1, limit: 3 }],
+        ['Agent tool timed out.', { definition: 'demo', tool: 'act', attempt: 1, limit: 3 }],
       ]);
       expect((await h.store.chunks(run, 0)).flatMap((b) => b.chunks)).not.toContainEqual(
         expect.objectContaining({ type: 'error' }),

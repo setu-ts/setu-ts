@@ -562,6 +562,7 @@ describe('async model and toolsContext', () => {
     const base = fakeAi();
     const ai: AiRuntime = {
       headers: base.headers,
+      asSchema: base.asSchema,
       model: (options) => {
         if (options.model !== 'provider/model')
           throw new Error('model factory answer was not awaited');

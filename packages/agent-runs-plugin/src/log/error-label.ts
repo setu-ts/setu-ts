@@ -1,3 +1,5 @@
+import { httpStatusHintOf } from '@setu-ts/common';
+
 /**
  * The value-free label a log line gives a thrown value: its class name.
  * @module
@@ -24,4 +26,20 @@ export function errorLabel(error: unknown): string {
   } catch {
     return 'object';
   }
+}
+
+/**
+ * The label and status hint a log line gives a thrown value.
+ *
+ * @param error - The thrown value
+ * @returns The error's class name, with `status` only when the value carries
+ *   an HTTP status hint
+ * @internal
+ */
+export function errorLabelWithStatus(error: unknown): {
+  readonly error: string;
+  readonly status?: number;
+} {
+  const status = httpStatusHintOf(error)?.status;
+  return status === undefined ? { error: errorLabel(error) } : { error: errorLabel(error), status };
 }
