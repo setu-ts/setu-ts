@@ -17,7 +17,7 @@ async function attempt(def: AgentRunDefinition) {
       ...h.pluginContext,
       runtime: h.runtime,
       services,
-      lifecycle: { ...h.pluginContext.lifecycle, onClose: () => {} },
+      lifecycle: { ...h.pluginContext.lifecycle, onShutdown: () => {}, onClose: () => {} },
     });
   return { h, services, register };
 }

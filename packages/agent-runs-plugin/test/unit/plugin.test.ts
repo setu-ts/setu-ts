@@ -175,6 +175,7 @@ describe('AgentRunsPlugin', () => {
           services,
           lifecycle: {
             ...h.pluginContext.lifecycle,
+            onShutdown: () => {},
             onClose: (fn) => {
               closes.push(fn);
             },
@@ -259,8 +260,11 @@ describe('AgentRunsPlugin', () => {
         if (!held) await new Promise((resolve) => setTimeout(resolve, 10));
       }
       expect(held).toBe(true);
+      // The database is closed after the stop, so read what the last write returned.
+      const update = vi.spyOn(captured!, 'update');
       await app.stop();
-      expect(await captured?.get(runId)).toMatchObject({
+      expect(await update.mock.results.at(-1)?.value).toMatchObject({
+        id: runId,
         status: 'ready',
         leaseOwner: '',
         leaseUntil: 0,
