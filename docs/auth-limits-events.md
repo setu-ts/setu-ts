@@ -174,7 +174,6 @@ email that was sent.
 import { defaultRateLimitKey, rateLimitMiddleware } from '@setu-ts/auth-plugin';
 import type { RateLimitStore } from '@setu-ts/auth-plugin';
 import type { IRequestContext, IRouterApi } from '@setu-ts/common';
-import { requestSizeMiddleware } from '@setu-ts/http-security-plugin';
 
 /**
  * The login route, with and without a trailing slash: the router serves both.
@@ -192,8 +191,8 @@ async function emailKey(ctx: IRequestContext): Promise<string> {
 export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
   const windowMs = 15 * 60_000;
   router.post('/login', {
+    maxBodyBytes: 4_096,
     middleware: [
-      requestSizeMiddleware({ maxBodySize: 4_096 }),
       rateLimitMiddleware({ policyName: 'login-client', windowMs, max: 20, store }),
       rateLimitMiddleware({
         policyName: 'login-email',
@@ -224,8 +223,7 @@ export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
 - **The order matters.** A client over its own limit is refused before the email is counted.
 - **Use the same form of the email as your user lookup.** If the lookup ignores case, so must the
   key.
-- **The body is read before the request is counted**, so bound it. `requestSizeMiddleware` refuses a
-  declared size over the limit; `RuntimePlugin({ maxBodyBytes })` bounds a body that declares none.
+- **The body is read before the request is counted**, so bound it with the route's `maxBodyBytes`.
 - **A limit by email can lock its owner out.** Anybody who knows an address can spend its budget,
   and the owner then waits for the window to end. Never use the email limit without the address
   limit, keep `max` well above what a person mistypes, and offer another way in, such as a password

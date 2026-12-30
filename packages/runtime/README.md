@@ -106,11 +106,9 @@ This is the layer no request header can switch off.
 `HttpSecurityPlugin({ requestSize: { maxBodySize } })` refuses on a **declared** `Content-Length`
 before anything is read, which is cheaper and reports earlier; a **chunked** request declares no
 length, and since the body read became lazy it happens inside the handler, after every middleware
-has returned. So the middleware bounds declared lengths and this option bounds the read itself.
-There are two knobs because the request mapping runs before any plugin and there is no channel
-between them: `mapWebRequestToFrameworkRequest` receives a `Request` and nothing else. Set both, and
-set `maxBodyBytes` to the same value as `maxBodySize`: a higher one admits an undeclared body larger
-than `maxBodySize`.
+has returned. So the middleware bounds declared lengths and this option bounds the read itself. Set
+both, and set `maxBodyBytes` to the same value as `maxBodySize`: a higher one admits an undeclared
+body larger than `maxBodySize`.
 
 A body past the cap rejects with `RequestBodyTooLargeError`, branded with a `413` HTTP status hint,
 so an application running `errorHandler` answers `413 Payload Too Large` in its configured format
@@ -121,6 +119,12 @@ default response format and warns; only unhinted and 5xx-hinted failures keep it
 to storage without being held in memory. `bodyStream({ maxBytes })` sets the bound of that one read
 instead: it may be above or below `maxBodyBytes`. Past the bound the stream errors with
 `RequestBodyTooLargeError`, so an upload that reads it to the end is never cut short and stored.
+
+<!-- version:history -->
+
+A route can set a limit of its own with `maxBodyBytes`, or `@MaxBodyBytes` on a controller method
+(since 0.15.0). It takes the place of `RuntimePlugin`'s `maxBodyBytes` and of
+`requestSize.maxBodySize` for that route, up or down.
 
 ```typescript
 import { CAPABILITIES, type IStorage } from '@setu-ts/common';

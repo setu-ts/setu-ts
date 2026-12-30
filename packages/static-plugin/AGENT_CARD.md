@@ -39,6 +39,9 @@ export const frontend = StaticPlugin({
 - `urlPrefix` defaults to `/`, `index` to `index.html`; an empty `index` disables index lookup.
 - The plugin mounts both GET and HEAD. A root wildcard cannot share its method and path with an SSR
   catch-all; mount assets at their own prefix.
+- A folder without its closing slash redirects to the slash; a failed `If-Match` or
+  `If-Unmodified-Since` answers 412.
+- `contentTypes` maps extensions to types ahead of the built-in table.
 - `fallback` is used only for a missing path whose Accept header explicitly names `text/html` with
   positive quality.
 - The `cacheControl` callback receives the full request path, including `urlPrefix`, and may be
@@ -57,7 +60,8 @@ export const frontend = StaticPlugin({
 
 ## Other options
 
-- Omit `cacheControl` for immutable caching of content-hashed names and revalidation otherwise.
+- Omit `cacheControl` for revalidation of every file; file names never decide. For a folder whose
+  names change with their content, set `'public, max-age=31536000, immutable'`.
 - `root` selects the filesystem directory; `urlPrefix` selects the public mount.
 - `createStaticHandler` builds a handler separately; `StaticFilesService` offers the service
   directly.

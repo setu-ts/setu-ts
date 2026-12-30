@@ -28,8 +28,9 @@ app.register(DecoratorPlugin({ controllers: [OrdersController] }));
 
 ## Behaviour
 
-- Use `@RouteName` on one binding and `@Version` for versioning. Register `@GrpcService` classes in
-  ingress with `@GrpcMethod`. Use one `@OnMessage(event)` per event and a bare fallback.
+- Use `@RouteName` on one binding, `@Version` for versioning and `@MaxBodyBytes(bytes)` for a
+  route's own body limit. Register `@GrpcService` classes in ingress with `@GrpcMethod`. Use one
+  `@OnMessage(event)` per event and a bare fallback.
 - `@Transactional`, `@Cacheable`, `@CacheEvict`, `@Retryable` need plugin-built instances; other
   calls reject with `DecoratedMethodUnboundError`.
 - `@Params(...)` supplies one source per method argument; constructor injection uses class-level

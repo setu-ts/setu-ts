@@ -99,7 +99,8 @@ on `UploadedFile` is `mimeType`.
 Size limits answer **413**; a disallowed MIME type answers **415**; a malformed body and too many
 files answer **400**. That includes a body the runtime refused before this middleware ran:
 `maxBodyBytes` on `RuntimePlugin` rejects the read with a `413`-hinted error, and the middleware
-serves that hint rather than reporting a malformed multipart.
+serves that hint rather than reporting a malformed multipart. To take larger files on one route, set
+`maxBodyBytes` on that route: it replaces the application's limits there.
 
 The multipart parser is implemented in this package — no dependency.
 
@@ -493,6 +494,7 @@ aggregate every tenant using the instance.
 | `canSign`                     | function  |
 | `createUploadMiddleware`      | function  |
 | `getUploadedFile`             | function  |
+| `getUploadedFiles`            | function  |
 | `StoragePlugin`               | function  |
 | `AzureBlobProvider`           | class     |
 | `GcsProvider`                 | class     |

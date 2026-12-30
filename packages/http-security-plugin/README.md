@@ -239,6 +239,11 @@ client can disable lives where the body is consumed: `RuntimePlugin({ maxBodyByt
 and set `maxBodyBytes` to the same value: a higher one admits an undeclared body larger than
 `maxBodySize`. See "Bounding the request body" in `PUBLIC_API.md`.
 
+<!-- version:history -->
+
+One route can have a limit of its own: `maxBodyBytes` on the route, or `@MaxBodyBytes` on a
+controller method, takes the place of both limits there (since 0.15.0).
+
 ### IpSecurityOptions
 
 <!-- version:history -->

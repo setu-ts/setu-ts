@@ -399,6 +399,7 @@ mail outage to drain its replicas restores the previous behaviour with
 | `SesSdkModule`            | interface |
 | `SmtpProviderOptions`     | interface |
 | `SmtpRuntime`             | interface |
+| `SmtpTlsOptions`          | interface |
 | `IMailHttp`               | type      |
 | `MailProviderType`        | type      |
 | `MailTemplate`            | type      |
