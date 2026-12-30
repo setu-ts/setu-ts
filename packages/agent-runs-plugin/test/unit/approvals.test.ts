@@ -499,6 +499,52 @@ describe('tool needsApproval', () => {
         await h.close();
       }
     });
+  for (const [label, overrides, runs] of [
+    ['a function in approval.tools', { approval: { tools: { act: () => false } } }, false],
+    ['its own function', { own: () => false }, false],
+    ['no policy', {}, true],
+    ['its own false', { own: false }, true],
+  ] as const)
+    it(`with ${label}, a call that did not wait ${runs ? 'runs' : 'does not run'} with a value that changed before a retry`, async () => {
+      let value = 100;
+      let died = false;
+      const execute = vi.fn(async () => 'done');
+      const { own, ...rest } = { own: undefined, ...overrides } as { own?: unknown };
+      const d = definition({
+        maxSteps: 1,
+        tools: {
+          act: {
+            inputSchema: jsonSchema({}, { validate: () => ({ success: true, value: { value } }) }),
+            ...(own === undefined ? {} : { needsApproval: own as never }),
+            execute,
+          },
+        },
+        ...rest,
+      });
+      const h = await harness(d, fakeAi([reply]));
+      const append = h.store.appendEntry.bind(h.store);
+      // The first try dies after the decision and before the tool's result is stored.
+      vi.spyOn(h.store, 'appendEntry').mockImplementation(async (row, entry) => {
+        if (entry.kind === 'tool' && !died) {
+          died = true;
+          throw new Error('database gone');
+        }
+        return await append(row, entry);
+      });
+      try {
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
+        await h.settle();
+        expect((await h.store.get(runId))?.status).toBe('failed');
+        expect(execute).toHaveBeenCalledTimes(1);
+        value = 520;
+        await h.service.retry(h.ctx(), runId);
+        await h.settle();
+        expect((await h.store.get(runId))?.status).toBe('completed');
+        expect(execute).toHaveBeenCalledTimes(runs ? 2 : 1);
+      } finally {
+        await h.close();
+      }
+    });
   it('passes input, call id, messages and schema-checked context to the function', async () => {
     const execute = vi.fn(async () => 'done');
     let captured:

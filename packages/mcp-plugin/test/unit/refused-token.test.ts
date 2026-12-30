@@ -208,6 +208,16 @@ describe('refusesToken', () => {
     expect(ctx.response.snapshot().status).toBe(401);
   });
 
+  it.each([401, 403])('refuses a token whose check throws a %i with 401', async (status) => {
+    const refusal = withHttpStatusHint(new Error('no'), { status, title: 'No', detail: 'no' });
+    const ctx = contextWith({
+      headers: { authorization: 'Bearer bad' },
+      service: throwing(refusal, true),
+    });
+    await expect(refusesToken(ctx)).resolves.toBe(true);
+    expect(ctx.response.snapshot().status).toBe(401);
+  });
+
   it.each([true, false])('lets an outage out unchanged (own service: %s)', async (own) => {
     const outage = withHttpStatusHint(new Error('down'), {
       status: 503,

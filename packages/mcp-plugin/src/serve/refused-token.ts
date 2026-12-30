@@ -55,7 +55,7 @@ async function acceptsToken(ctx: IRequestContext): Promise<boolean> {
     return (await service.authenticate(ctx.request)) !== null;
   } catch (error) {
     // An own strategy may throw to refuse. An outage carries its own status.
-    if (httpStatusHintOf(error) !== undefined) throw error;
+    if ((httpStatusHintOf(error)?.status ?? 0) >= 500) throw error;
     return false;
   }
 }
@@ -92,7 +92,7 @@ export function refusedTokenChallenge(path: string): MiddlewareFunction {
  *
  * @param ctx - The request context
  * @returns Whether a refusal was written
- * @throws An error of the authentication service that carries its own HTTP status
+ * @throws An error of the authentication service with an HTTP status of 500 or more
  * @internal
  * @since 0.15.0
  */

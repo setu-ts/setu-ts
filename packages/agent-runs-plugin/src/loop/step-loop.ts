@@ -135,7 +135,8 @@ export async function stepLoop(
           );
           for (const checkedCall of checked) {
             const approval = approvals.find((row) => row.toolCallId === checkedCall.toolCallId);
-            const call = approval === undefined ? checkedCall : asApproved(checkedCall, approval);
+            const call =
+              approval === undefined ? checkedCall : asApproved(definition, checkedCall, approval);
             if (approval?.status === 'pending') continue;
             await lease.renew();
             if (approval && approval.decidedAt !== null)

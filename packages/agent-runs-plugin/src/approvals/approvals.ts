@@ -62,14 +62,29 @@ function sameJson(a: AgentRunJson, b: AgentRunJson): boolean {
     keys.every((key) => Object.hasOwn(right, key) && sameJson(left[key]!, right[key]!))
   );
 }
-/** The tool's schema gave another value than the one a person approved. @internal */
+/** The tool's schema gave another value than the one a person or a policy saw. @internal */
 export class ApprovedInputChangedError extends Error {
   override readonly name = 'ApprovedInputChangedError';
 }
-/** Refuse a call whose value is no longer the one that was approved. @internal */
-export function asApproved(call: CheckedCall, approval: AgentRunApprovalRow): CheckedCall {
-  if (!call.ok || approval.decidedAt === null || sameJson(inputOf(call), approval.input))
-    return call;
+/** Whether a function decides if this tool's calls wait. */
+function hasPolicy(definition: AgentRunDefinition, toolName: string): boolean {
+  const own = <T>(record: Readonly<Record<string, T>> | undefined): T | undefined =>
+    record !== undefined && Object.hasOwn(record, toolName) ? record[toolName] : undefined;
+  const policy = own(definition.approval?.tools) ?? own(definition.tools)?.needsApproval;
+  return typeof policy === 'function';
+}
+/**
+ * Refuse a call whose value is no longer the one that a person or a policy
+ * function decided on. A tool without either keeps running with a new value.
+ * @internal
+ */
+export function asApproved(
+  definition: AgentRunDefinition,
+  call: CheckedCall,
+  approval: AgentRunApprovalRow,
+): CheckedCall {
+  const decided = approval.decidedAt !== null || hasPolicy(definition, call.toolName);
+  if (!call.ok || !decided || sameJson(inputOf(call), approval.input)) return call;
   const { toolCallId, toolName, input } = call;
   return { toolCallId, toolName, input, ok: false, cause: new ApprovedInputChangedError() };
 }
