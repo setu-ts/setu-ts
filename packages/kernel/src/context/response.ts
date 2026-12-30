@@ -158,6 +158,8 @@ function describesReplacedBody(name: string, value: string): boolean {
 export class ResponseBuilder implements IResponse {
   #status = 200;
   #headers: Headers | undefined;
+  /** The content type the builder wrote last, or `undefined` when it wrote none. */
+  #builderContentType: string | undefined;
   #responseInit: TerminalResponseInit | undefined;
   #initHeaderName: string | undefined;
   #body: Uint8Array | string | ReadableStream<Uint8Array> | null = null;
@@ -223,11 +225,13 @@ export class ResponseBuilder implements IResponse {
 
   header(name: string, value: string): IResponse {
     this.#materializeHeaders().set(name, value);
+    if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
     return this;
   }
 
   appendHeader(name: string, value: string): IResponse {
     this.#materializeHeaders().append(name, value);
+    if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
     return this;
   }
 
@@ -244,6 +248,7 @@ export class ResponseBuilder implements IResponse {
     if (template !== undefined && this.#headers === undefined && this.#responseInit === undefined) {
       // Each response gets its own copy; the template itself is never exposed.
       this.#headers = new Headers(template);
+      if (template.has('content-type')) this.#builderContentType = undefined;
       return this;
     }
     const staged = template ?? new Headers();
@@ -253,15 +258,20 @@ export class ResponseBuilder implements IResponse {
       // headers, so the common call allocates one Headers, as it did before.
       if (this.#headers === undefined && this.#responseInit === undefined) {
         this.#headers = staged;
+        if (staged.has('content-type')) this.#builderContentType = undefined;
         return this;
       }
     }
     const destination = this.#materializeHeaders();
     staged.forEach((value, name) => destination.set(name, value));
+    if (staged.has('content-type')) this.#builderContentType = undefined;
     return this;
   }
 
-  /** Replaces the response body with JSON, cancelling any prior stream. */
+  /**
+   * Replaces the response body with JSON, cancelling any prior stream.
+   * Sets `content-type` to `application/json; charset=utf-8` unless you set one.
+   */
   json<T>(body: T): HandlerResult {
     return this.#writeJson(body, true);
   }
@@ -299,7 +309,10 @@ export class ResponseBuilder implements IResponse {
       const held: [string, string][] = [];
       this.#headers.forEach((value, name) => held.push([name, value]));
       for (const [name, value] of held) {
-        if (describesReplacedBody(name, value)) this.#headers.delete(name);
+        if (describesReplacedBody(name, value)) {
+          if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
+          this.#headers.delete(name);
+        }
       }
       return;
     }
@@ -307,6 +320,7 @@ export class ResponseBuilder implements IResponse {
     if (init === undefined) return;
     for (const [name, value] of Object.entries(init.headers)) {
       if (describesReplacedBody(name, value)) {
+        if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
         this.#responseInit = undefined;
         this.#initHeaderName = undefined;
         return;
@@ -321,22 +335,27 @@ export class ResponseBuilder implements IResponse {
     this.#replaceStream();
     this.#pendingJson = shaper === undefined ? undefined : { body, shape: shaper };
     this.#body = serialized;
-    this.#setBuiltInHeader('content-type', 'application/json; charset=utf-8', JSON_INIT);
-    this.#ended = true;
-    return HANDLER_RESULT;
-  }
-
-  /** Replaces the response body with text, cancelling any prior stream. */
-  text(body: string): HandlerResult {
-    this.#replaceStream();
-    this.#body = body;
-    this.#setBuiltInHeader('content-type', 'text/plain; charset=utf-8', TEXT_INIT);
+    // An unshaped write is an error body: it always writes the JSON content type.
+    this.#writeContentType('application/json; charset=utf-8', JSON_INIT, !shape);
     this.#ended = true;
     return HANDLER_RESULT;
   }
 
   /**
-   * Sends an HTML response with the `text/html; charset=utf-8` media type.
+   * Replaces the response body with text, cancelling any prior stream.
+   * Sets `content-type` to `text/plain; charset=utf-8` unless you set one.
+   */
+  text(body: string): HandlerResult {
+    this.#replaceStream();
+    this.#body = body;
+    this.#writeContentType('text/plain; charset=utf-8', TEXT_INIT);
+    this.#ended = true;
+    return HANDLER_RESULT;
+  }
+
+  /**
+   * Sends an HTML response.
+   * Sets `content-type` to `text/html; charset=utf-8` unless you set one.
    *
    * @param body - The HTML document text
    * @returns The handler result
@@ -344,7 +363,7 @@ export class ResponseBuilder implements IResponse {
   html(body: string): HandlerResult {
     this.#replaceStream();
     this.#body = body;
-    this.#setBuiltInHeader('content-type', 'text/html; charset=utf-8', HTML_INIT);
+    this.#writeContentType('text/html; charset=utf-8', HTML_INIT);
     this.#ended = true;
     return HANDLER_RESULT;
   }
@@ -355,6 +374,7 @@ export class ResponseBuilder implements IResponse {
     this.#body = body ?? null;
     if (body !== undefined && !this.#hasHeader('content-type')) {
       this.#setBuiltInHeader('content-type', 'application/octet-stream', BINARY_INIT);
+      this.#builderContentType = 'application/octet-stream';
     }
     this.#ended = true;
     return HANDLER_RESULT;
@@ -509,6 +529,24 @@ export class ResponseBuilder implements IResponse {
     // Content-Length) to their response initializer. Keep the shared internal
     // source immutable, but give each snapshot consumer a mutable copy.
     return { headers: { ...init.headers } };
+  }
+
+  /** The content type currently held, without materializing native Headers. */
+  #presentContentType(): string | undefined {
+    if (this.#headers !== undefined) return this.#headers.get('content-type') ?? undefined;
+    return this.#responseInit?.headers['content-type'];
+  }
+
+  /**
+   * Writes a content type unless an application set a different one. A present
+   * value equal to the one the builder wrote last is replaced; `force` always
+   * writes. A write records the value as the builder's own.
+   */
+  #writeContentType(value: string, init: TerminalResponseInit, force = false): void {
+    const present = this.#presentContentType();
+    if (!force && present !== undefined && present !== this.#builderContentType) return;
+    this.#setBuiltInHeader('content-type', value, init);
+    this.#builderContentType = value;
   }
 
   /** Writes one built-in header without materializing native Headers where possible. */

@@ -48,8 +48,8 @@ export function registerMetadataRoute(
       ctx.response.status(200);
       ctx.response.header('cache-control', CACHE_CONTROL);
       ctx.response.header('access-control-allow-origin', '*');
-      // `text()` owns the body and sets text/plain; the document's media type is
-      // set after it so the assignment is the last writer.
+      // `text()` writes `text/plain` when no media type is set; the document's
+      // own is set after it.
       const result = ctx.response.text(hosts.documentFor(ctx));
       ctx.response.header('content-type', 'application/json; charset=utf-8');
       return result;

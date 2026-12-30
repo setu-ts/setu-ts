@@ -299,6 +299,15 @@ class MockRequest implements IRequest {
 // MockResponse — internal IResponse double
 // ---------------------------------------------------------------------------
 
+/** Refuses the statuses the kernel's builder refuses. */
+function assertStatusCode(code: number): void {
+  if (!Number.isInteger(code) || code < 200 || code > 599) {
+    throw new RangeError(
+      `response.status(): the status must be a whole number from 200 to 599; received ${code}.`,
+    );
+  }
+}
+
 /**
  * In-memory `IResponse` double with `snapshot()` and `ended` getter.
  *
@@ -313,6 +322,8 @@ class MockRequest implements IRequest {
 export class MockResponse implements IResponse {
   #status = 200;
   #headers = new Headers();
+  /** The content type a terminal method wrote last; it may be replaced. */
+  #ownContentType: string | undefined;
   #body: Uint8Array | string | null = null;
   #streaming = false;
   #streamBody: ReadableStream<Uint8Array> | null = null;
@@ -324,17 +335,20 @@ export class MockResponse implements IResponse {
   }
 
   status(code: number): IResponse {
+    assertStatusCode(code);
     this.#status = code;
     return this;
   }
 
   header(name: string, value: string): IResponse {
     this.#headers.set(name, value);
+    if (name.toLowerCase() === 'content-type') this.#ownContentType = undefined;
     return this;
   }
 
   appendHeader(name: string, value: string): IResponse {
     this.#headers.append(name, value);
+    if (name.toLowerCase() === 'content-type') this.#ownContentType = undefined;
     return this;
   }
 
@@ -355,7 +369,7 @@ export class MockResponse implements IResponse {
   json<T>(_body: T): HandlerResult {
     this.#replaceStream();
     this.#body = JSON.stringify(_body);
-    this.#headers.set('content-type', 'application/json; charset=utf-8');
+    this.#writeContentType('application/json; charset=utf-8');
     this.#ended = true;
     return { __handlerResult: true };
   }
@@ -364,7 +378,7 @@ export class MockResponse implements IResponse {
   text(_body: string): HandlerResult {
     this.#replaceStream();
     this.#body = _body;
-    this.#headers.set('content-type', 'text/plain; charset=utf-8');
+    this.#writeContentType('text/plain; charset=utf-8');
     this.#ended = true;
     return { __handlerResult: true };
   }
@@ -379,7 +393,7 @@ export class MockResponse implements IResponse {
   html(_body: string): HandlerResult {
     this.#replaceStream();
     this.#body = _body;
-    this.#headers.set('content-type', 'text/html; charset=utf-8');
+    this.#writeContentType('text/html; charset=utf-8');
     this.#ended = true;
     return { __handlerResult: true };
   }
@@ -389,7 +403,7 @@ export class MockResponse implements IResponse {
     this.#replaceStream();
     this.#body = _body ?? null;
     if (_body !== undefined && !this.#headers.has('content-type')) {
-      this.#headers.set('content-type', 'application/octet-stream');
+      this.#writeContentType('application/octet-stream');
     }
     this.#ended = true;
     return { __handlerResult: true };
@@ -398,8 +412,10 @@ export class MockResponse implements IResponse {
   /** Replaces the response body with a redirect, cancelling any prior stream. */
   redirect(url: string, _status?: number): HandlerResult {
     const location = encodeRedirectLocation(url);
+    const status = _status ?? 302;
+    assertStatusCode(status);
     this.#replaceStream();
-    this.#status = _status ?? 302;
+    this.#status = status;
     this.header('Location', location);
     this.#body = null;
     this.#ended = true;
@@ -434,6 +450,14 @@ export class MockResponse implements IResponse {
       headers: this.#headers,
       body: this.#body,
     };
+  }
+
+  /** Writes a content type unless the test set another, as the kernel's builder does. */
+  #writeContentType(value: string): void {
+    const present = this.#headers.get('content-type');
+    if (present !== null && present !== this.#ownContentType) return;
+    this.#headers.set('content-type', value);
+    this.#ownContentType = value;
   }
 
   /** Cancels a stream replaced by a buffered terminal call without waiting. */
