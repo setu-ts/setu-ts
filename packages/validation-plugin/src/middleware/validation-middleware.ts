@@ -137,7 +137,7 @@ function readSchema(schema: unknown, target: ValidationTarget, forms: boolean): 
  * receive the value.
  */
 function headerSpellingsOf(
-  fields: ReadonlyMap<string, readonly unknown[]>,
+  fields: ReadonlyMap<string, unknown>,
 ): ReadonlyMap<string, readonly string[]> {
   const spellings = new Map<string, string[]>();
   for (const name of fields.keys()) {
@@ -241,7 +241,8 @@ function bodyNestedTooDeeply(value: unknown): boolean {
     if (depth > MAX_BODY_DEPTH) return true;
     const children: unknown[] = [];
     for (const item of level) {
-      if (item === null || typeof item !== 'object') continue;
+      // The bytes of an uploaded file nest nothing.
+      if (item === null || typeof item !== 'object' || ArrayBuffer.isView(item)) continue;
       if (Array.isArray(item)) {
         for (const child of item) children.push(child);
       } else {

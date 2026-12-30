@@ -321,9 +321,17 @@ describe('listFieldsOf — hand-shaped defs at the edges', () => {
     expect(kinds).toEqual({ field: 'list' });
   });
 
-  it('reads a field-level intersection with one list side as maybe', () => {
-    const kinds = kindsOf(shapeOf(z.intersection(z.array(z.string()), z.string())));
-    expect(kinds).toEqual({ field: 'maybe' });
+  it('reads a field as a list when one side of an intersection asks for one', () => {
+    const list = z.array(z.string());
+    const text = z.union([z.string(), list]);
+    expect(kindsOf(shapeOf(z.intersection(list, z.unknown())))).toEqual({ field: 'list' });
+    expect(kindsOf(shapeOf(z.intersection(text, z.unknown())))).toEqual({ field: 'maybe' });
+    expect(kindsOf(z.object({ field: text }).and(z.object({ field: list })))).toEqual({
+      field: 'list',
+    });
+    expect(kindsOf(z.object({ field: list }).and(z.object({ field: z.unknown() })))).toEqual({
+      field: 'list',
+    });
   });
 });
 

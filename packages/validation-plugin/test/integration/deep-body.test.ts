@@ -233,6 +233,24 @@ describe('the depth measurement of the raw value', () => {
     );
     await expect(middleware(ctx, () => Promise.resolve())).rejects.toThrow('shallow refusal');
   });
+
+  it('does not walk the bytes of a file when it measures the depth', async () => {
+    const data = Object.defineProperty(new Uint8Array(4), 'read', {
+      enumerable: true,
+      get: () => {
+        throw new Error('the bytes were walked');
+      },
+    });
+    const { ctx } = createFakeContext({ request: { body: { data } } });
+    const refuse = {
+      safeParse(): never {
+        throw new RangeError('shallow refusal');
+      },
+    };
+    const service = new ValidationService(defaultFormatter);
+    const middleware = createValidationMiddleware(refuse, 'body', service, defaultFormatter);
+    await expect(middleware(ctx, () => Promise.resolve())).rejects.toThrow('shallow refusal');
+  });
 });
 
 /** A handler that answers a small text body. */

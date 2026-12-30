@@ -93,63 +93,64 @@ function lazyInner(def: Record<string, unknown>): unknown {
 // Top-level fields
 // ---------------------------------------------------------------------------
 
+/** The kind of every top-level field; `undefined` for a field that takes no list. */
+type Fields = Map<string, FieldKind | undefined>;
+
 /**
- * Lists the top-level fields of a schema: each name with the schemas it has.
+ * Lists the top-level fields of a schema: each name with its kind.
  *
  * The object is found through the transparent wrappers (optional, nullable,
  * default, prefault, readonly, catch, nonoptional, lazy, a pipe's `in`, each
- * side of an intersection, and each option of a union, where one name may have
- * several schemas). A schema that is not a recognised Zod object
- * is read through `jsonSchemaOf` when it carries a JSON Schema brand with
- * `properties`; any other schema has no fields this reader can name.
+ * side of an intersection, and each option of a union). A schema that is not a
+ * recognised Zod object is read through `jsonSchemaOf` when it carries a JSON
+ * Schema brand with `properties`; any other schema has no fields this reader
+ * can name.
  *
  * @param schema - The schema to read
- * @returns The field names and their schemas; empty for an unknown schema
+ * @returns The field names and their kinds; empty for an unknown schema
  * @since 0.15.0
  */
-export function topLevelFields(schema: unknown): ReadonlyMap<string, readonly unknown[]> {
-  const fields = new Map<string, unknown[]>();
-  collectFields(schema, new Set<unknown>(), fields);
-  return fields;
+export function topLevelFields(schema: unknown): ReadonlyMap<string, FieldKind | undefined> {
+  return fieldsOf(schema, new Set<unknown>());
 }
 
-/** Adds every named schema of one object to `fields`. */
-function addFields(shape: Record<string, unknown>, fields: Map<string, unknown[]>): void {
-  for (const [name, field] of Object.entries(shape)) {
-    const known = fields.get(name);
-    if (known === undefined) fields.set(name, [field]);
-    else known.push(field);
+/** Classifies every named schema of one object. */
+function classifyAll(shape: Record<string, unknown>): Fields {
+  return new Map(
+    Object.entries(shape).map(([name, field]) => [name, classifyField(field, new Map())]),
+  );
+}
+
+/** Merges the fields of several branches, combining the kinds of a shared name. */
+function mergeFields(branches: readonly Fields[], combine: typeof combineKinds): Fields {
+  const merged: Fields = new Map();
+  for (const branch of branches) {
+    for (const [name, kind] of branch) {
+      merged.set(name, merged.has(name) ? combine([merged.get(name), kind]) : kind);
+    }
   }
+  return merged;
 }
 
-/** Walks one schema branch, following wrappers, into `fields`. */
-function collectFields(schema: unknown, seen: Set<unknown>, fields: Map<string, unknown[]>): void {
+/** Walks one schema branch, following wrappers, to the fields it declares. */
+function fieldsOf(schema: unknown, seen: Set<unknown>): Fields {
   let current = schema;
   while (current !== null && typeof current === 'object' && !seen.has(current)) {
     seen.add(current);
     const def = defOf(current);
-    if (def?.['type'] === 'object') {
-      addFields(record(def['shape']) ?? {}, fields);
-      return;
-    }
+    const branch = (part: unknown): Fields => fieldsOf(part, new Set(seen));
+    if (def?.['type'] === 'object') return classifyAll(record(def['shape']) ?? {});
     if (def?.['type'] === 'intersection') {
-      collectFields(def['left'], new Set(seen), fields);
-      collectFields(def['right'], new Set(seen), fields);
-      return;
+      return mergeFields([branch(def['left']), branch(def['right'])], intersectKinds);
     }
-    if (def?.['type'] === 'union') {
-      for (const option of optionsOf(def)) collectFields(option, new Set(seen), fields);
-      return;
-    }
+    if (def?.['type'] === 'union') return mergeFields(optionsOf(def).map(branch), combineKinds);
     const inner = unwrapOne(current);
     if (inner === null || typeof inner !== 'object') {
-      const branded = record(jsonSchemaOf(current));
-      const properties = record(branded?.['properties']);
-      if (properties !== undefined) addFields(properties, fields);
-      return;
+      return classifyAll(record(record(jsonSchemaOf(current))?.['properties']) ?? {});
     }
     current = inner;
   }
+  return new Map();
 }
 
 // ---------------------------------------------------------------------------
@@ -177,8 +178,7 @@ function collectFields(schema: unknown, seen: Set<unknown>, fields: Map<string, 
  */
 export function listFieldsOf(schema: unknown): ReadonlyMap<string, FieldKind> {
   const kinds = new Map<string, FieldKind>();
-  for (const [name, declared] of topLevelFields(schema)) {
-    const kind = combineKinds(declared.map((field) => classifyField(field, new Map())));
+  for (const [name, kind] of topLevelFields(schema)) {
     if (kind !== undefined) kinds.set(name, kind);
   }
   return kinds;
@@ -275,12 +275,12 @@ function computeFieldKind(
   return undefined;
 }
 
-/** Classifies both sides of an intersection: all list is a list, any list-ish is maybe. */
+/** Classifies both sides of an intersection. */
 function classifyIntersection(
   def: Record<string, unknown>,
   cache: Map<unknown, FieldKind | undefined | typeof IN_PROGRESS>,
 ): FieldKind | undefined {
-  return combineKinds([classifyField(def['left'], cache), classifyField(def['right'], cache)]);
+  return intersectKinds([classifyField(def['left'], cache), classifyField(def['right'], cache)]);
 }
 
 /**
@@ -294,6 +294,11 @@ function combineKinds(kinds: readonly (FieldKind | undefined)[]): FieldKind | un
     : kinds.some((kind) => kind !== undefined)
       ? 'maybe'
       : undefined;
+}
+
+/** Combines the kinds of schemas that must all hold: one list makes it a list. */
+function intersectKinds(kinds: readonly (FieldKind | undefined)[]): FieldKind | undefined {
+  return kinds.includes('list') ? 'list' : combineKinds(kinds);
 }
 
 /** Classifies one property of a JSON Schema object. */
