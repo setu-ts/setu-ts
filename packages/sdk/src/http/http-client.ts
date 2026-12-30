@@ -718,9 +718,11 @@ export class HttpClient implements IHttpClient {
         await discard();
         throw refuse(REDIRECT_REFUSAL_MESSAGE);
       }
+      // `fetch` itself normalizes `post` to `POST` before it applies these rules.
+      const verb = method.toUpperCase();
       if (
-        ((response.status === 301 || response.status === 302) && method === 'POST') ||
-        (response.status === 303 && method !== 'GET' && method !== 'HEAD')
+        ((response.status === 301 || response.status === 302) && verb === 'POST') ||
+        (response.status === 303 && verb !== 'GET' && verb !== 'HEAD')
       ) {
         // The redirect is rewritten into GET: the body is dropped with the
         // headers that describe it.

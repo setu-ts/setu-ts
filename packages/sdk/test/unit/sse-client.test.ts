@@ -44,14 +44,15 @@ function bodyResponse(
   headers: Record<string, string> | undefined,
   onCancel: () => void,
 ): Response {
-  if (status === 204) return new Response(null, { status, headers });
+  const init: ResponseInit = headers === undefined ? { status } : { status, headers };
+  if (status === 204) return new Response(null, init);
   return new Response(
     new ReadableStream<Uint8Array>({
       cancel(): void {
         onCancel();
       },
     }),
-    { status, headers },
+    init,
   );
 }
 
@@ -106,7 +107,7 @@ describe('createSseClient', () => {
         reconnect: { maxAttempts: 0 },
         fetch: () =>
           Promise.resolve(streamResponse(': heartbeat\n\nevent: message\ndata: "ready"\n\n')),
-        onEvent: (event) => resolve(event.data),
+        onEvent: (event) => resolve(String(event.data)),
       });
     });
 
@@ -450,7 +451,7 @@ describe('createSseClient', () => {
       let served = 0;
       const client = createSseClient({
         url: 'https://example.test/events',
-        reconnect: { delayMs: 1_000, maxDelayMs: 30_000 },
+        reconnect: { maxAttempts: 1, delayMs: 1_000, maxDelayMs: 30_000 },
         timing: {
           now: () => 0,
           sleep: (ms: number) => {
@@ -743,7 +744,7 @@ it.each(['text/event-stream', 'Text/Event-Stream; charset=utf-8'])(
               { status: 200, headers: { 'content-type': contentType } },
             ),
           ),
-        onEvent: (event) => resolve(event.data),
+        onEvent: (event) => resolve(String(event.data)),
       });
     });
 
@@ -837,8 +838,14 @@ it.each([
     failure: new Error('identity lookup failed'),
   },
   {
+    name: 'rejects with an AbortError of its own',
+    answer: (): Promise<HeadersInit> =>
+      Promise.reject(new DOMException('token request aborted', 'AbortError')),
+    failure: new DOMException('token request aborted', 'AbortError'),
+  },
+  {
     name: 'returns a malformed list',
-    answer: (): HeadersInit => [['authorization']],
+    answer: (): HeadersInit => [['authorization']] as unknown as HeadersInit,
     failure: new TypeError("sdk: 'headers' must contain name and value pairs."),
   },
 ])(
@@ -862,7 +869,7 @@ it.each([
         authorizations.push(new Headers(init?.headers).get('authorization'));
         return Promise.resolve(streamResponse('data: "retried"\n\n'));
       },
-      onEvent: (event) => seen.push(event.data),
+      onEvent: (event) => void seen.push(String(event.data)),
       onError: (error) => errors.push(error),
     });
 
@@ -1211,7 +1218,7 @@ it('reports an oversized event once, skips it, and never uses its id', async () 
       }
       return Promise.resolve(chunkedResponse(`${giant}id: keep\ndata: "kept"\n\n`, 16_384));
     },
-    onEvent: (event) => seen.push(`${String(event.id)}:${String(event.data)}`),
+    onEvent: (event) => void seen.push(`${String(event.id)}:${String(event.data)}`),
     onError: (error) => errors.push(error),
   });
 
@@ -1238,7 +1245,7 @@ it('delivers a 9 MB event fed in 16 KB chunks well under two seconds', async () 
     reconnect: { maxAttempts: 0 },
     fetch: () => Promise.resolve(chunkedResponse(`data: ${body}\n\n`, 16_384)),
     parse: (event) => event.data,
-    onEvent: (event) => seen.resolve(event.data),
+    onEvent: (event) => seen.resolve(String(event.data)),
   });
   const delivered = await seen.promise;
   const elapsed = performance.now() - started;
@@ -1285,3 +1292,41 @@ it('reports a refusal whose body never finishes its cancel', async () => {
   expect(errors).toHaveLength(1);
   expect(client.state).toBe('closed');
 });
+
+it.each(['an error status', 'a failing onEvent'])(
+  'closes the previous stream before it reconnects after %s',
+  async (cause) => {
+    let open = 0;
+    let calls = 0;
+    const second = Promise.withResolvers<void>();
+    const client = createSseClient({
+      url: 'https://example.test/events',
+      timing: immediateTiming,
+      reconnect: { maxAttempts: 1, delayMs: 0 },
+      fetch: () => {
+        calls++;
+        if (calls === 2) {
+          second.resolve();
+          return Promise.resolve(streamResponse(''));
+        }
+        open++;
+        const body = new ReadableStream<Uint8Array>({
+          start: (controller) => controller.enqueue(new TextEncoder().encode('data: 1\n\n')),
+          cancel: () => void open--,
+        });
+        return Promise.resolve(
+          new Response(body, {
+            status: cause === 'an error status' ? 500 : 200,
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+        );
+      },
+      onEvent: () => {
+        throw new Error('handler failed');
+      },
+    });
+    await second.promise;
+    expect(open).toBe(0);
+    client.close();
+  },
+);

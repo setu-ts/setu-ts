@@ -129,6 +129,22 @@ describe('manual redirects for a key-protected request', () => {
     expect(headers.get('x-keep')).toBe('yes');
   });
 
+  it('applies the rewrite rules whatever the case of the method', async () => {
+    const hop = async (method: string, status: number): Promise<RequestInit> => {
+      const { fetch, calls } = queuedFetch([
+        redirect(status, '/target'),
+        new Response(null, { status: 204 }),
+      ]);
+      const json = method === 'head' ? undefined : { a: 1 };
+      await keyedClient(fetch).request({ method, path: 'x', json });
+      return calls[1]!.init;
+    };
+    const post = await hop('post', 302);
+    expect(post.method).toBe('GET');
+    expect(post.body).toBeUndefined();
+    expect((await hop('head', 303)).method).toBe('head');
+  });
+
   it('rewrites 303 into GET for POST and PUT, and leaves GET and HEAD alone', async () => {
     const follow = async (method: string, status: number): Promise<string> => {
       const { fetch, calls } = queuedFetch([

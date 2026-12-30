@@ -1,7 +1,7 @@
 /**
  * Internal retry strategy for the HTTP client.
  *
- * Implements retry classification, `Retry-After` delta-seconds parsing, and
+ * Implements retry classification, `Retry-After` parsing, and
  * the fixed/exponential backoff loop using the shared `RetryPolicy` from common.
  *
  * Classification operates on the real error type emitted by `HttpClient` —
@@ -272,7 +272,7 @@ export async function runWithRetry<T>(
       // `delay * 2^(attempt - 1)` for exponential, capped at `maxDelay` (or
       // the timer maximum), with full jitter by default on exponential.
       //
-      // A Retry-After delta-seconds value replaces the computed backoff.
+      // A `Retry-After` value replaces the computed backoff.
       let delay = retryDelayFor(policy, attempt);
       if (retryAfter !== null) {
         delay = retryAfter;

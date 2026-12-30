@@ -420,7 +420,7 @@ describe('renderSchema via generated output', () => {
         type: 'object',
         additionalProperties: { allOf: [{ type: 'string' }, { type: 'number' }] },
       },
-      expected: 'Record<string, string & number>[]',
+      expected: '{ [key: string]: string & number }[]',
     },
     {
       name: 'an array item',
@@ -479,7 +479,7 @@ describe('renderSchema via generated output', () => {
         additionalProperties: { type: 'number' },
       }),
     );
-    expect(out).toContain('Record<string, number>');
+    expect(out).toContain('{ [key: string]: number }');
   });
 
   it('maps enum to union', () => {

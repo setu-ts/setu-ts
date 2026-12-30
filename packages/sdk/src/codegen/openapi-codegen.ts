@@ -123,6 +123,7 @@ const RESERVED = new Set([
   'do',
   'else',
   'enum',
+  'eval',
   'export',
   'extends',
   'false',
@@ -157,6 +158,7 @@ const RESERVED = new Set([
   'true',
   'try',
   'typeof',
+  'undefined',
   'var',
   'void',
   'volatile',
@@ -326,14 +328,18 @@ function renderSignature(
   ];
 }
 
-/** Renders an object index signature. */
+/**
+ * Renders an object index signature. A declared value type is written as one
+ * rather than as `Record`, because only an index signature may refer back to
+ * the type that contains it.
+ */
 function renderAdditional(
   ap: boolean | SdkOpenApiSchema,
   context: SchemaContext,
   depth: number,
 ): string {
   if (typeof ap === 'boolean') return ap ? 'Record<string, unknown>' : EMPTY_OBJECT_TYPE;
-  return `Record<string, ${renderSchema(ap, context, depth)}>`;
+  return `{ [key: string]: ${renderSchema(ap, context, depth)} }`;
 }
 
 interface SchemaContext {
@@ -546,8 +552,7 @@ function ros(
         if (schema.additionalProperties) return `${body} & Record<string, unknown>`;
         return body;
       }
-      const ap = renderSchema(schema.additionalProperties, context, depth);
-      return `${body} & Record<string, ${ap}>`;
+      return `${body} & ${renderAdditional(schema.additionalProperties, context, depth)}`;
     }
     return body;
   }
@@ -869,7 +874,8 @@ function getBodySchema(
   const rb = op.requestBody;
   if (!rb.content) return undefined;
   if (rb.content['application/json'] !== undefined) {
-    return { schema: rb.content['application/json'].schema, encoding: 'json' };
+    // A body documented without a schema takes any JSON value.
+    return { schema: rb.content['application/json'].schema ?? {}, encoding: 'json' };
   }
   const multipart = rb.content['multipart/form-data'];
   if (multipart !== undefined) {
@@ -946,7 +952,8 @@ function isBodyRequired(op: ResolvedOperation): boolean {
   return op.requestBody?.required === true;
 }
 
-const QUERY_VALUE_TYPE = 'string | number | boolean | bigint | globalThis.Date';
+const HEADER_VALUE_TYPE = 'string | number | boolean | bigint';
+const QUERY_VALUE_TYPE = `${HEADER_VALUE_TYPE} | globalThis.Date`;
 const WIRE_SCALARS = new Set(['string', 'number', 'integer', 'boolean']);
 
 function renderParameterType(
@@ -961,6 +968,9 @@ function renderParameterType(
   if (content !== undefined) refuse('Parameter content is unsupported');
   if (location === 'query' && style !== undefined && style !== 'form') {
     refuse(`Unsupported query style '${style}'`);
+  }
+  if (location !== 'query' && style !== undefined && style !== 'simple') {
+    refuse(`Unsupported ${location} style '${style}'`);
   }
   if (schema === undefined) return { type: 'string', list: false };
 
@@ -1045,7 +1055,9 @@ function renderParameterType(
             : 'string'
           : location === 'path'
             ? 'string'
-            : QUERY_VALUE_TYPE;
+            : location === 'query'
+              ? QUERY_VALUE_TYPE
+              : HEADER_VALUE_TYPE;
       parameterTypes.set(node, fallback);
       changed = true;
     } else if (
@@ -1081,6 +1093,8 @@ interface RenderedParam {
   readonly type: string;
   readonly required: boolean;
   readonly joined: boolean;
+  /** Whether the type admits `null`, which a header leaves out. */
+  readonly nullable: boolean;
   readonly wildcard: boolean;
 }
 
@@ -1410,6 +1424,7 @@ function buildOpShape(
       ),
       required: forcedRequired ?? p.required === true,
       joined: list && p.explode === false,
+      nullable: /\bnull\b/.test(type),
       wildcard: p['x-setu-wildcard'] === true,
     };
   };
@@ -1596,7 +1611,9 @@ function buildPathLiteral(
   prefix: string,
   parameters: readonly RenderedParam[],
 ): string[] {
-  const normalized = path.replace(/^\/+/, '');
+  const relative = path.replace(/^\/+/, '');
+  // A colon in the first segment would otherwise read as an address scheme.
+  const normalized = /^[^/]*:/.test(relative) ? `./${relative}` : relative;
   // `[^}]*` is non-greedy by construction, so `{a}x{b}` yields TWO placeholders
   // rather than one spanning the interior brace.
   const placeholder = /\{([^}]*)\}/g;
@@ -2102,7 +2119,8 @@ export function generateOpenApiClient(
         }};`,
       );
       for (const p of shape.headerParams) {
-        L(`${i4}if (${optsRef}.${p.name} !== undefined) {`);
+        const present = `${optsRef}.${p.name} !== undefined`;
+        L(`${i4}if (${present}${p.nullable ? ` && ${optsRef}.${p.name} !== null` : ''}) {`);
         L(
           `${i4}${INDENT}headers['${escapeSingleQuote(
             p.wireName,

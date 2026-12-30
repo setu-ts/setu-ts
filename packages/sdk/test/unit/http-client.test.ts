@@ -517,7 +517,7 @@ describe('HttpClient', () => {
     resolveFetch?.(
       new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
     );
-    await pending;
+    await expect(pending).rejects.toBe(controller.signal.reason);
     // The caller's abort reached the deadline's signal with the caller's reason.
     expect(receivedSignal?.aborted).toBe(true);
     expect(receivedSignal?.reason).toBe(controller.signal.reason);

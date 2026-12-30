@@ -69,7 +69,10 @@ export interface SseClientOptions<TEvents extends SseEventMap = SseEventMap> {
   readonly onEvent: (
     event: SseEvent<keyof TEvents & string, TEvents[keyof TEvents]>,
   ) => void | Promise<void>;
-  /** Receives recoverable transport, `parse` and `onEvent` errors before a reconnect attempt. */
+  /**
+   * Receives connection and `onEvent` errors, each skipped event, and the reason
+   * when the client stops.
+   */
   readonly onError?: (error: unknown) => unknown | Promise<unknown>;
   /** Receives each state transition. */
   readonly onStateChange?: (state: SseClientState) => unknown | Promise<unknown>;

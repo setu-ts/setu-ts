@@ -698,3 +698,154 @@ describe('unsupported generated parameter and component shapes', () => {
     );
   });
 });
+
+describe('generated code for uncommon documents', () => {
+  it('compiles a component that contains itself through additional properties', () => {
+    const Json = {
+      anyOf: [
+        { type: 'string' },
+        { type: 'array', items: ref('Json') },
+        { type: 'object', additionalProperties: ref('Json') },
+        {
+          type: 'object',
+          properties: { id: { type: 'string' } },
+          additionalProperties: ref('Json'),
+        },
+      ],
+    } satisfies SdkOpenApiSchema;
+    const spec = document(
+      { requestBody: { required: true, content: { 'application/json': { schema: ref('Json') } } } },
+      { schemas: { Json } },
+    );
+    const caller = `
+      import type { Api } ${callerImport}
+      export const call = (api: Api) => api.review({ body: { deep: [{ deeper: 'x' }] } });
+      // @ts-expect-error a number is not part of the schema
+      export const wrong = (api: Api) => api.review({ body: { deep: [{ deeper: 1 }] } });
+    `;
+    expect(compile(generateOpenApiClient(spec), caller)).toEqual([]);
+  });
+
+  it('takes any JSON value for a body documented without a schema', () => {
+    const source = generateOpenApiClient(
+      document({ requestBody: { required: true, content: { 'application/json': {} } } }),
+    );
+    expect(source).toContain('body: unknown');
+    expect(source).toContain('json: ');
+    expect(compile(source)).toEqual([]);
+  });
+
+  it('gives a header no date type and leaves a null header out', async () => {
+    const source = generateOpenApiClient(
+      document({
+        parameters: [
+          { name: 'x-any', in: 'header', schema: {} },
+          { name: 'x-null', in: 'header', schema: { type: ['string', 'null'] } },
+        ],
+      }),
+    );
+    const caller = `
+      import type { Api } ${callerImport}
+      export const call = (api: Api) => api.review({ xAny: 5n, xNull: null });
+      // @ts-expect-error a header takes no date
+      export const wrong = (api: Api) => api.review({ xAny: new Date() });
+    `;
+    expect(compile(source, caller)).toEqual([]);
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    });
+    const { createApi } = (await import(
+      `data:text/javascript,${encodeURIComponent(outputText)}`
+    )) as { createApi(client: unknown): { review(args: unknown): Promise<unknown> } };
+    const sent: Headers[] = [];
+    const client = createClient({
+      baseUrl: 'https://example.test',
+      fetch: (input, init) => {
+        sent.push(new Request(input, init).headers);
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+    await createApi(client).review({ xAny: 5n, xNull: null });
+    expect(sent[0]!.get('x-any')).toBe('5');
+    expect(sent[0]!.has('x-null')).toBe(false);
+  });
+
+  it('compiles operation and path names that TypeScript reserves', () => {
+    const spec: SdkOpenApiDocument = {
+      openapi: '3.1.0',
+      paths: {
+        '/a/{eval}/{undefined}': {
+          get: {
+            operationId: 'eval',
+            parameters: [
+              { name: 'eval', in: 'path', required: true, schema: { type: 'string' } },
+              { name: 'undefined', in: 'path', required: true, schema: { type: 'string' } },
+            ],
+          },
+        },
+        '/b': { get: { operationId: 'undefined' } },
+      },
+    };
+    expect(compile(generateOpenApiClient(spec))).toEqual([]);
+  });
+
+  it.each(['path', 'header'] as const)('refuses a %s style it cannot send', (where) => {
+    const spec: SdkOpenApiDocument = {
+      openapi: '3.1.0',
+      paths: {
+        '/a/{id}': {
+          get: {
+            operationId: 'styled',
+            parameters: [
+              { name: 'id', in: 'path', required: true, schema: { type: 'string' } },
+              { name: where === 'path' ? 'id' : 'x-id', in: where, required: true, style: 'label' },
+            ].slice(where === 'path' ? 1 : 0) as SdkOpenApiParameter[],
+          },
+        },
+      },
+    };
+    expect(() => generateOpenApiClient(spec)).toThrow(
+      expect.objectContaining({
+        path: '/a/{id}',
+        method: 'get',
+        message: expect.stringContaining(`Unsupported ${where} style 'label'`),
+      }),
+    );
+  });
+
+  it('calls a path whose first segment holds a colon', async () => {
+    const id = { name: 'id', in: 'path', required: true, schema: { type: 'string' } } as const;
+    const source = generateOpenApiClient({
+      openapi: '3.1.0',
+      paths: {
+        '/items:batch': { get: { operationId: 'batch' } },
+        '/{id}:cancel': { get: { operationId: 'cancel', parameters: [id] } },
+      },
+    });
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+    });
+    const { createApi } = (await import(
+      `data:text/javascript,${encodeURIComponent(outputText)}`
+    )) as {
+      createApi(client: unknown): {
+        batch(): Promise<unknown>;
+        cancel(id: string): Promise<unknown>;
+      };
+    };
+    const urls: string[] = [];
+    const client = createClient({
+      baseUrl: 'https://example.test/v1',
+      fetch: (input) => {
+        urls.push(String(input));
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+    await createApi(client).batch();
+    await createApi(client).cancel('abc');
+    expect(urls).toEqual([
+      'https://example.test/v1/items:batch',
+      'https://example.test/v1/abc:cancel',
+    ]);
+  });
+});

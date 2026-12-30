@@ -104,7 +104,7 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
       try {
         await this.#consume();
       } catch (error: unknown) {
-        if (this.#isClosed() || isAbortError(error)) return;
+        if (this.#isClosed()) return;
         failed = true;
         failure = error;
       }
@@ -167,7 +167,10 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
         undefined,
       );
     }
-    if (!response.ok) throw new Error(`SSE request failed with HTTP ${status}.`);
+    if (!response.ok) {
+      cancelBody(response);
+      throw new Error(`SSE request failed with HTTP ${status}.`);
+    }
     const contentType = response.headers.get('content-type');
     if (!isEventStream(contentType)) {
       cancelBody(response);
@@ -209,7 +212,9 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
       for (const frame of parser.push(decoder.decode())) await this.#deliver(frame);
     } finally {
       this.#controller.signal.removeEventListener('abort', cancelReader);
-      if (this.#isClosed()) await reader.cancel().catch(() => {});
+      // A stream that ended already ignores this; one left early is closed
+      // before the next connection opens.
+      cancelReader();
       reader.releaseLock();
     }
   }
@@ -295,13 +300,6 @@ class SseClient<TEvents extends SseEventMap> implements ISseClient {
 /** Resolves global fetch at call time with its global receiver intact. */
 function defaultFetch(input: RequestInfo, init?: RequestInit): Promise<Response> {
   return globalThis.fetch(input, init);
-}
-
-/** Checks the structural shape of a caller-initiated abort. */
-function isAbortError(error: unknown): boolean {
-  return (
-    typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
-  );
 }
 
 /** Whether a status refuses the stream for good: 204, or any 4xx but 408 and 429. */

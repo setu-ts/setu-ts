@@ -206,7 +206,7 @@ describe('ClientRequest.timeoutMs', () => {
     expect(seenSignal).not.toBe(controller.signal);
     controller.abort();
     resolveFetch?.(JSON_OK());
-    await pending;
+    await expect(pending).rejects.toBe(controller.signal.reason);
     expect(seenSignal?.aborted).toBe(true);
     expect(seenSignal?.reason).toBe(controller.signal.reason);
   });
@@ -226,6 +226,38 @@ describe('ClientRequest.timeoutMs', () => {
     const pending = client.request({ method: 'GET', path: 'x', signal: controller.signal });
     controller.abort(new Error('caller gave up'));
     await expect(pending).rejects.toThrow('caller gave up');
+  });
+
+  it('ends the call on a caller abort when the supplied fetch ignores its signal', async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const client = createClient({
+      baseUrl: 'https://api.example.com',
+      timeoutMs: 10_000,
+      circuitBreaker: { threshold: 1, timeout: 60_000, resetTimeout: 60_000 },
+      fetch: () => {
+        calls++;
+        return calls === 1 ? new Promise<Response>(() => {}) : Promise.resolve(JSON_OK());
+      },
+    });
+    const pending = client.request({ method: 'GET', path: 'x', signal: controller.signal });
+    setTimeout(() => controller.abort(new Error('caller gave up')), 5);
+    await expect(pending).rejects.toThrow('caller gave up');
+    // The caller's own abort is no failure of the server.
+    expect((await client.request({ method: 'GET', path: 'x' })).status).toBe(200);
+  });
+
+  it('handles an aborted caller signal when the supplied fetch throws at once', async () => {
+    const client = createClient({
+      baseUrl: 'https://api.example.com',
+      fetch: () => {
+        throw new Error('no network');
+      },
+    });
+    const signal = AbortSignal.abort(new Error('caller gave up'));
+    // vitest fails the run when a rejection is left unhandled.
+    await expect(client.request({ method: 'GET', path: 'x', signal })).rejects.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 5));
   });
 
   it('ends body reading on a caller abort, with the caller reason', async () => {

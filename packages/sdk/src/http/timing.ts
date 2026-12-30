@@ -120,7 +120,9 @@ export function createAttemptTimeout(
 ): AttemptTimeout {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let rejectDeadline!: (reason: unknown) => void;
   const deadline = new Promise<never>((_resolve, reject) => {
+    rejectDeadline = reject;
     timer = setTimeout(() => {
       const reason = new DOMException(`No answer within ${timeoutMs} ms.`, 'TimeoutError');
       // The attempt's own controller is aborted first: a fetch honoring its
@@ -131,6 +133,9 @@ export function createAttemptTimeout(
     }, timeoutMs);
   });
 
+  // The caller may never await it, when `fetch` itself throws.
+  deadline.catch(() => {});
+
   // Mirrors the caller's signal, with a detach that removes exactly the
   // listener this call added. An already-aborted caller aborts the attempt at
   // once; the deadline timer keeps running, harmless after the mirror.
@@ -138,6 +143,8 @@ export function createAttemptTimeout(
   if (callerSignal !== undefined) {
     const onCallerAbort = (): void => {
       controller.abort(callerSignal.reason);
+      // Ends the attempt at once even when the fetch ignores its signal.
+      rejectDeadline(controller.signal.reason);
     };
     if (callerSignal.aborted) {
       onCallerAbort();

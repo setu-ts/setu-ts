@@ -73,8 +73,8 @@ describe('codegen form bodies', () => {
       }
     }
   });
-  it('keeps bodies without content and supported media without a schema bodiless', () => {
-    for (const body of [undefined, {}, { content: { 'application/json': {} } }]) {
+  it('keeps bodies without content bodiless', () => {
+    for (const body of [undefined, {}]) {
       const source = generateOpenApiClient(doc(body));
       expect(source).not.toContain('json:');
       expect(source).not.toContain('multipart:');

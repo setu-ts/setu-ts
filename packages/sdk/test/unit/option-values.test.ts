@@ -120,7 +120,7 @@ const url = { ...http.baseUrl, message: 'url' } as const;
 const reconnectCase = { kind: 'object', accept: optional, control: {} } as const;
 const sse = {
   url,
-  headers: http.headers,
+  headers: { ...http.headers, accept: [...http.headers.accept, 'function'] },
   fetch: fn,
   timing: http.timing,
   signal: { skip: 'Injected abort signal.' },
@@ -132,7 +132,7 @@ const sse = {
 } satisfies Record<keyof Required<SseClientOptions>, Case>;
 const text = { kind: 'text', accept: optional, control: 'room' } as const;
 const realtime = {
-  url: { ...url, control: 'wss://example.test/live' },
+  url: { ...url, accept: ['function'], control: 'wss://example.test/live' },
   room: text,
   roomParameter: text,
   heartbeatPayload: text,
@@ -435,7 +435,8 @@ it('calls SSE callbacks on the supplied options', async () => {
     fetch(this: unknown): Promise<Response> {
       expect(this).toBeUndefined();
       calls.add('fetch');
-      return Promise.resolve(new Response('data: value\n\n'));
+      const headers = { 'content-type': 'text/event-stream' };
+      return Promise.resolve(new Response('data: value\n\n', { headers }));
     }
     parse(): string {
       this.#calls.add('parse');
