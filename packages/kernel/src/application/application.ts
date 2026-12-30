@@ -24,6 +24,7 @@ import {
   maskUrlUserinfo,
   serializeError,
   setUpgradeIntent,
+  upgradeIntentOf,
   appendVary,
 } from '@setu-ts/common';
 import type {
@@ -428,10 +429,27 @@ function schemaFailureMetadata(
   };
 }
 
+/**
+ * The error of a request that ran to completion without an answer. It names the
+ * route pattern, never the request path, which can carry user input.
+ */
+class UnansweredRequestError extends Error {
+  constructor(ctx: IRequestContext) {
+    super(
+      `${ctx.request.method} ${ctx.route ?? 'unmatched route'} ended without an answer. If a middleware calls next(), it must await or ` +
+        `return it; a handler or middleware that answers must call a response method. ` +
+        `For an empty answer call ctx.response.send().`,
+    );
+    this.name = 'UnansweredRequestError';
+  }
+}
+
 class Application implements IKernelApplication {
   readonly #registry = new ServiceRegistry();
   readonly #pipeline = new MiddlewarePipeline();
   #registeringPlugin: string | undefined;
+  /** Plugins whose `register()` has completed, for a lookup's explanation. */
+  readonly #finishedPlugins = new Set<IPlugin>();
   readonly #router: Router;
   #hasResponseShapers = false;
   readonly #versioning: ResolvedVersioning;
@@ -677,6 +695,8 @@ class Application implements IKernelApplication {
    *   before `start()`, finds nothing even when the plugin is listed.
    * - **During a plugin's `register()`, for a token a later plugin provides.**
    *   The provider has not run yet; declaring the dependency orders it first.
+   * - **After the `register()` of the plugin that lists the token.** That plugin
+   *   did not register what it promises.
    *
    * Anything else keeps the generic advice: the capability really is absent.
    *
@@ -690,6 +710,12 @@ class Application implements IKernelApplication {
         'start(), so a lookup before then finds nothing. Resolve it inside a route handler or ' +
         'a lifecycle hook, or after `await app.start()`.'
       );
+    }
+    const silent = this.#ordered.find(
+      (plugin) => this.#finishedPlugins.has(plugin) && plugin.provides?.includes(token) === true,
+    );
+    if (silent !== undefined) {
+      return `Plugin '${silent.name}' lists '${token}' in provides but has not registered it.`;
     }
     const current = this.#registeringPlugin;
     if (current === undefined) {
@@ -1108,6 +1134,7 @@ class Application implements IKernelApplication {
         const registerOperation = collector?.beginOperation();
         try {
           await this.#raceStart(Promise.resolve(plugin.register(ctx)));
+          this.#finishedPlugins.add(plugin);
           // The runtime provider registers first; observe fatal errors from
           // the moment it exists.
           this.#subscribeFatalErrors();
@@ -1640,28 +1667,18 @@ class Application implements IKernelApplication {
 
     const runtime = this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
 
-    // Build the per-request context and validate the request path BEFORE
-    // entering in-flight accounting. Two client errors are caught here:
-    //   1. A malformed request URL makes `new URL()` throw. The throw is
-    //      caught wherever it surfaces rather than at one assumed site: the
-    //      context resolves its query lazily (M87), so construction no longer
-    //      parses the URL, and for an `inject()`-built request `path` is itself
-    //      a lazy getter that parses. Reading `path` inside the `try` covers
-    //      both, and the adapter path throws earlier still, in its own mapping.
-    //   2. A malformed percent-escape in the path (e.g. `%zz`) would
-    //      otherwise surface as a 500 from the router's decodeURIComponent.
-    // Both are rejected as a 400. Because #inFlight is incremented only
-    // AFTER this succeeds, a rejected request can never leak the counter and
-    // stall shutdown drain (the throw would otherwise escape the finally).
+    // Build the per-request context BEFORE entering in-flight accounting, so a
+    // URL that cannot be parsed is refused here without leaking the counter and
+    // stalling the shutdown drain. Reading `path` belongs inside the `try`: an
+    // `inject()`-built request parses its URL lazily. A path that parses but
+    // cannot be decoded (`%zz`) is refused in `#dispatch`, after the global
+    // middleware.
     let handle: RequestContextHandle;
     let path: string;
     try {
       handle = createRequestContext(request, this.#registry, runtime, this.#onRequestAborted);
       path = handle.ctx.request.path;
     } catch {
-      return this.#badRequest(request);
-    }
-    if (!isPathDecodable(path)) {
       return this.#badRequest(request);
     }
     const ctx = handle.ctx;
@@ -1686,15 +1703,42 @@ class Application implements IKernelApplication {
     try {
       const pending = this.#runRequest(ctx, handle, path, request);
       if (pending === undefined) {
-        return this.#settleRequest(ctx, handle, 'ok');
+        return this.#settleAnswered(ctx, handle, request);
       }
       return pending.then(
-        () => this.#settleRequest(ctx, handle, 'ok'),
+        () => this.#settleAnswered(ctx, handle, request),
         (error: unknown) => this.#failRequest(error, ctx, handle),
       );
     } catch (error) {
       return this.#failRequest(error, ctx, handle);
     }
+  }
+
+  /**
+   * Settles a request that ran to completion without throwing. A request that
+   * no stage answered fails like a thrown error. This runs after the response
+   * hooks, so whatever runs after `next()` can still answer.
+   *
+   * Two requests need no answer here: an accepted WebSocket upgrade, whose
+   * handshake the adapter performs, and one whose client has already left.
+   *
+   * @param ctx - The live request context
+   * @param handle - The context handle, for cleanup and in-flight accounting
+   * @param request - The normalized request, for the upgrade intent
+   */
+  #settleAnswered(
+    ctx: IRequestContext,
+    handle: RequestContextHandle,
+    request: IRequest,
+  ): ResponseBuilder | Promise<ResponseBuilder> {
+    if (
+      !(ctx.response as ResponseBuilder).ended &&
+      upgradeIntentOf(request) === undefined &&
+      request.signal?.aborted !== true
+    ) {
+      return this.#failRequest(new UnansweredRequestError(ctx), ctx, handle);
+    }
+    return this.#settleRequest(ctx, handle, 'ok');
   }
 
   /**
@@ -1908,6 +1952,11 @@ class Application implements IKernelApplication {
     path: string,
     request: IRequest,
   ): undefined | Promise<unknown> {
+    // No route, upgrade or RPC can match a path that cannot be decoded.
+    if (!isPathDecodable(path)) {
+      respondWithError(ctx, { status: 400, title: 'Bad Request' });
+      return undefined;
+    }
     if (
       ctx.raw !== undefined &&
       (this.#registry.has(CAPABILITIES.WEBSOCKET) || this.#registry.has(CAPABILITIES.GRPC))

@@ -76,6 +76,26 @@ describe('the error for a missing capability', () => {
     );
   });
 
+  it('names the plugin that lists the capability and did not register it', async () => {
+    const forgetful: IPlugin = {
+      name: 'forgetful',
+      version: '1.0.0',
+      provides: ['greeter'],
+      register() {},
+    };
+    const text = "Plugin 'forgetful' lists 'greeter' in provides but has not registered it.";
+
+    const app = createApplication({ plugins: [runtimePlugin(), forgetful] });
+    await app.start();
+    expect(() => app.services.get('greeter')).toThrow(text);
+    await app.stop();
+
+    const during = createApplication({
+      plugins: [runtimePlugin(), forgetful, earlyConsumer('greeter')],
+    });
+    await expect(during.start()).rejects.toThrow(text);
+  });
+
   it('advises a lifecycle hook, not a dependency, when the runtime provider asks', async () => {
     const fake = createFakeRuntime();
     const eagerRuntime: IPlugin = {

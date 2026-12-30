@@ -2359,11 +2359,11 @@ validation failures itself; an application sets the two to the same format, as t
 sees a genuine `statusCode` and the validation `errors` extension, and `maskInternalErrors` never
 masks a deliberate 4xx), runs the resolved formatter over it, and writes status, `content-type`, and
 the serialized body — the same three-step tail `errorHandler`'s catch path performs. Three kernel
-sites run **before** the pipeline — the shutdown-drain `503`, the malformed-URL / undecodable-path
-`400`, and an `onRequest` lifecycle hook that throws (answered as the unhandled `500`) — so they
-cannot see `errorHandler`'s `ctx.state` publication; the kernel seeds the same resolved responder
-into their state from a cache it reads off the pipeline's `errorHandler` at startup, and the
-fallback below applies when no `errorHandler` is registered.
+sites run **before** the pipeline — the shutdown-drain `503`, the unreadable-URL `400`, and an
+`onRequest` lifecycle hook that throws (answered as the unhandled `500`) — so they cannot see
+`errorHandler`'s `ctx.state` publication; the kernel seeds the same resolved responder into their
+state from a cache it reads off the pipeline's `errorHandler` at startup, and the fallback below
+applies when no `errorHandler` is registered.
 
 With **no** `errorHandler` registered, `respondWithError` falls back to the no-handler shape
 `{ error, detail? }` — the framework's pre-formatter shape, written directly by the seam and **not**

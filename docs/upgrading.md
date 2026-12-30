@@ -79,6 +79,25 @@ On a validated route, name the schema's type: `Query<number>('page')`.
 - `onClose` hooks run newest first. Close a resource in the plugin that opens it, and list that
   plugin in `dependencies` of the plugins that use it.
 
+### Answer every request and await `next()`
+
+**Who:** Apps with a handler or middleware that can finish without calling a response method, or
+that pass a computed status.
+
+- Await or return `next()` in every middleware.
+- For an empty answer, call `ctx.response.send()`.
+- Pass `status()` and `redirect()` a whole number from 200 to 599.
+- Catch the error when a global middleware or request hook passes `ctx.request.path` to
+  `decodeURIComponent`: paths with a malformed escape reach it now.
+
+### Set caching headers for errors in `respond`
+
+**Who:** Apps that set `cache-control`, `etag` or another header about the body before an error is
+answered, and want it on the error.
+
+- Set the header in the `respond` hook of `errorHandler`. A `cache-control` with `no-store` stays on
+  the error without a change.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

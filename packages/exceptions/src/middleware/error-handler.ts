@@ -290,6 +290,10 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         );
       }
 
+      // Headers of the replaced body go before `respond` runs, so that the hook
+      // can set caching headers for the error answer itself.
+      (ctx.response as { dropBodyHeaders?: () => void }).dropBodyHeaders?.();
+
       // The hook sees the same safe error and served status that the formatter
       // would receive. It can perform asynchronous view rendering; only
       // `undefined` means "use the framework formatter". A hook failure stays

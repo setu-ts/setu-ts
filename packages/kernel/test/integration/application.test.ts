@@ -1666,6 +1666,40 @@ describe('Application review fixes', () => {
     await app.stop();
   });
 
+  it('runs hooks and global middleware for a path that cannot be decoded, but no route', async () => {
+    const calls: string[] = [];
+    const app = createApplication({
+      plugins: [
+        runtimePlugin(),
+        {
+          name: 'edges',
+          version: '1.0.0',
+          register(ctx) {
+            ctx.lifecycle.onRequest(() => void calls.push('request'));
+            ctx.lifecycle.onResponse((c) => void calls.push(`response ${c.route}`));
+            ctx.middleware.add(async (c, next) => {
+              c.response.header('x-frame-options', 'DENY');
+              await next();
+            });
+            ctx.router.get('/files/*', (c) => {
+              calls.push('route');
+              return c.response.text('file');
+            });
+          },
+        },
+      ],
+    });
+    await app.start();
+
+    const res = await app.inject({ method: 'GET', url: 'http://localhost/files/%zz' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: 'Bad Request' });
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(calls).toEqual(['request', 'response undefined']);
+
+    await app.stop();
+  });
+
   // ---- Fix: startup state rolled back on failure; stop() idempotency ----
 
   it('rolls back started state after a failed start so register + retry work', async () => {

@@ -254,8 +254,9 @@ export interface IResponse {
   /**
    * Sets the response status code.
    *
-   * @param code - HTTP status code
+   * @param code - HTTP status code, a whole number from 200 to 599
    * @returns This response, for chaining
+   * @throws {RangeError} When `code` is any other value
    */
   status(code: number): IResponse;
   /**
@@ -349,6 +350,7 @@ export interface IResponse {
    * @param url - Redirect target
    * @param status - Redirect status code (defaults to 302)
    * @returns The handler result
+   * @throws {RangeError} When `status` is not a whole number from 200 to 599
    */
   redirect(url: string, status?: number): HandlerResult;
   /**

@@ -26,6 +26,18 @@ All notable changes to this project are documented here. The format follows
   first ([upgrade step](docs/upgrading.md#check-onstopping-onshutdown-and-onclose-hooks)).
 - **BREAKING — kernel** (PR pending) — `onClose` hooks run newest first, like `onStopping` and
   `onShutdown` ([upgrade step](docs/upgrading.md#check-onstopping-onshutdown-and-onclose-hooks)).
+- **BREAKING — kernel** (PR pending) — A request that no handler or middleware answers gets a logged
+  500 instead of an empty 200
+  ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
+- **BREAKING — kernel** (PR pending) — `ctx.response.status()` and `redirect()` throw a `RangeError`
+  at the call for a status that is not a whole number from 200 to 599
+  ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
+- **BREAKING — kernel** (PR pending) — A path with a malformed percent-escape passes the request
+  hooks and global middleware before its 400, so CORS and security headers are on the answer
+  ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
+- **BREAKING — common, exceptions, kernel** (PR pending) — Error answers no longer carry headers set
+  for another body, such as `content-encoding`, `etag` or a `cache-control` without `no-store`
+  ([upgrade step](docs/upgrading.md#set-caching-headers-for-errors-in-respond)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503

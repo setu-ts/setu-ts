@@ -18457,6 +18457,8 @@ Contract notes:
   replaced stream without delaying the replacement (`json` serializes first, so a body it cannot
   serialize throws and leaves the stream in place), so the replaced source is released promptly
   (0.14.0).
+- `IResponse.status(code)` and `redirect(url, status)` throw a `RangeError` for anything but a whole
+  number from 200 to 599, and leave the response unchanged.
 - `IResponse.redirect(url, status?)` percent-encodes `url` before it becomes the `Location` header
   (0.14.0): tabs, line breaks and spaces at either end are dropped first, as `Headers` drops them;
   then valid `%XX` escapes and URL punctuation are kept, while spaces, control characters (CR and LF
@@ -18931,6 +18933,13 @@ Contract notes:
   responds without calling `next()` short-circuits, and the handler does not run. As
   defense-in-depth, a stage that responds AND calls `next()` still does not let downstream stages
   overwrite the response (the chain stops once the response is ended).
+- A path with a malformed percent-escape is answered 400 after the request hooks and global
+  middleware, like an unmatched path, so the answer carries the headers they set. It never reaches a
+  route, a WebSocket gateway or gRPC. A URL that cannot be read at all is answered 400 before them.
+- A request that ends without a call to a response method is answered 500, and the logged error
+  names its route. Middleware that calls `next()` must await or return it, and an empty answer is
+  `ctx.response.send()`. An accepted WebSocket upgrade and a request whose client has left are not
+  reported.
 
 ---
 
@@ -19280,6 +19289,12 @@ Contract notes:
   `{ statusCode, message, details? }`: it is the framework's pre-formatter shape, written directly
   by `respondWithError`, and it is what an application without `errorHandler` keeps receiving
   byte-for-byte.
+- **Headers of an error answer**: an error answer drops the headers set for the body it replaces:
+  `content-type`, `content-length`, `content-encoding`, `content-language`, `content-location`,
+  `content-disposition`, `content-range`, `content-digest`, `repr-digest`, `digest`, `content-md5`,
+  `accept-ranges`, `etag`, `last-modified`, `expires`, `age`, and every `*cache-control` header
+  without `no-store`. All other headers stay, such as CORS headers, cookies and `vary`. This happens
+  before `respond` runs, so set caching headers for an error there.
 - **Application-owned caught-error response**: `ErrorHandlerOptions.respond` runs after a caught
   value has been normalized, status-hinted or masked, and resolved to a serveable status. It
   receives that `HttpError` and the live `IRequestContext`; returning or resolving a `HandlerResult`

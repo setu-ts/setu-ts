@@ -11,7 +11,7 @@ import type {
   ResponseSnapshotInit,
   StreamOptions,
 } from '@setu-ts/common';
-import { encodeRedirectLocation } from '@setu-ts/common';
+import { cacheControlDirectives, encodeRedirectLocation } from '@setu-ts/common';
 
 /** Opaque brand — only the kernel constructs values of this type. */
 const HANDLER_RESULT: HandlerResult = { __handlerResult: true };
@@ -91,6 +91,67 @@ function headerTemplate(record: Readonly<Record<string, string>>): Headers | und
 }
 
 /**
+ * Refuses a status no response can carry, before anything on the builder
+ * changes. The web `Response` constructor rejects the same numbers later, so
+ * refusing here names the call that wrote it instead of failing the serve.
+ *
+ * @param code - The status a caller asked for
+ * @throws {RangeError} When `code` is not a whole number from 200 to 599
+ */
+function assertStatusCode(code: number): void {
+  if (!Number.isInteger(code) || code < 200 || code > 599) {
+    throw new RangeError(
+      `response.status(): the status must be a whole number from 200 to 599; received ${code}.`,
+    );
+  }
+}
+
+/**
+ * The headers that describe a response body, lowercased. An error answer
+ * replaces the body, so the error writers remove these before writing: a
+ * stale `content-type`, an `etag` naming bytes that never reach the client,
+ * or a cache policy meant for the replaced representation would misdescribe
+ * the error. Everything else stays — CORS headers, cookies, `vary`, security
+ * headers, `retry-after`, `www-authenticate`.
+ */
+const BODY_HEADER_NAMES: ReadonlySet<string> = new Set([
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'content-disposition',
+  'content-range',
+  'content-digest',
+  'repr-digest',
+  'digest',
+  'content-md5',
+  'accept-ranges',
+  'etag',
+  'last-modified',
+  'expires',
+  'age',
+]);
+
+/**
+ * Whether one header describes the body an error answer replaces. A cache
+ * policy (any name ending in `cache-control`) stays when it carries
+ * `no-store`, which describes the answer itself rather than its body; a
+ * malformed value fails toward removal.
+ *
+ * @param name - The header name as set
+ * @param value - The header value
+ */
+function describesReplacedBody(name: string, value: string): boolean {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('cache-control')) {
+    const directives = cacheControlDirectives(value);
+    return directives === undefined || !directives.includes('no-store');
+  }
+  return BODY_HEADER_NAMES.has(lower);
+}
+
+/**
  * Default implementation of {@linkcode IResponse}. Configuration methods
  * chain; terminal methods mark the builder as ended and return the brand.
  */
@@ -123,7 +184,16 @@ export class ResponseBuilder implements IResponse {
     }
   }
 
+  /**
+   * Sets the response status.
+   *
+   * @param code - A whole number from 200 to 599
+   * @returns This response, for chaining
+   * @throws {RangeError} When `code` is not a whole number from 200 to 599;
+   *   the builder is left unchanged
+   */
   status(code: number): IResponse {
+    assertStatusCode(code);
     const pending = this.#pendingJson;
     // A status with no enforced schema leaves the body (and any failed re-check)
     // as they were, so a field an earlier schema removed never reaches the client.
@@ -215,6 +285,35 @@ export class ResponseBuilder implements IResponse {
     return result;
   }
 
+  /**
+   * Removes the headers that describe the body this builder was holding, so an
+   * error answer written over an earlier (or attempted) body cannot keep them.
+   * Kernel-internal: not on `IResponse`; the error writers reach it duck-typed,
+   * exactly as they reach {@linkcode ResponseBuilder.writeUnshapedJson}.
+   *
+   * @since 0.15.0
+   * @internal Called by the error writers only.
+   */
+  dropBodyHeaders(): void {
+    if (this.#headers !== undefined) {
+      const held: [string, string][] = [];
+      this.#headers.forEach((value, name) => held.push([name, value]));
+      for (const [name, value] of held) {
+        if (describesReplacedBody(name, value)) this.#headers.delete(name);
+      }
+      return;
+    }
+    const init = this.#responseInit;
+    if (init === undefined) return;
+    for (const [name, value] of Object.entries(init.headers)) {
+      if (describesReplacedBody(name, value)) {
+        this.#responseInit = undefined;
+        this.#initHeaderName = undefined;
+        return;
+      }
+    }
+  }
+
   /** Shapes and serializes before replacing the existing response. */
   #writeJson(body: unknown, shape: boolean): HandlerResult {
     const shaper = shape ? this.#shapeResponse : undefined;
@@ -266,8 +365,15 @@ export class ResponseBuilder implements IResponse {
    * The URL is percent-encoded first (`encodeRedirectLocation`), so any string
    * whose encoded form fits in a JavaScript string is accepted and the value
    * written is always a legal header value.
+   *
+   * @param url - The redirect target
+   * @param status - A whole number from 200 to 599, defaulting to 302
+   * @returns The handler result
+   * @throws {RangeError} When `status` is not a whole number from 200 to 599;
+   *   the builder is left unchanged
    */
   redirect(url: string, status: number = 302): HandlerResult {
+    assertStatusCode(status);
     const location = encodeRedirectLocation(url);
     this.#setBuiltInHeader('location', location, responseInit({ location }));
     this.#replaceStream();

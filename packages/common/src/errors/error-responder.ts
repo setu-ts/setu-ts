@@ -235,6 +235,9 @@ export interface IErrorResponder {
  * call; with an `errorHandler` registered they answer in the configured format
  * exactly like every in-pipeline site.
  *
+ * Headers set for the body this answer replaces, such as `etag`, are removed
+ * first.
+ *
  * A state value that is not a conforming responder is ignored (the fallback is
  * written) rather than thrown through, so a misconfigured or third-party state
  * value can never turn an error response into a `500`.
@@ -244,6 +247,9 @@ export interface IErrorResponder {
  * @since 0.1.0
  */
 export function respondWithError(target: ErrorResponderTarget, init: ErrorResponseInit): void {
+  // Before the write, because the responder and the fallback set headers of their
+  // own. A builder without the internal member keeps every header.
+  (target.response as { dropBodyHeaders?: () => void }).dropBodyHeaders?.();
   // Sanitize BEFORE delegating, so a responder receives a serveable status and
   // its formatted body's `status` member agrees with the status actually
   // written. `resolveResponseStatus` is idempotent, so the responder's own
