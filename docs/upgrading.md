@@ -12,6 +12,53 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Name the tools that need a transaction (`transactionalTools`)
+
+**Who:** apps with `AgentRunsPlugin` whose tools read `call.unitOfWork`.
+
+- Add `transactionalTools: ['refund']` to the run definition, with the tools that write through
+  `call.unitOfWork`. Those writes commit together with the tool's result, as before.
+- Another tool runs without a transaction and can run again after a crash, with the same
+  `call.idempotencyKey`. Pass that key to the service it calls.
+- With no named tool you can remove `IdempotencyPlugin`, unless something else uses it.
+
+### Expect a tool's own `needsApproval` to stop the run
+
+**Who:** apps with `AgentRunsPlugin` and a tool that sets `needsApproval`.
+
+The run now waits for a decision through `decide()`. Remove `needsApproval` from a tool that should
+run without one, or give the tool an entry in `approval.tools`, which decides first.
+
+### Describe dates as text in agent-run tools
+
+**Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` uses `z.date()`,
+`z.coerce.date()`, `z.bigint()`, `z.map()` or `z.set()`.
+
+The application no longer starts, and names the tool. Take text or a number and convert it:
+`z.iso.datetime().transform((text) => new Date(text))`.
+
+### Renew the token when MCP answers 401
+
+**Who:** MCP clients that send a Bearer token.
+
+An expired or invalid token now gets `401`, for a list of tools too. Get a new token and send the
+request again, or send no token to see the public tools.
+
+### Declare one success status for an MCP tool
+
+**Who:** apps with `McpPlugin` whose tool routes declare more than one success status, such as `200`
+and `204`.
+
+Such a tool has no `outputSchema` and answers with text only. Declare one success status with an
+object schema, and answer with it, to give the tool a described result.
+
+### Remove U+0000 from vector ids, scopes and filterable values
+
+**Who:** apps that write ids, scopes or filterable metadata from outside text to a vector store.
+
+These values are refused when they contain the character U+0000. Remove it first:
+`id.replaceAll('\u0000', '')`. It is removed from `content` for you.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

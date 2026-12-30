@@ -62,11 +62,13 @@ complete application.
 | `name`        | `^[a-z][a-z0-9_]{0,39}$`, unique per application                          |
 | `dimensions`  | Integer 1–4,096; an adapter may support fewer and refuses at registration |
 | `filterable?` | At most 10 fields, each declared `'string'`, `'number'` or `'boolean'`    |
+| `stored?`     | At most 20 fields that a match returns and a filter cannot use            |
 
 A field name matches `^[a-z][a-z0-9_]{0,63}$` and may not be `scope`, `id`, `source_id` or
-`content`, which the adapters use internally. Declaring a field is what makes it filterable and what
-makes it legal in a record's metadata. An undeclared collection in a call throws
-`VectorCollectionUnknownError` before any backend I/O.
+`content`, which the adapters use internally. A record's metadata holds only declared fields. Put a
+field you filter on in `filterable`, with text of at most 64 bytes. Put what a result only shows,
+such as a title or a link, in `stored`, with text of at most 2,048 bytes. An undeclared collection
+in a call throws `VectorCollectionUnknownError` before any backend I/O.
 
 Dimensions must match the embedding model exactly. A model that returns another length is a
 configuration error, and the first write fails rather than storing incomparable vectors.

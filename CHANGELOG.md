@@ -8,6 +8,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — agent-runs-plugin** (#PENDING) — Only tools named in `transactionalTools` get
+  `call.unitOfWork` and a database transaction; reading it in another tool fails that call. The
+  idempotency plugin is needed only when a tool is named
+  ([upgrade step](docs/upgrading.md#name-the-tools-that-need-a-transaction-transactionaltools)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — A tool's own `needsApproval` makes the run wait for
+  a decision; it was ignored. An entry in `approval.tools` still decides first
+  ([upgrade step](docs/upgrading.md#expect-a-tools-own-needsapproval-to-stop-the-run)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — A tool whose `inputSchema` cannot be described as
+  JSON Schema, such as one with `z.date()`, is refused at start; its runs failed before
+  ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-agent-run-tools)).
+- **BREAKING — mcp-plugin** (#PENDING) — An expired or invalid Bearer token gets `401`; it was
+  treated as no token. A request without a token still sees the public tools
+  ([upgrade step](docs/upgrading.md#renew-the-token-when-mcp-answers-401)).
+- **BREAKING — mcp-plugin** (#PENDING) — A tool has an `outputSchema` only when its route declares
+  exactly one success status
+  ([upgrade step](docs/upgrading.md#declare-one-success-status-for-an-mcp-tool)).
+- **BREAKING — vector-store-plugin** (#PENDING) — An id, scope, filter value or filterable value
+  with the character U+0000 is refused in every store, and it is removed from `content`
+  ([upgrade step](docs/upgrading.md#remove-u0000-from-vector-ids-scopes-and-filterable-values)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -467,6 +486,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **mcp-plugin, decorator-plugin, common** (#PENDING) — `mcpTool()` and `@McpTool()` take the hints
+  `readOnly`, for a `POST` tool that only reads, and `destructive`.
+- **vector-store-plugin, common** (#PENDING) — A collection's `stored` declares up to 20 fields of
+  up to 2,048 bytes that come back with a match and cannot be filtered on, such as a title.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -664,6 +687,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **agent-runs-plugin** (#PENDING) — A failed tool logs a warning with the definition, the tool and
+  the class of the error, never its message or input.
+- **mcp-plugin** (#PENDING) — An answer replayed from the idempotency store tells the model that
+  nothing ran this time, and carries `_meta: { 'setu-ts.dev/replayed': true }`.
+- **mcp-plugin** (#PENDING) — An argument that cannot be used is named with what was expected, never
+  with its value, and start errors name the route and the tool.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -778,6 +807,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **mcp-plugin** (#PENDING) — When a call succeeds with another result than the tool declares, the
+  model is told that it succeeded and must not be repeated; it read as a failure.
+- **vector-store-plugin** (#PENDING) — Several replicas can start at once with pgvector's
+  `ensure: 'create'`, and writes to the same records no longer deadlock.
+- **vector-store-plugin, cloudflare-plugin** (#PENDING) — `minScore: 1` finds an identical vector in
+  the memory, Qdrant and Vectorize stores, whose scores are rounded.
+- **vector-store-plugin** (#PENDING) — The error of a failed pgvector statement no longer carries
+  the statement's values.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

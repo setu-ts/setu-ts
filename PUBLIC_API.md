@@ -713,7 +713,7 @@ argument; the service refuses a versioned call to any other adapter with
 | `IVectorStore`                               | interface  | The registered service                                                                                                                                                                                                                                                                                                                                    |
 | `IVectorStoreAdapter`                        | interface  | A backend: `open(runtime, logger?)`, `ensureCollection`, the five data methods, `isHealthy?()` resolving a boolean or `undefined` (since 0.13.0), `close?()`                                                                                                                                                                                              |
 | `attachPoolErrorListener(database, warn)`    | function   | Gives a Drizzle database's node-postgres (or mysql2) pool an `'error'` listener once, keeping the application's own: an idle error reaches the pool listener and a checked-out client gets one per checkout, so a dropped connection is reported through `warn` instead of exiting the process. Used by database-plugin's Drizzle arm and `PgVectorStore` |
-| `VectorCollectionSpec`                       | interface  | `name`, `dimensions`, `filterable?`                                                                                                                                                                                                                                                                                                                       |
+| `VectorCollectionSpec`                       | interface  | `name`, `dimensions`, `filterable?`, `stored?`                                                                                                                                                                                                                                                                                                            |
 | `VectorReplaceOptions`                       | interface  | `replaceSource` options: `version?`, the submission's version                                                                                                                                                                                                                                                                                             |
 | `VectorRecord`, `VectorQuery`, `VectorMatch` | interfaces | One stored vector, one query, one result                                                                                                                                                                                                                                                                                                                  |
 | `VectorFilter`                               | type       | `eq`/`in`/`gt`/`gte`/`lt`/`lte` comparisons and `and`                                                                                                                                                                                                                                                                                                     |
@@ -760,17 +760,19 @@ Vectorize index's `describe()`, and always `true` in memory.
 
 `collections` is required and non-empty. A name matches `^[a-z][a-z0-9_]{0,39}$`, dimensions are an
 integer 1–4,096, and `filterable` declares at most 10 fields matching `^[a-z][a-z0-9_]{0,63}$` and
-not named `scope`, `id`, `source_id` or `content`. `PgVectorStore` takes `db` (a raw Drizzle
-database, not the opaque `DrizzleDatabase` given to `DatabasePlugin`) and
-`ensure: 'create' | 'verify'`; `QdrantVectorStore` takes a structural `QdrantClientLike`; every
-built-in adapter takes `onClose` and never closes a client it did not create. `drizzle-orm@^0.45.2`
-is an optional peer, loaded lazily only by `PgVectorStore`.
+not named `scope`, `id`, `source_id` or `content`. Since 0.15.0, `stored` declares at most 20 more
+under the same rules: they come back with a match and a filter on one throws `VectorFilterError`.
+`PgVectorStore` takes `db` (a raw Drizzle database, not the opaque `DrizzleDatabase` given to
+`DatabasePlugin`) and `ensure: 'create' | 'verify'`; `QdrantVectorStore` takes a structural
+`QdrantClientLike`; every built-in adapter takes `onClose` and never closes a client it did not
+create. `drizzle-orm@^0.45.2` is an optional peer, loaded lazily only by `PgVectorStore`.
 
 Limits, enforced by the service before any adapter call: `topK` 1–50, 500 records per `upsert`,
-1,000 ids per delete, 64-byte scope, 256-byte record or source id, 8 KiB content, 64-byte string
-metadata or filter value, 100 values per `in`, `and` depth 4 and 32 clauses per filter.
-`replaceSource` writes the source's new records and then deletes its stale records in the same
-scope.
+1,000 ids per delete, 64-byte scope, 256-byte record or source id, 8 KiB content, 64-byte filterable
+text or filter value, 2,048-byte stored text, 100 values per `in`, `and` depth 4 and 32 clauses per
+filter. `replaceSource` writes the source's new records and then deletes its stale records in the
+same scope. U+0000 is removed from `content` and stored text, and refused in every id, scope,
+filterable value and filter value.
 
 <!-- version:history -->
 
