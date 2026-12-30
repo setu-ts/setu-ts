@@ -5,19 +5,37 @@
  *
  * @module
  */
-import type { IdempotencyClaimResult, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
-import { authenticationFailureInit, respondWithError, usablePrincipal } from '@setu-ts/common';
-import { IDEMPOTENCY_DERIVED_KEY_STATE_KEY, RELEASE_STATUSES } from '../constants.ts';
+import type {
+  IdempotencyClaimResult,
+  IRequestContext,
+  MiddlewareFunction,
+  ResponseSnapshot,
+} from '@setu-ts/common';
+import {
+  authenticationFailureInit,
+  formEncodingOf,
+  respondWithError,
+  usablePrincipal,
+} from '@setu-ts/common';
+import {
+  IDEMPOTENCY_DERIVED_KEY_STATE_KEY,
+  IDEMPOTENCY_KEY_IN_USE_PROBLEM,
+  IDEMPOTENCY_KEY_REUSED_PROBLEM,
+  RELEASE_STATUSES,
+} from '../constants.ts';
+import { readRequestForm } from '../core/form.ts';
 import { deriveHash } from '../core/hash.ts';
 import { parseKeyValue } from '../core/key.ts';
 import { requestFingerprint } from '../core/fingerprint.ts';
 import type { ResolvedRouteOptions } from '../core/options.ts';
+import type { RecordOmissionReason } from '../core/record.ts';
 import {
   decodeHttpRecord,
   encodeHttpRecord,
   IdempotencyRecordError,
   replay,
 } from '../core/record.ts';
+import { isRolledBackError } from '../core/rolled-back.ts';
 import type { ServiceDeps } from '../service/idempotency-service.ts';
 import { describeThrown, safeLog } from '../core/safe-log.ts';
 
@@ -64,6 +82,13 @@ async function extractKey(
     const value = ctx.request.headers.get(source.header);
     return value === null ? { state: 'missing' } : { state: 'value', value };
   }
+  const rawContentType = ctx.request.headers.get('content-type');
+  if (formEncodingOf(rawContentType) !== undefined) {
+    const form = await readRequestForm(ctx, rawContentType);
+    const field = form.get(source.bodyField);
+    if (field === undefined) return { state: 'missing' };
+    return typeof field === 'string' ? { state: 'value', value: field } : { state: 'invalid' };
+  }
   const body = await ctx.request.json();
   if (typeof body !== 'object' || body === null || Array.isArray(body)) {
     return { state: 'invalid' };
@@ -95,6 +120,21 @@ export function createHttpMiddleware(
   const warned = new Set<string>();
   let suppressedNoticeLogged = false;
 
+  const warnOmitted = (omitted: RecordOmissionReason, namespace: string): void => {
+    const warning = OMISSION_WARNINGS[omitted];
+    const seen = `${omitted}\n${namespace}`;
+    if (warning === undefined || warned.has(seen)) return;
+    if (warned.size < OMISSION_WARNING_LIMIT) {
+      warned.add(seen);
+      safeLog(deps.logger, 'warn', warning, { namespace });
+    } else if (!suppressedNoticeLogged) {
+      suppressedNoticeLogged = true;
+      safeLog(deps.logger, 'warn', OMISSION_WARNINGS_SUPPRESSED, {
+        limit: OMISSION_WARNING_LIMIT,
+      });
+    }
+  };
+
   const release = async (key: string, token: string, namespace: string): Promise<void> => {
     try {
       if ((await deps.store.release(key, token)) === 'lost') {
@@ -119,6 +159,16 @@ export function createHttpMiddleware(
         error: describeThrown(error),
       });
     }
+  };
+  const recordSnapshot = async (
+    key: string,
+    token: string,
+    namespace: string,
+    snapshot: ResponseSnapshot,
+  ): Promise<void> => {
+    const encoded = encodeHttpRecord(snapshot, resolved, deps.store.maxRecordBytes);
+    if (encoded.omitted !== undefined) warnOmitted(encoded.omitted, namespace);
+    await complete(key, token, encoded.record, namespace);
   };
 
   return async (ctx, next) => {
@@ -227,13 +277,16 @@ export function createHttpMiddleware(
           status: 422,
           title: 'Unprocessable Entity',
           detail: 'The idempotency key was already used with a different request',
+          problem: IDEMPOTENCY_KEY_REUSED_PROBLEM,
         });
         return;
       case 'in-progress':
+        ctx.response.header('Retry-After', '1');
         respondWithError(ctx, {
           status: 409,
           title: 'Conflict',
           detail: 'A request with this idempotency key is still being processed',
+          problem: IDEMPOTENCY_KEY_IN_USE_PROBLEM,
         });
         return;
       case 'capacity-exceeded':
@@ -264,7 +317,32 @@ export function createHttpMiddleware(
         try {
           await next();
         } catch (error) {
-          await release(key, token, namespace);
+          if (
+            resolved.onUnknownOutcome === 'release' ||
+            isRolledBackError(error) ||
+            typeof ctx.defer !== 'function'
+          ) {
+            await release(key, token, namespace);
+            throw error;
+          }
+          // The kernel runs this cleanup after the error answer is written and
+          // before a buffered answer is sent. It never throws. A 504 that could
+          // not be recorded keeps the claim until its lease ends, because the
+          // work may have been done.
+          ctx.defer(async () => {
+            try {
+              const snapshot = ctx.response.snapshot();
+              if (snapshot.status === 504) {
+                await recordSnapshot(key, token, namespace, snapshot);
+              } else {
+                await release(key, token, namespace);
+              }
+            } catch (settleError) {
+              safeLog(deps.logger, 'error', 'idempotency deferred settlement failed', {
+                error: describeThrown(settleError),
+              });
+            }
+          });
           throw error;
         }
         const snapshot = ctx.response.snapshot();
@@ -273,23 +351,7 @@ export function createHttpMiddleware(
           await release(key, token, namespace);
           return;
         }
-        const encoded = encodeHttpRecord(snapshot, resolved, deps.store.maxRecordBytes);
-        if (encoded.omitted !== undefined) {
-          const warning = OMISSION_WARNINGS[encoded.omitted];
-          const seen = `${encoded.omitted}\n${namespace}`;
-          if (warning !== undefined && !warned.has(seen)) {
-            if (warned.size < OMISSION_WARNING_LIMIT) {
-              warned.add(seen);
-              safeLog(deps.logger, 'warn', warning, { namespace });
-            } else if (!suppressedNoticeLogged) {
-              suppressedNoticeLogged = true;
-              safeLog(deps.logger, 'warn', OMISSION_WARNINGS_SUPPRESSED, {
-                limit: OMISSION_WARNING_LIMIT,
-              });
-            }
-          }
-        }
-        await complete(key, token, encoded.record, namespace);
+        await recordSnapshot(key, token, namespace, snapshot);
         return;
       }
     }

@@ -14,7 +14,6 @@ import type {
   IngressIdempotencyFingerprintSource,
   IngressIdempotencyKeySource,
   IRedactionService,
-  RedactionPolicy,
   RouteIdempotencyMetadata,
 } from '@setu-ts/common';
 import { createRedactionService, describeValueKind } from '@setu-ts/common';
@@ -77,6 +76,12 @@ export interface ResolvedRouteOptions {
   readonly maxResponseBytes: number;
   readonly replayHeaders: readonly string[];
   readonly redaction: IRedactionService | undefined;
+  readonly onUnknownOutcome: 'record' | 'release';
+}
+
+/** A route option set whose redaction policy has been built into a service. */
+export interface CheckedRouteOptions extends Omit<IdempotentRouteOptions, 'redaction'> {
+  readonly redaction?: IRedactionService;
 }
 
 /** An ingress option set with every default applied and cross-field rules checked. */
@@ -175,7 +180,7 @@ function validateRouteKeySource(key: IdempotencyKeySource): IdempotencyKeySource
  * @returns The checked copy
  * @throws {IdempotencyConfigurationError} When a field is invalid
  */
-export function validateRouteOptionShape(options: IdempotentRouteOptions): IdempotentRouteOptions {
+export function validateRouteOptionShape(options: IdempotentRouteOptions): CheckedRouteOptions {
   const input = checks.required.object<IdempotentRouteOptions>(
     'options',
     options as IdempotentRouteOptions | null | undefined,
@@ -222,6 +227,10 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): Idemp
     integer: true,
   });
   const response = checks.oneOf('response', input.response, ['full', 'status'] as const);
+  const onUnknownOutcome = checks.oneOf('onUnknownOutcome', input.onUnknownOutcome, [
+    'record',
+    'release',
+  ] as const);
   const maxResponseBytes = checks.number('maxResponseBytes', input.maxResponseBytes, {
     min: 0,
     max: MAX_RESPONSE_BYTES,
@@ -252,13 +261,20 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): Idemp
       }
     }
   }
-  const redaction = input.redaction;
-  if (redaction !== undefined && !isRedactionService(redaction)) {
-    if (typeof redaction !== 'object' || redaction === null) {
-      throw new IdempotencyConfigurationError(
-        'redaction',
-        'idempotency: redaction must be a policy or service',
-      );
+  let redaction: IRedactionService | undefined;
+  const givenRedaction = input.redaction;
+  if (givenRedaction !== undefined) {
+    if (isRedactionService(givenRedaction)) {
+      redaction = givenRedaction;
+    } else {
+      try {
+        redaction = createRedactionService(givenRedaction);
+      } catch {
+        throw new IdempotencyConfigurationError(
+          'redaction',
+          'idempotency: redaction must be a policy with fields, or a service',
+        );
+      }
     }
   }
   return {
@@ -272,6 +288,7 @@ export function validateRouteOptionShape(options: IdempotentRouteOptions): Idemp
     ...(leaseMs === undefined ? {} : { leaseMs }),
     ...(ttlMs === undefined ? {} : { ttlMs }),
     ...(response === undefined ? {} : { response }),
+    ...(onUnknownOutcome === undefined ? {} : { onUnknownOutcome }),
     ...(maxResponseBytes === undefined ? {} : { maxResponseBytes }),
   };
 }
@@ -632,15 +649,6 @@ export function resolveDefaults(
   return resolved;
 }
 
-/** Builds the redaction service once, from a policy or an already-built service. */
-function buildRedaction(
-  redaction: RedactionPolicy | IRedactionService | undefined,
-): IRedactionService | undefined {
-  if (redaction === undefined) return undefined;
-  if (isRedactionService(redaction)) return redaction;
-  return createRedactionService(redaction);
-}
-
 /**
  * Resolves a route option set against the plugin defaults and checks
  * cross-field rules.
@@ -671,7 +679,8 @@ export function resolveRouteOptions(
     response: source.response ?? 'full',
     maxResponseBytes: source.maxResponseBytes ?? defaults.maxResponseBytes,
     replayHeaders: (source.replayHeaders ?? []).map((name) => name.toLowerCase()),
-    redaction: buildRedaction(source.redaction),
+    redaction: source.redaction,
+    onUnknownOutcome: source.onUnknownOutcome ?? 'record',
   };
 }
 

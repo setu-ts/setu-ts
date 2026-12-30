@@ -8,6 +8,10 @@
 import { describe, expect, it } from 'vitest';
 import { httpStatusHintOf } from '@setu-ts/common';
 import { errorKind } from '../../src/core/error-kind.ts';
+import {
+  IDEMPOTENCY_KEY_IN_USE_PROBLEM,
+  IDEMPOTENCY_KEY_REUSED_PROBLEM,
+} from '../../src/constants.ts';
 import type { IdempotencyWithinErrorReason } from '../../src/errors.ts';
 import { IdempotencyVerifyTimeoutError, IdempotencyWithinError } from '../../src/errors.ts';
 
@@ -46,6 +50,20 @@ describe('IdempotencyWithinError status hints (M109b §3.4)', () => {
     expect(error.name).toBe('IdempotencyWithinError');
     expect(error.reason).toBe('fingerprint-mismatch');
     expect(error.cause).toBeUndefined();
+  });
+
+  it('identifies the reused key and the key in use by their problem types', () => {
+    const mismatch = httpStatusHintOf(
+      new IdempotencyWithinError('fingerprint-mismatch', 'idempotency: refused'),
+    );
+    expect(mismatch?.problem).toEqual(IDEMPOTENCY_KEY_REUSED_PROBLEM);
+    const conflict = httpStatusHintOf(
+      new IdempotencyWithinError('conflict', 'idempotency: refused'),
+    );
+    expect(conflict?.problem).toEqual(IDEMPOTENCY_KEY_IN_USE_PROBLEM);
+    expect(
+      httpStatusHintOf(new IdempotencyWithinError('key-invalid', 'm'))?.problem,
+    ).toBeUndefined();
   });
 });
 

@@ -6,14 +6,18 @@
  * @module
  */
 import type {
+  ICsrfTokenAccess,
   IdempotencyFingerprintSource,
   IngressContext,
   IngressIdempotencyFingerprintSource,
   IRequestContext,
 } from '@setu-ts/common';
-import { describeValueKind } from '@setu-ts/common';
+import { CSRF_TOKEN_ACCESS_STATE_KEY, describeValueKind, formEncodingOf } from '@setu-ts/common';
 import { MAX_CANONICAL_DEPTH } from '../constants.ts';
+import { readRequestForm } from './form.ts';
 import { deriveHash, lengthPrefixed, sha256Hex } from './hash.ts';
+
+const decoder = new TextDecoder();
 
 /**
  * Thrown by {@linkcode canonicalJson} when a value cannot be serialised
@@ -143,13 +147,124 @@ export async function requestFingerprint(
   if (typeof source === 'function') {
     return deriveHash(subtle, [answeredText(await source(ctx))]);
   }
+  const rawContentType = ctx.request.headers.get('content-type');
+  const encoding = formEncodingOf(rawContentType);
+  const fieldName = publishedFormField(ctx);
+  if (encoding === 'multipart') {
+    return multipartFingerprint(subtle, ctx, rawContentType, fieldName);
+  }
   const body = await ctx.request.bytes();
-  const contentType = (ctx.request.headers.get('content-type') ?? '').toLowerCase();
+  if (encoding === 'urlencoded' && fieldName !== undefined) {
+    return legacyFingerprint(subtle, ctx, withoutFormField(body, fieldName), rawContentType);
+  }
+  return legacyFingerprint(subtle, ctx, body, rawContentType);
+}
+
+/** The form-token field name published on this request, if any. */
+function publishedFormField(ctx: IRequestContext): string | undefined {
+  const value: unknown = ctx.state.get(CSRF_TOKEN_ACCESS_STATE_KEY);
+  if (typeof value !== 'object' || value === null) return undefined;
+  const access = value as Partial<ICsrfTokenAccess>;
+  return typeof access.fieldName === 'string' ? access.fieldName : undefined;
+}
+
+/** Hashes the request prelude followed by raw body bytes. */
+function legacyFingerprint(
+  subtle: SubtleCrypto,
+  ctx: IRequestContext,
+  body: Uint8Array,
+  rawContentType: string | null,
+): Promise<string> {
+  const contentType = (rawContentType ?? '').toLowerCase();
   return sha256Hex(
     subtle,
     lengthPrefixed([ctx.request.method, ctx.request.path, queryOf(ctx.request.url), contentType]),
     body,
   );
+}
+
+/** Fingerprints a multipart form by its ordered fields and files. */
+async function multipartFingerprint(
+  subtle: SubtleCrypto,
+  ctx: IRequestContext,
+  rawContentType: string | null,
+  fieldName: string | undefined,
+): Promise<string> {
+  const form = await readRequestForm(ctx, rawContentType);
+  const entries = [...form.entries()];
+  if (entries.length === 0) {
+    return legacyFingerprint(subtle, ctx, await ctx.request.bytes(), rawContentType);
+  }
+  const entryHashes: string[] = [];
+  for (const [name, value] of entries) {
+    if (typeof value === 'string') {
+      if (fieldName !== undefined && name === fieldName) continue;
+      entryHashes.push(await sha256Hex(subtle, lengthPrefixed(['field', name, value])));
+    } else {
+      entryHashes.push(
+        await sha256Hex(
+          subtle,
+          lengthPrefixed(['file', name, value.filename, value.mimeType]),
+          value.data,
+        ),
+      );
+    }
+  }
+  return deriveHash(subtle, [
+    ctx.request.method,
+    ctx.request.path,
+    queryOf(ctx.request.url),
+    'multipart/form-data',
+    'form-entries',
+    ...entryHashes,
+  ]);
+}
+
+/** Splits raw form bytes at a one-byte separator. */
+function splitBytes(bytes: Uint8Array, separator: number): Uint8Array[] {
+  const segments: Uint8Array[] = [];
+  let start = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === separator) {
+      segments.push(bytes.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  segments.push(bytes.subarray(start));
+  return segments;
+}
+
+/** Joins raw byte segments with a one-byte separator. */
+function joinBytes(segments: readonly Uint8Array[], separator: number): Uint8Array {
+  let length = Math.max(0, segments.length - 1);
+  for (const segment of segments) length += segment.byteLength;
+  const joined = new Uint8Array(length);
+  let offset = 0;
+  for (const [index, segment] of segments.entries()) {
+    if (index > 0) {
+      joined[offset] = separator;
+      offset += 1;
+    }
+    joined.set(segment, offset);
+    offset += segment.byteLength;
+  }
+  return joined;
+}
+
+/** Removes every urlencoded pair whose decoded name is `fieldName`. */
+function withoutFormField(bytes: Uint8Array, fieldName: string): Uint8Array {
+  const segments = splitBytes(bytes, 0x26);
+  const kept: Uint8Array[] = [];
+  let dropped = false;
+  for (const segment of segments) {
+    if (new URLSearchParams(decoder.decode(segment)).has(fieldName)) {
+      dropped = true;
+      continue;
+    }
+    kept.push(segment);
+  }
+  if (!dropped) return bytes;
+  return joinBytes(kept, 0x26);
 }
 
 /**
