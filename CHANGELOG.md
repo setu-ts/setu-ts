@@ -498,8 +498,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **mail-plugin** (PR pending) — Option types per provider: `LogMailOptions`, `SmtpMailOptions`
-  (`SmtpHostOptions` or `SmtpTransportOptions`), `SesMailOptions` and `SendGridMailOptions`.
+- **mail-plugin** (PR pending) — Option types: `LogMailOptions`, `SmtpMailOptions`,
+  `SesMailOptions`, `SendGridMailOptions` and `MailPluginSharedOptions`; for `options` alone,
+  `LogMailProviderOptions`, `SmtpMailProviderOptions` (`SmtpHostOptions` or `SmtpTransportOptions`),
+  `SesMailProviderOptions` and `SendGridMailProviderOptions`.
 - **kernel, decorator-plugin, runtime, http-security-plugin, common** (PR pending) — `maxBodyBytes`
   on a route, or `@MaxBodyBytes` on a controller method, sets the body limit of that route in place
   of the application's limits. Middleware reads it as `ctx.request.routeMaxBodyBytes`.
