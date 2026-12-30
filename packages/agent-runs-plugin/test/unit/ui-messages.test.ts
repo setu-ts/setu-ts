@@ -623,6 +623,33 @@ describe('uiMessages', () => {
     await expect(validateUIMessages({ messages })).resolves.toHaveLength(2);
   });
 
+  it('leaves out what has no UI form and names a missing media type', () => {
+    const messages = uiMessages(
+      makeRun([
+        {
+          role: 'user',
+          content: [
+            'no part',
+            { type: 'unknown', text: 'x' },
+            { type: 'file', mediaType: 'image/png', data: { type: 'reference', reference: 'r' } },
+            { type: 'file', mediaType: 'image/png', data: { type: 'text' } },
+            { type: 'file', mediaType: 'image/png' },
+            { type: 'file', data: 'AA==' },
+          ],
+        },
+        { role: 'user' },
+      ]),
+      [modelEntry(0, [toolCall('c1', 'act', { n: 1 })]), toolEntry(1, 'c1', 'act', { type: 'x' })],
+      [],
+    );
+    expect(messages).toMatchObject([
+      { parts: [{ mediaType: 'application/octet-stream' }] },
+      { parts: [] },
+      { parts: [{}, { state: 'output-available', output: null }] },
+    ]);
+    expect((messages[0] as { parts: unknown[] }).parts).toHaveLength(1);
+  });
+
   it('states tool calls by result, approval and neither', () => {
     const waiting = uiMessages(
       makeRun([userText], 'waiting'),

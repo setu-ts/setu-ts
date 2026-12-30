@@ -37,7 +37,10 @@ describe('AgentRunService', () => {
       await Promise.all([...service.work]);
       const left = await service.get(h.ctx('t1', 'u1'), direct.runId);
       const right = await service.get(h.ctx('t1', 'u1'), request.runId);
-      expect({ ...left, id: '' }).toEqual({ ...right, id: '' });
+      // The run id is also in the ids of the UI messages.
+      expect(JSON.parse(JSON.stringify(left).replaceAll(direct.runId, ''))).toEqual(
+        JSON.parse(JSON.stringify(right).replaceAll(request.runId, '')),
+      );
       expect(background).toHaveBeenCalledOnce();
       await service.startAs({ tenantId: '', principalId: null }, 'demo', { messages: MESSAGES });
       await Promise.all([...service.work]);
