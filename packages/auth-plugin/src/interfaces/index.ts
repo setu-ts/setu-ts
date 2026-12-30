@@ -38,12 +38,23 @@ export interface JwtOptions {
    */
   readonly tenantClaim?: string;
   /**
-   * HS256 key: text of at least 32 UTF-8 bytes, or a `Uint8Array` of at least 32
-   * bytes. Another type is refused at registration. If omitted, registration
-   * resolves JWT_SECRET from secrets, then config, then the runtime environment.
+   * HS256 key or rotation list: text of at least 32 UTF-8 bytes, or a
+   * `Uint8Array` of at least 32 bytes. A list's first entry signs and any
+   * entry verifies, so a rotation keeps old tokens working. One text or
+   * byte array is one key and is never split. Another type, an empty list,
+   * or a short entry is refused at registration. If omitted, registration
+   * resolves {@linkcode JwtOptions.secretName} from secrets, then config,
+   * then the runtime environment, splitting a found value on commas.
    * RS256 does not resolve this value.
    */
-  readonly secret?: string | Uint8Array;
+  readonly secret?: string | Uint8Array | readonly (string | Uint8Array)[];
+  /**
+   * The name looked up in the secrets manager, then configuration, then
+   * the environment when `secret` is omitted. Default `'JWT_SECRET'`.
+   * Empty or not text is refused at registration. RS256 does not look it up.
+   * @since 0.15.0
+   */
+  readonly secretName?: string;
   /** Private key for RS256 signing (PEM). Required, with `publicKey`, for RS256. */
   readonly privateKey?: string;
   /** Public key for RS256 verification (PEM format). Required for RS256 verification. */

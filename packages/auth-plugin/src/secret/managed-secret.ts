@@ -11,6 +11,20 @@ import { CAPABILITIES, isSecretNotFound, observeCallback } from '@setu-ts/common
 export type LocalSecretSource = 'configuration' | 'the environment';
 
 /**
+ * Splits a comma-separated value into a rotation list, trimming each part
+ * and dropping empty ones, so a value of only commas yields an empty list.
+ *
+ * @param value - The comma-separated value
+ * @returns The non-empty parts, in order
+ */
+export function splitList(value: string): readonly string[] {
+  return value
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+}
+
+/**
  * Reads one secret from the registered secrets manager.
  *
  * @param services - The registry, holding `CAPABILITIES.SECRETS`
