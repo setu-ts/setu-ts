@@ -141,6 +141,14 @@ export interface AgentRunView {
   readonly pendingApprovals: readonly AgentRunApprovalRow[];
   /** Value-free terminal failure code, or null. */
   readonly error?: string;
+  /**
+   * Why a completed run ended: the last model entry's finish reason, or
+   * `max-steps` when that reason is `tool-calls` (a completed run ends on
+   * `tool-calls` only at `maxSteps`). Usual values are `stop`, `length`,
+   * `content-filter` and `max-steps`. Left out when there is no model entry
+   * or the run is not completed. @since 0.15.0
+   */
+  readonly finishReason?: string;
 }
 /** Counts of conditional changes made by one bounded sweep. @since 0.12.0 */
 export interface AgentRunSweepReport {
@@ -224,6 +232,33 @@ export interface IAgentRunService {
   ): Promise<void>;
   /** Request cancellation, aborting a local holder immediately. */
   cancel(ctx: IRequestContext, runId: string): Promise<void>;
+  /**
+   * Restart a failed run from its committed entries, keeping finished tools
+   * and approvals. Access is the same as `cancel`.
+   * @param ctx - Request whose tenant and principal authorize the retry
+   * @param runId - Run to restart
+   * @returns Nothing; the run resumes in the background
+   * @throws {AgentRunNotFoundError} For a missing or inaccessible run
+   * @throws {AgentRunStateError} Unless the run is failed and still retained
+   * @since 0.15.0
+   */
+  retry(ctx: IRequestContext, runId: string): Promise<void>;
+  /**
+   * Restart a failed run for an explicit server-owned identity, without a
+   * request. The run's tenant and principal must both match the identity,
+   * else the same 404 as a missing run; no access callback runs.
+   * @param identity - Tenant id and non-empty principal id, or null for no principal
+   * @param runId - Run to restart
+   * @returns Nothing; the run resumes in the background
+   * @throws {AgentRunStateError} For an invalid identity, or unless the run is
+   *   failed and still retained
+   * @throws {AgentRunNotFoundError} For a run whose identity does not match
+   * @since 0.15.0
+   */
+  retryAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<void>;
   /** Read status, messages and pending approvals. */
   get(ctx: IRequestContext, runId: string): Promise<AgentRunView>;
   /** Expire approvals, recover abandoned runs and purge retention. */

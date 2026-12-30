@@ -421,6 +421,146 @@ describe('stream replay', () => {
       await h.close();
     }
   });
+  it('delivers a last error once with its id on a failed run, and not after reconnecting past it', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row({ id: 'err-last', status: 'failed' }));
+      const updated = await h.store.appendChunks(row({ id: 'err-last', status: 'failed' }), {
+        id: 'err-last.000000000000',
+        runId: 'err-last',
+        tenantId: 'tenant',
+        leaseVersion: 0,
+        seq: 0,
+        chunks: [
+          { type: 'start', messageId: 'err-last' },
+          { type: 'text-start', id: 't' },
+          { type: 'error', errorText: 'Agent run failed.' },
+        ],
+      });
+      const ctx = h.ctx();
+      await respond(ctx, updated, {
+        store: h.store,
+        runtime: h.runtime,
+        headers: {},
+        pollIntervalMs: 1,
+      });
+      const text = await read(ctx);
+      expect(text.match(/"type":"error"/g)).toHaveLength(1);
+      expect(text).toContain('id: 0.2.0\n');
+      expect(text.indexOf('"type":"error"')).toBeLessThan(text.indexOf('[DONE]'));
+      const reconnected = h.ctx('tenant', 'user', new Headers({ 'last-event-id': '0.2.0' }));
+      await respond(reconnected, updated, {
+        store: h.store,
+        runtime: h.runtime,
+        headers: {},
+        pollIntervalMs: 1,
+      });
+      const resumed = await read(reconnected);
+      expect(resumed).not.toContain('"type":"error"');
+      expect(resumed).toContain('[DONE]');
+    } finally {
+      await h.close();
+    }
+  });
+  it('drops an error when a later positioned chunk follows it', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row({ id: 'err-mid', status: 'failed' }));
+      const updated = await h.store.appendChunks(row({ id: 'err-mid', status: 'failed' }), {
+        id: 'err-mid.000000000000',
+        runId: 'err-mid',
+        tenantId: 'tenant',
+        leaseVersion: 0,
+        seq: 0,
+        chunks: [
+          { type: 'start', messageId: 'err-mid' },
+          { type: 'error', errorText: 'Agent run failed.' },
+          { type: 'text-start', id: 't' },
+        ],
+      });
+      const ctx = h.ctx();
+      await respond(ctx, updated, {
+        store: h.store,
+        runtime: h.runtime,
+        headers: {},
+        pollIntervalMs: 1,
+      });
+      const text = await read(ctx);
+      expect(text).not.toContain('"type":"error"');
+      expect(text).toContain('text-start');
+      expect(text).toContain('[DONE]');
+    } finally {
+      await h.close();
+    }
+  });
+  it('holds a live error until the run is terminal', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row());
+      const lease = (await claim(h.store, h.runtime, row(), 'A', 30000, 0))!;
+      const log = new ChunkLog(lease, {
+        flushChunks: 64,
+        flushIntervalMs: 100,
+        maxLogBytes: 10000,
+      });
+      await log.emit({ type: 'start', messageId: 'run' });
+      await log.emit({ type: 'error', errorText: 'Agent run failed.' });
+      const epoch = lease.row.leaseVersion;
+      const ctx = h.ctx();
+      await respond(ctx, lease.row, {
+        store: h.store,
+        runtime: h.runtime,
+        headers: {},
+        pollIntervalMs: 1,
+        local: log,
+      });
+      for (let i = 0; i < 30; i++) await Promise.resolve();
+      await lease.write({ status: 'failed' });
+      for (let i = 0; i < 30; i++) await Promise.resolve();
+      h.fire(1);
+      const text = await read(ctx);
+      expect(text.match(/"type":"error"/g)).toHaveLength(1);
+      expect(text).toContain(`id: 0.1.${epoch}\n`);
+      expect(text.indexOf('"type":"error"')).toBeLessThan(text.indexOf('[DONE]'));
+      lease.stop();
+      log.closeTimer();
+    } finally {
+      await h.close();
+    }
+  });
+  it('holds a replayed error until the run becomes terminal', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row());
+      await h.store.appendChunks(row(), {
+        id: 'run.000000000000',
+        runId: 'run',
+        tenantId: 'tenant',
+        leaseVersion: 0,
+        seq: 0,
+        chunks: [
+          { type: 'start', messageId: 'run' },
+          { type: 'error', errorText: 'Agent run failed.' },
+        ],
+      });
+      const ctx = h.ctx();
+      await respond(ctx, row(), {
+        store: h.store,
+        runtime: h.runtime,
+        headers: {},
+        pollIntervalMs: 1,
+      });
+      await h.store.update('run', { leaseVersion: 0 }, { status: 'failed' });
+      for (let i = 0; i < 30; i++) await Promise.resolve();
+      h.fire(1);
+      const text = await read(ctx);
+      expect(text.match(/"type":"error"/g)).toHaveLength(1);
+      expect(text).toContain('id: 0.1.0\n');
+      expect(text.indexOf('"type":"error"')).toBeLessThan(text.indexOf('[DONE]'));
+    } finally {
+      await h.close();
+    }
+  });
   it('replays in-stream when a connected client sees a takeover rewrite its positions (fix review F3)', async () => {
     const h = await harness();
     const options = { flushChunks: 64, flushIntervalMs: 100, maxLogBytes: 10000 };

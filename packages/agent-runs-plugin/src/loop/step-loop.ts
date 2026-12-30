@@ -6,6 +6,7 @@ import type {
   IServiceRegistry,
 } from '@setu-ts/common';
 import { AgentRunLeaseLostError } from '@setu-ts/common';
+import type { FinishReason } from 'ai';
 import type { AgentRunContext, AgentRunDefinition } from '../definitions/define-agent-run.ts';
 import type { AiRuntime } from '../runtime/ai-runtime.ts';
 import type { Lease } from '../lease/lease.ts';
@@ -92,7 +93,7 @@ export async function stepLoop(
     }
     const entries = [...(await lease.store.entries(lease.row))];
     const lastModel = entries.filter((entry) => entry.kind === 'model').at(-1);
-    if (lease.row.chunkCount === 0) await log.emit({ type: 'start', messageId: lease.row.id });
+    if (!log.started) await log.emit({ type: 'start', messageId: lease.row.id });
     else if (
       lastModel?.stepChunkStart !== lease.row.stepChunkStart &&
       lease.row.chunkCount > lease.row.stepChunkStart
@@ -261,7 +262,12 @@ export async function stepLoop(
           modelEntry.finishReason !== 'tool-calls' ||
           modelEntries.length >= (definition.maxSteps ?? 20)
         ) {
-          await log.emit({ type: 'finish' });
+          await log.emit({
+            type: 'finish',
+            ...(modelEntry.finishReason === null
+              ? {}
+              : { finishReason: modelEntry.finishReason as FinishReason }),
+          });
           await log.flush();
           await lease.write({ status: 'completed', leaseOwner: '', leaseUntil: 0 });
           return;

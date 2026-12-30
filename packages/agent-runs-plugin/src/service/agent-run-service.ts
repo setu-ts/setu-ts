@@ -206,6 +206,18 @@ export class AgentRunService implements IAgentRunService {
   ): Promise<{ runId: string }> {
     return await this.#create(ctx.request.tenant?.id ?? '', principalIdOf(ctx), name, input, ctx);
   }
+  /** Whether an explicit identity names a tenant and either a principal or `null`. */
+  #validIdentity(identity: {
+    readonly tenantId: string;
+    readonly principalId: string | null;
+  }): boolean {
+    return (
+      !!identity &&
+      typeof identity.tenantId === 'string' &&
+      (identity.principalId === null ||
+        (typeof identity.principalId === 'string' && identity.principalId.length > 0))
+    );
+  }
   /**
    * Creates a run without a request or background hook; a later sweep recovers evicted work.
    * @param identity - Explicit server-owned tenant and principal identity
@@ -221,14 +233,7 @@ export class AgentRunService implements IAgentRunService {
     name: string,
     input: { messages: readonly AgentRunJson[] },
   ): Promise<{ runId: string }> {
-    if (
-      !identity ||
-      typeof identity.tenantId !== 'string' ||
-      (identity.principalId !== null &&
-        (typeof identity.principalId !== 'string' || identity.principalId.length === 0))
-    ) {
-      throw new AgentRunStateError();
-    }
+    if (!this.#validIdentity(identity)) throw new AgentRunStateError();
     return await this.#create(identity.tenantId, identity.principalId, name, input);
   }
   async #create(
@@ -289,16 +294,25 @@ export class AgentRunService implements IAgentRunService {
   }
   async get(ctx: IRequestContext, runId: string): Promise<AgentRunView> {
     const row = await this.#row(ctx, runId);
+    const entries = await this.deps.store.entries(row);
+    const lastModel = entries.filter((entry) => entry.kind === 'model').at(-1);
+    const finishReason =
+      row.status === 'completed' && lastModel?.finishReason != null
+        ? lastModel.finishReason === 'tool-calls'
+          ? 'max-steps'
+          : lastModel.finishReason
+        : undefined;
     return {
       id: row.id,
       status: row.status,
       definition: row.definition,
       version: row.version,
-      messages: json(messages(row, await this.deps.store.entries(row))) as readonly AgentRunJson[],
+      messages: json(messages(row, entries)) as readonly AgentRunJson[],
       pendingApprovals: (await this.deps.store.approvals(runId)).filter(
         (a) => a.status === 'pending',
       ),
       ...(row.error === null ? {} : { error: row.error }),
+      ...(finishReason === undefined ? {} : { finishReason }),
     };
   }
   async decide(
@@ -434,6 +448,44 @@ export class AgentRunService implements IAgentRunService {
       ? await changeRun(this.deps.store, flagged, { status: 'ready' }, parked)
       : flagged;
     if (ready?.status === 'ready') await this.resume(ready, ctx);
+  }
+  async retry(ctx: IRequestContext, runId: string): Promise<void> {
+    await this.#retry(await this.#row(ctx, runId), ctx);
+  }
+  async retryAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<void> {
+    if (!this.#validIdentity(identity)) throw new AgentRunStateError();
+    const run = await this.deps.store.get(runId);
+    if (!run || run.tenantId !== identity.tenantId || run.principalId !== identity.principalId)
+      throw new AgentRunNotFoundError();
+    await this.#retry(run);
+  }
+  async #retry(row: AgentRunRow, ctx?: IRequestContext): Promise<void> {
+    const now = this.deps.runtime.now();
+    if (
+      row.status !== 'failed' ||
+      now + this.deps.options.maxClockSkewMs > row.updatedAt + this.deps.options.retentionMs
+    )
+      throw new AgentRunStateError();
+    const updated = await this.deps.store.update(
+      row.id,
+      { status: 'failed', leaseVersion: row.leaseVersion },
+      {
+        status: 'ready',
+        error: null,
+        crashes: 0,
+        toolTimeoutKey: '',
+        toolTimeouts: 0,
+        cancelRequested: false,
+        leaseOwner: '',
+        leaseUntil: 0,
+        updatedAt: now,
+      },
+    );
+    if (!updated) throw new AgentRunStateError();
+    await this.resume(updated, ctx);
   }
   async sweep(): Promise<AgentRunSweepReport> {
     if (this.#sweeping) return { expired: 0, resumed: 0, purged: 0 };

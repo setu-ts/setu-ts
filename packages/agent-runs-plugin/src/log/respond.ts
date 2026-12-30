@@ -12,6 +12,15 @@ import type { ChunkLog, PositionedChunk } from './chunk-log.ts';
 export function terminal(run: AgentRunRow): boolean {
   return run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled';
 }
+/** Whether a stored chunk is an `error` chunk. @internal */
+function isErrorChunk(chunk: AgentRunChunkBatch['chunks'][number]): boolean {
+  return (
+    typeof chunk === 'object' &&
+    chunk !== null &&
+    !Array.isArray(chunk) &&
+    (chunk as Record<string, unknown>).type === 'error'
+  );
+}
 /** The marker telling a client to discard its message and rebuild it from the replay. @internal */
 export const REPLAY_CHUNK = { type: 'data-setu-replay', data: true } as const;
 /**
@@ -68,6 +77,17 @@ export async function respond(
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const encoder = new TextEncoder();
+      // An `error` chunk is kept back until the next positioned chunk drops
+      // it or the run ends terminally, so only a failed run's last error is
+      // delivered, with its own event id.
+      let held: PositionedChunk | undefined;
+      const write = (value: PositionedChunk): void => {
+        controller.enqueue(
+          encoder.encode(
+            `${value.batch < 0 ? '' : `id: ${value.batch}.${value.index}.${value.epoch}\n`}data: ${JSON.stringify(value.chunk)}\n\n`,
+          ),
+        );
+      };
       const send = (value: PositionedChunk): void => {
         // The cursor's batch reappearing under another writer's epoch means a
         // takeover rewrote positions this client already holds.
@@ -85,19 +105,24 @@ export async function respond(
             (value.batch < batch || (value.batch === batch && value.index <= index)))
         )
           return;
-        controller.enqueue(
-          encoder.encode(
-            `${value.batch < 0 ? '' : `id: ${value.batch}.${value.index}.${value.epoch}\n`}data: ${JSON.stringify(value.chunk)}\n\n`,
-          ),
-        );
         if (value.batch >= 0) {
+          if (isErrorChunk(value.chunk)) {
+            held = value;
+            batch = value.batch;
+            index = value.index;
+            sentEpoch = value.epoch;
+            return;
+          }
+          held = undefined;
           batch = value.batch;
           index = value.index;
           sentEpoch = value.epoch;
         }
+        write(value);
       };
       const replay = (): void => {
         diverged = false;
+        held = undefined;
         send({ batch: -1, index: -1, epoch: -1, chunk: REPLAY_CHUNK });
         batch = -1;
         index = -1;
@@ -143,6 +168,7 @@ export async function respond(
           }
           sendBatches(initial);
           for (const value of early) send(value);
+          let endedTerminal = false;
           while (!closed) {
             // Committed batches, then chunks queued since subscribing. The
             // subscribe-time snapshot already covered the buffer before that.
@@ -152,7 +178,11 @@ export async function respond(
               replay();
               continue;
             }
-            if (terminal(current) || current.status === 'waiting') break;
+            if (terminal(current)) {
+              endedTerminal = true;
+              break;
+            }
+            if (current.status === 'waiting') break;
             await new Promise<void>((resolve) => {
               const done = (): void => {
                 deps.runtime.clearTimeout(timer);
@@ -169,6 +199,10 @@ export async function respond(
             current = fresh;
           }
           if (!closed) {
+            if (endedTerminal && held !== undefined) {
+              write(held);
+              held = undefined;
+            }
             controller.enqueue(encoder.encode('data: [DONE]\n\n'));
             controller.close();
             ended = true;

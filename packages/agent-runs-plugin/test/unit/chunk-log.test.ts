@@ -33,6 +33,32 @@ describe('chunk log', () => {
       await h.close();
     }
   });
+  it('tracks a start chunk from emit and from a restored log', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row());
+      const lease = (await claim(h.store, h.runtime, row(), 'A', 30000, 0))!;
+      const log = new ChunkLog(lease, { flushChunks: 10, flushIntervalMs: 100, maxLogBytes: 1000 });
+      expect(log.started).toBe(false);
+      await log.emit({ type: 'text-start', id: 't' });
+      expect(log.started).toBe(false);
+      await log.emit({ type: 'start', messageId: 'run' });
+      expect(log.started).toBe(true);
+      await log.flush();
+      const restored = new ChunkLog(lease, log.options);
+      await restored.restore();
+      expect(restored.started).toBe(true);
+      lease.stop();
+      await h.store.create(row({ id: 'nostart' }));
+      const other = (await claim(h.store, h.runtime, row({ id: 'nostart' }), 'A', 30000, 0))!;
+      const empty = new ChunkLog(other, log.options);
+      await empty.restore();
+      expect(empty.started).toBe(false);
+      other.stop();
+    } finally {
+      await h.close();
+    }
+  });
   it('stops the lease on an asynchronous flush failure', async () => {
     const h = await harness();
     try {
