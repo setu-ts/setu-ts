@@ -763,7 +763,8 @@ decorators wrap the method that declares them, and an override can call a wrappe
 through `super`.
 
 A subclass with no constructor parameters can inherit the nearest `@Inject` list with its optional
-indices, unless a class in between declares constructor parameters of its own. When its own
+indices, unless a class in between has required constructor parameters of its own. Give such a
+subclass its own `@Inject` list; without one, its arguments are `undefined`. When its own
 constructor takes no arguments, declare `@Inject()` to leave out the inherited list. A
 `createDecorator` handler is called for the class that declares the decorator, not again for a
 subclass. Service tokens and `@Module` declarations belong to the declaring class. Auto-discovery
