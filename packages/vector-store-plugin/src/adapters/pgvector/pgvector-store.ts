@@ -12,7 +12,6 @@ import {
   VectorCollectionMismatchError,
   VectorOperationUnsupportedError,
   VectorVersionConflictError,
-  toBackendFault,
 } from '@setu-ts/common';
 import type {
   ILogger,
@@ -43,6 +42,7 @@ import {
 import type { SqlTag, Statement } from './pgvector-sql.ts';
 import { pgVectorChecks } from '../../option-checks.ts';
 import { MAX_RECORDS_PER_CALL } from '../../services/limits.ts';
+import { statementFault } from './statement-error.ts';
 
 /** HNSW indexes `vector` columns of at most this many dimensions. */
 const MAX_INDEXED_DIMENSIONS = 2000;
@@ -259,7 +259,9 @@ export class PgVectorStore implements IVectorStoreAdapter {
     scope: string,
     records: readonly VectorRecord[],
   ): Promise<void> {
-    await this.#run(() => this.#db.execute(upsertStatement(this.#tag(), spec, scope, records)));
+    await this.#run(() =>
+      this.#db.execute(upsertStatement(this.#tag(), spec, scope, byIdOrder(records))),
+    );
   }
 
   /** @inheritdoc */
@@ -271,6 +273,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
     version?: number,
   ): Promise<void> {
     const sql = this.#tag();
+    const ordered = byIdOrder(records);
     await this.#run(() =>
       this.#db.transaction(async (tx) => {
         await this.#step(() => tx.execute(sourceLockStatement(sql, spec, scope, sourceId)));
@@ -287,14 +290,14 @@ export class PgVectorStore implements IVectorStoreAdapter {
             );
           }
         }
-        for (let start = 0; start < records.length; start += MAX_RECORDS_PER_CALL) {
+        for (let start = 0; start < ordered.length; start += MAX_RECORDS_PER_CALL) {
           await this.#step(() =>
             tx.execute(
               upsertStatement(
                 sql,
                 spec,
                 scope,
-                records.slice(start, start + MAX_RECORDS_PER_CALL),
+                ordered.slice(start, start + MAX_RECORDS_PER_CALL),
                 version,
               ),
             ),
@@ -307,7 +310,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
               spec,
               scope,
               sourceId,
-              records.map((record) => record.id),
+              ordered.map((record) => record.id),
             ),
           ),
         );
@@ -387,7 +390,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
       await this.#db.execute(sql`SELECT 1`);
     } catch (error) {
       if (isPoolAcquireTimeout(error)) return this.#progressing() ? undefined : false;
-      throw toBackendFault(error, 'vector-store-plugin: pgvector') ?? error;
+      throw statementFault(error);
     } finally {
       const at = started === undefined ? -1 : this.#probeStarts.indexOf(started);
       if (at >= 0) this.#probeStarts.splice(at, 1);
@@ -423,7 +426,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
       this.#lastProgressAt = this.#hrtime?.();
       return result;
     } catch (error) {
-      throw toBackendFault(error, 'vector-store-plugin: pgvector') ?? error;
+      throw statementFault(error);
     } finally {
       this.#inFlight -= 1;
     }
@@ -469,6 +472,14 @@ export class PgVectorStore implements IVectorStoreAdapter {
     }
     return this.#sql;
   }
+}
+
+/**
+ * A copy of the records in plain code unit order by id. Writes that share records then lock their
+ * rows in one order, so none waits for another that waits for it.
+ */
+function byIdOrder(records: readonly VectorRecord[]): VectorRecord[] {
+  return [...records].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 function atLeast(version: string, [major, minor]: readonly [number, number]): boolean {

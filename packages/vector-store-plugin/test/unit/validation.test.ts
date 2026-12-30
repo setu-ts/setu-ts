@@ -205,6 +205,150 @@ describe('validateFilter', () => {
   });
 });
 
+describe('U+0000 in text', () => {
+  it('removes U+0000 from content and measures the limit on what is left', () => {
+    const [stripped] = validateRecords(
+      [{ id: 'r', vector: [1, 0, 0], content: 'a\u0000b\u0000' }],
+      3,
+      FIELDS,
+      500,
+      'upsert',
+    );
+    expect(stripped!.content).toBe('ab');
+    const [onlyNul] = validateRecords(
+      [{ id: 'r', vector: [1, 0, 0], content: '\u0000\u0000' }],
+      3,
+      FIELDS,
+      500,
+      'upsert',
+    );
+    expect(onlyNul!.content).toBe('');
+    const padded = `${'x'.repeat(8192)}\u0000${'\u0000'.repeat(100)}`;
+    expect(
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], content: padded }],
+        3,
+        FIELDS,
+        500,
+        'upsert',
+      )[0]!.content,
+    ).toBe('x'.repeat(8192));
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], content: `${'x'.repeat(8193)}\u0000` }],
+        3,
+        FIELDS,
+        500,
+        'upsert',
+      ),
+    ).toThrow(VectorRecordError);
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], content: `${'x'.repeat(8193)}\u0000` }],
+        3,
+        FIELDS,
+        500,
+        'upsert',
+      ),
+    ).toThrow('record content must be a well-formed string');
+  });
+
+  it('refuses a scope containing U+0000 without echoing the value', () => {
+    let message = '';
+    try {
+      validateScope('secret-scope\u0000tail');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toBe('a vector-store scope must not contain the character U+0000');
+    expect(() => validateScope('a\u0000b')).toThrow(VectorScopeInvalidError);
+    expect(validateScope('tenant-a')).toBe('tenant-a');
+  });
+
+  it.each([
+    ['record id', 'r\u0000x', 'a record id must not contain the character U+0000'],
+    ['source id', 's\u0000x', 'a source id must not contain the character U+0000'],
+  ])('refuses a %s containing U+0000', (_label, id, message) => {
+    const label = _label === 'record id' ? 'record id' : 'source id';
+    expect(() => validateId(id, label)).toThrow(VectorRecordError);
+    expect(() => validateId(id, label)).toThrow(message);
+    expect(() => validateId(id, label)).not.toThrow(id);
+  });
+
+  it('refuses record ids and source ids containing U+0000 through records and delete', () => {
+    expect(() =>
+      validateRecords([{ id: 'r\u0000', vector: [1, 0, 0] }], 3, FIELDS, 500, 'upsert'),
+    ).toThrow('a record id must not contain the character U+0000');
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], sourceId: 's\u0000' }],
+        3,
+        FIELDS,
+        500,
+        'upsert',
+      ),
+    ).toThrow('a source id must not contain the character U+0000');
+    expect(() => validateIds(['ok', 'bad\u0000'])).toThrow(
+      'a record id must not contain the character U+0000',
+    );
+  });
+
+  it('refuses string metadata containing U+0000, but not other metadata types', () => {
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], metadata: { tag: 'a\u0000b' } }],
+        3,
+        FIELDS,
+        500,
+        'upsert',
+      ),
+    ).toThrow(VectorRecordError);
+    expect(() =>
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], metadata: { tag: 'a\u0000b' } }],
+        3,
+        FIELDS,
+        500,
+        'upsert',
+      ),
+    ).toThrow("record metadata 'tag' must not contain the character U+0000");
+    expect(
+      validateRecords(
+        [{ id: 'r', vector: [1, 0, 0], metadata: { year: 1, public: true } }],
+        3,
+        FIELDS,
+        500,
+        'upsert',
+      )[0]!.metadata,
+    ).toEqual({ year: 1, public: true });
+  });
+
+  it('refuses string filter values containing U+0000 for eq and each in entry', () => {
+    expect(() => validateFilter({ field: 'tag', op: 'eq', value: 'a\u0000b' }, FIELDS)).toThrow(
+      VectorFilterError,
+    );
+    expect(() => validateFilter({ field: 'tag', op: 'eq', value: 'a\u0000b' }, FIELDS)).toThrow(
+      "filter field 'tag' 'eq' must not contain the character U+0000",
+    );
+    expect(() =>
+      validateFilter({ field: 'tag', op: 'in', value: ['ok', 'a\u0000b'] }, FIELDS),
+    ).toThrow("filter field 'tag' 'in' must not contain the character U+0000");
+    expect(() =>
+      validateFilter({ field: 'tag', op: 'in', value: ['a\u0000b', 'ok'] }, FIELDS),
+    ).toThrow("filter field 'tag' 'in' must not contain the character U+0000");
+    expect(validateFilter({ field: 'tag', op: 'eq', value: 'plain' }, FIELDS)).toEqual({
+      field: 'tag',
+      op: 'eq',
+      value: 'plain',
+    });
+    expect(validateFilter({ field: 'year', op: 'in', value: [1, 2] }, FIELDS)).toEqual({
+      field: 'year',
+      op: 'in',
+      value: [1, 2],
+    });
+  });
+});
+
 describe('record validation', () => {
   it('M139c accepts each operation boundary and names the refused cap', () => {
     const records = Array.from({ length: 5001 }, (_, i) => ({ id: `r${i}`, vector: [1, 0, 0] }));

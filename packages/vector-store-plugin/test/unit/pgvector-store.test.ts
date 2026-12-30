@@ -7,7 +7,7 @@
  * data statement.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { sql } from 'drizzle-orm';
+import { DrizzleQueryError, sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import {
@@ -150,12 +150,13 @@ describe('PgVectorStore', () => {
         vector: [1, 0, 0],
       }));
       h.statements.length = 0;
+      const sortedIds = [...records]
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .map((r) => r.id);
       await h.store.replaceSource(spec, 'tenant-a', 'source', records, version);
       const writes = h.statements.filter((s) => s.text.startsWith('INSERT'));
       expect(writes.map((s) => s.params.length / 7)).toEqual([500, 500, 201]);
-      expect(writes.flatMap((s) => s.params.filter((_, i) => i % 7 === 1))).toEqual(
-        records.map((r) => r.id),
-      );
+      expect(writes.flatMap((s) => s.params.filter((_, i) => i % 7 === 1))).toEqual(sortedIds);
       for (const s of writes) {
         expect(s.inTransaction).toBe(true);
         expect(s.params.filter((_, i) => i % 7 === 0)).toEqual(
@@ -170,11 +171,85 @@ describe('PgVectorStore', () => {
       expect(h.statements.at(-1)!.params).toEqual([
         'tenant-a',
         'source',
-        JSON.stringify(records.map((r) => r.id)),
+        JSON.stringify(sortedIds),
       ]);
       expect(h.statements.filter((s) => s.text.startsWith('DELETE'))).toHaveLength(1);
     },
   );
+
+  it('upserts in id order regardless of input order, keeping the caller array', async () => {
+    const records = [
+      { id: 'r2', vector: [0, 1, 0] as number[] },
+      { id: 'r10', vector: [1, 0, 0] as number[] },
+      { id: 'r1', vector: [1, 0, 0] as number[] },
+    ];
+    const forward = await opened();
+    forward.statements.length = 0;
+    await forward.store.upsert(spec, 'tenant-a', records);
+    const reversed = await opened();
+    reversed.statements.length = 0;
+    await reversed.store.upsert(spec, 'tenant-a', [...records].reverse());
+    expect(reversed.statements).toEqual(forward.statements);
+    expect(forward.statements[0]!.params.filter((_, i) => i % 7 === 1)).toEqual([
+      'r1',
+      'r10',
+      'r2',
+    ]);
+    expect(records.map((r) => r.id)).toEqual(['r2', 'r10', 'r1']);
+  });
+
+  it('slices a reversed replacement by sorted id and keeps every id to keep', async () => {
+    const h = await opened();
+    const records = Array.from({ length: 501 }, (_, i) => ({
+      id: `r${String(500 - i).padStart(4, '0')}`,
+      sourceId: 'source',
+      vector: [1, 0, 0] as number[],
+    }));
+    const inputOrder = records.map((r) => r.id);
+    h.statements.length = 0;
+    await h.store.replaceSource(spec, 'tenant-a', 'source', records);
+    const writes = h.statements.filter((s) => s.text.startsWith('INSERT'));
+    expect(writes).toHaveLength(2);
+    expect(writes[0]!.params.filter((_, i) => i % 7 === 1)).toEqual(
+      Array.from({ length: 500 }, (_, i) => `r${String(i).padStart(4, '0')}`),
+    );
+    expect(writes[1]!.params.filter((_, i) => i % 7 === 1)).toEqual(['r0500']);
+    const kept = JSON.parse(h.statements.at(-1)!.params[2] as string) as string[];
+    expect(kept).toHaveLength(501);
+    expect(new Set(kept)).toEqual(new Set(inputOrder));
+    expect(records.map((r) => r.id)).toEqual(inputOrder);
+  });
+
+  it('rebuilds a wrapped SQLSTATE error from upsert without its bound values', async () => {
+    const driver = Object.assign(
+      new Error('invalid input syntax for type integer: "MARKER-VALUE-7f3a"'),
+      {
+        code: '22P02',
+        detail: 'detail holds MARKER-VALUE-7f3a',
+        where: 'where MARKER-VALUE-7f3a',
+      },
+    );
+    const wrapped = new DrizzleQueryError(
+      'INSERT INTO "vs_documents" VALUES ($1)',
+      ['MARKER-VALUE-7f3a'],
+      driver,
+    );
+    const h = await opened((rendered) =>
+      rendered.text.startsWith('INSERT') ? wrapped : healthy()(rendered),
+    );
+    h.statements.length = 0;
+    const thrown = await h.store
+      .upsert(spec, 'tenant-a', [{ id: 'r1', vector: [1, 0, 0] }])
+      .catch((error: unknown) => error);
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toBe('the database refused a value (22P02)');
+    expect((thrown as Error & { code?: unknown }).code).toBe('22P02');
+    expect(Object.hasOwn(thrown as Error, 'detail')).toBe(false);
+    expect(Object.hasOwn(thrown as Error, 'cause')).toBe(false);
+    expect(String((thrown as Error).stack)).not.toContain('MARKER-VALUE-7f3a');
+    expect((thrown as Error).message).not.toContain('MARKER-VALUE-7f3a');
+  });
+
   it.each(['source_index', 'vector_index'] as const)(
     'M139c names the expected %s shape and fails closed',
     async (column) => {

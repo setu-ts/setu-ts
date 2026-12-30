@@ -86,6 +86,26 @@ export function shownName(value: unknown): string {
   return cut.toWellFormed();
 }
 
+/**
+ * Whether a value is a string containing U+0000.
+ *
+ * @param value - The value to check
+ * @returns True when it is a string containing U+0000
+ */
+export function hasNul(value: unknown): value is string {
+  return typeof value === 'string' && value.includes('\u0000');
+}
+
+/**
+ * A string with every U+0000 removed.
+ *
+ * @param value - The string
+ * @returns The string without U+0000 characters
+ */
+export function stripNul(value: string): string {
+  return value.split('\u0000').join('');
+}
+
 /** Names what was received where a list was expected: a list shows its length. */
 export function listKind(value: unknown): string {
   return Array.isArray(value) ? `a list of ${value.length}` : describeValueKind(value);

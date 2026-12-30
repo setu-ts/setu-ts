@@ -18,9 +18,11 @@ import {
   MAX_IDS_PER_CALL,
   MAX_SCOPE_BYTES,
   MAX_STRING_VALUE_BYTES,
+  hasNul,
   isBoundedString,
   listKind,
   readList,
+  stripNul,
   utf8Bytes,
   MAX_FLOAT32,
   shownName,
@@ -34,6 +36,9 @@ import {
  * @throws {VectorScopeInvalidError} When empty, ill-formed or over 64 UTF-8 bytes
  */
 export function validateScope(scope: unknown): string {
+  if (hasNul(scope)) {
+    throw new VectorScopeInvalidError('a vector-store scope must not contain the character U+0000');
+  }
   if (!isBoundedString(scope, MAX_SCOPE_BYTES)) {
     throw new VectorScopeInvalidError(
       `a vector-store scope must be a non-empty, well-formed string of at most ${MAX_SCOPE_BYTES} UTF-8 bytes; received ${describeValueKind(scope)}`,
@@ -51,6 +56,9 @@ export function validateScope(scope: unknown): string {
  * @throws {VectorRecordError} When empty, ill-formed or over 256 UTF-8 bytes
  */
 export function validateId(id: unknown, label: string): string {
+  if (hasNul(id)) {
+    throw new VectorRecordError(`a ${label} must not contain the character U+0000`);
+  }
   if (!isBoundedString(id, MAX_ID_BYTES)) {
     throw new VectorRecordError(
       `a ${label} must be a non-empty, well-formed string of at most ${MAX_ID_BYTES} UTF-8 bytes; received ${describeValueKind(id)}`,
@@ -176,21 +184,25 @@ function validateRecord(
   const vector = validateVector(own(source, 'vector'), dimensions);
   const sourceId = own(source, 'sourceId');
   const content = own(source, 'content');
-  if (
-    content !== undefined &&
-    (typeof content !== 'string' ||
-      !content.isWellFormed() ||
-      utf8Bytes(content) > MAX_CONTENT_BYTES)
-  ) {
-    throw new VectorRecordError(
-      `record content must be a well-formed string of at most ${MAX_CONTENT_BYTES} UTF-8 bytes; received ${describeValueKind(content)}`,
-    );
+  let contentValue: string | undefined;
+  if (content !== undefined) {
+    const stripped = typeof content === 'string' ? stripNul(content) : undefined;
+    if (
+      stripped === undefined ||
+      !stripped.isWellFormed() ||
+      utf8Bytes(stripped) > MAX_CONTENT_BYTES
+    ) {
+      throw new VectorRecordError(
+        `record content must be a well-formed string of at most ${MAX_CONTENT_BYTES} UTF-8 bytes; received ${describeValueKind(content)}`,
+      );
+    }
+    contentValue = stripped;
   }
   return {
     id,
     vector,
     ...(sourceId === undefined ? {} : { sourceId: validateId(sourceId, 'source id') }),
-    ...(content === undefined ? {} : { content: content as string }),
+    ...(contentValue === undefined ? {} : { content: contentValue }),
     metadata: validateMetadata(own(source, 'metadata'), fields),
   };
 }
@@ -224,6 +236,9 @@ function validateMetadata(
   for (const key of keys) {
     const type = fields.get(key)!;
     const value = (metadata as Record<string, unknown>)[key];
+    if (type === 'string' && hasNul(value)) {
+      throw new VectorRecordError(`record metadata '${key}' must not contain the character U+0000`);
+    }
     const valid =
       type === 'string'
         ? isBoundedString(value, MAX_STRING_VALUE_BYTES)

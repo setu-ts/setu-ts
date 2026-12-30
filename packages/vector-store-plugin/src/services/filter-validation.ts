@@ -14,6 +14,7 @@ import {
   MAX_FILTER_DEPTH,
   MAX_IN_VALUES,
   MAX_STRING_VALUE_BYTES,
+  hasNul,
   isBoundedString,
   listKind,
   readList,
@@ -151,13 +152,18 @@ function validateComparison(
 /** Whether one filter value matches the field's declared type. */
 function valueOfType(value: unknown, type: VectorFieldType): boolean {
   return type === 'string'
-    ? isBoundedString(value, MAX_STRING_VALUE_BYTES)
+    ? isBoundedString(value, MAX_STRING_VALUE_BYTES) && !hasNul(value)
     : type === 'number'
       ? typeof value === 'number' && Number.isFinite(value)
       : typeof value === 'boolean';
 }
 
 function assertValue(field: string, op: string, value: unknown, type: VectorFieldType): void {
+  if (type === 'string' && hasNul(value)) {
+    throw new VectorFilterError(
+      `filter field '${field}' '${op}' must not contain the character U+0000`,
+    );
+  }
   if (valueOfType(value, type)) return;
   throw new VectorFilterError(
     type === 'string'
