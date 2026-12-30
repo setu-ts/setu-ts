@@ -28,29 +28,28 @@ app.register(DecoratorPlugin({ controllers: [OrdersController] }));
 
 ## Behaviour
 
-- Use `@RouteName` on one binding and `@Version` for versioning. Register `@GrpcService` classes in
-  ingress with `@GrpcMethod`. Use one `@OnMessage(event)` per event and a bare fallback.
-- `@Transactional`, `@Cacheable`, `@CacheEvict`, `@Retryable` need plugin-built instances; other
-  calls reject with `DecoratedMethodUnboundError`.
-- `@Params(...)` supplies one source per method argument; constructor injection uses class-level
-  `@Inject(...)`, one token per required argument; singletons take scoped services via
-  `@Params(Service(token))`.
-- Plain returns serialize as JSON; for bytes, streams or a status take `Ctx()` and answer through
-  `ctx.response`. A returned `Response` or `Uint8Array` is a 500.
-- `Query`, `Header` and `Cookie` values can be `undefined`.
-- `enforceSchemas` and `enforceRoles` default true: missing validation warns; no authz plugin yields
-  501 (401 anonymous) on protected routes.
+- `@RouteName` names one binding; `@Version` versions. List `@GrpcService` classes with
+  `@GrpcMethod` in ingress. Use one `@OnMessage(event)` per event and a bare fallback.
+- `@Transactional`, `@Cacheable`, `@CacheEvict`, `@Retryable` need plugin-built instances; others
+  reject with `DecoratedMethodUnboundError`.
+- `@Params(...)` takes one source per method argument, class-level `@Inject(...)` one token per
+  required constructor argument; singletons take scoped services via `@Params(Service(token))`.
+- Plain returns serialize as JSON; send bytes, streams or a status through `Ctx()`'s `ctx.response`.
+  A returned `Response` or `Uint8Array` is a 500.
+- `enforceSchemas` and `enforceRoles` default true: missing validation warns; without an authz
+  plugin protected routes answer 501 (401 anonymous).
 - `McpPlugin({})` from @setu-ts/mcp-plugin discovers `@McpTool`; declare security or `@Public()`.
-- `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` need the class in
-  `controllers` with HTTP routes; not gateway/gRPC.
+- `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` are for `controllers`
+  with HTTP routes, not gateway/gRPC.
 
 ## Other options
 
-- `Body`, `Query`, `Header`, `Cookie`, `CurrentUser`, `Ctx`: `Params` argument sources.
-- Lists: `controllers` (HTTP), `services` (injectable), `modules` (`Module` definitions), `ingress`
-  (non-HTTP); a class with both goes in both. `autoDiscover` scans `controllersPath`.
-- `@Processor(job)` handles jobs; `@OnJobEvent` observes progress, completion or failure.
-- `@Subscribe(topic)` consumes (`queue` or fan-out); `@Respond(topic)` replies, no ingress
+- `Params` sources: `Body`, `CurrentUser`, `Ctx`, and `Query`, `Header`, `Cookie` (may be
+  `undefined`).
+- Lists: `controllers` (HTTP), `services`, `modules` (`Module`), `ingress` (non-HTTP); a class with
+  both goes in both. `autoDiscover` scans `controllersPath`.
+- `@Processor(job)` handles jobs; `@OnJobEvent` observes them.
+- `@Subscribe(topic)` consumes (`queue` or fan-out); `@Respond(topic)` replies, without ingress
   behaviors; `@SubscribeBatch(topic, { maxSize, maxWaitMs })` takes batches; `@Subscription()`
   returns a definition or factory.
 - `UseGuards`, `UseInterceptors`, `UseFilters`, `UseMiddleware` (optional
