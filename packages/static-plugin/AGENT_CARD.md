@@ -39,8 +39,8 @@ export const frontend = StaticPlugin({
 - `urlPrefix` defaults to `/`, `index` to `index.html`; an empty `index` disables index lookup.
 - The plugin mounts both GET and HEAD. A root wildcard cannot share its method and path with an SSR
   catch-all; mount assets at their own prefix.
-- A folder without its closing slash redirects to the slash; a failed `If-Match` or
-  `If-Unmodified-Since` answers 412.
+- A folder without its closing slash redirects to the slash; a failed If-Match or
+  If-Unmodified-Since answers 412.
 - `contentTypes` maps extensions to types, before the built-ins.
 - `fallback` is used only for a missing path whose Accept header explicitly names `text/html` with
   positive quality.
