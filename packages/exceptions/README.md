@@ -120,7 +120,8 @@ terminal — an unmatched-path `404`, a guard's `401`, the rate limiter's `429` 
 
 ## What it exports
 
-- **`HttpError`** — the error type, carrying a status, a title, and optional validation details.
+- **`HttpError`** — the error type, carrying a status, a message and optional details. The status is
+  a whole number from 400 to 599; any other value throws a `RangeError`.
 - **Factories** — `badRequest`, `unauthorized`, `forbidden`, `notFound`, `conflict`,
   `payloadTooLarge`, `unsupportedMediaType`, `tooManyRequests`, `internalServerError`,
   `notImplemented`, `serviceUnavailable`, `validationError`, plus `statusTitle` / `STATUS_TITLES`.
@@ -132,14 +133,15 @@ terminal — an unmatched-path `404`, a guard's `401`, the rate limiter's `429` 
 ## Problem Details and `about:blank`
 
 The `'rfc9457'` format emits `type: "about:blank"` for any error whose only semantics are its status
-code — which is every factory in this package except `validationError()`. [RFC 9457][rfc9457] §4.2
-registers `about:blank` for exactly that case, because a URI minted from the status code identifies
-nothing the `status` member does not already carry. Read `status` for the HTTP category and `type`,
-when present, for the condition and its client action. Different conditions can share 409.
+code — every factory in this package except `validationError()`. [RFC 9457][rfc9457] §4.2 registers
+`about:blank` for exactly that case, because a URI minted from the status code identifies nothing
+the `status` member does not already carry. Read `status` for the HTTP category and `type`, when
+present, for the condition and its client action. Different conditions can share 409.
 
-`validationError()` is the exception: it defines an `errors` extension member, so it is a distinct
-problem type identified by `https://setu-ts.dev/errors/validation` — the same URI
-`@setu-ts/validation-plugin` uses.
+`validationError()` is the exception. It builds a `400` with an `errors` extension member: the
+problem type `https://setu-ts.dev/errors/validation`, titled "Validation Error", as
+`@setu-ts/validation-plugin` answers it. An `HttpError` with `errors` and another status keeps the
+member and has the type and title of its status.
 
 Database errors carry thirteen distinct types under the same base: `write-conflict`, `lock-timeout`,
 `version-conflict`, `duplicate-key`, `foreign-key-violation`, `not-null-violation`,

@@ -44,6 +44,10 @@ export function registerSearchRoutes(router: IRouterApi): void {
   validation did not succeed or another validator overwrote the target.
 - Invalid input returns 400 before the handler. By default, missing or unsupported body media types
   return 415; malformed JSON returns 400.
+- A query or form field declared as an array gets a list, also for one value; `z.preprocess` around
+  the array hides it. `validateHeaders` matches names in any case.
+- A body schema that is `.optional()` or has a default accepts a request without a body.
+- Errors carry `field`, `message`, `code` and `location`. An answer lists 100; set `maxErrors`.
 - Async Zod rules run on routes (the middleware calls `validateAsync`); the service's synchronous
   check throws TypeError for one.
 - `errorFormat` defaults to `"default"`; `"rfc9457"` serves `application/problem+json`.

@@ -35,8 +35,9 @@ const DEFAULT_REDIRECT_STATUS = 302;
  *
  * Without it a decorated handler is always `200`: the plugin answers
  * `ctx.response.json(result)` for any returned value that is not already a
- * `HandlerResult`, and an empty body when nothing is returned. `@HttpCode(201)` is what lets a `create` handler say `201`
- * without accepting a request context it otherwise has no use for.
+ * `HandlerResult`, and an empty body when nothing is returned. `@HttpCode(201)`
+ * is what lets a `create` handler say `201` without accepting a request context
+ * it otherwise has no use for.
  *
  * **A returned `HandlerResult` still wins.** The status is written to the
  * response builder BEFORE the handler runs, so a handler that returns

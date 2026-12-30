@@ -36,6 +36,7 @@ export function registerUserRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
+- `new HttpError(status)` throws a RangeError unless the status is a whole number from 400 to 599.
 - Priority `0` makes the handler wrap downstream middleware and routes; it catches their throws.
 - `format` defaults to `"default"`; `"rfc9457"` sends `application/problem+json`.
 - `maskInternalErrors` defaults to `true`: unexpected 5xx messages become the status title;
@@ -50,6 +51,6 @@ export function registerUserRoutes(router: IRouterApi): void {
 
 - `badRequest`, `unauthorized`, `forbidden`, `conflict`, `payloadTooLarge`, `unsupportedMediaType`,
   `tooManyRequests` and `serviceUnavailable` create other HTTP refusals.
-- `validationError` stores field failures in `details.errors`; `internalServerError` accepts a
-  cause.
+- `validationError` builds a 400 and stores field failures in `details.errors`;
+  `internalServerError` accepts a cause.
 - `format` also accepts a formatter function or the deprecated `"rfc7807"` arm.

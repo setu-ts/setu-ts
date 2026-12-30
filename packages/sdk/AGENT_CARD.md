@@ -38,6 +38,10 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
 - `on` handles pushes. `onBinary` receives ArrayBuffers. Without it, binary frames go to `onError`.
 - `request` returns status, headers and parsed data; a Blob when `binaryResponse` is set,
   `undefined` for `204` or an empty body. Non-2xx responses throw `HttpClientError`.
+- `timeoutMs` limits each attempt until the answer starts: 30 seconds by default, `0` for none.
+- `baseUrl` keeps its path: `https://host/v1` and `users` give `https://host/v1/users`.
+- A request with a key from `createApiKeyAuthInterceptor` follows redirects on the same origin only.
+- Generated methods refuse a path argument that is empty, `.` or `..`.
 - `retry.limit` counts attempts. Exponential uses full jitter by default. Set `jitter: 'none'`,
   `maxDelay` or `maxRetryAfterMs` to adjust it.
 - A per-request `idempotencyKey` enables retries on any method and on `409`. Client `idempotency`
@@ -45,6 +49,10 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
   unless supplied. Regenerate for per-operation `idempotencyHeader`.
 - SSE payloads default to JSON parsing. Reconnects are unlimited unless bounded by `maxAttempts`;
   `client.close()` or the abort signal stops the stream and future reconnects.
+- SSE stops for good on `204`, on `4xx` except `408` and `429`, and on an answer that is no event
+  stream; the WebSocket client on close code `1008` or `4401`. For a fresh token per connection,
+  pass a function as `headers` (SSE) or `url` (WebSocket).
+- An SSE event that cannot be parsed goes to `onError` and is skipped.
 - Realtime and SSE reset their reconnect budget after five seconds open. `parse` and event callbacks
   may be asynchronous.
 
