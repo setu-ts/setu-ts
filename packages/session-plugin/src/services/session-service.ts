@@ -449,7 +449,7 @@ export class SessionService implements ISessionService {
           await this.revokeSuperseded(session);
           return this.#refused(ctx);
         }
-        if (this.#tiedElsewhere(session, row)) {
+        if (!this.#reconcileTenant(session, row)) {
           return await this.#refusedForTenant(ctx, session, source);
         }
       } else if (this.#config.storeCommit === 'snapshot') {
@@ -457,7 +457,7 @@ export class SessionService implements ISessionService {
         if (current === null) {
           return await this.#refusedWithoutRow(ctx, session, source);
         }
-        if (this.#tiedElsewhere(session, current)) {
+        if (!this.#reconcileTenant(session, current)) {
           return await this.#refusedForTenant(ctx, session, source);
         }
       }
@@ -485,7 +485,7 @@ export class SessionService implements ISessionService {
       if (current === null) {
         return await this.#refusedWithoutRow(ctx, session, source);
       }
-      if (this.#tiedElsewhere(session, current)) {
+      if (!this.#reconcileTenant(session, current)) {
         return await this.#refusedForTenant(ctx, session, source);
       }
       data = session.applyChangesTo(current);
@@ -933,11 +933,16 @@ export class SessionService implements ISessionService {
   }
 
   /**
-   * Whether another request tied the row to a different tenant meanwhile, so this commit must not
-   * write to it. A sign-out goes through all the same: it ends the session and carries no data over.
+   * Settles the session's tenant against the row as it is now. Returns `false` when another request
+   * tied the row to a different tenant than this request's, so this commit must not write to it;
+   * otherwise a tenant tied meanwhile is kept in what this commit writes. A sign-out goes through
+   * as it is: it ends the session and carries no data over.
    */
-  #tiedElsewhere(session: Session, row: SessionData | null): boolean {
-    return row !== null && !signsOut(session) && session.tiedElsewhere(row);
+  #reconcileTenant(session: Session, row: SessionData | null): boolean {
+    if (row === null || signsOut(session)) return true;
+    if (session.tiedElsewhere(row)) return false;
+    session.keepTenantOf(row);
+    return true;
   }
 
   /**

@@ -23,7 +23,8 @@ import { SESSION_TENANT_BINDING_KEY } from '@setu-ts/common';
  * sealed here on commit. An empty session, or one holding only a form token,
  * is not tied to a tenant; a value stored by any plugin counts as application
  * data. Application code must not read or write this key. `clear()` drops it;
- * the next commit seals it again only when the session holds application data.
+ * the next commit seals it again only when the session holds application data,
+ * and keeps a tenant that another request tied the stored session to meanwhile.
  * A bound session is never rebound, and `regenerate()` preserves the binding.
  *
  * @since 0.2.0

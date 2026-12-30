@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ILogger, IRequestContext, ISession, SessionData } from '@setu-ts/common';
-import { CAPABILITIES, replaceTenant } from '@setu-ts/common';
+import { CAPABILITIES, replaceTenant, SESSION_TENANT_BINDING_KEY } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { MultiTenancyPlugin } from '@setu-ts/multi-tenancy-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -31,7 +31,7 @@ afterEach(async () => {
 /** Starts an app whose `/late` request loads the session, then waits for `release()`. */
 async function setup(
   late: Change,
-  options: { storeCommit: 'changes' | 'snapshot'; tenantBinding?: boolean },
+  options: { storeCommit: 'changes' | 'snapshot'; tenantBinding?: boolean; rolling?: boolean },
 ) {
   let release = () => {};
   const released = new Promise<void>((resolve) => (release = resolve));
@@ -66,6 +66,8 @@ async function setup(
   });
   app.router.get('/first', (ctx) => {
     getSession(ctx).set('first', 'acme data');
+    // Without tenant binding the key is ordinary data, so a test can see that it is left alone.
+    if (options.tenantBinding === false) getSession(ctx).set(SESSION_TENANT_BINDING_KEY, 'acme');
     return ctx.response.text('ok');
   });
   app.router.get('/late', async (ctx) => {
@@ -90,6 +92,7 @@ async function setup(
     return {
       status: response.statusCode,
       cookie: response.headers.get('set-cookie')?.split(';')[0],
+      json: () => response.json<Record<string, unknown>>(),
       data: (): SessionData => {
         const { __setu_tenant: _tenant, ...own } = response.json<Record<string, unknown>>();
         return own;
@@ -151,9 +154,88 @@ describe.each(['changes', 'snapshot'] as const)(
           ? { ...ACME_ONLY, late: 'no tenant' }
           : { cart: 1, late: 'no tenant' },
       );
-      if (storeCommit === 'changes') {
-        expect((await app.get('/read', cookie, 'globex')).status).toBe(403);
+      expect((await app.get('/read', cookie, 'globex')).status).toBe(403);
+    });
+
+    it.each<[string, Change, SessionData, merged?: boolean]>([
+      ['a new value', (s) => s.set('late', 1), { cart: 1, late: 1 }, true],
+      [
+        'clear() and a new value',
+        (s) => {
+          s.clear();
+          s.set('late', 1);
+        },
+        { late: 1 },
+      ],
+      ['regenerate()', (s) => s.regenerate(), { cart: 1 }],
+      ['setPersistence()', (s) => s.setPersistence!('browser'), { cart: 1 }],
+      [
+        'clear(), regenerate() and a new value',
+        (s) => {
+          s.clear();
+          s.regenerate();
+          s.set('late', 1);
+        },
+        { late: 1 },
+      ],
+      ['a refresh', () => {}, { cart: 1 }, true],
+    ])(
+      'keeps the stored tenant when a request without one saves %s',
+      async (_name, change, own, merged) => {
+        const app = await setup(change, { storeCommit, rolling: true });
+        const { late } = await overlap(app, undefined);
+
+        expect(late.cookie).toBeDefined();
+        expect((await app.get('/read', late.cookie, 'globex')).status).toBe(403);
+        expect((await app.get('/read', late.cookie, 'acme')).data()).toEqual(
+          merged && storeCommit === 'changes' ? { ...ACME_ONLY, ...own } : own,
+        );
+      },
+    );
+
+    it('drops the tenant with clear() when no other request saved it', async () => {
+      const app = await setup(
+        (s) => {
+          s.clear();
+          s.set('late', 1);
+        },
+        { storeCommit },
+      );
+      const start = (await app.get('/start', undefined, 'acme')).cookie!;
+      app.release();
+      const late = await app.get('/late', start);
+      expect((await app.get('/read', late.cookie, 'globex')).data()).toEqual({ late: 1 });
+    });
+
+    it.each<[string, Change]>([
+      ['clear()', (s) => s.clear()],
+      [
+        'clear() and regenerate()',
+        (s) => {
+          s.clear();
+          s.regenerate();
+        },
+      ],
+    ])('leaves no tenant after a request without one signs out by %s', async (_name, signOut) => {
+      const app = await setup(signOut, { storeCommit });
+      const { cookie, late } = await overlap(app, undefined);
+
+      for (const used of [cookie, late.cookie!]) {
+        const read = await app.get('/read', used, 'globex');
+        expect([read.status, read.data()]).toEqual([200, {}]);
       }
+    });
+
+    it('does not carry the key over with tenantBinding: false', async () => {
+      const app = await setup(
+        (s) => {
+          s.clear();
+          s.set('late', 1);
+        },
+        { storeCommit, tenantBinding: false },
+      );
+      const { late } = await overlap(app, undefined);
+      expect((await app.get('/read', late.cookie)).json()).toEqual({ late: 1 });
     });
 
     it.each<[string, Change]>([
@@ -173,7 +255,10 @@ describe.each(['changes', 'snapshot'] as const)(
       expect(late.cookie).toBeDefined();
       expect(app.debug).toEqual([]);
       for (const used of [cookie, late.cookie!]) {
-        expect((await app.get('/read', used, 'acme')).data()).toEqual({});
+        for (const tenant of ['acme', 'globex']) {
+          const read = await app.get('/read', used, tenant);
+          expect([read.status, read.data()]).toEqual([200, {}]);
+        }
       }
     });
 

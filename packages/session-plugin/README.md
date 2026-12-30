@@ -335,7 +335,9 @@ When the application is multi-tenant, a session should stay bound to the tenant 
 - **Parallel requests.** With a `store`, a request that finds at commit that another request has
   tied the session to a different tenant does not save its changes and sends no session cookie. A
   sign-out still ends the session, and so does a `regenerate()`, `setPersistence()` or `clear()` in
-  a request refused this way. Two saves in the same instant can still cross.
+  a request refused this way. A request without a tenant that loaded a session tied to none keeps
+  the tenant another request tied it to meanwhile, also under a new id, unless it signs out. Two
+  saves in the same instant can still cross.
 
 The compare runs on **whichever side sees the tenant second**, so the middleware priority the tenant
 resolver runs at does not matter: when the tenant is resolved before the session loads (the shipped
@@ -346,9 +348,10 @@ one implementation and answer the identical `403`.
 
 One case stays at commit: a tenant written by application code **inside** a handler is seen by
 neither middleware before the handler runs. On an unbound session the seal records it and the NEXT
-request compares; on a bound session it is not re-sealed, so the next request under the handler's
-tenant is refused. No middleware can precede the handler's own write, so this is documented rather
-than fixed.
+request compares (with a `store`, that commit is refused if another request tied the session to a
+different tenant meanwhile); on a bound session it is not re-sealed, so the next request under the
+handler's tenant is refused. No middleware can precede the handler's own write, so this is
+documented rather than fixed.
 
 When either the session or the request carries no tenant, nothing is compared, so an application
 without tenancy is inert. A cookie whose session is gone has no binding to compare either: a

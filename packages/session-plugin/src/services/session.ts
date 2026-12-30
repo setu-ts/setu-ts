@@ -96,6 +96,7 @@ export class Session implements ISession {
   // The tenant the session was tied to when it was restored, and the one this request resolved
   // (set by the session middleware, and only with tenant binding on).
   readonly #loadedTenant: string | undefined;
+  #tenantBinding = false;
   #requestTenant: string | undefined;
   readonly #isNew: boolean;
   readonly #storeHeld: boolean;
@@ -142,8 +143,12 @@ export class Session implements ISession {
     return this.#loadedId;
   }
 
-  /** Records the tenant this request resolved, for {@linkcode tiedElsewhere} to compare. */
+  /**
+   * Records that tenant binding is on and which tenant this request resolved, for
+   * {@linkcode tiedElsewhere} and {@linkcode keepTenantOf}.
+   */
   checkTenant(tenant: string | undefined): void {
+    this.#tenantBinding = true;
     this.#requestTenant = tenant;
   }
 
@@ -155,6 +160,18 @@ export class Session implements ISession {
     if (this.#requestTenant === undefined) return false;
     const stored = tenantOf(current);
     return stored !== undefined && stored !== this.#requestTenant && stored !== this.#loadedTenant;
+  }
+
+  /**
+   * Takes over the tenant that another request tied the stored session to after this one loaded
+   * it, when this request's data has none. A tenant the session already had when it was loaded is
+   * not taken over again: this request dropped it with `clear()`.
+   */
+  keepTenantOf(current: SessionData): void {
+    if (!this.#tenantBinding || tenantOf(this.#data) !== undefined) return;
+    const stored = tenantOf(current);
+    if (stored === undefined || stored === this.#loadedTenant) return;
+    this.#data[SESSION_TENANT_BINDING_KEY] = stored;
   }
 
   /** Whether the application read one of its own keys (`get`, `has` or `toJSON`). */

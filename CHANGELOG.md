@@ -1004,7 +1004,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#671) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.
 - **session-plugin** (PR pending) — A stored session keeps its tenant when overlapping requests for
-  different tenants save it; the later request's changes are not saved.
+  different tenants save it; the later request's changes are not saved. A request without a tenant
+  saves its changes and keeps the stored tenant.
 - **session-plugin** (#669) — A sign-out whose cookie names an id already replaced also ends the
   session it was replaced with, up to 16 `regenerate()` calls later, when the request commits its
   session, or throws after `clear()` and `regenerate()`.
