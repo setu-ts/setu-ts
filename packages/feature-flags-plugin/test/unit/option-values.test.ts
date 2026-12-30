@@ -412,7 +412,8 @@ describe('stored definitions', () => {
   it('keep the documented order for a well-formed row', () => {
     const config = new ConfigProvider({
       restricted: { enabled: true, users: ['user-1'], tenants: ['acme'] },
-      allowed: { enabled: false, users: ['user-1'] },
+      allowed: { enabled: true, percentage: 0, users: ['user-1'] },
+      off: { enabled: false, users: ['user-1'] },
       full: { enabled: true, percentage: 100 },
       none: { enabled: true, percentage: 0 },
     });
@@ -420,6 +421,7 @@ describe('stored definitions', () => {
     expect(config.isEnabled('restricted', { tenantId: 'acme' })).toBe(true);
     expect(config.isEnabled('allowed', { userId: 'user-1' })).toBe(true);
     expect(config.isEnabled('allowed', { userId: 'user-2' })).toBe(false);
+    expect(config.isEnabled('off', { userId: 'user-1' })).toBe(false);
     expect(config.isEnabled('full', { userId: 'user-1' })).toBe(true);
     expect(config.isEnabled('none', { userId: 'user-1' })).toBe(false);
   });
