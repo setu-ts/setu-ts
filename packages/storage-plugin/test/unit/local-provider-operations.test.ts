@@ -547,6 +547,8 @@ describe('local copy and move with a link in the root', () => {
       { rootDir: '/up/root' },
     );
     await provider.connect();
+    // Connecting writes a check of its own.
+    written.length = 0;
     await expect(provider.put('here', one)).rejects.toThrow('names a folder');
     await expect(provider.copy('source', 'here')).rejects.toThrow('names a folder');
     expect(written).toEqual([]);
