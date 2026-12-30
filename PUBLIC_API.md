@@ -2037,12 +2037,12 @@ The first-party validation service requires `application/json` or any `applicati
 type, ignoring case and parameters, or a recognised form type when forms are enabled. Unsupported
 types, including `text/plain` and an absent header, answer `415` before any body read, through the
 application's error responder. Clients must send `Content-Type: application/json` for JSON,
-including on an empty body-validated request, unless the schema accepts `undefined`. Routes reading
-`ctx.request.json()` directly are unchanged; replacement `IValidationService` implementations own
-their media-type handling. Cookie-authenticated routes still need `csrfMiddleware` or
-`csrfFormMiddleware`. The 415 takes the error responder's format, while a `400` validation failure
-takes `ValidationPlugin({ errorFormat })`, so set both to the same format; the CLI templates set
-both to `'rfc9457'`.
+including on an empty body-validated request, unless the schema is optional or has a default. Routes
+reading `ctx.request.json()` directly are unchanged; replacement `IValidationService`
+implementations own their media-type handling. Cookie-authenticated routes still need
+`csrfMiddleware` or `csrfFormMiddleware`. The 415 takes the error responder's format, while a `400`
+validation failure takes `ValidationPlugin({ errorFormat })`, so set both to the same format; the
+CLI templates set both to `'rfc9457'`.
 
 The form is converted to a record before validation: a field sent once is a single value, or a list
 of one when the schema declares a list, a repeated field becomes an array of its values in wire

@@ -96,13 +96,13 @@ The first-party validation service accepts `application/json` and any `applicati
 type (case-insensitive, parameters ignored). Unsupported types, including `text/plain` and an absent
 `Content-Type`, answer `415`, in the application's configured error format. Send
 `Content-Type: application/json` when posting JSON. A request without a body and without a
-`Content-Type` also answers `415`, unless the schema accepts `undefined`: with `.optional()`,
-`.default()`, `.prefault()` or `.catch()` as its outermost part, it validates `undefined`. Routes
-that call `ctx.request.json()` themselves are unchanged, and replacement `IValidationService`
-implementations own their media-type handling. Cookie-authenticated routes still need
-`csrfMiddleware` or `csrfFormMiddleware`. The 415 takes the error responder's format, while a `400`
-validation failure takes `ValidationPlugin({ errorFormat })`, so set both to the same format; the
-CLI templates set both to `'rfc9457'`.
+`Content-Type` also answers `415`, unless the schema is optional or has a default: with
+`.optional()`, `.default()`, `.prefault()` or `.catch()` as its outermost part, it validates
+`undefined`. Routes that call `ctx.request.json()` themselves are unchanged, and replacement
+`IValidationService` implementations own their media-type handling. Cookie-authenticated routes
+still need `csrfMiddleware` or `csrfFormMiddleware`. The 415 takes the error responder's format,
+while a `400` validation failure takes `ValidationPlugin({ errorFormat })`, so set both to the same
+format; the CLI templates set both to `'rfc9457'`.
 
 A JSON body or `formJson` part nested too deeply for its schema answers `400`.
 

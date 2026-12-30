@@ -24,11 +24,12 @@ All notable changes to this project are documented here. The format follows
   server refuses the connection, instead of connecting again
   ([upgrade step](docs/upgrading.md#reopen-createsseclient-and-createrealtimeclient-after-a-refusal)).
 - **BREAKING — sdk, cli** (PR pending) — Clients from `setu client` type an answer without a
-  documented body as `unknown`, refuse empty and dot path arguments, and refuse documents they
-  cannot serve ([upgrade step](docs/upgrading.md#regenerate-a-client-made-with-setu-client)).
+  documented body as `unknown` and refuse empty and dot path arguments. The generator refuses
+  documents it cannot serve
+  ([upgrade step](docs/upgrading.md#regenerate-a-client-made-with-setu-client)).
 - **BREAKING — openapi-plugin** (PR pending) — `OpenApiPlugin` documents a `*` in a path as
-  `{wildcard}`, and paths that differ only in parameter names are one path. A declared error is
-  under two media types with `errorSchema`
+  `{wildcard}`, and paths that differ only in parameter names are one path. A declared error schema
+  is under two media types with `errorSchema`
   ([upgrade step](docs/upgrading.md#compare-the-document-of-openapiplugin)).
 - **BREAKING — exceptions** (PR pending) — `validationError()` is a `400` titled "Validation Error";
   it was a `422`. `HttpError` refuses a status outside 400 to 599
@@ -37,8 +38,8 @@ All notable changes to this project are documented here. The format follows
   the rest in `omittedErrors`; `maxErrors` changes the limit. Each error names its `location`
   ([upgrade step](docs/upgrading.md#set-maxerrors-to-list-more-than-100-errors)).
 - **BREAKING — validation-plugin** (PR pending) — In `validateQuery`, a field declared as a union of
-  text and a list gets every value when it is repeated; it got the last one. In `validateBody`, a
-  schema that accepts `undefined` accepts a request without a body
+  text and a list gets every value when it is repeated; it got the last one. In `validateBody`, an
+  optional schema, or one with a default, accepts a request without a body
   ([upgrade step](docs/upgrading.md#handle-lists-and-empty-requests-in-validatequery-and-validatebody)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
