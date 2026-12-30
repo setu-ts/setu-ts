@@ -18,6 +18,11 @@ export interface StorageConformanceFeatures {
   readonly signs: boolean;
   /** Keys with an empty path part (e.g. `a//b`) are accepted. */
   readonly keyWithEmptyPart: boolean;
+  /**
+   * `list` orders characters outside the basic plane by UTF-16 unit, as
+   * measured on Azurite, not by UTF-8 byte.
+   */
+  readonly ordersByUtf16?: boolean;
 }
 
 /** One case in the shared table. */
@@ -127,12 +132,16 @@ export const STORAGE_CASES: Record<string, StorageCase> = {
     expect(folder.objects.map((object) => object.key)).toEqual(['a/b']);
   },
 
-  async 'list orders by UTF-8 byte order'(storage) {
+  async 'list orders by UTF-8 byte order'(storage, features) {
     for (const key of ['\uFFFD', '😀', 'ä', 'a', 'Z']) {
       await storage.put(key, bytes(1));
     }
     const found = await storage.list!();
-    expect(found.objects.map((object) => object.key)).toEqual(['Z', 'a', 'ä', '\uFFFD', '😀']);
+    expect(found.objects.map((object) => object.key)).toEqual(
+      features.ordersByUtf16 === true
+        ? ['Z', 'a', 'ä', '😀', '\uFFFD']
+        : ['Z', 'a', 'ä', '\uFFFD', '😀'],
+    );
   },
 
   async 'list paging collects every key once'(storage) {

@@ -1089,7 +1089,7 @@ export class GcsProvider implements StorageProvider {
   /**
    * Copies an object, keeping content type and metadata and replacing the
    * target. Copying onto itself checks that the object exists and changes
-   * nothing. GCS documents no limit for one copy. An injected client
+   * nothing. An injected client
    * without a `copy` member is refused before any call.
    *
    * @param from - Source object key
@@ -1120,8 +1120,7 @@ export class GcsProvider implements StorageProvider {
 
   /**
    * Moves an object: copies it, then deletes the source, under one bound.
-   * Moving onto itself checks that the object exists and never deletes it.
-   * GCS documents no limit for one copy. If the delete fails, this rejects
+   * Moving onto itself checks that the object exists and never deletes it. If the delete fails, this rejects
    * with that error and both objects exist. An injected client without a
    * `copy` member is refused before any call.
    *

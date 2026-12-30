@@ -164,7 +164,7 @@ export interface ListObjectsOptions {
  * @since 0.15.0
  */
 export interface ListObjectsResult {
-  /** The page's objects, ordered by key in UTF-8 byte order. */
+  /** The page's objects, ordered by key; see {@linkcode IStorage.list}. */
   readonly objects: readonly StorageObjectSummary[];
   /**
    * Cursor for the next page. Absent means the listing is finished; a page
@@ -309,7 +309,8 @@ export interface IStorage {
    */
   stat?(path: string): Promise<StorageObjectDetails>;
   /**
-   * Lists objects in UTF-8 byte order of key, one page at a time.
+   * Lists objects one page at a time, in UTF-8 byte order of key. Azure sorts
+   * on its own server and may place characters such as emoji elsewhere.
    *
    * Optional on the contract: `StorageService` always implements it and
    * rejects with `StorageOperationUnsupportedError` on a provider that

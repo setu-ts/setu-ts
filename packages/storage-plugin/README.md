@@ -224,8 +224,9 @@ backend:
 
 - `stat`, `getRange`, `copy` and `move` of a missing object throw `StorageObjectNotFoundError`
   (`404`).
-- `list` returns keys in byte order, `limit` from 1 to 1000 (default 1000). Pass `cursor` back with
-  the same `prefix`; a changed cursor, or one of another prefix, is a `400`.
+- `list` returns keys in byte order (Azure may place characters such as emoji elsewhere), `limit`
+  from 1 to 1000 (default 1000). A page may hold fewer: go on until `cursor` is absent. Pass
+  `cursor` back with the same `prefix`; a changed cursor, or one of another prefix, is a `400`.
 - `getRange` counts from 0 and includes `end`. An `end` past the object is cut; a `start` past it is
   a `416`.
 - `copy` and `move` replace the target and keep type and metadata. Onto itself they only check that
