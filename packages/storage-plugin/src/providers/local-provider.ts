@@ -309,14 +309,17 @@ export class LocalStorageProvider implements StorageProvider {
    */
   async #resolveTarget(path: string): Promise<string> {
     const resolved = await this.#resolvePath(path);
+    const joined = this.#joinPath('', path);
+    const slash = joined.lastIndexOf('/');
+    const target = `${await this.#resolvePath(joined.slice(1, slash))}${joined.slice(slash)}`;
+    // Only a key that is itself a link resolves elsewhere.
+    if (target === resolved) return target;
     try {
       if ((await this.#fs!.stat(resolved)).isDirectory) return resolved;
     } catch {
-      // Nothing there yet, or unreadable: the write reports what is wrong.
+      // Unreadable or gone: the write reports what is wrong.
     }
-    const joined = this.#joinPath('', path);
-    const slash = joined.lastIndexOf('/');
-    return `${await this.#resolvePath(joined.slice(1, slash))}${joined.slice(slash)}`;
+    return target;
   }
 
   #joinPath(base: string, relative: string): string {
