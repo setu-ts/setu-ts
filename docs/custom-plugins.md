@@ -280,7 +280,7 @@ ctx.lifecycle.onStopping(() => {
 });
 
 ctx.lifecycle.onShutdown(() => {
-  console.log('Shutdown - kernel has drained requests and closed the socket');
+  console.log('Shutdown - requests have drained; the server is closing');
 });
 
 ctx.lifecycle.onClose(() => {

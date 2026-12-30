@@ -427,7 +427,7 @@ ctx.lifecycle.onStopping(() => {
 });
 
 ctx.lifecycle.onShutdown(() => {
-  console.log('Shutdown - no longer serving; close connections here');
+  console.log('Shutdown - requests have drained; finish remaining work here');
 });
 ```
 

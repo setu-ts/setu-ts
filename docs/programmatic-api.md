@@ -419,8 +419,8 @@ ctx.lifecycle.onStopping(() => {
 });
 
 ctx.lifecycle.onShutdown(() => {
-  // Flush buffers and finish work after the kernel drains; the server has stopped accepting
-  // connections and its close is in progress.
+  // Flush buffers and finish work after the kernel drains; new requests are refused and the
+  // server's close is in progress.
 });
 
 ctx.lifecycle.onClose(() => {

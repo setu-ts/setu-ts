@@ -12,8 +12,8 @@ All notable changes to this project are documented here. The format follows
   decorators of its base classes; an overriding method keeps those of the method it overrides
   ([upgrade step](docs/upgrading.md#check-decoratorplugin-classes-that-extend-a-decorated-class)).
 - **BREAKING — decorator-plugin** (PR pending) — The start is refused for two listed classes with
-  one token, a `scoped` service or policy without `DiPlugin`, and an `@Inject` that names fewer
-  tokens than the constructor requires
+  one token, a `scoped` service, policy, controller or ingress class without `DiPlugin`, and an
+  `@Inject` that names fewer tokens than the constructor requires
   ([upgrade step](docs/upgrading.md#correct-the-classes-listed-in-decoratorplugin)).
 - **BREAKING — decorator-plugin** (PR pending) — A method that returns a web `Response`, bytes, a
   `Blob` or a `ReadableStream` answers 500 instead of sending it as JSON; use `ctx.response`
@@ -509,8 +509,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **kernel** (PR pending) — One warning at start lists the routes that an earlier route always
-  answers, such as `/users/:name` after `/users/:id`.
+- **kernel** (PR pending) — One warning at start lists the routes whose pattern an earlier route
+  already has, such as `/users/:name` after `/users/:id`.
 - **decorator-plugin** (PR pending) — `@Inject` and `Optional` accept tokens from `createToken()`
   when `DiPlugin` is registered.
 - **decorator-plugin** (PR pending) — A class listed in `services` or `policies` that also has
@@ -828,6 +828,7 @@ All notable changes to this project are documented here. The format follows
 
 - **common, kernel, runtime** (PR pending) — During `stop()`, an answer that is still being sent
   gets what is left of `drainTimeoutMs` to finish; before, its connection was closed after 1 second.
+  On Deno an open stream ends that extra time.
 - **di-plugin** (PR pending) — The start check visits a dependency shared by many services once; its
   time no longer doubles with every shared layer.
 - **runtime** (PR pending) — `randomBytes` accepts any length, a custom resolver of

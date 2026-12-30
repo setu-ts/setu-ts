@@ -33,8 +33,8 @@ decorated class.
 
 - **Two classes with one token** (without `DiPlugin`, only when one is a service): give one its own
   `@Injectable({ token })`. The default token is the class name.
-- **A service or policy with `scope: 'scoped'`:** register `DiPlugin` before `DecoratorPlugin`, or
-  remove the scope.
+- **A service, policy, controller or ingress class with `scope: 'scoped'`:** register `DiPlugin`
+  before `DecoratorPlugin`, or remove the scope.
 - **An `@Inject` list shorter than the constructor:** name a token for each required argument, or
   give the argument a default value.
 
@@ -114,7 +114,7 @@ that pass a computed status.
 ### Raise `hookTimeoutMs` for slow shutdown hooks
 
 **Who:** Apps with a stopping, shutdown or close hook that can take longer than 30 seconds, such as
-a queue with a longer `drainTimeoutMs`.
+a queue, messaging or scheduler `drainTimeoutMs`, or a `selfRegistration.drainDelayMs`, above that.
 
 - Pass `app.start({ hookTimeoutMs })` with a higher number of milliseconds, or `0` for no limit.
 

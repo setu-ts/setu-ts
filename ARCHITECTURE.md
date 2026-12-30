@@ -1843,7 +1843,8 @@ graph LR
 
 The middleware pipeline is a chain of functions that execute in order. Each middleware receives the
 request context and a `next()` function. Calling `next()` passes control to the next middleware. Not
-calling `next()` short-circuits the pipeline.
+calling `next()` short-circuits the pipeline; that middleware then has to answer, or the request is
+a 500.
 
 **The pipeline runs for ALL inbound traffic, not only ordinary HTTP routes.** WebSocket upgrades and
 gRPC/Connect requests go through the same chain before anything protocol-specific happens, so auth,

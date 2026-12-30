@@ -204,9 +204,9 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
       );
 
       // Before anything opens: when a later step of the start fails, a refused declared job
-      // included, the kernel runs the close hooks registered so far. Such a start never ran
-      // `onStopping`, so the drain runs here first; after a normal stop it is the same, already
-      // settled drain. The collector is detached after it: an outcome recorded during the drain is
+      // included, the kernel runs the stopping, shutdown and close hooks registered so far. A start
+      // that failed before the `onStopping` hook below was registered has not drained, so the drain
+      // runs here first; otherwise it is the same, already settled drain. The collector is detached after it: an outcome recorded during the drain is
       // still observed. M98k: detach FIRST, then clear collector state, so no late fire or attempt
       // is observed and nothing repopulates a cleared collector.
       let opened: SchedulerService | undefined = undefined;

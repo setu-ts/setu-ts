@@ -93,7 +93,8 @@ export class Compiler {
 
   /**
    * @returns Nothing
-   * @throws {ContainerValidationError} With every invalid dependency path
+   * @throws {ContainerValidationError} With the invalid dependency paths found; of
+   *   overlapping cycles, one may be named only after another is fixed
    *
    * @since 0.11.0
    */
@@ -128,8 +129,9 @@ export class Compiler {
   #validate(tokens: readonly ContainerToken[]): void {
     const findings: ValidationFinding[] = [];
     // Checked entries, with the singletons that were seen to hold each one. A
-    // shared dependency has one answer per holder, so walking it again finds
-    // nothing new and would double the work with every shared layer.
+    // shared dependency has one answer per holder, so walking it again would
+    // double the work with every shared layer. Only a second cycle through an
+    // entry already checked can go unnamed until the first is fixed.
     const walked = new Map<ProviderEntry, Set<ContainerToken | undefined>>();
     const keys: { kind: ValidationFinding['kind']; members: readonly unknown[] }[] = [];
     const add = (finding: ValidationFinding): void => {

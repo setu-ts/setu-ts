@@ -849,8 +849,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     // Cleanup on close
     ctx.lifecycle.onClose(() => {
       // JwtService cached keys are GC'd when the service is dropped. Key sets
-      // are closed here too (idempotent) for a failed start, where the
-      // stopping phase never runs.
+      // are closed here too (idempotent).
       for (const keySet of issuerKeySets) {
         keySet.close();
       }

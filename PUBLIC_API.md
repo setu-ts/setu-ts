@@ -278,8 +278,9 @@ twice. A wait ends as soon as nothing is running; the numbers are upper bounds. 
 `setu new` generates give 45 s of grace and a 5 s pre-stop sleep. That leaves 40 s: 30 s for the
 four waits and 10 s for the hooks. On Node, up to 2 s of those 10 s go to a slow log reader, which
 the generated entry waits for last. Several hooks reaching their deadlines in a row can exceed the
-40 s available after pre-stop. When a queue has `drainTimeoutMs` above 30 s, set `hookTimeoutMs`
-higher than its drain bound. Raise the platform grace period to fit the total.
+40 s available after pre-stop. When a queue, messaging or scheduler `drainTimeoutMs`, or
+`selfRegistration.drainDelayMs`, is above 30 s, set `hookTimeoutMs` higher than its drain bound.
+Raise the platform grace period to fit the total.
 
 When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
 connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
@@ -349,10 +350,11 @@ With a logger registered, `stop()` logs `Server stopping` (`{ inFlight }`) as it
 `Shutdown drain finished` (`{ durationMs, remaining, timedOut }`, at `warn` when `timedOut`) and
 `Server stopped` (`{ durationMs }`, at `warn` with `{ error }` when a hook failed). After the
 `onStopping` hooks the kernel calls `IHttpAdapter.beginDrain` once (Node: HTTP/2 `GOAWAY`, idle
-HTTP/1.1 connections closed; since 0.15.0 later HTTP/1.1 responses close theirs, on Bun too, and on
-Deno ask the client to), then waits up to `drainTimeoutMs` for in-flight requests. A streamed RPC
-reply (gRPC, Connect, gRPC-Web) holds the drain until it ends, and so does a streamed body whose
-request registered `ctx.defer` cleanups; other streamed bodies do not.
+HTTP/1.1 connections closed once no answer is still being sent; since 0.15.0 later HTTP/1.1
+responses close theirs, on Bun too, and on Deno ask the client to), then waits up to
+`drainTimeoutMs` for in-flight requests. A streamed RPC reply (gRPC, Connect, gRPC-Web) holds the
+drain until it ends, and so does a streamed body whose request registered `ctx.defer` cleanups;
+other streamed bodies do not.
 
 While it runs, the kernel subscribes `IRuntimeServices.onFatalError`, so an uncaught exception or an
 unhandled rejection logs one `fatal` line, `Process failed` (`{ origin, error }`); the process still
@@ -16916,8 +16918,9 @@ open. They compose by re-`pick()`ing inside the wrapped call.
 Only the Consul arm (and a custom provider implementing `registerSelf`) can advertise this instance.
 Registration runs at `onBootstrap`; deregistration runs at **`onStopping`**, the lifecycle hook that
 fires before the application starts refusing requests, so the change propagates while traffic is
-still being served. `selfRegistration.drainDelayMs` (default `0`) then holds that window open. It is
-a whole number of milliseconds from `0` to `2147483647`.
+still being served. `selfRegistration.drainDelayMs` (default `0`) then holds that window open; above
+30 seconds, also set `StartOptions.hookTimeoutMs` higher. It is a whole number of milliseconds from
+`0` to `2147483647`.
 
 `selfRegistration.check` is **not optional** and cannot be disabled — it defaults to
 `{ httpPath: '/health', intervalSeconds: 10, deregisterAfterSeconds: 60 }`. `intervalSeconds` and
@@ -18116,12 +18119,12 @@ Contract notes:
   `start()` keeps its original error. Invalid option values fail before any plugin registers.
 - `IHttpAdapter.beginDrain?(handle)` (0.14.0) starts the drain while in-flight requests continue:
   the Node adapter sends HTTP/2 `GOAWAY` to every session (and to any that opens later) and closes
-  idle HTTP/1.1 connections. Since 0.15.0 an HTTP/1.1 response during the drain closes its
-  connection: on Node and Bun the server closes it, except while the request body may still be
-  arriving or, on Node, when `@hono/node-server` refused the request itself; on Deno the response
-  carries `Connection: close` and the client closes. Deno sends no `GOAWAY` (`Deno.serve` has no
-  session control) and says so once at `listen` when HTTP/2 is configured; Bun serves HTTP/2 through
-  the Node adapter. Workers omits the method.
+  idle HTTP/1.1 connections once no answer is still being sent. Since 0.15.0 an HTTP/1.1 response
+  during the drain closes its connection: on Node and Bun the server closes it, except while the
+  request body may still be arriving or, on Node, when `@hono/node-server` refused the request
+  itself; on Deno the response carries `Connection: close` and the client closes. Deno sends no
+  `GOAWAY` (`Deno.serve` has no session control) and says so once at `listen` when HTTP/2 is
+  configured; Bun serves HTTP/2 through the Node adapter. Workers omits the method.
 - `IHttpAdapter.close(handle, { graceMs }?)` starts closing the server and resolves when the adapter
   has finished closing: the promise settles when the adapter finished closing, or when its bound is
   reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on Node, Bun
@@ -18152,14 +18155,14 @@ Contract notes:
   begins refusing new requests with a 503 and before the socket closes — the only hook that fires
   while the application is still serving normally. It exists for "tell the outside world to stop
   routing here" work, most obviously deregistering from service discovery; doing that in
-  `onShutdown` leaves callers routed at a closed port for up to one health-check interval.
-  `onStopping`, `onShutdown` and `onClose` hooks run in reverse registration order (last registered
-  first). Every other phase runs in registration order. A hook registered while the stopping,
-  shutdown or close phase runs is not run in it, so a hook that registers another cannot make a
-  phase repeat or never end. In the stopping, shutdown and close phases every hook runs even when an
-  earlier one rejects — the failures are reported when `stop()` settles, one failure as itself and
-  several as an `AggregateError`. Hooks are awaited, so a slow hook delays shutdown. A rejecting
-  hook surfaces from `stop()`, but only after the drain, the socket close, and the
+  `onShutdown` leaves callers routed at an instance that refuses requests for up to one health-check
+  interval. `onStopping`, `onShutdown` and `onClose` hooks run in reverse registration order (last
+  registered first). Every other phase runs in registration order. A hook registered while the
+  stopping, shutdown or close phase runs is not run in it, so a hook that registers another cannot
+  make a phase repeat or never end. In the stopping, shutdown and close phases every hook runs even
+  when an earlier one rejects — the failures are reported when `stop()` settles, one failure as
+  itself and several as an `AggregateError`. Hooks are awaited, so a slow hook delays shutdown. A
+  rejecting hook surfaces from `stop()`, but only after the drain, the socket close, and the
   `onShutdown`/`onClose` phases have run: a failing hook must not be able to prevent the application
   from stopping. A failing socket close is observed at the same `stop()` settlement point, reported
   alongside the phase failures the same way. With no hook registered the phase is skipped and
@@ -18852,11 +18855,11 @@ after a `*` segment. Use `/files/*` in place of `/files/*/:name?`. `router.group
 and each path with exactly one `/`. A request may carry one extra trailing slash (`/users/` reaches
 `/users`); a static route registered with a trailing slash answers only that spelling, while a
 parameter route's trailing slash is not significant (`/users/:id/` answers `/users/42`). Since
-0.15.0 one warning at start lists the routes an earlier route always answers, such as `/users/:name`
-after `/users/:id`. A pattern written without a leading slash is the same route as its
-slash-prefixed spelling. Since 0.15.0 a pattern may hold spaces and non-ASCII text: `/café` and
-`/caf%C3%A9` are the same route, `ctx.route` and `listRoutes()` show it as written, and `urlFor()`
-returns the encoded path.
+0.15.0 one warning at start lists the routes whose pattern an earlier route of the same method and
+version already has, such as `/users/:name` after `/users/:id`. A pattern written without a leading
+slash is the same route as its slash-prefixed spelling. Since 0.15.0 a pattern may hold spaces and
+non-ASCII text: `/café` and `/caf%C3%A9` are the same route, `ctx.route` and `listRoutes()` show it
+as written, and `urlFor()` returns the encoded path.
 
 ### Values (runtime exports)
 
@@ -19091,6 +19094,7 @@ Per-runtime upgrade seams:
 | `RuntimeAdapterFactories`           | type | Platform → runtime adapter factory map                                                                                                                                                          |
 | `GlobalScope`                       | type | Injectable global scope shape for `detectRuntime`                                                                                                                                               |
 | `DenoHost`                          | type | Host interface for the Deno adapter (extension point)                                                                                                                                           |
+| `DenoFile`                          | type | An open file returned by `DenoHost.open()` — 0.15.0                                                                                                                                             |
 | `DenoFileInfo`                      | type | File info returned by `DenoHost.stat()`                                                                                                                                                         |
 | `DenoDirEntry`                      | type | Directory entry yielded by `DenoHost.readDir()` (an `AsyncIterable`)                                                                                                                            |
 | `NodeHost`                          | type | Host interface for the Node adapter (extension point)                                                                                                                                           |

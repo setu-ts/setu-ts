@@ -43,8 +43,8 @@ export const audit: MiddlewareFunction = async (ctx, next) => {
 
 - Resolve capabilities in handlers through `ctx.services`. Application services become available at
   startup.
-- Path and query values are strings. `ctx.request.json<T>()` parses JSON but its type argument does
-  not validate the result.
+- Path and query values are strings; a missing query value is `undefined`. `ctx.request.json<T>()`
+  parses JSON but its type argument does not validate the result.
 - `ctx.state` belongs to one request and carries values between middleware and handlers.
 - Middleware continues with `await next()`. Return a response to refuse. Code after next runs as the
   chain unwinds.
@@ -61,7 +61,7 @@ export const audit: MiddlewareFunction = async (ctx, next) => {
 - New service contracts include `ICacheService` (getOrSet), `ITransactionRunner`,
   `IAuthEventSource`, `IDataChangeSource` and `INotificationInbox`.
 - Use optional `IRuntimeServices.createGuardedFetch` for user-supplied URLs.
-- A Zod response schema in `RouteDefinition.schema` is enforced; without a response-schema provider
-  the app refuses to start.
+- A Zod response schema in `RouteDefinition.schema` is enforced: declare every 2xx status sent with
+  `json()`. Without a response-schema provider the app refuses to start.
 - `IPrincipal` may also carry `scopes` (OAuth 2.0 scopes, not tenant grants) and `actor` (the
   outermost RFC 8693 `act`); `RouteSecurityMetadata.scopes` holds a guard's required scopes.
