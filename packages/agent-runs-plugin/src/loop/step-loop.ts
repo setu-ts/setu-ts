@@ -13,6 +13,7 @@ import type { ChunkLog } from '../log/chunk-log.ts';
 import { prepareApprovals } from '../approvals/approvals.ts';
 import { calls, childId, json, messages, schemaOnly } from './messages.ts';
 import { runTool, toolKey, ToolConflict } from './tool-runner.ts';
+import { checkInputs } from './tool-input.ts';
 import { CallTimeout, timed } from './timed.ts';
 import { errorLabelWithStatus } from '../log/error-label.ts';
 
@@ -94,16 +95,20 @@ export async function stepLoop(
             ),
         );
         if (pendingCalls.length > 0) {
+          const checked = await timed(lease, undefined, () =>
+            checkInputs(deps.ai, definition, pendingCalls),
+          );
           const approvals = await prepareApprovals(
             lease,
             log,
             definition,
             context,
             modelEntry,
+            checked,
             deps.needsApprovalAnswers,
             messages(lease.row, entries),
           );
-          for (const call of pendingCalls) {
+          for (const call of checked) {
             const approval = approvals.find((row) => row.toolCallId === call.toolCallId);
             if (approval?.status === 'pending') continue;
             await lease.renew();
@@ -121,6 +126,18 @@ export async function stepLoop(
                 ...(approval.reason === null ? {} : { reason: approval.reason }),
               };
               await log.emit({ type: 'tool-output-denied', toolCallId: call.toolCallId });
+            } else if (!call.ok) {
+              deps.logger?.warn('Agent tool failed.', {
+                definition: definition.name,
+                tool: knownTool(definition, call.toolName),
+                ...errorLabelWithStatus(call.cause),
+              });
+              output = { type: 'error-text', value: 'Agent tool failed.' };
+              await log.emit({
+                type: 'tool-output-error',
+                toolCallId: call.toolCallId,
+                errorText: 'Agent tool failed.',
+              });
             } else {
               const key = await toolKey(
                 lease.runtime,
@@ -241,7 +258,7 @@ export async function stepLoop(
         const generation = deps.ai.model({
           model,
           messages: messages(lease.row, entries),
-          tools: schemaOnly(definition.tools ?? {}),
+          tools: schemaOnly(definition.tools ?? {}, deps.ai),
           maxOutputTokens: definition.maxOutputTokens,
           abortSignal: signal,
           ...(definition.system === undefined ? {} : { system: definition.system }),

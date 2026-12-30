@@ -569,6 +569,7 @@ describe('async model and toolsContext', () => {
     const ai: AiRuntime = {
       headers: base.headers,
       asSchema: base.asSchema,
+      modelSchema: base.modelSchema,
       model: (options) => {
         if (options.model !== 'provider/model')
           throw new Error('model factory answer was not awaited');
@@ -655,7 +656,7 @@ describe('answers that arrive after the deadline', () => {
           signal: deadline.signal,
         } as never,
         'key',
-        { toolCallId: 'c', toolName: 'act', input: {} },
+        { toolCallId: 'c', toolName: 'act', input: {}, value: {} },
         [],
       );
       expect(result.error).toBe(true);

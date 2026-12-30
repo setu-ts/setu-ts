@@ -66,7 +66,12 @@ describe('transactional tool runner', () => {
         services: h.deps.services,
         signal: new AbortController().signal,
       };
-      const call = { toolCallId: 'c', toolName: 'act', input: { amount: 1 } };
+      const call = {
+        toolCallId: 'c',
+        toolName: 'act',
+        input: { amount: 1 },
+        value: { amount: 1 },
+      };
       const execute = vi.fn(
         async (input: unknown, options: import('ai').ToolExecutionOptions<unknown>) => {
           expect(input).toEqual(call.input);
@@ -149,7 +154,7 @@ describe('transactional tool runner', () => {
           definition({ tools: { act: tool } }),
           context,
           await toolKey(h.runtime, context.runId, 0, 'stream'),
-          { toolCallId: 'stream', toolName: 'act', input: {} },
+          { toolCallId: 'stream', toolName: 'act', input: {}, value: {} },
           [],
         ),
       ).toEqual({ output: 2, error: false });
@@ -172,7 +177,7 @@ describe('transactional tool runner', () => {
         d,
         context,
         await toolKey(h.runtime, context.runId, 0, 'throw'),
-        { toolCallId: 'throw', toolName: 'act', input: {} },
+        { toolCallId: 'throw', toolName: 'act', input: {}, value: {} },
         [],
       );
       expect(failed).toEqual({ output: 'Agent tool failed.', error: true, cause: thrown });
@@ -182,7 +187,7 @@ describe('transactional tool runner', () => {
         definition(),
         context,
         await toolKey(h.runtime, context.runId, 0, 'absent'),
-        { toolCallId: 'absent', toolName: 'absent', input: {} },
+        { toolCallId: 'absent', toolName: 'absent', input: {}, value: {} },
         [],
       );
       expect(absent.error).toBe(true);
@@ -201,7 +206,7 @@ describe('transactional tool runner', () => {
         services: h.deps.services,
         signal: new AbortController().signal,
       };
-      const call = { toolCallId: 'c', toolName: 'act', input: {} };
+      const call = { toolCallId: 'c', toolName: 'act', input: {}, value: {} };
       const conflict = withHttpStatusHint(new Error(), {
         status: 409,
         title: 'Conflict',
@@ -313,7 +318,7 @@ describe('transactional tool runner', () => {
         d,
         context,
         await toolKey(h.runtime, 'run', 0, 'refused'),
-        { toolCallId: 'refused', toolName: 'act', input: {} },
+        { toolCallId: 'refused', toolName: 'act', input: {}, value: {} },
         [],
       );
       expect(refused).toEqual({
@@ -329,7 +334,7 @@ describe('transactional tool runner', () => {
         definition({ tools: { act: { inputSchema: jsonSchema({}), execute: () => 'x' } } }),
         { ...context, signal: controller.signal },
         await toolKey(h.runtime, 'run', 1, 'expired'),
-        { toolCallId: 'expired', toolName: 'act', input: {} },
+        { toolCallId: 'expired', toolName: 'act', input: {}, value: {} },
         [],
       );
       expect(expired).toEqual({
@@ -369,7 +374,7 @@ describe('transactional tool runner', () => {
           plain,
           context,
           await toolKey(h.runtime, 'run', index, 'plain'),
-          { toolCallId: 'plain', toolName: 'act', input: {} },
+          { toolCallId: 'plain', toolName: 'act', input: {}, value: {} },
           [],
         );
         const transactional = await runTool(
@@ -377,7 +382,7 @@ describe('transactional tool runner', () => {
           named,
           context,
           await toolKey(h.runtime, 'run', index, 'named'),
-          { toolCallId: 'named', toolName: 'act', input: {} },
+          { toolCallId: 'named', toolName: 'act', input: {}, value: {} },
           [],
         );
         expect(direct).toEqual(transactional);
@@ -410,7 +415,7 @@ describe('transactional tool runner', () => {
           signal: new AbortController().signal,
         },
         await toolKey(h.runtime, 'run', 0, 'c'),
-        { toolCallId: 'c', toolName: 'act', input: {} },
+        { toolCallId: 'c', toolName: 'act', input: {}, value: {} },
         [],
       );
       expect(result).toEqual({ output: 'ok', error: false });
@@ -443,7 +448,7 @@ describe('transactional tool runner', () => {
         definition(),
         context,
         await toolKey(h.runtime, 'run', 0, 'ghost'),
-        { toolCallId: 'ghost', toolName: 'ghost', input: {} },
+        { toolCallId: 'ghost', toolName: 'ghost', input: {}, value: {} },
         [],
       );
       expect(unknown.error).toBe(true);
@@ -457,7 +462,7 @@ describe('transactional tool runner', () => {
           }),
           context,
           await toolKey(h.runtime, 'run', 0, 'c'),
-          { toolCallId: 'c', toolName: 'act', input: {} },
+          { toolCallId: 'c', toolName: 'act', input: {}, value: {} },
           [],
         ),
       ).rejects.toThrow(

@@ -8,6 +8,8 @@ import type { AgentRunDefinition } from '../../src/index.ts';
 import { toolKey } from '../../src/loop/tool-runner.ts';
 import { changeRun, live, parked } from '../../src/approvals/approvals.ts';
 import { prepareApprovals, decideApproval } from '../../src/approvals/approvals.ts';
+import { checkInputs } from '../../src/loop/tool-input.ts';
+import { calls } from '../../src/loop/messages.ts';
 import { claim } from '../../src/lease/lease.ts';
 import { ChunkLog } from '../../src/log/chunk-log.ts';
 import { entry } from '../fixtures/harness.ts';
@@ -79,9 +81,10 @@ describe('durable approvals', () => {
       };
       const approvalAnswers = callbackAnswers('agent-runs-plugin', 'needsApproval');
       const decideAnswers = callbackAnswers('agent-runs-plugin', 'canDecide');
-      const first = await prepareApprovals(lease, log, d, context, e, approvalAnswers, []);
-      await prepareApprovals(lease, log, d, context, e, approvalAnswers, []);
-      await prepareApprovals(lease, log, d, context, e, approvalAnswers, []);
+      const checked = await checkInputs(h.deps.ai, d, calls(e));
+      const first = await prepareApprovals(lease, log, d, context, e, checked, approvalAnswers, []);
+      await prepareApprovals(lease, log, d, context, e, checked, approvalAnswers, []);
+      await prepareApprovals(lease, log, d, context, e, checked, approvalAnswers, []);
       expect(policy).toHaveBeenCalledTimes(1);
       await expect(
         decideApproval(

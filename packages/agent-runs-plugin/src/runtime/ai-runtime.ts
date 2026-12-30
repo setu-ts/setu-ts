@@ -13,6 +13,12 @@ export interface AiRuntime {
   readonly headers: Readonly<Record<string, string>>;
   /** Describe a tool input schema as JSON Schema, as the SDK does. */
   asSchema(schema: FlexibleSchema<unknown> | undefined): Schema<unknown>;
+  /**
+   * Describe a tool input schema for the model, keeping the raw JSON input:
+   * validation runs on a copy, and a successful check returns the original
+   * value, so transforms never reach the stored messages.
+   */
+  modelSchema(schema: FlexibleSchema<unknown> | undefined): Schema<unknown>;
   model(options: {
     model: LanguageModel;
     messages: ModelMessage[];
@@ -38,6 +44,16 @@ export async function loadAi(): Promise<AiRuntime> {
     return {
       headers: ai.UI_MESSAGE_STREAM_HEADERS,
       asSchema: (schema) => ai.asSchema(schema),
+      modelSchema: (schema) => {
+        const s = ai.asSchema(schema);
+        return ai.jsonSchema(() => s.jsonSchema, {
+          async validate(value) {
+            if (!s.validate) return { success: true, value };
+            const result = await s.validate(structuredClone(value));
+            return result.success ? { success: true, value } : result;
+          },
+        });
+      },
       model(options) {
         let failure: unknown;
         // The SDK's default onError logs provider text. The UI error below

@@ -3,7 +3,15 @@ import { describe, it, expect, vi } from 'vitest';
 import { jsonSchema } from 'ai';
 import { z } from 'zod';
 import { AgentRunLeaseLostError, withHttpStatusHint } from '@setu-ts/common';
-import { harness, definition, fakeAi, row, entry, failureLogger } from '../fixtures/harness.ts';
+import {
+  harness,
+  definition,
+  fakeAi,
+  row,
+  entry,
+  failureLogger,
+  loadAi,
+} from '../fixtures/harness.ts';
 import { calls, messages, schemaOnly, inputMessages } from '../../src/loop/messages.ts';
 describe('step loop', () => {
   for (const [name, status] of [
@@ -211,7 +219,7 @@ describe('step loop', () => {
       await h.close();
     }
   });
-  it('rebuilds ordered messages and tolerates non-call content', () => {
+  it('rebuilds ordered messages and tolerates non-call content', async () => {
     const r = row();
     const e = entry(r, {
       messages: [
@@ -230,21 +238,28 @@ describe('step loop', () => {
     });
     expect(calls(e)).toEqual([{ toolCallId: 'c', toolName: 't', input: null }]);
     expect(messages(r, [e])).toHaveLength(4);
+    const realAi = await loadAi();
     expect(
-      schemaOnly({
-        a: { description: 'description', inputSchema: jsonSchema({}), execute: () => 1 },
-      }).a?.description,
+      schemaOnly(
+        {
+          a: { description: 'description', inputSchema: jsonSchema({}), execute: () => 1 },
+        },
+        realAi,
+      ).a?.description,
     ).toBe('description');
     expect(
       Object.hasOwn(
-        schemaOnly({
-          a: {
-            description: 'description',
-            inputSchema: jsonSchema({}),
-            needsApproval: true,
-            execute: () => 1,
+        schemaOnly(
+          {
+            a: {
+              description: 'description',
+              inputSchema: jsonSchema({}),
+              needsApproval: true,
+              execute: () => 1,
+            },
           },
-        }).a ?? {},
+          realAi,
+        ).a ?? {},
         'needsApproval',
       ),
     ).toBe(false);

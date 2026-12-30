@@ -9,6 +9,7 @@ import type { CallbackAnswers } from '@setu-ts/common';
 import type {
   AgentRunApprovalRow,
   AgentRunEntryRow,
+  AgentRunJson,
   AgentRunRow,
   IAgentRunStore,
   IRequestContext,
@@ -21,8 +22,9 @@ import type {
 import type { Lease } from '../lease/lease.ts';
 import type { ChunkLog } from '../log/chunk-log.ts';
 import type { ModelMessage } from 'ai';
-import { calls } from '../loop/messages.ts';
+import { json } from '../loop/messages.ts';
 import { timed } from '../loop/timed.ts';
+import type { CheckedCall } from '../loop/tool-input.ts';
 import { buildToolContext, toolKey } from '../loop/tool-runner.ts';
 
 /** Persist policy outcomes before executing any call from this entry. @internal */
@@ -32,11 +34,13 @@ export async function prepareApprovals(
   definition: AgentRunDefinition,
   context: AgentRunContext,
   entry: AgentRunEntryRow,
+  checked: readonly CheckedCall[],
   answers: CallbackAnswers,
   history: ModelMessage[],
 ): Promise<readonly AgentRunApprovalRow[]> {
   let rows = await lease.store.approvals(lease.row.id);
-  for (const call of calls(entry)) {
+  for (const call of checked) {
+    if (!call.ok) continue;
     if (rows.some((row) => row.toolCallId === call.toolCallId && row.seq === entry.seq)) continue;
     // Own properties only: a model-chosen name like `constructor` is no policy.
     const policies = definition.approval?.tools;
@@ -48,7 +52,7 @@ export async function prepareApprovals(
         (typeof policy === 'function' &&
           answers.yesNo(
             await timed(lease, undefined, (signal) =>
-              Promise.resolve(policy(call.input, { ...context, signal })),
+              Promise.resolve(policy(call.value, { ...context, signal })),
             ),
             true,
           ));
@@ -79,7 +83,7 @@ export async function prepareApprovals(
             };
             // A function `own` comes only from a tool, so `tool` is present here.
             const built = await buildToolContext(definition, tool!, run, approvalCall);
-            return await own(call.input, {
+            return await own(call.value, {
               toolCallId: call.toolCallId,
               messages: history,
               context: built,
@@ -89,12 +93,20 @@ export async function prepareApprovals(
         );
       }
     }
+    let storedInput: AgentRunJson;
+    try {
+      storedInput = json(call.value);
+    } catch {
+      storedInput = call.input;
+    }
     const row: AgentRunApprovalRow = {
       id: `${entry.id}.${encodeURIComponent(call.toolCallId)}`,
       runId: lease.row.id,
       tenantId: lease.row.tenantId,
       seq: entry.seq,
-      ...call,
+      toolCallId: call.toolCallId,
+      toolName: call.toolName,
+      input: storedInput,
       status: needsApproval ? 'pending' : 'approved',
       deadline: lease.runtime.now() + (definition.approval?.timeoutMs ?? 86_400_000),
       decidedBy: null,

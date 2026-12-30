@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import { asSchema } from 'ai';
+import { asSchema, jsonSchema } from 'ai';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
   AgentRunRow,
@@ -141,6 +141,16 @@ export function fakeAi(
   return {
     headers: { 'content-type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
     asSchema: (schema) => asSchema(schema),
+    modelSchema: (schema) => {
+      const s = asSchema(schema);
+      return jsonSchema(() => s.jsonSchema, {
+        async validate(value) {
+          if (!s.validate) return { success: true, value };
+          const result = await s.validate(structuredClone(value));
+          return result.success ? { success: true, value } : result;
+        },
+      });
+    },
     model: vi.fn(() => {
       const reply = replies[index++] ?? replies.at(-1)!;
       return {

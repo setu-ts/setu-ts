@@ -103,7 +103,7 @@ function directCall(
 async function executeTool(
   definition: AgentRunDefinition,
   run: AgentRunContext,
-  call: { toolCallId: string; toolName: string; input: AgentRunJson },
+  call: { toolCallId: string; toolName: string; value: unknown },
   history: ModelMessage[],
   toolCall: AgentRunToolCall,
 ): Promise<unknown> {
@@ -120,7 +120,7 @@ async function executeTool(
   };
   // The deadline may have passed while the context was being built.
   run.signal.throwIfAborted();
-  const produced: unknown = await tool.execute(call.input, options);
+  const produced: unknown = await tool.execute(call.value, options);
   let output: unknown = produced;
   if (produced !== null && typeof produced === 'object' && Symbol.asyncIterator in produced) {
     output = null;
@@ -139,7 +139,7 @@ export async function runTool(
   definition: AgentRunDefinition,
   run: AgentRunContext,
   key: string,
-  call: { toolCallId: string; toolName: string; input: AgentRunJson },
+  call: { toolCallId: string; toolName: string; input: AgentRunJson; value: unknown },
   history: ModelMessage[],
 ): Promise<{ output: AgentRunJson; error: boolean; cause?: unknown }> {
   const transactional = definition.transactionalTools?.includes(call.toolName) ?? false;
