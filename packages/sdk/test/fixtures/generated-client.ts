@@ -5,6 +5,15 @@
 import type { ClientResponse, IHttpClient, OperationRequestOptions } from '../../src/index.ts';
 import { HttpClientError } from '../../src/index.ts';
 
+function encodePathArgument(value: unknown, name: string): string {
+  const { Date, String } = globalThis;
+  const text = value instanceof Date ? value.toISOString() : String(value ?? '');
+  if (text === '' || text === '.' || text === '..') {
+    throw new globalThis.TypeError(`Path argument '${name}' must not be empty, '.' or '..'.`);
+  }
+  return globalThis.encodeURIComponent(text);
+}
+
 function toJsonPart(value: unknown, type: string): globalThis.Blob {
   return value instanceof globalThis.Blob
     ? value
@@ -98,13 +107,13 @@ export function createApi(client: IHttpClient): Api {
   }
 
   /** getUserById */
-  function getUserById(
+  async function getUserById(
     id: string,
     request?: OperationRequestOptions,
   ): Promise<ClientResponse<User>> {
-    return client.request<User>({
+    return await client.request<User>({
       method: 'GET',
-      path: `users/${encodeURIComponent(id)}`,
+      path: `users/${encodePathArgument(id, 'id')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
     });

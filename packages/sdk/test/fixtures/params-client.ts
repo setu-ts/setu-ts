@@ -4,6 +4,15 @@
 
 import type { ClientResponse, IHttpClient, OperationRequestOptions } from '../../src/index.ts';
 
+function encodePathArgument(value: unknown, name: string): string {
+  const { Date, String } = globalThis;
+  const text = value instanceof Date ? value.toISOString() : String(value ?? '');
+  if (text === '' || text === '.' || text === '..') {
+    throw new globalThis.TypeError(`Path argument '${name}' must not be empty, '.' or '..'.`);
+  }
+  return globalThis.encodeURIComponent(text);
+}
+
 export type User = {
   'id': string;
   'age'?: number;
@@ -51,7 +60,7 @@ export interface Api {
   updateNote(
     opts?: UpdateNoteArgs,
     request?: OperationRequestOptions,
-  ): Promise<ClientResponse<void>>;
+  ): Promise<ClientResponse<unknown>>;
 }
 
 export function createApi(client: IHttpClient): Api {
@@ -79,13 +88,13 @@ export function createApi(client: IHttpClient): Api {
   }
 
   /** getUserById */
-  function getUserById(
+  async function getUserById(
     id: string,
     request?: OperationRequestOptions,
   ): Promise<ClientResponse<User>> {
-    return client.request<User>({
+    return await client.request<User>({
       method: 'GET',
-      path: `users/${encodeURIComponent(id)}`,
+      path: `users/${encodePathArgument(id, 'id')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
     });
@@ -113,14 +122,20 @@ export function createApi(client: IHttpClient): Api {
   }
 
   /** downloadFileMetadata */
-  function downloadFileMetadata(
+  async function downloadFileMetadata(
     tenantId: string,
     fileId: string,
     request?: OperationRequestOptions,
   ): Promise<ClientResponse<Record<string, unknown>>> {
-    return client.request<Record<string, unknown>>({
+    return await client.request<Record<string, unknown>>({
       method: 'GET',
-      path: `tenants/${encodeURIComponent(tenantId)}/files/${encodeURIComponent(fileId)}.json`,
+      path: [
+        'tenants/',
+        encodePathArgument(tenantId, 'tenantId'),
+        '/files/',
+        encodePathArgument(fileId, 'fileId'),
+        '.json',
+      ].join(''),
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
     });
@@ -145,8 +160,8 @@ export function createApi(client: IHttpClient): Api {
   function updateNote(
     opts?: UpdateNoteArgs,
     request?: OperationRequestOptions,
-  ): Promise<ClientResponse<void>> {
-    return client.request<void>({
+  ): Promise<ClientResponse<unknown>> {
+    return client.request<unknown>({
       method: 'PATCH',
       path: 'notes',
       json: opts?.body,

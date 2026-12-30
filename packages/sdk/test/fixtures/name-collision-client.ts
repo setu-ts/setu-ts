@@ -4,6 +4,15 @@
 
 import type { ClientResponse, IHttpClient, OperationRequestOptions } from '../../src/index.ts';
 
+function encodePathArgument(value: unknown, name: string): string {
+  const { Date, String } = globalThis;
+  const text = value instanceof Date ? value.toISOString() : String(value ?? '');
+  if (text === '' || text === '.' || text === '..') {
+    throw new globalThis.TypeError(`Path argument '${name}' must not be empty, '.' or '..'.`);
+  }
+  return globalThis.encodeURIComponent(text);
+}
+
 export type GetItemsResponse200 = {
   'total'?: number;
 };
@@ -17,43 +26,43 @@ export interface OptsArgs {
 }
 
 export interface Api {
-  _client(_client: string, request?: OperationRequestOptions): Promise<ClientResponse<void>>;
+  _client(_client: string, request?: OperationRequestOptions): Promise<ClientResponse<unknown>>;
   opts(
     _opts: string,
     opts?: OptsArgs,
     request?: OperationRequestOptions,
-  ): Promise<ClientResponse<void>>;
+  ): Promise<ClientResponse<unknown>>;
   _encodeURIComponent(
     _encodeURIComponent: string,
     request?: OperationRequestOptions,
-  ): Promise<ClientResponse<void>>;
-  request(_request: string, request?: OperationRequestOptions): Promise<ClientResponse<void>>;
+  ): Promise<ClientResponse<unknown>>;
+  request(_request: string, request?: OperationRequestOptions): Promise<ClientResponse<unknown>>;
   getItems(request?: OperationRequestOptions): Promise<ClientResponse<GetItemsResponse200Body>>;
 }
 
 export function createApi(client: IHttpClient): Api {
   /** client */
-  function _client(
+  async function _client(
     _client: string,
     request?: OperationRequestOptions,
-  ): Promise<ClientResponse<void>> {
-    return client.request<void>({
+  ): Promise<ClientResponse<unknown>> {
+    return await client.request<unknown>({
       method: 'GET',
-      path: `clients/${encodeURIComponent(_client)}`,
+      path: `clients/${encodePathArgument(_client, 'client')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
     });
   }
 
   /** opts */
-  function opts(
+  async function opts(
     _opts: string,
     opts?: OptsArgs,
     request?: OperationRequestOptions,
-  ): Promise<ClientResponse<void>> {
-    return client.request<void>({
+  ): Promise<ClientResponse<unknown>> {
+    return await client.request<unknown>({
       method: 'GET',
-      path: `options/${encodeURIComponent(_opts)}`,
+      path: `options/${encodePathArgument(_opts, 'opts')}`,
       query: { 'filter': opts?.filter },
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
@@ -61,26 +70,26 @@ export function createApi(client: IHttpClient): Api {
   }
 
   /** encodeURIComponent */
-  function _encodeURIComponent(
+  async function _encodeURIComponent(
     _encodeURIComponent: string,
     request?: OperationRequestOptions,
-  ): Promise<ClientResponse<void>> {
-    return client.request<void>({
+  ): Promise<ClientResponse<unknown>> {
+    return await client.request<unknown>({
       method: 'GET',
-      path: `encoded/${encodeURIComponent(_encodeURIComponent)}`,
+      path: `encoded/${encodePathArgument(_encodeURIComponent, 'encodeURIComponent')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
     });
   }
 
   /** request */
-  function request(
+  async function request(
     _request: string,
     request?: OperationRequestOptions,
-  ): Promise<ClientResponse<void>> {
-    return client.request<void>({
+  ): Promise<ClientResponse<unknown>> {
+    return await client.request<unknown>({
       method: 'GET',
-      path: `requests/${encodeURIComponent(_request)}`,
+      path: `requests/${encodePathArgument(_request, 'request')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
     });

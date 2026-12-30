@@ -33,6 +33,14 @@ const INLINE_SHAPE: SdkOpenApiSchema = {
   properties: { id: { type: 'string' } },
 };
 
+/** A multiline query tuple whose positions are all required. */
+const INLINE_TUPLE: SdkOpenApiSchema = {
+  type: 'array',
+  minItems: 14,
+  prefixItems: Array.from({ length: 14 }, () => ({ type: 'number' })),
+  items: false,
+};
+
 /**
  * One document carrying ALL FOUR hoist sites, so each arm's case is measured
  * with the other three arms allocating around it, exactly as a real document
@@ -70,7 +78,7 @@ function docWith(components: Record<string, SdkOpenApiSchema>): SdkOpenApiDocume
       '/search': {
         get: {
           operationId: 'run-search',
-          parameters: [{ name: 'filter', in: 'query', schema: INLINE_SHAPE }],
+          parameters: [{ name: 'filter', in: 'query', schema: INLINE_TUPLE }],
           responses: { '200': { description: 'ok' } },
         },
       },
@@ -126,16 +134,18 @@ const ARMS: {
 describe('a hoisted alias yields to a claimed name instead of aborting (M99c V7-6)', () => {
   for (const spec of ARMS) {
     describe(`${spec.arm} arm`, () => {
+      const inline = spec.arm === 'parameter' ? INLINE_TUPLE : INLINE_SHAPE;
+      const opening = spec.arm === 'parameter' ? '[' : '{';
       for (const [rung, claimed] of spec.claimed.entries()) {
         it(
           claimed.length === 0
             ? 'keeps the preferred alias when nothing claimed it — no rename'
             : `yields to the claimed names, landing on '${spec.ladder[rung]}'`,
           () => {
-            const components = Object.fromEntries(claimed.map((name) => [name, INLINE_SHAPE]));
+            const components = Object.fromEntries(claimed.map((name) => [name, inline]));
             const out = generateOpenApiClient(docWith(components), {});
             // The chosen rung is emitted as a type…
-            expect(out).toContain(`export type ${spec.ladder[rung]} = {`);
+            expect(out).toContain(`export type ${spec.ladder[rung]} = ${opening}`);
             // …and every LATER rung is untouched. (Earlier rungs may appear —
             // a claimed component IS emitted under its own name.)
             for (const later of spec.ladder.slice(rung + 1)) {
@@ -146,13 +156,13 @@ describe('a hoisted alias yields to a claimed name instead of aborting (M99c V7-
       }
 
       it('emits BOTH the component and its alias — a duplicate, not a dedupe (§3.2)', () => {
-        const out = generateOpenApiClient(docWith({ [spec.ladder[0]]: INLINE_SHAPE }), {});
+        const out = generateOpenApiClient(docWith({ [spec.ladder[0]]: inline }), {});
         // The component keeps its own name and its own emitted shape, and the
         // alias carries a structurally identical copy under the arm's
         // candidate name. A later structural dedupe must be a conscious
         // change, and this assertion is what makes it one.
-        expect(out).toContain(`export type ${spec.ladder[0]} = {`);
-        expect(out).toContain(`export type ${spec.ladder[1]} = {`);
+        expect(out).toContain(`export type ${spec.ladder[0]} = ${opening}`);
+        expect(out).toContain(`export type ${spec.ladder[1]} = ${opening}`);
       });
     });
   }
