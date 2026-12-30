@@ -46,7 +46,7 @@ export function readConfigOptions(options: ConfigPluginOptions | undefined): Con
     ? checks.textList('envFilePath', path)
     : checks.text('envFilePath', path as string | undefined);
   const envFileOptional = checks.boolean('envFileOptional', options?.envFileOptional);
-  const expandVariables = checks.boolean('expandVariables', options?.expandVariables);
+  const expandVariables = readExpandVariables(options?.expandVariables);
   const validationSchema = options?.validationSchema;
   if (validationSchema !== undefined) {
     checks.required.func('validationSchema.parse', validationSchema?.parse);
@@ -64,6 +64,16 @@ export function readConfigOptions(options: ConfigPluginOptions | undefined): Con
     // Its own compiler checks the diagnostics policy, with fixed messages.
     ...(diagnostics === undefined ? {} : { diagnostics }),
   };
+}
+
+function readExpandVariables(value: unknown): boolean | 'all' | undefined {
+  if (value === undefined || typeof value === 'boolean' || value === 'all') {
+    return value as boolean | 'all' | undefined;
+  }
+  throw new TypeError(
+    `config-plugin: 'expandVariables' must be a boolean or 'all'; received ` +
+      `${describeValueKind(value)}. Use true for file values only, 'all' for environment values too, or false to disable expansion.`,
+  );
 }
 
 function readSections(
