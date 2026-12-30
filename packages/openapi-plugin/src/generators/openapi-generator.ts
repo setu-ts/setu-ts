@@ -1303,12 +1303,18 @@ export class OpenApiGenerator {
               parameters: this.#pathParameters(route.path),
             });
           }
-          if (!paths[openApiPath]) {
-            paths[openApiPath] = {};
+          const item = (paths[openApiPath] ??= {}) as Record<string, OpenApiOperation>;
+          // Another pattern can already be documented here: one that joined this
+          // path, or `/files/:wildcard` beside `/files/*`. The first one stays.
+          if (item[method] !== undefined) {
+            this.#warn(
+              `${method.toUpperCase()} is already documented under the path ` +
+                `${JSON.stringify(openApiPath)}, so the ${method.toUpperCase()} operation of ` +
+                `${JSON.stringify(route.path)} is left out.`,
+            );
+            continue;
           }
-
-          const operation = this.#createOperation(route, openApiPath);
-          (paths[openApiPath] as Record<string, OpenApiOperation>)[method] = operation;
+          item[method] = this.#createOperation(route, openApiPath);
           continue;
         }
 

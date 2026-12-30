@@ -106,6 +106,23 @@ describe('two templates differing only in parameter names share one path item', 
     expect(warnings[0]).toContain('/users/:userId');
   });
 
+  it.each([
+    [['GET /users/:id', 'POST /users/:userId', 'POST /users/:id'], '/users/{id}', 'post'],
+    [['GET /files/*', 'GET /files/:wildcard'], '/files/{wildcard}', 'get'],
+  ] as const)('keeps the first operation of %j', (routes, path, method) => {
+    const warnings: string[] = [];
+    const list = routes.map((entry) => {
+      const [verb, pattern] = entry.split(' ');
+      return route(verb as RouteInfo['method'], pattern!);
+    });
+    const first = generate(list.slice(0, -1));
+    const doc = generate(list, { onWarning: (message) => warnings.push(message) });
+    expect(pathsOf(doc)).toEqual([path]);
+    expect(operationsOf(doc, path)[method]).toEqual(operationsOf(first, path)[method]);
+    expect(warnings.at(-1)).toContain('is left out');
+    expect(warnings.at(-1)).toContain(routes.at(-1)!.split(' ')[1]);
+  });
+
   it('takes the template of whichever route registered first', () => {
     const doc = generate([route('GET', '/users/:userId'), route('PUT', '/users/:id')]);
     expect(pathsOf(doc)).toEqual(['/users/{userId}']);
