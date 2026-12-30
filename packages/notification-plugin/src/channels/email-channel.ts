@@ -38,9 +38,8 @@ export class EmailChannel implements NotificationChannel {
     if (!email) {
       throw new Error('Email channel requires "to.email"');
     }
-    // A second address or a control character in one recipient or sender can
-    // change who the mail is sent to or from: both are checked to be exactly
-    // one address before the mailer sees them.
+    // The recipient and the sender must each be exactly one address, checked
+    // before the mailer sees them.
     if (parseMailAddress(email) === undefined) {
       throw new Error(
         'Email channel requires "to.email" to be one address, such as a@example.com or ' +

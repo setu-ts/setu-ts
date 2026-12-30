@@ -105,7 +105,7 @@ export function ifMatchFails(ifMatch: string, etag: string): boolean {
 }
 
 /**
- * Whether an `If-Unmodified-Since` precondition fails (RFC 9110 §13.1.2): the
+ * Whether an `If-Unmodified-Since` precondition fails (RFC 9110 §13.1.4): the
  * file's modification time, at whole-second precision, is NEWER than the date
  * the request names. A value that is not an HTTP-date is ignored, as is a file
  * without an `mtime` — neither proves the file changed.

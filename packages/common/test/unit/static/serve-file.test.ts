@@ -142,6 +142,7 @@ describe('sendStaticFile', () => {
     const c = await send('GET', { Range: 'bytes=50-60' });
     expect(c.status).toBe(416);
     expect(c.headers.get('content-range')).toBe('bytes */20');
+    expect(c.headers.get('cache-control')).toBe('no-store');
   });
 
   it('should choose the brotli sidecar and keep the original content type', async () => {
@@ -373,7 +374,7 @@ describe('sendStaticFile preconditions (RFC 9110 §13.2.2)', () => {
     expect(c.status).toBe(412);
     expect(c.body).toBeUndefined();
     expect(c.headers.get('etag')).toBe(TAG);
-    expect(c.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+    expect(c.headers.get('cache-control')).toBe('no-store');
   });
 
   it('answers 412 when the only If-Match tag offered is weak', async () => {

@@ -65,8 +65,8 @@ export function redirectTargetFor(requestPath: string, requestUrl: string): stri
  *
  * @param value - The option value
  * @returns The normalized map, or undefined when the option is absent
- * @throws {TypeError} When the value is not a plain record, a key is not a
- *   non-empty extension without `/`, or a value is not a Content-Type value
+ * @throws {TypeError} When the value is not a plain record, a key is not
+ *   one extension without `/` or an inner dot, or a value is not a Content-Type value
  * @since 0.15.0
  */
 export function readContentTypes(
@@ -100,7 +100,8 @@ export function readContentTypes(
 
 /** Whether a `contentTypes` value is a type/subtype with optional parameters. */
 function isContentTypeValue(value: string): boolean {
-  if (UNSAFE_LOCATION_CHARACTER.test(value)) {
+  // A header carries only characters up to U+00FF.
+  if (UNSAFE_LOCATION_CHARACTER.test(value) || /[^\0-\xFF]/.test(value)) {
     return false;
   }
   const trimmed = value.trim();

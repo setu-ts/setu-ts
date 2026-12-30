@@ -60,8 +60,8 @@ export type StaticPluginOptions = {
    * table. Keys are file extensions with or without the leading dot, any case
    * (`md` and `.MD` both match a `.md` path); values are Content-Type values
    * (`'text/plain; charset=utf-8'`). Checked when the plugin is created: every
-   * key must be a non-empty extension without `/`, every value a type/subtype
-   * with optional parameters and no control characters. Only the record's own
+   * key must be one extension, without `/` or an inner dot, and every value a
+   * type/subtype with optional parameters and no control characters. Only the record's own
    * keys are read, so a `constructor` extension finds nothing unless listed.
    * @since 0.15.0
    */

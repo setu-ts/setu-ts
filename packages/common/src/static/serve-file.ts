@@ -244,7 +244,8 @@ async function serveFile(
   ) {
     const response = ctx.response
       .status(412)
-      .header('Cache-Control', await cacheControlFor(requestPath, cacheControl))
+      // The answer to this request, not the file: no cache may keep it.
+      .header('Cache-Control', 'no-store')
       .appendHeader('Vary', 'Accept-Encoding');
     // The validators the file has now, under the same rule as every other
     // answer: none with `etag: false`, none without an mtime.
@@ -430,7 +431,8 @@ async function serveCompressedFile(
           const response = ctx.response
             .status(416)
             .header('Content-Range', `bytes */${stat.size}`)
-            .header('Cache-Control', cacheControlValue)
+            // The answer to this request, not the file: no cache may keep it.
+            .header('Cache-Control', 'no-store')
             .appendHeader('Vary', 'Accept-Encoding');
           if (etagValue) {
             response.header('ETag', etagValue);

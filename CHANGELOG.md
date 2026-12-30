@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
   plugin is created ([upgrade step](docs/upgrading.md#give-mailplugin-the-options-of-its-provider)).
 - **BREAKING — mail-plugin, common** (PR pending) — `from`, `to`, `cc`, `bcc` and `replyTo` take one
   address each, with an optional name; several people go in a list. Anything else is refused with a
-  400 ([upgrade step](docs/upgrading.md#give-to-cc-and-bcc-one-address-per-list-entry)).
+  `TypeError` ([upgrade step](docs/upgrading.md#give-to-cc-and-bcc-one-address-per-list-entry)).
 - **BREAKING — mail-plugin** (PR pending) — With `auth`, SMTP needs an encrypted connection unless
   the host is `localhost`, `127.0.0.1` or `::1`. `requireTls` decides otherwise, and port 465 is
   encrypted from the start
@@ -24,9 +24,12 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — storage-plugin** (PR pending) — The local provider refuses a key with an empty part,
   such as `a//b` or `a/`, with a 400
   ([upgrade step](docs/upgrading.md#write-local-storage-keys-such-as-ab-without-the-empty-part)).
-- **BREAKING — storage-plugin** (PR pending) — S3, B2, GCS and Azure refuse `metadata` that cannot
-  travel in a header with a 400 that names the rule
+- **BREAKING — storage-plugin** (PR pending) — Every provider refuses `metadata` that cannot travel
+  in a header, with a 400 that names the rule
   ([upgrade step](docs/upgrading.md#use-plain-ascii-in-storage-metadata)).
+- **BREAKING — notification-plugin** (PR pending) — `send()` with a channel name that is not
+  configured rejects before any channel is called
+  ([upgrade step](docs/upgrading.md#name-only-configured-channels-in-a-notification)).
 - **BREAKING — storage-plugin** (PR pending) — A file field left empty is no upload:
   `getUploadedFile` returns `undefined`
   ([upgrade step](docs/upgrading.md#handle-undefined-from-getuploadedfile)).
@@ -719,8 +722,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- **notification-plugin** (PR pending) — `send()` with a channel name that is not configured rejects
-  before any channel is called. `sendSettled()` still sends on the others.
 - **mail-plugin** (PR pending) — SMTP connections are reused: up to five at a time, and up to 100
   mails on each. A `transport` you pass in is used as it is.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
@@ -846,6 +847,10 @@ All notable changes to this project are documented here. The format follows
   `requestTimeoutMs`, on S3, B2 and Azure as on GCS.
 - **storage-plugin** (PR pending) — The memory provider stores and returns copies, and `%22` in an
   upload's file name is a double quote again.
+- **mail-plugin** (PR pending) — `html` and `text` that are not strings are refused, and so is a
+  template variable whose value is a function.
+- **common, static-plugin, react-router-plugin** (PR pending) — A 412 or 416 for a file is sent with
+  `Cache-Control: no-store`.
 - **mail-plugin** (PR pending) — A mail server that refuses the connection on every address
   answers 503.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream

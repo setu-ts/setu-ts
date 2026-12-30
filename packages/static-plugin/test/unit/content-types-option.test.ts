@@ -105,6 +105,7 @@ describe('contentTypes is checked when the handler is created', () => {
     ['a space in the type', { md: 'text plain' }],
     ['an empty parameter', { md: 'text/plain;' }],
     ['a control character in the value', { md: 'text/plain\r\nX-Injected: 1' }],
+    ['a character above U+00FF', { md: 'text/plain; title=€' }],
     ['an empty value', { md: '' }],
     ['a non-string value', { md: 123 }],
     ['a key with two extensions', { 'tar.gz': 'application/gzip' }],

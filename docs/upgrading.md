@@ -60,6 +60,13 @@ Set `connectionTimeoutMs`, `greetingTimeoutMs` or `socketTimeoutMs` to the time 
 Remove the empty parts from the keys you pass. The files stay where they are: `a//b` was always
 stored as `a/b`, so use `a/b` to read it.
 
+### Name only configured channels in a notification
+
+**Who:** apps that call `send()` with channel names (`@setu-ts/notification-plugin`).
+
+Remove every name that has no configured channel, or call `sendSettled()`, which still sends on the
+others. `send()` now rejects before any channel is called.
+
 ### Use plain ASCII in storage `metadata`
 
 **Who:** apps that pass `metadata` to `put` or `putStream`.
