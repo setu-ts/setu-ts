@@ -3,9 +3,12 @@ import { describeError } from '@setu-ts/common';
 
 /** Logs a run of failed publishes as one line at its start and one at its end. */
 export class PublishOutage {
+  readonly #logger: ILogger | undefined;
   #failures = 0;
 
-  constructor(private readonly logger?: ILogger) {}
+  constructor(logger?: ILogger) {
+    this.#logger = logger;
+  }
 
   /** Reports either a synchronous transport failure or a rejected publish. */
   async publish(room: string, send: () => Promise<void>): Promise<void> {
@@ -24,7 +27,7 @@ export class PublishOutage {
       return;
     }
     try {
-      this.logger?.warn('websocket: backplane publish failed', {
+      this.#logger?.warn('websocket: backplane publish failed', {
         room,
         error: describeError(error),
       });
@@ -40,7 +43,7 @@ export class PublishOutage {
     if (failures === 0) return;
     this.#failures = 0;
     try {
-      this.logger?.info('websocket: backplane publish recovered', { failures });
+      this.#logger?.info('websocket: backplane publish recovered', { failures });
     } catch {
       // The outage is already over.
     }
