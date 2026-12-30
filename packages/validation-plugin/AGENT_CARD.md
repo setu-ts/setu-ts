@@ -39,20 +39,18 @@ export function registerSearchRoutes(router: IRouterApi): void {
 
 - Parseable response schemas shape JSON. Stripping requires top-level object support; nested
   schemas, unions and transforms keep their own rules.
-- Helpers use the service's error format and unknown-property policy via `ctx.services`.
-- `body.value(ctx)` reads parsed output with transforms and defaults. It throws TypeError if
-  validation did not succeed or another validator overwrote the target.
-- Invalid input returns 400 before the handler. By default, missing or unsupported body media types
-  return 415; malformed JSON returns 400.
-- A query or form field declared as an array gets a list, also for one value; `z.preprocess` around
-  the array hides it. `validateHeaders` matches names in any case.
-- A body schema that is `.optional()` or has a default accepts a request without a body.
-- Errors carry `field`, `message`, `code` and `location`. An answer lists 100; set `maxErrors`.
-- Async Zod rules run on routes (the middleware calls `validateAsync`); the service's synchronous
-  check throws TypeError for one.
+- Helpers use the service's error format and unknown-property policy.
+- `body.value(ctx)` reads parsed output. It throws TypeError if validation failed or another
+  validator overwrote the target.
+- Invalid input returns 400 before the handler. A missing or unsupported body media type returns
+  415, except that an optional body schema accepts a request without a body.
+- An array field in a query or form gets a list, also for one value, unless wrapped in
+  `z.preprocess`. `validateHeaders` matches names in any case.
+- Errors carry `field`, `message`, `code` and `location`. `maxErrors` defaults to 100.
+- Async Zod rules run on routes; the synchronous `validate` throws TypeError for one.
 - `errorFormat` defaults to `"default"`; `"rfc9457"` serves `application/problem+json`.
 - `whitelist` uses the schema strip method; `forbidNonWhitelisted` uses its strict method and takes
-  precedence. Schemas without the respective methods are unchanged.
+  precedence. Schemas without them are unchanged.
 
 ## Other options
 
@@ -60,4 +58,4 @@ export function registerSearchRoutes(router: IRouterApi): void {
 - From `@setu-ts/validation-plugin/zod`, use `formFile` for files and `formJson` for JSON parts.
 - Other targets: `validateParams`, `validateHeaders`, `validateCookies`.
 - `errorFormat` also accepts `"nestjs"` or a custom formatter; `ValidatedOutput` names inferred
-  output. A custom formatter may return a promise.
+  output.
