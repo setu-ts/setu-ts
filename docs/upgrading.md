@@ -90,7 +90,7 @@ that pass a computed status.
 - Catch the error when a global middleware or request hook passes `ctx.request.path` to
   `decodeURIComponent`: paths with a malformed escape reach it now.
 
-### Declare every 2xx status a route answers
+### Declare every 2xx status sent with `json()`
 
 **Who:** Apps with routes that declare response schemas.
 

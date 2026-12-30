@@ -34,7 +34,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
 - **BREAKING — common, kernel** (PR pending) — A route that declares a 2xx response and has an
   enforced schema answers 500 when `json()` is sent at a 2xx status it does not declare
-  ([upgrade step](docs/upgrading.md#declare-every-2xx-status-a-route-answers)).
+  ([upgrade step](docs/upgrading.md#declare-every-2xx-status-sent-with-json)).
 - **BREAKING — common, kernel** (PR pending) — Each stopping, shutdown and close hook may take up to
   `hookTimeoutMs`, 30 seconds by default
   ([upgrade step](docs/upgrading.md#raise-hooktimeoutms-for-slow-shutdown-hooks)).
