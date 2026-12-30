@@ -35,8 +35,10 @@ import { stepLoop } from '../loop/step-loop.ts';
 import { claim, Lease, RunHandOver } from '../lease/lease.ts';
 import { ChunkLog } from '../log/chunk-log.ts';
 import { respond, terminal } from '../log/respond.ts';
+import { uiMessages } from '../log/ui-messages.ts';
 import { messages, json, inputMessages } from '../loop/messages.ts';
 import {
+  approvalView,
   changeRun,
   decideApproval,
   live,
@@ -462,13 +464,7 @@ export class AgentRunService implements IAgentRunService {
     );
     return {
       approvals: items.map(({ approval, run }) => ({
-        id: approval.id,
-        runId: approval.runId,
-        toolCallId: approval.toolCallId,
-        toolName: approval.toolName,
-        input: approval.input,
-        status: approval.status,
-        deadline: approval.deadline,
+        ...approvalView(approval),
         definition: run.definition,
         principalId: run.principalId,
       })),
@@ -484,15 +480,16 @@ export class AgentRunService implements IAgentRunService {
           ? 'max-steps'
           : lastModel.finishReason
         : undefined;
+    const approvals = await this.deps.store.approvals(row.id);
+    const pending = terminal(row) ? [] : approvals.filter((a) => a.status === 'pending');
     return {
       id: row.id,
       status: row.status,
       definition: row.definition,
       version: row.version,
       messages: json(messages(row, entries)) as readonly AgentRunJson[],
-      pendingApprovals: (await this.deps.store.approvals(row.id)).filter(
-        (a) => a.status === 'pending',
-      ),
+      pendingApprovals: pending.map(approvalView),
+      uiMessages: uiMessages(row, entries, approvals),
       ...(row.error === null ? {} : { error: row.error }),
       ...(finishReason === undefined ? {} : { finishReason }),
     };

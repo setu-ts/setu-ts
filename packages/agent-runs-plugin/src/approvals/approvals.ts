@@ -8,6 +8,7 @@ import {
 import type { CallbackAnswers } from '@setu-ts/common';
 import type {
   AgentRunApprovalRow,
+  AgentRunApprovalView,
   AgentRunEntryRow,
   AgentRunJson,
   AgentRunPendingApproval,
@@ -28,6 +29,18 @@ import { timed } from '../loop/timed.ts';
 import type { CheckedCall } from '../loop/tool-input.ts';
 import { buildToolContext, toolKey } from '../loop/tool-runner.ts';
 
+/** What a person who may see or decide an approval gets of its row. @internal */
+export function approvalView(row: AgentRunApprovalRow): AgentRunApprovalView {
+  return {
+    id: row.id,
+    runId: row.runId,
+    toolCallId: row.toolCallId,
+    toolName: row.toolName,
+    input: row.input,
+    status: row.status,
+    deadline: row.deadline,
+  };
+}
 /** Persist policy outcomes before executing any call from this entry. @internal */
 export async function prepareApprovals(
   lease: Lease,
@@ -131,13 +144,7 @@ export async function prepareApprovals(
         // never aborted, unlike the holder's own signal.
         void onApprovalPending(
           {
-            id: row.id,
-            runId: row.runId,
-            toolCallId: row.toolCallId,
-            toolName: row.toolName,
-            input: row.input,
-            status: row.status,
-            deadline: row.deadline,
+            ...approvalView(row),
             definition: definition.name,
             principalId: lease.row.principalId,
           },

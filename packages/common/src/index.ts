@@ -1107,6 +1107,7 @@ export type {
   AgentRunStatus,
   AgentRunJson,
   AgentRunView,
+  AgentRunApprovalView,
   AgentRunSweepReport,
   AgentRunListQuery,
   AgentRunListPage,

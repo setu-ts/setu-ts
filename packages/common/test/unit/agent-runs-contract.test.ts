@@ -21,6 +21,8 @@ import type {
   AgentRunApprovalList,
   AgentRunApprovalListOptions,
   AgentRunPendingApproval,
+  AgentRunApprovalView,
+  AgentRunView,
   AgentRunSummary,
 } from '../../src/index.ts';
 
@@ -203,5 +205,39 @@ describe('agent run contracts', () => {
       'toolName',
     ]);
     expect('cursor' in approvals).toBe(false);
+  });
+  it('states a get view with UI messages and approval views without run identity', () => {
+    const view: AgentRunView = {
+      id: 'run',
+      status: 'waiting',
+      definition: 'demo',
+      version: '1',
+      messages: [{ role: 'user', content: 'hi' }],
+      pendingApprovals: [
+        {
+          id: 'a',
+          runId: 'run',
+          toolCallId: 'c',
+          toolName: 'act',
+          input: {},
+          status: 'pending',
+          deadline: 99,
+        },
+      ],
+      uiMessages: [{ id: 'run:0', role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
+    };
+    expect(Object.keys(view.pendingApprovals[0]!).sort()).toEqual([
+      'deadline',
+      'id',
+      'input',
+      'runId',
+      'status',
+      'toolCallId',
+      'toolName',
+    ]);
+    const approval: AgentRunApprovalView = view.pendingApprovals[0]!;
+    expect(approval).not.toHaveProperty('definition');
+    expect(approval).not.toHaveProperty('principalId');
+    expect(view.uiMessages[0]).toMatchObject({ id: 'run:0', role: 'user' });
   });
 });

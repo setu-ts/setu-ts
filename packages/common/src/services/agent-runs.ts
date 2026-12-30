@@ -125,6 +125,8 @@ export interface AgentRunApprovalRow {
   /** Decision or expiry reason, or null. */
   readonly reason: string | null;
 }
+/** One approval of a run, as `get` shows it. @since 0.15.0 */
+export type AgentRunApprovalView = Omit<AgentRunPendingApproval, 'definition' | 'principalId'>;
 /** Tenant-scoped page-reload representation. @since 0.12.0 */
 export interface AgentRunView {
   /** Stable persisted row identifier. */
@@ -137,8 +139,13 @@ export interface AgentRunView {
   readonly version: string;
   /** Persisted model messages in order. */
   readonly messages: readonly AgentRunJson[];
-  /** Committed approval rows still pending. */
-  readonly pendingApprovals: readonly AgentRunApprovalRow[];
+  /** Approvals that wait for a decision; empty for a run that has ended. */
+  readonly pendingApprovals: readonly AgentRunApprovalView[];
+  /**
+   * The whole conversation as AI SDK UI messages: the input messages, then
+   * one assistant message holding every committed step. @since 0.15.0
+   */
+  readonly uiMessages: readonly AgentRunJson[];
   /** Value-free terminal failure code, or null. */
   readonly error?: string;
   /**
