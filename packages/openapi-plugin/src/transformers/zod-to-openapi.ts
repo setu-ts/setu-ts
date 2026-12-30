@@ -765,17 +765,23 @@ function deepFreeze(value: unknown): unknown {
 }
 
 /**
- * Removes `pattern` from every schema object that carries `format: 'email'`,
- * in place and at any depth.
+ * The pattern Zod writes for `z.email()` when the application gives none.
+ */
+const ZOD_EMAIL_PATTERN =
+  "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@" +
+  '(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$';
+
+/**
+ * Writes Zod's own email pattern as `format: 'email'` alone, in place and at any
+ * depth.
  *
- * A string schema constrained to the email format is emitted with the format
- * alone: a consumer applies one address check rather than two — the format and
- * a regular expression beside it — that can disagree on edge cases. The walk
+ * The format already says what the value is, and tools that build examples from
+ * a document make a readable address from it, not from the pattern. A pattern
+ * the application wrote is kept, beside the format or in an `allOf` member. The walk
  * descends ONLY into schema positions, exactly like {@linkcode expandTypeUnions}:
  * `default`, `const`, `enum`, `examples` and vendor extensions hold instance
  * VALUES, and an object there that happens to carry a `format` key is
- * application data. A `pattern` on a schema without the email format, and the
- * `pattern` of any other format, are kept.
+ * application data.
  *
  * This one walk serves BOTH ways a schema enters a document — the zod v4
  * conversion (where {@linkcode ZodToOpenApi.#adaptDocument} calls it before the
@@ -798,7 +804,10 @@ function dropEmailPatterns(node: unknown): void {
       for (const item of Object.values(value)) dropEmailPatterns(item);
     }
   }
-  if (record.format === 'email') delete record.pattern;
+  if (record.pattern === ZOD_EMAIL_PATTERN) {
+    delete record.pattern;
+    record.format = 'email';
+  }
 }
 
 /**

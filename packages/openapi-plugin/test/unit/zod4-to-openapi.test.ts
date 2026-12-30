@@ -11,6 +11,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import { withJsonSchema } from '@setu-ts/common';
 import { z as z4 } from 'zod-v4';
 
 import type { OpenApiSchemaObject, SchemaNodeHook } from '../../src/transformers/zod-to-openapi.ts';
@@ -611,7 +612,7 @@ describe('ZodToOpenApi — a $ref inside instance data is not a pointer (review)
   });
 });
 
-describe('a string schema with the email format carries no pattern', () => {
+describe('the email pattern Zod writes by itself', () => {
   it('strips the pattern beside the email format and keeps the format', () => {
     const result = new ZodToOpenApi().transform(
       z4.object({ email: z4.email(), id: z4.string().uuid() }),
@@ -639,22 +640,17 @@ describe('a string schema with the email format carries no pattern', () => {
     expect(conjoined.allOf[1]?.pattern).toBeUndefined();
   });
 
-  it('keeps the extra checks a caller adds beside the email', () => {
-    // An added `.regex()` is conjoined under `allOf` by zod, and the outer
-    // object then carries no email format — so every pattern stays, on the
-    // members and nowhere else.
-    const result = new ZodToOpenApi().transform(z4.email().regex(/^x$/)) as {
-      type?: string;
-      format?: string;
-      pattern?: string;
-      allOf?: { pattern?: string }[];
-    };
-    expect(result.type).toBe('string');
-    expect(result.format).toBeUndefined();
-    expect(result.pattern).toBeUndefined();
-    expect(result.allOf?.length).toBe(2);
-    for (const member of result.allOf ?? []) {
-      expect(typeof member.pattern).toBe('string');
-    }
+  it('keeps the checks a caller adds beside the email', () => {
+    const result = new ZodToOpenApi().transform(z4.email().regex(/@example\.com$/));
+    expect(result).toEqual({
+      type: 'string',
+      allOf: [{ format: 'email' }, { pattern: '@example\\.com$' }],
+    });
+  });
+
+  it('keeps an email pattern the application wrote', () => {
+    const schema = { type: 'string', format: 'email', pattern: '@example\\.com$' };
+    expect(new ZodToOpenApi().transform(z4.email({ pattern: /@example\.com$/ }))).toEqual(schema);
+    expect(new ZodToOpenApi().transform(withJsonSchema({ ...schema }))).toEqual(schema);
   });
 });
