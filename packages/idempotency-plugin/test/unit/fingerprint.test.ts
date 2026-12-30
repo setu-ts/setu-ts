@@ -12,6 +12,7 @@ import {
   payloadFingerprint,
   queryOf,
   requestFingerprint,
+  withoutFormField,
 } from '../../src/core/fingerprint.ts';
 import { lengthPrefixed, sha256Hex } from '../../src/core/hash.ts';
 
@@ -454,5 +455,85 @@ describe('payloadFingerprint (M109a §3.7)', () => {
     expect(await payloadFingerprint(crypto.subtle, ctx, () => 'p')).toBe(
       await payloadFingerprint(crypto.subtle, ctx, () => 'p'),
     );
+  });
+});
+
+describe('withoutFormField', () => {
+  /** The plain definition: each pair is parsed on its own, as `URLSearchParams` reads it. */
+  function expected(bytes: Uint8Array, name: string): number[] {
+    const pairs: number[][] = [[]];
+    for (const byte of bytes) {
+      if (byte === 0x26) pairs.push([]);
+      else pairs.at(-1)!.push(byte);
+    }
+    const kept = pairs.filter((pair, index) => {
+      const text = new TextDecoder('utf-8', { ignoreBOM: index > 0 }).decode(Uint8Array.from(pair));
+      return !new URLSearchParams(index === 0 ? text : `&${text}`).has(name);
+    });
+    return kept.flatMap((pair, index) => (index === 0 ? pair : [0x26, ...pair]));
+  }
+
+  const utf8 = (text: string): number[] => [...new TextEncoder().encode(text)];
+  const PARTS: readonly number[][] = [
+    ...['&', '&', '=', '=', '?', '+', '%', '%5', '%5f', '%74', '_t', 't', 'é', '%C3', '%A9'].map(
+      utf8,
+    ),
+    ...['%C3%A9', '%EF%BB%BF', '%26', '%3D', '\ufffd', ' ', '%00'].map(utf8),
+    [0xef, 0xbb, 0xbf],
+    [0xc3],
+    [0xa9],
+    [0xff],
+    [0xf0, 0x9f],
+    [0],
+  ];
+
+  it.each([
+    '_t',
+    't',
+    '',
+    'é',
+    '\ufffd',
+    '\ufeff_t',
+    '?t',
+    '?',
+    ' ',
+    '=',
+    '&',
+    '%',
+    '\0',
+    '_t\ud800',
+  ])('removes the pairs URLSearchParams names %j, on generated bodies', (name) => {
+    let seed = 11;
+    const next = (limit: number): number => {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      return (seed >> 8) % limit;
+    };
+    for (let run = 0; run < 4000; run++) {
+      const bytes = Uint8Array.from(
+        Array.from({ length: 1 + next(9) }, () => PARTS[next(PARTS.length)]!).flat(),
+      );
+      const result = withoutFormField(bytes, name);
+      expect([...result], `body ${bytes.join(' ')}`).toEqual(expected(bytes, name));
+    }
+  });
+
+  it.each([
+    ['_t=1&a=2', 'a=2'],
+    ['a=2&_t=1', 'a=2'],
+    ['a=1&%5Ft=x&b=2', 'a=1&b=2'],
+    ['?_t=1&a=2', 'a=2'],
+    ['a=1&?_t=1', 'a=1&?_t=1'],
+    ['\ufeff_t=1&a=2', 'a=2'],
+    ['_t&a&_t', 'a'],
+    ['&&_t=1&&a=_t', '&&&a=_t'],
+    ['_t=1', ''],
+  ])('turns %j into %j', (body, rest) => {
+    const result = withoutFormField(new TextEncoder().encode(body), '_t');
+    expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(result)).toBe(rest);
+  });
+
+  it('returns the same bytes when no pair has the name', () => {
+    const bytes = new TextEncoder().encode('a=1&&b=_t');
+    expect(withoutFormField(bytes, '_t')).toBe(bytes);
   });
 });

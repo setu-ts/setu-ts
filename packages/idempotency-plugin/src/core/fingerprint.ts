@@ -223,53 +223,73 @@ async function multipartFingerprint(
   ]);
 }
 
-/** Splits raw form bytes at a one-byte separator. */
-function splitBytes(bytes: Uint8Array, separator: number): Uint8Array[] {
-  const segments: Uint8Array[] = [];
-  let start = 0;
-  for (let i = 0; i < bytes.length; i++) {
-    if (bytes[i] === separator) {
-      segments.push(bytes.subarray(start, i));
-      start = i + 1;
-    }
-  }
-  segments.push(bytes.subarray(start));
-  return segments;
+const AMPERSAND = 0x26;
+const EQUALS = 0x3d;
+
+/** The index of the `&` that ends the pair starting at `start`, or the length. */
+function endOfPair(bytes: Uint8Array, start: number): number {
+  const index = bytes.indexOf(AMPERSAND, start);
+  return index === -1 ? bytes.length : index;
 }
 
-/** Joins raw byte segments with a one-byte separator. */
-function joinBytes(segments: readonly Uint8Array[], separator: number): Uint8Array {
-  let length = Math.max(0, segments.length - 1);
-  for (const segment of segments) length += segment.byteLength;
-  const joined = new Uint8Array(length);
-  let offset = 0;
-  for (const [index, segment] of segments.entries()) {
-    if (index > 0) {
-      joined[offset] = separator;
-      offset += 1;
+/**
+ * Copies form bytes without the values: `&a=1&b` becomes `&a=&b=`. A name sent
+ * without `=` gets one, which means the same and is much faster to parse in
+ * large numbers on Node.
+ */
+function namesOnly(bytes: Uint8Array): Uint8Array {
+  const names = new Uint8Array(bytes.length * 2);
+  let length = 0;
+  for (let start = 0; start < bytes.length;) {
+    const end = endOfPair(bytes, start);
+    for (let index = start; index < end && bytes[index] !== EQUALS; index++) {
+      names[length++] = bytes[index]!;
     }
-    joined.set(segment, offset);
-    offset += segment.byteLength;
+    if (end > start) names[length++] = EQUALS;
+    if (end < bytes.length) names[length++] = AMPERSAND;
+    start = end + 1;
   }
-  return joined;
+  return names.subarray(0, length);
 }
 
-/** Removes every urlencoded pair whose decoded name is `fieldName`. */
-function withoutFormField(bytes: Uint8Array, fieldName: string): Uint8Array {
-  const segments = splitBytes(bytes, 0x26);
-  const kept: Uint8Array[] = [];
-  let dropped = false;
-  for (const [index, segment] of segments.entries()) {
-    // Only the start of the body may lose a byte order mark or a leading '?'.
-    const pair = index === 0 ? decoder.decode(segment) : `&${pairDecoder.decode(segment)}`;
-    if (new URLSearchParams(pair).has(fieldName)) {
-      dropped = true;
-      continue;
+/**
+ * Removes every urlencoded pair whose decoded name is `fieldName`, and returns
+ * the body itself when there is none. Names are decoded once for the whole
+ * body, so many small pairs stay cheap.
+ *
+ * @param bytes - The raw form body
+ * @param fieldName - The decoded field name
+ * @returns The remaining pairs, as they were sent
+ * @internal
+ */
+export function withoutFormField(bytes: Uint8Array, fieldName: string): Uint8Array {
+  const name = fieldName.toWellFormed();
+  const firstEnd = endOfPair(bytes, 0);
+  // Only the start of the body may lose a byte order mark or a leading '?'.
+  const firstPair = bytes.subarray(0, firstEnd);
+  const equals = firstPair.indexOf(EQUALS);
+  const first = decoder.decode(equals === -1 ? firstPair : firstPair.subarray(0, equals + 1));
+  const dropFirst = new URLSearchParams(first).has(name);
+  // The rest starts with '&', or is empty.
+  const rest = new URLSearchParams(pairDecoder.decode(namesOnly(bytes.subarray(firstEnd))));
+  if (!dropFirst && !rest.has(name)) return bytes;
+
+  // Every pair after the first that is not empty has one entry in `rest`.
+  const names = rest.keys();
+  const kept = new Uint8Array(bytes.length);
+  let length = 0;
+  let separate = false;
+  for (let start = 0; start <= bytes.length;) {
+    const end = endOfPair(bytes, start);
+    const drop = start === 0 ? dropFirst : end > start && names.next().value === name;
+    if (!drop) {
+      if (separate) kept[length++] = AMPERSAND;
+      for (let index = start; index < end; index++) kept[length++] = bytes[index]!;
+      separate = true;
     }
-    kept.push(segment);
+    start = end + 1;
   }
-  if (!dropped) return bytes;
-  return joinBytes(kept, 0x26);
+  return kept.subarray(0, length);
 }
 
 /**
