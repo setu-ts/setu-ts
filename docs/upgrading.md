@@ -52,7 +52,7 @@ Call `request` again in the application instead. Failed statuses and connections
 - For a token that expires, pass a function: `headers` for SSE, `url` for WebSocket. It runs before
   every connection.
 
-### Regenerate your client
+### Regenerate a client made with `setu client`
 
 **Who:** Apps with a client from `setu client` or `generateOpenApiClient`.
 
@@ -61,7 +61,7 @@ Call `request` again in the application instead. Failed statuses and connections
 - Pass path arguments that are not empty, `.` or `..`; the method throws a `TypeError` for them.
 - For an `OpenApiCodegenError`, change the parameter it names. The SDK README lists what is refused.
 
-### Compare your OpenAPI document
+### Compare the document of `OpenApiPlugin`
 
 **Who:** Apps whose OpenAPI document is stored, compared or used to generate code.
 
