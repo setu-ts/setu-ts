@@ -219,10 +219,11 @@ export class RequestBoundRooms {
   }
 
   /**
-   * Closes a room's members, each through its own link. The frame takes the
-   * same way as a broadcast made at the same place, so the members get that
-   * broadcast first. The hub does not send a link's frame back to it, so the
-   * connection that is being dispatched is closed here.
+   * Closes a room's members, each through its own link. Until a handler first
+   * awaits, the frame follows its broadcasts over the same link, in order. A
+   * call after that, or outside a handler, goes through the hub, which gives
+   * no order between two calls. The connection that is being dispatched is
+   * closed here: neither way is sure to reach it.
    *
    * @param room - The room
    * @param code - WebSocket close code
@@ -239,10 +240,10 @@ export class RequestBoundRooms {
     const current = this.#current;
     if (current !== undefined && this.#links.get(current)?.publish(frame) === true) {
       this.#outage.recovered();
-      if (room.has(current)) closeRoomMember(current, code, reason);
-      return;
+    } else {
+      this.#publishViaHub(frame);
     }
-    this.#publishViaHub(frame);
+    if (current !== undefined && room.has(current)) closeRoomMember(current, code, reason);
   }
 
   #publishViaHub(frame: RealtimeFrame): void {

@@ -956,7 +956,7 @@ export class WebSocketService implements IWebSocketService {
         logHandlerFailure(this.#logger, { ...source, error: err, connection: target });
         return;
       }
-      const error = err instanceof Error ? err : new Error(String(err));
+      const error = toError(err);
       observeCallback(
         () => handlers.onError?.(target, error),
         (failure: unknown) =>
@@ -1027,7 +1027,7 @@ export class WebSocketService implements IWebSocketService {
      * A frame with no `id` is fire-and-forget: its value is discarded and its
      * throw goes through `report`, as a fallback handler's does.
      * A frame with an `id` is answered either way — with the masked error
-     * reply, never with the thrown value's own text.
+     * reply. Only a 4xx carries its own message and details.
      */
     const dispatchEvent = (
       target: WebSocketConnection,
@@ -1252,7 +1252,8 @@ export class WebSocketService implements IWebSocketService {
       if (waiting === undefined) return;
       try {
         for (const { data, bytes } of waiting) {
-          if (closeRequested) break;
+          // `closeAll` no longer knows a connection whose client already left.
+          if (closeRequested || pendingGeneration !== this.#pendingGeneration) break;
           waitingBytes -= bytes;
           dispatchMessage(target, data);
         }
@@ -1463,4 +1464,14 @@ export function buildContext(
     ...(protocol === undefined ? {} : { protocol }),
     ...(principal === undefined ? {} : { user: principal }),
   };
+}
+
+/** The thrown value as an `Error`. A value that cannot become text is described. */
+function toError(thrown: unknown): Error {
+  if (thrown instanceof Error) return thrown;
+  try {
+    return new Error(String(thrown));
+  } catch {
+    return new Error(describeError(thrown));
+  }
 }

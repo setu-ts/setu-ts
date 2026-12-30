@@ -520,6 +520,29 @@ describe('WebSocketService', () => {
     expect(errors.map((e) => e.message)).toEqual(['async failure']);
   });
 
+  it('gives onError an Error for a thrown value that cannot become text', async () => {
+    const { service } = build();
+    const errors: Error[] = [];
+    service.route('/ws', {
+      events: {
+        join: () => {
+          throw Object.create(null);
+        },
+      },
+      onError: (_conn, error) => {
+        errors.push(error);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage(JSON.stringify({ event: 'join', id: '1' }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(Error);
+  });
+
   it('forwards a transport error to onError', async () => {
     const { service } = build();
     const errors: Error[] = [];
@@ -1015,6 +1038,21 @@ describe('opening a connection', () => {
     opened.resolve();
     await opened.promise;
     expect(calls).toEqual(['closed', 'order']);
+  });
+
+  it('handles nothing that waited once the service has shut down', async () => {
+    const { service } = build();
+    const opened = Promise.withResolvers<void>();
+    const onMessage = vi.fn();
+    service.route('/ws', { onOpen: () => opened.promise, onMessage });
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('order');
+    sink.onClose({ code: 1000, reason: '' });
+    service.closeAll();
+    opened.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onMessage).not.toHaveBeenCalled();
   });
 
   it('handles nothing when onOpen closes a connection the client already closed', async () => {

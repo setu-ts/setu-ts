@@ -261,6 +261,37 @@ describe('request-bound rooms on Workers', () => {
     expect(h.world.violations).toEqual([]);
   });
 
+  it('closes the calling connection too when its link refuses the frame', () => {
+    const world = new RequestWorld();
+    const hub = new FakeHub(world);
+    const posted: RealtimeFrame[] = [];
+    const rooms = new RequestBoundRooms({
+      ...hub.backplane('o'),
+      openConnectionLink: () => ({ publish: () => false, close: () => {} }),
+      publishViaHub: (frame: RealtimeFrame) => {
+        posted.push(frame);
+        return Promise.resolve();
+      },
+    });
+    const closes: unknown[] = [];
+    const sender = {
+      id: 'sender',
+      isOpen: true,
+      send: () => {},
+      close: (code?: number, reason?: string) => closes.push({ code, reason }),
+    } as unknown as IWebSocketConnection;
+    rooms.open(sender, () => true);
+    const room = new Room('lobby');
+    room.add(sender);
+
+    rooms.dispatching(sender, () => {
+      rooms.closeRoom(room, 4001, 'finished');
+    });
+
+    expect(closes).toEqual([{ code: 4001, reason: 'finished' }]);
+    expect(posted.map((frame) => frame.kind)).toEqual(['ws-room-close']);
+  });
+
   it.each(['hub', 'current link', 'except link'])(
     'reports recovery when the next publish uses the %s',
     async (transport) => {
