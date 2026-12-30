@@ -19,18 +19,22 @@ decorated class.
 
 - Remove a guard, interceptor or middleware from the subclass when the base class has the same one;
   it would run twice.
-- Give an overriding method its own `@RouteName` when both classes are listed.
-- Move HTTP guards off a base class that ingress-only classes extend; the start is refused.
+- When both classes are listed, override each inherited `@RouteName` method and give it its own
+  name.
+- Move HTTP guards off a base class that ingress-only classes extend, unless the base is a listed
+  controller with routes; the start is refused.
+- Put `@Inject()` on a subclass whose own constructor takes no arguments when the base class has an
+  `@Inject` list.
 - Keep `@Controller` on every class that `autoDiscover` should find.
 
 ### Correct the classes listed in `DecoratorPlugin`
 
 **Who:** Apps whose start is now refused.
 
-- **Two classes with one token:** give one its own `@Injectable({ token })`. The default token is
-  the class name.
-- **A class with `scope: 'scoped'`:** register `DiPlugin` before `DecoratorPlugin`, or remove the
-  scope. Without a container, one object served every request.
+- **Two classes with one token** (without `DiPlugin`, only when one is a service): give one its own
+  `@Injectable({ token })`. The default token is the class name.
+- **A service or policy with `scope: 'scoped'`:** register `DiPlugin` before `DecoratorPlugin`, or
+  remove the scope.
 - **An `@Inject` list shorter than the constructor:** name a token for each required argument, or
   give the argument a default value.
 
@@ -52,7 +56,8 @@ For a stream, return `ctx.response.stream(body)`.
 
 ### Handle a missing `ctx.query` value
 
-**Who:** Code that reads `ctx.query`, and controllers that use `Query('name')` or `Header('name')`.
+**Who:** Code that reads `ctx.query`, and controllers that use `Query('name')`, `Header('name')` or
+`Cookie('name')`.
 
 ```typescript
 // Before

@@ -12,8 +12,8 @@ All notable changes to this project are documented here. The format follows
   decorators of its base classes; an overriding method keeps those of the method it overrides
   ([upgrade step](docs/upgrading.md#check-decoratorplugin-classes-that-extend-a-decorated-class)).
 - **BREAKING — decorator-plugin** (PR pending) — The start is refused for two listed classes with
-  one token, a `scoped` class without `DiPlugin`, and an `@Inject` that names fewer tokens than the
-  constructor requires
+  one token, a `scoped` service or policy without `DiPlugin`, and an `@Inject` that names fewer
+  tokens than the constructor requires
   ([upgrade step](docs/upgrading.md#correct-the-classes-listed-in-decoratorplugin)).
 - **BREAKING — decorator-plugin** (PR pending) — A method that returns a web `Response`, bytes, a
   `Blob` or a `ReadableStream` answers 500 instead of sending it as JSON; use `ctx.response`

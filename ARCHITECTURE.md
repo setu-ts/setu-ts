@@ -283,7 +283,7 @@ Three rules follow:
 Decorators are provided by the `DecoratorPlugin`. When registered, it reads metadata stored by
 decorators and registers routes, services, and middleware with the kernel. When not registered, the
 metadata decorators are inert — they store metadata that is never read — while `@Transactional`,
-`@Cacheable` and `@CacheEvict` reject every call with `DecoratedMethodUnboundError`.
+`@Cacheable`, `@CacheEvict` and `@Retryable` reject every call with `DecoratedMethodUnboundError`.
 
 ### Optional Dependency Injection
 
@@ -695,8 +695,8 @@ Plugins register lifecycle hooks via `ctx.lifecycle`:
 | `onResponse`  | registration   | Every response                        | Per-response cleanup               |
 | `onError`     | registration   | Unhandled error                       | Error logging, alerting            |
 | `onStopping`  | reverse (LIFO) | `stop()` begins, **still serving**    | Deregister from a service registry |
-| `onShutdown`  | reverse (LIFO) | Application shutting down             | Close connections, flush buffers   |
-| `onClose`     | reverse (LIFO) | After shutdown or an incomplete start | Final cleanup                      |
+| `onShutdown`  | reverse (LIFO) | Application shutting down             | Finish work, flush buffers         |
+| `onClose`     | reverse (LIFO) | After shutdown or an incomplete start | Close connections                  |
 
 `onStopping` is the only hook that runs while the application is still answering requests normally:
 it fires at the very start of `stop()`, **before** the application begins refusing new requests with
@@ -2025,7 +2025,7 @@ interface RequestContext {
   services: ServiceRegistry;
   state: Map<string, unknown>;
   params: Record<string, string>;
-  query: Record<string, string>;
+  query: Record<string, string | undefined>;
   id: string;
   startTime: number;
 }

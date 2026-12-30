@@ -29,15 +29,17 @@ The `DecoratorPlugin` reads the metadata and translates it into framework capabi
 List a subclass to use its base decorators. Base guards run before subclass guards, and a refusal
 stops the chain. Middleware, interceptors, filters and ingress behaviors also run base first.
 
-The nearest controller path, version, role and permission declarations win field by field. Tags are
-combined without duplicates. On a method, a new HTTP verb declaration replaces the inherited
-bindings. An undecorated override keeps the route and runs the subclass method. A new primary
-ingress declaration replaces the inherited primary bindings for that method. Schema fields, OpenAPI
-fields and response headers can be overridden individually.
+The nearest controller path, version, role and permission declarations win field by field. Roles and
+permissions on a method, inherited or not, win over those on a class. Tags are combined without
+duplicates. On a method, a new HTTP verb declaration replaces the inherited bindings. An undecorated
+override keeps the route and runs the subclass method. A new primary ingress declaration replaces
+the inherited primary bindings for that method. Schema fields, OpenAPI fields and response headers
+can be overridden individually.
 
 Service scope and policy abilities are inherited. A subclass with no constructor parameters can
-inherit its base's injection list and optional indices. Service tokens and `@Module` declarations
-stay with the declaring class. Discovery requires `@Controller` on the class itself.
+inherit its base's injection list and optional indices. A subclass whose own constructor takes no
+arguments declares `@Inject()` to leave out the inherited list. Service tokens and `@Module`
+declarations stay with the declaring class. Discovery requires `@Controller` on the class itself.
 
 ## Setup
 
@@ -968,7 +970,8 @@ export class ItemController {
 ### Method/Class Decorator
 
 `createDecorator(name, metadata)` stores class/method metadata replayed at registration time against
-handlers registered under `CAPABILITIES.DECORATOR_HANDLER`.
+handlers registered under `CAPABILITIES.DECORATOR_HANDLER`. A handler is called for the class that
+declares the decorator, not again for a subclass.
 
 ```typescript
 import { Controller, createDecorator, Get } from '@setu-ts/decorator-plugin';

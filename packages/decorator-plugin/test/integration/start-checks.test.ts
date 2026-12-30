@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AuthPlugin } from '@setu-ts/auth-plugin';
 import { EventsPlugin } from '@setu-ts/events-plugin';
 import { CAPABILITIES, createToken } from '@setu-ts/common';
-import type { IPlugin, IRequestContext } from '@setu-ts/common';
+import type { IContainer, IPlugin, IRequestContext } from '@setu-ts/common';
 import { Buffer } from 'node:buffer';
 import { DiPlugin } from '@setu-ts/di-plugin';
 import { createApplication } from '@setu-ts/kernel';
@@ -213,6 +213,44 @@ describe('decorated class registration', () => {
         } finally {
           await app.stop();
         }
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'checks an inherited @Inject list against the constructor it belongs to (DI: %s)',
+    async (di) => {
+      @Inject('first')
+      class Base {
+        constructor(
+          readonly first: unknown,
+          readonly second: unknown,
+        ) {}
+      }
+      @Injectable({ token: 'short' })
+      class Short extends Base {}
+      @Injectable({ token: 'own' })
+      @Inject()
+      class Own extends Base {
+        constructor() {
+          super(1, 2);
+        }
+      }
+      const refused = appWith({ services: [Short] }, ...(di ? [DiPlugin()] : []));
+      try {
+        await expect(refused.start()).rejects.toThrow(/Short has 2 required.*names 1/);
+      } finally {
+        await refused.stop();
+      }
+      const app = appWith({ services: [Own] }, ...(di ? [DiPlugin()] : []));
+      try {
+        await app.start();
+        const own = di
+          ? app.services.get<IContainer>(CAPABILITIES.DI_CONTAINER).resolve('own')
+          : app.services.get('own');
+        expect(own).toMatchObject({ first: 1, second: 2 });
+      } finally {
+        await app.stop();
       }
     },
   );

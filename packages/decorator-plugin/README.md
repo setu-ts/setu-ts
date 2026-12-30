@@ -752,7 +752,8 @@ class ReportService {
 
 List a subclass to register its effective decorators. Class and method pipeline entries run base
 first. Class tags are combined without duplicates. The nearest declaration of each path, version,
-role or permission field wins.
+role or permission field wins; roles and permissions on a method, inherited or not, win over those
+on a class.
 
 An undecorated override keeps the base route and runs the override. Declare an HTTP verb to replace
 that method's bindings, or declare a primary ingress decorator to replace its ingress bindings.
@@ -760,7 +761,9 @@ Ingress behaviors and gateway handshake guards run base first. Data decorators w
 declares them, and an override can call a wrapped base method through `super`.
 
 A subclass with no constructor parameters can inherit the nearest `@Inject` list with its optional
-indices. Service tokens and `@Module` declarations belong to the declaring class. Auto-discovery
+indices. When its own constructor takes no arguments, declare `@Inject()` to leave out the inherited
+list. A `createDecorator` handler is called for the class that declares the decorator, not again for
+a subclass. Service tokens and `@Module` declarations belong to the declaring class. Auto-discovery
 finds classes with their own `@Controller`.
 
 ## What it exports
@@ -820,7 +823,7 @@ OpenAPI metadata.
 | `ingress`         | `Constructor[]` | `[]`    | Classes carrying non-HTTP ingress decorators (`@Processor`, `@Cron`, `@OnEvent`, …); registered during `onInit`. Independent of `controllers` — see Non-HTTP ingress.                              |
 | `services`        | `Constructor[]` | `[]`    | Service classes to register explicitly.                                                                                                                                                            |
 | `modules`         | `Constructor[]` | `[]`    | Root `@Module` classes to flatten depth-first; imported module providers register before controllers.                                                                                              |
-| `autoDiscover`    | `boolean`       | `false` | Scan `controllersPath` for decorated classes.                                                                                                                                                      |
+| `autoDiscover`    | `boolean`       | `false` | Scan `controllersPath` for decorated classes; a controller needs its own `@Controller`.                                                                                                            |
 | `controllersPath` | `string`        | —       | Glob path used when `autoDiscover` is `true`.                                                                                                                                                      |
 | `enforceSchemas`  | `boolean`       | `true`  | Append the validation capability's middleware for each present `@ValidateXxx` target. `false` keeps schemas description-only (OpenAPI) and silences the missing-provider warning.                  |
 | `enforceRoles`    | `boolean`       | `true`  | Append enforcing authorization middleware for each route carrying `@Roles`/`@Permissions`. `false` keeps the metadata description-only and silences the missing-provider warning.                  |

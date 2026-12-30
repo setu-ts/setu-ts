@@ -610,7 +610,7 @@ function gatewayRefusalCause(
  * guard the HTTP routes only and never the WebSocket handshake; the remedy is
  * the refused decorator's own, and an unlisted class with route metadata also
  * hears the listing remedy, since its method-level declarations would guard
- * routes that never register), `unlisted` (the declaring class is not
+ * routes that never register), `unlisted` (neither the declaring class nor the ingress class is
  * registered as a controller, so its routes — and with them the declaration —
  * never register; a class that carries route metadata hears the listing
  * remedy, which names the declaring class for an inherited declaration), or

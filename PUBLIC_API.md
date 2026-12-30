@@ -356,12 +356,12 @@ unhandled rejection logs one `fatal` line, `Process failed` (`{ origin, error }`
 ends as it would have.
 
 `stop()` called before `start()` finishes cancels the start: `ctx.signal` aborts, every awaited
-startup step is abandoned, `start()` rejects with `StartCancelledError`, the close hooks run (not
-`onStopping` or `onShutdown`), a close hook registered after that runs at once, and no later startup
-step runs: a `listen()` already pending when `stop()` is called may still bind, and the kernel
-closes that handle as soon as it resolves. `stop()` resolves; the kernel logs `Startup cancelled` at
-`warn`. Once startup has passed its last step, a `stop()` that lands before `start()` resolves waits
-for it and stops normally.
+startup step is abandoned, `start()` rejects with `StartCancelledError`, the stopping, shutdown and
+close hooks registered so far run, each newest first, a close hook registered once the close phase
+has begun runs at once, and no later startup step runs: a `listen()` already pending when `stop()`
+is called may still bind, and the kernel closes that handle as soon as it resolves. `stop()`
+resolves; the kernel logs `Startup cancelled` at `warn`. Once startup has passed its last step, a
+`stop()` that lands before `start()` resolves waits for it and stops normally.
 
 <!-- version:history -->
 
@@ -16520,7 +16520,7 @@ export function DatabasePlugin(options: DatabasePluginOptions): IPlugin {
       });
 
       // Lifecycle
-      ctx.lifecycle.onShutdown(async () => {
+      ctx.lifecycle.onClose(async () => {
         logger.info('Closing database connection');
         await db.close();
       });
@@ -19549,7 +19549,7 @@ method body runs. Implemented in 0.1.0-alpha.1; this section is the authoritativ
 | `UseIngressBehaviors`/`UsePipelineBehaviors`                 | function | Method decorators — scope `IIngressBehavior` (or a `RegistryFactory` producing one, e.g. `idempotentIngress(...)`, resolved once at registration against the service registry; a throwing factory refuses `start()` naming the class and method, and so does a factory whose result has no `handle` method, with a `TypeError`; an object without a `handle` method is refused when the decorator is called) to one supported non-HTTP ingress handler (queue, scheduler, `@Subscribe`/`@SubscribeBatch`, gateway); `@UseIngressBehaviors` on a `@Respond` or `@Subscription` method refuses `start()`, and `@UsePipelineBehaviors` on anything but a command/query handler is refused at startup                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `Params`                                                     | function | Method decorator binding handler arguments to sources, positionally; type-checked against the handler's signature: name one source per parameter, and each parameter must accept every value of its source                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `Service`                                                    | function | Parameter source for `@Params(...)`: `Service<T>(token)` resolves `token` from the request's DI scope (`container.forRequest(ctx)`) on every call, so a singleton controller reaches `scoped` services per request. `token` is any `ContainerToken<T>`. Without a registered DI container it is reported at startup as unresolvable. A controller constructor that reaches a `scoped` service fails the boot, and its error names this source                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `Injectable`                                                 | function | Class decorator — marks a class for DI registration. The default token is the class name; two listed classes with one token are refused at start, and so is `scope: 'scoped'` without `DiPlugin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `Injectable`                                                 | function | Class decorator — marks a class for DI registration. The default token is the class name; two listed classes with one token are refused at start (without `DiPlugin`, when one of them is a service), and so is a `scoped` service or policy without `DiPlugin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `Inject`                                                     | function | Class decorator declaring constructor injection tokens, one per argument in argument order: a string or a token from `createToken()`, which needs `DiPlugin`. A list shorter than the required arguments is refused at start                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `Optional`                                                   | function | Wraps a token inside `@Inject(...)`; that argument receives `undefined` when the token has no provider                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `Roles`/`Permissions`                                        | function | Class/method decorator — authorization requirements. ENFORCED when `enforceRoles` is not `false`: each decorated route gets middleware resolving `CAPABILITIES.AUTHORIZATION` per request, answering `401` without a principal and `403` on a failed check with the same bodies the equivalent `@UseGuards(requireRole(...))` spelling produces. With no authorization provider the route is never served: it answers `401` to an anonymous caller and `501` to an authenticated one, and `DecoratorPlugin` warns once per route. Method-level declarations override class-level; a route carrying both `@Roles` and `@Permissions` requires (any role) AND (any permission)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -19629,19 +19629,19 @@ Contract notes:
   singleton at class-definition time regardless of whether the plugin is registered. Only
   `DecoratorPlugin.register()` reads the store and calls the kernel APIs; without it, no
   routes/services/middleware are registered.
-- **The data decorators bind per instance (since 0.14.0)**: `@Transactional`, `@Cacheable` and
-  `@CacheEvict` replace the decorated method and work only on an instance `DecoratorPlugin` built or
-  bound — classes listed in `services`, `controllers`, `ingress` or `policies`, a `@Module`
-  factory's product, or an instance the application registered under a listed class's token. For
-  singleton overrides, binding uses the instance's runtime class, including a decorated subclass.
-  For a listed class without intercepted methods, a decorated subclass resolved directly through a
-  request-scoped or transient override token is unbound. Resolve through the class token to get a
-  bound instance. For a request-scoped override, resolve within the request scope and declare the
-  listed class with `@Injectable({ scope: 'scoped' })`. DI rejects a singleton class alias that
-  depends on a scoped provider as a captive dependency. On an unbound instance, including an
-  override of a `@Module` factory token supplied outside the plugin, the call rejects with
-  `DecoratedMethodUnboundError` before the method body runs. For a factory override, list the
-  decorated class itself or resolve through its class token.
+- **The data decorators bind per instance (since 0.14.0)**: `@Transactional`, `@Cacheable`,
+  `@CacheEvict` and `@Retryable` replace the decorated method and work only on an instance
+  `DecoratorPlugin` built or bound — classes listed in `services`, `controllers`, `ingress` or
+  `policies`, a `@Module` factory's product, or an instance the application registered under a
+  listed class's token. For singleton overrides, binding uses the instance's runtime class,
+  including a decorated subclass. For a listed class without intercepted methods, a decorated
+  subclass resolved directly through a request-scoped or transient override token is unbound.
+  Resolve through the class token to get a bound instance. For a request-scoped override, resolve
+  within the request scope and declare the listed class with `@Injectable({ scope: 'scoped' })`. DI
+  rejects a singleton class alias that depends on a scoped provider as a captive dependency. On an
+  unbound instance, including an override of a `@Module` factory token supplied outside the plugin,
+  the call rejects with `DecoratedMethodUnboundError` before the method body runs. For a factory
+  override, list the decorated class itself or resolve through its class token.
 - **Late binding**: For classes in `services` or `controllers` without intercepted methods, the
   plugin retries a pre-registered provider during bootstrap if it failed to resolve during register.
   A controller that still cannot resolve fails startup. A service stays unbound. Policies must
@@ -19677,11 +19677,10 @@ Contract notes:
   `grpcClientProvider()` from `@setu-ts/grpc-plugin` returns one. Entries register before the
   classes, so a class can `@Inject` one. With a DI container an entry is a container provider under
   `provide` (the boot-time graph check covers it, and a provider already registered under the token
-  keeps its place); `@Inject` names string tokens, so a class injects an entry provided under one,
-  while a `createToken` token suits `container.resolve`. Without a container the factory runs once
-  against the service registry and needs string tokens throughout: a typed token, as the entry or a
-  dependency, or a required dependency not registered, throws a `TypeError` naming the provider at
-  `register()`.
+  keeps its place); a class injects an entry by its string or `createToken()` token. Without a
+  container the factory runs once against the service registry and needs string tokens throughout: a
+  typed token, as the entry or a dependency, or a required dependency not registered, throws a
+  `TypeError` naming the provider at `register()`.
 - **Validation schemas are enforced, not just described** (`enforceSchemas`, default `true`): for
   each of `schema.body`/`query`/`params` present on a route, `registerController` resolves
   `CAPABILITIES.VALIDATION` and appends that capability's middleware after guards, authorization
@@ -19695,12 +19694,12 @@ Contract notes:
   carrying both kinds is refused by the one that failed — after guards and BEFORE interceptors,
   ordinary middleware, filters, and validation, so no later stage can short-circuit a declared
   restriction. The middleware resolves `CAPABILITIES.AUTHORIZATION` PER REQUEST, so a provider
-  registered after `register()` is honoured; with none, the route answers
-  `501 Not Implemented / "Authorization is not configured"` and `register()` warns once per affected
-  route naming the controller, handler, restriction and both remedies (register a provider, or
-  `enforceRoles: false`). `enforceRoles: false` keeps the metadata description-only and silences the
-  warning — the pre-0.4.0 behaviour. The appended middleware carries the `SECURITY_METADATA` brand,
-  so `deriveSecurity` documents decorated routes.
+  registered after `register()` is honoured; with none, the route answers `401` to an anonymous
+  caller and `501 Not Implemented / "Authorization is not configured"` to an authenticated one, and
+  `register()` warns once per affected route naming the controller, handler, restriction and both
+  remedies (register a provider, or `enforceRoles: false`). `enforceRoles: false` keeps the metadata
+  description-only and silences the warning — the pre-0.4.0 behaviour. The appended middleware
+  carries the `SECURITY_METADATA` brand, so `deriveSecurity` documents decorated routes.
 - **`@RequirePolicy` is validated at `register()` and always enforced.** Each `@RequirePolicy`
   appends one middleware AFTER `@Roles`/`@Permissions` and BEFORE interceptors, ordinary middleware,
   filters and validation — so a target extractor reading the body sees the UNVALIDATED body.
@@ -19831,9 +19830,9 @@ Contract notes:
   ```
 
   A token cannot be inferred from the parameter's type: TC39 standard decorators carry no parameter
-  type information on any runtime, and no source in this repo reads `design:paramtypes`. A list
-  shorter than the constructor leaves the trailing arguments `undefined` — a positional list cannot
-  have gaps, so the legacy "parameter N has no `@Inject` token" and "declares both `@Inject` forms"
+  type information on any runtime, and no source in this repo reads `design:paramtypes`. A list that
+  names fewer tokens than the required arguments is refused at start. A positional list cannot have
+  gaps, so the legacy "parameter N has no `@Inject` token" and "declares both `@Inject` forms"
   refusals no longer have any reachable input and are gone. Method parameters bind with
   `@Params(...)`.
 

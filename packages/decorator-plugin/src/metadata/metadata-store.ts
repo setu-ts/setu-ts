@@ -644,6 +644,9 @@ function mergeMethodRecords(base: MethodMeta, own: MethodMeta): MethodMeta {
     ...(base.responseHeaders ?? []).filter(({ name }) => !ownHeaders.has(name.toLowerCase())),
     ...(own.responseHeaders ?? []),
   ];
+  const schema = { ...base.schema, ...own.schema };
+  // `forms` belongs to the body schema it was declared with.
+  if (own.schema?.body !== undefined && own.schema.bodyForms === undefined) delete schema.bodyForms;
   // Keep same-class duplicate headers for registration to validate.
   return {
     ...base,
@@ -658,9 +661,7 @@ function mergeMethodRecords(base: MethodMeta, own: MethodMeta): MethodMeta {
     ],
     interceptors: [...base.interceptors, ...own.interceptors],
     filters: [...base.filters, ...own.filters],
-    ...(base.schema !== undefined || own.schema !== undefined
-      ? { schema: { ...base.schema, ...own.schema } }
-      : {}),
+    ...(base.schema !== undefined || own.schema !== undefined ? { schema } : {}),
     ...(base.openapi !== undefined || own.openapi !== undefined
       ? { openapi: { ...base.openapi, ...own.openapi } }
       : {}),

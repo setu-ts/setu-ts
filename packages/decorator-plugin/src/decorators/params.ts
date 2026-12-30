@@ -69,16 +69,14 @@ type RequiredValues<S extends readonly ParamSource<unknown>[]> = {
 };
 
 /**
- * `unknown` when the method takes exactly the declared sources, and otherwise a
- * type no method has, so the decorator does not compile.
+ * `unknown` when the method takes as many arguments as sources are declared,
+ * and otherwise a type no context has, so the decorator does not compile.
  */
-type AcceptsSources<S extends readonly ParamSource<unknown>[], A extends readonly unknown[]> = [
-  Required<A>['length'],
-  S['length'],
-] extends [S['length'], Required<A>['length']]
-  ? ((...args: A) => void) extends (...args: RequiredValues<S>) => void
-    ? unknown
-    : { readonly 'a parameter does not accept the value of its source': never }
+type TakesEverySource<
+  S extends readonly ParamSource<unknown>[],
+  A extends readonly unknown[],
+> = S['length'] extends Required<A>['length']
+  ? unknown
   : { readonly 'name one source for every parameter': never };
 
 /** Builds a source descriptor, omitting absent optional fields. */
@@ -112,14 +110,14 @@ function source<T>(descriptor: Omit<ParameterMetadata, 'index'>): ParamSource<T>
  */
 export function Params<const S extends readonly ParamSource<unknown>[]>(
   ...sources: S
-): <A extends readonly unknown[], R>(
-  value: ((...args: A) => R) & AcceptsSources<S, A>,
-  context: ClassMethodDecoratorContext,
-) => (...args: A) => R {
-  return <A extends readonly unknown[], R>(
-    value: (...args: A) => R,
-    context: ClassMethodDecoratorContext,
-  ): ((...args: A) => R) => {
+): <F extends (...args: RequiredValues<S>) => unknown>(
+  value: F,
+  context: ClassMethodDecoratorContext & TakesEverySource<S, Parameters<F>>,
+) => F {
+  return <F extends (...args: RequiredValues<S>) => unknown>(
+    value: F,
+    context: ClassMethodDecoratorContext & TakesEverySource<S, Parameters<F>>,
+  ): F => {
     const handler = String(context.name);
     sources.forEach((src, index) => {
       defer(requireDecoratorMetadata(context), (store, target) => {

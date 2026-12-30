@@ -139,6 +139,37 @@ describe('request source types', () => {
     expect(typeof Sources).toBe('function');
   });
 
+  it('accepts rest parameters, type parameters and members of any visibility', () => {
+    class Sources<T> {
+      @Params(Param('a'), Param('b'))
+      rest(..._names: string[]): void {}
+
+      @Params(Param('id'), Param('b'))
+      firstAndRest(_id: string, ..._names: string[]): void {}
+
+      @Params(Param('id'))
+      generic<U extends string>(id: U): U {
+        return id;
+      }
+
+      @Params(Body())
+      body(_body: T): void {}
+
+      @Params(Param('id'))
+      protected hidden(_id: string): void {}
+    }
+    expect(typeof Sources).toBe('function');
+  });
+
+  it('refuses a rest parameter that is narrower than a source', () => {
+    class Sources {
+      // @ts-expect-error Query can return undefined.
+      @Params(Param('a'), Query('b'))
+      rest(..._names: string[]): void {}
+    }
+    expect(typeof Sources).toBe('function');
+  });
+
   it('rejects narrower parameters, including required strings for optional sources', () => {
     @Controller('/sources')
     class Sources {

@@ -524,9 +524,9 @@ wrote yourself, needs the handler below.
 
 The default action for `SIGTERM` ends the process immediately: measured in a container,
 `docker stop` returned in 144 ms with exit code 143, meaning `app.stop()` never ran. In that state
-`terminationGracePeriodSeconds` is decorative, in-flight requests are cut, and every
-`onStopping`/`onShutdown` hook — service-discovery deregistration, database and broker disconnects —
-is skipped. A generated project reproduced that exactly until the CLI began emitting the listener.
+`terminationGracePeriodSeconds` is decorative, in-flight requests are cut, and every `onStopping`,
+`onShutdown` and `onClose` hook — service-discovery deregistration, database and broker disconnects
+— is skipped. A generated project reproduced that exactly until the CLI began emitting the listener.
 
 The framework itself still does not install it: a library that grabs process signals has a side
 effect at import time. The handler goes through `IRuntimeServices.onSignal`, which is absent where
@@ -625,8 +625,9 @@ its deadline. An ordinary application 503 has no such guarantee.
    notices — without it, traffic still arrives at a pod that is shutting down.
 3. `SIGTERM` is delivered; your handler calls `app.stop()`.
 4. `stop()` runs `onStopping` hooks **before** closing the socket, so a service deregisters while it
-   can still be reached, then drains, then runs `onShutdown`. The queue, messaging and scheduler
-   plugins first wait for the work they are running. Add up every wait your application can have:
+   can still be reached, then drains, then runs `onShutdown` and `onClose`. The queue, messaging and
+   scheduler plugins first wait for the work they are running. Add up every wait your application
+   can have:
 
    | Wait                     | Option                                | Default   |
    | ------------------------ | ------------------------------------- | --------- |

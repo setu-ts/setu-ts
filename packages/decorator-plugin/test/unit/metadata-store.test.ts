@@ -4,8 +4,11 @@ import type { Constructor, MiddlewareFunction } from '@setu-ts/common';
 import {
   declaresController,
   getOwnMethods,
+  metadataStore,
   MetadataStore,
 } from '../../src/metadata/metadata-store.ts';
+import { Post } from '../../src/decorators/http.ts';
+import { ValidateBody, ValidateQuery } from '../../src/decorators/validation.ts';
 import { CLASS_POSITION_KEY, defer, resolveMetadataSymbol } from '../../src/metadata/pending.ts';
 
 const noop: MiddlewareFunction = () => {};
@@ -197,6 +200,30 @@ describe('MetadataStore', () => {
 });
 
 describe('effective metadata', () => {
+  it('takes the body encodings from the class that declares the body schema', () => {
+    class Base {
+      @Post('/')
+      @ValidateBody('base', { forms: true })
+      save(): void {}
+      @Post('/kept')
+      @ValidateBody('base', { forms: true })
+      kept(): void {}
+    }
+    class Sub extends Base {
+      @ValidateBody('own')
+      override save(): void {}
+      @ValidateQuery('query')
+      override kept(): void {}
+    }
+    const routes = metadataStore.getRoutesFor(Sub);
+    expect(routes.find((route) => route.handler === 'save')?.schema).toEqual({ body: 'own' });
+    expect(routes.find((route) => route.handler === 'kept')?.schema).toEqual({
+      body: 'base',
+      bodyForms: true,
+      query: 'query',
+    });
+  });
+
   it('combines controller entries independently of the closest path declaration', () => {
     const store = new MetadataStore();
     class Base {}

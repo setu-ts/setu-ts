@@ -64,7 +64,7 @@ import {
 import { validateResponseShaping } from '../decorators/response-status.ts';
 import type { ResponseShaping } from '../decorators/response-status.ts';
 
-import { CLASS_POSITION_KEY } from '../metadata/pending.ts';
+import { CLASS_POSITION_KEY, constructorChain } from '../metadata/pending.ts';
 import {
   bindByRuntimeConstructor,
   bindIfDecoratedInstance,
@@ -132,8 +132,8 @@ export interface DecoratorPluginOptions {
    * filters. The middleware resolves `CAPABILITIES.AUTHORIZATION` per
    * request: with a provider registered it answers `401`/`403` exactly like
    * the equivalent `@UseGuards(requireRole(...))` spelling; with none, the
-   * route FAILS CLOSED — it answers `501` and is never served unguarded — and
-   * `register()` warns once per affected route.
+   * route is never served — it answers `401` to an anonymous caller and `501` to an
+   * authenticated one — and `register()` warns once per affected route.
    *
    * When `false`, role/permission metadata stays description-only (no
    * enforcement middleware is appended) and the absent-capability warning is
@@ -393,11 +393,18 @@ function effectiveOptional(
 
 function assertConstructorTokens(target: Constructor, inject: ServiceMetadata['inject']): void {
   const named = inject?.length ?? 0;
-  if (target.length <= named) return;
+  // An inherited list belongs to the constructor of the class that declares it.
+  const required = Math.max(
+    target.length,
+    ...constructorChain(target)
+      .filter((owner) => inject !== undefined && metadataStore.getService(owner)?.inject === inject)
+      .map((owner) => owner.length),
+  );
+  if (required <= named) return;
   const declaration =
     inject === undefined ? 'no `@Inject(...)` declaration' : `@Inject names ${named}`;
   throw new Error(
-    `${className(target)} has ${target.length} required constructor parameter(s) but ${declaration}. Name a token for each required argument.`,
+    `${className(target)} has ${required} required constructor parameter(s) but ${declaration}. Name a token for each required argument.`,
   );
 }
 
@@ -1446,7 +1453,7 @@ function enforcedTargets(route: RouteMetadata): SchemaTarget[] {
 /**
  * Warns that a route carries `@Roles`/`@Permissions` restrictions but no
  * `CAPABILITIES.AUTHORIZATION` provider is registered. The route still fails
- * CLOSED — its middleware answers `501` per request — so this is a signal
+ * CLOSED — its middleware answers `401` or `501` per request — so this is a signal
  * about availability, never a notice that the route is unguarded. One warning
  * per affected route, naming the restriction and both remedies.
  */
@@ -1461,7 +1468,7 @@ function warnUnenforcedRestrictions(
     return;
   }
   ctx.logger.warn(
-    'Route declares @Roles/@Permissions restrictions but no authorization capability is registered; the route fails closed and answers 501',
+    'Route declares @Roles/@Permissions restrictions but no authorization capability is registered; the route answers 401 to an anonymous caller and 501 to an authenticated one',
     {
       controller: className(controller),
       handler: route.handler,
@@ -2207,7 +2214,7 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       // `@Module` factory product, an override's runtime class) are included:
       // they are bound like services, and their decorated methods read the
       // same capabilities. The hook is registered only when there is
-      // something for it to do — a registered class carrying one of the three
+      // something for it to do — a registered class carrying one of the four
       // decorators, a deferred override bind, a class already bound, or a DI
       // container that may bind one later: a lazy factory product, or an
       // override resolved through a class alias (a class bound after the hook
