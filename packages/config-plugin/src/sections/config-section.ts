@@ -148,7 +148,7 @@ export function getConfigSection<T>(config: IConfig, definition: ConfigSection<T
     firstUseSections.set(config, firstUse);
     return value;
   } catch (error) {
-    // eslint-disable-next-line preserve-caught-error -- the caught error may carry values
+    // No cause: the caught error may carry values.
     throw sectionFailure(definition.prefix, error);
   }
 }

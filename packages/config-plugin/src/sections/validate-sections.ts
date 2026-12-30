@@ -41,7 +41,7 @@ export function validateConfigSections(
         config,
         new Map<ConfigSection<unknown>, IConfigSectionCacheEntry<unknown>>(),
       );
-      // eslint-disable-next-line preserve-caught-error -- the caught error may carry values
+      // No cause: the caught error may carry values.
       throw sectionFailure(section.prefix, error);
     }
   }
