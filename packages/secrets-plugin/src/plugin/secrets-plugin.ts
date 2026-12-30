@@ -20,18 +20,22 @@ import {
   resolveProbeTiming,
 } from '@setu-ts/common';
 import type {
+  IAwsSecretsClient,
+  IAzureSecretsClient,
+  CredentialsFileOptions,
+  EnvSecretsOptions,
+  IGcpSecretsClient,
+  IVaultHttp,
   SecretProvider,
   SecretsPluginOptions,
-  SecretsProviderOptions,
   SecretsProviderType,
 } from '../interfaces/index.ts';
-import type { CredentialsFileOptions } from '../interfaces/index.ts';
 import { readCacheTtl, SecretsService } from '../services/secrets-service.ts';
 import type { SecretsServiceOptions } from '../services/secrets-service.ts';
 import { printableSecretName } from '../services/secret-name.ts';
 import { loadSecretsFieldKeyring, validateFieldKeysOption } from '../services/field-keyring.ts';
 import { EnvProvider } from '../providers/env-provider.ts';
-import { AwsKmsProvider } from '../providers/aws-kms.ts';
+import { AwsSecretsManagerProvider } from '../providers/aws-secrets-manager.ts';
 import { GcpSecretManagerProvider } from '../providers/gcp-secret-manager.ts';
 import { AzureKeyVaultProvider } from '../providers/azure-key-vault.ts';
 import { HashiCorpVaultProvider } from '../providers/vault.ts';
@@ -41,19 +45,41 @@ import {
 } from '../providers/credentials-file.ts';
 import {
   checks,
+  PROVIDER_OPTION_KEYS,
   readAwsOptions,
   readAzureOptions,
   readGcpOptions,
   readPrefix,
   readVaultOptions,
+  validateCustomInstance,
 } from '../providers/options.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'secrets-plugin';
 
+/**
+ * Normalized provider options, after `readProviderOptions` has checked the
+ * caller's object once. Each field is read from the caller exactly once,
+ * by ordinary property access.
+ */
 type ProviderOptions = {
-  [Key in keyof SecretsProviderOptions]?: SecretsProviderOptions[Key] | undefined;
+  prefix?: string | undefined;
+  region?: string | undefined;
+  accessKeyId?: string | undefined;
+  secretAccessKey?: string | undefined;
+  endpoint?: string | undefined;
+  requestTimeoutMs?: number | undefined;
+  client?: IAwsSecretsClient | IGcpSecretsClient | IAzureSecretsClient | undefined;
+  projectId?: string | undefined;
+  vaultUrl?: string | undefined;
+  disableChallengeResourceVerification?: boolean | undefined;
+  address?: string | undefined;
+  token?: string | (() => string | Promise<string>) | undefined;
+  mount?: string | undefined;
+  http?: IVaultHttp | undefined;
+  credentialsFile?: CredentialsFileOptions | undefined;
+  instance?: SecretProvider | undefined;
 };
 
 /** Default provider backend. */
@@ -94,14 +120,16 @@ export function createProvider(
         fs: files.fs,
         subtle: files.subtle,
       });
-    case 'aws-kms':
-      return new AwsKmsProvider({
+    case 'custom':
+      return validateCustomInstance(options.instance);
+    case 'aws-secrets-manager':
+      return new AwsSecretsManagerProvider({
         region: options.region,
         accessKeyId: options.accessKeyId,
         secretAccessKey: options.secretAccessKey,
         endpoint: options.endpoint,
         requestTimeoutMs: options.requestTimeoutMs,
-        client: options.client as import('../interfaces/index.ts').IAwsSecretsClient | undefined,
+        client: options.client as IAwsSecretsClient | undefined,
         ...(timing !== undefined && { timing }),
       });
     case 'gcp':
@@ -109,7 +137,7 @@ export function createProvider(
         projectId: options.projectId,
         endpoint: options.endpoint,
         requestTimeoutMs: options.requestTimeoutMs,
-        client: options.client as import('../interfaces/index.ts').IGcpSecretsClient | undefined,
+        client: options.client as IGcpSecretsClient | undefined,
         ...(timing !== undefined && { timing }),
       });
     case 'azure':
@@ -117,7 +145,7 @@ export function createProvider(
         vaultUrl: options.vaultUrl,
         disableChallengeResourceVerification: options.disableChallengeResourceVerification,
         requestTimeoutMs: options.requestTimeoutMs,
-        client: options.client as import('../interfaces/index.ts').IAzureSecretsClient | undefined,
+        client: options.client as IAzureSecretsClient | undefined,
         ...(timing !== undefined && { timing }),
       });
     case 'vault':
@@ -168,29 +196,44 @@ export function createProvider(
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
- * @throws {TypeError} If the env provider's `options.configFallback` is not a boolean, or `options.staleOnOutage` is not a boolean
+ * @throws {TypeError} If `provider` is `'aws-kms'`, if `options.cacheTtl` is
+ *   given, if an unknown or foreign key is given beside `provider`/`options`/
+ *   `fieldKeys` or in `options`, if the env provider's
+ *   `options.configFallback` is not a boolean, if `options.staleOnOutage` is
+ *   not a boolean, or if a `'custom'` instance is missing a required method
  * @since 0.1.0
  */
 export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
   const checked = checks.object('options', options);
+  const providerValue: unknown = checked?.provider;
+  if (providerValue === 'aws-kms') {
+    throw new TypeError("secrets-plugin: provider 'aws-kms' is now 'aws-secrets-manager'.");
+  }
   const providerType =
-    checks.oneOf('provider', checked?.provider, [
+    checks.oneOf('provider', providerValue, [
       'env',
-      'aws-kms',
+      'aws-secrets-manager',
       'gcp',
       'azure',
       'vault',
       'credentials-file',
+      'custom',
     ]) ?? DEFAULT_PROVIDER;
+  refuseUnknownKeys(checked, TOP_LEVEL_KEYS, providerType);
   const given = checks.object('options', checked?.options);
+  refuseUnknownKeys(given, PROVIDER_OPTION_KEYS[providerType], providerType);
   // Read `configFallback` exactly once, with ordinary property access so an
-  // inherited value or a getter is honoured. Other providers ignore it.
-  const envOptions = providerType === 'env' ? given : undefined;
+  // inherited value or a getter is honoured. Other providers refuse it as a
+  // foreign key above, so they never read it.
+  const envOptions = providerType === 'env' ? (given as EnvSecretsOptions | undefined) : undefined;
   const useConfigFallback =
     providerType === 'env' &&
     checks.boolean('options.configFallback', envOptions?.configFallback) !== false;
-  const providerOptions = readProviderOptions(providerType, given ?? {});
-  const cacheTtl = readCacheTtl('cacheTtl', given?.cacheTtl);
+  const providerOptions = readProviderOptions(
+    providerType,
+    (given ?? {}) as unknown as ProviderOptions,
+  );
+  const cacheTtlSeconds = readCacheTtl('cacheTtlSeconds', given?.cacheTtlSeconds);
   const staleOnOutage = checks.boolean('options.staleOnOutage', given?.staleOnOutage);
   const suppliedFieldKeys = checked?.fieldKeys;
   const fieldKeys =
@@ -227,7 +270,7 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
 
       const service = new SecretsService(
         provider,
-        buildServiceOptions(cacheTtl, staleOnOutage, ctx),
+        buildServiceOptions(cacheTtlSeconds, staleOnOutage, ctx),
       );
       ctx.services.register<ISecretManager>(CAPABILITIES.SECRETS, service);
       if (fieldKeys !== undefined) {
@@ -301,32 +344,76 @@ function buildServiceOptions(
   };
 }
 
+/** The keys `SecretsPlugin` takes beside each provider's own `options`. */
+const TOP_LEVEL_KEYS: readonly string[] = ['provider', 'options', 'fieldKeys'];
+
+/**
+ * Refuses a key other than the allowed ones, unless its value is `undefined`.
+ * The message names the key, the provider and the allowed keys, never a value.
+ */
+function refuseUnknownKeys(
+  given: object | undefined,
+  allowed: readonly string[],
+  provider: SecretsProviderType,
+): void {
+  for (const key of Object.keys(given ?? {})) {
+    if (allowed.includes(key)) continue;
+    if ((given as Readonly<Record<string, unknown>>)[key] === undefined) continue;
+    if (key === 'cacheTtl') {
+      throw new TypeError("secrets-plugin: option 'cacheTtl' is now 'cacheTtlSeconds'.");
+    }
+    throw new TypeError(
+      `secrets-plugin: unknown option '${printableOptionKey(key)}' for provider '${provider}'; ` +
+        `allowed options: ${allowed.map((name) => `'${name}'`).join(', ')}.`,
+    );
+  }
+}
+
+/** C0/C1 controls, DEL, and U+2028/U+2029 — the characters a key must not print raw. */
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+
+/** The most characters of a caller-supplied key a message quotes. */
+const MAX_PRINTED_KEY_LENGTH = 100;
+
+/** Escapes control characters in a key and bounds it to 100 characters. */
+function printableOptionKey(key: string): string {
+  return key
+    .slice(0, MAX_PRINTED_KEY_LENGTH)
+    .replace(
+      CONTROL_CHARACTERS,
+      (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
+}
+
 function readProviderOptions(type: SecretsProviderType, options: ProviderOptions): ProviderOptions {
   switch (type) {
     case 'env':
       return { prefix: readPrefix(options.prefix) };
-    case 'aws-kms':
+    case 'custom':
+      return { instance: validateCustomInstance(options.instance) };
+    case 'aws-secrets-manager':
       return readAwsOptions({
         region: options.region,
         accessKeyId: options.accessKeyId,
         secretAccessKey: options.secretAccessKey,
         endpoint: options.endpoint,
         requestTimeoutMs: options.requestTimeoutMs,
-        client: options.client as import('../interfaces/index.ts').IAwsSecretsClient | undefined,
+        client: options.client as IAwsSecretsClient | undefined,
       });
     case 'gcp':
       return readGcpOptions({
         projectId: options.projectId,
         endpoint: options.endpoint,
         requestTimeoutMs: options.requestTimeoutMs,
-        client: options.client as import('../interfaces/index.ts').IGcpSecretsClient | undefined,
+        client: options.client as IGcpSecretsClient | undefined,
       });
     case 'azure':
       return readAzureOptions({
         vaultUrl: options.vaultUrl,
         disableChallengeResourceVerification: options.disableChallengeResourceVerification,
         requestTimeoutMs: options.requestTimeoutMs,
-        client: options.client as import('../interfaces/index.ts').IAzureSecretsClient | undefined,
+        client: options.client as IAzureSecretsClient | undefined,
       });
     case 'vault':
       return readVaultOptions(options);

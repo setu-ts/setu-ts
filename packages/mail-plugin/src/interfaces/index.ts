@@ -199,7 +199,7 @@ export type MailTemplate = MailStringTemplate | MailComponentTemplate;
 
 /**
  * Provider-specific options. Fields are consumed only by the matching provider;
- * unrelated fields are ignored (mirrors `SecretsProviderOptions`).
+ * unrelated fields are ignored.
  *
  * @since 0.1.0
  */

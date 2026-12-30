@@ -533,15 +533,17 @@ describe('plugin stale warning', () => {
     const client = {
       getSecretValue: (): Promise<string | null> =>
         outage
-          ? Promise.reject(new SecretProviderUnavailableError('AwsKmsProvider', new Error('down')))
+          ? Promise.reject(
+              new SecretProviderUnavailableError('AwsSecretsManagerProvider', new Error('down')),
+            )
           : Promise.resolve('stale-value'),
       putSecretValue: (): Promise<void> => Promise.resolve(),
     };
     const { ctx, registered, logs } = createFakeContext({}, true);
     (ctx.runtime as { hrtime: () => number }).hrtime = (): number => now;
     await SecretsPlugin({
-      provider: 'aws-kms',
-      options: { client, cacheTtl: 1 },
+      provider: 'aws-secrets-manager',
+      options: { client, cacheTtlSeconds: 1 },
     }).register(ctx);
     const service = registered.get(CAPABILITIES.SECRETS) as ISecretManager;
 
@@ -580,15 +582,17 @@ describe('plugin stale warning', () => {
     const client = {
       getSecretValue: (): Promise<string | null> =>
         outage
-          ? Promise.reject(new SecretProviderUnavailableError('AwsKmsProvider', new Error('down')))
+          ? Promise.reject(
+              new SecretProviderUnavailableError('AwsSecretsManagerProvider', new Error('down')),
+            )
           : Promise.resolve('v'),
       putSecretValue: (): Promise<void> => Promise.resolve(),
     };
     const { ctx, registered } = createFakeContext();
     (ctx.runtime as { hrtime: () => number }).hrtime = (): number => now;
     await SecretsPlugin({
-      provider: 'aws-kms',
-      options: { client, cacheTtl: 1, staleOnOutage: false },
+      provider: 'aws-secrets-manager',
+      options: { client, cacheTtlSeconds: 1, staleOnOutage: false },
     }).register(ctx);
     const service = registered.get(CAPABILITIES.SECRETS) as ISecretManager;
 
@@ -617,8 +621,8 @@ describe('plugin stale warning', () => {
       (ctx.runtime as { platform: () => string }).platform = (): string =>
         requestBound ? 'cloudflare-workers' : 'node';
       await SecretsPlugin({
-        provider: 'aws-kms',
-        options: { client, cacheTtl: 0 },
+        provider: 'aws-secrets-manager',
+        options: { client, cacheTtlSeconds: 0 },
       }).register(ctx);
       return {
         service: registered.get(CAPABILITIES.SECRETS) as ISecretManager,

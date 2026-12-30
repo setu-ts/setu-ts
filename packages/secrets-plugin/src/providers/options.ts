@@ -1,8 +1,93 @@
 import { deadlineRangeError, optionChecks } from '@setu-ts/common';
-import type { AwsKmsProviderOptions } from './aws-kms.ts';
+import type { AwsSecretsManagerProviderOptions } from './aws-secrets-manager.ts';
 import type { AzureKeyVaultProviderOptions } from './azure-key-vault.ts';
 import type { GcpSecretManagerProviderOptions } from './gcp-secret-manager.ts';
 import type { HashiCorpVaultProviderOptions } from './vault.ts';
+import type { SecretProvider, SecretsProviderType } from '../interfaces/index.ts';
+
+/**
+ * The one table of allowed `options` keys per provider: the shared
+ * `cacheTtlSeconds` and `staleOnOutage`, then only that provider's fields.
+ * `SecretsPlugin` refuses any other key whose value is not `undefined`.
+ * Internal seam: exported for the unit test that iterates it, NOT
+ * re-exported from `src/index.ts`.
+ *
+ * @since 0.15.0
+ */
+export const PROVIDER_OPTION_KEYS: Readonly<Record<SecretsProviderType, readonly string[]>> =
+  Object.freeze({
+    env: Object.freeze(['cacheTtlSeconds', 'staleOnOutage', 'prefix', 'configFallback']),
+    'aws-secrets-manager': Object.freeze([
+      'cacheTtlSeconds',
+      'staleOnOutage',
+      'region',
+      'accessKeyId',
+      'secretAccessKey',
+      'endpoint',
+      'requestTimeoutMs',
+      'client',
+    ]),
+    gcp: Object.freeze([
+      'cacheTtlSeconds',
+      'staleOnOutage',
+      'projectId',
+      'endpoint',
+      'requestTimeoutMs',
+      'client',
+    ]),
+    azure: Object.freeze([
+      'cacheTtlSeconds',
+      'staleOnOutage',
+      'vaultUrl',
+      'disableChallengeResourceVerification',
+      'requestTimeoutMs',
+      'client',
+    ]),
+    vault: Object.freeze([
+      'cacheTtlSeconds',
+      'staleOnOutage',
+      'address',
+      'token',
+      'mount',
+      'http',
+      'requestTimeoutMs',
+    ]),
+    'credentials-file': Object.freeze(['cacheTtlSeconds', 'staleOnOutage', 'credentialsFile']),
+    custom: Object.freeze(['cacheTtlSeconds', 'staleOnOutage', 'instance']),
+  });
+
+/** Methods a `'custom'` instance must expose as functions. */
+const CUSTOM_REQUIRED_METHODS = ['connect', 'disconnect', 'isReady', 'get', 'set'] as const;
+
+/**
+ * Refuses a missing or incomplete `'custom'` instance, naming what is
+ * missing. `isHealthy` is optional and is not required here.
+ *
+ * @param instance - The candidate `options.instance`
+ * @returns The instance, as a {@linkcode SecretProvider}
+ * @throws {TypeError} When the instance is absent, not an object, or lacks
+ *   one of the five required methods
+ * @since 0.15.0
+ */
+export function validateCustomInstance(instance: unknown): SecretProvider {
+  if (instance === null || (typeof instance !== 'object' && typeof instance !== 'function')) {
+    throw new TypeError(
+      "secrets-plugin: provider 'custom' requires options.instance: a SecretProvider with connect, disconnect, isReady, get and set methods.",
+    );
+  }
+  const candidate = instance as Record<string, unknown>;
+  const missing = CUSTOM_REQUIRED_METHODS.filter(
+    (method) => typeof candidate[method] !== 'function',
+  );
+  if (missing.length > 0) {
+    throw new TypeError(
+      `secrets-plugin: provider 'custom' options.instance is missing required method(s): ${missing
+        .map((method) => `'${method}'`)
+        .join(', ')}.`,
+    );
+  }
+  return instance as SecretProvider;
+}
 
 /** Shared option checks for the plugin and provider constructors. @since 0.15.0 */
 export const checks: ReturnType<typeof optionChecks> = optionChecks('secrets-plugin');
@@ -21,7 +106,9 @@ export function readPrefix(value: string | undefined): string {
 }
 
 /** Checks AWS options and captures the injected client as supplied. @since 0.15.0 */
-export function readAwsOptions(options: AwsKmsProviderOptions = {}): AwsKmsProviderOptions {
+export function readAwsOptions(
+  options: AwsSecretsManagerProviderOptions = {},
+): AwsSecretsManagerProviderOptions {
   options = checks.required.object('options', options);
   const accessKeyId = checks.text('accessKeyId', options.accessKeyId);
   const secretAccessKey = checks.text('secretAccessKey', options.secretAccessKey);

@@ -18,7 +18,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { AwsKmsProvider } from '../../src/providers/aws-kms.ts';
+import { AwsSecretsManagerProvider } from '../../src/providers/aws-secrets-manager.ts';
 import { GcpSecretManagerProvider } from '../../src/providers/gcp-secret-manager.ts';
 import { AzureKeyVaultProvider } from '../../src/providers/azure-key-vault.ts';
 import type {
@@ -80,16 +80,16 @@ const azureClientWithoutProbe = (): IAzureSecretsClient => ({
 });
 
 describe('cloud facade reachability (M90b)', () => {
-  it('AwsKmsProvider delegates to the injected facade probe, called through its owner', async () => {
-    const provider = new AwsKmsProvider({ client: awsClientWithProbe() });
+  it('AwsSecretsManagerProvider delegates to the injected facade probe, called through its owner', async () => {
+    const provider = new AwsSecretsManagerProvider({ client: awsClientWithProbe() });
     await provider.connect();
     expect(typeof provider.isHealthy).toBe('function');
     // Resolves (not throws on `this`) — the owner-bound call.
     await expect(provider.isHealthy?.()).resolves.toBe(true);
   });
 
-  it('AwsKmsProvider stays probe-less when the facade omits isHealthy', async () => {
-    const provider = new AwsKmsProvider({ client: awsClientWithoutProbe() });
+  it('AwsSecretsManagerProvider stays probe-less when the facade omits isHealthy', async () => {
+    const provider = new AwsSecretsManagerProvider({ client: awsClientWithoutProbe() });
     await provider.connect();
     expect(provider.isHealthy).toBeUndefined();
   });

@@ -1,5 +1,5 @@
 /**
- * AwsKmsProvider — retrieves and rotates named secrets in AWS Secrets Manager
+ * AwsSecretsManagerProvider — retrieves and rotates named secrets in AWS Secrets Manager
  * (which encrypts values with AWS KMS). The `@aws-sdk/client-secrets-manager`
  * SDK is never a hard dependency: inject an {@linkcode IAwsSecretsClient}
  * facade, or the provider lazily imports and adapts the SDK.
@@ -20,7 +20,7 @@ import {
 } from './bounded-call.ts';
 
 /** Provider name carried on its errors. */
-const PROVIDER_NAME = 'AwsKmsProvider';
+const PROVIDER_NAME = 'AwsSecretsManagerProvider';
 
 /** Methods an injected AWS client facade must expose. */
 const REQUIRED_METHODS = ['getSecretValue', 'putSecretValue'] as const;
@@ -42,11 +42,11 @@ export interface AwsSdkModule {
 }
 
 /**
- * Options for {@linkcode AwsKmsProvider}.
+ * Options for {@linkcode AwsSecretsManagerProvider}.
  *
  * @since 0.1.0
  */
-export interface AwsKmsProviderOptions {
+export interface AwsSecretsManagerProviderOptions {
   /** AWS region for the lazily-loaded client. */
   region?: string | undefined;
   /** AWS access key id for the lazily-loaded client. */
@@ -102,7 +102,7 @@ export function validateAwsClient(client: unknown): client is IAwsSecretsClient 
  */
 export function adaptAwsModule(
   mod: AwsSdkModule,
-  options: AwsKmsProviderOptions,
+  options: AwsSecretsManagerProviderOptions,
   deadline: SecretsDeadline = resolveSecretsDeadline(options.requestTimeoutMs, options.timing),
 ): IAwsSecretsClient {
   const client = new mod.SecretsManagerClient(
@@ -182,11 +182,11 @@ function buildAwsConfig(
  *
  * @since 0.1.0
  */
-export class AwsKmsProvider implements SecretProvider {
+export class AwsSecretsManagerProvider implements SecretProvider {
   #client: IAwsSecretsClient | null = null;
   /** `true` when the client was injected: its calls are bounded here, by race. */
   #injected = false;
-  readonly #options: AwsKmsProviderOptions;
+  readonly #options: AwsSecretsManagerProviderOptions;
   readonly #deadline: SecretsDeadline;
   /**
    * Reachability probe. The lazily adapted client lists at most one secret's
@@ -203,7 +203,7 @@ export class AwsKmsProvider implements SecretProvider {
    * @param options - AWS connection/injection options
    * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
-  constructor(options?: AwsKmsProviderOptions) {
+  constructor(options?: AwsSecretsManagerProviderOptions) {
     this.#options = readAwsOptions(options);
     this.#deadline = resolveSecretsDeadline(this.#options.requestTimeoutMs, this.#options.timing);
   }
@@ -252,7 +252,7 @@ export class AwsKmsProvider implements SecretProvider {
   /** Runs one client call, bounded here for an injected client, and classifies it. */
   async #call<T>(operation: string, run: (client: IAwsSecretsClient) => Promise<T>): Promise<T> {
     const client = this.#client;
-    if (client === null) throw new Error('AwsKmsProvider is not connected');
+    if (client === null) throw new Error('AwsSecretsManagerProvider is not connected');
     try {
       return this.#injected
         ? await runSecretsCall(this.#deadline, PROVIDER_NAME, () => run(client))

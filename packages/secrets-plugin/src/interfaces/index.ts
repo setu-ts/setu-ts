@@ -10,23 +10,26 @@
  *
  * - `'env'` — environment variables via `IRuntimeServices.env`, then an optional
  *   config snapshot (default, zero dependency, every runtime including Workers).
- * - `'aws-kms'` — AWS Secrets Manager (KMS-backed encryption).
+ * - `'aws-secrets-manager'` — AWS Secrets Manager (KMS-backed encryption).
  * - `'gcp'` — GCP Secret Manager.
  * - `'azure'` — Azure Key Vault.
  * - `'vault'` — HashiCorp Vault (KV v2, over `fetch`).
  * - `'credentials-file'` — an encrypted credentials file (`options.credentialsFile`), read once
  *   at start; read-only.
+ * - `'custom'` — an application-supplied {@linkcode SecretProvider} (`options.instance`).
  *
  * @since 0.1.0
  */
 export type SecretsProviderType =
   | 'env'
-  | 'aws-kms'
+  | 'aws-secrets-manager'
   | 'gcp'
   | 'azure'
   | 'vault'
   /** An encrypted credentials file (`options.credentialsFile`), since 0.14.0. */
-  | 'credentials-file';
+  | 'credentials-file'
+  /** An application-supplied store (`options.instance`), since 0.15.0. */
+  | 'custom';
 
 /**
  * Where the `credentials-file` provider finds its file and key.
@@ -142,106 +145,171 @@ export interface IAzureSecretsClient {
 }
 
 /**
- * A `fetch`-shaped function used by {@linkcode SecretsProviderOptions.http} so
+ * A `fetch`-shaped function used by {@linkcode VaultSecretsOptions.http} so
  * the HashiCorp Vault provider stays runtime-agnostic and testable.
  *
  * @since 0.1.0
  */
 export type IVaultHttp = (url: string, init?: RequestInit) => Promise<Response>;
 
-/**
- * Provider-specific options. Fields are consumed only by the matching
- * provider; unrelated fields are ignored.
- *
- * @since 0.1.0
- */
-export interface SecretsProviderOptions {
+/** The options every provider takes. */
+interface SecretsCacheOptions {
   /** Finite read-cache TTL in seconds, at least zero. `0` disables caching. Default `300`. */
-  cacheTtl?: number;
+  cacheTtlSeconds?: number | undefined;
   /**
    * Serve an expired cached value when a refresh fails because the provider
    * is unreachable, instead of failing the read. Default `true`.
-   *
-   * @since 0.15.0
    */
-  staleOnOutage?: boolean;
-  /** (`env`) Prefix prepended to the derived environment key. */
-  prefix?: string;
+  staleOnOutage?: boolean | undefined;
+}
+
+/**
+ * Options for the `'env'` provider.
+ *
+ * @since 0.15.0
+ */
+export interface EnvSecretsOptions extends SecretsCacheOptions {
+  /** Prefix prepended to the derived environment key. */
+  prefix?: string | undefined;
   /**
-   * (`env`) Fall back to `CAPABILITIES.CONFIG` for missing environment keys.
+   * Fall back to `CAPABILITIES.CONFIG` for missing environment keys.
    * Default `true`; `false` reads only the environment. Only string config
    * values are accepted. Silently reads env only when CONFIG is absent.
-   * A non-boolean value is refused at plugin construction; other providers
-   * ignore this option.
-   *
-   * @since 0.10.0
+   * A non-boolean value is refused at plugin construction.
    */
-  configFallback?: boolean;
-  /** (`aws-kms`) AWS region for the lazily-loaded client. */
-  region?: string;
-  /** (`aws-kms`) AWS access key id for the lazily-loaded client. */
-  accessKeyId?: string;
-  /** (`aws-kms`) AWS secret access key for the lazily-loaded client. */
-  secretAccessKey?: string;
+  configFallback?: boolean | undefined;
+}
+
+/**
+ * Options for the `'aws-secrets-manager'` provider.
+ *
+ * @since 0.15.0
+ */
+export interface AwsSecretsOptions extends SecretsCacheOptions {
+  /** AWS region for the lazily-loaded client. */
+  region?: string | undefined;
+  /** AWS access key id for the lazily-loaded client. */
+  accessKeyId?: string | undefined;
+  /** AWS secret access key for the lazily-loaded client. */
+  secretAccessKey?: string | undefined;
   /**
-   * (`aws-kms` | `gcp`) Endpoint for the lazily-loaded client, forwarded to
-   * the provider's `endpoint` option; ignored when a `client` is injected.
-   * `aws-kms` takes a URL (LocalStack, a private endpoint); `gcp` takes
-   * `host` or `host:port` with no scheme, over TLS only.
+   * Endpoint for the lazily-loaded client, forwarded to the provider's
+   * `endpoint` option; ignored when a `client` is injected. A URL
+   * (LocalStack, a private endpoint).
    */
-  endpoint?: string;
-  /** (`gcp`) GCP project id used to build secret resource paths. */
-  projectId?: string;
-  /** (`azure`) Key Vault URL for the lazily-loaded client. */
-  vaultUrl?: string;
+  endpoint?: string | undefined;
+  /** Injected client facade; bypasses the lazy SDK import. */
+  client?: IAwsSecretsClient | undefined;
   /**
-   * (`azure`) Passed to the SDK's `SecretClient`: turns off its check that the
+   * Bound on one backend call, in milliseconds, including an SDK's own
+   * retries. A call that fails on the network, gets a `5xx`, or does not
+   * answer in time rejects with `SecretProviderUnavailableError` (`503`).
+   * `0` disables the bound. Default `5000`.
+   */
+  requestTimeoutMs?: number | undefined;
+}
+
+/**
+ * Options for the `'gcp'` provider.
+ *
+ * @since 0.15.0
+ */
+export interface GcpSecretsOptions extends SecretsCacheOptions {
+  /** GCP project id used to build secret resource paths. */
+  projectId?: string | undefined;
+  /**
+   * Endpoint for the lazily-loaded client, forwarded to the provider's
+   * `endpoint` option; ignored when a `client` is injected. `host` or
+   * `host:port` with no scheme, over TLS only.
+   */
+  endpoint?: string | undefined;
+  /** Injected client facade; bypasses the lazy SDK import. */
+  client?: IGcpSecretsClient | undefined;
+  /**
+   * Bound on one backend call, in milliseconds, including an SDK's own
+   * retries. A call that fails on the network, gets a `5xx` (or a gRPC
+   * `UNAVAILABLE`/`DEADLINE_EXCEEDED`), or does not answer in time rejects
+   * with `SecretProviderUnavailableError` (`503`). `0` disables the bound.
+   * Default `5000`.
+   */
+  requestTimeoutMs?: number | undefined;
+}
+
+/**
+ * Options for the `'azure'` provider.
+ *
+ * @since 0.15.0
+ */
+export interface AzureSecretsOptions extends SecretsCacheOptions {
+  /** Key Vault URL for the lazily-loaded client. */
+  vaultUrl?: string | undefined;
+  /**
+   * Passed to the SDK's `SecretClient`: turns off its check that the
    * authentication challenge names the vault's own domain. For an emulator or
    * a test vault at `localhost` only — the check keeps a bearer token from
    * being sent to a host that is not the vault. Default `false`.
-   *
-   * @since 0.14.0
    */
-  disableChallengeResourceVerification?: boolean;
-  /** (`vault`) Vault server address, e.g. `https://vault.example.com`. */
-  address?: string;
+  disableChallengeResourceVerification?: boolean | undefined;
+  /** Injected client facade; bypasses the lazy SDK import. */
+  client?: IAzureSecretsClient | undefined;
   /**
-   * (`vault`) Vault auth token sent as `X-Vault-Token`, or a function that
-   * supplies it. A function is called once by `connect()`, and again after a
-   * `403` so a fresh token can retry the request once.
-   *
-   * @since 0.15.0
+   * Bound on one backend call, in milliseconds, including an SDK's own
+   * retries. A call that fails on the network, gets a `5xx`, or does not
+   * answer in time rejects with `SecretProviderUnavailableError` (`503`).
+   * `0` disables the bound. Default `5000`.
    */
-  token?: string | (() => string | Promise<string>);
-  /** (`vault`) KV v2 mount path. Default `secret`. */
-  mount?: string;
+  requestTimeoutMs?: number | undefined;
+}
+
+/**
+ * Options for the `'vault'` provider.
+ *
+ * @since 0.15.0
+ */
+export interface VaultSecretsOptions extends SecretsCacheOptions {
+  /** Vault server address, e.g. `https://vault.example.com`. */
+  address?: string | undefined;
   /**
-   * (`aws-kms` | `gcp` | `azure`) Injected client facade; bypasses the lazy
-   * SDK import. Typed as the union of the three facades — each provider
-   * validates the shape it needs.
+   * Vault auth token sent as `X-Vault-Token`, or a function that supplies
+   * it. A function is called once by `connect()`, and again after a `403`
+   * so a fresh token can retry the request once.
    */
-  client?: IAwsSecretsClient | IGcpSecretsClient | IAzureSecretsClient;
-  /** (`vault`) Injected `fetch`-shaped function; defaults to global `fetch`. */
-  http?: IVaultHttp;
+  token?: string | (() => string | Promise<string>) | undefined;
+  /** KV v2 mount path. Default `secret`. */
+  mount?: string | undefined;
+  /** Injected `fetch`-shaped function; defaults to global `fetch`. */
+  http?: IVaultHttp | undefined;
   /**
-   * (`vault` | `aws-kms` | `gcp` | `azure`) Bound on one backend call, in
-   * milliseconds, including an SDK's own retries. A call that fails on the
-   * network, gets a `5xx` (or a gRPC `UNAVAILABLE`/`DEADLINE_EXCEEDED`), or does
-   * not answer in time rejects with `SecretProviderUnavailableError` (`503`),
+   * Bound on one backend call, in milliseconds, including an SDK's own
+   * retries. A call that fails on the network, gets a `5xx`, or does not
+   * answer in time rejects with `SecretProviderUnavailableError` (`503`),
    * including Vault HTTP 5xx reads and writes; 4xx handling is unchanged.
-   * `0` disables the bound. Default `5000`. Read by `vault` since 0.9.0 and by
-   * the other three since 0.14.0.
-   *
-   * @since 0.9.0
+   * `0` disables the bound. Default `5000`.
    */
-  requestTimeoutMs?: number;
+  requestTimeoutMs?: number | undefined;
+}
+
+/**
+ * Options for the `'credentials-file'` provider.
+ *
+ * @since 0.15.0
+ */
+export interface CredentialsFileSecretsOptions extends SecretsCacheOptions {
   /**
-   * (`credentials-file`) The encrypted file and the variable holding its key.
-   * Required for that provider.
-   *
-   * @since 0.14.0
+   * The encrypted file and the variable holding its key. Required for
+   * that provider.
    */
-  credentialsFile?: CredentialsFileOptions;
+  credentialsFile: CredentialsFileOptions;
+}
+
+/**
+ * Options for the `'custom'` provider: the application's own store.
+ *
+ * @since 0.15.0
+ */
+export interface CustomSecretsOptions extends SecretsCacheOptions {
+  /** The application-supplied store. Required for that provider. */
+  instance: SecretProvider;
 }
 
 /**
@@ -277,7 +345,9 @@ export interface SecretsFieldKeysOptions {
 }
 
 /**
- * Options for the {@linkcode SecretsPlugin} factory.
+ * Options for the {@linkcode SecretsPlugin} factory, discriminated on
+ * `provider`: each arm's `options` lists only that provider's fields plus
+ * `cacheTtlSeconds` and `staleOnOutage`. No `provider` means `'env'`.
  *
  * @example
  * ```typescript
@@ -287,11 +357,7 @@ export interface SecretsFieldKeysOptions {
  * ```
  * @since 0.1.0
  */
-export interface SecretsPluginOptions {
-  /** Provider backend. Defaults to `'env'`. */
-  provider?: SecretsProviderType;
-  /** Provider-specific options. */
-  options?: SecretsProviderOptions;
+export type SecretsPluginOptions = {
   /**
    * Field-encryption keys held as secrets. When set, the plugin also
    * provides `CAPABILITIES.FIELD_KEYRING`, which `DatabasePlugin({ encryption })`
@@ -300,25 +366,59 @@ export interface SecretsPluginOptions {
    * use of the keyring failed).
    * @since 0.14.0
    */
-  fieldKeys?: SecretsFieldKeysOptions;
-}
+  fieldKeys?: SecretsFieldKeysOptions | undefined;
+} & (
+  | { provider?: 'env' | undefined; options?: EnvSecretsOptions | undefined }
+  | { provider: 'aws-secrets-manager'; options?: AwsSecretsOptions | undefined }
+  | { provider: 'gcp'; options?: GcpSecretsOptions | undefined }
+  | { provider: 'azure'; options?: AzureSecretsOptions | undefined }
+  | { provider: 'vault'; options?: VaultSecretsOptions | undefined }
+  | { provider: 'credentials-file'; options: CredentialsFileSecretsOptions }
+  | { provider: 'custom'; options: CustomSecretsOptions }
+);
 
 /**
- * Internal provider port. NOT exported from `src/index.ts` — the committed
- * public contract is `ISecretManager`; providers are an internal seam behind
- * {@linkcode SecretsService}. `get` returns `null` for an absent secret; the
- * service converts `null` to the `ISecretManager.get` throw.
+ * A secret store behind {@linkcode SecretsService}. The shipped providers
+ * implement it; an application supplies one through
+ * `SecretsPlugin({ provider: 'custom', options: { instance } })`.
+ *
+ * The plugin calls every method through the instance, so methods may read
+ * instance state (`this`). `SecretsService` converts a `null` from `get`
+ * into the `ISecretManager.get` throw, so absence is reported here as
+ * `null`, never by throwing.
+ *
+ * Error discipline for `get`/`set` (and the health probe): throw
+ * `SecretProviderUnavailableError` when the store cannot be reached — the
+ * cached last value then stays in use while `staleOnOutage` is enabled.
+ * Any other error ends the cached value for the name. A store that cannot
+ * write throws `ReadOnlySecretProviderError` from `set`.
+ *
+ * @since 0.15.0
  */
 export interface SecretProvider {
-  /** Establishes any backing connection/client. No-op for stateless providers. */
+  /**
+   * Establishes any backing connection/client. Runs in `register()`.
+   * No-op for stateless providers.
+   *
+   * @returns A promise that settles when the store is ready to serve
+   */
   connect(): Promise<void>;
-  /** Releases any backing connection/client. No-op for stateless providers. */
+  /**
+   * Releases any backing connection/client. Runs in `onClose`.
+   * No-op for stateless providers.
+   *
+   * @returns A promise that settles when the store is released
+   */
   disconnect(): Promise<void>;
-  /** Reports whether the provider is ready to serve reads. */
+  /**
+   * Reports whether the provider is ready to serve reads.
+   *
+   * @returns `true` once `connect()` has succeeded and before `disconnect()`
+   */
   isReady(): boolean;
   /**
    * Reports whether the provider's backend is reachable right now, for the
-   * plugin's health indicator (M90b).
+   * plugin's health indicator.
    *
    * Optional: a provider with no non-mutating probe omits it, and the
    * indicator then reports `reachable: 'unknown'` — never a lifecycle
@@ -334,6 +434,9 @@ export interface SecretProvider {
    *
    * @param name - Secret name/path
    * @returns The value, or `null` when the secret does not exist
+   * @throws {SecretProviderUnavailableError} When the store cannot be reached;
+   *   the cached last value then stays in use. Any other error ends the
+   *   cached value for the name.
    */
   get(name: string): Promise<string | null>;
   /**
@@ -341,7 +444,9 @@ export interface SecretProvider {
    *
    * @param name - Secret name/path
    * @param value - The new value
-   * @throws {Error} If the provider is read-only (e.g. `EnvProvider`)
+   * @returns A promise that settles when the value is stored
+   * @throws {ReadOnlySecretProviderError} When the store cannot write
+   * @throws {SecretProviderUnavailableError} When the store cannot be reached
    */
   set(name: string, value: string): Promise<void>;
 }

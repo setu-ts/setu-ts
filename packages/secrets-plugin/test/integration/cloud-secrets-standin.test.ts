@@ -1,5 +1,5 @@
 /**
- * The `aws-kms` and `azure` secrets arms against local stand-ins, through the
+ * The `aws-secrets-manager` and `azure` secrets arms against local stand-ins, through the
  * REAL SDKs. Each block is guarded on its stand-in and skips without it:
  *
  * - `AWS_ENDPOINT_URL` — LocalStack serving Secrets Manager
@@ -15,14 +15,14 @@
  */
 import { describe, expect, it } from 'vitest';
 import { SecretProviderUnavailableError } from '../../src/errors.ts';
-import { AwsKmsProvider } from '../../src/providers/aws-kms.ts';
+import { AwsSecretsManagerProvider } from '../../src/providers/aws-secrets-manager.ts';
 import { AzureKeyVaultProvider } from '../../src/providers/azure-key-vault.ts';
 
 const AWS = process.env['AWS_ENDPOINT_URL'];
 const LOWKEY = process.env['LOWKEY_VAULT_URL'];
 const unique = (): string => `standin-${Math.floor(performance.now() * 1000)}`;
 
-describe.skipIf(AWS === undefined)('aws-kms on LocalStack', () => {
+describe.skipIf(AWS === undefined)('aws-secrets-manager on LocalStack', () => {
   const options = {
     region: process.env['AWS_REGION'] ?? 'us-east-1',
     accessKeyId: process.env['AWS_ACCESS_KEY_ID'] ?? 'test',
@@ -38,14 +38,14 @@ describe.skipIf(AWS === undefined)('aws-kms on LocalStack', () => {
       endpoint: AWS!,
       credentials: { accessKeyId: options.accessKeyId, secretAccessKey: options.secretAccessKey },
     }).send(new mod.CreateSecretCommand({ Name: name, SecretString: 'first' }));
-    const provider = new AwsKmsProvider(options);
+    const provider = new AwsSecretsManagerProvider(options);
     await provider.connect();
     expect(await provider.get(name)).toBe('first');
     await provider.set(name, 'second');
     expect(await provider.get(name)).toBe('second');
     expect(await provider.get(`${name}-absent`)).toBeNull();
     expect(await provider.isHealthy!()).toBe(true);
-    const down = new AwsKmsProvider({ ...options, endpoint: 'http://127.0.0.1:1' });
+    const down = new AwsSecretsManagerProvider({ ...options, endpoint: 'http://127.0.0.1:1' });
     await down.connect();
     await expect(down.get(name)).rejects.toBeInstanceOf(SecretProviderUnavailableError);
     expect(await down.isHealthy!()).toBe(false);

@@ -40,7 +40,7 @@ export {
 export { EnvProvider } from './providers/env-provider.ts';
 
 /** AWS Secrets Manager (KMS-backed) provider. */
-export { AwsKmsProvider } from './providers/aws-kms.ts';
+export { AwsSecretsManagerProvider } from './providers/aws-secrets-manager.ts';
 
 /** GCP Secret Manager provider. */
 export { GcpSecretManagerProvider } from './providers/gcp-secret-manager.ts';
@@ -53,8 +53,8 @@ export { HashiCorpVaultProvider } from './providers/vault.ts';
 
 // ── Provider option types ───────────────────────────────────────────────────
 
-/** Options for {@linkcode AwsKmsProvider}. */
-export type { AwsKmsProviderOptions } from './providers/aws-kms.ts';
+/** Options for {@linkcode AwsSecretsManagerProvider}. */
+export type { AwsSecretsManagerProviderOptions } from './providers/aws-secrets-manager.ts';
 
 /** Options for {@linkcode GcpSecretManagerProvider}. */
 export type { GcpSecretManagerProviderOptions } from './providers/gcp-secret-manager.ts';
@@ -73,9 +73,20 @@ export type { SecretsFieldKeysOptions, SecretsPluginOptions } from './interfaces
 /** Supported provider backend types. */
 export type { SecretsProviderType } from './interfaces/index.ts';
 
-/** Provider-specific options. */
-export type { SecretsProviderOptions } from './interfaces/index.ts';
+/** Per-provider `options` arms of {@linkcode SecretsPluginOptions}. */
+export type {
+  AwsSecretsOptions,
+  AzureSecretsOptions,
+  CredentialsFileSecretsOptions,
+  CustomSecretsOptions,
+  EnvSecretsOptions,
+  GcpSecretsOptions,
+  VaultSecretsOptions,
+} from './interfaces/index.ts';
 export type { CredentialsFileOptions } from './interfaces/index.ts';
+
+/** A secret store, supplied through the `'custom'` provider. */
+export type { SecretProvider } from './interfaces/index.ts';
 
 /** Structural shape of an injected AWS Secrets Manager client facade. */
 export type { IAwsSecretsClient } from './interfaces/index.ts';

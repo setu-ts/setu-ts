@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { adaptAwsModule, AwsKmsProvider, type AwsSdkModule } from '../../src/providers/aws-kms.ts';
+import {
+  adaptAwsModule,
+  AwsSecretsManagerProvider,
+  type AwsSdkModule,
+} from '../../src/providers/aws-secrets-manager.ts';
 import {
   adaptGcpModule,
   type GcpSdkModule,
@@ -88,7 +92,7 @@ function recordingGcpModule(store: Map<string, string>): {
   return { configs, mod: { SecretManagerServiceClient: Client } as unknown as GcpSdkModule };
 }
 
-describe('AwsKmsProvider endpoint (M99d)', () => {
+describe('AwsSecretsManagerProvider endpoint (M99d)', () => {
   it('passes no endpoint key when the option is absent', () => {
     const { configs, mod } = recordingAwsModule(new Map([['k', 'v']]));
     adaptAwsModule(mod, { region: 'us-east-1' });
@@ -111,7 +115,7 @@ describe('AwsKmsProvider endpoint (M99d)', () => {
       getSecretValue: () => Promise.resolve('injected'),
       putSecretValue: () => Promise.resolve(),
     };
-    const provider = new AwsKmsProvider({ client, endpoint: 'http://localhost:4566' });
+    const provider = new AwsSecretsManagerProvider({ client, endpoint: 'http://localhost:4566' });
     await provider.connect();
     // The injected facade is used, not the lazy module — the endpoint never
     // reaches a constructed client.
@@ -193,7 +197,7 @@ describe('GcpSecretManagerProvider endpoint (M99d)', () => {
 
 describe('the guarded SDK imports (M113d §3.1)', () => {
   it('loadAwsModule rejects with OptionalDependencyUnavailableError when absent', async () => {
-    const { loadAwsModule } = await import('../../src/providers/aws-kms.ts');
+    const { loadAwsModule } = await import('../../src/providers/aws-secrets-manager.ts');
     vi.doMock('@aws-sdk/client-secrets-manager', () => {
       throw new Error('Cannot find package');
     });

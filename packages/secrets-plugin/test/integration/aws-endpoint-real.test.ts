@@ -19,7 +19,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { AwsKmsProvider } from '../../src/providers/aws-kms.ts';
+import { AwsSecretsManagerProvider } from '../../src/providers/aws-secrets-manager.ts';
 
 const endpoint = process.env['AWS_ENDPOINT_URL'];
 let sdkPresent = false;
@@ -33,9 +33,9 @@ if (endpoint !== undefined) {
 }
 const skip = endpoint === undefined || !sdkPresent;
 
-describe('AwsKmsProvider against a real LocalStack (X28-1)', () => {
+describe('AwsSecretsManagerProvider against a real LocalStack (X28-1)', () => {
   it('returns null for an absent secret rather than throwing', { skip: skip }, async () => {
-    const provider = new AwsKmsProvider({
+    const provider = new AwsSecretsManagerProvider({
       endpoint,
       region: process.env['AWS_REGION'] ?? 'us-east-1',
       accessKeyId: process.env['AWS_ACCESS_KEY_ID'] ?? 'test',

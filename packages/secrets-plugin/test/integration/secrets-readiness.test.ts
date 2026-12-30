@@ -17,7 +17,7 @@ describe('secrets readiness through the kernel', () => {
             ...(include ? { readiness: { include: ['secrets'] } } : {}),
           }),
           SecretsPlugin({
-            provider: 'aws-kms',
+            provider: 'aws-secrets-manager',
             options: {
               client: {
                 getSecretValue: (): Promise<string | null> => Promise.resolve('v'),

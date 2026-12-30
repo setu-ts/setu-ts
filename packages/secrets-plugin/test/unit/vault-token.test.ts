@@ -718,7 +718,7 @@ describe('Vault token as a function: through SecretsPlugin', () => {
           tokenCalls += 1;
           return Promise.resolve('test-token-1');
         },
-        cacheTtl: 0,
+        cacheTtlSeconds: 0,
         http: (_url, init) => {
           expect((init?.headers as Record<string, string>)['X-Vault-Token']).toBe('test-token-1');
           return Promise.resolve(valueResponse('v'));

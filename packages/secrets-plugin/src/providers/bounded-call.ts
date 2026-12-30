@@ -124,7 +124,7 @@ export function isSecretsOutage(error: unknown): boolean {
  * Classifies a provider call's rejection.
  *
  * @param error - The rejection
- * @param provider - The provider name (`AwsKmsProvider`, …)
+ * @param provider - The provider name (`AwsSecretsManagerProvider`, …)
  * @param operation - `get`, `set` or `probe`
  * @returns The error to throw
  */
