@@ -27,6 +27,11 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve: resolveFn, reject: rejectFn };
 }
 
+/** Lets started work run on: a load reaches the store a few microtasks after it starts. */
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 /** A store whose every load waits for the test to settle it by hand. */
 class ManualStore implements IFlagStore {
   readonly loads: Array<Deferred<Readonly<Record<string, FlagDefinition>>>> = [];
@@ -35,6 +40,12 @@ class ManualStore implements IFlagStore {
     const load = deferred<Readonly<Record<string, FlagDefinition>>>();
     this.loads.push(load);
     return load.promise;
+  }
+
+  /** The load with this number, once it has reached the store. */
+  async load(index: number): Promise<Deferred<Readonly<Record<string, FlagDefinition>>>> {
+    await flush();
+    return this.loads[index]!;
   }
 }
 
@@ -98,19 +109,13 @@ function poll(runtime: FakeRuntimeServices): Promise<void> {
   return runtime.capturedCallback!() as unknown as Promise<void>;
 }
 
-async function flush(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-}
-
 async function startWithInitial(
   provider: DatabaseProvider,
   store: ManualStore,
   initial: Readonly<Record<string, FlagDefinition>>,
 ): Promise<void> {
   const start = provider.start();
-  store.loads[0]!.resolve(initial);
+  (await store.load(0)).resolve(initial);
   await start;
 }
 
@@ -124,9 +129,10 @@ describe('DatabaseProvider overlapping loads', () => {
     const first = poll(runtime);
     const second = poll(runtime);
     await second;
+    await flush();
     expect(store.loads).toHaveLength(2);
 
-    store.loads[1]!.resolve({ polled: { enabled: true } });
+    (await store.load(1)).resolve({ polled: { enabled: true } });
     await first;
     expect(provider.isEnabled('initial')).toBe(false);
     expect(provider.isEnabled('polled')).toBe(true);
@@ -142,7 +148,7 @@ describe('DatabaseProvider overlapping loads', () => {
 
     const pending = poll(runtime);
     await provider.stop();
-    store.loads[1]!.resolve({
+    (await store.load(1)).resolve({
       bad: { enabled: 'yes' },
       fresh: { enabled: true },
     } as never);
@@ -162,7 +168,7 @@ describe('DatabaseProvider overlapping loads', () => {
 
     const start = provider.start();
     await provider.stop();
-    store.loads[0]!.resolve({ late: { enabled: true } });
+    (await store.load(0)).resolve({ late: { enabled: true } });
     await start;
 
     expect(intervalArms()).toBe(0);
@@ -178,12 +184,12 @@ describe('DatabaseProvider overlapping loads', () => {
     const firstStart = provider.start();
     await provider.stop();
     const secondStart = provider.start();
-    store.loads[1]!.resolve({ second: { enabled: true } });
+    (await store.load(1)).resolve({ second: { enabled: true } });
     await secondStart;
     expect(provider.isEnabled('second')).toBe(true);
     expect(intervalArms()).toBe(1);
 
-    store.loads[0]!.resolve({ first: { enabled: true } });
+    (await store.load(0)).resolve({ first: { enabled: true } });
     await firstStart;
     expect(provider.isEnabled('second')).toBe(true);
     expect(provider.isEnabled('first')).toBe(false);
@@ -202,17 +208,19 @@ describe('DatabaseProvider restarted while an old load never ends', () => {
 
     await provider.stop();
     const restart = provider.start();
-    store.loads[2]!.resolve({ restarted: { enabled: true } });
+    (await store.load(2)).resolve({ restarted: { enabled: true } });
     await restart;
     const next = poll(runtime);
+    await flush();
     expect(store.loads).toHaveLength(4);
 
     // The old load ends while the new poll runs: the new poll still counts as running.
-    store.loads[1]!.resolve({ old: { enabled: true } });
+    (await store.load(1)).resolve({ old: { enabled: true } });
     await abandoned;
     await poll(runtime);
+    await flush();
     expect(store.loads).toHaveLength(4);
-    store.loads[3]!.resolve({ polled: { enabled: true } });
+    (await store.load(3)).resolve({ polled: { enabled: true } });
     await next;
     expect(provider.isEnabled('old')).toBe(false);
     expect(provider.isEnabled('polled')).toBe(true);
@@ -229,7 +237,7 @@ describe('DatabaseProvider failed polls', () => {
     await startWithInitial(provider, store, { stable: { enabled: true } });
 
     const failed = poll(runtime);
-    store.loads[1]!.reject(new Error('store down'));
+    (await store.load(1)).reject(new Error('store down'));
     await failed;
     expect(provider.isEnabled('stable')).toBe(true);
     expect(provider.status()).toEqual({ healthy: false, detail: 'store down' });
@@ -237,7 +245,7 @@ describe('DatabaseProvider failed polls', () => {
     expect(warnings[0]).toContain('DatabaseProvider poll failed');
 
     const recovered = poll(runtime);
-    store.loads[2]!.resolve({ recovered: { enabled: true } });
+    (await store.load(2)).resolve({ recovered: { enabled: true } });
     await recovered;
     expect(provider.status()).toEqual({ healthy: true });
     expect(provider.isEnabled('recovered')).toBe(true);
@@ -269,8 +277,9 @@ describe('DatabaseProvider requestTimeoutMs', () => {
     const provider = new DatabaseProvider({ store }, runtime);
 
     const start = provider.start();
+    await flush();
     expect(deadlines.map((timer) => timer.ms)).toContain(5000);
-    store.loads[0]!.resolve({});
+    (await store.load(0)).resolve({});
     await start;
     await provider.stop();
   });
@@ -281,8 +290,9 @@ describe('DatabaseProvider requestTimeoutMs', () => {
     const provider = new DatabaseProvider({ store, requestTimeoutMs: 0 }, runtime);
 
     const start = provider.start();
+    await flush();
     expect(deadlines).toHaveLength(0);
-    store.loads[0]!.resolve({ on: { enabled: true } });
+    (await store.load(0)).resolve({ on: { enabled: true } });
     await start;
     expect(provider.isEnabled('on')).toBe(true);
     await provider.stop();
@@ -323,6 +333,7 @@ describe('DatabaseProvider requestTimeoutMs', () => {
     const provider = new DatabaseProvider({ store, requestTimeoutMs: 100 }, runtime);
 
     const start = provider.start();
+    await flush();
     expect(deadlines).toHaveLength(1);
     deadlines[0]!.fire();
     await expect(start).rejects.toThrow(
@@ -330,7 +341,7 @@ describe('DatabaseProvider requestTimeoutMs', () => {
     );
     expect(intervalArms()).toBe(0);
 
-    store.loads[0]!.resolve({ late: { enabled: true } });
+    (await store.load(0)).resolve({ late: { enabled: true } });
     await flush();
     expect(provider.isEnabled('late')).toBe(false);
     expect(intervalArms()).toBe(0);
@@ -343,6 +354,7 @@ describe('DatabaseProvider requestTimeoutMs', () => {
     await startWithInitial(provider, store, { stable: { enabled: true } });
 
     const timedOut = poll(runtime);
+    await flush();
     expect(deadlines).toHaveLength(1);
     deadlines[0]!.fire();
     await timedOut;
@@ -353,13 +365,14 @@ describe('DatabaseProvider requestTimeoutMs', () => {
     });
 
     const next = poll(runtime);
+    await flush();
     expect(store.loads).toHaveLength(3);
-    store.loads[2]!.resolve({ fresh: { enabled: true } });
+    (await store.load(2)).resolve({ fresh: { enabled: true } });
     await next;
     expect(provider.status()).toEqual({ healthy: true });
     expect(provider.isEnabled('fresh')).toBe(true);
 
-    store.loads[1]!.resolve({ stale: { enabled: true } });
+    (await store.load(1)).resolve({ stale: { enabled: true } });
     await flush();
     expect(provider.isEnabled('stale')).toBe(false);
     expect(provider.isEnabled('fresh')).toBe(true);
