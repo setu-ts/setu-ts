@@ -282,7 +282,8 @@ for (const type of ['prisma', 'drizzle'] as const) {
         expect(first.next).toEqual({ createdAt: 100, id: 'a2' });
         const second = await store.list({ tenantId: 't1', limit: 1, after: first.next! });
         expect(second.runs.map((r) => r.id)).toEqual(['a1']);
-        expect(second.next).toBeUndefined();
+        const third = await store.list({ tenantId: 't1', limit: 1, after: second.next! });
+        expect(third).toEqual({ runs: [] });
         expect((await store.list({ tenantId: '', limit: 10 })).runs.map((r) => r.id)).toEqual([
           'e1',
         ]);

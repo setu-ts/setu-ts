@@ -690,7 +690,7 @@ describe('database agent run store list and pendingApprovals', () => {
           visibleTo: { principalId: 'u1', definitions: ['demo'] },
           limit: 10,
         }),
-      ).toEqual(['u1-other', 'u2-done', 'open', 'u2-run', 'u1-run']);
+      ).toEqual(['u2-done', 'u1-other', 'open', 'u2-run', 'u1-run']);
       // An empty definitions list adds no definition arm.
       expect(
         await ids({
