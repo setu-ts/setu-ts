@@ -2543,12 +2543,15 @@ class Application implements IKernelApplication {
       if (settled instanceof Promise) keepAlive(this.#registry, settled);
       throw failure;
     }
-    // A handler that nothing awaited can still write to `ctx.response`.
+    // A handler that nothing awaited, and that is still running, can write to
+    // `ctx.response`; its request is answered from a copy.
     const response = ctx.response as ResponseBuilder;
-    const answer = response.streamingBody === undefined ? response.detach() : undefined;
+    const running = handle.pendingHandler !== undefined && !handle.handlerSettled;
+    const answer = running && response.streamingBody === undefined ? response.detach() : undefined;
     const settled = this.#settleRequest(ctx, handle, 'error');
     if (answer === undefined) return settled;
-    return settled instanceof Promise ? settled.then(() => answer) : answer;
+    // Cleanups wait for the running handler, so nothing is left to wait for here.
+    return answer;
   }
 
   /** Retains selector and handler work without changing promises propagated to middleware. */

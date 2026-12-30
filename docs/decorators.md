@@ -34,12 +34,13 @@ permissions on a method, inherited or not, win over those on a class. Tags are c
 duplicates. On a method, a new HTTP verb declaration replaces the inherited bindings. An undecorated
 override keeps the route and runs the subclass method. A new primary ingress declaration replaces
 the inherited primary bindings for that method. Schema fields, OpenAPI fields and response headers
-can be overridden individually.
+can be overridden individually, responses by status. `@Redirect` and `@HttpCode` replace each other.
 
 Service scope and policy abilities are inherited. A subclass with no constructor parameters can
-inherit its base's injection list and optional indices. A subclass whose own constructor takes no
-arguments declares `@Inject()` to leave out the inherited list. Service tokens and `@Module`
-declarations stay with the declaring class. Discovery requires `@Controller` on the class itself.
+inherit its base's injection list and optional indices, unless a class in between declares
+constructor parameters of its own. A subclass whose own constructor takes no arguments declares
+`@Inject()` to leave out the inherited list. Service tokens and `@Module` declarations stay with the
+declaring class. Discovery requires `@Controller` on the class itself.
 
 ## Setup
 

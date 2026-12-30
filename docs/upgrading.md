@@ -114,7 +114,7 @@ that pass a computed status.
 ### Raise `hookTimeoutMs` for slow shutdown hooks
 
 **Who:** Apps with a stopping, shutdown or close hook that can take longer than 30 seconds, such as
-a queue, messaging or scheduler `drainTimeoutMs`, or a `selfRegistration.drainDelayMs`, above that.
+a plugin's `drainTimeoutMs` or a `selfRegistration.drainDelayMs` above that.
 
 - Pass `app.start({ hookTimeoutMs })` with a higher number of milliseconds, or `0` for no limit.
 

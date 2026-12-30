@@ -828,7 +828,7 @@ All notable changes to this project are documented here. The format follows
 
 - **common, kernel, runtime** (PR pending) — During `stop()`, an answer that is still being sent
   gets what is left of `drainTimeoutMs` to finish; before, its connection was closed after 1 second.
-  On Deno an open stream ends that extra time.
+  On Deno no extra time is given while a stream is open.
 - **di-plugin** (PR pending) — The start check visits a dependency shared by many services once; its
   time no longer doubles with every shared layer.
 - **runtime** (PR pending) — `randomBytes` accepts any length, a custom resolver of

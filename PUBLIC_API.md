@@ -278,9 +278,9 @@ twice. A wait ends as soon as nothing is running; the numbers are upper bounds. 
 `setu new` generates give 45 s of grace and a 5 s pre-stop sleep. That leaves 40 s: 30 s for the
 four waits and 10 s for the hooks. On Node, up to 2 s of those 10 s go to a slow log reader, which
 the generated entry waits for last. Several hooks reaching their deadlines in a row can exceed the
-40 s available after pre-stop. When a queue, messaging or scheduler `drainTimeoutMs`, or
-`selfRegistration.drainDelayMs`, is above 30 s, set `hookTimeoutMs` higher than its drain bound.
-Raise the platform grace period to fit the total.
+40 s available after pre-stop. When a plugin's `drainTimeoutMs` or `selfRegistration.drainDelayMs`
+is above 30 s, set `hookTimeoutMs` higher than its drain bound. Raise the platform grace period to
+fit the total.
 
 When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
 connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
@@ -18130,10 +18130,10 @@ Contract notes:
   reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on Node, Bun
   and Deno, answers that are still being sent get that time to finish. Bun and Deno refuse new
   connections at once; Node does so once those answers are sent, or that time is up. A streamed body
-  does not count (on Deno, one that stays open ends the extra time), Workers ignores the option, and
-  so may a custom adapter. After that, on Node and Bun, connections still open after 1 000 ms are
-  ended — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve and
-  report a warning once the second bound passes; on Deno the wait ends after 1 000 ms and open
+  does not count (on Deno, no extra time is given while one is open), Workers ignores the option,
+  and so may a custom adapter. After that, on Node and Bun, connections still open after 1 000 ms
+  are ended — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve
+  and report a warning once the second bound passes; on Deno the wait ends after 1 000 ms and open
   connections are left to finish. A handle that is not one of the adapter's rejects the returned
   promise rather than throwing before it is returned.
 - `EnvVarSpec.default` (0.14.0) is written into `runtime.env` as a string when the variable is

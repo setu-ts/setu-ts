@@ -184,6 +184,24 @@ describe('a request that ends without an answer', () => {
     expect(seen.at(-1)).toMatch(/^500/);
   });
 
+  it('sends a header that a cleanup adds to a failed answer', async () => {
+    const app = createApplication({ plugins: [runtimePlugin()] });
+    app.router.get('/cleanup', (ctx) => {
+      ctx.defer?.(async () => {
+        await Promise.resolve();
+        ctx.response.header('x-late', '1');
+      });
+      throw new Error('handler failed');
+    });
+    await app.start();
+    try {
+      const response = await app.inject({ method: 'GET', url: '/cleanup' });
+      expect([response.statusCode, response.headers.get('x-late')]).toEqual([500, '1']);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('never carries the request path in the message', async () => {
     const seen: string[] = [];
     const app = createApplication({

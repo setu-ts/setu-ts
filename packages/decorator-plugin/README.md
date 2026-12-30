@@ -757,13 +757,16 @@ on a class.
 
 An undecorated override keeps the base route and runs the override. Declare an HTTP verb to replace
 that method's bindings, or declare a primary ingress decorator to replace its ingress bindings.
-Ingress behaviors and gateway handshake guards run base first. Data decorators wrap the method that
-declares them, and an override can call a wrapped base method through `super`.
+Method tags are combined too, `@ApiResponse` declarations merge by status, and `@Redirect` and
+`@HttpCode` replace each other. Ingress behaviors and gateway handshake guards run base first. Data
+decorators wrap the method that declares them, and an override can call a wrapped base method
+through `super`.
 
 A subclass with no constructor parameters can inherit the nearest `@Inject` list with its optional
-indices. When its own constructor takes no arguments, declare `@Inject()` to leave out the inherited
-list. A `createDecorator` handler is called for the class that declares the decorator, not again for
-a subclass. Service tokens and `@Module` declarations belong to the declaring class. Auto-discovery
+indices, unless a class in between declares constructor parameters of its own. When its own
+constructor takes no arguments, declare `@Inject()` to leave out the inherited list. A
+`createDecorator` handler is called for the class that declares the decorator, not again for a
+subclass. Service tokens and `@Module` declarations belong to the declaring class. Auto-discovery
 finds classes with their own `@Controller`.
 
 ## What it exports

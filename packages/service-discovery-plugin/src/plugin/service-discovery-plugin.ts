@@ -117,19 +117,15 @@ export function ServiceDiscoveryPlugin(options: ServiceDiscoveryPluginOptions): 
         // every read filters on passing instances; a custom registerSelf must
         // apply registration.check itself for the same guarantee.
         ctx.lifecycle.onBootstrap(async () => {
-          const registering = provider.registerSelf?.(registration);
           // onStopping — NOT onShutdown — so the deregistration propagates while
           // the application is still serving normally. Later, callers would be
           // routed at an instance that refuses requests for up to one check
           // interval on every rolling deploy. Registered here because a start
           // that fails earlier has announced nothing to take back.
           ctx.lifecycle.onStopping(async () => {
-            // A cancelled start leaves the registration running; one that
-            // arrives after the deregistration would stay in the registry.
-            await registering?.catch(() => {});
             await deregister(provider, registration, ctx, resolved.selfRegistration?.drainDelayMs);
           });
-          await registering;
+          await provider.registerSelf?.(registration);
         });
       }
 

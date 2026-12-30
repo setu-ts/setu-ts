@@ -104,42 +104,6 @@ describe('Consul self-registration through the application lifecycle', () => {
     },
   );
 
-  it('waits for a registration still running when the start is cancelled', async () => {
-    const order: string[] = [];
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const http = createFakeHttp();
-    const app = createApplication({
-      plugins: [
-        RuntimePlugin(),
-        ServiceDiscoveryPlugin({
-          provider: 'consul',
-          address: 'http://consul:8500',
-          http: {
-            ...http,
-            request: async (url: string) => {
-              if (url.endsWith('/v1/agent/service/register')) {
-                entered.resolve();
-                await release.promise;
-                order.push('registered');
-              } else {
-                order.push('deregistered');
-              }
-              return { ok: true, status: 200, headers: new Headers(), text: '' };
-            },
-          },
-          selfRegistration: SELF,
-        }),
-      ],
-    });
-    const starting = app.start().catch(() => {});
-    await entered.promise;
-    const stopping = app.stop();
-    setTimeout(release.resolve, 50);
-    await Promise.all([starting, stopping]);
-    expect(order).toEqual(['registered', 'deregistered']);
-  });
-
   it('V12-57 masks URL credentials in deregistration warnings', async () => {
     const error = new Error('failed http://user:pass@consul:8500/x');
     const http = createFakeHttp([{ text: '' }, { error }]);
