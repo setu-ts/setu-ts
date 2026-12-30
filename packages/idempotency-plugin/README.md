@@ -159,14 +159,33 @@ again could then do it twice, so the key keeps the `504`: a repeat gets the same
 
 This holds for every error the handler throws that is answered with `504`: a database, mail or
 broker call, a time limit of `resilience-plugin`, or the application's own. It needs
-`errorHandler()`: without it such an error is answered with `500`, and the key is freed. A `504` the
-handler returns itself frees the key too.
+`errorHandler()`: without it such an error is answered with `500` and not recorded, and the key is
+freed. A `504` the handler returns itself frees the key too.
+
+When a time limit throws a `504` while the handler is still running, a repeat gets `409` until the
+handler ends, and then the `504`. The handler's late answer is not stored. If the handler never
+ends, the key stays claimed for `leaseMs`; after that a repeat runs the handler again.
+
+- **A time limit inside `idempotent()` must throw.** One that writes a `504` itself frees the key
+  while the handler is still running.
+- **An `onResponse` hook that waits must run after the hook of `IdempotencyPlugin`.** Otherwise,
+  when the handler ends meanwhile, its late answer can be stored, or the key is freed and a repeat
+  runs the handler again. Hooks run in the order the plugins register: dependencies first, then the
+  lower `priority` (`IdempotencyPlugin` has 500), then the order in `plugins`.
+- **Two other waits have the same effect:** a middleware outside `errorHandler()` that waits after
+  `next()`, and, with the time limit registered before `idempotent()`, a `respond` function of
+  `errorHandler()` that waits.
+- **A later `onResponse` hook does not change what is stored.** A change it makes to the `504` is
+  sent but not stored, and a `504` it sets in place of another status is not stored at all.
+
+What to do about an unknown outcome:
 
 - **What the client does:** check whether the work was saved. If it was not, send the request with a
   new key.
 - **A lost read counts too**, because the error does not say which call was lost. For a handler that
   only reads, or that is safe to run twice, set `idempotent({ onUnknownOutcome: 'release' })`: the
-  key is freed and a repeat runs the handler.
+  key is freed and a repeat runs the handler. When the time limit is registered before
+  `idempotent()`, the key is settled by what the handler answers after the limit.
 - **An error inside `within`'s callback** releases the key: its transaction was rolled back.
 - Queue jobs and broker messages behind `idempotentIngress` run again after any thrown error.
 

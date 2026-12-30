@@ -464,3 +464,372 @@ describe('the edges around a recorded 504', () => {
     }
   });
 });
+
+describe('a time limit answers 504 while the handler is still running', () => {
+  /** A route whose handler waits until the test lets it finish. */
+  interface LateApp {
+    readonly app: IKernelApplication;
+    readonly runs: () => number;
+    readonly finish: () => void;
+  }
+
+  /** What single cases add to the application. */
+  interface LateExtra {
+    /** The error handler's options; `null` leaves it out. */
+    readonly errors?: Parameters<typeof errorHandler>[0] | null;
+    /** A second `idempotent()` directly around the handler. */
+    readonly inner?: IdempotentRouteOptions;
+    /** An `onResponse` hook of another plugin, registered after this one's. */
+    readonly hook?: (c: IRequestContext) => void | Promise<void>;
+  }
+
+  /** Builds the route: `idempotent()`, then a limit that throws, then the slow handler. */
+  async function buildLate(
+    end: (c: IRequestContext) => HandlerResult | Promise<HandlerResult>,
+    route: IdempotentRouteOptions = {},
+    order: 'inside' | 'outside' = 'inside',
+    extra: LateExtra = {},
+  ): Promise<LateApp> {
+    let count = 0;
+    let finish: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        IdempotencyPlugin(),
+        {
+          name: 'test-time-limit-routes',
+          version: '1.0.0',
+          register(ctx: IPluginContext): void {
+            if (extra.errors !== null) {
+              ctx.middleware.add(errorHandler({ logErrors: false, ...extra.errors }));
+            }
+            if (extra.hook !== undefined) ctx.lifecycle.onResponse(extra.hook);
+            const keyed = idempotent({ principal: 'optional', ...route });
+            if (order === 'inside') ctx.middleware.add(keyed);
+            ctx.middleware.add(async (_c, next) => {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const limit = new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => reject(new HttpError(504, TIMEOUT_MESSAGE)), 10);
+              });
+              try {
+                await Promise.race([next(), limit]);
+              } finally {
+                clearTimeout(timer);
+              }
+            });
+            // One stage that still has to finish after the late handler.
+            ctx.middleware.add(async (_c, next) => {
+              await next();
+              await Promise.resolve();
+            });
+            if (order === 'outside') ctx.middleware.add(keyed);
+            if (extra.inner !== undefined) {
+              ctx.middleware.add(idempotent({ principal: 'optional', ...extra.inner }));
+            }
+            ctx.router.post('/payments', async (c) => {
+              count += 1;
+              await gate;
+              return end(c);
+            });
+          },
+        },
+      ],
+    });
+    await app.start();
+    return { app, runs: () => count, finish: () => finish() };
+  }
+
+  /** Lets the late handler and the cleanups that wait for it finish. */
+  const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
+
+  describe.each(['inside', 'outside'] as const)('with the limit %s idempotent()', (order) => {
+    it.each([
+      [
+        'status(201).json()',
+        (c: IRequestContext): HandlerResult => c.response.status(201).json({ late: 'created' }),
+      ],
+      ['json()', (c: IRequestContext): HandlerResult => c.response.json({ late: 'ok' })],
+      [
+        'a header and json()',
+        (c: IRequestContext): HandlerResult =>
+          c.response.header('x-late', 'yes').json({ late: 'header' }),
+      ],
+      [
+        'a 504 of its own',
+        (c: IRequestContext): HandlerResult => c.response.status(504).json({ late: 'own 504' }),
+      ],
+      [
+        'an error of its own',
+        (): HandlerResult => {
+          throw new Error('late failure');
+        },
+      ],
+    ])('a handler that ends with %s: the repeat gets the 504 that was sent', async (_name, end) => {
+      const { app, runs, finish } = await buildLate(end, {}, order);
+      try {
+        const first = await send(app, 'late-1');
+        expect(first.status).toBe(504);
+        const sent = await first.text();
+        const sentType = first.headers.get('content-type');
+
+        const during = await send(app, 'late-1');
+        expect(during.status).toBe(409);
+
+        finish();
+        await settle();
+
+        const repeat = await send(app, 'late-1');
+        expect(repeat.status).toBe(504);
+        expect(await repeat.text()).toBe(sent);
+        expect(repeat.headers.get('content-type')).toBe(sentType);
+        expect(repeat.headers.get('x-late')).toBeNull();
+        expect(repeat.headers.get('Idempotent-Replayed')).toBe('true');
+        expect(runs()).toBe(1);
+      } finally {
+        finish();
+        await app.stop();
+      }
+    });
+  });
+
+  describe.each(['inside', 'outside'] as const)('edges with the limit %s idempotent()', (order) => {
+    it('a handler that answers 504 in time frees the key', async () => {
+      const { app, runs, finish } = await buildLate(
+        (c) => c.response.status(504).json({ own: true }),
+        {},
+        order,
+      );
+      finish();
+      try {
+        for (const expected of [1, 2]) {
+          const answer = await send(app, 'own-504');
+          expect(answer.status).toBe(504);
+          expect(await answer.json()).toEqual({ own: true });
+          expect(answer.headers.get('Idempotent-Replayed')).toBeNull();
+          expect(runs()).toBe(expected);
+        }
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('a streamed 504 is sent whole and stored without its body', async () => {
+      let pulls = 0;
+      const { app, runs, finish } = await buildLate(
+        (c) => c.response.json({ late: 'ok' }),
+        {},
+        order,
+        {
+          errors: {
+            respond: (_error: HttpError, c: IRequestContext) =>
+              c.response.status(504).stream(
+                new ReadableStream<Uint8Array>(
+                  {
+                    pull(controller): void {
+                      pulls += 1;
+                      controller.enqueue(new TextEncoder().encode('timeout'));
+                      controller.close();
+                    },
+                  },
+                  { highWaterMark: 0 },
+                ),
+              ),
+          },
+        },
+      );
+      try {
+        const first = await send(app, 'stream-1');
+        expect(first.status).toBe(504);
+        expect(await first.text()).toBe('timeout');
+        finish();
+        await settle();
+        const repeat = await send(app, 'stream-1');
+        expect(repeat.status).toBe(504);
+        expect(await repeat.text()).toBe('');
+        expect(repeat.headers.get('Idempotent-Replayed')).toBe('true');
+        expect(repeat.headers.get('Idempotent-Body-Omitted')).toBe('true');
+        expect(pulls).toBe(1);
+        expect(runs()).toBe(1);
+      } finally {
+        finish();
+        await app.stop();
+      }
+    });
+
+    it("another plugin's later hook changes the sent 504, not the stored one", async () => {
+      let marked = false;
+      const { app, runs, finish } = await buildLate(
+        (c) => c.response.json({ late: 'ok' }),
+        { replayHeaders: ['x-hook'] },
+        order,
+        {
+          hook: (c) => {
+            // The replay runs the hook too, so only the first answer is marked.
+            if (marked) return;
+            marked = true;
+            c.response.header('x-hook', 'added');
+          },
+        },
+      );
+      try {
+        const first = await send(app, 'hook-1');
+        expect(first.headers.get('x-hook')).toBe('added');
+        const sent = await first.text();
+        finish();
+        await settle();
+        const repeat = await send(app, 'hook-1');
+        expect(repeat.status).toBe(504);
+        expect(repeat.headers.get('x-hook')).toBeNull();
+        expect(await repeat.text()).toBe(sent);
+        expect(runs()).toBe(1);
+      } finally {
+        finish();
+        await app.stop();
+      }
+    });
+
+    it.each([
+      ['json()', (c: IRequestContext): HandlerResult => c.response.json({ late: 'ok' })],
+      [
+        'status(201).json()',
+        (c: IRequestContext): HandlerResult => c.response.status(201).json({ late: 'created' }),
+      ],
+    ])('a later hook that waits while the handler ends with %s: one run', async (_name, end) => {
+      let release: () => void = () => {};
+      const { app, runs, finish } = await buildLate(end, {}, order, {
+        hook: async () => {
+          release();
+          await settle();
+        },
+      });
+      release = finish;
+      try {
+        await send(app, 'wait-1');
+        await settle();
+        const repeat = await send(app, 'wait-1');
+        expect(repeat.status).toBe(504);
+        expect(await repeat.json()).toMatchObject({ message: TIMEOUT_MESSAGE });
+        expect(repeat.headers.get('Idempotent-Replayed')).toBe('true');
+        expect(runs()).toBe(1);
+      } finally {
+        finish();
+        await app.stop();
+      }
+    });
+
+    it('without errorHandler the key is freed once the handler has ended', async () => {
+      const { app, runs, finish } = await buildLate(
+        () => {
+          throw new Error('late failure');
+        },
+        {},
+        order,
+        { errors: null },
+      );
+      try {
+        expect((await send(app, 'bare-1')).status).toBe(500);
+        expect((await send(app, 'bare-1')).status).toBe(409);
+        expect(runs()).toBe(1);
+        finish();
+        await settle();
+        expect((await send(app, 'bare-1')).status).toBe(500);
+        expect(runs()).toBe(2);
+      } finally {
+        finish();
+        await app.stop();
+      }
+    });
+  });
+
+  it('"release" with the limit outside records a late success with nothing from the 504', async () => {
+    const { app, runs, finish } = await buildLate(
+      (c) => c.response.status(201).json({ late: 'created' }),
+      { onUnknownOutcome: 'release' },
+      'outside',
+      { errors: { format: 'rfc9457' } },
+    );
+    try {
+      const first = await send(app, 'late-success');
+      expect(first.headers.get('content-type')).toBe('application/problem+json');
+      finish();
+      await settle();
+      const repeat = await send(app, 'late-success');
+      expect(repeat.status).toBe(201);
+      expect(await repeat.json()).toEqual({ late: 'created' });
+      expect(repeat.headers.get('content-type')).toMatch(/^application\/json/);
+      expect(repeat.headers.get('Idempotent-Replayed')).toBe('true');
+      expect(runs()).toBe(1);
+    } finally {
+      finish();
+      await app.stop();
+    }
+  });
+
+  it.each([
+    ['record', 'release'],
+    ['release', 'record'],
+  ] as const)('two layers, outer %s and inner %s, each follow their own setting', async (a, b) => {
+    const { app, runs, finish } = await buildLate(
+      (c) => c.response.status(201).json({ late: 'created' }),
+      { namespace: 'outer', onUnknownOutcome: a },
+      'inside',
+      { inner: { namespace: 'inner', onUnknownOutcome: b } },
+    );
+    try {
+      expect((await send(app, 'layers-1')).status).toBe(504);
+      finish();
+      await settle();
+      const repeat = await send(app, 'layers-1');
+      // Outer 'record' replays the 504 itself. Outer 'release' lets the repeat
+      // through to the inner layer, which replays the 504 it recorded.
+      expect(repeat.status).toBe(504);
+      expect(repeat.headers.get('Idempotent-Replayed')).toBe('true');
+      expect(runs()).toBe(1);
+    } finally {
+      finish();
+      await app.stop();
+    }
+  });
+
+  it('a handler that never finishes keeps the key claimed', async () => {
+    const { app, runs, finish } = await buildLate((c) => c.response.json({ late: 'never' }));
+    try {
+      expect((await send(app, 'never-1')).status).toBe(504);
+      await settle();
+      const repeat = await send(app, 'never-1');
+      expect(repeat.status).toBe(409);
+      expect(runs()).toBe(1);
+    } finally {
+      // Released only so that the application can stop.
+      finish();
+      await app.stop();
+    }
+  });
+
+  it('onUnknownOutcome: "release" frees the key at once and stores no late answer', async () => {
+    const { app, runs, finish } = await buildLate(
+      (c) => c.response.status(201).json({ late: 'created' }),
+      { onUnknownOutcome: 'release' },
+    );
+    try {
+      expect((await send(app, 'free-1')).status).toBe(504);
+      const repeat = await send(app, 'free-1');
+      expect(repeat.status).toBe(504);
+      expect(repeat.headers.get('Idempotent-Replayed')).toBeNull();
+      expect(runs()).toBe(2);
+
+      finish();
+      await settle();
+      const third = await send(app, 'free-1');
+      expect(third.status).toBe(201);
+      expect(third.headers.get('Idempotent-Replayed')).toBeNull();
+      expect(runs()).toBe(3);
+    } finally {
+      finish();
+      await app.stop();
+    }
+  });
+});
