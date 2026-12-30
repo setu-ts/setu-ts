@@ -146,6 +146,8 @@ app.register(
 `PORT=` in a file is an empty text, not an absent key. Treat it as not set with `z.preprocess`:
 
 ```typescript
+import { z } from 'zod';
+
 const AppConfigSchema = z.object({
   PORT: z.preprocess(
     (value) => (value === '' ? undefined : value),
@@ -253,7 +255,11 @@ Creates the configuration plugin. Consumes `CAPABILITIES.RUNTIME`, provides `CAP
 
 ```typescript
 import type { IConfig } from '@setu-ts/common';
-import type { ConfigSection, StructuralSchema } from '@setu-ts/config-plugin';
+import type {
+  ConfigDiagnosticsOptions,
+  ConfigSection,
+  StructuralSchema,
+} from '@setu-ts/config-plugin';
 
 interface ConfigPluginOptions {
   readonly envFilePath?: string | readonly string[];

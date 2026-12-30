@@ -1618,7 +1618,7 @@ once, on this upgrade. Two flags now place users independently, and shares down 
 { enabled: true, percentage: 0, users: ['qa-1'] }
 ```
 
-### Remove unknown fields and empty lists from a flag definition
+### Remove unknown fields and empty lists from a `FeatureFlagsPlugin` flag
 
 **Who:** `feature-flags-plugin` apps that pass flag definitions in code or in a store.
 
@@ -1717,7 +1717,7 @@ A name with `#` now names a field of the item: `db/main#password` reads the fiel
 name without `#` the field `value`. The last `#` separates the field, so for a path that itself has
 a `#`, add the field: `team#1/db` becomes `team#1/db#value`.
 
-### Give the Vault token read as well as write rights
+### Give the `secrets-plugin` Vault token read as well as write rights
 
 **Who:** `secrets-plugin` Vault deployments whose token could only create and update.
 
@@ -1732,7 +1732,7 @@ address.
 The client follows one redirect, and only to the configured `address`; a redirect elsewhere refuses
 the request. Set `address` to the active node or the load balancer that answers directly.
 
-### Store large Vault numbers as text
+### Store large `secrets-plugin` Vault numbers as text
 
 **Who:** writers of Vault items whose fields hold numbers that JSON numbers cannot keep exactly.
 

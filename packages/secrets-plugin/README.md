@@ -159,6 +159,7 @@ characters without spaces. A function fits a token file a sidecar renews:
 
 ```typescript
 import { readFile } from 'node:fs/promises';
+import { SecretsPlugin } from '@setu-ts/secrets-plugin';
 
 SecretsPlugin({
   provider: 'vault',
@@ -373,13 +374,15 @@ state:
 import { SecretsPlugin } from '@setu-ts/secrets-plugin';
 import type { SecretProvider } from '@setu-ts/secrets-plugin';
 
+const values = new Map<string, string>();
+
 const store: SecretProvider = {
   connect: () => Promise.resolve(),
   disconnect: () => Promise.resolve(),
   isReady: () => true,
-  get: (name) => Promise.resolve(myConfig[name] ?? null),
+  get: (name) => Promise.resolve(values.get(name) ?? null),
   set: (name, value) => {
-    myConfig[name] = value;
+    values.set(name, value);
     return Promise.resolve();
   },
 };

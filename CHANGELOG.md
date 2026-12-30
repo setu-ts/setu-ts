@@ -28,7 +28,7 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — feature-flags-plugin** (PR pending) — A flag with an unknown field or an empty list
   is refused in code; loaded from a store it is off, the other flags still load, and the problem is
   logged once instead of at every poll
-  ([upgrade step](docs/upgrading.md#remove-unknown-fields-and-empty-lists-from-a-flag-definition)).
+  ([upgrade step](docs/upgrading.md#remove-unknown-fields-and-empty-lists-from-a-featureflagsplugin-flag)).
 - **BREAKING — feature-flags-plugin** (PR pending) — The flags provider `config` is now `static`,
   with class `StaticProvider` and options type `StaticProviderOptions`; the old names are refused
   ([upgrade step](docs/upgrading.md#rename-the-config-flag-provider-to-static)).
@@ -57,13 +57,13 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#name-one-vault-field-with-)).
 - **BREAKING — secrets-plugin** (PR pending) — A Vault write reads the item first and keeps its
   other fields, so the token needs read as well as create/update rights
-  ([upgrade step](docs/upgrading.md#give-the-vault-token-read-as-well-as-write-rights)).
+  ([upgrade step](docs/upgrading.md#give-the-secrets-plugin-vault-token-read-as-well-as-write-rights)).
 - **BREAKING — secrets-plugin** (PR pending) — The Vault client follows one redirect, and only to
   the configured `address`; a cluster that answers with a redirect to another address is refused
   ([upgrade step](docs/upgrading.md#point-address-at-the-active-node-or-a-load-balancer)).
 - **BREAKING — secrets-plugin** (PR pending) — A Vault write is refused when a field it must keep
   holds a number that cannot be written back exactly
-  ([upgrade step](docs/upgrading.md#store-large-vault-numbers-as-text)).
+  ([upgrade step](docs/upgrading.md#store-large-secrets-plugin-vault-numbers-as-text)).
 - **BREAKING — auth-plugin** (PR pending) — A `JWT_SECRET` that holds commas resolves as a rotation
   list, and spaces around a key are ignored; `jwt.secret` in code is never split
   ([upgrade step](docs/upgrading.md#split-jwt_secret-on-commas-into-a-rotation-list)).

@@ -18,9 +18,14 @@ const password = await secrets.get('database/password');
 
 ## Configure the environment naming convention
 
-`SecretsPlugin({ provider: 'env', options: { prefix: 'APP_', cacheTtlSeconds: 60 } })` reads
-`database/password` from `APP_DATABASE_PASSWORD`: names are uppercased and `/`, `-` and `.` become
-`_`, with the prefix prepended first.
+```ts
+import { SecretsPlugin } from '@setu-ts/secrets-plugin';
+
+export const secrets = SecretsPlugin({ options: { prefix: 'APP_', cacheTtlSeconds: 60 } });
+```
+
+It reads database/password from APP_DATABASE_PASSWORD: names are uppercased; `/`, `-` and `.` become
+`_`.
 
 ## Behaviour the types do not show
 

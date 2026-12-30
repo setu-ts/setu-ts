@@ -99,17 +99,23 @@ store query should return only those four fields, and leave out an empty or null
 ```typescript
 import type { FlagDefinition, IFlagStore } from '@setu-ts/feature-flags-plugin';
 
+interface FlagRow {
+  name: string;
+  enabled: boolean;
+  percentage: number | null;
+  users: string[] | null;
+  tenants: string[] | null;
+}
+declare function fetchFlagRows(): Promise<FlagRow[]>; // your query
+
 const store: IFlagStore = {
   async loadFlags(): Promise<Readonly<Record<string, FlagDefinition>>> {
-    // Each row: name, enabled, percentage, users, tenants.
     const rows = await fetchFlagRows();
     const flags: Record<string, FlagDefinition> = {};
     for (const row of rows) {
       flags[row.name] = {
         enabled: row.enabled,
-        ...(row.percentage !== null && row.percentage !== undefined
-          ? { percentage: row.percentage }
-          : {}),
+        ...(row.percentage !== null ? { percentage: row.percentage } : {}),
         ...(row.users !== null && row.users.length > 0 ? { users: row.users } : {}),
         ...(row.tenants !== null && row.tenants.length > 0 ? { tenants: row.tenants } : {}),
       };
@@ -159,6 +165,8 @@ derived one. A function that throws or rejects leaves the route closed: the erro
 handler does not run. Any other `context` type is refused when the guard is created.
 
 ```typescript
+import { createFlagGuard } from '@setu-ts/feature-flags-plugin';
+
 app.router.get('/beta', {
   middleware: [
     createFlagGuard('new-checkout', {
