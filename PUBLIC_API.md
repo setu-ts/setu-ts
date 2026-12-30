@@ -6378,7 +6378,7 @@ app.register({
       await mailer.send({
         to: event.data.email,
         subject: 'Welcome!',
-        body: 'Thank you for joining.',
+        text: 'Thank you for joining.',
       });
     });
   },
@@ -11149,7 +11149,7 @@ app.register({
         await sendEmail({
           to: job.data.email,
           subject: 'Welcome!',
-          body: 'Thank you for joining.',
+          text: 'Thank you for joining.',
         });
       },
       { concurrency: 3 },
@@ -12345,8 +12345,8 @@ app.router.post('/users', async (ctx) => {
     text: 'Welcome! Thank you for joining.',
   });
 
-  // Using templates — `subject` is required on the envelope (the committed
-  // IMailer.sendTemplate signature keeps it); the template supplies html/text.
+  // Using templates — the template supplies html/text, and the subject when the
+  // message gives none.
   await mailer.sendTemplate(
     'welcome',
     {
@@ -12370,10 +12370,11 @@ app.router.post('/users', async (ctx) => {
 | ----------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                                                              | —                 | `'log'` (default), `'smtp'`, `'ses'`, `'sendgrid'`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `defaults.from`                                                         | all               | Sender applied when a message omits `from`; else `send` throws.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `templates`                                                             | all               | Named body templates for `sendTemplate`: `{ html?, text? }` strings, or `{ view, text? }` view components rendered through `CAPABILITIES.VIEW`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `options.host` / `port` / `secure` / `auth`                             | `smtp`            | nodemailer transport config (ignored when `transport` injected).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `templates`                                                             | all               | Named templates for `sendTemplate`: `{ html?, text?, subject? }` strings, or `{ view, text?, subject? }` view components rendered through `CAPABILITIES.VIEW`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `options.host` / `port` / `secure` / `auth`                             | `smtp`            | nodemailer transport config. `host` is required unless `transport` is given; the two exclude each other. With `auth`, encryption is required except on `localhost`, `127.0.0.1` and `::1`.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `options.transport`                                                     | `smtp`            | Injected `ISmtpTransport` facade (bypasses the lazy import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `options.connectionTimeoutMs` / `greetingTimeoutMs` / `socketTimeoutMs` | `smtp`            | Since 0.14.0. nodemailer `connectionTimeout` / `greetingTimeout` / `socketTimeout`, passed only when set; a whole number of ms in `1`–`2147483647`, else `RangeError` at construction.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `options.connectionTimeoutMs` / `greetingTimeoutMs` / `socketTimeoutMs` | `smtp`            | Since 0.14.0. nodemailer `connectionTimeout` / `greetingTimeout` / `socketTimeout`, default `15000` each since 0.15.0; a whole number of ms in `1`–`2147483647`, else `RangeError` at construction.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `options.requireTls` / `tls`                                            | `smtp`            | Since 0.15.0. `requireTls` forces the encryption rule on or off; `tls` takes `ca`, `cert`, `key`, `servername`, `rejectUnauthorized` and `minVersion`. Refused with an injected `transport`.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `options.dnsTtlMs`                                                      | `smtp`            | Since 0.14.0. Re-resolve the host through `runtime.dns` at most this often and connect to one of the addresses found (failing over to the next when a connection fails before any command), verifying the host as the TLS server name. Absent: nodemailer's own 5-minute DNS cache. A non-finite or negative value throws `RangeError`; refused (`Error`) without `host`, with an injected `transport` or on a runtime without DNS. An IP-literal `host` is connected to as given.                                                                                                                                                  |
 | `options.region` / `accessKeyId` / `secretAccessKey`                    | `ses`             | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are given together.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `options.client`                                                        | `ses`             | Injected `ISesClient` facade (bypasses the lazy SDK import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -12386,7 +12387,7 @@ app.router.post('/users', async (ctx) => {
 
 SMTP DNS refreshes share one lookup per generation, honour the TTL after failed/empty attempts, and
 keep the last good transport; with no transport yet, a failed or timed-out lookup lets nodemailer
-resolve the host itself. `connectionTimeoutMs` also bounds DNS refreshes (default 120000 ms).
+resolve the host itself. `connectionTimeoutMs` also bounds DNS refreshes (default 15000 ms).
 Disconnect wins an in-flight connect; replaced transports close after active sends. SES injected
 health probes retain boolean results and return false on deadline or rejection.
 
@@ -12431,9 +12432,10 @@ health probes retain boolean results and return false on deadline or rejection.
 `@setu-ts/common`) takes `{ filename, content: Uint8Array | string, contentType?, contentId? }`;
 string content is UTF-8 text and a `contentId` makes the attachment inline. `MailService` validates
 every attachment for `send` and `sendTemplate` alike and refuses with a `TypeError` naming the index
-and field: `filename` 1–255 characters with no C0 control or DEL, `contentType` a parameter-free
-`type/subtype`, `contentId` 1–255 header-safe characters with no angle brackets. Providers then
-receive `OutgoingMail.attachments` with `content` as `Uint8Array`. SMTP sends base64 with
+and field: `filename` 1–255 characters with no C0 control or DEL, `contentType` a `type/subtype`
+(since 0.15.0 with `charset` on `text/*`, and `method` on `text/calendar`, which SendGrid refuses),
+`contentId` 1–255 header-safe characters with no angle brackets. Providers then receive
+`OutgoingMail.attachments` with `content` as `Uint8Array`. SMTP sends base64 with
 `encoding: 'base64'`, SES `Content.Simple.Attachments`, SendGrid `attachments`; `LogProvider` logs
 filename, type and byte count only.
 
@@ -12453,29 +12455,46 @@ filename, type and byte count only.
   past it to the provider, so the capability and the indicator cannot disagree. It exists on
   `IMailer` so a HOLDER of the capability can ask — `notification-plugin`'s email channel does, and
   AI_GUIDELINES §2.2 forbids it importing `mail-plugin` to find a probe.
-- `sendTemplate`'s envelope is `Omit<MailMessage, 'html' | 'text'>` — `subject` stays REQUIRED; the
-  template provides the `html`/`text` bodies only, never the subject.
+- `send` and `sendTemplate` resolve with a `MailSendResult` (since 0.15.0): `messageId`, when the
+  provider gives one, and `rejected`, the addresses the server refused while it took the message for
+  the others. Refused recipients are also logged as a warning, without the addresses, and listed on
+  the `sent` event. When the server refuses all of them, the send rejects. `IMailer` allows a mailer
+  that returns nothing: no result then means no information.
+- One address value is one address, alone or as `"Name" <address>` (since 0.15.0): in `to`, `cc`,
+  `bcc`, `from`, `replyTo` and `defaults.from`. Several people are a list. `parseMailAddress(value)`
+  in `@setu-ts/common` returns a `ParsedMailAddress`, or `undefined` for anything else.
+- `MailMessage.replyTo` and `MailMessage.headers` (since 0.15.0) set the reply address and extra
+  headers. The headers the message sets itself, and every `content-*`, are refused.
+- `MailPluginOptions` is a union over `provider` (since 0.15.0): `LogMailOptions`,
+  `SmtpMailOptions`, `SesMailOptions` and `SendGridMailOptions`, sharing `MailPluginSharedOptions`.
+  `MailPlugin(...)` throws for `smtp` without `host` or `transport` and for `sendgrid` without
+  `apiKey`.
+- SMTP connections the provider opens are reused (since 0.15.0): at most five at a time, up to 100
+  mails on each. An injected `transport` is used as it is.
+- `sendTemplate`'s envelope is a `MailMessage` without `html` and `text`, and with an optional
+  `subject` (since 0.15.0). The message's own subject wins and is never filled in; otherwise the
+  template's `subject` is, without HTML escaping. Neither present rejects.
 - `MailTemplate` is a union of two arms that never mix in one template (a template carrying both
   `view` and `html` is a compile error). **String arm** (`MailStringTemplate`): in an HTML template,
   interpolated `data` values are HTML-escaped (`& < > " '`); text templates substitute raw. A
   placeholder whose key is absent from `data`, or whose value is `undefined` or `null`, or an
-  unknown template name, rejects. **Component arm** (`MailComponentTemplate`, since 0.9.0): `view`
-  and the optional `text` are `Component`s rendered through the `IViewEngine` registered under
-  `CAPABILITIES.VIEW`, with `data` passed verbatim as each component's props — `view` into `html`,
-  `text` into `text` (verbatim; write it as a plain `(props) => string` function, since one written
-  with the `html` tag or JSX is HTML-escaped by its runtime and puts entities such as `&amp;` into a
-  plain-text body). Escaping is the rendering runtime's (an `html` tagged template and a JSX
-  component escape; a hand-written template literal does not). There is NO missing-key check on this
-  arm: an absent key renders as `undefined` rather than throwing, because the committed
-  `sendTemplate` types `data` as `Record<string, unknown>`; the compile-time route is
-  `engine.render(Component, props)` by hand, then `mailer.send`. `MailPlugin` declares
-  `CAPABILITIES.VIEW` in `optionalDependencies` and resolves the engine ONCE at `register()`; a
-  component template configured with no provider **fails at `register()`** naming both remedies
-  (register `ViewPlugin` or any other provider of the token, or remove the component templates) —
-  never on the first `sendTemplate`. Only the registry is consulted: a container-supplied engine
-  registered by `DecoratorPlugin` lands after this plugin has run. A rendering failure
-  (`ViewRenderError`, `UnresolvedSuspenseError`) propagates unwrapped and the provider is never
-  reached.
+  unknown template name, rejects. `{{ user.name }}` reads nested data (since 0.15.0). **Component
+  arm** (`MailComponentTemplate`, since 0.9.0): `view` and the optional `text` are `Component`s
+  rendered through the `IViewEngine` registered under `CAPABILITIES.VIEW`, with `data` passed
+  verbatim as each component's props — `view` into `html`, `text` into `text` (verbatim; write it as
+  a plain `(props) => string` function, since one written with the `html` tag or JSX is HTML-escaped
+  by its runtime and puts entities such as `&amp;` into a plain-text body). Escaping is the
+  rendering runtime's (an `html` tagged template and a JSX component escape; a hand-written template
+  literal does not). There is NO missing-key check on this arm: an absent key renders as `undefined`
+  rather than throwing, because the committed `sendTemplate` types `data` as
+  `Record<string, unknown>`; the compile-time route is `engine.render(Component, props)` by hand,
+  then `mailer.send`. `MailPlugin` declares `CAPABILITIES.VIEW` in `optionalDependencies` and
+  resolves the engine ONCE at `register()`; a component template configured with no provider **fails
+  at `register()`** naming both remedies (register `ViewPlugin` or any other provider of the token,
+  or remove the component templates) — never on the first `sendTemplate`. Only the registry is
+  consulted: a container-supplied engine registered by `DecoratorPlugin` lands after this plugin has
+  run. A rendering failure (`ViewRenderError`, `UnresolvedSuspenseError`) propagates unwrapped and
+  the provider is never reached.
 - `TemplateEngine.render(name, data)` returns `Promise<RenderedTemplate>` (asynchronous since 0.9.0,
   because `IViewEngine.render` may answer a promise); every refusal is a rejection.
 - `LogProvider` never sends real email — `.messages` retains the most recent 1,000 messages in send
@@ -12677,11 +12696,11 @@ The `mail` arm takes no `options`: email transport is configured on MailPlugin a
   others. `channels` is a list of strings. `sendSettled` rejects when `channels` is not a list of
   strings; a failed channel is reported in its result. When any fail, `send` throws an
   `AggregateError` (message `'One or more notification channels failed'`) whose `errors` are always
-  `Error` instances, one per failed channel, including unknown channel names. Uncaught in a route,
-  it answers `503` when every channel failed with `BackendUnavailableError`, `504` when only outages
-  failed but a channel succeeded or failed with `BackendOutcomeUnknownError`, and otherwise a masked
-  `500`, a database error in a `store` channel included. An empty `channels` array resolves without
-  dispatching.
+  `Error` instances, one per failed channel. A channel name that is not configured rejects before
+  any channel is called (since 0.15.0). Uncaught in a route, it answers `503` when every channel
+  failed with `BackendUnavailableError`, `504` when only outages failed but a channel succeeded or
+  failed with `BackendOutcomeUnknownError`, and otherwise a masked `500`, a database error in a
+  `store` channel included. An empty `channels` array resolves without dispatching.
 - Each channel reads its own address key out of `to` and throws when it is absent: `to.email`
   (email), `to.phone` (sms), `to.token` (push). Slack's `to.channel` is optional — omitted, the
   webhook's default channel applies. `subject` becomes the mail subject (defaulting to

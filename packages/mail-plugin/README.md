@@ -43,13 +43,52 @@ const mailer = app.services.get<IMailer>(CAPABILITIES.MAIL);
 
 await mailer.send({ to: 'ada@example.com', subject: 'Hi', text: 'Hello' });
 
-// `subject` is required on sendTemplate; the template supplies the body.
 await mailer.sendTemplate('welcome', { to: 'ada@example.com', subject: 'Welcome' }, {
   name: 'Ada',
 });
 ```
 
-A message needs at least one address in `to`.
+A message needs at least one address in `to`, and a subject: its own, or the template's.
+
+## Addresses, replies and extra headers
+
+- One value is one address, alone or with a name: `ada@example.com` or
+  `"Lovelace, Ada" <ada@example.com>`. For several people pass a list. This holds for `to`, `cc`,
+  `bcc`, `from`, `replyTo` and `defaults.from`.
+- `replyTo` takes one address or a list.
+- `headers` adds headers to the message. The headers the message sets itself, such as `from`,
+  `subject` and every `content-*`, are refused, and so is a value with a line break.
+- `parseMailAddress` from `@setu-ts/common` splits a value into its address and name, and returns
+  `undefined` for anything else.
+
+```typescript
+import type { IMailer } from '@setu-ts/common';
+
+declare const mailer: IMailer;
+
+await mailer.send({
+  to: ['ada@example.com', '"Hopper, Grace" <grace@example.com>'],
+  replyTo: 'support@example.com',
+  subject: 'Your weekly summary',
+  text: 'Hello',
+  headers: {
+    'List-Unsubscribe': '<https://example.com/unsubscribe/a1b2>',
+    'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+  },
+});
+```
+
+## What a send returns
+
+`send` and `sendTemplate` resolve with `{ messageId?, rejected }`:
+
+- `messageId` is the id the provider gave the message, when it gives one.
+- `rejected` lists the addresses the server refused while it took the message for the others. A
+  warning is logged too, without the addresses, and the `sent` event carries the list.
+- When the server refuses every recipient, the send rejects.
+
+Only SMTP can report a refused recipient at once. SES and SendGrid report a bad address later,
+through their own bounce notices.
 
 ## Attachments
 
@@ -79,10 +118,16 @@ await mailer.send({
 
 - `filename`: 1–255 UTF-16 code units, well-formed, with no control character (C0, DEL and C1 —
   U+0000–U+001F and U+007F–U+009F — CR and LF included);
-- `contentType`: a `type/subtype` with no parameters, and not `message/*` or `multipart/*` in any
-  letter case;
+- `contentType`: a `type/subtype`, and not `message/*` or `multipart/*` in any letter case. A
+  `text/*` type may carry `charset`, and `text/calendar` also `method`;
 - `contentId`: 1–255 characters, each a letter, a digit or one of ``!#$%&'*+/=?^_`{|}~.@-``, so no
   angle brackets, whitespace, quotes or non-ASCII.
+
+String content is sent as UTF-8. A `text/*` attachment made from a string says so (`charset=utf-8`),
+and another `charset` is refused. Without `contentType`, a text type is taken from the file name.
+
+For a calendar invitation, set `contentType: 'text/calendar; method=REQUEST'`. SendGrid cannot carry
+the `method`, so it refuses such an attachment by name; use SMTP or SES.
 
 An array-valued `to`, `cc`, `bcc` or `attachments` with a missing entry (a sparse array) is refused
 with `TypeError: Mail <field> must be a list without holes` before any attachment is checked or the
@@ -131,7 +176,7 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   | all        | any other refusal, such as a bad address or credential                                                                                                                   | masked `500` |
 
   The SES SDK retries every case in its `503` row by default, so with the built-in client those
-  usually answer `504`.
+  usually answer `504`. An SES endpoint that cannot be reached is one of them.
 
 - `ses` takes `options.endpoint` (a private endpoint, or a local stand-in); without it the SDK
   addresses AWS. `options.accessKeyId` and `options.secretAccessKey` are given together. Its
@@ -139,24 +184,24 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
 - A SendGrid refusal's message carries SendGrid's own first error text after the status, for the
   log. For a status the table above answers `503` or `504`, that error is the thrown error's
   `cause`; any other refusal is thrown as it is and answers a masked `500`.
-- `smtp` takes `connectionTimeoutMs`, `greetingTimeoutMs` and `socketTimeoutMs`, passed to
-  nodemailer only when set; each must be a whole number of milliseconds from `1` to `2147483647`
-  (`0` and anything else outside that throw `RangeError` at construction). nodemailer caches a
-  host's DNS answer for 5 minutes, so a server that moves to a new address stays unreachable until
-  then; `dnsTtlMs` makes the provider resolve the host through the runtime's DNS at most that often
-  and connect to the address found, still verifying the host as the TLS server name. A non-finite or
-  negative value throws `RangeError`; it is refused without `host`, with an injected `transport` and
-  on a runtime without DNS. An IP-literal `host` needs no lookup and is connected to as given. A
-  name that resolves to several addresses keeps the whole list: a new transport starts on a random
-  one, and a send whose connection fails before any SMTP command (a refused or unreachable connect,
-  a connect that times out, a server that never greets) is sent again on the next address, each
-  address at most once and at most four in all; the last failure is the answer. A connection dropped
-  or stalled after that is never retried, since the server may have accepted the message. A send
-  that fails over can take about `connectionTimeoutMs` (or `greetingTimeoutMs`) times the addresses
-  tried, so set those timeouts with that in mind. The health probe moves on in the same way, so one
-  dead address does not read as an outage; each silent one can hold the probe for
-  `connectionTimeoutMs` (or `greetingTimeoutMs`), and the health indicator reads an answer later
-  than 2 s as unreachable.
+- `smtp` waits 15 seconds for the connection, for the greeting and for each later answer. Change
+  them with `connectionTimeoutMs`, `greetingTimeoutMs` and `socketTimeoutMs`; each must be a whole
+  number of milliseconds from `1` to `2147483647` (`0` and anything else outside that throw
+  `RangeError` at construction). nodemailer caches a host's DNS answer for 5 minutes, so a server
+  that moves to a new address stays unreachable until then; `dnsTtlMs` makes the provider resolve
+  the host through the runtime's DNS at most that often and connect to the address found, still
+  verifying the host as the TLS server name. A non-finite or negative value throws `RangeError`; it
+  is refused without `host`, with an injected `transport` and on a runtime without DNS. An
+  IP-literal `host` needs no lookup and is connected to as given. A name that resolves to several
+  addresses keeps the whole list: a new transport starts on a random one, and a send whose
+  connection fails before any SMTP command (a refused or unreachable connect, a connect that times
+  out, a server that never greets) is sent again on the next address, each address at most once and
+  at most four in all; the last failure is the answer. A connection dropped or stalled after that is
+  never retried, since the server may have accepted the message. A send that fails over can take
+  about `connectionTimeoutMs` (or `greetingTimeoutMs`) times the addresses tried, so set those
+  timeouts with that in mind. The health probe moves on in the same way, so one dead address does
+  not read as an outage; each silent one can hold the probe for `connectionTimeoutMs` (or
+  `greetingTimeoutMs`), and the health indicator reads an answer later than 2 s as unreachable.
 
 SES v2 has no local stand-in the project's runs could use (LocalStack community answers `501`), so
 the `ses` arm was proved only against an in-test capture server: what it sends and where, not that
@@ -166,20 +211,52 @@ SMTP DNS refreshes share one in-flight lookup per generation. Failed and empty l
 last good transport for the TTL from the attempt (`dnsTtlMs: 0` retries each time, except while an
 earlier lookup that outlived its deadline is still running); with no transport yet, a failed or
 timed-out lookup lets nodemailer resolve the host itself. `connectionTimeoutMs` also bounds DNS
-refreshes (default 120000 ms). Disconnect wins an in-flight connect, and replaced transports close
+refreshes (default 15000 ms). Disconnect wins an in-flight connect, and replaced transports close
 after active sends settle. Injected SES readiness probes are bounded by `requestTimeoutMs`, retain
 their boolean results and return false on failure or timeout.
 
-## Options
+## SMTP connections and encryption
 
-| Option         | Type                                     | Default | Description                                                                                                                                  |
-| -------------- | ---------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`     | `'log' \| 'smtp' \| 'ses' \| 'sendgrid'` | `'log'` | Backend.                                                                                                                                     |
-| `options`      | `MailProviderOptions`                    | —       | Provider-specific configuration.                                                                                                             |
-| `defaults`     | `{ from?: string }`                      | —       | Applied when a message omits the field.                                                                                                      |
-| `templates`    | `Record<string, MailTemplate>`           | —       | Named bodies available to `sendTemplate`: `{{ variable }}` strings, or view components rendered through `CAPABILITIES.VIEW` (see Templates). |
-| `interceptors` | `readonly MailInterceptor[]`             | —       | App-owned hooks run in order before a send; each returns the message or `false` to cancel (see below).                                       |
-| `events`       | `MailEventOptions`                       | —       | Limits of the mail event delivery (next table).                                                                                              |
+- **Encryption.** With `auth`, the connection must be encrypted: a server that does not offer it
+  gets no login and the send fails. `localhost`, `127.0.0.1` and `::1` are exempt. Port 465 and
+  `secure: true` encrypt from the first byte.
+- **`requireTls`** changes that rule: `true` also without a login, `false` for a server that offers
+  no encryption.
+- **`tls`** takes `ca`, `cert`, `key`, `servername`, `rejectUnauthorized` and `minVersion`. For a
+  private certificate authority pass its certificate in `ca`.
+- **Reuse.** Connections are kept open and reused: at most five at a time, and up to 100 mails on
+  each.
+- **`transport`.** A transport you pass in is used as it is and decides about encryption, waits and
+  reuse itself. `requireTls` and `tls` are refused beside it.
+
+```typescript
+import { MailPlugin } from '@setu-ts/mail-plugin';
+
+MailPlugin({
+  provider: 'smtp',
+  options: {
+    host: 'smtp.example.com',
+    auth: { user: process.env.SMTP_USER!, pass: process.env.SMTP_PASS! },
+    tls: { ca: process.env.SMTP_CA! },
+  },
+  defaults: { from: 'no-reply@example.com' },
+});
+```
+
+## Options | Option | Type | Default | Description |
+
+| -------------- | ---------------------------------------- | ------- |
+--------------------------------------------------------------------------------------------------------------------------------------------
+
+| | `provider` | `'log' \| 'smtp' \| 'ses' \| 'sendgrid'` | `'log'` | Backend. | | `options` | per
+provider | — | The chosen provider's own options. TypeScript refuses those of another provider.
+`smtp` needs `host` or `transport`, and `sendgrid` needs `apiKey`: without them `MailPlugin(...)`
+throws. | | `defaults` | `{ from?: string }` | — | Applied when a message omits the field. | |
+`templates` | `Record<string, MailTemplate>` | — | Named messages for `sendTemplate`:
+`{{ variable }}` strings, or view components rendered through `CAPABILITIES.VIEW` (see Templates). |
+| `interceptors` | `readonly MailInterceptor[]` | — | App-owned hooks run in order before a send;
+each returns the message or `false` to cancel (see below). | | `events` | `MailEventOptions` | — |
+Limits of the mail event delivery (next table). |
 
 | `events` field      | Default  | Description                                                                          |
 | ------------------- | -------- | ------------------------------------------------------------------------------------ |
@@ -205,7 +282,30 @@ A template is one of two arms, and the two never mix in one template (a template
 
 **String templates** render named `{{ variable }}` placeholders. The `html` body is
 **HTML-escaped**; a variable that is absent, `undefined` or `null`, or an unknown template,
-**throws** rather than rendering an empty string.
+**throws** rather than rendering an empty string. `{{ user.name }}` reads `data.user.name`, unless
+`data` has a key spelled `user.name`.
+
+Either kind of template may carry a `subject` with the same placeholders. It is used when the
+message gives none, and it is not HTML-escaped. A subject on the message wins and is sent as
+written.
+
+```typescript
+import { MailPlugin } from '@setu-ts/mail-plugin';
+import type { IMailer } from '@setu-ts/common';
+
+declare const mailer: IMailer;
+
+MailPlugin({
+  templates: {
+    receipt: { subject: 'Order {{ order.id }}', text: 'Thank you, {{ user.name }}.' },
+  },
+});
+
+await mailer.sendTemplate('receipt', { to: 'ada@example.com' }, {
+  order: { id: 'A-17' },
+  user: { name: 'Ada' },
+});
+```
 
 **Component templates** (`{ view, text? }`) render through the view engine registered under
 `CAPABILITIES.VIEW` — a JSX component, an `html` tagged template, or a plain `(props) => string`
