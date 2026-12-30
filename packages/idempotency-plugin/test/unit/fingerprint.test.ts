@@ -505,7 +505,7 @@ describe('withoutFormField', () => {
   ])('removes the pairs URLSearchParams names %j, on generated bodies', (name) => {
     let seed = 11;
     const next = (limit: number): number => {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
       return (seed >> 8) % limit;
     };
     for (let run = 0; run < 4000; run++) {
@@ -530,6 +530,15 @@ describe('withoutFormField', () => {
   ])('turns %j into %j', (body, rest) => {
     const result = withoutFormField(new TextEncoder().encode(body), '_t');
     expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(result)).toBe(rest);
+  });
+
+  it.each([
+    ['a=1&%EF%BB%BF_t=1&b=2', '\ufeff_t', 'a=1&b=2'],
+    ['a=1&?t=1&b=2', '?t', 'a=1&b=2'],
+    ['a=1&%3ft&b=2', '?t', 'a=1&b=2'],
+  ])('removes from %j the pair named %j', (body, name, rest) => {
+    const result = withoutFormField(new TextEncoder().encode(body), name);
+    expect(new TextDecoder().decode(result)).toBe(rest);
   });
 
   it('returns the same bytes when no pair has the name', () => {

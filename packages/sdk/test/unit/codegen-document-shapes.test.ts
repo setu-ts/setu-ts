@@ -880,7 +880,7 @@ describe('parameter schemas that share their parts', () => {
       schemas[`S${index}`] = Object.defineProperty({} as SdkOpenApiSchema, wrap, {
         enumerable: true,
         get: () => {
-          // Far above a linear walk and far below a doubling one, which would not end.
+          // Far above what one read of each schema needs.
           if (++reads > depth * 100) throw new Error('schemas are read again and again');
           return arms;
         },
