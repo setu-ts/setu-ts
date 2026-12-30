@@ -744,7 +744,7 @@ function registerService(
  * `500` on every request to the route.
  *
  * The writes are not undone if the handler then THROWS: the error response
- * keeps the declared headers (and a `@Redirect` route's `Location`, which no
+ * keeps the declared headers that do not describe the body (and a `@Redirect` route's `Location`, which no
  * client follows at a `5xx`) while `errorHandler` replaces the status. That is
  * deliberate rather than overlooked — `IResponse` offers no way to remove a
  * header, and buffering the writes until the handler returned would put them
@@ -1786,6 +1786,7 @@ function registerController(
   const token = serviceToken(meta, target);
   const container = ctx.container;
   const overridden = container === undefined ? ctx.services.has(token) : container.has(token);
+  if (container === undefined && !overridden) assertRegistryScope(className(target), meta?.scope);
   registerInContainer(ctx, target, meta, resolver, deferredBindings, true);
   let instance: unknown;
   let resolveInstance: (() => unknown) | undefined;
@@ -2294,13 +2295,11 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
           // deferred override binds get their own final retry.
           const ingressDeferred: DeferredBinding[] = [];
           await registerIngresses(ctx, ingress, inControllers, (target) => {
-            registerInContainer(
-              ctx,
-              target,
-              metadataStore.getService(target),
-              bindingResolver,
-              ingressDeferred,
-            );
+            const meta = metadataStore.getService(target);
+            if (ctx.container === undefined && !ctx.services.has(serviceToken(meta, target))) {
+              assertRegistryScope(className(target), meta?.scope);
+            }
+            registerInContainer(ctx, target, meta, bindingResolver, ingressDeferred);
             return instantiate(target, ctx, bindingResolver);
           });
           retryDeferredBindings(ctx, ingressDeferred, bindingResolver);

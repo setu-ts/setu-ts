@@ -10,6 +10,7 @@ import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 
 import {
   Ability,
+  ApiResponse,
   ApiTags,
   CommandHandler,
   Controller,
@@ -17,6 +18,7 @@ import {
   Gateway,
   Get,
   GrpcMethod,
+  HttpCode,
   Inject,
   Injectable,
   OnEvent,
@@ -24,7 +26,9 @@ import {
   Optional,
   Permissions,
   Policy,
+  Redirect,
   RequirePolicy,
+  ResponseHeader,
   Roles,
   RouteName,
   Subscribe,
@@ -496,6 +500,73 @@ describe('inherited decorators', () => {
       }
     },
   );
+
+  it('adds a response, a tag and a status to those of the overridden method', async () => {
+    class Base {
+      @Get('/a')
+      @ApiTags('base')
+      @ApiResponse({ status: 200, description: 'base 200' })
+      @ApiResponse({ status: 404, description: 'base 404' })
+      documented(): void {}
+
+      @Get('/b')
+      @Redirect('/x')
+      moved(): void {}
+
+      @Get('/c')
+      @HttpCode(202)
+      @ResponseHeader('Location', '/old')
+      accepted(): void {}
+    }
+    @Controller('/own')
+    class Own extends Base {
+      @ApiTags('own', 'base')
+      @ApiResponse({ status: 404, description: 'own 404' })
+      override documented(): void {}
+
+      @HttpCode(202)
+      override moved(): void {}
+
+      @Redirect('/y')
+      override accepted(): void {}
+    }
+    const app = createApplication({
+      plugins: [RuntimePlugin(), DecoratorPlugin({ controllers: [Own] })],
+    });
+    try {
+      await app.start();
+      const route = app.router.listRoutes().find(({ path }) => path === '/own/a');
+      expect(JSON.stringify(route)).toContain('base 200');
+      expect(JSON.stringify(route)).toContain('own 404');
+      expect(JSON.stringify(route)).not.toContain('base 404');
+      expect(route?.definition.schema?.tags).toEqual(['base', 'own']);
+      const moved = await app.inject({ method: 'GET', url: '/own/b' });
+      expect([moved.statusCode, moved.headers.get('location')]).toEqual([202, null]);
+      const accepted = await app.inject({ method: 'GET', url: '/own/c' });
+      expect([accepted.statusCode, accepted.headers.get('location')]).toEqual([302, '/y']);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('does not give an inherited list to another constructor in between', () => {
+    @Inject('db')
+    class Base {
+      constructor(readonly db: object) {}
+    }
+    class Middle extends Base {
+      constructor(
+        readonly mailer: object,
+        readonly extra: object,
+      ) {
+        super(extra);
+      }
+    }
+    class Leaf extends Middle {}
+    class Plain extends Base {}
+    expect(metadataStore.getService(Leaf)?.inject).toBeUndefined();
+    expect(metadataStore.getService(Plain)?.inject).toEqual(['db']);
+  });
 
   it('requires an inject list when the subclass declares constructor parameters', async () => {
     @Inject(Optional('maybe'))

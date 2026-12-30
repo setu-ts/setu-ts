@@ -126,7 +126,7 @@ export function isHandlerResult(value: unknown): value is HandlerResult {
  * @since 0.1.0
  */
 export function className(target: Constructor): string {
-  return (target as unknown as { name?: string }).name ?? 'anonymous';
+  return (target as unknown as { name?: string }).name || 'anonymous';
 }
 
 /**

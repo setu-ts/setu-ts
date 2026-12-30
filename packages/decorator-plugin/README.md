@@ -270,10 +270,10 @@ handlers), and behaviour factory failures. Anything a provider's own registratio
 example a gRPC service's declaration errors, scheduler values, queue options or a duplicate gateway
 path) and anything the class's construction or a `@Subscription` method refuses fires only when that
 class registers, after earlier classes may already be live. A failed `start()` then runs the
-provider plugins' close hooks, and the first-party providers release what earlier classes
-registered. One caveat the consumer contract states: a queue-less subscription's consumer id is
-unique per process, so idempotency records survive a restart only when the subscription declares a
-`queue`.
+provider plugins' stopping, shutdown and close hooks, and the first-party providers release what
+earlier classes registered. One caveat the consumer contract states: a queue-less subscription's
+consumer id is unique per process, so idempotency records survive a restart only when the
+subscription declares a `queue`.
 
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP

@@ -290,6 +290,30 @@ describe('decorated class registration', () => {
     },
   );
 
+  it.each(['controller', 'ingress'] as const)('refuses a scoped %s without DI', async (kind) => {
+    @Controller('/scoped')
+    @Injectable({ scope: 'scoped' })
+    class ScopedController {
+      @Get('/')
+      get(): string {
+        return 'ok';
+      }
+    }
+    @Injectable({ scope: 'scoped' })
+    class ScopedIngress {
+      @OnEvent('run')
+      run(): void {}
+    }
+    const options =
+      kind === 'controller' ? { controllers: [ScopedController] } : { ingress: [ScopedIngress] };
+    const app = appWith(options, EventsPlugin());
+    try {
+      await expect(app.start()).rejects.toThrow(/Scoped\w+ has scope 'scoped'; register DiPlugin/);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('refuses a scoped policy without DI and checks its token against the services', async () => {
     @Policy('access')
     @Injectable({ token: 'access', scope: 'scoped' })

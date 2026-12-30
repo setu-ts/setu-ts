@@ -637,9 +637,33 @@ function mergeControllerRecords(
   };
 }
 
+/** Merges documentation field by field, responses by status, and tags without duplicates. */
+function mergeOpenapi(
+  base: MethodMeta['openapi'],
+  own: MethodMeta['openapi'],
+): NonNullable<MethodMeta['openapi']> {
+  const responses = { ...base?.responses, ...own?.responses };
+  const tags = [...new Set([...(base?.tags ?? []), ...(own?.tags ?? [])])];
+  return {
+    ...base,
+    ...own,
+    ...(Object.keys(responses).length > 0 ? { responses } : {}),
+    ...(tags.length > 0 ? { tags } : {}),
+  };
+}
+
 /** Merges fields declared by two classes for the same method. */
 function mergeMethodRecords(base: MethodMeta, own: MethodMeta): MethodMeta {
   const ownHeaders = new Set(own.responseHeaders?.map(({ name }) => name.toLowerCase()));
+  // `@Redirect` writes the status and `Location`, so either side replaces the
+  // inherited declaration of the same thing. Both on one class stay for
+  // registration to refuse.
+  const inherited = { ...base };
+  if (own.redirect !== undefined) {
+    delete inherited.httpCode;
+    ownHeaders.add('location');
+  }
+  if (own.httpCode !== undefined) delete inherited.redirect;
   const headers = [
     ...(base.responseHeaders ?? []).filter(({ name }) => !ownHeaders.has(name.toLowerCase())),
     ...(own.responseHeaders ?? []),
@@ -649,7 +673,7 @@ function mergeMethodRecords(base: MethodMeta, own: MethodMeta): MethodMeta {
   if (own.schema?.body !== undefined && own.schema.bodyForms === undefined) delete schema.bodyForms;
   // Keep same-class duplicate headers for registration to validate.
   return {
-    ...base,
+    ...inherited,
     ...own,
     bindings: own.bindings.length > 0 ? own.bindings : base.bindings,
     params: own.params.length > 0 ? own.params : base.params,
@@ -663,7 +687,7 @@ function mergeMethodRecords(base: MethodMeta, own: MethodMeta): MethodMeta {
     filters: [...base.filters, ...own.filters],
     ...(base.schema !== undefined || own.schema !== undefined ? { schema } : {}),
     ...(base.openapi !== undefined || own.openapi !== undefined
-      ? { openapi: { ...base.openapi, ...own.openapi } }
+      ? { openapi: mergeOpenapi(base.openapi, own.openapi) }
       : {}),
     ...(base.responseHeaders !== undefined || own.responseHeaders !== undefined
       ? { responseHeaders: headers }
@@ -977,9 +1001,14 @@ export class MetadataStore implements IMetadataStore {
 
   /** Selects the class that contributes the token list and optional indices. */
   #injectionOwner(chain: readonly Constructor[]): Constructor | undefined {
-    const target = chain[0];
-    const candidates = target.length === 0 ? chain : [target];
-    return candidates.find((owner) => this._services.get(owner)?.inject !== undefined);
+    // A list belongs to the constructor it was written for, so the search ends
+    // at the nearest class that declares constructor parameters.
+    const owner = chain.find(
+      (entry) => entry.length > 0 || this._services.get(entry)?.inject !== undefined,
+    );
+    return owner !== undefined && this._services.get(owner)?.inject !== undefined
+      ? owner
+      : undefined;
   }
 
   /** Reports whether a class has effective service metadata. */
