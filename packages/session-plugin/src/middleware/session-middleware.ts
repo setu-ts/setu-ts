@@ -153,6 +153,8 @@ export function sessionMiddleware(
     // the binding with that data.
     if (bindTenant) {
       const current = ctx.request.tenant?.id;
+      // The copy this request loaded may be older than the row: the commit compares the row too.
+      session.checkTenant(current);
       if (
         current !== undefined &&
         session.holdsApplicationData &&

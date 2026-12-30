@@ -119,8 +119,9 @@ function isMarkerId(id: string): boolean {
 /**
  * What a {@linkcode SessionService.commit} did: `'written'` (the session was persisted and its
  * cookie sent, or a destroy cleared it), `'refused'` (the session was revoked or superseded while
- * this request ran, its row was gone, or the request loaded the session `maxAge` or more ago; no
- * cookie was sent), or `'skipped'` (nothing needed writing, or the policy declined the commit).
+ * this request ran, its row was gone or tied to a different tenant meanwhile, or the request loaded
+ * the session `maxAge` or more ago; no cookie was sent), or `'skipped'` (nothing needed
+ * writing, or the policy declined the commit).
  * @since 0.14.1
  */
 export type SessionCommitOutcome = 'written' | 'refused' | 'skipped';
@@ -345,8 +346,9 @@ export class SessionService implements ISessionService {
    * signed out or superseded while this request ran, so an in-flight request
    * cannot undo a `destroy()` or `regenerate()`. A commit whose row is gone is
    * refused too, except a regeneration another regeneration overtook, when no sign-out
-   * there is seen. A refused
-   * commit sends no cookie.
+   * there is seen, and so is one whose row another request tied to a different tenant
+   * meanwhile (compared for a session the middleware loaded, with `tenantBinding` on), unless it
+   * signs the session out. A refused commit sends no cookie.
    *
    * @param ctx - The request context
    * @param session - The session returned by {@linkcode SessionService.load}
@@ -447,11 +449,17 @@ export class SessionService implements ISessionService {
           await this.revokeSuperseded(session);
           return this.#refused(ctx);
         }
-      } else if (
-        this.#config.storeCommit === 'snapshot' &&
-        (await this.#orSignOut(session, this.#readRow(source))) === null
-      ) {
-        return await this.#refusedWithoutRow(ctx, session, source);
+        if (this.#tiedElsewhere(session, row)) {
+          return await this.#refusedForTenant(ctx, session, source);
+        }
+      } else if (this.#config.storeCommit === 'snapshot') {
+        const current = await this.#orSignOut(session, this.#readRow(source));
+        if (current === null) {
+          return await this.#refusedWithoutRow(ctx, session, source);
+        }
+        if (this.#tiedElsewhere(session, current)) {
+          return await this.#refusedForTenant(ctx, session, source);
+        }
       }
     }
 
@@ -476,6 +484,9 @@ export class SessionService implements ISessionService {
       const current = await this.#orSignOut(session, this.#readRow(source));
       if (current === null) {
         return await this.#refusedWithoutRow(ctx, session, source);
+      }
+      if (this.#tiedElsewhere(session, current)) {
+        return await this.#refusedForTenant(ctx, session, source);
       }
       data = session.applyChangesTo(current);
     }
@@ -921,11 +932,39 @@ export class SessionService implements ISessionService {
     return this.#refused(ctx);
   }
 
-  /** A refused commit: no cookie, one `debug` line carrying no id. */
-  #refused(ctx: IRequestContext): SessionCommitOutcome {
+  /**
+   * Whether another request tied the row to a different tenant meanwhile, so this commit must not
+   * write to it. A sign-out goes through all the same: it ends the session and carries no data over.
+   */
+  #tiedElsewhere(session: Session, row: SessionData | null): boolean {
+    return row !== null && !signsOut(session) && session.tiedElsewhere(row);
+  }
+
+  /**
+   * Refuses a commit to a row that another request tied to a different tenant. What this request
+   * ended stays ended: a new id revokes the old one, and `clear()` the data it cleared.
+   */
+  async #refusedForTenant(
+    ctx: IRequestContext,
+    session: Session,
+    source: string,
+  ): Promise<SessionCommitOutcome> {
+    if (session.wasRegenerated) {
+      await this.revokeSuperseded(session);
+    } else if (session.wasCleared) {
+      await this.#revoke(source, 'revoked');
+    }
+    return this.#refused(ctx, 'another request tied the session to a different tenant');
+  }
+
+  /** A refused commit: no cookie, one `debug` line naming the reason and carrying no id. */
+  #refused(
+    ctx: IRequestContext,
+    reason = 'the session was revoked or superseded during this request',
+  ): SessionCommitOutcome {
     if (ctx.services.has(CAPABILITIES.LOGGER)) {
       guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER)).debug(
-        'session commit refused: the session was revoked or superseded during this request',
+        `session commit refused: ${reason}`,
       );
     }
     return 'refused';

@@ -332,6 +332,10 @@ When the application is multi-tenant, a session should stay bound to the tenant 
   resolves a different tenant or its last value is deleted.
 - **Compare.** On a later request, the session's tenant is compared with the tenant resolved for
   that request. A mismatch is refused with `403` (`Tenant Mismatch`) before the handler runs.
+- **Parallel requests.** With a `store`, a request that finds at commit that another request has
+  tied the session to a different tenant does not save its changes and sends no session cookie. A
+  sign-out still ends the session, and so does a `regenerate()`, `setPersistence()` or `clear()` in
+  a request refused this way. Two saves in the same instant can still cross.
 
 The compare runs on **whichever side sees the tenant second**, so the middleware priority the tenant
 resolver runs at does not matter: when the tenant is resolved before the session loads (the shipped

@@ -1003,6 +1003,8 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
 - **cli** (#671) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.
+- **session-plugin** (PR pending) — A stored session keeps its tenant when overlapping requests for
+  different tenants save it; the later request's changes are not saved.
 - **session-plugin** (#669) — A sign-out whose cookie names an id already replaced also ends the
   session it was replaced with, up to 16 `regenerate()` calls later, when the request commits its
   session, or throws after `clear()` and `regenerate()`.
