@@ -150,7 +150,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M143l: +1 for the formJson() JSON-part example (the real `formJson`, not a stand-in).
   'packages/validation-plugin/README.md': 5,
   'packages/sse-plugin/README.md': 6,
-  'packages/websocket-plugin/README.md': 11,
+  'packages/websocket-plugin/README.md': 12,
   'packages/realtime-backplane-plugin/README.md': 4,
   // Resilience policies for per-request arguments: +1 for the policy()/execute
   // example in Usage.
