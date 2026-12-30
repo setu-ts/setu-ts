@@ -136,3 +136,19 @@ describe('MemoryProvider keeps its own copy of the bytes', () => {
     expect(await service.get('k')).toEqual(new Uint8Array([1, 2, 3]));
   });
 });
+
+describe('MemoryProvider cursors', () => {
+  it('ends the listing when a key starts with a byte order mark', async () => {
+    const provider = new MemoryProvider();
+    await provider.connect();
+    for (const key of ['a', '\u{feff}b', '\u{feff}c']) await provider.put(key, new Uint8Array([1]));
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await provider.list({ limit: 1, ...(cursor === undefined ? {} : { cursor }) });
+      seen.push(...page.objects.map((object) => object.key));
+      cursor = page.cursor;
+    } while (cursor !== undefined && seen.length < 10);
+    expect(seen).toEqual(['a', '\u{feff}b', '\u{feff}c']);
+  });
+});

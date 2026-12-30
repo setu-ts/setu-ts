@@ -39,6 +39,29 @@ describe('routeMaxBodyBytes on a served request', () => {
     await expect(request.bytes()).rejects.toThrow(RequestBodyTooLargeError);
   });
 
+  it('a refusal names whichever limit was in force, by either reader', async () => {
+    const refusals = async (serverLimit: number, routeLimit?: number): Promise<string[]> => {
+      const read = async (run: (request: IRequest) => Promise<unknown>): Promise<string> => {
+        const request = mapWebRequestToFrameworkRequest(post('hello'), serverLimit);
+        if (routeLimit !== undefined) assignLimit(request, routeLimit);
+        return await run(request).then(
+          () => 'accepted',
+          (error: Error) => error.message,
+        );
+      };
+      return [
+        await read((request) => request.bytes()),
+        await read((request) => new Response(request.bodyStream!()).arrayBuffer()),
+      ];
+    };
+    for (const message of await refusals(100, 2)) {
+      expect(message).toContain("the route's maxBodyBytes");
+    }
+    for (const message of await refusals(2)) {
+      expect(message).toContain('RuntimePlugin({ maxBodyBytes })');
+    }
+  });
+
   it('a later assignment can only lower the effective bound', async () => {
     const request = mapWebRequestToFrameworkRequest(post('x'.repeat(15)), 100);
     assignLimit(request, 10);

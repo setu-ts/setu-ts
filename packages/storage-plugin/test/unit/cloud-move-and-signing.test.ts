@@ -1,5 +1,5 @@
 /**
- * The second half of a `move` on the backends that copy and then delete: what
+ * Cloud signing without a clock, and the second half of a `move` on the backends that copy and then delete: what
  * the caller learns when the delete meets an outage, and that a call its caller
  * was told had failed deletes nothing afterwards.
  *
@@ -129,5 +129,27 @@ describe('a missing copy source on azure', () => {
     ['a refused source', copyFault(404, 'AuthenticationFailed'), false],
   ])('%s', (_label, error, expected) => {
     expect(isAzureNotFound(error)).toBe(expected);
+  });
+});
+
+describe('an azure client that signs on its own', () => {
+  const build = (): AzureBlobProvider =>
+    new AzureBlobProvider({
+      containerName: 'c',
+      client: {
+        getSignedUrl: () => Promise.resolve('https://own'),
+        getContainerClient: () => ({
+          getBlockBlobClient: () => ({ generateSasUrl: () => Promise.resolve('https://sdk') }),
+        }),
+      } as unknown as IAzureBlobClient,
+    });
+
+  it('needs a clock only for a download name', async () => {
+    const provider = build();
+    await provider.connect();
+    expect(await provider.getSignedUrl('k', { expiresIn: 60 })).toBe('https://own');
+    await expect(
+      provider.getSignedUrl('k', { expiresIn: 60, downloadName: 'a.txt' }),
+    ).rejects.toThrow('needs a clock');
   });
 });
