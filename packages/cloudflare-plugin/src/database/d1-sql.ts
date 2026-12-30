@@ -26,7 +26,12 @@ import type {
   NormalizedQuery,
   WritePrecondition,
 } from '@setu-ts/common';
-import { InvalidCursorError, UnknownPayloadFieldError, withHttpStatusHint } from '@setu-ts/common';
+import {
+  InvalidCursorError,
+  InvalidFieldValueError,
+  UnknownPayloadFieldError,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import { CloudflareUnsupportedError } from '../errors.ts';
 
 /**
@@ -159,16 +164,41 @@ export function updatedRow(
 }
 
 /**
+ * The fields of a write with its `undefined` fields left out: a field set to
+ * `undefined` is not written, the way an absent field is not.
+ *
+ * @param data - The fields of the write
+ * @returns A fresh copy without its `undefined` fields
+ * @internal
+ * @since 0.15.0
+ */
+export function dropD1UndefinedFields(
+  data: Partial<Record<string, unknown>>,
+): Partial<Record<string, unknown>> {
+  const entries = Object.entries(data);
+  // The copy is built from the snapshot `entries` took, never by spreading
+  // `data` again: a field may be a getter that must be read exactly once.
+  return entries.some(([, value]) => value === undefined)
+    ? Object.fromEntries(entries.filter(([, value]) => value !== undefined))
+    : Object.fromEntries(entries);
+}
+
+/**
  * Refuses data of a write that is not an object of fields, or whose names
- * {@linkcode assertD1WriteNames} refuses.
+ * {@linkcode assertD1WriteNames} refuses, and leaves its `undefined` fields
+ * out.
  *
  * @param target - The table and primary key the write addresses
  * @param data - What `create` or `update` received
+ * @returns The write with its `undefined` fields left out, as a fresh object
  * @throws {CloudflareUnsupportedError} When it is text, a list, a buffer or no object (400)
  * @throws {UnknownPayloadFieldError} When a name is refused (400)
  * @internal
  */
-export function assertD1WriteData(target: D1Target, data: unknown): void {
+export function assertD1WriteData(
+  target: D1Target,
+  data: unknown,
+): Partial<Record<string, unknown>> {
   if (
     typeof data !== 'object' ||
     data === null ||
@@ -181,7 +211,82 @@ export function assertD1WriteData(target: D1Target, data: unknown): void {
       D1_WRITE_REFUSED_DETAILS.notFields,
     );
   }
-  assertD1WriteNames(target, data as Record<string, unknown>);
+  const fields = dropD1UndefinedFields(data as Record<string, unknown>);
+  assertD1WriteNames(target, fields);
+  return fields;
+}
+
+/** The values a D1 statement can bind: text, numbers, booleans, null and byte buffers. */
+function isD1StorableValue(value: unknown): boolean {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    value instanceof ArrayBuffer ||
+    ArrayBuffer.isView(value)
+  );
+}
+
+/**
+ * Refuse write values D1 cannot store, before any statement is built or sent.
+ * A conditional write's precondition is not checked here: it accepts only
+ * text and numbers already.
+ *
+ * @param target - The table and primary key the write addresses
+ * @param data - The write's fields, with its `undefined` fields left out
+ * @throws {InvalidFieldValueError} Naming the entity, without any value (400)
+ * @internal
+ * @since 0.15.0
+ */
+export function assertD1WriteValues(
+  target: D1Target,
+  data: Readonly<Record<string, unknown>>,
+): void {
+  for (const value of Object.values(data)) {
+    if (!isD1StorableValue(value)) throw new InvalidFieldValueError(target.entity);
+  }
+}
+
+/** The read refusal for a value no statement can store, without showing it. */
+function unstoreableQueryValue(): CloudflareUnsupportedError {
+  return queryRefusal(
+    "'where' and 'filter' values must each be text, a number, a boolean, null or a byte buffer.",
+  );
+}
+
+/**
+ * Refuse `where` and `filter` values D1 cannot store, before any statement is
+ * built or sent.
+ *
+ * @param where - The equality conditions
+ * @param filter - The optional portable filter
+ * @throws {CloudflareUnsupportedError} Branded with the read's `400` detail
+ * @internal
+ * @since 0.15.0
+ */
+export function assertD1QueryValues(
+  where: Record<string, unknown>,
+  filter?: FilterExpression,
+): void {
+  for (const value of Object.values(where)) {
+    if (!isD1StorableValue(value)) throw unstoreableQueryValue();
+  }
+  const open = filter === undefined ? [] : [filter];
+  for (let node = open.pop(); node !== undefined; node = open.pop()) {
+    if (node.type !== 'comparison') {
+      // A node the builder refuses later may carry no group at all.
+      if (Array.isArray(node.filters)) open.push(...node.filters);
+      continue;
+    }
+    if (node.operator === 'in') {
+      for (const item of node.value) {
+        if (!isD1StorableValue(item)) throw unstoreableQueryValue();
+      }
+      continue;
+    }
+    if (!isD1StorableValue(node.value)) throw unstoreableQueryValue();
+  }
 }
 
 /** A statement plus the values to bind into it, in positional order. */
@@ -584,7 +689,8 @@ export function buildInsert(target: D1Target, data: Partial<Record<string, unkno
  * @param data - Columns to merge into the row
  * @returns The statement and its parameters
  * @throws {CloudflareUnsupportedError} On an invalid table or key column, a parameter
- * overflow, an empty patch, or a key missing a column
+ * overflow, an empty patch, or a key missing a column; the overflow and the
+ * empty patch are branded with a `400` status hint and a caller-safe `detail`
  * @throws {UnknownPayloadFieldError} For a name of the caller no column can have
  */
 export function buildUpdate(
@@ -594,8 +700,11 @@ export function buildUpdate(
 ): D1Statement {
   const entries = Object.entries(data);
   if (entries.length === 0) {
-    throw new CloudflareUnsupportedError(
-      `D1: cannot update '${target.table}' with an empty patch — supply at least one column.`,
+    throw d1CallerRefusal(
+      new CloudflareUnsupportedError(
+        `D1: cannot update '${target.table}' with an empty patch — supply at least one column.`,
+      ),
+      D1_WRITE_REFUSED_DETAILS.empty,
     );
   }
 

@@ -14,8 +14,9 @@ afterAll(() => {
  */
 
 import { describe, expect, it } from 'vitest';
-
-import { KvSessionStore } from '../../../src/index.ts';
+import { BackendUnavailableError } from '@setu-ts/common';
+import type { KvPutOptions } from '../../../src/index.ts';
+import { CloudflareUnsupportedError, KvSessionStore } from '../../../src/index.ts';
 import { FakeClock, FakeKv } from '../../fakes.ts';
 
 function store(options?: { prefix?: string }): {
@@ -124,5 +125,238 @@ describe('KvSessionStore', () => {
     clock.advance(2000);
 
     expect(await sessions.destroy('abc')).toBe(false);
+  });
+
+  describe('one-write-per-second retry', () => {
+    /**
+     * A KV that refuses a configured number of writes exactly as the platform
+     * refuses a second write to one key within a second: an error whose
+     * message carries `429`.
+     */
+    class RateLimitedKv extends FakeKv {
+      #remaining = 0;
+
+      refuseWrites(times: number): void {
+        this.#remaining = times;
+      }
+
+      override put(key: string, value: string, options?: KvPutOptions): Promise<void> {
+        if (this.#remaining > 0) {
+          this.#remaining -= 1;
+          return Promise.reject(new Error('429 Too Many Requests: please retry after 1 second'));
+        }
+        return super.put(key, value, options);
+      }
+    }
+
+    /** A clock whose `setTimeout` records, so a test fires the waits by hand. */
+    class ManualTimerClock {
+      #now = 1_700_000_000_000;
+      readonly scheduled: { readonly fn: () => void; readonly ms: number }[] = [];
+
+      now(): number {
+        return this.#now;
+      }
+
+      setTimeout(fn: () => void, ms: number): unknown {
+        this.scheduled.push({ fn, ms });
+        return this.scheduled.length;
+      }
+
+      clearTimeout(): void {}
+
+      /** Fires the oldest scheduled callback, removing it. */
+      fireFirst(): void {
+        this.scheduled.shift()?.fn();
+      }
+    }
+
+    /** Lets a refused put's catch run and schedule its retry. */
+    async function tick(): Promise<void> {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+
+    function rateLimitedStore(times: number): {
+      kv: RateLimitedKv;
+      clock: ManualTimerClock;
+      sessions: KvSessionStore;
+    } {
+      const kv = new RateLimitedKv();
+      kv.refuseWrites(times);
+      const clock = new ManualTimerClock();
+      return { kv, clock, sessions: new KvSessionStore(kv, clock) };
+    }
+
+    it('waits out the refusal and lands the write on the retry', async () => {
+      const { kv, clock, sessions } = rateLimitedStore(1);
+
+      const write = sessions.write('abc', { userId: 1 }, 60_000);
+      await tick();
+      expect(clock.scheduled).toHaveLength(1);
+      expect(clock.scheduled[0]?.ms).toBe(1_100);
+
+      clock.fireFirst();
+      await expect(write).resolves.toBeUndefined();
+      // Only the retry landed, and it carries the session.
+      expect(kv.puts).toHaveLength(1);
+      expect(await sessions.read('abc')).toEqual({ userId: 1 });
+    });
+
+    it('answers a second refusal with the backend-unavailable fault', async () => {
+      const { clock, sessions } = rateLimitedStore(2);
+
+      const write = sessions.write('abc', { userId: 1 }, 60_000);
+      await tick();
+      clock.fireFirst();
+
+      const error = await write.then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(BackendUnavailableError);
+      // BackendUnavailableError answers 503 through its status hint.
+      expect(error instanceof Error && error.message.length > 0).toBe(true);
+    });
+
+    it('passes a refusal that is not the write limit through unchanged', async () => {
+      const kv = new FakeKv();
+      const clock = new ManualTimerClock();
+      kv.put = (): Promise<void> => Promise.reject(new Error('binding outage'));
+      const sessions = new KvSessionStore(kv, clock);
+
+      const caught = await sessions.write('abc', {}, 60_000).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect((caught as Error).message).toBe('binding outage');
+      // Nothing waited, so nothing was scheduled.
+      expect(clock.scheduled).toHaveLength(0);
+    });
+
+    it('does not retry on a clock with no timer', async () => {
+      const kv = new RateLimitedKv();
+      kv.refuseWrites(1);
+      const clock = new FakeClock();
+      const sessions = new KvSessionStore(kv, clock);
+
+      const caught = await sessions.write('abc', {}, 60_000).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect((caught as Error).message).toContain('429');
+      expect(kv.puts).toHaveLength(0);
+    });
+
+    it('a newer write cancels the older retry, and the newer data is the one that lands', async () => {
+      const { kv, clock, sessions } = rateLimitedStore(2);
+
+      const older = sessions.write('abc', { v: 'older' }, 60_000);
+      await tick();
+      const newer = sessions.write('abc', { v: 'newer' }, 60_000);
+      await tick();
+      expect(clock.scheduled).toHaveLength(2);
+
+      const olderWait = clock.scheduled[0];
+      const newerWait = clock.scheduled[1];
+      // The older wait fires first and must give way silently.
+      olderWait?.fn();
+      await expect(older).resolves.toBeUndefined();
+      newerWait?.fn();
+      await expect(newer).resolves.toBeUndefined();
+
+      expect(await sessions.read('abc')).toEqual({ v: 'newer' });
+      // The older data never landed, not even between the two retries.
+      expect(kv.puts).toHaveLength(1);
+      expect(JSON.parse(kv.puts[0]?.value ?? '')?.v).toEqual({ v: 'newer' });
+    });
+
+    it('a destroy cancels the waiting retry, and the row stays gone', async () => {
+      const { kv, clock, sessions } = rateLimitedStore(1);
+
+      const write = sessions.write('abc', { userId: 1 }, 60_000);
+      await tick();
+      // The write never landed, so the destroy reports no live row — and must
+      // still cancel the retry waiting to land it.
+      expect(await sessions.destroy('abc')).toBe(false);
+
+      clock.fireFirst();
+      await expect(write).resolves.toBeUndefined();
+      expect(kv.entries.size).toBe(0);
+      expect(kv.puts).toHaveLength(0);
+    });
+
+    it('a write after a cancelled retry starts a fresh wait of its own', async () => {
+      const { clock, sessions } = rateLimitedStore(2);
+
+      const first = sessions.write('abc', { v: 1 }, 60_000);
+      await tick();
+      expect(await sessions.destroy('abc')).toBe(false);
+      clock.fireFirst();
+      await first;
+
+      const second = sessions.write('abc', { v: 2 }, 60_000);
+      await tick();
+      clock.fireFirst();
+      await expect(second).resolves.toBeUndefined();
+      expect(await sessions.read('abc')).toEqual({ v: 2 });
+    });
+
+    it('a newer write that lands at once cancels the older retry', async () => {
+      const { clock, sessions } = rateLimitedStore(1);
+
+      const older = sessions.write('abc', { v: 1 }, 60_000);
+      await tick();
+      await sessions.write('abc', { v: 2 }, 60_000);
+      clock.fireFirst();
+      await older;
+      expect(await sessions.read('abc')).toEqual({ v: 2 });
+    });
+
+    it('a retry cancelled by a destroy stays cancelled when a later write waits', async () => {
+      const { kv, clock, sessions } = rateLimitedStore(2);
+
+      const older = sessions.write('abc', { v: 1 }, 60_000);
+      await tick();
+      await sessions.destroy('abc');
+      const newer = sessions.write('abc', { v: 2 }, 60_000);
+      await tick();
+      clock.fireFirst();
+      await older;
+      expect(kv.entries.size).toBe(0);
+      clock.fireFirst();
+      await newer;
+      expect(await sessions.read('abc')).toEqual({ v: 2 });
+    });
+  });
+
+  describe('key length limit', () => {
+    it('refuses a write whose composed key passes 512 bytes, before any KV call', async () => {
+      const { kv, sessions } = store();
+      const id = 'i'.repeat(513);
+
+      const caught = await sessions.write(id, { userId: 1 }, 60_000).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(caught).toBeInstanceOf(CloudflareUnsupportedError);
+      expect((caught as Error).message).toContain('512');
+      expect((caught as Error).message).not.toContain(id);
+      expect(kv.puts).toEqual([]);
+    });
+
+    it.each([
+      ['read', (sessions: KvSessionStore, id: string) => sessions.read(id)],
+      ['destroy', (sessions: KvSessionStore, id: string) => sessions.destroy(id)],
+    ])('refuses a %s of an id whose composed key passes the limit', async (_method, run) => {
+      const { kv, sessions } = store({ prefix: 'session:' });
+      const id = 'i'.repeat(512); // prefix alone pushes the key past 512 bytes.
+
+      const caught = await run(sessions, id).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(caught).toBeInstanceOf(CloudflareUnsupportedError);
+      expect(kv.deletes).toEqual([]);
+    });
   });
 });

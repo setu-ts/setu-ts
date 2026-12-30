@@ -55,9 +55,11 @@ import type {
   IQueueMessage,
   IQueueMessageBatch,
   IQueueProducer,
+  QueueSendOptions,
 } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import { runBounded } from '../queues/bounded-map.ts';
+import { oversizedMessageError } from '../queues/message-size-limit.ts';
 import { chunkBatch, describeValueKind, optionChecks } from '@setu-ts/common';
 import type { PublishEnvelope, QueueEnvelope, RequestEnvelope } from './message-envelope.ts';
 import {
@@ -246,6 +248,13 @@ export class WorkersBroker implements IMessageBroker {
   readonly #batchSubscribers = new SubscriptionTable<BatchSubscription>();
   readonly #correlation: RequestCorrelation;
   readonly #telemetry: (() => ITelemetryService | undefined) | undefined;
+  /**
+   * Source of subscription ids: a plain counter, so registering a subscription
+   * needs no randomness. Module-scope `subscribe()`/`respond()` — the Worker's
+   * wiring, evaluated before any request — must be able to run on the Worker
+   * runtimes, where random generation is refused outside a request.
+   */
+  #subscriptionSeq = 0;
 
   /** The stored inbox, once one request's open has finished; `null` before. */
   #inbox: ReplyInbox | null = null;
@@ -333,14 +342,28 @@ export class WorkersBroker implements IMessageBroker {
         ...(propagation?.baggage === undefined ? {} : { baggage: propagation.baggage }),
       });
       if (delaySeconds === undefined) {
-        await this.#producer.send(envelope);
+        await this.#send(envelope);
         return;
       }
       // M149 D7: the delay is a SEND option — the platform holds the message
       // and delivers it no earlier than the scheduled instant. It never rides
       // the envelope: subscribers must not read it back.
-      await this.#producer.send(envelope, { delaySeconds });
+      await this.#send(envelope, { delaySeconds });
     });
+  }
+
+  /**
+   * Sends one body through the producer, naming a refusal the platform's size
+   * limit explains: a failed send whose JSON body is larger than the 128 KB a
+   * queue message takes is rethrown as `CloudflareUnsupportedError` with the
+   * original failure as its `cause`. Every other failure passes unchanged.
+   */
+  async #send(body: unknown, options?: QueueSendOptions): Promise<void> {
+    try {
+      await this.#producer.send(body, options);
+    } catch (error: unknown) {
+      throw oversizedMessageError(body, error) ?? error;
+    }
   }
 
   /**
@@ -536,7 +559,7 @@ export class WorkersBroker implements IMessageBroker {
 
     try {
       await this.#produce(`publish rr.req.${topic}`, `rr.req.${topic}`, async (propagation) => {
-        await this.#producer.send(
+        await this.#send(
           encodeRequestEnvelope(
             topic,
             this.#runtime.uuid(),
@@ -903,14 +926,21 @@ export class WorkersBroker implements IMessageBroker {
     };
   }
 
-  /** Adds one entry to a table and returns the subscription that removes it. */
+  /**
+   * Adds one entry to a table and returns the subscription that removes it.
+   *
+   * The id is an identity in the table alone, so it is a counter, not a
+   * random value: nothing on this path may need randomness, a timer or I/O —
+   * a Worker can register its subscriptions in module scope, before any
+   * request exists.
+   */
   #register<THandler>(
     table: SubscriptionTable<THandler>,
     topic: string,
     handler: THandler,
     options: SubscribeOptions | undefined,
   ): ISubscription {
-    const id = this.#runtime.uuid();
+    const id = `subscription-${(this.#subscriptionSeq += 1)}`;
     table.add({
       id,
       topic,

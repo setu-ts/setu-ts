@@ -37,7 +37,7 @@ sse.peek('deploys')?.publish({ id: '412', event: 'deployment', data: { build: 41
 - `open` sets stream headers; return the connection's `result` from the handler. Disconnects remove
   channel membership automatically.
 - `channel` creates a channel; `peek` returns `undefined` without creating one. An empty channel is
-  forgotten. `channel.close()` ends its streams on every server; `EventSource` then reconnects.
+  forgotten. `channel.close()` ends its streams on every server; browsers then reconnect.
 - String `data` is written literally, split at any line break; other values are JSON-encoded.
   `send`/`publish` throw TypeError for undefined or circular data, a non-string or line-broken
   `id`/`event`, or bad `retry`; `publish` delivers nothing. Closed connections are ignored.
@@ -53,5 +53,5 @@ sse.peek('deploys')?.publish({ id: '412', event: 'deployment', data: { build: 41
 
 - `SsePlugin({ heartbeatMs: 15000, retryMs: 3000 })` configures connection keepalive and retries.
 - `send`, `comment` and `close` operate on one connection; channel `remove` detaches a member and
-  `members()` lists those of this server.
+  `channel.members()` lists those of this server.
 - `diagnostics` enables observations; `scalingNotice: false` hides the local-only notice.

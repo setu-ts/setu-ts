@@ -392,9 +392,10 @@ reads rather than ending it, so a backend never stores a truncated object.
 Local storage writes to a temporary file in the target folder and renames it into place, which needs
 the runtime's `IFileSystem.writeStream` and `rename` — Node, Deno and Bun have both; a runtime
 without either refuses `putStream` by name. Local `put` writes the same way, so a file system
-without `rename` refuses `put` too, with `StorageOperationUnsupportedError`. R2's binding rejects a
-stream of unknown length before any I/O, and `putStream` turns that into the named refusal. An
-injected client facade without the members the streaming path needs refuses the method.
+without `rename` refuses `put` too, with `StorageOperationUnsupportedError`. R2 needs the length of
+a stream: a request body with `Content-Length` states it, and for any other pass `contentLength`, or
+`putStream` refuses it before any I/O. An injected client facade without the members the streaming
+path needs refuses the method.
 
 ## Image variants (recipe)
 

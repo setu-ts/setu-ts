@@ -31,13 +31,17 @@ import type {
 } from '../src/durable-objects/do-facades.ts';
 import type { DurableObjectWebSocketPair } from '../src/durable-objects/do-websocket-host.ts';
 import { DistributedLockObjectCore } from '../src/durable-objects/distributed-lock-object.ts';
+import { RateLimitObjectCore } from '../src/durable-objects/rate-limit-object.ts';
 import { RealtimeBackplaneObjectCore } from '../src/durable-objects/realtime-backplane-object.ts';
+import { SessionObjectCore } from '../src/durable-objects/session-object.ts';
 import { ReplyInboxObjectCore } from '../src/durable-objects/reply-inbox-object.ts';
 import type { IDurableObjectNamespace } from '../src/bindings/facades.ts';
 
 /** In-memory Durable Object storage. */
 export class FakeDurableObjectStorage implements IDurableObjectStorage {
   readonly entries = new Map<string, unknown>();
+  /** Every armed alarm time, so a test can assert what the object scheduled. */
+  readonly alarms: number[] = [];
 
   get<T>(key: string): Promise<T | undefined> {
     return Promise.resolve(this.entries.get(key) as T | undefined);
@@ -50,6 +54,12 @@ export class FakeDurableObjectStorage implements IDurableObjectStorage {
 
   delete(key: string): Promise<boolean> {
     return Promise.resolve(this.entries.delete(key));
+  }
+
+  /** Arms the object's single alarm, exactly as the platform's storage does. */
+  setAlarm(scheduledTimeMs: number): Promise<void> {
+    this.alarms.push(scheduledTimeMs);
+    return Promise.resolve();
   }
 }
 
@@ -188,12 +198,18 @@ export class FakeDurableObjectNamespace implements IDurableObjectNamespace {
   omitSocket = false;
   /** Set to answer every lock call with this status instead of handling it. */
   lockStatus: number | undefined;
+  /** Set to answer every session or rate-limit call with this status instead of handling it. */
+  status: number | undefined;
   /** Which core kind this namespace serves. */
-  readonly kind: 'realtime' | 'lock' | 'reply-inbox';
-  /** Clock handed to every lock core, so expiry is drivable. */
+  readonly kind: 'realtime' | 'lock' | 'reply-inbox' | 'session' | 'rate-limit';
+  /** Clock handed to every lock, session and rate-limit core, so expiry is drivable. */
   now: () => number = () => 0;
+  /** The session cores, by object name, so a test can read a core's storage. */
+  readonly sessionCores = new Map<string, SessionObjectCore>();
+  /** The rate-limit cores, by object name, so a test can read a core's storage. */
+  readonly rateLimitCores = new Map<string, RateLimitObjectCore>();
 
-  constructor(kind: 'realtime' | 'lock' | 'reply-inbox' = 'realtime') {
+  constructor(kind: 'realtime' | 'lock' | 'reply-inbox' | 'session' | 'rate-limit' = 'realtime') {
     this.kind = kind;
   }
 
@@ -259,6 +275,10 @@ export class FakeDurableObjectNamespace implements IDurableObjectNamespace {
       return await core.fetch(request);
     }
 
+    if (this.kind === 'session' || this.kind === 'rate-limit') {
+      return await this.#handleRecord(name, request);
+    }
+
     if (this.kind === 'reply-inbox') {
       return await this.#handleReplyInbox(name, request);
     }
@@ -289,6 +309,26 @@ export class FakeDurableObjectNamespace implements IDurableObjectNamespace {
     // this is the whole point — a real `Response` here would make every happy
     // path throw in `asUpgradeResponse`.
     return { status: 101, webSocket: pair.client } as unknown as Response;
+  }
+
+  /**
+   * Serves one session or rate-limit object over a REAL core, built fresh per
+   * call over the same state — what the platform does when a hibernated
+   * object wakes, and what keeps these stores' expiry honest: any state the
+   * core kept in a field would be lost here.
+   */
+  async #handleRecord(name: string, request: Request): Promise<Response> {
+    if (this.status !== undefined) {
+      return new Response('refused', { status: this.status });
+    }
+    if (this.kind === 'session') {
+      const core = new SessionObjectCore(this.state(name), { now: () => this.now() });
+      this.sessionCores.set(name, core);
+      return await core.fetch(request);
+    }
+    const core = new RateLimitObjectCore(this.state(name), { now: () => this.now() });
+    this.rateLimitCores.set(name, core);
+    return await core.fetch(request);
   }
 
   /**

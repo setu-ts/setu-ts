@@ -131,6 +131,7 @@ before it) and must not evict a live key:
 | `store: 'cache'` over Redis with an evicting policy | No: `volatile-*` and `allkeys-*` policies evict markers; use `noeviction` or a dedicated instance for sessions |
 | `store: 'cache'` over cache-plugin's memory cache   | No: it evicts the oldest entry at `maxSize` (default 1000), markers and live sessions alike. Development only  |
 | Cloudflare `KvSessionStore` (Workers KV)            | No: KV is eventually consistent, so a marker may be invisible elsewhere for seconds                            |
+| Cloudflare `DurableObjectSessionStore`              | Yes                                                                                                            |
 | Your own `ISessionStore`                            | When it is linearizable and does not evict                                                                     |
 
 Since 0.15.0 a commit whose row is gone is refused in most cases even when the store lost the

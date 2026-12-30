@@ -10,6 +10,7 @@ import type { ICacheStore } from '@setu-ts/common';
 import { checkCacheKey } from '@setu-ts/common/response-cache';
 import type { IKvNamespace } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
+import { assertKvKeyBytes } from './kv-key-limit.ts';
 import type { EnvelopeRead } from './kv-envelope.ts';
 import { decodeEnvelope, encodeEnvelope, physicalTtlSeconds } from './kv-envelope.ts';
 
@@ -126,6 +127,9 @@ export class KvCacheStore implements ICacheStore {
 
   async get<T>(key: string): Promise<T | null> {
     checkCacheKey(key);
+    // The length is this store's to refuse: the platform would reject a key
+    // past its own limit only after the call left the code that composed it.
+    assertKvKeyBytes(this.#key(key));
     const read = await this.#read<T>(key);
 
     if (read.kind === 'expired') {
@@ -156,6 +160,9 @@ export class KvCacheStore implements ICacheStore {
    */
   async set<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
     checkCacheKey(key);
+    // The length is this store's to refuse: the platform would reject a key
+    // past its own limit only after the call left the code that composed it.
+    assertKvKeyBytes(this.#key(key));
     // A supplied TTL is checked before the default is resolved: an explicit
     // `null` from a JavaScript caller is refused, not read as "omitted".
     if (ttlSeconds !== undefined) assertFiniteTtl(ttlSeconds);
@@ -181,6 +188,9 @@ export class KvCacheStore implements ICacheStore {
 
   async delete(key: string): Promise<boolean> {
     checkCacheKey(key);
+    // The length is this store's to refuse: the platform would reject a key
+    // past its own limit only after the call left the code that composed it.
+    assertKvKeyBytes(this.#key(key));
     // KV's delete reports nothing about what it removed, so presence is read
     // first to honor the committed Promise<boolean>. One read, one delete:
     // going through `has` would issue a second delete for an expired entry.
@@ -191,6 +201,9 @@ export class KvCacheStore implements ICacheStore {
 
   async has(key: string): Promise<boolean> {
     checkCacheKey(key);
+    // The length is this store's to refuse: the platform would reject a key
+    // past its own limit only after the call left the code that composed it.
+    assertKvKeyBytes(this.#key(key));
     const read = await this.#read(key);
 
     if (read.kind === 'expired') {

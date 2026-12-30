@@ -21,6 +21,7 @@ import type {
 import type { ID1Database } from '../bindings/facades.ts';
 import { isD1Database } from '../bindings/facades.ts';
 import { CloudflareBindingMissingError, CloudflareUnsupportedError } from '../errors.ts';
+import { D1_COLUMN_TYPE_NAMES, wrapD1ColumnTypes } from './d1-column-types.ts';
 import type { D1Target } from './d1-sql.ts';
 import { foldName } from './d1-sql.ts';
 import {
@@ -84,6 +85,25 @@ export interface D1EntityMapping {
    * in declaration order. Defaults to `['id']`.
    */
   readonly primaryKey?: string | readonly string[];
+  /**
+   * The storage type declared for a column, by column name: `boolean` turns
+   * `true`/`false` into the `1`/`0` D1 stores and back; `date` writes a
+   * `Date`, an ISO date text or a number of milliseconds as one ISO text so
+   * ordering works on it, and reads it back as a `Date`; `json` writes with
+   * `JSON.stringify` and reads with `JSON.parse`. Names match without regard
+   * to ASCII case, and a key column takes no declared type.
+   *
+   * @example
+   * ```typescript
+   * new D1Adapter(env.DB as ID1Database, {
+   *   tables: {
+   *     User: { table: 'users', types: { active: 'boolean', joinedAt: 'date', meta: 'json' } },
+   *   },
+   * });
+   * ```
+   * @since 0.15.0
+   */
+  readonly types?: Readonly<Record<string, 'boolean' | 'date' | 'json'>>;
 }
 
 /**
@@ -193,11 +213,33 @@ export class D1Adapter implements IDatabaseAdapter {
             `cloudflare-plugin: 'tables.${name}.primaryKey' must name at least one column`,
           );
         }
+        const keyColumns = normalisePrimaryKey(primaryKey ?? DEFAULT_PRIMARY_KEY);
+        const types = checks.record(`tables.${name}.types`, value.types);
+        const spellings = new Map<string, string>();
+        for (const [column, type] of Object.entries(types ?? {})) {
+          checks.required.oneOf(`tables.${name}.types.${column}`, type, D1_COLUMN_TYPE_NAMES);
+          const key = foldName(column);
+          const seen = spellings.get(key);
+          if (seen !== undefined) {
+            throw new TypeError(
+              `cloudflare-plugin: 'tables.${name}.types' declares '${seen}' and '${column}' ` +
+                'for one column; declare each column once',
+            );
+          }
+          if (keyColumns.some((keyColumn) => foldName(keyColumn) === key)) {
+            throw new TypeError(
+              `cloudflare-plugin: 'tables.${name}.types.${column}' declares a type for ` +
+                `key column '${column}'; a key column takes no declared type`,
+            );
+          }
+          spellings.set(key, column);
+        }
         return [
           name,
           {
             ...(table === undefined ? {} : { table }),
             ...(primaryKey === undefined ? {} : { primaryKey }),
+            ...(types === undefined ? {} : { types }),
           },
         ];
       }),
@@ -244,7 +286,20 @@ export class D1Adapter implements IDatabaseAdapter {
   /** @inheritdoc */
   createDataSource(entity: string): IDataSource {
     this.assertReady();
-    return createD1DataSource(this.#db, this.resolveTarget(entity));
+    return this.withDeclaredTypes(entity, createD1DataSource(this.#db, this.resolveTarget(entity)));
+  }
+
+  /**
+   * Hands a data source out with its declared column types applied, so reads
+   * and writes convert in one place whether or not a transaction is open.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @param source - The data source the backend built
+   * @returns The wrapped source, or `source` when the entity declares no types
+   */
+  private withDeclaredTypes(entity: string, source: IDataSource): IDataSource {
+    const types = this.#tables[entity]?.types;
+    return types === undefined ? source : wrapD1ColumnTypes(source, entity, types);
   }
 
   /**
@@ -300,7 +355,10 @@ export class D1Adapter implements IDatabaseAdapter {
 
     return {
       createDataSource: (entity: string): IDataSource =>
-        createD1TransactionDataSource(db, this.resolveTarget(entity), buffer),
+        this.withDeclaredTypes(
+          entity,
+          createD1TransactionDataSource(db, this.resolveTarget(entity), buffer),
+        ),
 
       commit: async (): Promise<void> => {
         buffer.assertOpen();
