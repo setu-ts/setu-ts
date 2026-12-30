@@ -35,9 +35,14 @@ function registry(entries: {
   } as unknown as IServiceRegistry;
 }
 
+/** The resolved keys as a promise: without a secrets manager they come back directly. */
+async function resolveKeys(...args: Parameters<typeof resolveJwtSecret>) {
+  return await resolveJwtSecret(...args);
+}
+
 describe('jwt.secretName', () => {
   it('looks up JWT_SECRET by default', async () => {
-    await expect(resolveJwtSecret({}, registry({}), { JWT_SECRET: NEW })).resolves.toEqual([NEW]);
+    await expect(resolveKeys({}, registry({}), { JWT_SECRET: NEW })).resolves.toEqual([NEW]);
   });
 
   it('looks up a custom name in the secrets manager, then configuration, then the environment', async () => {
@@ -50,15 +55,13 @@ describe('jwt.secretName', () => {
         },
       },
     });
-    await expect(resolveJwtSecret({ secretName: 'MY_JWT_KEY' }, managed, {})).resolves.toEqual([
-      NEW,
-    ]);
+    await expect(resolveKeys({ secretName: 'MY_JWT_KEY' }, managed, {})).resolves.toEqual([NEW]);
     expect(seen).toEqual(['MY_JWT_KEY']);
     await expect(
-      resolveJwtSecret({ secretName: 'MY_JWT_KEY' }, registry({ config: { MY_JWT_KEY: NEW } }), {}),
+      resolveKeys({ secretName: 'MY_JWT_KEY' }, registry({ config: { MY_JWT_KEY: NEW } }), {}),
     ).resolves.toEqual([NEW]);
     await expect(
-      resolveJwtSecret({ secretName: 'MY_JWT_KEY' }, registry({}), { MY_JWT_KEY: NEW }),
+      resolveKeys({ secretName: 'MY_JWT_KEY' }, registry({}), { MY_JWT_KEY: NEW }),
     ).resolves.toEqual([NEW]);
   });
 
@@ -97,9 +100,9 @@ describe('jwt.secretName', () => {
       secrets: { get: (name) => Promise.reject(new SecretNotFoundError(name)) },
       config: { MY_JWT_KEY: NEW },
     });
-    await expect(
-      resolveJwtSecret({ secretName: 'MY_JWT_KEY' }, services, {}, logger),
-    ).resolves.toEqual([NEW]);
+    await expect(resolveKeys({ secretName: 'MY_JWT_KEY' }, services, {}, logger)).resolves.toEqual([
+      NEW,
+    ]);
     expect(warnings).toEqual([
       "auth-plugin: the secrets manager has no secret 'MY_JWT_KEY'. Using configuration.",
     ]);
@@ -109,9 +112,7 @@ describe('jwt.secretName', () => {
 describe('a single jwt.secret is one key', () => {
   it('never splits one text value on commas', async () => {
     const commaKey = 'comma,key,inside,one-long-jwt-secret-value';
-    await expect(resolveJwtSecret({ secret: commaKey }, registry({}), {})).resolves.toEqual([
-      commaKey,
-    ]);
+    await expect(resolveKeys({ secret: commaKey }, registry({}), {})).resolves.toEqual([commaKey]);
     const runtime = createFakeRuntime(1000000);
     const jwt = new JwtService(runtime, { algorithm: 'HS256', secret: commaKey });
     const token = await jwt.sign({ sub: 'u1' });
@@ -201,13 +202,14 @@ describe('values found under the name are split on commas', () => {
     const managed = registry({
       secrets: { get: () => Promise.resolve(`${NEW}, ${OLD}`) },
     });
-    await expect(resolveJwtSecret({}, managed, {})).resolves.toEqual([NEW, OLD]);
+    await expect(resolveKeys({}, managed, {})).resolves.toEqual([NEW, OLD]);
     await expect(
-      resolveJwtSecret({}, registry({ config: { JWT_SECRET: `${NEW},${OLD}` } }), {}),
+      resolveKeys({}, registry({ config: { JWT_SECRET: `${NEW},${OLD}` } }), {}),
     ).resolves.toEqual([NEW, OLD]);
-    await expect(
-      resolveJwtSecret({}, registry({}), { JWT_SECRET: `${NEW}, ${OLD}` }),
-    ).resolves.toEqual([NEW, OLD]);
+    await expect(resolveKeys({}, registry({}), { JWT_SECRET: `${NEW}, ${OLD}` })).resolves.toEqual([
+      NEW,
+      OLD,
+    ]);
   });
 
   it('refuses a value of only commas', async () => {
@@ -215,7 +217,7 @@ describe('values found under the name are split on commas', () => {
       /JWT_SECRET must supply at least 32 bytes/,
     );
     await expect(
-      resolveJwtSecret({}, registry({ secrets: { get: () => Promise.resolve(',,') } }), {}),
+      resolveKeys({}, registry({ secrets: { get: () => Promise.resolve(',,') } }), {}),
     ).rejects.toThrow(/JWT_SECRET must supply at least 32 bytes/);
   });
 
@@ -340,7 +342,7 @@ describe('secretName and lists with RS256', () => {
       },
     });
     await expect(
-      resolveJwtSecret(
+      resolveKeys(
         {
           algorithm: 'RS256',
           secretName: 'CUSTOM_NAME',
@@ -355,7 +357,7 @@ describe('secretName and lists with RS256', () => {
 
   it('ignores a jwt.secret list with an explicit RS256 algorithm', async () => {
     await expect(
-      resolveJwtSecret(
+      resolveKeys(
         {
           algorithm: 'RS256',
           secret: ['short'],
@@ -367,7 +369,7 @@ describe('secretName and lists with RS256', () => {
       ),
     ).resolves.toBeUndefined();
     await expect(
-      resolveJwtSecret(
+      resolveKeys(
         { algorithm: 'RS256', secret: 'unused', privateKey: 'private', publicKey: 'public' },
         registry({}),
         {},
