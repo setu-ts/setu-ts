@@ -360,9 +360,18 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   `createRealtimeClient` in `@setu-ts/sdk` sends the frame back. That reply is not passed to
   `onMessage` or ingress behaviours.
 
+  On Deno, `heartbeatMs` does not set the ping interval. With no `idleTimeoutMs`, with the heartbeat
+  off, and with `heartbeatPayload` set, Deno's own limit applies: it closes a client that has
+  answered no ping for 30 seconds.
+
+  Deno prints its `request.signal` notice on the first upgrade. Start Deno with
+  `--unstable-no-legacy-abort`, or set `"unstable": ["no-legacy-abort"]` in the root `deno.json`, to
+  silence it. Projects made by the CLI set it.
+
 - **Messages wait for an asynchronous `onOpen`.** They are handled in order once it finishes, so a
-  handler can rely on what `onOpen` stored. Together they may hold `maxMessageBytes`; above that the
-  connection closes with `1009`. After `conn.close()` no message is handled.
+  handler can rely on what `onOpen` stored. Together they may hold `maxMessageBytes` and number
+  10,000; above that the connection closes with `1009`. After `conn.close()` no message is handled.
+  What a client sent before it closed itself is still handled, then after `onClose`.
 - **A failed `onOpen` closes the connection** with `1011`, after the error reached `onError` or the
   log. To keep the connection open, catch the error inside `onOpen`.
 - **`close()` always closes.** A code that must not be sent becomes `1000`, and a reason is cut to
@@ -399,7 +408,9 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
 - **A client that reads too slowly is closed.** `send` hands the frame to the platform socket and
   does not wait. `conn.bufferedAmount` is the number of bytes not yet written, for an application
   that wants to slow down or skip frames. Above `maxBufferedBytes` the connection closes with
-  `1013`; a room broadcast goes on to the other members.
+  `1013`; a room broadcast goes on to the other members. One message, or several sent at once, above
+  that size can close any client. On Deno the connection keeps its `maxConnections` place until the
+  client's network connection ends.
 - **Shutdown.** `onClose` closes every live connection with `1001` (going away) and stops the
   heartbeat timer.
 

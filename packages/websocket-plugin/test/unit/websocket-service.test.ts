@@ -975,6 +975,60 @@ describe('opening a connection', () => {
     expect(onMessage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [undefined, 10_001, [{ code: 1009, reason: 'Message too large' }]],
+    [undefined, 10_000, []],
+    [0, 10_001, []],
+  ] as const)(
+    'with maxMessageBytes %s, %i empty messages waiting for onOpen closes with %j',
+    async (maxMessageBytes, count, closes) => {
+      const { service } = build(maxMessageBytes === undefined ? {} : { maxMessageBytes });
+      service.route('/ws', { onOpen: () => new Promise<void>(() => {}), onMessage: vi.fn() });
+      const sink = await accept(service, 'http://localhost/ws');
+      const transport = open(sink);
+      for (let i = 0; i < count; i++) sink.onMessage('');
+      expect(transport.closes).toEqual(closes);
+    },
+  );
+
+  it('handles what a client sent before it closed, once onOpen has finished', async () => {
+    const { service } = build();
+    const opened = Promise.withResolvers<void>();
+    const calls: unknown[] = [];
+    service.route('/ws', {
+      onOpen: () => opened.promise,
+      onMessage: (_conn, data) => void calls.push(data),
+      onClose: () => void calls.push('closed'),
+    });
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('order');
+    sink.onClose({ code: 1000, reason: '' });
+    opened.resolve();
+    await opened.promise;
+    expect(calls).toEqual(['closed', 'order']);
+  });
+
+  it('handles nothing when onOpen closes a connection the client already closed', async () => {
+    const { service } = build();
+    const checked = Promise.withResolvers<void>();
+    const onMessage = vi.fn();
+    service.route('/ws', {
+      onOpen: async (conn) => {
+        await checked.promise;
+        conn.close(4401);
+      },
+      onMessage,
+    });
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('order');
+    sink.onClose({ code: 1000, reason: '' });
+    checked.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
   it('stops the flush and ignores new messages after a handler closes', async () => {
     const { service } = build({ maxMessageBytes: 0 });
     const opened = Promise.withResolvers<void>();
@@ -1006,7 +1060,10 @@ describe('opening a connection', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('checks for close before an ingress behaviour calls the handler', async () => {
+  it.each([
+    ['the application', false],
+    ['the client', true],
+  ])('after a close by %s, a held ingress behaviour reaches the handler: %s', async (who, runs) => {
     const { service } = build();
     const gate = Promise.withResolvers<void>();
     const onMessage = vi.fn();
@@ -1031,12 +1088,12 @@ describe('opening a connection', () => {
     open(sink);
     sink.onMessage('raw');
     sink.onMessage('{"event":"test"}');
-    connection.close();
+    if (who === 'the client') sink.onClose({ code: 1000, reason: '' });
+    else connection.close();
     gate.resolve();
-    await gate.promise;
-    await Promise.resolve();
-    expect(onMessage).not.toHaveBeenCalled();
-    expect(onEvent).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onMessage).toHaveBeenCalledTimes(runs ? 1 : 0);
+    expect(onEvent).toHaveBeenCalledTimes(runs ? 1 : 0);
   });
 
   it.each(['throw', 'reject', 'closed by the application', 'closed by the peer'] as const)(

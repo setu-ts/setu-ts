@@ -17,6 +17,7 @@ import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
 
 interface IConnectionLifecycle {
   readonly maxBufferedBytes: number;
+  /** The application or the plugin asked to close, also when the peer closed first. */
   onClosing(): void;
   onSlowClient(): void;
 }
@@ -170,7 +171,11 @@ export class WebSocketConnection implements IWebSocketConnection {
   }
 
   close(code?: number, reason?: string): void {
-    if (this.#closed || this.#closing) return;
+    if (this.#closed) {
+      lifecycles.get(this)?.onClosing();
+      return;
+    }
+    if (this.#closing) return;
     this.#closing = true;
     try {
       this.#transport.close(code, reason);

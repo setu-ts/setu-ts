@@ -90,6 +90,9 @@ const MAX_LOGGED_ORIGIN_LENGTH = 256;
 const STATUS_ROUTER_FAILED = 500;
 /** Close code for a frame that exceeded the configured size limit. */
 const CLOSE_MESSAGE_TOO_BIG = 1009;
+
+/** How many messages may wait for one `onOpen`; empty ones add nothing to the byte count. */
+const MAX_WAITING_MESSAGES = 10_000;
 /** Close code used when the server shuts down. */
 const CLOSE_GOING_AWAY = 1001;
 /** RFC 6455 abnormal closure: the connection dropped without a close frame. */
@@ -910,6 +913,9 @@ export class WebSocketService implements IWebSocketService {
     let conn: WebSocketConnection | null = null;
     let closed = false;
     let openFailed = false;
+    // Set once this side asked to close: no message is handled after that. A
+    // close by the peer leaves it unset, so what the peer sent before counts.
+    let closeRequested = false;
     let waiting: { readonly data: string | Uint8Array; readonly bytes: number }[] | undefined;
     let waitingBytes = 0;
     const clearWaiting = (): void => {
@@ -1027,7 +1033,7 @@ export class WebSocketService implements IWebSocketService {
         // left the outer dispatch, and a broadcast the handler makes must
         // still go over this connection's link.
         dispatch(target, () => {
-          if (!target.isOpen) return;
+          if (closeRequested) return;
           ran = true;
           pending = handler(target, request.data);
         });
@@ -1077,7 +1083,7 @@ export class WebSocketService implements IWebSocketService {
     };
 
     const dispatchMessage = (target: WebSocketConnection, data: string | Uint8Array): void => {
-      if (!target.isOpen || openFailed) return;
+      if (closeRequested || openFailed) return;
       // Per-event routing. Only a route that declares at least one event
       // takes this path, so a route without an `events` table dispatches
       // exactly as it always has. A binary frame is never an envelope (its
@@ -1206,7 +1212,7 @@ export class WebSocketService implements IWebSocketService {
               // handler makes must still go over this connection's link.
               let result: unknown;
               dispatch(target, () => {
-                if (target.isOpen) result = handlers.onMessage?.(target, data);
+                if (!closeRequested) result = handlers.onMessage?.(target, data);
               });
               return Promise.resolve(result).then(() => undefined);
             },
@@ -1230,7 +1236,7 @@ export class WebSocketService implements IWebSocketService {
       if (waiting === undefined) return;
       try {
         for (const { data, bytes } of waiting) {
-          if (!target.isOpen) break;
+          if (closeRequested) break;
           waitingBytes -= bytes;
           dispatchMessage(target, data);
         }
@@ -1265,7 +1271,10 @@ export class WebSocketService implements IWebSocketService {
         );
         attachConnectionLifecycle(opened, {
           maxBufferedBytes: this.#options.maxBufferedBytes,
-          onClosing: clearWaiting,
+          onClosing: () => {
+            closeRequested = true;
+            clearWaiting();
+          },
           onSlowClient: () => {
             const message = 'websocket: client too slow';
             const metadata = { path: route.path, connectionId: opened.id };
@@ -1305,7 +1314,7 @@ export class WebSocketService implements IWebSocketService {
           try {
             const result = handlers.onOpen?.(opened, context);
             if (isPromiseLike(result)) {
-              if (opened.isOpen) waiting = [];
+              if (!closeRequested) waiting = [];
               observeCallback(
                 () =>
                   Promise.resolve(result).then(
@@ -1328,7 +1337,7 @@ export class WebSocketService implements IWebSocketService {
 
       onMessage: (data: string | Uint8Array): void => {
         const target = conn;
-        if (target === null || !target.isOpen || openFailed) return;
+        if (target === null || closeRequested || openFailed) return;
         target.touch(this.#runtime.hrtime());
 
         const limit = this.#options.maxMessageBytes;
@@ -1343,7 +1352,7 @@ export class WebSocketService implements IWebSocketService {
 
         if (waiting !== undefined) {
           waitingBytes += bytes;
-          if (waitingBytes > limit) {
+          if (limit !== 0 && (waitingBytes > limit || waiting.length >= MAX_WAITING_MESSAGES)) {
             clearWaiting();
             target.close(CLOSE_MESSAGE_TOO_BIG, 'Message too large');
           } else {
@@ -1357,7 +1366,6 @@ export class WebSocketService implements IWebSocketService {
       onClose: (event): void => {
         if (closed) return;
         closed = true;
-        clearWaiting();
         // Settled first: a handshake that failed before onOpen still has to
         // release its slot, and that path has no connection to report on.
         settlePending();
