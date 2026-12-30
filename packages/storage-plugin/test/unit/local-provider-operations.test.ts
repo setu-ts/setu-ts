@@ -527,6 +527,31 @@ describe('local copy and move with a link in the root', () => {
     });
   });
 
+  it('a key that links to the root itself is refused before anything is written', async () => {
+    const written: string[] = [];
+    const provider = new LocalStorageProvider(
+      {
+        realPath: (path: string) => Promise.resolve(path === '/up/root/here' ? '/up/root' : path),
+        stat: (path: string) =>
+          Promise.resolve({
+            isFile: path !== '/up/root',
+            isDirectory: path === '/up/root',
+            size: 1,
+          }),
+        readFile: () => Promise.resolve(one),
+        writeFile: (path: string) => Promise.resolve(void written.push(path)),
+        rename: () => Promise.resolve(),
+        rm: () => Promise.resolve(),
+        mkdir: () => Promise.resolve(),
+      } as unknown as IFileSystem,
+      { rootDir: '/up/root' },
+    );
+    await provider.connect();
+    await expect(provider.put('here', one)).rejects.toThrow('names a folder');
+    await expect(provider.copy('source', 'here')).rejects.toThrow('names a folder');
+    expect(written).toEqual([]);
+  });
+
   it('moving a link onto itself through a linked folder keeps the object', async () => {
     await withRealRoot(async (provider, root) => {
       await provider.put('data', one);
@@ -578,7 +603,7 @@ describe('local copy and move with a link in the root', () => {
         await symlink(`${root}/folder`, `${root}/shared`);
         const write =
           method === 'put' ? provider.put('shared', two) : provider[method]('source', 'shared');
-        await expect(write).rejects.toThrow();
+        await expect(write).rejects.toThrow('names a folder');
         expect(await provider.get('shared/file')).toEqual(one);
         expect(await provider.get('source')).toEqual(two);
       });

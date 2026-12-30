@@ -242,7 +242,8 @@ export interface GcsProviderOptions {
    * write stream accepts and each `progress` event it emits. A demanded
    * chunk the producer holds for the bound fails as a source stall
    * (`408`), not a backend fault. For `getStream`, it bounds each wait for the
-   * next chunk; the time the consumer takes between reads does not count.
+   * next chunk; the time the consumer takes between reads does not count. A
+   * stream of an injected client that only emits events is not bounded.
    *
    * @default 30000
    * @since 0.14.0

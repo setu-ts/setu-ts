@@ -304,8 +304,7 @@ export class LocalStorageProvider implements StorageProvider {
    * The path a stored object is renamed onto: its folder resolved, its own name
    * as it is, so a link already there is replaced and what it names is kept.
    * The key itself is resolved first, which refuses a link out of the root. A
-   * folder, linked or not, stays what the key resolves to, so the rename is
-   * refused as it is for any folder.
+   * link to a folder is refused before anything is written.
    */
   async #resolveTarget(path: string): Promise<string> {
     const resolved = await this.#resolvePath(path);
@@ -314,11 +313,13 @@ export class LocalStorageProvider implements StorageProvider {
     const target = `${await this.#resolvePath(joined.slice(1, slash))}${joined.slice(slash)}`;
     // Only a key that is itself a link resolves elsewhere.
     if (target === resolved) return target;
+    let folder = false;
     try {
-      if ((await this.#fs!.stat(resolved)).isDirectory) return resolved;
+      folder = (await this.#fs!.stat(resolved)).isDirectory;
     } catch {
       // Unreadable or gone: the write reports what is wrong.
     }
+    if (folder) throw new Error('storage-plugin: the key names a folder in local storage');
     return target;
   }
 
@@ -342,8 +343,9 @@ export class LocalStorageProvider implements StorageProvider {
    *
    * Writes a sibling temporary file and renames it into place, as
    * `putStream` does: a failed write leaves the destination unchanged, and a
-   * symlink already at the object's own path is replaced by the rename rather
-   * than followed. A link that leads out of the root is refused.
+   * link to a file already at the object's own path is replaced by the rename
+   * rather than followed. A link to a folder, and a link that leads out of the
+   * root, are refused.
    * A file system without `rename` is refused with
    * `StorageOperationUnsupportedError` before anything is written.
    *
@@ -809,8 +811,8 @@ export class LocalStorageProvider implements StorageProvider {
   /**
    * Copies an object through a sibling temporary file and renames it
    * into place, as `putStream` does: a failed copy leaves the target
-   * unchanged, and a symlink already at the target's path is replaced
-   * rather than followed. Returns `false` when the source is no stored
+   * unchanged, and a link to a file already at the target's path is replaced
+   * rather than followed; a link to a folder is refused. Returns `false` when the source is no stored
    * file — missing, a folder, or through a file; copying onto itself
    * returns whether it exists and changes nothing. Attributes are not
    * persisted on a file system; `stat` guesses the content type from
@@ -874,7 +876,9 @@ export class LocalStorageProvider implements StorageProvider {
    * Returns `false` when the source is no stored file — a folder is not
    * an object. Moving onto itself returns whether it exists and never
    * deletes it. A source that is a link stands for the file
-   * it leads to, as in `delete`: that file is moved. A file system without `rename` is refused with
+   * it leads to, as in `delete`: that file is moved. This needs the
+   * file system's `realPath`; without it, keep no links in the root. A link to a
+   * file at the target is replaced; a link to a folder is refused. A file system without `rename` is refused with
    * `StorageOperationUnsupportedError` before anything is touched.
    *
    * @param from - Source object path/key
