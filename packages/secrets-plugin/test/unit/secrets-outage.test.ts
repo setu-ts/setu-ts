@@ -635,12 +635,16 @@ describe('plugin stale warning', () => {
 
     const shared = await build(false);
     const sharedGets = [shared.service.get('k'), shared.service.get('k')];
+    // The provider calls its client a few microtasks later.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(shared.calls).toBe(1);
     shared.settle();
     expect(await Promise.all(sharedGets)).toEqual(['v', 'v']);
 
     const bound = await build(true);
     const boundGets = [bound.service.get('k'), bound.service.get('k')];
+    // The provider calls its client a few microtasks later.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(bound.calls).toBe(2);
     bound.settle();
     expect(await Promise.all(boundGets)).toEqual(['v', 'v']);
