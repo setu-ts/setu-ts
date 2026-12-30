@@ -3537,7 +3537,7 @@ const FIRST_OPTIONS_NOTES: ReadonlyMap<string, readonly string[]> = new Map([
     'multi-tenancy-plugin',
     [
       "  resolver: 'header' takes the tenant from the client's x-tenant-id header, so check that the signed-in user belongs to it.",
-      "  A browser app on another origin also needs 'x-tenant-id' in the allowedHeaders of HttpSecurityPlugin's cors option.",
+      "  If HttpSecurityPlugin's cors option lists allowedHeaders, add 'x-tenant-id' to that list.",
     ],
   ],
 ]);

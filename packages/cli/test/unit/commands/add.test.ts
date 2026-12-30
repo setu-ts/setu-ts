@@ -3773,7 +3773,7 @@ describe('runAddCommand', () => {
 
   it.each([
     ['session', "pass store: 'cache'", 'pass csrf: {}'],
-    ['multi-tenancy', 'check that the signed-in user belongs to it', 'allowedHeaders'],
+    ['multi-tenancy', 'check that the signed-in user belongs to it', 'If HttpSecurityPlugin'],
   ])('names the first options of %s once, not on a run that finds it', async (pkg, ...notes) => {
     const h = harness({
       '/app/deno.json': DENO_MANIFEST,

@@ -490,7 +490,8 @@ HTTP bearer, OAuth 2.0 or OpenID Connect scheme, because only bearer-token authe
 header; a session-cookie app's `401` lists none. A status the route **declares** in its `response`
 map is never changed. A derived success header joins a declared `2xx`, and a declared header of the
 same name (any case) wins. Statuses are listed in ascending order. `501` (no authorization service),
-`503` (idempotency store down) and the `signInPage` redirect are not documented.
+`503` (idempotency store down), `504` (a recorded timeout) and the `signInPage` redirect are not
+documented.
 
 Only the route's own `middleware` array is visible. Middleware added app-wide with
 `app.middleware.add(...)` — the usual home of `rateLimitMiddleware` — cannot be seen, so declare its

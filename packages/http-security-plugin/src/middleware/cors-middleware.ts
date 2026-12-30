@@ -41,6 +41,8 @@ export interface CorsOptions {
    * - `string` — single allowed origin, without `*` or `,`
    * - `readonly string[]` — allowlist of origins, each without `*` or `,`
    * - `CorsOriginMatcher` — dynamic matcher
+   * Write each origin as a browser sends it: scheme and host, lower case,
+   * without a default port, path or final slash.
    * Default: empty allowlist (deny all cross-origin).
    */
   readonly origin?: boolean | string | readonly string[] | CorsOriginMatcher;
@@ -79,7 +81,7 @@ export interface CorsOptions {
  * @param options - CORS configuration
  * @returns A middleware function implementing CORS
  * @throws {TypeError} When an option is not of its documented form, including
- *   an `origin` text or list entry that holds `*` or a comma
+ *   an `origin` text or list entry that is not an origin as a browser sends it
  * @throws {RangeError} When `maxAge` is not a whole number of at least -1
  */
 export function corsMiddleware(options: CorsOptions = {}): MiddlewareFunction {

@@ -352,7 +352,7 @@ sign-out with a cookie that a `regenerate()` replaced ends the renewed session w
 request's tenant. `false` restores the previous behaviour (no seal, no compare).
 
 ```typescript
-SessionPlugin({ secret, tenantBinding: true }); // default: seal the tenant on commit
+SessionPlugin({ secret, tenantBinding: true }); // default: tie a session with data to its tenant
 SessionPlugin({ secret, tenantBinding: false }); // opt out: no seal, no compare
 ```
 
@@ -643,10 +643,11 @@ a `404` to a request that is not a document navigation (`Sec-Fetch-Dest: documen
 written during the request still commits.
 
 **Other packages reading the token.** The form-CSRF middleware publishes a frozen `ICsrfTokenAccess`
-(`@setu-ts/common`) under `CSRF_TOKEN_ACCESS_STATE_KEY`: the configured `headerName`, and
-`tokenForExistingSession()`, which returns the token of a session the request restored (minting it
-if absent) and `undefined` otherwise, so it never starts a session. Swagger UI's token route in
-`@setu-ts/openapi-plugin` reads it.
+(`@setu-ts/common`) under `CSRF_TOKEN_ACCESS_STATE_KEY`: the configured `headerName` and
+`fieldName`, and `tokenForExistingSession()`, which returns the token of a session the request
+restored (minting it if absent) and `undefined` otherwise, so it never starts a session. Swagger
+UI's token route in `@setu-ts/openapi-plugin` reads it, and `idempotent()` leaves the field out when
+it compares forms.
 
 ## Middleware priorities
 
@@ -680,7 +681,7 @@ must run at a priority **above** 260, or `getSession` throws `SessionMiddlewareM
 | `csrf`                   | —                | Presence enables form CSRF                                                                                                                                                                                                                                                                 |
 | `csrf.exemptBearer`      | `true`           | Only header credentials (Bearer or X-API-Key) with no non-Bearer Authorization that a header-credential strategy authenticated AND that restored no session (a new session) skips form CSRF; a valid session cookie still needs a token even with a valid bearer token; `Basic` never does |
 | `csrf.signInPage`        | —                | Page a browser is sent to, with `303`, when it submits a form without a live session (0.15.0)                                                                                                                                                                                              |
-| `tenantBinding`          | `true`           | Seal the tenant on commit and refuse a session presented under another                                                                                                                                                                                                                     |
+| `tenantBinding`          | `true`           | Tie a session that holds application data to its tenant, and refuse it under another                                                                                                                                                                                                       |
 | `storeCommit`            | `'changes'`      | Store strategy only: `'changes'` writes this request's changes onto the current row; `'snapshot'` writes its whole payload. A `TypeError` without `store`                                                                                                                                  |
 | `restoreRevocationCheck` | `false`          | Store strategy only: read the revocation markers on every store-held restore, closing the one-round-trip window. A `TypeError` without `store`                                                                                                                                             |
 
@@ -756,13 +757,20 @@ the cache's `commandTimeoutMs` ends the call: 15 seconds by default. Lower it on
 that holds the sessions, for example to 2 seconds:
 
 ```typescript
-CachePlugin({ store: 'redis', options: { url: redisUrl, commandTimeoutMs: 2_000 } });
+import { CachePlugin } from '@setu-ts/cache-plugin';
+
+export const cache = CachePlugin({
+  store: 'redis',
+  options: { url: 'redis://localhost:6379', commandTimeoutMs: 2_000 },
+});
 ```
 
 The `503` has no `Retry-After` of its own. To send one, set it in the error handler:
 
 ```typescript
-errorHandler({
+import { errorHandler } from '@setu-ts/exceptions';
+
+export const errors = errorHandler({
   respond(error, ctx) {
     if (error.statusCode === 503) ctx.response.header('Retry-After', '5');
     return undefined; // the configured format writes the body

@@ -36,7 +36,7 @@ import {
   DatabaseTenantDataStore,
   TenantStoreStrategyUnsupportedError,
 } from '../../src/tenancy/database-tenant-data-store.ts';
-import { TenantSchemaConflictError } from '../../src/errors.ts';
+import { InvalidQueryError, TenantSchemaConflictError } from '../../src/errors.ts';
 import {
   runTransactionStatement,
   TRANSACTION_STATEMENT,
@@ -476,7 +476,9 @@ describe('tenant schema arm — no tenant column', () => {
 
   it('refuses operator-shaped find filters before any statement', async () => {
     const { store, adapter } = schemaWorld();
-    await expect(store.find('a', 'Note', { $where: 'sleep(1)' })).rejects.toThrow(TypeError);
+    await expect(store.find('a', 'Note', { $where: 'sleep(1)' })).rejects.toThrow(
+      InvalidQueryError,
+    );
     expect(adapter.statements).toEqual([]);
     expect(adapter.sources).toHaveLength(0);
   });

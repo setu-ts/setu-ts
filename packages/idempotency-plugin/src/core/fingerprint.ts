@@ -18,6 +18,8 @@ import { readRequestForm } from './form.ts';
 import { deriveHash, lengthPrefixed, sha256Hex } from './hash.ts';
 
 const decoder = new TextDecoder();
+/** Keeps a byte order mark, which only the start of a body drops. */
+const pairDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 /**
  * Thrown by {@linkcode canonicalJson} when a value cannot be serialised
@@ -210,12 +212,13 @@ async function multipartFingerprint(
       );
     }
   }
+  // The leading marker keeps this format apart from the raw-body one, which
+  // starts with the method.
   return deriveHash(subtle, [
+    'form-entries',
     ctx.request.method,
     ctx.request.path,
     queryOf(ctx.request.url),
-    'multipart/form-data',
-    'form-entries',
     ...entryHashes,
   ]);
 }
@@ -256,8 +259,10 @@ function withoutFormField(bytes: Uint8Array, fieldName: string): Uint8Array {
   const segments = splitBytes(bytes, 0x26);
   const kept: Uint8Array[] = [];
   let dropped = false;
-  for (const segment of segments) {
-    if (new URLSearchParams(decoder.decode(segment)).has(fieldName)) {
+  for (const [index, segment] of segments.entries()) {
+    // Only the start of the body may lose a byte order mark or a leading '?'.
+    const pair = index === 0 ? decoder.decode(segment) : `&${pairDecoder.decode(segment)}`;
+    if (new URLSearchParams(pair).has(fieldName)) {
       dropped = true;
       continue;
     }

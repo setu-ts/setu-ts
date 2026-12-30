@@ -745,8 +745,9 @@ CORS request the server admits, and cannot set `Sec-Fetch-Site`. It grants no pr
 consumers. A request whose `Sec-Fetch-Site` is present and anything but `same-origin` is checked
 against the URL origin and `trustedOrigins` only: a browser cannot send the target's real public
 origin cross-site, and a trusted proxy that passes a client's `X-Forwarded-Host` through would
-otherwise publish a host the attacker then matches. Cross-site origins still fail; `trustedOrigins`
-adds explicit application origins.
+otherwise publish a host the attacker then matches. A request with `Sec-Fetch-Site: cross-site` and
+neither `Origin` nor `Referer` is refused. Cross-site origins still fail; `trustedOrigins` adds
+explicit application origins.
 
 Cloudflare Workers and plain `adapter.fetch()` calls have no socket peer. On Workers use
 `ipSecurity: { trustProxy: true, ipHeader: 'CF-Connecting-IP' }`; Cloudflare overwrites that header.

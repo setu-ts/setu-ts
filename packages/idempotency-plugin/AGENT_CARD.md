@@ -28,7 +28,8 @@ export function registerPaymentRoutes(router: IRouterApi): void {
   failed.
 - A key with a different fingerprint answers 422; an active claim answers 409 with `Retry-After: 1`.
 - A thrown error answered with 504 is recorded: a repeat gets the same 504 and the handler does not
-  run. `onUnknownOutcome: 'release'` frees the key instead.
+  run. `onUnknownOutcome: 'release'` frees the key instead. It needs `errorHandler()`; an error
+  inside `within` always frees the key.
 - A repeat whose body was not stored carries `Idempotent-Body-Omitted: true`.
 - `leaseMs` and `ttlMs` are milliseconds, defaulting to 60000 and 86400000 for HTTP.
 - The default memory store is process-local; it cannot coordinate replicas. A completed record

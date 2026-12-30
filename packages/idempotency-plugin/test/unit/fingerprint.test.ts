@@ -205,6 +205,24 @@ describe('requestFingerprint (M109a §3.6)', () => {
     expect(changed).toBe(changedAgain);
   });
 
+  it.each([
+    ['?_csrf', '%3F_csrf'],
+    ['?_csrf, unescaped', '?_csrf'],
+    ['a byte order mark before _csrf', '\uFEFF_csrf'],
+  ])('keeps a changed field named %s', async (_name, field) => {
+    const hash = (value: string): Promise<string> =>
+      requestFingerprint(
+        crypto.subtle,
+        context({
+          body: new TextEncoder().encode(`a=1&${field}=${value}`),
+          contentType: 'application/x-www-form-urlencoded',
+          state: fieldState('_csrf'),
+        }),
+        'request',
+      );
+    expect(await hash('one')).not.toBe(await hash('two'));
+  });
+
   it('keeps a changed _csrf when no field name is published', async () => {
     const one = await requestFingerprint(
       crypto.subtle,

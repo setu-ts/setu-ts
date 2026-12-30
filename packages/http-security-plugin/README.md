@@ -47,7 +47,7 @@ app.register(
       // Omit `allowedHeaders` and an allowed origin's preflight echoes whatever
       // the browser asked for. List them here to allow only those.
       allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-csrf-token'],
-      exposedHeaders: ['idempotent-replayed'],
+      exposedHeaders: ['idempotent-replayed', 'idempotent-body-omitted', 'retry-after'],
       maxAge: 86400,
     },
     // Security headers — ON by default; customize here
@@ -77,7 +77,8 @@ app.register(
 ```
 
 A keyed SDK request carries a non-safelisted header, so the preflight must allow `idempotency-key`.
-The page can read `Idempotent-Replayed` only when it is exposed through `exposedHeaders`.
+The page can read `Idempotent-Replayed`, `Idempotent-Body-Omitted` and `Retry-After` only when they
+are exposed through `exposedHeaders`.
 
 ### Per-Route Middleware
 

@@ -28,6 +28,9 @@ export interface CsrfOptions {
    * forwarded candidate alone would let a credentialed CORS origin pass. This
    * comparison grants no proxy trust to other consumers. Default: `[]`.
    *
+   * Write each origin as a browser sends it: scheme and host, lower case,
+   * without a default port, path or final slash.
+   *
    * An origin allowlist cannot admit an IdP that serves
    * `Referrer-Policy: no-referrer` (Keycloak does): the browser posts the ACS
    * with `Origin: null`, and `trustedOrigins: ['null']` admits every
@@ -86,8 +89,9 @@ export interface CsrfOptions {
  *
  * @param options - CSRF configuration
  * @returns A middleware function implementing CSRF protection
- * @throws {TypeError} When `acceptNullOriginSameOrigin` is not a boolean, or
- *   another option is not of its documented form
+ * @throws {TypeError} When `acceptNullOriginSameOrigin` is not a boolean, a
+ *   `trustedOrigins` entry is not an origin as a browser sends it, or another
+ *   option is not of its documented form
  */
 export function csrfMiddleware(options: CsrfOptions = {}): MiddlewareFunction {
   const settings = readCsrfOptions(options);

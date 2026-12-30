@@ -99,9 +99,10 @@ The middleware runs these steps in this order:
 5. **Missing key with `required: true`** answers `400`; an invalid key answers `400`.
 6. **Fingerprint** — by default a SHA-256 over the method, path, raw query, content-type and body
    bytes. A multipart form is compared by its fields and files in order (name, value, file name,
-   type and content), so the boundary does not matter. The form token of session-plugin's form CSRF
-   is left out of both form encodings. A `fingerprint` function, which may be asynchronous, returns
-   text instead (empty text counts); any other answer throws `TypeError` before a key is claimed.
+   type and content), as `ctx.request.formData()` returns them, so the boundary does not matter. The
+   form token of session-plugin's form CSRF is left out of both form encodings. A `fingerprint`
+   function, which may be asynchronous, returns text instead (empty text counts); any other answer
+   throws `TypeError` before a key is claimed.
 7. **Scope and key derivation**, then **claim**.
 8. **Outcome** — replay, or an error status.
 
@@ -127,7 +128,8 @@ With `errorHandler({ format: 'rfc9457' })`, the `409` has the type
 middleware (`deriveErrorResponses`, on by default): `400`, `409`, `422`, `429`, and `401` unless the
 route sets `principal: 'optional'`, plus `Idempotent-Replayed` on its success responses. The brand
 records the principal rule as `principalRequired` (since 0.13.0). `503` (a store fault, or
-authentication that failed) is not documented.
+authentication that failed), a recorded `504`, `Idempotent-Body-Omitted` and the `409`'s
+`Retry-After` are not documented.
 
 ## Failure classification
 
@@ -174,13 +176,14 @@ A replay writes the stored status and headers, adds `Idempotent-Replayed: true`,
 stored body. Only an ALLOW list of headers is stored and replayed; a fixed DENY list (`Set-Cookie`,
 `Content-Language`, `RateLimit-*`, `Retry-After`, `X-Request-Id`, `traceparent`, `Date`,
 `Content-Length`, …) is never stored and is refused in `replayHeaders`. The stored record is
-re-validated on every replay (status `200`–`499`, current allow/deny lists, body size), so a
-tampered record answers `503` instead of being replayed.
+re-validated on every replay (status `200`–`499` or `504`, current allow/deny lists, body size), so
+a tampered record answers `503` instead of being replayed.
 
 **A response whose body was not stored** is replayed with its status and
 `Idempotent-Body-Omitted: true`. That is every body with `response: 'status'`, a stream, and a body
-larger than `maxResponseBytes` (default 262,144 bytes). Raise the limit, or have the client read the
-resource again when it sees the header.
+larger than `maxResponseBytes` (default 262,144 bytes). It is also a body that is not a JSON object
+on a route with `redaction`, and a record larger than the store allows. When the client sees the
+header, it can read the resource again.
 
 **Query order matters.** The default fingerprint hashes the raw query exactly as received, so
 `?a=1&b=2` and `?b=2&a=1` fingerprint differently.

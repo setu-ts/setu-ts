@@ -16,8 +16,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 **Who:** applications that register `HttpSecurityPlugin` with `cors` or `ipSecurity`.
 
-- Middleware of your own between 35 and 125 now runs after CORS and sees the resolved client
-  address. Give it a priority below 35 to keep it before both.
+- Middleware of your own from 38 to 125 now runs after both and sees the resolved client address.
+  Give it a priority below 35 to keep it before both.
 - A `cors.origin` function can no longer read the tenant or the locale. Decide from the origin
   itself.
 - An answered preflight no longer appears in the request log.
@@ -28,9 +28,9 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ```typescript
 // Before
-const origin = ['https://App.example.com:443/'];
+const before = ['https://App.example.com:443/'];
 // After: lower case, no default port, no final slash
-const origin = ['https://app.example.com'];
+const after = ['https://app.example.com'];
 ```
 
 ### Return `none()` from a tenant resolver instead of throwing

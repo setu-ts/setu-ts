@@ -632,6 +632,7 @@ describe('browser origin validation', () => {
     'tauri://localhost',
     'chrome-extension://abcdefghijklmnop',
     'app://-',
+    'safari-web-extension://E4F5C1B1-AAAA',
   ];
   const REFUSED = [
     'https://a.test/',
@@ -644,7 +645,7 @@ describe('browser origin validation', () => {
     'https://bücher.example',
     'capacitor://localhost/',
     'http://',
-    'tauri://Localhost',
+    'Tauri://localhost',
   ];
   const MESSAGE = (option: string): string =>
     `http-security-plugin: '${option}' must be an origin as a browser sends it: scheme and ` +

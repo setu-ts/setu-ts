@@ -112,7 +112,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M94c: +1 for the escaping Hono-template `raw(csrfTokenField(ctx))` example.
   // M101c: +1 for the Tenant binding opt-out example.
   // M147: +1 for the remember-me example.
-  'packages/session-plugin/README.md': 14,
+  // Outages: +2 for the cache command bound and the Retry-After example.
+  'packages/session-plugin/README.md': 16,
   // M148: +1 for the verifyAuditEntries example in the tamper-evidence section.
   // Recording authentication events: +1 for the AuditPlugin registration example.
   // Attribution: +1 for the record.dataChanges.attribute example.

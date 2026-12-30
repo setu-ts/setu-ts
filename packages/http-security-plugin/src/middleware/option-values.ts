@@ -182,7 +182,10 @@ const ORIGIN_RULE =
   '`origin: true` to reflect the request origin, `false`, one origin, a list of origins or a ' +
   "matcher function; each origin is text without '*' or ','";
 
-/** A non-HTTP origin's scheme and authority, with no path, query, fragment or userinfo. */
+/**
+ * A non-HTTP origin's lower-case scheme and its authority, with no path, query,
+ * fragment or userinfo. A browser keeps the letter case of such an authority.
+ */
 const SCHEME_AUTHORITY_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^\s/?#@]+$/;
 
 /**
@@ -210,7 +213,7 @@ function assertBrowserOrigin(option: string, value: string): void {
     if (origin !== value) throw refused();
     return;
   }
-  if (!SCHEME_AUTHORITY_ORIGIN.test(value) || /[A-Z]/.test(value)) throw refused();
+  if (!SCHEME_AUTHORITY_ORIGIN.test(value)) throw refused();
 }
 
 function readCorsOrigin(value: CorsOptions['origin']): CorsOrigin {

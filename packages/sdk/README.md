@@ -250,7 +250,8 @@ Keyed `POST`/`PATCH` retries are safe ONLY when the server de-duplicates on that
 with `idempotent()` or `within`. Against a server that does not, a retried `POST` can execute twice.
 A keyed request carries a non-safelisted header, so a cross-origin browser call triggers a CORS
 preflight; the server must list that header in `Access-Control-Allow-Headers`. For the page to read
-the replay response, `Access-Control-Expose-Headers` must list `Idempotent-Replayed`.
+the replay response, `Access-Control-Expose-Headers` must list `Idempotent-Replayed`, and
+`Idempotent-Body-Omitted` and `Retry-After` if the page uses them.
 
 A generated operation takes the same key per call in its trailing `request` parameter
 (`request?: OperationRequestOptions`): `api.createOrder({ body }, { idempotencyKey })` — or without
