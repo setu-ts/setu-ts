@@ -53,7 +53,8 @@ export interface SendStaticFileOptions {
   /**
    * `Cache-Control`: a fixed value, a per-path callback, or (absent) the
    * default — `public, max-age=0, must-revalidate` for every file, so the
-   * browser revalidates instead of trusting a cached copy.
+   * browser revalidates instead of trusting a cached copy. A `412` or `416`
+   * is always `no-store`.
    */
   readonly cacheControl?: string | ((requestPath: string) => string | Promise<string>) | undefined;
   /**

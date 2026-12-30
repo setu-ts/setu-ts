@@ -251,7 +251,7 @@ export function readSesOptions(options: SesOptionInput): void {
 export function readSendGridOptions(options: SendGridOptionInput): void {
   const checked = checks.required.object('options', options);
   const apiKey = checks.text('apiKey', checked.apiKey);
-  // The value is never repeated: it is a secret.
+  // The message does not repeat the value.
   if (apiKey !== undefined && /[^\x20-\x7E]/.test(apiKey)) {
     throw new TypeError("mail-plugin: 'apiKey' must be printable ASCII characters on one line.");
   }

@@ -128,7 +128,8 @@ export interface IRequest {
   /**
    * The matched route's body-size limit in bytes, set by the kernel before
    * global middleware runs. Absent when the matched route sets no
-   * {@linkcode RouteDefinition.maxBodyBytes} (or no route matched).
+   * {@linkcode RouteDefinition.maxBodyBytes} (or no route
+   * matched, or the gRPC service answers the request).
    *
    * It REPLACES the application's limits for that route — the runtime's
    * `maxBodyBytes` and http-security-plugin's `requestSize.maxBodySize` — up or

@@ -140,15 +140,15 @@ present but not an array with `TypeError: Mail <field> must be a list; received 
 with `TypeError: Mail <field> entries must be strings; received <kind>`. A `from` that is not a
 string once the default sender is applied is refused with
 `TypeError: Mail from must be a string; received <kind>`, and a `subject` that is present but not a
-string with `TypeError: Mail subject must be a string; received <kind>`. No refusal echoes the
-value. Each list is read once, after the interceptors run, into a frozen copy, each attachment's
-fields are read once too, and the `from` that was checked is the one sent. The provider message is
-built from those reads. The `sending`, `sent` and provider-failure `failed` events carry one
-envelope built from the provider message, so a list or an attachment's fields changed afterwards
-change neither, and a provider failure reports the envelope `sending` carried. Attachment bytes
-(`Uint8Array` content) are passed through, not copied, so the envelope's `size` is their length when
-the message is sent. A list with fewer entries than its `length` is refused before any entry is
-copied.
+string with `TypeError: Mail subject must be a string; received <kind>`; `html` and `text` likewise.
+No refusal echoes the value. Each list is read once, after the interceptors run, into a frozen copy,
+each attachment's fields are read once too, and the `from` that was checked is the one sent. The
+provider message is built from those reads. The `sending`, `sent` and provider-failure `failed`
+events carry one envelope built from the provider message, so a list or an attachment's fields
+changed afterwards change neither, and a provider failure reports the envelope `sending` carried.
+Attachment bytes (`Uint8Array` content) are passed through, not copied, so the envelope's `size` is
+their length when the message is sent. A list with fewer entries than its `length` is refused before
+any entry is copied.
 
 SMTP, SES and SendGrid send the attachments; `LogProvider` logs each one's filename, type and size,
 never the bytes. There is no framework size limit: the provider refuses an oversized message (SES at
@@ -194,16 +194,17 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   the host through the runtime's DNS at most that often and connect to the address found, still
   verifying the host as the TLS server name. A non-finite or negative value throws `RangeError`; it
   is refused without `host`, with an injected `transport` and on a runtime without DNS. An
-  IP-literal `host` needs no lookup and is connected to as given. A name that resolves to several
-  addresses keeps the whole list: a new transport starts on a random one, and a send whose
-  connection fails before any SMTP command (a refused or unreachable connect, a connect that times
-  out, a server that never greets) is sent again on the next address, each address at most once and
-  at most four in all; the last failure is the answer. A connection dropped or stalled after that is
-  never retried, since the server may have accepted the message. A send that fails over can take
-  about `connectionTimeoutMs` (or `greetingTimeoutMs`) times the addresses tried, so set those
-  timeouts with that in mind. The health probe moves on in the same way, so one dead address does
-  not read as an outage; each silent one can hold the probe for `connectionTimeoutMs` (or
-  `greetingTimeoutMs`), and the health indicator reads an answer later than 2 s as unreachable.
+  IP-literal `host` needs no lookup and is connected to as given, and `localhost` is not looked up
+  this way. A name that resolves to several addresses keeps the whole list: a new transport starts
+  on a random one, and a send whose connection fails before any SMTP command (a refused or
+  unreachable connect, a connect that times out, a server that never greets) is sent again on the
+  next address, each address at most once and at most four in all; the last failure is the answer. A
+  connection dropped or stalled after that is never retried, since the server may have accepted the
+  message. A send that fails over can take about `connectionTimeoutMs` (or `greetingTimeoutMs`)
+  times the addresses tried, so set those timeouts with that in mind. The health probe moves on in
+  the same way, so one dead address does not read as an outage; each silent one can hold the probe
+  for `connectionTimeoutMs` (or `greetingTimeoutMs`), and the health indicator reads an answer later
+  than 2 s as unreachable.
 
 SES v2 has no local stand-in the project's runs could use (LocalStack community answers `501`), so
 the `ses` arm was proved only against an in-test capture server: what it sends and where, not that
@@ -279,9 +280,9 @@ A template is one of two arms, and the two never mix in one template (a template
 `view` and `html` is a compile error).
 
 **String templates** render named `{{ variable }}` placeholders. The `html` body is
-**HTML-escaped**; a variable that is absent, `undefined` or `null`, or an unknown template,
-**throws** rather than rendering an empty string. `{{ user.name }}` reads `data.user.name`, unless
-`data` has a key spelled `user.name`.
+**HTML-escaped**; a variable that is absent, `undefined`, `null` or a function, or an unknown
+template, **throws** rather than rendering an empty string. `{{ user.name }}` reads
+`data.user.name`, unless `data` has a key spelled `user.name`.
 
 Either kind of template may carry a `subject` with the same placeholders. It is used when the
 message gives none, and it is not HTML-escaped. A subject on the message wins and is sent as

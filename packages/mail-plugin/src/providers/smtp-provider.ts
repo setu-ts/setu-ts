@@ -104,8 +104,9 @@ export interface SmtpProviderOptions {
    * Re-resolve `host` through the runtime's DNS at most this often, in
    * milliseconds, and connect to the address found, presenting and verifying
    * `host` as the TLS server name. Absent: nodemailer resolves `host` itself
-   * and caches the answer for 5 minutes. Refused with an injected `transport`,
-   * and on a runtime without DNS.
+   * and caches the answer for 5 minutes. An IP address and `localhost` are not
+   * looked up this way. Refused with an injected `transport`, and on a runtime
+   * without DNS.
    *
    * @since 0.14.0
    */

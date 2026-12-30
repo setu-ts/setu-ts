@@ -865,14 +865,15 @@ no errorHandler is installed.
 
 `IRequest.bodyStream?(options?: { maxBytes?: number }): ReadableStream<Uint8Array>` (since 0.15.0)
 gives the body as a stream under the same cap; `maxBytes` replaces the cap for that one read, above
-or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes`
-when that was the bound. A request without a body gives an empty stream. The body can be taken once:
-a later `bodyStream()` throws and the other readers reject. After a buffered reader has read the
-body, `bodyStream()` streams those bytes, as often as asked. A `maxBytes` that is not a non-negative
-safe integer throws a `RangeError` and leaves the body unread; a chunk that is not a `Uint8Array`,
-which only an in-process request can hold, errors the stream with `RequestBodyReadError`. It is
-optional for a custom `IRequest`; the framework's own requests, `app.inject()` and `MockRequest`
-provide it. Bun's own server refuses a body over 128 MiB, whatever `maxBytes` says.
+or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes` or
+the route's `maxBodyBytes` when that was the bound. A request without a body gives an empty stream.
+The body can be taken once: a later `bodyStream()` throws and the other readers reject. After a
+buffered reader has read the body, `bodyStream()` streams those bytes, as often as asked. A
+`maxBytes` that is not a non-negative safe integer throws a `RangeError` and leaves the body unread;
+a chunk that is not a `Uint8Array`, which only an in-process request can hold, errors the stream
+with `RequestBodyReadError`. It is optional for a custom `IRequest`; the framework's own requests,
+`app.inject()` and `MockRequest` provide it. Bun's own server refuses a body over 128 MiB, whatever
+`maxBytes` says.
 
 <!-- version:history -->
 
@@ -892,8 +893,8 @@ app.router.post('/videos', {
   middleware such as a CSRF check may read it. Set it no larger than the route needs.
 - `bodyStream({ maxBytes })` still sets the bound of its one read.
 - Bun's server limit of 128 MiB stays. For Node, Deno and Workers, check the limit of your host.
-- Middleware reads the limit as `ctx.request.routeMaxBodyBytes`, `undefined` for a route without
-  one. A custom `IRequest` that bounds its reads should honour it.
+- Middleware reads the limit as `ctx.request.routeMaxBodyBytes`, `undefined` for a route without one
+  and for a gRPC call. A custom `IRequest` that bounds its reads should honour it.
 
 A component that wraps its own body read in a `try` must honour that hint rather than reporting its
 own status: the read can now REJECT, and a `catch` that assumes a parse failure reports the wrong
@@ -12138,12 +12139,14 @@ there.
 
 Since 0.14.0 every cloud provider bounds each call with `requestTimeoutMs` (default `30000`; `0`
 disables; the SDK's own retries included; `getStream` up to the first chunk, and since 0.15.0 each
-later wait for a chunk too). A read that fails on the network, expires, or gets a
-`500`/`502`/`503`/`504` rejects with `BackendUnavailableError` (`503`); a `put` or `delete` rejects
-with `BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
+later wait for a chunk too, though an injected S3 or B2 `client` bounds its own streams). A read
+that fails on the network, expires, or gets a `500`/`502`/`503`/`504` rejects with
+`BackendUnavailableError` (`503`); a `put`, `delete`, `copy` or `move` rejects with
+`BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
 attempt, and with `BackendOutcomeUnknownError` (`504`) when it may have been applied, including HTTP
 `500`/`502`/`504` and any refusal after the SDK retried, or from an injected client, whose attempts
-are unknown. Any other failure is an `Error` whose message starts
+are unknown. Once a `move` has copied the object, an outage while it removes the source is always
+`504`. Any other failure is an `Error` whose message starts
 `storage-plugin (<provider>): <call> failed:` and ends with the backend's status and code when it
 gave them. `exists` is `false` only when the object was absent, and `delete` is `false` only when
 the provider knows no object was there — on every provider; S3/B2 check with a `HEAD` first, since
@@ -12155,9 +12158,10 @@ generic `HEAD` `404` is absence, as above (`false`); a named error such as `NoSu
 even with status `404`, and so does every other `HEAD` failure but the `403` above. A missing object
 read by `get`/`getStream` throws `StorageObjectNotFoundError` (`404`, `@setu-ts/common`). A directly
 constructed `GcsProvider` or `AzureBlobProvider` takes `now` as its second argument; without one
-`getSignedUrl` rejects (an Azure client with its own `getSignedUrl` needs none). The GCS and Azure
-readiness probes (`bucket.exists()`, the container's `exists()`) read reachable when the backend
-answers below `500`; the storage indicator caches its probe for 5 s and bounds it at 2 s.
+`getSignedUrl` rejects (an Azure client with its own `getSignedUrl` needs one only for a
+`downloadName`). The GCS and Azure readiness probes (`bucket.exists()`, the container's `exists()`)
+read reachable when the backend answers below `500`; the storage indicator caches its probe for 5 s
+and bounds it at 2 s.
 
 A connection lost while an object is read is `BackendUnavailableError` (`503`) on GCS and Azure,
 also in a stream already handed over; that stream then errors.
@@ -12383,7 +12387,7 @@ app.router.post('/users', async (ctx) => {
 | `options.transport`                                                     | `smtp`            | Injected `ISmtpTransport` facade (bypasses the lazy import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `options.connectionTimeoutMs` / `greetingTimeoutMs` / `socketTimeoutMs` | `smtp`            | Since 0.14.0. nodemailer `connectionTimeout` / `greetingTimeout` / `socketTimeout`, default `15000` each since 0.15.0; a whole number of ms in `1`–`2147483647`, else `RangeError` at construction.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `options.requireTls` / `tls`                                            | `smtp`            | Since 0.15.0. `requireTls` forces the encryption rule on or off; `tls` takes `ca`, `cert`, `key`, `servername`, `rejectUnauthorized` and `minVersion`. Refused with an injected `transport`.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `options.dnsTtlMs`                                                      | `smtp`            | Since 0.14.0. Re-resolve the host through `runtime.dns` at most this often and connect to one of the addresses found (failing over to the next when a connection fails before any command), verifying the host as the TLS server name. Absent: nodemailer's own 5-minute DNS cache. A non-finite or negative value throws `RangeError`; refused (`Error`) without `host`, with an injected `transport` or on a runtime without DNS. An IP-literal `host` is connected to as given.                                                                                                                                                  |
+| `options.dnsTtlMs`                                                      | `smtp`            | Since 0.14.0. Re-resolve the host through `runtime.dns` at most this often and connect to one of the addresses found (failing over to the next when a connection fails before any command), verifying the host as the TLS server name. Absent: nodemailer's own 5-minute DNS cache. A non-finite or negative value throws `RangeError`; refused (`Error`) without `host`, with an injected `transport` or on a runtime without DNS. An IP-literal `host` and `localhost` are not looked up this way.                                                                                                                                |
 | `options.region` / `accessKeyId` / `secretAccessKey`                    | `ses`             | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are given together.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `options.client`                                                        | `ses`             | Injected `ISesClient` facade (bypasses the lazy SDK import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `options.endpoint`                                                      | `ses`             | Since 0.14.0. SES v2 endpoint for the lazy client (default AWS).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -12485,16 +12489,16 @@ filename, type and byte count only.
 - `MailTemplate` is a union of two arms that never mix in one template (a template carrying both
   `view` and `html` is a compile error). **String arm** (`MailStringTemplate`): in an HTML template,
   interpolated `data` values are HTML-escaped (`& < > " '`); text templates substitute raw. A
-  placeholder whose key is absent from `data`, or whose value is `undefined` or `null`, or an
-  unknown template name, rejects. `{{ user.name }}` reads nested data (since 0.15.0). **Component
-  arm** (`MailComponentTemplate`, since 0.9.0): `view` and the optional `text` are `Component`s
-  rendered through the `IViewEngine` registered under `CAPABILITIES.VIEW`, with `data` passed
-  verbatim as each component's props — `view` into `html`, `text` into `text` (verbatim; write it as
-  a plain `(props) => string` function, since one written with the `html` tag or JSX is HTML-escaped
-  by its runtime and puts entities such as `&amp;` into a plain-text body). Escaping is the
-  rendering runtime's (an `html` tagged template and a JSX component escape; a hand-written template
-  literal does not). There is NO missing-key check on this arm: an absent key renders as `undefined`
-  rather than throwing, because the committed `sendTemplate` types `data` as
+  placeholder whose key is absent from `data`, or whose value is `undefined`, `null` or a function,
+  or an unknown template name, rejects. `{{ user.name }}` reads nested data (since 0.15.0).
+  **Component arm** (`MailComponentTemplate`, since 0.9.0): `view` and the optional `text` are
+  `Component`s rendered through the `IViewEngine` registered under `CAPABILITIES.VIEW`, with `data`
+  passed verbatim as each component's props — `view` into `html`, `text` into `text` (verbatim;
+  write it as a plain `(props) => string` function, since one written with the `html` tag or JSX is
+  HTML-escaped by its runtime and puts entities such as `&amp;` into a plain-text body). Escaping is
+  the rendering runtime's (an `html` tagged template and a JSX component escape; a hand-written
+  template literal does not). There is NO missing-key check on this arm: an absent key renders as
+  `undefined` rather than throwing, because the committed `sendTemplate` types `data` as
   `Record<string, unknown>`; the compile-time route is `engine.render(Component, props)` by hand,
   then `mailer.send`. `MailPlugin` declares `CAPABILITIES.VIEW` in `optionalDependencies` and
   resolves the engine ONCE at `register()`; a component template configured with no provider **fails
@@ -12528,27 +12532,27 @@ filename, type and byte count only.
   `TypeError: Mail <field> entries must be strings; received <kind>`, a `from` that is not a string
   once the default is applied with `TypeError: Mail from must be a string; received <kind>`, and a
   present `subject` that is not a string with
-  `TypeError: Mail subject must be a string; received <kind>`; no refusal echoes the value. Each
-  list is copied once after the interceptors run, each attachment's fields are read once and the
-  checked `from` is the one sent; the provider message is built from those reads, and the `sending`,
-  `sent` and provider `failed` envelopes describe that message, one envelope shared by all three.
-  Attachment bytes (`Uint8Array` content) are passed through, not copied, so the envelope's `size`
-  is their length when the message is sent. `subscribe(listener)` returns the unsubscribe function.
-  A throwing listener is logged at `warn` and never changes a send's outcome. Since 0.15.0 each
-  listener has its own queue and gets one event at a time, in emission order; a listener subscribed
-  twice shares one queue. `MailPluginOptions.events?: MailEventOptions` sets `maxPending` (default
-  10,000 events waiting per listener; a whole number from 1), `listenerTimeoutMs` and
-  `drainTimeoutMs` (default 5000 ms each; whole numbers from 1 to 2147483647), else `RangeError`
-  when `MailPlugin(...)` is called. A call still running at `listenerTimeoutMs` is reported and only
-  its own listener's events wait for it. An event arriving at a full queue is dropped for that
-  listener. Both warnings repeat at most once a minute per listener, with a count. Where the runtime
-  has `waitUntil` (Workers), an event is given up 25 s after it was emitted: a waiting one is
-  dropped, a running call gives up its turn. Stop drains the source on `onStopping` and again on
-  `onShutdown`, after the kernel's request drain, each for at most `drainTimeoutMs`; what the second
-  leaves is discarded with one `warn` giving the count. `MailPluginOptions.interceptors` (the table
-  above) is the one hook that CAN change or stop a message: it runs after template rendering and
-  before defaults and attachment validation, in array order, and a cancelled send resolves without
-  sending.
+  `TypeError: Mail subject must be a string; received <kind>` (`html` and `text` likewise); no
+  refusal echoes the value. Each list is copied once after the interceptors run, each attachment's
+  fields are read once and the checked `from` is the one sent; the provider message is built from
+  those reads, and the `sending`, `sent` and provider `failed` envelopes describe that message, one
+  envelope shared by all three. Attachment bytes (`Uint8Array` content) are passed through, not
+  copied, so the envelope's `size` is their length when the message is sent. `subscribe(listener)`
+  returns the unsubscribe function. A throwing listener is logged at `warn` and never changes a
+  send's outcome. Since 0.15.0 each listener has its own queue and gets one event at a time, in
+  emission order; a listener subscribed twice shares one queue.
+  `MailPluginOptions.events?: MailEventOptions` sets `maxPending` (default 10,000 events waiting per
+  listener; a whole number from 1), `listenerTimeoutMs` and `drainTimeoutMs` (default 5000 ms each;
+  whole numbers from 1 to 2147483647), else `RangeError` when `MailPlugin(...)` is called. A call
+  still running at `listenerTimeoutMs` is reported and only its own listener's events wait for it.
+  An event arriving at a full queue is dropped for that listener. Both warnings repeat at most once
+  a minute per listener, with a count. Where the runtime has `waitUntil` (Workers), an event is
+  given up 25 s after it was emitted: a waiting one is dropped, a running call gives up its turn.
+  Stop drains the source on `onStopping` and again on `onShutdown`, after the kernel's request
+  drain, each for at most `drainTimeoutMs`; what the second leaves is discarded with one `warn`
+  giving the count. `MailPluginOptions.interceptors` (the table above) is the one hook that CAN
+  change or stop a message: it runs after template rendering and before defaults and attachment
+  validation, in array order, and a cancelled send resolves without sending.
 
 ---
 
@@ -22129,7 +22133,8 @@ serve(ctx: IRequestContext): Promise<HandlerResult>;
   (strong comparison) or `If-Unmodified-Since` → `412` before them (0.15.0)
 - (0.15.0) A folder requested without its closing slash redirects to the slash, the query string
   kept
-- Range requests: `206` with `Content-Range`, `416` for unsatisfiable
+- Range requests: `206` with `Content-Range`, `416` for unsatisfiable. A `412` or `416` is sent with
+  `Cache-Control: no-store`
 - The `ETag` is **strong** (`"<size>-<mtimeMs>"`) when the runtime reports an `mtime`; without one
   (0.14.0) no `ETag` or `Last-Modified` is sent and only `If-None-Match: *` is answered `304`.
   `size`+`mtime` is what nginx and Apache emit as strong for static files

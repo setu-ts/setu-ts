@@ -125,7 +125,7 @@ export interface S3ProviderOptions {
    * source stall (`408`), not a backend fault. An injected backend's
    * `putStream` is bounded from its last read of the body. For `getStream`,
    * it bounds each wait for the next chunk; the time the consumer takes
-   * between reads does not count.
+   * between reads does not count. An injected backend bounds its own streams.
    *
    * @default 30000
    * @since 0.14.0
@@ -987,8 +987,9 @@ export class S3Provider implements StorageProvider {
   /**
    * Moves an object: copies it, then deletes the source, under one bound.
    * Moving onto itself checks that the object exists and never deletes it.
-   * One S3 call copies at most 5 GB and rejects above it. If the delete
-   * fails, this rejects with that error and both objects exist. An
+   * One S3 call copies at most 5 GB and rejects above it. If the delete fails, this
+   * rejects and both objects exist: with that error, or with
+   * `BackendOutcomeUnknownError` for an outage. An
    * injected backend without a `copy` member is refused before any call.
    *
    * @param from - Source object key

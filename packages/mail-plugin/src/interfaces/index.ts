@@ -313,7 +313,8 @@ export interface SmtpHostOptions {
    * (`smtp`) Re-resolve the SMTP host through the runtime's DNS at most this
    * often, in milliseconds, and connect to the address found. Absent:
    * nodemailer resolves the host itself and caches the answer for 5 minutes,
-   * so a server that moves to a new address stays unreachable until then.
+   * so a server that moves to a new address stays unreachable until then. An
+   * IP address and `localhost` are not looked up this way.
    *
    * @since 0.14.0
    */

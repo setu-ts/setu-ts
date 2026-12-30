@@ -234,8 +234,8 @@ backend:
   both exist.
 - One copy handles at most 5 GB on S3 and B2, and 5 GiB on R2.
 - Local storage never lists a file whose own name starts with `.setu-upload-` or
-  `.setu-write-probe-`. A folder the process may not read rejects the whole `list`, so use a folder
-  of your own as the root rather than the top of a mounted disk.
+  `.setu-write-probe-`. A `list` that reaches a folder the process may not read rejects, so use a
+  folder of your own as the root rather than the top of a mounted disk.
 
 ## Signed URLs
 
@@ -275,10 +275,11 @@ direct GCS caller that sets `endpoint` without a `client` must pass the runtime 
 fourth constructor argument (without it the constructor throws a `RangeError`), so a set
 `STORAGE_EMULATOR_HOST` beside `endpoint` is refused; the plugin supplies it automatically. A
 provider constructed directly needs `now` as its second argument; without one, `getSignedUrl`
-rejects by name (except an Azure client with its own `getSignedUrl`, which needs no clock). The
-Azure SAS URL comes from the SDK's `generateSasUrl`, which encodes the blob name and uses the
-client's own host; a client without an account key (a SAS connection string, managed identity) is
-refused. GCS signs with the credentials the SDK finds (`GOOGLE_APPLICATION_CREDENTIALS`).
+rejects by name (except an Azure client with its own `getSignedUrl`, which needs one only for a
+`downloadName`). The Azure SAS URL comes from the SDK's `generateSasUrl`, which encodes the blob
+name and uses the client's own host; a client without an account key (a SAS connection string,
+managed identity) is refused. GCS signs with the credentials the SDK finds
+(`GOOGLE_APPLICATION_CREDENTIALS`).
 
 ## Signed upload URLs
 
@@ -338,7 +339,8 @@ An outage is an error, never "not there". On every cloud arm:
   was sent or answered `503` on the SDK's only attempt, and `BackendOutcomeUnknownError` (`504`)
   when it may have been applied, including HTTP `500`/`502`/`504` and any refusal after the SDK
   retried, or from an injected client whose attempts are unknown (the AWS SDK records its attempts),
-  so an S3 or B2 write refused at connection time answers `504` under the SDK's default retries. The
+  so an S3 or B2 write refused at connection time answers `504` under the SDK's default retries.
+  Once a `move` has copied the object, an outage while it removes the source is always `504`. The
   Azure client the arm builds makes one attempt per call (the SDK's retry is off, as on GCS), so its
   `503` still means not sent; an injected client keeps its own retries. A GCS upload past its bound
   answers `504` and cancels the request that opens its resumable session; an upload already

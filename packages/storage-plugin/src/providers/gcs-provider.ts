@@ -1121,8 +1121,9 @@ export class GcsProvider implements StorageProvider {
 
   /**
    * Moves an object: copies it, then deletes the source, under one bound.
-   * Moving onto itself checks that the object exists and never deletes it. If the delete fails, this rejects
-   * with that error and both objects exist. An injected client without a
+   * Moving onto itself checks that the object exists and never deletes it. If the delete fails, this
+   * rejects and both objects exist: with that error, or with
+   * `BackendOutcomeUnknownError` for an outage. An injected client without a
    * `copy` member is refused before any call.
    *
    * @param from - Source object key

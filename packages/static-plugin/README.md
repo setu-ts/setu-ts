@@ -129,7 +129,8 @@ query string is kept.
 
 A `GET` or `HEAD` whose `If-Match` does not name the file's `ETag`, or whose `If-Unmodified-Since`
 is older than the file, answers `412` without a body (since 0.15.0). These come before
-`If-None-Match`, `If-Modified-Since` and `Range`.
+`If-None-Match`, `If-Modified-Since` and `Range`. A `412`, and the `416` for a range past the end,
+is sent with `Cache-Control: no-store`, whatever `cacheControl` says.
 
 ## SPA Fallback
 

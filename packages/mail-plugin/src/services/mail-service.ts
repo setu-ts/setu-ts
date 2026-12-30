@@ -541,7 +541,7 @@ export class MailService implements IMailer {
    *
    * @returns The provider message
    * @throws {Error} When no `from` can be resolved
-   * @throws {TypeError} When `from` or a present `subject` is not a string, a
+   * @throws {TypeError} When `from` or a present `subject`, `html` or `text` is not a string, a
    *   resolved `from` is blank, `to` names no address, a recipient field or
    *   `replyTo` has the wrong shape, a list has holes, an entry is not a
    *   string, an address is not one address, `replyTo` names no address, the
@@ -565,8 +565,7 @@ export class MailService implements IMailer {
     if (subject !== undefined && typeof subject !== 'string') {
       throw new TypeError(`Mail subject must be a string; received ${describeValueKind(subject)}`);
     }
-    // The bodies likewise: a mail library reads an object body as a source to
-    // load the text from, not as text.
+    // The bodies likewise: each must be text.
     for (const field of ['html', 'text'] as const) {
       const body: unknown = envelope[field];
       if (body !== undefined && typeof body !== 'string') {

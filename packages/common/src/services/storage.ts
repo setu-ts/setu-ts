@@ -363,8 +363,8 @@ export interface IStorage {
   /**
    * Moves an object, removing the source. Moving an object onto itself
    * checks that it exists and never deletes it. When the copy succeeds
-   * but removing the source fails, the call rejects with that error and
-   * both objects exist.
+   * but removing the source fails, the call rejects and both objects exist: an
+   * outage then is `BackendOutcomeUnknownError` (`504`).
    *
    * Optional on the contract: `StorageService` always implements it and
    * rejects with `StorageOperationUnsupportedError` on a provider that

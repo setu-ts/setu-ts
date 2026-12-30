@@ -59,7 +59,7 @@ export function redirectTargetFor(requestPath: string, requestUrl: string): stri
 /**
  * Checks and normalizes the `contentTypes` option: keys become lower-cased
  * extensions without their leading dot, values must be a type/subtype with
- * optional parameters and no control characters. Only the record's own keys
+ * optional parameters, no control character and none above U+00FF. Only the record's own keys
  * are read, so a `constructor` extension reaches here only when the caller
  * listed it.
  *
@@ -90,7 +90,7 @@ export function readContentTypes(
     const contentType = record[key];
     if (typeof contentType !== 'string' || !isContentTypeValue(contentType)) {
       throw new TypeError(
-        `static-plugin: 'contentTypes' values must be a type/subtype with optional parameters and no control characters; received ${describeValueKind(contentType)}. Give values like 'text/plain; charset=utf-8'.`,
+        `static-plugin: 'contentTypes' values must be a type/subtype with optional parameters, no control character and none above U+00FF; received ${describeValueKind(contentType)}. Give values like 'text/plain; charset=utf-8'.`,
       );
     }
     normalized[extension] = contentType;

@@ -819,7 +819,7 @@ export class AzureBlobProvider implements StorageProvider {
    * @returns The SAS URL
    * @throws {Error} (as a rejection) When the provider is not connected, has no
    *   clock for the SDK signing path (a client with its own `getSignedUrl` needs
-   *   none), or its client holds no account key to sign with
+   *   one only for a `downloadName`), or its client holds no account key to sign with
    * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1
    */
   async getSignedUrl(
@@ -1151,7 +1151,8 @@ export class AzureBlobProvider implements StorageProvider {
   /**
    * Moves an object: copies it, then deletes the source, under one bound.
    * Moving onto itself checks that the object exists and never deletes it. If the delete fails, this
-   * rejects with that error and both objects exist. An injected client
+   * rejects and both objects exist: with that error, or with
+   * `BackendOutcomeUnknownError` for an outage. An injected client
    * without a `url` on the source, a `beginCopyFromURL` on the target or a
    * `delete` on the source is refused before any call.
    *

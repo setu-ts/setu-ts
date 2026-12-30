@@ -192,7 +192,7 @@ export interface S3ProviderOptions {
    * source stall (`408`), not a backend fault. An injected backend's
    * `putStream` is bounded from its last read of the body. For `getStream`,
    * it bounds each wait for the next chunk; the time the consumer takes
-   * between reads does not count.
+   * between reads does not count. An injected S3 backend bounds its own streams.
    *
    * @default 30000
    * @since 0.14.0
@@ -241,7 +241,8 @@ export interface GcsProviderOptions {
    * it restarts on each chunk read from the producer, each chunk the SDK
    * write stream accepts and each `progress` event it emits. A demanded
    * chunk the producer holds for the bound fails as a source stall
-   * (`408`), not a backend fault.
+   * (`408`), not a backend fault. For `getStream`, it bounds each wait for the
+   * next chunk; the time the consumer takes between reads does not count.
    *
    * @default 30000
    * @since 0.14.0
