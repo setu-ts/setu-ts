@@ -253,15 +253,22 @@ describe('Vault token as a function: reads and writes', () => {
       token: token.fn,
       http: (url, init) => {
         calls.push({ url, ...(init ? { init } : {}) });
-        return Promise.resolve(valueResponse('v'));
+        return Promise.resolve(
+          init?.method === 'POST'
+            ? jsonResponse({}, 200)
+            : jsonResponse({ data: { data: { value: 'v' }, metadata: { version: 1 } } }),
+        );
       },
     });
     await provider.connect();
     expect(await provider.get('a')).toBe('v');
     await provider.set('a', 'next');
     expect(token.calls()).toBe(1);
-    expect(headersOf(calls[0] ?? { url: '' })['X-Vault-Token']).toBe('test-token-1');
-    expect(headersOf(calls[1] ?? { url: '' })['X-Vault-Token']).toBe('test-token-1');
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(headersOf(call)['X-Vault-Token']).toBe('test-token-1');
+    }
+    expect(calls[2]?.init?.method).toBe('POST');
   });
 
   it('asks once after a 403 and retries the read once with the new token', async () => {
@@ -293,6 +300,11 @@ describe('Vault token as a function: reads and writes', () => {
       token: token.fn,
       http: (url, init) => {
         calls.push({ url, ...(init ? { init } : {}) });
+        if (init?.method !== 'POST') {
+          return Promise.resolve(
+            jsonResponse({ data: { data: { value: 'old' }, metadata: { version: 1 } } }),
+          );
+        }
         const sent = headersOf(calls[calls.length - 1] ?? { url: '' })['X-Vault-Token'];
         return Promise.resolve(
           sent === 'test-token-1' ? new Response(null, { status: 403 }) : jsonResponse({}, 200),
@@ -302,10 +314,10 @@ describe('Vault token as a function: reads and writes', () => {
     await provider.connect();
     await provider.set('a', 'v');
     expect(token.calls()).toBe(2);
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.init?.method).toBe('POST');
-    expect(calls[1]?.init?.body).toBe(calls[0]?.init?.body);
-    expect(headersOf(calls[1] ?? { url: '' })['X-Vault-Token']).toBe('test-token-2');
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.init?.method).toBe('POST');
+    expect(calls[2]?.init?.body).toBe(calls[1]?.init?.body);
+    expect(headersOf(calls[2] ?? { url: '' })['X-Vault-Token']).toBe('test-token-2');
   });
 
   it('returns the normal error when the retry is a second 403', async () => {

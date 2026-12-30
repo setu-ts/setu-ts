@@ -1,7 +1,9 @@
 /**
  * HashiCorpVaultProvider — retrieves and rotates secrets in HashiCorp Vault's
  * KV v2 engine over the web-standard `fetch` (no SDK, Workers-compatible). A
- * secret's string value is stored under the `value` field of the KV item.
+ * secret's string value is stored under the `value` field of the KV item, or
+ * under the field named after `#` in the secret name (`db/main#password`).
+ * Writes read the current version first and keep the other fields.
  *
  * @module
  */
@@ -18,6 +20,9 @@ const PROVIDER_NAME = 'HashiCorpVaultProvider';
 /** Default bound on one Vault request, in milliseconds. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 
+/** HTTP status signalling a refused write. */
+const HTTP_BAD_REQUEST = 400;
+
 /** HTTP status signalling an absent secret. */
 const HTTP_NOT_FOUND = 404;
 
@@ -30,8 +35,11 @@ const TOKEN_RETRY_WAIT_MS = 10_000;
 /** Default KV v2 mount path. */
 const DEFAULT_MOUNT = 'secret';
 
-/** KV field under which the secret string is stored. */
+/** KV field under which the secret string is stored without a `#` field. */
 const VALUE_FIELD = 'value';
+
+/** The most writes one `set()` makes before giving up on a racing writer. */
+const MAX_WRITE_ATTEMPTS = 3;
 
 /**
  * The largest response body a read accepts, in bytes (M101a security audit
@@ -113,14 +121,94 @@ export interface HashiCorpVaultProviderOptions {
 
 /** Shape of a Vault KV v2 read response body. */
 interface VaultReadBody {
-  data?: { data?: Record<string, unknown> };
+  data?: { data?: Record<string, unknown>; metadata?: { version?: unknown } };
 }
 
-/** Parses a read response. A parser's own message quotes the text, which may hold the secret. */
-function readVaultBody(text: string): VaultReadBody {
+/** A secret name split at the last `#`: the path, and the field it names. */
+interface ParsedSecretName {
+  readonly path: string;
+  readonly field: string;
+  /** Whether a `#` named the field, rather than the default `value` field. */
+  readonly explicit: boolean;
+}
+
+/** Splits a name at the last `#`. An empty path or an empty field is refused. */
+function parseSecretName(name: string): ParsedSecretName {
+  const hash = name.lastIndexOf('#');
+  if (hash === -1) return { path: name, field: VALUE_FIELD, explicit: false };
+  const path = name.slice(0, hash);
+  const field = name.slice(hash + 1);
+  if (path === '' || field === '') {
+    throw new Error(`Vault secret name ${printableSecretName(name)} has an empty path or field`);
+  }
+  return { path, field, explicit: true };
+}
+
+/** What a write builds on: the fields to keep, and the version they belong to. */
+interface CurrentVersion {
+  readonly fields: Readonly<Record<string, unknown>>;
+  readonly cas: number;
+}
+
+/** The field map of a read body, or `undefined` when it is not an object. */
+function dataFields(body: VaultReadBody): Record<string, unknown> | undefined {
+  const fields = body.data?.data;
+  return typeof fields === 'object' && fields !== null && !Array.isArray(fields)
+    ? fields
+    : undefined;
+}
+
+/**
+ * The version a `404` body carries for a deleted latest version, or `0` when
+ * the body is absent, not JSON, or carries no version. A `404` is still an
+ * absent secret, so a bad body must not stop a create.
+ */
+function versionFromNotFoundBody(text: string | null): number {
+  if (text === null) return 0;
   let body: unknown;
   try {
     body = JSON.parse(text);
+  } catch {
+    return 0;
+  }
+  if (typeof body !== 'object' || body === null) return 0;
+  const version = (body as VaultReadBody).data?.metadata?.version;
+  return typeof version === 'number' && Number.isInteger(version) && version >= 0 ? version : 0;
+}
+
+/**
+ * The fields and version of a read that a write builds on. Refused when they
+ * cannot be written back as they were: the write would change other fields.
+ */
+function currentVersion(text: string, name: string): CurrentVersion {
+  let exact = true;
+  const body = readVaultBody(text, (_key, value: unknown) => {
+    if (typeof value === 'number' && Math.abs(value) > Number.MAX_SAFE_INTEGER) exact = false;
+    return value;
+  });
+  if (!exact) {
+    throw new Error(
+      `Vault secret ${printableSecretName(name)} was not written: a field holds a number too large to keep exactly; store it as text`,
+    );
+  }
+  const fields = body.data?.data === null ? {} : dataFields(body);
+  const version = body.data?.metadata?.version;
+  if (fields === undefined || typeof version !== 'number' || !Number.isInteger(version)) {
+    throw new Error(
+      `Vault secret ${printableSecretName(name)} was not written: the read before it gave no fields or no version`,
+    );
+  }
+  return { fields, cas: version };
+}
+
+/** Parses a read response. A parser's own message quotes the text, which may hold the secret. */
+function readVaultBody(
+  text: string,
+  reviver?: (key: string, value: unknown) => unknown,
+): VaultReadBody {
+  let body: unknown;
+  try {
+    body = JSON.parse(text, reviver);
   } catch {
     body = undefined;
   }
@@ -142,6 +230,9 @@ interface VaultAnswer {
   /** The body was larger than {@linkcode MAX_RESPONSE_BYTES} and was not read. */
   readonly oversized: boolean;
 }
+
+/** Which answers a request reads the body of, inside the bound. */
+type BodyReadMode = 'none' | 'ok' | 'ok-or-not-found' | 'bad-request-only';
 
 /**
  * Reads a response body as text, stopping at {@linkcode MAX_RESPONSE_BYTES}.
@@ -399,19 +490,24 @@ export class HashiCorpVaultProvider implements SecretProvider {
   }
 
   /**
-   * Reads a secret from Vault's KV v2 engine.
+   * Reads a secret from Vault's KV v2 engine, or one field of it when the
+   * name carries a `#field` suffix.
    *
-   * @param name - The secret path (relative to the mount)
-   * @returns The value, or `null` when absent
+   * @param name - The secret path (relative to the mount), optionally with
+   *   `#field` naming one field of the secret
+   * @returns The value, or `null` when absent, or when a named field is
+   *   absent from an existing secret
    * @throws {SecretProviderUnavailableError} When Vault cannot be reached or
    *   answers HTTP 5xx or does not answer within `requestTimeoutMs`
-   * @throws {Error} On a non-404 4xx response or a body that is not JSON
+   * @throws {Error} On a non-404 4xx response, a body that is not JSON, or a
+   *   field that is not text
    */
   async get(name: string): Promise<string | null> {
+    const parsed = parseSecretName(name);
     const res = await this.#authedRequest(
-      name,
+      parsed.path,
       (token) => ({ method: 'GET', headers: { 'X-Vault-Token': token } }),
-      true,
+      'ok',
     );
     if (res.status === HTTP_NOT_FOUND) {
       return null;
@@ -432,43 +528,108 @@ export class HashiCorpVaultProvider implements SecretProvider {
     }
     // Parsed outside the bound: a Vault that answered with a malformed body
     // is a plain error, not an unreachable provider.
-    const body = readVaultBody(res.text ?? '');
-    const value = body.data?.data?.[VALUE_FIELD];
-    if (typeof value !== 'string') throw new TypeError('Vault read must return a string value.');
-    return value;
+    const fields = dataFields(readVaultBody(res.text ?? ''));
+    if (fields !== undefined && Object.hasOwn(fields, parsed.field)) {
+      const value = fields[parsed.field];
+      if (typeof value !== 'string') {
+        throw new Error(
+          `Vault read for ${printableSecretName(name)}: field ${printableSecretName(parsed.field)} must be text`,
+        );
+      }
+      return value;
+    }
+    if (parsed.explicit) return null;
+    throw new Error(
+      `Vault read for ${printableSecretName(name)}: field ${printableSecretName(parsed.field)} must be text`,
+    );
   }
 
   /**
-   * Writes a new secret version to Vault's KV v2 engine.
+   * Writes a new secret version to Vault's KV v2 engine, keeping every other
+   * field and guarding the write with the version just read.
    *
-   * @param name - The secret path (relative to the mount)
+   * @param name - The secret path (relative to the mount), optionally with
+   *   `#field` naming one field of the secret
    * @param value - The new value
    * @throws {SecretProviderUnavailableError} When Vault cannot be reached or
    *   answers HTTP 5xx or does not answer within `requestTimeoutMs`
-   * @throws {Error} On an HTTP 4xx response
+   * @throws {Error} On an HTTP 4xx response, or when the secret changed
+   *   under the write on every attempt
    */
   async set(name: string, value: string): Promise<void> {
+    const parsed = parseSecretName(name);
+    for (let attempt = 1; attempt <= MAX_WRITE_ATTEMPTS; attempt++) {
+      const current = await this.#readCurrentSecret(parsed.path, name, parsed.field);
+      // fromEntries makes an own `__proto__` field, unlike assignment.
+      const data = Object.fromEntries([...Object.entries(current.fields), [parsed.field, value]]);
+      const res = await this.#authedRequest(
+        parsed.path,
+        (token) => ({
+          method: 'POST',
+          headers: {
+            'X-Vault-Token': token,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ options: { cas: current.cas }, data }),
+        }),
+        'bad-request-only',
+      );
+      if (res.status >= 500) {
+        throw new SecretProviderUnavailableError(
+          PROVIDER_NAME,
+          new Error(`Vault write failed: HTTP ${res.status}`),
+        );
+      }
+      if (!res.ok) {
+        if (res.status === HTTP_BAD_REQUEST && res.text?.includes('check-and-set') === true) {
+          if (attempt === MAX_WRITE_ATTEMPTS) {
+            throw new Error(
+              `Vault secret ${printableSecretName(name)} (field ${printableSecretName(parsed.field)}) changed while it was being written`,
+            );
+          }
+          continue;
+        }
+        throw new Error(`Vault write failed for ${printableSecretName(name)}: HTTP ${res.status}`);
+      }
+      return;
+    }
+  }
+
+  /** Reads the fields and version a `set()` writes against. */
+  async #readCurrentSecret(path: string, name: string, field: string): Promise<CurrentVersion> {
     const res = await this.#authedRequest(
-      name,
-      (token) => ({
-        method: 'POST',
-        headers: {
-          'X-Vault-Token': token,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ data: { [VALUE_FIELD]: value } }),
-      }),
-      false,
+      path,
+      (token) => ({ method: 'GET', headers: { 'X-Vault-Token': token } }),
+      'ok-or-not-found',
     );
+    if (res.status === HTTP_FORBIDDEN) {
+      throw new Error(
+        `Vault read for ${printableSecretName(name)} (field ${printableSecretName(field)}) failed: HTTP 403; the token needs read as well as update/create on that path`,
+      );
+    }
+    if (res.status === HTTP_NOT_FOUND) {
+      if (res.oversized) {
+        throw new Error(
+          `Vault read for ${printableSecretName(name)} exceeded ${MAX_RESPONSE_BYTES} bytes`,
+        );
+      }
+      return { fields: {}, cas: versionFromNotFoundBody(res.text) };
+    }
     if (res.status >= 500) {
       throw new SecretProviderUnavailableError(
         PROVIDER_NAME,
-        new Error(`Vault write failed: HTTP ${res.status}`),
+        new Error(`Vault read failed: HTTP ${res.status}`),
+      );
+    }
+    if (res.oversized) {
+      throw new Error(
+        `Vault read for ${printableSecretName(name)} exceeded ${MAX_RESPONSE_BYTES} bytes`,
       );
     }
     if (!res.ok) {
-      throw new Error(`Vault write failed for ${printableSecretName(name)}: HTTP ${res.status}`);
+      throw new Error(`Vault read failed for ${printableSecretName(name)}: HTTP ${res.status}`);
     }
+    return currentVersion(res.text ?? '', name);
   }
 
   /**
@@ -487,7 +648,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
       return false;
     }
     try {
-      await this.#request(`${this.#address}/v1/sys/health`, { method: 'GET' }, false, true);
+      await this.#request(`${this.#address}/v1/sys/health`, { method: 'GET' }, 'none', true);
       return true;
     } catch {
       return false;
@@ -511,7 +672,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
   async #request(
     url: string,
     init: RequestInit,
-    readBody: boolean,
+    readBody: BodyReadMode,
     isProbe: boolean,
     token = '',
   ): Promise<VaultAnswer> {
@@ -549,9 +710,13 @@ export class HashiCorpVaultProvider implements SecretProvider {
               followed = true;
               continue;
             }
-            if (readBody && res.ok) {
+            const shouldRead =
+              (readBody === 'ok' && res.ok) ||
+              (readBody === 'ok-or-not-found' && (res.ok || res.status === HTTP_NOT_FOUND)) ||
+              (readBody === 'bad-request-only' && res.status === HTTP_BAD_REQUEST);
+            if (shouldRead) {
               const text = await readCappedText(res);
-              return { status: res.status, ok: true, text, oversized: text === null };
+              return { status: res.status, ok: res.ok, text, oversized: text === null };
             }
             await releaseBody(res);
             return { status: res.status, ok: res.ok, text: null, oversized: false };
@@ -580,7 +745,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
   async #authedRequest(
     name: string,
     buildInit: (token: string) => RequestInit,
-    readBody: boolean,
+    readBody: BodyReadMode,
   ): Promise<VaultAnswer> {
     const url = this.#dataUrl(name);
     const used = this.#currentToken;

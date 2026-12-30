@@ -237,8 +237,10 @@ describe('Vault request redirects', () => {
   it('sends every request, health probe included, with redirect manual', async () => {
     const calls: Call[] = [];
     const http = recordingHttp(
-      (_url, _init, index) =>
-        index === 0 ? jsonResponse({ data: { data: { value: 'v' } } }) : jsonResponse({}, 200),
+      (url, init) =>
+        init?.method === 'POST' || url.endsWith('/v1/sys/health')
+          ? jsonResponse({}, 200)
+          : jsonResponse({ data: { data: { value: 'v' }, metadata: { version: 1 } } }),
       calls,
     );
     const provider = new HashiCorpVaultProvider({ ...base, http });
@@ -246,7 +248,7 @@ describe('Vault request redirects', () => {
     await provider.get('a');
     await provider.set('a', 'v');
     await expect(provider.isHealthy()).resolves.toBe(true);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     for (const call of calls) {
       expect(call.init?.redirect).toBe('manual');
     }
@@ -279,22 +281,25 @@ describe('Vault request redirects', () => {
 
   it('follows a same-origin 303 on a write with the same method, headers and body', async () => {
     const calls: Call[] = [];
+    let posts = 0;
     const provider = new HashiCorpVaultProvider({
       ...base,
-      http: recordingHttp(
-        (_url, _init, index) =>
-          index === 0
-            ? redirectResponse(303, 'https://vault.example.com/v1/secret/data/a')
-            : jsonResponse({}, 200),
-        calls,
-      ),
+      http: recordingHttp((_url, init) => {
+        if (init?.method !== 'POST') {
+          return jsonResponse({ data: { data: { value: 'old' }, metadata: { version: 1 } } });
+        }
+        posts += 1;
+        return posts === 1
+          ? redirectResponse(303, 'https://vault.example.com/v1/secret/data/a')
+          : jsonResponse({}, 200);
+      }, calls),
     });
     await provider.connect();
     await provider.set('a', 'v');
-    expect(calls).toHaveLength(2);
-    expect(calls[1].init?.method).toBe('POST');
-    expect(calls[1].init?.body).toBe(calls[0].init?.body);
-    expect(headersOf(calls[1])).toEqual(headersOf(calls[0]));
+    expect(calls).toHaveLength(3);
+    expect(calls[2].init?.method).toBe('POST');
+    expect(calls[2].init?.body).toBe(calls[1].init?.body);
+    expect(headersOf(calls[2])).toEqual(headersOf(calls[1]));
   });
 
   it('follows a relative same-origin redirect against the request URL', async () => {
