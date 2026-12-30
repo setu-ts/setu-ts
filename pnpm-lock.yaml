@@ -3746,6 +3746,9 @@ importers:
       '@setu-ts/testing':
         specifier: workspace:^
         version: link:../testing
+      '@setu-ts/websocket-plugin':
+        specifier: workspace:^
+        version: link:../websocket-plugin
       '@types/deno':
         specifier: 2.7.0
         version: 2.7.0

@@ -2,16 +2,13 @@
  * {@linkcode HeartbeatSweeper} — the single interval that keeps peers warm and
  * evicts silent ones.
  *
- * The heartbeat is an application-level text frame rather than an RFC 6455 ping:
- * the web `WebSocket` API on Deno and Cloudflare Workers exposes no `ping()`, so
- * a protocol ping would silently no-op on half the supported runtimes.
- *
  * @module
  * @since 0.1.0
  */
 
 import { optionChecks } from '@setu-ts/common';
 import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
+import { protocolPingOf } from '../connection/websocket-connection.ts';
 import type { WebSocketConnection } from '../connection/websocket-connection.ts';
 
 /** Close code sent to a peer that went silent (RFC 6455 "going away"). */
@@ -34,7 +31,7 @@ export interface HeartbeatOptions {
   /** Tick interval in milliseconds; `0` disables the sweeper entirely. */
   readonly heartbeatMs: number;
   /** The text frame sent on each tick. */
-  readonly heartbeatPayload: string;
+  readonly heartbeatPayload: string | undefined;
   /** Inbound silence in milliseconds after which a connection is closed; `0` disables. */
   readonly idleTimeoutMs: number;
 }
@@ -50,7 +47,7 @@ type HeartbeatInput = {
  *
  * `heartbeatMs` is a number of milliseconds from 0 to 2147483647 (a fraction
  * is accepted), left out `0` (off). `heartbeatPayload` is text with clean
- * edges, or `''` to turn the heartbeat reply match off; left out `'ping'`.
+ * edges, or `''` to turn the heartbeat reply match off.
  * `idleTimeoutMs` is a number of milliseconds from 0 (a fraction is
  * accepted), left out `0` (off).
  *
@@ -67,7 +64,7 @@ export function resolveHeartbeatOptions(options: HeartbeatInput): HeartbeatOptio
   const heartbeatPayload =
     options.heartbeatPayload === ''
       ? ''
-      : (checks.text('heartbeatPayload', options.heartbeatPayload) ?? 'ping');
+      : checks.text('heartbeatPayload', options.heartbeatPayload);
   const idleTimeoutMs = checks.number('idleTimeoutMs', options.idleTimeoutMs, { min: 0 }) ?? 0;
   return { heartbeatMs, heartbeatPayload, idleTimeoutMs };
 }
@@ -154,17 +151,17 @@ function sweepOne(conn: WebSocketConnection, now: number, options: HeartbeatOpti
   if (!conn.isOpen) {
     return;
   }
-  // Skip connections whose route opted out of the shared heartbeat (e.g.
-  // graphql-transport-ws routes that speak their own ping/pong protocol).
-  if (!conn.participatesInHeartbeat) {
-    return;
-  }
+  if (!conn.participatesInHeartbeat) return;
+  const payload = options.heartbeatPayload;
+  const ping = payload === undefined ? protocolPingOf(conn) : undefined;
+  if (payload === undefined && ping === undefined) return;
   try {
     if (options.idleTimeoutMs > 0 && now - conn.lastSeenAt >= options.idleTimeoutMs) {
       conn.close(CLOSE_GOING_AWAY, 'Idle timeout');
       return;
     }
-    conn.send(options.heartbeatPayload);
+    if (payload === undefined) ping?.();
+    else conn.send(payload);
   } catch {
     // This runs inside a timer callback, where a throw would escape as an
     // unhandled error AND skip every remaining connection — one unwritable

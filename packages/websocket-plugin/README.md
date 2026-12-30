@@ -216,19 +216,20 @@ new `ws.room('lobby')` reach the same connections, once each.
 
 ## Options
 
-| Option             | Type                                                                 | Default     | Description                                                                                                                                                                                                                                                                                                         |
-| ------------------ | -------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `allowedOrigins`   | `readonly string[]`                                                  | `[]`        | Browser origins, besides the app's own, that may open a socket. Exact http(s) origins (`'https://app.example.com'`), no wildcards; an invalid entry throws at construction.                                                                                                                                         |
-| `checkOrigin`      | `boolean`                                                            | `true`      | Check every handshake's `Origin` (see below). `false` admits any origin.                                                                                                                                                                                                                                            |
-| `maxConnections`   | `number`                                                             | `0`         | Simultaneous open connections: a whole number from 0 to 2147483647; `0` is unlimited. At the limit, upgrades get `503`.                                                                                                                                                                                             |
-| `heartbeatMs`      | `number`                                                             | `0`         | Heartbeat interval, from `0` to 2147483647; `0` disables it and creates no timer at all. A value outside that range (or `NaN`) makes `WebSocketPlugin()` throw; a fractional value is accepted.                                                                                                                     |
-| `heartbeatPayload` | `string`                                                             | `'ping'`    | The text frame sent each tick. Read only when `heartbeatMs > 0`. An inbound text frame exactly equal to it, on a route that takes part in the heartbeat, is treated as the client's heartbeat reply: it counts as activity and is not passed to `onMessage` or ingress behaviours. An empty payload turns this off. |
-| `idleTimeoutMs`    | `number`                                                             | `0`         | Inbound silence after which a peer is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws. A fractional value is accepted.                                                                                                                                                                 |
-| `maxMessageBytes`  | `number`                                                             | `1_048_576` | Largest inbound message: a whole number of bytes from 0 to 2147483647; `0` is unlimited. An oversized message closes the connection with `1009`. Node and Bun refuse it while reading, and `onClose` then gets `1006`; Deno checks after buffering, and `onClose` gets `1009`.                                      |
-| `scalingNotice`    | `boolean`                                                            | `true`      | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                                                                                                                                                                      |
-| `routes`           | `readonly WebSocketRouteEntry[]`                                     | —           | Declarative exact-path routes. Each entry is a `WebSocketRouteDefinition` (`{ path, handlers, options? }`) or a registry factory resolved at `onInit`.                                                                                                                                                              |
-| `behaviors`        | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —           | Plugin-level chain around raw and named message handlers. Raw frames use the route path and named events use `path#event`.                                                                                                                                                                                          |
-| `diagnostics`      | `RealtimeDiagnosticsOptions`                                         | —           | Opt-in realtime observations; see [Diagnostics](#diagnostics).                                                                                                                                                                                                                                                      |
+| Option             | Type                                                                 | Default      | Description                                                                                                                                                                                                                                                                                                                            |
+| ------------------ | -------------------------------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `allowedOrigins`   | `readonly string[]`                                                  | `[]`         | Browser origins, besides the app's own, that may open a socket. Exact http(s) origins (`'https://app.example.com'`), no wildcards; an invalid entry throws at construction.                                                                                                                                                            |
+| `checkOrigin`      | `boolean`                                                            | `true`       | Check every handshake's `Origin` (see below). `false` admits any origin.                                                                                                                                                                                                                                                               |
+| `maxConnections`   | `number`                                                             | `0`          | Simultaneous open connections: a whole number from 0 to 2147483647; `0` is unlimited. At the limit, upgrades get `503`.                                                                                                                                                                                                                |
+| `heartbeatMs`      | `number`                                                             | `0`          | Heartbeat interval, from `0` to 2147483647; `0` disables it and creates no timer at all. A value outside that range (or `NaN`) makes `WebSocketPlugin()` throw; a fractional value is accepted.                                                                                                                                        |
+| `heartbeatPayload` | `string`                                                             | none         | The text frame each tick sends in place of a protocol ping; on Workers, which has no protocol ping, the default is `'ping'`. An inbound text frame exactly equal to it, on a route that takes part in the heartbeat, counts as activity and is not passed to `onMessage` or ingress behaviours. An empty payload turns that match off. |
+| `idleTimeoutMs`    | `number`                                                             | `0`          | Inbound silence after which a peer is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws. A fractional value is accepted.                                                                                                                                                                                    |
+| `maxMessageBytes`  | `number`                                                             | `1_048_576`  | Largest inbound message: a whole number of bytes from 0 to 2147483647; `0` is unlimited. An oversized message closes the connection with `1009`. Node and Bun refuse it while reading, and `onClose` then gets `1006`; Deno checks after buffering, and `onClose` gets `1009`.                                                         |
+| `maxBufferedBytes` | `number`                                                             | `16_777_216` | Bytes a connection may have accepted by `send` and not yet written: a whole number from 0 to 2147483647; `0` is unlimited. A connection above it after a `send` is closed with `1013` and logged once at `warn`.                                                                                                                       |
+| `scalingNotice`    | `boolean`                                                            | `true`       | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                                                                                                                                                                                         |
+| `routes`           | `readonly WebSocketRouteEntry[]`                                     | —            | Declarative exact-path routes. Each entry is a `WebSocketRouteDefinition` (`{ path, handlers, options? }`) or a registry factory resolved at `onInit`.                                                                                                                                                                                 |
+| `behaviors`        | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —            | Plugin-level chain around raw and named message handlers. Raw frames use the route path and named events use `path#event`.                                                                                                                                                                                                             |
+| `diagnostics`      | `RealtimeDiagnosticsOptions`                                         | —            | Opt-in realtime observations; see [Diagnostics](#diagnostics).                                                                                                                                                                                                                                                                         |
 
 **Cross-site handshakes are refused.** A browser attaches the user's cookies to a WebSocket
 handshake from any page, and the handshake is a `GET`, so no CSRF middleware sees it. Every
@@ -267,14 +268,13 @@ ws.route('/graphql/ws', handlers, { protocols: ['graphql-transport-ws'], heartbe
 ```
 
 That excludes the route's connections from **both** halves of the sweep — the payload send and the
-idle eviction — and defaults to `true`, so no existing route is affected. It exists because the
-sweeper is global across routes and `heartbeatPayload` is a raw text frame, not a protocol message:
-a `graphql-transport-ws` peer that receives one must close the socket with `4400`, and a listen-only
-subscriber is inbound-silent by design so `idleTimeoutMs` would evict it. On a route that takes part
-in the heartbeat, an inbound text frame exactly equal to `heartbeatPayload` is the client's
-heartbeat reply: it counts as activity and is not passed to `onMessage` or ingress behaviours. An
-empty payload turns this off. An opt-out route speaks its own protocol, so an inbound frame equal to
-`heartbeatPayload` is delivered to it like any other.
+idle eviction — and defaults to `true`, so no existing route is affected. It exists because
+`heartbeatPayload`, when set, is a raw text frame and not a protocol message: a
+`graphql-transport-ws` peer that receives one must close the socket with `4400`. On a route that
+takes part in the heartbeat, an inbound text frame exactly equal to `heartbeatPayload` is the
+client's heartbeat reply: it counts as activity and is not passed to `onMessage` or ingress
+behaviours. An empty payload turns this off. An opt-out route speaks its own protocol, so an inbound
+frame equal to `heartbeatPayload` is delivered to it like any other.
 
 `idleTimeoutMs` requires `heartbeatMs > 0`, since the heartbeat tick performs the sweep. Configuring
 one without the other **throws at construction** rather than silently doing nothing.
@@ -346,14 +346,27 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   open the socket and read everything it is sent. If you must run `none`, check the `Origin` header
   in the authentication band (a guard that refuses foreign origins refuses the upgrade before the
   handshake) rather than trusting the cookie alone.
-- **The heartbeat is an application-level frame, not an RFC 6455 ping.** Deno and Cloudflare Workers
-  expose no `ping()` on their web `WebSocket`, so a protocol ping would silently no-op on half the
-  supported runtimes. Your client should treat `heartbeatPayload` as a keep-alive and may reply to
-  keep the idle timer fresh — the idle sweep looks only at _inbound_ traffic. An inbound text frame
-  exactly equal to `heartbeatPayload`, on a route that takes part in the heartbeat, is treated as
-  the client's heartbeat reply: it counts as activity and is not passed to `onMessage` or ingress
-  behaviours — a frame-counting or throttling behaviour never sees dropped echoes. An empty payload
-  turns this off.
+- **The heartbeat depends on the runtime.**
+
+  | Runtime | `heartbeatPayload` not set                                                         | `heartbeatPayload` set |
+  | ------- | ---------------------------------------------------------------------------------- | ---------------------- |
+  | Node    | a protocol ping each tick; the client's pong counts as activity                    | the text frame         |
+  | Bun     | as on Node                                                                         | the text frame         |
+  | Deno    | Deno pings and closes by itself, with `idleTimeoutMs` rounded up to a whole second | the text frame         |
+  | Workers | the text frame `ping`, since the platform has no protocol ping                     | the text frame         |
+
+  A browser answers a protocol ping by itself, so a client that only listens stays connected and
+  sees no message. With a text frame, the client must send something within `idleTimeoutMs`:
+  `createRealtimeClient` in `@setu-ts/sdk` sends the frame back. That reply is not passed to
+  `onMessage` or ingress behaviours.
+
+- **Messages wait for an asynchronous `onOpen`.** They are handled in order once it finishes, so a
+  handler can rely on what `onOpen` stored. Together they may hold `maxMessageBytes`; above that the
+  connection closes with `1009`. After `conn.close()` no message is handled.
+- **A failed `onOpen` closes the connection** with `1011`, after the error reached `onError` or the
+  log. To keep the connection open, catch the error inside `onOpen`.
+- **`close()` always closes.** A code that must not be sent becomes `1000`, and a reason is cut to
+  123 bytes. On Workers with the `pedantic_wpt` flag, `1001` to `2999` become `1000` too.
 - **`room(name)` is get-or-create; `peek(name)` is the read that is not.** Calling
   `room('board:acme').size` for a name nobody has joined CREATES that room, so a presence or
   dashboard endpoint reporting size for caller-supplied names accumulates one empty room per
@@ -383,8 +396,10 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   thrown and can quote the input: a `JSON.parse` error quotes the frame. A write to another
   connection that has closed is a `warn`. Two kinds are logged at `debug` only, because any client
   can cause them: a socket error, and a write to the handler's own connection after its client left.
-- **Backpressure is not managed for you.** `send` hands the frame to the platform socket. A slow
-  consumer with a fast producer will buffer in the runtime; throttle at the application level.
+- **A client that reads too slowly is closed.** `send` hands the frame to the platform socket and
+  does not wait. `conn.bufferedAmount` is the number of bytes not yet written, for an application
+  that wants to slow down or skip frames. Above `maxBufferedBytes` the connection closes with
+  `1013`; a room broadcast goes on to the other members.
 - **Shutdown.** `onClose` closes every live connection with `1001` (going away) and stops the
   heartbeat timer.
 
@@ -578,7 +593,7 @@ drifts.
 
 The message limit is enforced at the transport while reading, on Node and Bun. Deno buffers a
 message, up to its own 64 MiB ceiling, before the plugin applies the limit. Connection caps, idle
-timeouts and application heartbeats remain off by default.
+timeouts and heartbeats remain off by default.
 
 ## Full API
 

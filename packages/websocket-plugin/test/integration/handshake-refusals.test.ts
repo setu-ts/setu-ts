@@ -13,6 +13,7 @@
  * @module
  */
 
+import { CAPABILITIES, type IWebSocketService } from '@setu-ts/common';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connect, createServer } from 'node:net';
 import { createApplication } from '@setu-ts/kernel';
@@ -131,7 +132,10 @@ describe('a malformed handshake is refused the same way on every runtime (V13-27
     app = createApplication({
       plugins: [
         RuntimePlugin(),
-        WebSocketPlugin({ routes: [{ path: '/ws', handlers: { onOpen: () => {} } }] }),
+        WebSocketPlugin({
+          maxConnections: 2,
+          routes: [{ path: '/ws', handlers: { onOpen: () => {} } }],
+        }),
       ],
     });
     await app.start({ port, hostname: '127.0.0.1' });
@@ -148,9 +152,27 @@ describe('a malformed handshake is refused the same way on every runtime (V13-27
       );
 
       expect(status).toBe(entry.status);
+      if (status === 101) {
+        const service = app.services.get<IWebSocketService>(CAPABILITIES.WEBSOCKET);
+        for (let turn = 0; turn < 200 && service.connectionCount > 0; turn++) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        expect(service.connectionCount).toBe(0);
+      }
       if (entry.version !== undefined) {
         expect(headers.get('sec-websocket-version')).toBe(entry.version);
       }
     });
   }
+  it('keeps admission available after repeated malformed handshakes', async () => {
+    for (const headers of [
+      { key: 'short', version: '13' },
+      { key: KEY, version: '7' },
+    ]) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        expect(parse(await handshake(port, headers)).status).toBe(400);
+      }
+    }
+    expect(parse(await handshake(port, { key: KEY, version: '13' })).status).toBe(101);
+  });
 });

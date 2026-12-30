@@ -82,6 +82,7 @@ describe('bindDenoSocketToSink', () => {
       onClose: () => {},
       onError: () => {},
     });
+    socket.onopen?.({});
     socket.onmessage?.({ data: new Uint8Array([1, 2]).buffer });
     expect(received[0]).toBeInstanceOf(Uint8Array);
     expect(Array.from(received[0] as Uint8Array)).toEqual([1, 2]);
@@ -92,7 +93,10 @@ describe('bindDenoSocketToSink', () => {
     const sink = recordingSink();
     bindDenoSocketToSink(socket, sink);
     socket.onerror?.({ type: 'error' });
-    expect(sink.events).toEqual(['error:WebSocket transport error']);
+    expect(sink.events).toEqual(['error:WebSocket transport error', 'close:1006:Handshake failed']);
+    socket.onclose?.({ code: 1006, reason: '' });
+    socket.onopen?.({});
+    expect(sink.events).toHaveLength(2);
   });
 
   it('gives the sink a transport that writes to the socket', () => {
@@ -296,7 +300,7 @@ describe('DenoHttpAdapter WebSocket upgrade (post-M70a)', () => {
 
     const result = await adapter.fetch(upgradeRequest());
     expect(result.status).toBe(400);
-    expect(sink.events).toEqual(['close:1006:bad handshake']);
+    expect(sink.events).toEqual(['close:1006:Handshake failed']);
     expect(calls()).toBe(1);
   });
 

@@ -39,11 +39,15 @@ import {
   describeError,
   encodeFrameData,
   hasConnectionLinks,
+  isPromiseLike,
   isWebSocketUpgradeRequest,
   observeCallback,
   optionChecks,
 } from '@setu-ts/common';
-import { WebSocketConnection } from '../connection/websocket-connection.ts';
+import {
+  attachConnectionLifecycle,
+  WebSocketConnection,
+} from '../connection/websocket-connection.ts';
 import {
   attachRealtimeObserver,
   realtimeObserverOf,
@@ -97,9 +101,10 @@ const CLOSE_INTERNAL_ERROR = 1011;
 interface ResolvedOptions {
   readonly maxConnections: number;
   readonly heartbeatMs: number;
-  readonly heartbeatPayload: string;
+  readonly heartbeatPayload: string | undefined;
   readonly idleTimeoutMs: number;
   readonly maxMessageBytes: number;
+  readonly maxBufferedBytes: number;
   readonly checkOrigin: boolean;
   readonly allowedOrigins: readonly string[];
 }
@@ -112,8 +117,16 @@ const MAX_LIMIT = 2 ** 31 - 1;
 
 /** The default inbound message bound: 1 MiB. */
 const DEFAULT_MAX_MESSAGE_BYTES = 1_048_576;
+const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 
 const checks = optionChecks('websocket-plugin');
+const bufferedBytesChecks = optionChecks('websocket-plugin', {
+  error: (_message, kind) => {
+    const message =
+      'websocket-plugin: maxBufferedBytes must be a whole number from 0 to 2147483647.';
+    return kind === 'range' ? new RangeError(message) : new TypeError(message);
+  },
+});
 
 /** A frame limit or a connection count: a whole number from 0 to 2^31 - 1, `0` meaning no limit. */
 const LIMIT = { min: 0, max: MAX_LIMIT, integer: true } as const;
@@ -122,7 +135,7 @@ const LIMIT = { min: 0, max: MAX_LIMIT, integer: true } as const;
  * Applies the defaults and refuses an option that is not of its documented
  * type or range.
  *
- * `maxConnections` and `maxMessageBytes` are whole numbers from 0 (no limit)
+ * `maxConnections`, `maxMessageBytes` and `maxBufferedBytes` are whole numbers from 0 (no limit)
  * to 2147483647. `heartbeatMs` is a number of milliseconds from 0 (off) to
  * 2147483647, `heartbeatPayload` text with clean edges or `''`, and
  * `idleTimeoutMs` a number of milliseconds from 0 (off); a fraction is
@@ -166,6 +179,9 @@ export function resolveOptions(options?: WebSocketPluginOptions): ResolvedOption
     heartbeatPayload,
     idleTimeoutMs,
     maxMessageBytes,
+    maxBufferedBytes:
+      bufferedBytesChecks.number('maxBufferedBytes', options?.maxBufferedBytes, LIMIT) ??
+      DEFAULT_MAX_BUFFERED_BYTES,
     checkOrigin: resolveCheckOrigin(options?.checkOrigin),
     allowedOrigins: resolveAllowedOrigins(options?.allowedOrigins),
   };
@@ -318,6 +334,7 @@ export class WebSocketService implements IWebSocketService {
    * check and blow through the limit.
    */
   #pending = 0;
+  #pendingGeneration = 0;
   /** The cross-replica transport, when one was registered. */
   readonly #backplane: IRealtimeBackplane | undefined;
   /**
@@ -338,6 +355,7 @@ export class WebSocketService implements IWebSocketService {
    */
   readonly #requestBound: RequestBoundRooms | undefined;
   readonly #requestBoundMode: boolean;
+  readonly #denoMode: boolean;
   /**
    * Route-scoped upgrade guards, keyed by the exact route path. Kept beside
    * the route table — whose stored `WsRoute` shape predates guards — and safe
@@ -385,12 +403,17 @@ export class WebSocketService implements IWebSocketService {
     behaviors?: readonly IIngressBehavior[],
   ) {
     this.#runtime = runtime;
-    this.#options = options;
+    const platform = runtime.platform();
+    this.#requestBoundMode = platform === 'cloudflare-workers';
+    this.#denoMode = platform === 'deno';
+    this.#options = {
+      ...options,
+      heartbeatPayload: options.heartbeatPayload ?? (this.#requestBoundMode ? 'ping' : undefined),
+    };
     this.#available = available;
     this.#logger = logger;
     this.#backplane = backplane;
     this.#behaviors = [...(behaviors ?? [])];
-    this.#requestBoundMode = runtime.platform() === 'cloudflare-workers';
     const requestBound =
       this.#requestBoundMode && backplane !== undefined && hasConnectionLinks(backplane)
         ? new RequestBoundRooms(backplane, logger)
@@ -438,7 +461,7 @@ export class WebSocketService implements IWebSocketService {
       runtime,
       {
         heartbeatMs: options.heartbeatMs,
-        heartbeatPayload: options.heartbeatPayload,
+        heartbeatPayload: this.#options.heartbeatPayload,
         idleTimeoutMs: options.idleTimeoutMs,
       },
       () => this.#connections,
@@ -876,6 +899,7 @@ export class WebSocketService implements IWebSocketService {
     this.#rooms.clear();
     // In-flight handshakes are abandoned along with everything else.
     this.#pending = 0;
+    this.#pendingGeneration++;
   }
 
   /**
@@ -884,6 +908,15 @@ export class WebSocketService implements IWebSocketService {
   #createSink(context: WebSocketConnectionContext, route: WsRoute): WebSocketEventSink {
     const { handlers } = route;
     let conn: WebSocketConnection | null = null;
+    let closed = false;
+    let openFailed = false;
+    let waiting: { readonly data: string | Uint8Array; readonly bytes: number }[] | undefined;
+    let waitingBytes = 0;
+    const clearWaiting = (): void => {
+      if (waiting !== undefined) waiting.length = 0;
+      waiting = undefined;
+      waitingBytes = 0;
+    };
 
     /**
      * Hands an error to the route's `onError`, or logs it when the route has
@@ -935,6 +968,7 @@ export class WebSocketService implements IWebSocketService {
     // fails after the router accepted signals it via onClose, so a refused or
     // malformed upgrade can never leak a slot and starve `maxConnections`.
     let settled = false;
+    const pendingGeneration = this.#pendingGeneration;
     // M98l: whether the transport reported an error on this connection. Only
     // this boolean and the close code's 1006 test ever reach the collector —
     // never the error, the code value or the reason.
@@ -954,7 +988,7 @@ export class WebSocketService implements IWebSocketService {
     const settlePending = (): void => {
       if (!settled) {
         settled = true;
-        this.#pending--;
+        if (pendingGeneration === this.#pendingGeneration) this.#pending--;
       }
     };
 
@@ -993,6 +1027,7 @@ export class WebSocketService implements IWebSocketService {
         // left the outer dispatch, and a broadcast the handler makes must
         // still go over this connection's link.
         dispatch(target, () => {
+          if (!target.isOpen) return;
           ran = true;
           pending = handler(target, request.data);
         });
@@ -1041,17 +1076,206 @@ export class WebSocketService implements IWebSocketService {
       );
     };
 
+    const dispatchMessage = (target: WebSocketConnection, data: string | Uint8Array): void => {
+      if (!target.isOpen || openFailed) return;
+      // Per-event routing. Only a route that declares at least one event
+      // takes this path, so a route without an `events` table dispatches
+      // exactly as it always has. A binary frame is never an envelope (its
+      // bytes are the application's own protocol), so it skips the parse
+      // entirely — and on a routable route with no fallback it is a dropped
+      // frame like any other unclaimed one.
+      if (route.events.size > 0 && typeof data !== 'string' && handlers.onMessage === undefined) {
+        this.#logger?.debug('websocket: dropped a binary frame no handler claims', {
+          path: route.path,
+        });
+        return;
+      }
+      if (route.events.size > 0 && typeof data === 'string') {
+        const routed = routeEventFrame(data, route.events);
+        if (routed.kind === 'invalid') {
+          // Malformed by its own claim (an `id` outside the grammar):
+          // dropped rather than routed or answered. One line, and never the
+          // frame itself — it is untrusted text.
+          this.#logger?.debug('websocket: dropped a malformed event frame', {
+            path: route.path,
+          });
+          return;
+        }
+        if (routed.kind === 'event') {
+          dispatch(target, () => {
+            dispatchEvent(target, routed.request, routed.handler);
+          });
+          return;
+        }
+        if (handlers.onMessage === undefined) {
+          const request = routed.request;
+          if (request !== undefined && request.id !== undefined) {
+            // A request nothing on this route handles is a caller fault the
+            // caller asked to hear about — and a probe a throttle or auth
+            // behaviour must see exactly as it sees a known event. The same
+            // plugin-level chain runs, with the same work shape. As on the
+            // known-event path, the terminal step only RECORDS that it was
+            // reached; the 404 is written after the chain settles, and only
+            // when it settled without a throw — a behaviour that calls
+            // `next()` and then fails must not earn the id a second reply.
+            // A behaviour that answers without `next()` short-circuits the
+            // 404 into the same silence a known event's short-circuit gets.
+            const replyId = request.id;
+            const work: IngressContext<unknown> = {
+              kind: 'websocket',
+              name: `${route.path}#${request.event}`,
+              payload: request.data,
+            };
+            let reachedTerminal = false;
+            dispatch(target, () => {
+              void composeBehaviorChain<IngressContext<unknown>, unknown>(
+                work,
+                this.#behaviors,
+                (): Promise<void> => {
+                  reachedTerminal = true;
+                  return Promise.resolve();
+                },
+              ).then(
+                () => {
+                  if (!reachedTerminal) return;
+                  try {
+                    sendAckError(target, replyId, 404, 'Not Found');
+                  } catch (error: unknown) {
+                    report(target, error, { event: request.event });
+                  }
+                  this.#logger?.debug('websocket: no handler for an event request', {
+                    path: route.path,
+                    event: request.event.slice(0, MAX_LOGGED_EVENT_LENGTH),
+                  });
+                },
+                (error: unknown) => {
+                  // A throwing behaviour is answered as a known event's
+                  // throw would be — masked, unless it carries a hint — and
+                  // reported, so a probe never reads as a silent fault. The
+                  // terminal wrote nothing, so this is the id's only reply.
+                  const body = acknowledgementErrorFor(error);
+                  try {
+                    sendAckError(target, replyId, body.status, body.title);
+                  } catch (sendError: unknown) {
+                    reportUnsentReply(target, sendError);
+                  }
+                  report(target, error, { event: request.event });
+                },
+              );
+            });
+            return;
+          }
+          // Neither the event table nor a fallback claims this frame. The
+          // event name is diagnostic only: it is truncated, never inspected.
+          this.#logger?.debug('websocket: dropped a frame no handler claims', {
+            path: route.path,
+            ...(request === undefined
+              ? {}
+              : { event: request.event.slice(0, MAX_LOGGED_EVENT_LENGTH) }),
+          });
+          return;
+        }
+      }
+
+      if (this.#behaviors.length === 0) {
+        // Zero-configuration dispatch — byte-identical to the pre-chain
+        // behaviour: a direct, synchronous invoke with no chain allocated.
+        dispatch(target, () => {
+          invoke(target, () => handlers.onMessage?.(target, data));
+        });
+        return;
+      }
+
+      // The plugin-level behaviour chain. `invoke` stays the outer call, so
+      // a rejection — from a behaviour or from the handler — reaches
+      // `onError` through the same `report` path as before. The chain
+      // returns a promise, while entirely synchronous behaviours and handler
+      // preserve their immediate execution; a behaviour that defers `next()`
+      // delays the handler. The envelope is built per frame, and the handler
+      // keeps its native `(conn, data)` arguments — only the chain sees it.
+      const routePath = route.path;
+      const behaviors = this.#behaviors;
+      dispatch(target, () =>
+        invoke(target, (): Promise<void> =>
+          composeBehaviorChain<IngressContext<string | Uint8Array>, void>(
+            { kind: 'websocket', name: routePath, payload: data },
+            behaviors,
+            () => {
+              // Entered again here: a behaviour that awaited before
+              // next() has left the outer dispatch, and a broadcast the
+              // handler makes must still go over this connection's link.
+              let result: unknown;
+              dispatch(target, () => {
+                if (target.isOpen) result = handlers.onMessage?.(target, data);
+              });
+              return Promise.resolve(result).then(() => undefined);
+            },
+          ),
+        ),
+      );
+    };
+
+    const failOpen = (target: WebSocketConnection, error: unknown): void => {
+      openFailed = true;
+      try {
+        report(target, error);
+      } catch {
+        // A failed reporter cannot keep the connection open.
+      }
+      clearWaiting();
+      if (!closed) target.close(CLOSE_INTERNAL_ERROR, 'Internal error');
+    };
+
+    const flushWaiting = (target: WebSocketConnection): void => {
+      if (waiting === undefined) return;
+      try {
+        for (const { data, bytes } of waiting) {
+          if (!target.isOpen) break;
+          waitingBytes -= bytes;
+          dispatchMessage(target, data);
+        }
+      } finally {
+        clearWaiting();
+      }
+    };
+
+    const { heartbeatMs, heartbeatPayload, idleTimeoutMs } = this.#options;
+    const heartbeat = route.heartbeat && heartbeatMs > 0;
     return {
+      ...(heartbeat && this.#denoMode && heartbeatPayload === undefined && idleTimeoutMs > 0
+        ? { idleTimeoutMs }
+        : {}),
+      ...(heartbeat && heartbeatPayload === undefined
+        ? {
+            onPong: (): void => {
+              conn?.touch(this.#runtime.hrtime());
+            },
+          }
+        : {}),
       maxMessageBytes: this.#options.maxMessageBytes,
       onOpen: (transport: IWebSocketTransport): void => {
+        if (settled) return;
         settlePending();
         const opened = new WebSocketConnection(
           this.#runtime.uuid(),
           route.path,
           transport,
           this.#runtime.hrtime(),
-          route.heartbeat,
+          route.heartbeat && (!this.#denoMode || heartbeatPayload !== undefined),
         );
+        attachConnectionLifecycle(opened, {
+          maxBufferedBytes: this.#options.maxBufferedBytes,
+          onClosing: clearWaiting,
+          onSlowClient: () => {
+            const message = 'websocket: client too slow';
+            const metadata = { path: route.path, connectionId: opened.id };
+            if (this.#logger === undefined) {
+              this.#runtime.reportError?.({ level: 'warn', msg: message, ...metadata });
+            } else {
+              this.#logger.warn(message, metadata);
+            }
+          },
+        });
         conn = opened;
         this.#connections.add(opened);
         const observer = realtimeObserverOf(this);
@@ -1078,7 +1302,22 @@ export class WebSocketService implements IWebSocketService {
           this.#heartbeatStops.set(opened, stopHeartbeat);
         }
         dispatch(opened, () => {
-          invoke(opened, () => handlers.onOpen?.(opened, context));
+          try {
+            const result = handlers.onOpen?.(opened, context);
+            if (isPromiseLike(result)) {
+              if (opened.isOpen) waiting = [];
+              observeCallback(
+                () =>
+                  Promise.resolve(result).then(
+                    () => flushWaiting(opened),
+                    (error: unknown) => failOpen(opened, error),
+                  ),
+                (error: unknown) => report(opened, error),
+              );
+            }
+          } catch (error) {
+            failOpen(opened, error);
+          }
         });
         if (!linked) {
           // Without its link the connection receives nothing from its rooms:
@@ -1088,167 +1327,37 @@ export class WebSocketService implements IWebSocketService {
       },
 
       onMessage: (data: string | Uint8Array): void => {
-        if (conn === null) {
-          return;
-        }
         const target = conn;
+        if (target === null || !target.isOpen || openFailed) return;
         target.touch(this.#runtime.hrtime());
 
         const limit = this.#options.maxMessageBytes;
-        if (limit > 0 && frameByteLength(data) > limit) {
+        const bytes = limit === 0 ? 0 : frameByteLength(data);
+        if (bytes > limit) {
+          clearWaiting();
           target.close(CLOSE_MESSAGE_TOO_BIG, 'Message too large');
           return;
         }
 
-        // The client's heartbeat reply: it counted as activity (touched
-        // above) and still size-checks, but it is not an application frame —
-        // drop it before the zero-configuration fast path, the behaviour
-        // chain, and the handler so a plugin-level frame counter, a
-        // throttling behaviour or an application never sees the payload it
-        // did not send. One condition call, shared by every route and by
-        // both modes, so the reply is dropped identically everywhere.
-        if (isHeartbeatEcho(data, this.#options, route.heartbeat)) {
+        if (isHeartbeatEcho(data, this.#options, route.heartbeat)) return;
+
+        if (waiting !== undefined) {
+          waitingBytes += bytes;
+          if (waitingBytes > limit) {
+            clearWaiting();
+            target.close(CLOSE_MESSAGE_TOO_BIG, 'Message too large');
+          } else {
+            waiting.push({ data, bytes });
+          }
           return;
         }
-
-        // Per-event routing. Only a route that declares at least one event
-        // takes this path, so a route without an `events` table dispatches
-        // exactly as it always has. A binary frame is never an envelope (its
-        // bytes are the application's own protocol), so it skips the parse
-        // entirely — and on a routable route with no fallback it is a dropped
-        // frame like any other unclaimed one.
-        if (route.events.size > 0 && typeof data !== 'string' && handlers.onMessage === undefined) {
-          this.#logger?.debug('websocket: dropped a binary frame no handler claims', {
-            path: route.path,
-          });
-          return;
-        }
-        if (route.events.size > 0 && typeof data === 'string') {
-          const routed = routeEventFrame(data, route.events);
-          if (routed.kind === 'invalid') {
-            // Malformed by its own claim (an `id` outside the grammar):
-            // dropped rather than routed or answered. One line, and never the
-            // frame itself — it is untrusted text.
-            this.#logger?.debug('websocket: dropped a malformed event frame', {
-              path: route.path,
-            });
-            return;
-          }
-          if (routed.kind === 'event') {
-            dispatch(target, () => {
-              dispatchEvent(target, routed.request, routed.handler);
-            });
-            return;
-          }
-          if (handlers.onMessage === undefined) {
-            const request = routed.request;
-            if (request !== undefined && request.id !== undefined) {
-              // A request nothing on this route handles is a caller fault the
-              // caller asked to hear about — and a probe a throttle or auth
-              // behaviour must see exactly as it sees a known event. The same
-              // plugin-level chain runs, with the same work shape. As on the
-              // known-event path, the terminal step only RECORDS that it was
-              // reached; the 404 is written after the chain settles, and only
-              // when it settled without a throw — a behaviour that calls
-              // `next()` and then fails must not earn the id a second reply.
-              // A behaviour that answers without `next()` short-circuits the
-              // 404 into the same silence a known event's short-circuit gets.
-              const replyId = request.id;
-              const work: IngressContext<unknown> = {
-                kind: 'websocket',
-                name: `${route.path}#${request.event}`,
-                payload: request.data,
-              };
-              let reachedTerminal = false;
-              dispatch(target, () => {
-                void composeBehaviorChain<IngressContext<unknown>, unknown>(
-                  work,
-                  this.#behaviors,
-                  (): Promise<void> => {
-                    reachedTerminal = true;
-                    return Promise.resolve();
-                  },
-                ).then(
-                  () => {
-                    if (!reachedTerminal) return;
-                    try {
-                      sendAckError(target, replyId, 404, 'Not Found');
-                    } catch (error: unknown) {
-                      report(target, error, { event: request.event });
-                    }
-                    this.#logger?.debug('websocket: no handler for an event request', {
-                      path: route.path,
-                      event: request.event.slice(0, MAX_LOGGED_EVENT_LENGTH),
-                    });
-                  },
-                  (error: unknown) => {
-                    // A throwing behaviour is answered as a known event's
-                    // throw would be — masked, unless it carries a hint — and
-                    // reported, so a probe never reads as a silent fault. The
-                    // terminal wrote nothing, so this is the id's only reply.
-                    const body = acknowledgementErrorFor(error);
-                    try {
-                      sendAckError(target, replyId, body.status, body.title);
-                    } catch (sendError: unknown) {
-                      reportUnsentReply(target, sendError);
-                    }
-                    report(target, error, { event: request.event });
-                  },
-                );
-              });
-              return;
-            }
-            // Neither the event table nor a fallback claims this frame. The
-            // event name is diagnostic only: it is truncated, never inspected.
-            this.#logger?.debug('websocket: dropped a frame no handler claims', {
-              path: route.path,
-              ...(request === undefined
-                ? {}
-                : { event: request.event.slice(0, MAX_LOGGED_EVENT_LENGTH) }),
-            });
-            return;
-          }
-        }
-
-        if (this.#behaviors.length === 0) {
-          // Zero-configuration dispatch — byte-identical to the pre-chain
-          // behaviour: a direct, synchronous invoke with no chain allocated.
-          dispatch(target, () => {
-            invoke(target, () => handlers.onMessage?.(target, data));
-          });
-          return;
-        }
-
-        // The plugin-level behaviour chain. `invoke` stays the outer call, so
-        // a rejection — from a behaviour or from the handler — reaches
-        // `onError` through the same `report` path as before. The chain
-        // returns a promise, while entirely synchronous behaviours and handler
-        // preserve their immediate execution; a behaviour that defers `next()`
-        // delays the handler. The envelope is built per frame, and the handler
-        // keeps its native `(conn, data)` arguments — only the chain sees it.
-        const routePath = route.path;
-        const behaviors = this.#behaviors;
-        dispatch(target, () =>
-          invoke(target, (): Promise<void> =>
-            composeBehaviorChain<IngressContext<string | Uint8Array>, void>(
-              { kind: 'websocket', name: routePath, payload: data },
-              behaviors,
-              () => {
-                // Entered again here: a behaviour that awaited before
-                // next() has left the outer dispatch, and a broadcast the
-                // handler makes must still go over this connection's link.
-                let result: unknown;
-                dispatch(target, () => {
-                  result = handlers.onMessage?.(target, data);
-                });
-                return Promise.resolve(result).then(() => undefined);
-              },
-            ),
-          ),
-        );
+        dispatchMessage(target, data);
       },
 
       onClose: (event): void => {
+        if (closed) return;
+        closed = true;
+        clearWaiting();
         // Settled first: a handshake that failed before onOpen still has to
         // release its slot, and that path has no connection to report on.
         settlePending();

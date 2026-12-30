@@ -19,7 +19,7 @@ import type {
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
-import { isPromiseLike, serializeError, upgradeIntentOf } from '@setu-ts/common';
+import { serializeError, upgradeIntentOf } from '@setu-ts/common';
 import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
@@ -29,7 +29,7 @@ import type { HttpAdapterOptions, Http2TlsOptions } from '../shared/adapter-opti
 import { refuseWebHost } from '../shared/host-header.ts';
 import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
-import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
+import { finishUpgradeRequest, refuseWebSocket } from '../shared/websocket-upgrade.ts';
 import { refuseHandshakeHeaders, WS_VERSION_RULE } from '../shared/handshake-headers.ts';
 
 import type { DenoWebSocketUpgrade } from './deno-ws-upgrader.ts';
@@ -87,10 +87,20 @@ export interface DenoServeHost {
    * the interface; when absent, the adapter refuses upgrades with 501.
    *
    * @param request - The native, undisturbed upgrade request
-   * @param options - Handshake options; `protocol` echoes a negotiated subprotocol
+   * @param options - Negotiated subprotocol and native idle timeout in seconds
    * @returns The server-side socket and the 101 response to return
    */
-  upgradeWebSocket?(request: Request, options?: { protocol?: string }): DenoWebSocketUpgrade;
+  upgradeWebSocket?(
+    request: Request,
+    options?: {
+      protocol?: string;
+      /**
+       * Native idle timeout in seconds.
+       * @since 0.15.0
+       */
+      idleTimeout?: number;
+    },
+  ): DenoWebSocketUpgrade;
 }
 
 /**
@@ -131,10 +141,7 @@ export const defaultDenoServeHost: DenoServeHost = {
     return server as unknown as DenoServer;
   },
   upgradeWebSocket: (request, options) => {
-    const result =
-      options?.protocol !== undefined
-        ? Deno.upgradeWebSocket(request, { protocol: options.protocol })
-        : Deno.upgradeWebSocket(request);
+    const result = Deno.upgradeWebSocket(request, options);
     return result as unknown as DenoWebSocketUpgrade;
   },
 };
@@ -329,10 +336,7 @@ export class DenoHttpServerHandle {
       // hook-free, middleware-free route without ever yielding, and
       // `Deno.serve` accepts a plain `Response`, so awaiting here would add a
       // microtask hop to every request purely to unwrap a value we already have.
-      const frameworkResponse = this.#handler(frameworkRequest);
-      return isPromiseLike(frameworkResponse)
-        ? Promise.resolve(frameworkResponse).then(finish)
-        : finish(frameworkResponse);
+      return finishUpgradeRequest(frameworkRequest, this.#handler, finish);
     };
   }
 
@@ -341,35 +345,44 @@ export class DenoHttpServerHandle {
    * upgrade intent written by the kernel terminal handler.
    */
   #performUpgrade(request: Request, intent: WebSocketUpgradeIntent): Response {
-    const upgradeWebSocket = this.#host.upgradeWebSocket;
-    if (upgradeWebSocket === undefined) {
-      intent.sink.onClose({ code: ABNORMAL_CLOSURE, reason: 'Upgrade unsupported' });
-      return new Response(null, { status: 501 });
-    }
-
-    // Deno checks only that a key is present; refuse what Node's `ws` refuses.
-    const refusal = refuseHandshakeHeaders(request.headers, WS_VERSION_RULE);
-    if (refusal !== undefined) {
-      intent.sink.onClose({ code: ABNORMAL_CLOSURE, reason: refusal.reason });
-      const headers: Record<string, string> =
-        refusal.header === 'version' ? { 'sec-websocket-version': '13, 8' } : {};
-      return new Response(null, { status: 400, headers });
-    }
-
-    this.#ceiling.check(intent.sink);
     try {
-      const { socket, response } = upgradeWebSocket.call(
-        this.#host,
-        request,
-        intent.protocol !== undefined ? { protocol: intent.protocol } : undefined,
-      );
+      if (request.signal.aborted) {
+        refuseWebSocket(intent.sink, 'Handshake refused');
+        return new Response(null, { status: 400 });
+      }
+
+      const upgradeWebSocket = this.#host.upgradeWebSocket;
+      if (upgradeWebSocket === undefined) {
+        refuseWebSocket(intent.sink, 'Upgrade unsupported');
+        return new Response(null, { status: 501 });
+      }
+
+      // Deno checks only that a key is present; refuse what Node's `ws` refuses.
+      const refusal = refuseHandshakeHeaders(request.headers, WS_VERSION_RULE);
+      if (refusal !== undefined) {
+        refuseWebSocket(intent.sink, refusal.reason);
+        const headers: Record<string, string> =
+          refusal.header === 'version' ? { 'sec-websocket-version': '13, 8' } : {};
+        return new Response(null, { status: 400, headers });
+      }
+
+      this.#ceiling.check(intent.sink);
+      const idleTimeoutMs = intent.sink.idleTimeoutMs;
+      const { protocol } = intent;
+      const options =
+        protocol === undefined && idleTimeoutMs === undefined
+          ? undefined
+          : {
+              ...(protocol === undefined ? {} : { protocol }),
+              ...(idleTimeoutMs === undefined
+                ? {}
+                : { idleTimeout: Math.ceil(idleTimeoutMs / 1000) }),
+            };
+      const { socket, response } = upgradeWebSocket.call(this.#host, request, options);
       bindDenoSocketToSink(socket, intent.sink);
       return response;
-    } catch (cause) {
-      intent.sink.onClose({
-        code: ABNORMAL_CLOSURE,
-        reason: cause instanceof Error ? cause.message : 'Handshake failed',
-      });
+    } catch {
+      refuseWebSocket(intent.sink, 'Handshake failed');
       return new Response(null, { status: 400 });
     }
   }

@@ -93,3 +93,20 @@ describe('WebSocketConnection', () => {
     expect(conn.data.size).toBe(1);
   });
 });
+
+it('allows another close after the transport throws', () => {
+  const transport = createFakeTransport();
+  const originalClose = transport.close;
+  let calls = 0;
+  transport.close = (code, reason) => {
+    calls++;
+    if (calls === 1) throw new Error('close failed');
+    originalClose(code, reason);
+  };
+  const conn = new WebSocketConnection('id', '/ws', transport, 0);
+  expect(() => conn.close(4001, 'bye')).toThrow('close failed');
+  expect(conn.isOpen).toBe(true);
+  conn.close(4001, 'bye');
+  expect(conn.isOpen).toBe(false);
+  expect(transport.closes).toEqual([{ code: 4001, reason: 'bye' }]);
+});

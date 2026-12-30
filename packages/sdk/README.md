@@ -709,8 +709,9 @@ const events = createSseClient({
 ```
 
 `createRealtimeClient` wraps the global WebSocket with the server's application-level keep-alive
-contract. It filters the heartbeat payload (`'ping'` by default), replies to keep the server's
-inbound-idle timer fresh, reconnects with backoff, and re-applies the configured room query value.
+contract. When the server sends a text heartbeat (`'ping'` by default on Workers, or its
+`heartbeatPayload`), it filters that frame and replies to keep the server's inbound-idle timer
+fresh. It reconnects with backoff, and re-applies the configured room query value.
 
 ```typescript
 import { createRealtimeClient } from '@setu-ts/sdk';

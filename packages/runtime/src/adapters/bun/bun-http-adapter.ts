@@ -19,7 +19,7 @@ import type {
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
-import { isPromiseLike, optionChecks, upgradeIntentOf } from '@setu-ts/common';
+import { optionChecks, upgradeIntentOf } from '@setu-ts/common';
 import {
   bodyReceived,
   mapSnapshotToWebResponse,
@@ -32,12 +32,28 @@ import type { DrainedBody } from '../shared/drain-connection.ts';
 import { refuseWebHost } from '../shared/host-header.ts';
 import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
-import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
+import {
+  finishUpgradeRequest,
+  refuseWebSocket,
+  trackWebSocketUpgrade,
+} from '../shared/websocket-upgrade.ts';
 import type { BunSocketData, BunWebSocketHandlers } from './bun-ws-upgrader.ts';
 import { createBunWebSocketHandlers } from './bun-ws-upgrader.ts';
 import { BUN_WS_MAX_MESSAGE_BYTES, WebSocketCeilingReport } from '../shared/websocket-ceiling.ts';
 
+interface IBunWebSocketLimits {
+  readonly maxMessageBytes?: number;
+  /** @since 0.15.0 */
+  readonly maxBufferedBytes?: number;
+}
+
 const checks = optionChecks('runtime');
+const bufferedBytesChecks = optionChecks('runtime', {
+  error: (_message, kind) => {
+    const message = 'runtime: maxBufferedBytes must be a whole number from 0 to 2147483647.';
+    return kind === 'range' ? new RangeError(message) : new TypeError(message);
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Host seam (existing)
@@ -168,6 +184,7 @@ export class BunHttpServerHandle {
   readonly #maxBodyBytes: number | undefined;
   readonly #ceiling: WebSocketCeilingReport;
   #maxMessageBytes: number | undefined;
+  #maxBufferedBytes: number | undefined;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
 
   /**
@@ -203,18 +220,16 @@ export class BunHttpServerHandle {
    * Stores the WebSocket upgrade router set by `setUpgradeRouter`, and the
    * message limit that comes with it.
    */
-  setUpgradeRouter(
-    router: WebSocketUpgradeRouter,
-    options?: { readonly maxMessageBytes?: number },
-  ): void {
+  setUpgradeRouter(router: WebSocketUpgradeRouter, options?: IBunWebSocketLimits): void {
     this.#upgrades.set(router);
     this.#maxMessageBytes = options?.maxMessageBytes;
+    this.#maxBufferedBytes = options?.maxBufferedBytes;
     if (this.#maxMessageBytes !== undefined) this.#ceiling.honour(this.#maxMessageBytes);
   }
 
   /** The handlers and message limit for `Bun.serve`. */
   webSocketHandlers(): BunWebSocketHandlers {
-    return createBunWebSocketHandlers(this.#maxMessageBytes);
+    return createBunWebSocketHandlers(this.#maxMessageBytes, this.#maxBufferedBytes);
   }
 
   /**
@@ -273,10 +288,7 @@ export class BunHttpServerHandle {
       // uniformly. Deliberately NOT awaited (M87): a hook-free,
       // middleware-free route is answered without yielding, and awaiting
       // would add a microtask hop per request to unwrap a value already held.
-      const frameworkResponse = this.#handler(frameworkRequest);
-      return isPromiseLike(frameworkResponse)
-        ? Promise.resolve(frameworkResponse).then(finish)
-        : finish(frameworkResponse);
+      return finishUpgradeRequest(frameworkRequest, this.#handler, finish);
     };
   }
 
@@ -367,10 +379,7 @@ export class BunHttpServerHandle {
       // microtask hop per request even when the handler answered
       // synchronously — losing on the socket path exactly what M87 won on
       // the fetch path.
-      const frameworkResponse = this.#handler(frameworkRequest);
-      return isPromiseLike(frameworkResponse)
-        ? Promise.resolve(frameworkResponse).then(finish)
-        : finish(frameworkResponse);
+      return finishUpgradeRequest(frameworkRequest, this.#handler, finish);
     };
   }
 
@@ -379,7 +388,7 @@ export class BunHttpServerHandle {
    */
   #performUpgrade(_request: Request, intent: WebSocketUpgradeIntent): Response {
     // Plain fetch path has no BunServer, so cannot upgrade.
-    intent.sink.onClose({ code: ABNORMAL_CLOSURE, reason: 'Upgrade unsupported' });
+    refuseWebSocket(intent.sink, 'Upgrade unsupported');
     return new Response(null, { status: 501 });
   }
 
@@ -392,21 +401,30 @@ export class BunHttpServerHandle {
     server: BunServer,
     intent: WebSocketUpgradeIntent,
   ): Response | undefined {
-    if (server.upgrade === undefined) {
-      intent.sink.onClose({ code: ABNORMAL_CLOSURE, reason: 'Upgrade unsupported' });
-      return new Response(null, { status: 501 });
+    const upgrade = trackWebSocketUpgrade(intent.sink);
+    try {
+      const perform = server.upgrade;
+      if (perform === undefined) {
+        upgrade.refuse('Upgrade unsupported');
+        return new Response(null, { status: 501 });
+      }
+      if (request.signal.aborted) {
+        upgrade.refuse('Handshake refused');
+        return new Response(null, { status: 400 });
+      }
+      this.#ceiling.check(intent.sink);
+      const headers = new Headers();
+      if (intent.protocol !== undefined) {
+        headers.set('sec-websocket-protocol', intent.protocol);
+      }
+      if (perform.call(server, request, { data: { sink: upgrade.events }, headers })) {
+        return undefined;
+      }
+    } catch (error) {
+      upgrade.refuse('Handshake failed');
+      throw error;
     }
-
-    this.#ceiling.check(intent.sink);
-    const headers = new Headers();
-    if (intent.protocol !== undefined) {
-      headers.set('sec-websocket-protocol', intent.protocol);
-    }
-    const upgraded = server.upgrade(request, { data: { sink: intent.sink }, headers });
-    if (upgraded) {
-      return undefined;
-    }
-    intent.sink.onClose({ code: ABNORMAL_CLOSURE, reason: 'Handshake refused' });
+    upgrade.refuse('Handshake refused');
     return new Response(null, { status: 400 });
   }
 }
@@ -444,18 +462,24 @@ export class BunHttpAdapter implements IHttpAdapter {
     this.#handle.setHandler(handler);
   }
 
-  setUpgradeRouter(
-    router: WebSocketUpgradeRouter,
-    options?: { readonly maxMessageBytes?: number },
-  ): void {
+  setUpgradeRouter(router: WebSocketUpgradeRouter, options?: IBunWebSocketLimits): void {
     const maxMessageBytes = checks.number('maxMessageBytes', options?.maxMessageBytes, {
       min: 0,
       integer: true,
     });
-    this.#handle.setUpgradeRouter(
-      router,
-      maxMessageBytes === undefined ? undefined : { maxMessageBytes },
+    const maxBufferedBytes = bufferedBytesChecks.number(
+      'maxBufferedBytes',
+      options?.maxBufferedBytes,
+      {
+        min: 0,
+        max: 2 ** 31 - 1,
+        integer: true,
+      },
     );
+    this.#handle.setUpgradeRouter(router, {
+      ...(maxMessageBytes === undefined ? {} : { maxMessageBytes }),
+      ...(maxBufferedBytes === undefined ? {} : { maxBufferedBytes }),
+    });
   }
 
   setRpcHandler(handler: RpcFetchHandler): void {

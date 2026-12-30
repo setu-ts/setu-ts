@@ -13,9 +13,7 @@
  * checked and still opens.
  *
  * Driven through a real kernel app on the Workers platform with a fake
- * `WebSocketPair`. Under Node a 101 response cannot be constructed, so without
- * the check the handshake also fails after `onOpen` and runs `onClose`: both
- * phantom calls are what this test refuses.
+ * `WebSocketPair` and a `Response` that accepts status 101, as workerd's does.
  *
  * @module
  */
@@ -24,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
+import { WorkersResponse } from '../../../../test/node-helpers.ts';
 import { WebSocketPlugin } from '../../src/index.ts';
 
 const KEY = 'dGhlIHNhbXBsZSBub25jZQ==';
@@ -88,9 +87,11 @@ describe('a malformed handshake on Workers runs no route handler (V13-278)', () 
   const calls: string[] = [];
   let app: IKernelApplication;
   const globals = globalThis as { WebSocketPair?: unknown };
+  const NativeResponse = globalThis.Response;
 
   beforeAll(async () => {
     globals.WebSocketPair = FakeWebSocketPair;
+    globalThis.Response = WorkersResponse;
     app = createApplication({
       plugins: [
         RuntimePlugin({ platform: 'cloudflare-workers' }),
@@ -117,6 +118,7 @@ describe('a malformed handshake on Workers runs no route handler (V13-278)', () 
   afterAll(async () => {
     await app.stop();
     delete globals.WebSocketPair;
+    globalThis.Response = NativeResponse;
   });
 
   for (const entry of CASES) {
@@ -143,13 +145,11 @@ describe('a malformed handshake on Workers runs no route handler (V13-278)', () 
     calls.length = 0;
 
     // A service binding's `fetch(url, { headers: { Upgrade, Connection } })`.
-    // Under Node the 101 cannot be built after the pair is accepted, so the
-    // handshake then fails; what matters is that onOpen ran, i.e. no refusal.
     await app.fetch(
       new Request('http://worker/ws', { headers: { upgrade: 'websocket', connection: 'Upgrade' } }),
     );
 
-    expect(calls[0]).toBe('open');
+    expect(calls).toEqual(['open']);
   });
 
   it("Cloudflare's documented Worker-to-Worker call, Upgrade alone, reaches the route", async () => {
@@ -159,7 +159,7 @@ describe('a malformed handshake on Workers runs no route handler (V13-278)', () 
     // no `cf`, no key, no `Connection: Upgrade`.
     await app.fetch(new Request('http://worker/ws', { headers: { upgrade: 'websocket' } }));
 
-    expect(calls[0]).toBe('open');
+    expect(calls).toEqual(['open']);
   });
 
   it('an Upgrade-only request from the edge (cf set) is routed as sent: 404, no onOpen', async () => {
@@ -182,6 +182,6 @@ describe('a malformed handshake on Workers runs no route handler (V13-278)', () 
       }),
     );
 
-    expect(calls[0]).toBe('open');
+    expect(calls).toEqual(['open']);
   });
 });

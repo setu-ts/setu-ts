@@ -294,7 +294,7 @@ describe('CloudflareWorkersHttpAdapter WebSocket upgrade (post-M70a)', () => {
 
     const response = await adapter.fetch(upgradeRequest());
     expect(response.status).toBe(500);
-    expect(sink.events).toEqual(['close:1006:WebSocketPair is not available']);
+    expect(sink.events).toEqual(['close:1006:Handshake failed']);
   });
 
   it('still refuses listen, since Workers has no socket model', () => {
@@ -320,7 +320,7 @@ describe('Workers transport: tracked state and the close reply (V13-195, V13-203
         if (options?.closeThrows === true) throw new Error('already replied');
         // `pedantic_wpt`: only 1000 and 3000-4999 may be sent.
         if (options?.pedantic === true && code !== 1000 && (code === undefined || code < 3000)) {
-          throw new TypeError('Invalid close code');
+          throw new DOMException('Invalid close code', 'InvalidAccessError');
         }
       },
     });
@@ -422,10 +422,21 @@ describe('Workers transport: tracked state and the close reply (V13-195, V13-203
   it('stays open when a local close throws, so the peer close is still answered', () => {
     const { socket, closes } = tracedSocket({ closeThrows: true });
     const { transport } = openTransport(socket);
-    expect(() => transport.close(1005)).toThrow('already replied');
+    expect(() => transport.close(1001)).toThrow('already replied');
     expect(transport.readyState).toBe('open');
     socket.emit('close', { code: 1000 });
     expect(closes).toHaveLength(2);
+  });
+
+  it('retries a server close with 1000 when the runtime restricts close codes', () => {
+    const { socket, closes } = tracedSocket({ pedantic: true });
+    const { transport } = openTransport(socket);
+    transport.close(1013, 'Client too slow');
+    expect(closes).toEqual([
+      { code: 1013, reason: 'Client too slow' },
+      { code: 1000, reason: 'Client too slow' },
+    ]);
+    expect(transport.readyState).toBe('closing');
   });
 
   it('sends through the native socket', () => {

@@ -49,7 +49,10 @@ interface Harness {
   readonly runtime: FakeRuntime;
   readonly logger: FakeLogger;
   /** Connects a member in its own request; returns its connection and transport. */
-  connect(owner: string): Promise<{ conn: IWebSocketConnection; transport: OwnedTransport }>;
+  connect(
+    owner: string,
+    query?: string,
+  ): Promise<{ conn: IWebSocketConnection; transport: OwnedTransport }>;
   /** Delivers a client message in the owner's request. */
   message(owner: string, data: string): void;
   /** Closes a member from the peer side, in its own request. */
@@ -87,8 +90,8 @@ function harness(
     service,
     runtime,
     logger,
-    async connect(owner) {
-      const decision = await service.createUpgradeRouter()(upgradeRequest('http://w/ws'));
+    async connect(owner, query = '') {
+      const decision = await service.createUpgradeRouter()(upgradeRequest(`http://w/ws${query}`));
       if (decision === null || !decision.accept) throw new Error('not accepted');
       const sink = decision.sink;
       sinks.set(owner, sink);
@@ -131,7 +134,7 @@ async function rooms(
       onOpen: (conn, context) => {
         if (ref.service !== undefined) lastOpened.set(ref.service, conn);
         ref.service?.room('lobby').add(conn);
-        void handlers.onOpen?.(conn, context);
+        return handlers.onOpen?.(conn, context);
       },
       ...(handlers.onMessage === undefined ? {} : { onMessage: handlers.onMessage }),
       ...(handlers.onClose === undefined ? {} : { onClose: handlers.onClose }),
@@ -898,4 +901,24 @@ describe('connections whose link fails, and shutdown, on Workers', () => {
     }).not.toThrow();
     expect(h.service.connectionCount).toBe(0);
   });
+});
+
+it('flushes a waiting broadcast over the connection link', async () => {
+  const ready = Promise.withResolvers<void>();
+  const ref: { service?: WebSocketService } = {};
+  const h = await rooms({
+    onOpen: (_conn, context) => (context.query.wait !== undefined ? ready.promise : undefined),
+    onMessage: (conn, data) => ref.service?.room('lobby').broadcast(data, { except: conn }),
+  });
+  ref.service = h.service;
+  const a = await h.connect('a', '?wait');
+  const b = await h.connect('b');
+  h.message('a', 'queued');
+  expect(b.transport.sent).toEqual([]);
+  ready.resolve();
+  await ready.promise;
+  expect(b.transport.sent).toEqual(['queued']);
+  expect(a.transport.sent).toEqual([]);
+  expect(h.hub.posts).toBe(0);
+  expect(h.world.violations).toEqual([]);
 });

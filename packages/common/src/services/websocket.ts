@@ -53,12 +53,22 @@ export interface IWebSocketTransport {
   /** Current lifecycle state of the underlying socket. */
   readonly readyState: WebSocketReadyState;
   /**
+   * Bytes accepted by send and still waiting to be written.
+   * @since 0.15.0
+   */
+  readonly bufferedAmount?: number;
+  /**
    * Sends a frame to the peer. A `string` is sent as a text frame, a
    * `Uint8Array` as a binary frame.
    *
    * @param data - The frame payload
    */
   send(data: string | Uint8Array): void;
+  /**
+   * Sends a protocol ping when supported.
+   * @since 0.15.0
+   */
+  ping?(): void;
   /**
    * Closes the socket.
    *
@@ -86,6 +96,16 @@ export interface WebSocketEventSink {
    * @since 0.13.0
    */
   readonly maxMessageBytes?: number;
+  /**
+   * Idle timeout in milliseconds for a runtime that manages protocol pings.
+   * @since 0.15.0
+   */
+  readonly idleTimeoutMs?: number;
+  /**
+   * Records a received protocol pong.
+   * @since 0.15.0
+   */
+  onPong?(): void;
   /**
    * Called once, when the socket is live and writable.
    *
@@ -168,6 +188,11 @@ export interface IWebSocketConnection {
   readonly path: string;
   /** Current lifecycle state. */
   readonly readyState: WebSocketReadyState;
+  /**
+   * Bytes accepted by send and still waiting to be written.
+   * @since 0.15.0
+   */
+  readonly bufferedAmount?: number;
   /** Whether the connection is still writable. */
   readonly isOpen: boolean;
   /**

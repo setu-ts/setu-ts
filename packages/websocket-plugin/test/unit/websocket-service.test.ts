@@ -142,9 +142,10 @@ describe('resolveOptions', () => {
     expect(resolveOptions()).toEqual({
       maxConnections: 0,
       heartbeatMs: 0,
-      heartbeatPayload: 'ping',
+      heartbeatPayload: undefined,
       idleTimeoutMs: 0,
       maxMessageBytes: 1_048_576,
+      maxBufferedBytes: 16 * 1024 * 1024,
       // The Origin check is on by default, with no extra origins allowed.
       checkOrigin: true,
       allowedOrigins: [],
@@ -159,6 +160,7 @@ describe('resolveOptions', () => {
         heartbeatPayload: 'beat',
         idleTimeoutMs: 5000,
         maxMessageBytes: 64,
+        maxBufferedBytes: 128,
         checkOrigin: false,
         allowedOrigins: ['https://app.example.com'],
       }),
@@ -168,6 +170,7 @@ describe('resolveOptions', () => {
       heartbeatPayload: 'beat',
       idleTimeoutMs: 5000,
       maxMessageBytes: 64,
+      maxBufferedBytes: 128,
       checkOrigin: false,
       allowedOrigins: ['https://app.example.com'],
     });
@@ -652,7 +655,7 @@ describe('WebSocketService.peek (M74 / X3-8)', () => {
 
 describe('heartbeat echo', () => {
   it('drops the payload frame, then delivers a real one', async () => {
-    const { service } = build({ heartbeatMs: 1000 });
+    const { service } = build({ heartbeatMs: 1000, heartbeatPayload: 'ping' });
     const received: (string | Uint8Array)[] = [];
     service.route('/ws', {
       onMessage: (_conn, data) => {
@@ -671,7 +674,7 @@ describe('heartbeat echo', () => {
   });
 
   it('counts an echo as activity for the idle sweep', async () => {
-    const { runtime, service } = build({ heartbeatMs: 1000 });
+    const { runtime, service } = build({ heartbeatMs: 1000, heartbeatPayload: 'ping' });
     let opened: IWebSocketConnection | undefined;
     let handlerCalled = false;
     service.route('/ws', {
@@ -710,7 +713,7 @@ describe('heartbeat echo', () => {
   });
 
   it('delivers the payload frame on a route that opted out of the heartbeat', async () => {
-    const { service } = build({ heartbeatMs: 1000 });
+    const { service } = build({ heartbeatMs: 1000, heartbeatPayload: 'ping' });
     const received: (string | Uint8Array)[] = [];
     service.route(
       '/ws',
@@ -730,7 +733,7 @@ describe('heartbeat echo', () => {
   });
 
   it('delivers a binary frame that encodes the payload', async () => {
-    const { service } = build({ heartbeatMs: 1000 });
+    const { service } = build({ heartbeatMs: 1000, heartbeatPayload: 'ping' });
     const received: (string | Uint8Array)[] = [];
     service.route('/ws', {
       onMessage: (_conn, data) => {
@@ -786,7 +789,7 @@ describe('heartbeat echo', () => {
     const seen: string[] = [];
     const service = new WebSocketService(
       runtime,
-      resolveOptions({ heartbeatMs: 1000 }),
+      resolveOptions({ heartbeatMs: 1000, heartbeatPayload: 'ping' }),
       true,
       undefined,
       undefined,
@@ -865,7 +868,7 @@ describe('heartbeat echo', () => {
     expect(
       isHeartbeatEcho(
         new TextEncoder().encode('ping'),
-        resolveOptions({ heartbeatMs: 1000 }),
+        resolveOptions({ heartbeatMs: 1000, heartbeatPayload: 'ping' }),
         true,
       ),
     ).toBe(false);
@@ -882,17 +885,385 @@ describe('heartbeat echo', () => {
   });
 
   it('is false on a route that opted out of the heartbeat', () => {
-    expect(isHeartbeatEcho('ping', resolveOptions({ heartbeatMs: 1000 }), false)).toBe(false);
+    expect(
+      isHeartbeatEcho(
+        'ping',
+        resolveOptions({ heartbeatMs: 1000, heartbeatPayload: 'ping' }),
+        false,
+      ),
+    ).toBe(false);
   });
 
   it('is false when the frame is not exactly the payload', () => {
-    expect(isHeartbeatEcho('pong', resolveOptions({ heartbeatMs: 1000 }), true)).toBe(false);
+    expect(
+      isHeartbeatEcho(
+        'pong',
+        resolveOptions({ heartbeatMs: 1000, heartbeatPayload: 'ping' }),
+        true,
+      ),
+    ).toBe(false);
   });
 
   it('is true when every condition holds', () => {
-    expect(isHeartbeatEcho('ping', resolveOptions({ heartbeatMs: 1000 }), true)).toBe(true);
+    expect(
+      isHeartbeatEcho(
+        'ping',
+        resolveOptions({ heartbeatMs: 1000, heartbeatPayload: 'ping' }),
+        true,
+      ),
+    ).toBe(true);
     expect(
       isHeartbeatEcho('hb', resolveOptions({ heartbeatMs: 1000, heartbeatPayload: 'hb' }), true),
     ).toBe(true);
+  });
+});
+
+describe('opening a connection', () => {
+  it('dispatches immediately after a synchronous open', async () => {
+    const { service } = build();
+    const onMessage = vi.fn();
+    service.route('/ws', { onOpen: () => {}, onMessage });
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('first');
+    expect(onMessage).toHaveBeenCalledOnce();
+  });
+
+  it('flushes text and binary in arrival order and drops heartbeat replies', async () => {
+    const { runtime, service } = build({
+      heartbeatMs: 100,
+      heartbeatPayload: 'ping',
+      maxMessageBytes: 5,
+    });
+    const opened = Promise.withResolvers<void>();
+    const seen: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onOpen: () => opened.promise,
+      onMessage: (_conn, data) => void seen.push(data),
+      events: { event: () => void seen.push('event') },
+    });
+    const sink = await accept(service, 'http://localhost/ws');
+    const transport = open(sink);
+    const binary = Uint8Array.of(1, 2, 3);
+    runtime.advance(100);
+    sink.onMessage('é');
+    sink.onMessage('ping');
+    sink.onMessage(binary);
+    expect(seen).toEqual([]);
+    opened.resolve();
+    await opened.promise;
+    sink.onMessage('later');
+    expect(seen).toEqual(['é', binary, 'later']);
+    expect(transport.closes).toEqual([]);
+  });
+
+  it.each([
+    ['aggregate bytes', ['é', new Uint8Array(3)]],
+    ['one message', ['a', '12345']],
+  ] as const)('closes when %s exceed the opening queue limit', async (_name, frames) => {
+    const { service } = build({ maxMessageBytes: 4 });
+    const opened = Promise.withResolvers<void>();
+    const onMessage = vi.fn();
+    service.route('/ws', { onOpen: () => opened.promise, onMessage });
+    const sink = await accept(service, 'http://localhost/ws');
+    const transport = open(sink);
+    for (const frame of frames) sink.onMessage(frame);
+    opened.resolve();
+    await opened.promise;
+    sink.onMessage('a');
+    expect(transport.closes).toEqual([{ code: 1009, reason: 'Message too large' }]);
+    expect(onMessage).not.toHaveBeenCalled();
+  });
+
+  it('stops the flush and ignores new messages after a handler closes', async () => {
+    const { service } = build({ maxMessageBytes: 0 });
+    const opened = Promise.withResolvers<void>();
+    const received: unknown[] = [];
+    const onEvent = vi.fn();
+    const onClose = vi.fn();
+    service.route('/ws', {
+      onOpen: () => opened.promise,
+      onMessage: (conn, data) => {
+        received.push(data);
+        conn.close(4001);
+      },
+      onClose,
+      events: { next: onEvent },
+    });
+    const sink = await accept(service, 'http://localhost/ws');
+    const transport = open(sink);
+    sink.onMessage('first');
+    sink.onMessage('{"event":"next"}');
+    opened.resolve();
+    await opened.promise;
+    sink.onMessage('{"event":"next"}');
+    sink.onMessage('last');
+    expect(onEvent).not.toHaveBeenCalled();
+    expect(received).toEqual(['first']);
+    expect(transport.closes).toEqual([{ code: 4001, reason: undefined }]);
+    sink.onClose({ code: 4001, reason: '' });
+    sink.onClose({ code: 4001, reason: '' });
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it('checks for close before an ingress behaviour calls the handler', async () => {
+    const { service } = build();
+    const gate = Promise.withResolvers<void>();
+    const onMessage = vi.fn();
+    const onEvent = vi.fn();
+    service.replaceIngressBehaviors([
+      {
+        async handle(_context, next) {
+          await gate.promise;
+          return next();
+        },
+      },
+    ]);
+    let connection!: IWebSocketConnection;
+    service.route('/ws', {
+      onOpen: (conn) => {
+        connection = conn;
+      },
+      onMessage,
+      events: { test: onEvent },
+    });
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('raw');
+    sink.onMessage('{"event":"test"}');
+    connection.close();
+    gate.resolve();
+    await gate.promise;
+    await Promise.resolve();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it.each(['throw', 'reject', 'closed by the application', 'closed by the peer'] as const)(
+    'releases capacity when opening fails: %s',
+    async (kind) => {
+      const { service } = build({ maxConnections: 1 });
+      const opening = Promise.withResolvers<void>();
+      const error = new Error('opening failed');
+      const events: string[] = [];
+      const onMessage = vi.fn();
+      const onEvent = vi.fn();
+      let connection!: IWebSocketConnection;
+      service.route('/ws', {
+        onOpen: (conn) => {
+          connection = conn;
+          if (kind === 'throw') throw error;
+          return opening.promise;
+        },
+        onMessage,
+        onError: (_conn, err) => {
+          expect(err).toBe(error);
+          events.push('error');
+          sink.onMessage('reentrant');
+          throw new Error('reporter failed');
+        },
+        onClose: () => void events.push('close'),
+        events: { test: onEvent },
+      });
+      service.route('/next', { onOpen: () => void events.push('next') });
+      const sink = await accept(service, 'http://localhost/ws');
+      const transport = open(sink);
+      sink.onMessage('queued');
+      sink.onMessage('{"event":"test"}');
+      if (kind === 'closed by the application') connection.close(4001, 'application close');
+      if (kind === 'closed by the peer') sink.onClose({ code: 1000, reason: '' });
+      if (kind !== 'throw') {
+        opening.reject(error);
+        await opening.promise.catch(() => {});
+      }
+      sink.onMessage('after failure');
+      expect(transport.closes).toEqual(
+        kind === 'closed by the peer'
+          ? []
+          : kind === 'closed by the application'
+            ? [{ code: 4001, reason: 'application close' }]
+            : [{ code: 1011, reason: 'Internal error' }],
+      );
+      sink.onClose({ code: 1000, reason: '' });
+      sink.onClose({ code: 1000, reason: '' });
+      open(await accept(service, 'http://localhost/next'));
+      expect(events).toEqual(
+        kind === 'closed by the peer' ? ['close', 'error', 'next'] : ['error', 'close', 'next'],
+      );
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(onEvent).not.toHaveBeenCalled();
+    },
+  );
+
+  it('closes even when the logger throws while reporting an opening failure', async () => {
+    const logger = createFakeLogger();
+    logger.error = () => {
+      throw new Error('logger failed');
+    };
+    const { service } = build(undefined, true, logger);
+    service.route('/ws', {
+      onOpen: () => {
+        throw new Error('opening failed');
+      },
+    });
+    const transport = open(await accept(service, 'http://localhost/ws'));
+    expect(transport.closes).toEqual([{ code: 1011, reason: 'Internal error' }]);
+  });
+
+  it('does not subtract an old reservation from the outstanding count after shutdown', async () => {
+    const { service } = build({ maxConnections: 1 });
+    service.route('/ws', {});
+    const old = await accept(service, 'http://localhost/ws');
+    service.closeAll();
+    const current = await accept(service, 'http://localhost/ws');
+    old.onClose({ code: 1006, reason: '' });
+    expect(await service.routeUpgrade(upgradeRequest('http://localhost/ws'))).toEqual({
+      accept: false,
+      status: 503,
+    });
+    current.onClose({ code: 1006, reason: '' });
+    open(await accept(service, 'http://localhost/ws'));
+  });
+});
+
+describe('outbound backlog', () => {
+  it('closes one slow connection and continues a room broadcast', async () => {
+    const logger = createFakeLogger();
+    const { service } = build({ maxBufferedBytes: 4 }, true, logger);
+    const room = service.room('chat');
+    let slow!: IWebSocketConnection;
+    service.route('/ws', {
+      onOpen: (conn) => {
+        slow ??= conn;
+        room.add(conn);
+      },
+    });
+    let amount = 4;
+    const blocked = createFakeTransport();
+    Object.defineProperty(blocked, 'bufferedAmount', { get: () => amount });
+    const sink = await accept(service, 'http://localhost/ws');
+    sink.onOpen(blocked);
+    const healthy = open(await accept(service, 'http://localhost/ws'));
+    expect(slow.bufferedAmount).toBe(4);
+    slow.send('fits');
+    expect(blocked.closes).toEqual([]);
+    amount++;
+    expect(slow.bufferedAmount).toBe(5);
+    room.broadcast('private payload');
+    room.broadcast('next');
+    expect(healthy.sent).toEqual(['private payload', 'next']);
+    expect(blocked.closes).toEqual([{ code: 1013, reason: 'Client too slow' }]);
+    expect(logger.entries).toEqual([
+      {
+        level: 'warn',
+        message: 'websocket: client too slow',
+        metadata: { path: '/ws', connectionId: slow.id },
+      },
+    ]);
+  });
+
+  it('writes a slow client warning through the runtime when there is no logger', async () => {
+    const reportError = vi.fn();
+    const runtime = { ...createFakeRuntime(), reportError };
+    const service = new WebSocketService(runtime, resolveOptions({ maxBufferedBytes: 1 }), true);
+    service.route('/ws', { onOpen: (conn) => conn.send('private payload') });
+    const transport = { ...createFakeTransport(), bufferedAmount: 2 };
+    (await accept(service, 'http://localhost/ws')).onOpen(transport);
+    expect(reportError).toHaveBeenCalledExactlyOnceWith({
+      level: 'warn',
+      msg: 'websocket: client too slow',
+      path: '/ws',
+      connectionId: 'conn-0',
+    });
+  });
+
+  it('leaves the byte count absent on transports that do not expose it', async () => {
+    const { service } = build({ maxBufferedBytes: 1 });
+    service.route('/ws', {
+      onOpen(conn) {
+        expect('bufferedAmount' in conn).toBe(false);
+        conn.send('accepted');
+      },
+    });
+    expect(open(await accept(service, 'http://localhost/ws')).sent).toEqual(['accepted']);
+  });
+
+  it('allows an unlimited backlog when configured with zero', async () => {
+    const { service } = build({ maxBufferedBytes: 0 });
+    service.route('/ws', { onOpen: (conn) => conn.send('accepted') });
+    const transport = { ...createFakeTransport(), bufferedAmount: 2 ** 31 };
+    (await accept(service, 'http://localhost/ws')).onOpen(transport);
+    expect(transport.closes).toEqual([]);
+  });
+});
+
+describe('protocol heartbeat', () => {
+  it('sends pings and counts pongs as activity without dispatching them', async () => {
+    const runtime = { ...createFakeRuntime(), platform: () => 'node' as const };
+    const service = new WebSocketService(
+      runtime,
+      resolveOptions({ heartbeatMs: 10, idleTimeoutMs: 30 }),
+      true,
+    );
+    const onMessage = vi.fn();
+    service.route('/ws', { onMessage });
+    const sink = await accept(service, 'http://localhost/ws');
+    const transport = { ...createFakeTransport(), ping: vi.fn() };
+    sink.onOpen(transport);
+    runtime.advance(20);
+    runtime.runIntervals();
+    sink.onPong?.();
+    runtime.advance(20);
+    runtime.runIntervals();
+    expect(transport.ping).toHaveBeenCalledTimes(2);
+    expect(transport.sent).toEqual([]);
+    expect(transport.closes).toEqual([]);
+    expect(onMessage).not.toHaveBeenCalled();
+    runtime.advance(10);
+    runtime.runIntervals();
+    expect(transport.closes).toEqual([{ code: 1001, reason: 'Idle timeout' }]);
+  });
+
+  it.each(['node', 'deno'] as const)(
+    'leaves sockets without ping alone on %s',
+    async (platform) => {
+      const runtime = { ...createFakeRuntime(), platform: () => platform };
+      const service = new WebSocketService(
+        runtime,
+        resolveOptions({ heartbeatMs: 10, idleTimeoutMs: 30 }),
+        true,
+      );
+      service.route('/ws', {});
+      service.route('/off', {}, { heartbeat: false });
+      const sink = await accept(service, 'http://localhost/ws');
+      const transport = open(sink);
+      const off = await accept(service, 'http://localhost/off');
+      const optedOut = { ...createFakeTransport(), ping: vi.fn() };
+      off.onOpen(optedOut);
+      runtime.advance(100);
+      runtime.runIntervals();
+      expect(sink.idleTimeoutMs).toBe(platform === 'deno' ? 30 : undefined);
+      expect(off.idleTimeoutMs).toBeUndefined();
+      expect(off.onPong).toBeUndefined();
+      expect(transport.sent).toEqual([]);
+      expect(transport.closes).toEqual([]);
+      expect(optedOut.ping).not.toHaveBeenCalled();
+      expect(optedOut.closes).toEqual([]);
+    },
+  );
+
+  it('checks unsent bytes after a protocol heartbeat', async () => {
+    const runtime = { ...createFakeRuntime(), platform: () => 'bun' as const };
+    const service = new WebSocketService(
+      runtime,
+      resolveOptions({ heartbeatMs: 10, maxBufferedBytes: 1 }),
+      true,
+    );
+    service.route('/ws', {});
+    const transport = { ...createFakeTransport(), bufferedAmount: 2, ping: vi.fn() };
+    (await accept(service, 'http://localhost/ws')).onOpen(transport);
+    runtime.runIntervals();
+    expect(transport.ping).toHaveBeenCalledOnce();
+    expect(transport.closes).toEqual([{ code: 1013, reason: 'Client too slow' }]);
   });
 });
