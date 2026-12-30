@@ -15,8 +15,8 @@ export const vectorStore = VectorStorePlugin({
 });
 ```
 
-An adapter may be a factory `(runtime) => adapter | Promise<adapter>`. Collections are validated at
-construction and created or verified at registration, so a bad backend fails startup.
+An adapter may be a factory `(runtime) => adapter | Promise<adapter>`. Collections are created or
+verified at registration, so a bad backend fails startup.
 
 ## Behavior
 
