@@ -27,15 +27,17 @@ const RANGE_OPS: ReadonlySet<string> = new Set(['gt', 'gte', 'lt', 'lte']);
  * Validates and copies a filter.
  *
  * @param filter - The caller's filter (treated as untrusted)
- * @param fields - The collection's declared fields
+ * @param fields - The collection's declared filterable fields
+ * @param stored - The collection's declared stored fields
  * @returns A frozen, validated copy
  * @throws {VectorFilterError} On any clause outside the filter type
  */
 export function validateFilter(
   filter: unknown,
   fields: ReadonlyMap<string, VectorFieldType>,
+  stored: ReadonlyMap<string, VectorFieldType>,
 ): VectorFilter {
-  return validateNode(filter, fields, 1, { clauses: 0 });
+  return validateNode(filter, fields, stored, 1, { clauses: 0 });
 }
 
 /** The clauses counted so far. */
@@ -50,6 +52,7 @@ function tooManyClauses(): VectorFilterError {
 function validateNode(
   node: unknown,
   fields: ReadonlyMap<string, VectorFieldType>,
+  stored: ReadonlyMap<string, VectorFieldType>,
   depth: number,
   counter: FilterCounter,
 ): VectorFilter {
@@ -79,15 +82,18 @@ function validateNode(
       );
     }
     return Object.freeze({
-      and: Object.freeze(clauses.map((child) => validateNode(child, fields, depth + 1, counter))),
+      and: Object.freeze(
+        clauses.map((child) => validateNode(child, fields, stored, depth + 1, counter)),
+      ),
     });
   }
-  return validateComparison(record, fields);
+  return validateComparison(record, fields, stored);
 }
 
 function validateComparison(
   record: Record<string, unknown>,
   fields: ReadonlyMap<string, VectorFieldType>,
+  stored: ReadonlyMap<string, VectorFieldType>,
 ): VectorFilter {
   const keys = Object.keys(record);
   if (
@@ -104,6 +110,11 @@ function validateComparison(
   }
   const { field, op, value } = record;
   if (typeof field !== 'string' || !fields.has(field)) {
+    if (typeof field === 'string' && stored.has(field)) {
+      throw new VectorFilterError(
+        `filter field '${shownName(field)}' is declared 'stored', which a filter cannot use; declare it in 'filterable'`,
+      );
+    }
     throw new VectorFilterError(
       `filter field '${shownName(field)}' is not declared filterable for this collection`,
     );

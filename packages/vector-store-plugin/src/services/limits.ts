@@ -10,6 +10,8 @@ import { describeValueKind } from '@setu-ts/common';
 export const MAX_DIMENSIONS = 4096;
 /** Filterable fields per collection (Vectorize allows 10 metadata indexes). */
 export const MAX_FILTERABLE_FIELDS = 10;
+/** Stored fields per collection. @since 0.15.0 */
+export const MAX_STORED_FIELDS = 20;
 /** Matches per query (Vectorize's limit when metadata is returned). */
 export const MAX_TOP_K = 50;
 /** Records per `upsert` or backend write slice (pgvector's bind-parameter budget). */
@@ -31,6 +33,8 @@ export const MAX_CONTENT_BYTES = 8192;
 export const MAX_FLOAT32 = 3.4028234663852886e38;
 /** UTF-8 bytes in a string metadata or filter value (Vectorize indexes only the first 64). */
 export const MAX_STRING_VALUE_BYTES = 64;
+/** UTF-8 bytes in a string value of a stored metadata field. @since 0.15.0 */
+export const MAX_STORED_STRING_BYTES = 2048;
 /**
  * Allowance of a `minScore` comparison: a computed cosine similarity is rounded, so an identical
  * vector can score a little under 1.

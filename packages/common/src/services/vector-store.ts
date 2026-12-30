@@ -15,14 +15,15 @@ import type { IRuntimeServices } from '../runtime.ts';
 import type { ILogger } from './logger.ts';
 
 /**
- * The type a filterable metadata field is declared with.
+ * The type a filterable or stored metadata field is declared with.
  *
  * @since 0.12.0
  */
 export type VectorFieldType = 'string' | 'number' | 'boolean';
 
 /**
- * A metadata value: strings of at most 64 UTF-8 bytes, finite numbers, booleans.
+ * A metadata value: strings of at most 64 UTF-8 bytes in a filterable field
+ * and at most 2,048 UTF-8 bytes in a stored field, finite numbers, booleans.
  *
  * @since 0.12.0
  */
@@ -44,6 +45,15 @@ export interface VectorCollectionSpec {
    * `source_id` or `content`.
    */
   readonly filterable?: Readonly<Record<string, VectorFieldType>>;
+  /**
+   * The metadata fields a record may carry without being searchable: values
+   * are stored and returned with matches, but a filter may not name them (at
+   * most 20). Field names match `^[a-z][a-z0-9_]{0,63}$` and are not `scope`,
+   * `id`, `source_id` or `content`, and a name is not in `filterable`.
+   *
+   * @since 0.15.0
+   */
+  readonly stored?: Readonly<Record<string, VectorFieldType>>;
 }
 
 /**
@@ -60,7 +70,10 @@ export interface VectorRecord {
   readonly sourceId?: string;
   /** The chunk text, returned with matches and never filtered on (at most 8 KiB). */
   readonly content?: string;
-  /** Values for declared filterable fields only. */
+  /**
+   * Values for declared fields of both kinds, `filterable` and `stored`. On
+   * Vectorize, `content` and all metadata of a record share its 10 KiB.
+   */
   readonly metadata?: Readonly<Record<string, VectorMetadataValue>>;
 }
 

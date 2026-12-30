@@ -53,6 +53,11 @@ const FILTERABLE = {
   public: 'boolean',
   constructor: 'string',
 } as const;
+const STORED = {
+  title: 'string',
+  pages: 'number',
+  archived: 'boolean',
+} as const;
 
 const A = 'tenant-a';
 const B = 'tenant-b';
@@ -330,7 +335,7 @@ it.skipIf(!PGVECTOR_URL)(
 );
 
 const collections = resolveCollections([
-  { name: COLLECTION, dimensions: 4, filterable: FILTERABLE },
+  { name: COLLECTION, dimensions: 4, filterable: FILTERABLE, stored: STORED },
 ]);
 
 async function storeFor(adapter: IVectorStoreAdapter): Promise<VectorStoreService> {
@@ -511,6 +516,28 @@ describe.each(ARMS.filter((arm) => arm.enabled).map((arm) => [arm.name, arm] as 
       };
       const found = await store.query(COLLECTION, scope, { vector: QUERY, topK: 10, filter });
       expect(found.map((m) => m.id)).toEqual(['c1']);
+    });
+
+    it('reads back stored fields that are not filterable', async () => {
+      const scope = `tenant-stored-${RUN}`;
+      await store.upsert(COLLECTION, scope, [
+        {
+          id: 'st1',
+          vector: QUERY,
+          sourceId: 's-stored',
+          content: 'stored text',
+          metadata: { tag: 'x', year: 2020, title: 'A stored title', pages: 42, archived: true },
+        },
+      ]);
+      const found = await store.query(COLLECTION, scope, { vector: QUERY, topK: 5 });
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({
+        id: 'st1',
+        sourceId: 's-stored',
+        content: 'stored text',
+        metadata: { tag: 'x', year: 2020, title: 'A stored title', pages: 42, archived: true },
+      });
+      expect(Math.abs(found[0]!.score - 1)).toBeLessThan(1e-4);
     });
 
     it('scores a vector with a tiny norm by direction alone (audit R1)', async () => {
