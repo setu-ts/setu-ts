@@ -868,3 +868,58 @@ describe('generated code for uncommon documents', () => {
     ]);
   });
 });
+
+describe('parameter schemas that share their parts', () => {
+  /** `S1` to `S<depth>`, each naming the one before twice; counts how often a schema is read. */
+  function sharedDocument(depth: number, leaf: SdkOpenApiSchema, wrap: 'anyOf' | 'allOf') {
+    let reads = 0;
+    const ref = (index: number) => ({ $ref: `#/components/schemas/S${index}` });
+    const schemas: Record<string, SdkOpenApiSchema> = { S0: leaf };
+    for (let index = 1; index <= depth; index++) {
+      const arms = [ref(index - 1), ref(index - 1)];
+      schemas[`S${index}`] = Object.defineProperty({} as SdkOpenApiSchema, wrap, {
+        enumerable: true,
+        get: () => {
+          // Far above a linear walk and far below a doubling one, which would not end.
+          if (++reads > depth * 100) throw new Error('schemas are read again and again');
+          return arms;
+        },
+      });
+    }
+    const document: SdkOpenApiDocument = {
+      openapi: '3.1.0',
+      components: { schemas },
+      paths: {
+        '/x': {
+          get: {
+            operationId: 'x',
+            parameters: [
+              { name: 'plain', in: 'query', schema: ref(depth) },
+              { name: 'list', in: 'query', schema: { type: 'array', items: ref(depth) } },
+            ],
+            responses: { 204: { description: 'done' } },
+          },
+        },
+      },
+    };
+    return document;
+  }
+
+  const ANY = 'string | number | boolean | bigint | globalThis.Date';
+
+  it.each([
+    ['anyOf', { type: 'string' }, 'S50', 'S50[]'],
+    ['allOf', { type: 'string' }, 'S50', 'S50[]'],
+    ['anyOf', {}, ANY, `(${ANY})[]`],
+    ['allOf', {}, ANY, `(${ANY})[]`],
+  ] as const)('reads 50 levels of %s over %j once each', (wrap, leaf, plain, list) => {
+    const source = generateOpenApiClient(sharedDocument(50, leaf, wrap));
+    expect(source).toContain(`plain?: ${plain};`);
+    expect(source).toContain(`list?: ${list};`);
+  });
+
+  it('still refuses a circle behind a shared part', () => {
+    const document = sharedDocument(3, { $ref: '#/components/schemas/S2' }, 'anyOf');
+    expect(() => generateOpenApiClient(document)).toThrow('Circular parameter schema');
+  });
+});

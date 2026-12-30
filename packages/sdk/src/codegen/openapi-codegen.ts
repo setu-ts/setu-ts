@@ -353,6 +353,8 @@ interface SchemaContext {
   readonly seen?: ReadonlySet<SdkOpenApiSchema>;
   readonly parameterTypes?: ReadonlyMap<SdkOpenApiSchema, string>;
   readonly inlinedRefs?: ReadonlyMap<SdkOpenApiSchema, SdkOpenApiSchema>;
+  /** Finished types of one parameter, by schema and then by depth. */
+  readonly rendered?: Map<SdkOpenApiSchema, Map<number, string>>;
 }
 
 function schemaError(context: SchemaContext, message: string): OpenApiCodegenError {
@@ -381,7 +383,22 @@ function renderSchema(
   if (schema === undefined) return 'unknown';
   const parameterType = context.parameterTypes?.get(schema);
   if (parameterType !== undefined) return parameterType;
+  const finished = context.rendered?.get(schema)?.get(depth);
+  if (finished !== undefined) return finished;
   if (context.seen?.has(schema)) throw schemaError(context, 'Circular inline schema');
+  const type = renderSchemaParts(schema, context, depth);
+  if (context.rendered !== undefined) {
+    const byDepth = context.rendered.get(schema) ?? new Map<number, string>();
+    context.rendered.set(schema, byDepth.set(depth, type));
+  }
+  return type;
+}
+
+function renderSchemaParts(
+  schema: SdkOpenApiSchema,
+  context: SchemaContext,
+  depth: number,
+): string {
   const next = { ...context, seen: new Set([...(context.seen ?? []), schema]) };
 
   const parts: string[] = [];
@@ -959,6 +976,12 @@ const HEADER_VALUE_TYPE = 'string | number | boolean | bigint';
 const QUERY_VALUE_TYPE = `${HEADER_VALUE_TYPE} | globalThis.Date`;
 const WIRE_SCALARS = new Set(['string', 'number', 'integer', 'boolean']);
 
+/** What a parameter schema holds: whether it is a list, and whether its type is inlined. */
+interface Inspection {
+  readonly list: boolean;
+  readonly changed: boolean;
+}
+
 function renderParameterType(
   parameter: SdkOpenApiParameter,
   context: SchemaContext,
@@ -980,12 +1003,30 @@ function renderParameterType(
   let nullable = false;
   const parameterTypes = new Map<SdkOpenApiSchema, string>();
   const inlinedRefs = new Map<SdkOpenApiSchema, SdkOpenApiSchema>();
+  // Schemas can share parts, so each finished result is kept. A finished schema
+  // reached no circular reference, or the parameter would have been refused.
+  const inspected = {
+    value: new Map<SdkOpenApiSchema, Inspection>(),
+    item: new Map<SdkOpenApiSchema, Inspection>(),
+  };
   const inspect = (
     node: SdkOpenApiSchema,
     item: boolean,
     ancestors: ReadonlySet<SdkOpenApiSchema>,
-  ): { list: boolean; changed: boolean } => {
+  ): Inspection => {
+    const results = item ? inspected.item : inspected.value;
+    const finished = results.get(node);
+    if (finished !== undefined) return finished;
     if (ancestors.has(node)) refuse('Circular parameter schema');
+    const result = inspectParts(node, item, ancestors);
+    results.set(node, result);
+    return result;
+  };
+  const inspectParts = (
+    node: SdkOpenApiSchema,
+    item: boolean,
+    ancestors: ReadonlySet<SdkOpenApiSchema>,
+  ): Inspection => {
     const seen = new Set(ancestors).add(node);
     let changed = false;
     let list = false;
@@ -1087,6 +1128,7 @@ function renderParameterType(
     ...context,
     parameterTypes,
     inlinedRefs,
+    rendered: new Map(),
   });
   return { type, list, nullable };
 }
