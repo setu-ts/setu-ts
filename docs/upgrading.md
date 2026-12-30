@@ -78,7 +78,7 @@ Call `request` again in the application instead. Failed statuses and connections
 above 599.
 
 - Change clients and tests that wait for `422`, or throw `new HttpError(422, message, { errors })`;
-  its `type` is then `about:blank`.
+  with `rfc9457` its `type` is then `about:blank`.
 - With `rfc7807`, the `type` ends in `validation`, not `422`. In GraphQL, a resolver's error has the
   code `BAD_REQUEST`, not `BAD_USER_INPUT`.
 - `new HttpError(302, …)` throws a `RangeError`. Answer with `ctx.response` instead.

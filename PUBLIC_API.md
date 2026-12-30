@@ -18337,14 +18337,15 @@ Contract notes:
 - `JSON_SCHEMA_BRAND = Symbol.for("setu.json-schema")`,
   `withJsonSchema<T extends object>(schema: T): T` and
   `jsonSchemaOf(value: unknown): object | undefined` mark a plain JSON Schema object that
-  `@setu-ts/openapi-plugin`'s `ZodToOpenApi.transform` passes through as a deep-frozen copy before
-  its Zod check; nothing duck-types `toJSONSchema`. A branded schema that carries `$defs` or
-  `definitions` (anywhere in its schema positions) is refused at document build with
-  `OpenApiDocumentOptionsError`, reason `json-schema-defs`: its `#/$defs/...` pointers would dangle
-  in an OpenAPI document; register shared parts with `addSchema` and reference them as
-  `#/components/schemas/<name>`. The brand's value IS the schema object, so the reader hands it back
-  verbatim. The brand is symbol-keyed and non-enumerable, and a foreign value — including a brand
-  whose value is not the branded object — reads as absent rather than being trusted.
+  `@setu-ts/openapi-plugin`'s `ZodToOpenApi.transform` passes through as a deep-frozen copy (without
+  the `pattern` that Zod writes for `z.email()`) before its Zod check; nothing duck-types
+  `toJSONSchema`. A branded schema that carries `$defs` or `definitions` (anywhere in its schema
+  positions) is refused at document build with `OpenApiDocumentOptionsError`, reason
+  `json-schema-defs`: its `#/$defs/...` pointers would dangle in an OpenAPI document; register
+  shared parts with `addSchema` and reference them as `#/components/schemas/<name>`. The brand's
+  value IS the schema object, so the reader hands it back verbatim. The brand is symbol-keyed and
+  non-enumerable, and a foreign value — including a brand whose value is not the branded object —
+  reads as absent rather than being trusted.
 - `ConditionalOptions`, `computeETag(stat: StatResult): string`,
   `shouldReturn304(options: ConditionalOptions): boolean` and `formatHttpDate(date: Date): string`
   are the shared conditional-request helpers moved from `@setu-ts/static-plugin` in 0.14.0: a strong
@@ -20718,7 +20719,8 @@ as the same-named field of `ClientRequest`.
 - An operation without a documented answer body returns `data` typed `unknown`; one that answers
   only `204` or `205`, a `HEAD` and an event stream return `void`.
 - An error body is read from every JSON media type, `application/problem+json` included.
-- These are refused with an `OpenApiCodegenError` whose `path` and `method` name the operation:
+- These are refused with an `OpenApiCodegenError` whose `path`, and `method` where there is one,
+  name the operation:
   - a `$ref` as a whole path item;
   - a parameter that is an object, a list of objects, or described by `content`;
   - a list in a path or a header, and a path parameter that may be `null`;
@@ -22316,8 +22318,8 @@ type), `413` (the body exceeds the size limit), `415` (the `Content-Type` is not
 and `500` (an internal server error). A JSON-RPC batch is a legacy-era form: one of 1 to 100
 messages, none of them a 2026-07-28 request, is passed to the SDK. The package has no Zod, so the
 schemas are plain JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`, which
-`ZodToOpenApi.transform` passes through as a deep-frozen copy before its Zod check; nothing
-duck-types `toJSONSchema`.
+`ZodToOpenApi.transform` passes through as a deep-frozen copy (without the `pattern` that Zod writes
+for `z.email()`) before its Zod check; nothing duck-types `toJSONSchema`.
 
 | Export                        | Kind      | Purpose                                                                                                          |
 | ----------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------- |
