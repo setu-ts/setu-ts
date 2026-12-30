@@ -12,6 +12,60 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Prepare for the scrypt hashes of `PasswordHasher`
+
+**Who:** applications that use `PasswordHasher` (`auth-plugin`).
+
+- Make the column that stores the hash at least 100 characters wide; a scrypt hash takes 83.
+- On Cloudflare Workers, set the `nodejs_compat` flag.
+- To keep writing PBKDF2 hashes, pass `algorithm: 'pbkdf2'`. `iterations` is refused without it.
+- To replace older hashes at sign-in, check `hasher.needsRehash(stored)` after `verify`.
+
+### Set `graphiql` and `introspection` where production needs them
+
+**Who:** applications whose clients or tools read the schema with `NODE_ENV=production`
+(`graphql-plugin`).
+
+Pass `introspection: true`, and `graphiql: true` for the page, to `GraphqlPlugin`.
+
+### Expect `BAD_USER_INPUT` with status 400 for refused GraphQL values
+
+**Who:** clients that send `Accept: application/graphql-response+json` (`graphql-plugin`).
+
+A variable or argument of the wrong type now answers `400` with the code `BAD_USER_INPUT`, as a
+validation error does. Read `errors` on that status too. With `application/json` it stays `200`.
+
+### Catch errors inside `onOpen` to keep a connection open
+
+**Who:** `WebSocketPlugin` applications whose `onOpen` can throw or reject (`websocket-plugin`).
+
+A failed `onOpen` now closes the connection with `1011`, after `onError` or the log line. Where the
+connection should stay open, catch the error inside `onOpen`.
+
+### Set `heartbeatPayload` for clients that expect the text `ping`
+
+**Who:** applications with `heartbeatMs` on Node, Bun or Deno (`websocket-plugin`).
+
+The heartbeat is a protocol ping now, which browsers answer by themselves. Set
+`heartbeatPayload: 'ping'` where a client:
+
+- waits for that text to know that the server is alive, or
+- sends the text `ping` by itself, which otherwise reaches `onMessage`.
+
+### Set `maxBufferedBytes` for clients that fall far behind
+
+**Who:** applications that send large or fast data to slow clients (`websocket-plugin`).
+
+A connection with more than 16 MiB of unsent data closes with `1013`. Raise `maxBufferedBytes`, turn
+it off with `0`, or check `conn.bufferedAmount` before you send.
+
+### Add `close` and `members` to your own `SseChannel`
+
+**Who:** own `ISseService` classes and test doubles (`common`).
+
+- `close()` ends the streams of the channel's members.
+- `members()` returns the open members as a new array.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.
