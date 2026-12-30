@@ -10,6 +10,8 @@
 
 import { callbackAnswers, observeCallback } from '@setu-ts/common/checks';
 import { websocketOptions } from '../../interfaces/option-checks.ts';
+import type { ParseError } from '../../http/request-parser.ts';
+import { parseRequestMembers } from '../../http/request-parser.ts';
 import type {
   GraphqlConnectionInfo,
   GraphqlOperationContext,
@@ -24,10 +26,12 @@ import type {
 import { createRedactionService, serializeError } from '@setu-ts/common';
 import type { IApqResolver } from '../../apq/apq-resolver.ts';
 import { callerErrorOf, statusHintOf } from '../../security/mask-errors.ts';
+import type { ActiveSource, ActiveSources } from '../active-sources.ts';
 import type { GraphqlWsTransportOptions } from '../../interfaces/options.ts';
 import {
   CLOSE_DUPLICATE_SUBSCRIBE,
   CLOSE_FORBIDDEN,
+  CLOSE_IDLE_TIMEOUT,
   CLOSE_INIT_TIMEOUT,
   CLOSE_INVALID_MESSAGE,
   CLOSE_SUBSCRIBE_BEFORE_ACK,
@@ -44,6 +48,20 @@ import {
   GQL_SUBSCRIBE,
 } from './ws-protocol.ts';
 
+/** The `conn.data` key holding the per-connection state machine. */
+const WS_STATE_ENTRY = '__wsState';
+
+/** One in-flight or streaming operation, keyed by its id. */
+interface SubscriptionEntry {
+  iterator: AsyncIterator<unknown> | null;
+  suppressed: boolean;
+  /**
+   * The registry entry shutdown releases the source through; set together
+   * with `iterator`, when the operation became a live stream.
+   */
+  source?: ActiveSource;
+}
+
 /** Per-connection state machine. */
 interface ConnectionState {
   /** Whether `connection_ack` has been sent. */
@@ -59,45 +77,51 @@ interface ConnectionState {
    * suppress its result — which the protocol requires and which is impossible
    * if only live streams are tracked.
    */
-  subscriptions: Map<
-    string,
-    {
-      iterator: AsyncIterator<unknown> | null;
-      suppressed: boolean;
-    }
-  >;
+  subscriptions: Map<string, SubscriptionEntry>;
   /** Init timeout handle. */
   initTimer: TimerHandle | null;
   /** Heartbeat interval handle. */
   heartbeatTimer: TimerHandle | null;
   /** The GraphqlConnectionInfo built from the upgrade. */
   connectionInfo: GraphqlConnectionInfo;
+  /** Whether a ping was sent and nothing has arrived from the client since. */
+  awaitingReply: boolean;
 }
 
 /**
- * Release a subscription source without letting the release escape.
+ * Release a subscription source without letting the release escape, and
+ * return a promise that settles when the release did.
  *
- * Called fire-and-forget from a client `complete` and from socket close. A
- * `return()` that rejects — a cursor whose close fails — would otherwise be an
- * unhandled rejection, which ends the process by default; one that throws
- * synchronously would stop the caller before it freed the id or released the
- * remaining subscriptions. The failure is reported, never rethrown. (The SSE
- * transport also never lets a release escape, but has no logger to report it.)
+ * Called fire-and-forget from a client `complete` and from socket close, and
+ * awaited by the shutdown registry. A `return()` that rejects — a cursor whose
+ * close fails — would otherwise be an unhandled rejection, which ends the
+ * process by default; one that throws synchronously would stop the caller
+ * before it freed the id or released the remaining subscriptions. The failure
+ * is reported, never rethrown. (The SSE transport also never lets a release
+ * escape, but has no logger to report it.)
  *
  * @param iterator - The subscription's source iterator
  * @param onFailure - Receives a failed release, once
+ * @returns A promise that settles when the release did
  */
 function releaseIterator(
   iterator: AsyncIterator<unknown>,
   onFailure: (error: unknown) => void,
-): void {
+): Promise<void> {
   try {
     const released = iterator.return?.();
-    if (released !== undefined) {
-      Promise.resolve(released).catch(onFailure);
+    if (released === undefined) {
+      return Promise.resolve();
     }
-  } catch (error) {
+    return Promise.resolve(released).then(
+      () => undefined,
+      (error: unknown) => {
+        onFailure(error);
+      },
+    );
+  } catch (error: unknown) {
     onFailure(error);
+    return Promise.resolve();
   }
 }
 
@@ -115,6 +139,8 @@ const URL_USERINFO_MASK = createRedactionService({ fields: {} });
  * @param logger - Where a server fault thrown in the subscribe phase is logged;
  *   without one it goes to `runtime.reportError`, the sink the kernel uses for an
  *   unhandled HTTP request error when no logger is registered
+ * @param activeSources - The registry shutdown uses to release live sources;
+ *   absent when subscriptions are configured without one
  * @returns WebSocket handlers
  */
 export function createWsHandlers(
@@ -123,6 +149,7 @@ export function createWsHandlers(
   runtime: IRuntimeServices,
   apqResolver: IApqResolver | null = null,
   logger?: { error: (msg: string, err?: unknown) => void; warn?: (msg: string) => void },
+  activeSources?: ActiveSources,
 ): WebSocketHandlers {
   const { connectionInitWaitMs = 3000, heartbeatMs = 0, onConnect } = websocketOptions(wsOptions);
   // One warning per handler set; a client can repeat a refused connection.
@@ -178,8 +205,47 @@ export function createWsHandlers(
     report('GraphQL WebSocket subscription release failed', error);
   };
 
+  /**
+   * Releases everything a connection holds: its timers and every live
+   * subscription source. Both the socket-close path and the heartbeat's idle
+   * close run it, so it is safe to run twice — a second run finds the timers
+   * cleared and the map empty and does nothing.
+   */
+  const releaseConnection = (conn: IWebSocketConnection): void => {
+    const state = conn.data.get(WS_STATE_ENTRY) as ConnectionState | undefined;
+    if (state === undefined) {
+      return;
+    }
+    state.closed = true;
+    if (state.initTimer !== null) {
+      runtime.clearTimeout(state.initTimer);
+      state.initTimer = null;
+    }
+    if (state.heartbeatTimer !== null) {
+      runtime.clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
+    }
+    for (const sub of state.subscriptions.values()) {
+      sub.suppressed = true;
+      // A live stream's release is memoized on its registry entry, so a
+      // shutdown that released it first is not asked to `return()` again.
+      if (sub.iterator !== null && sub.source !== undefined) {
+        // The promise cannot reject: `releaseIterator` reports its own failure.
+        void sub.source.release();
+      }
+    }
+    state.subscriptions.clear();
+  };
+
   return {
     onOpen: (conn: IWebSocketConnection, context: WebSocketConnectionContext) => {
+      // A principal the upgrade authenticated is shared with the default
+      // resolver context, unless an onConnect hook established its own
+      // identity on `conn.data` first.
+      if (context.user !== undefined && !conn.data.has('user')) {
+        conn.data.set('user', context.user);
+      }
+
       // Build connection info
       const baseConnectionInfo: Partial<GraphqlConnectionInfo> &
         Pick<GraphqlConnectionInfo, 'id' | 'headers' | 'query' | 'data'> = {
@@ -202,9 +268,10 @@ export function createWsHandlers(
         initTimer: null,
         heartbeatTimer: null,
         connectionInfo,
+        awaitingReply: false,
       };
 
-      conn.data.set('__wsState', state);
+      conn.data.set(WS_STATE_ENTRY, state);
 
       // Start init timeout
       state.initTimer = runtime.setTimeout(() => {
@@ -213,25 +280,42 @@ export function createWsHandlers(
         conn.close(CLOSE_INIT_TIMEOUT, 'Connection initialisation timeout');
       }, connectionInitWaitMs);
 
-      // Start heartbeat if configured
+      // Start heartbeat if configured. Each tick pings; a client that answers
+      // — or sends any message at all — stays. One that stays silent for a
+      // whole interval after a ping is released and closed.
       if (heartbeatMs > 0) {
         state.heartbeatTimer = runtime.setInterval(() => {
-          if (conn.isOpen) {
-            try {
-              conn.send(encodeFrame({ type: GQL_PING }));
-            } catch {
-              // Connection likely closed
-            }
+          if (state.closed || !conn.isOpen) {
+            return;
           }
+          if (state.awaitingReply) {
+            releaseConnection(conn);
+            try {
+              conn.close(CLOSE_IDLE_TIMEOUT, 'Idle timeout');
+            } catch {
+              // `close` may throw on a socket that died mid-interval; nothing
+              // may escape the timer.
+            }
+            return;
+          }
+          try {
+            conn.send(encodeFrame({ type: GQL_PING }));
+          } catch {
+            // Connection likely closed
+          }
+          state.awaitingReply = true;
         }, heartbeatMs);
       }
     },
 
     onMessage: async (conn: IWebSocketConnection, raw: string | Uint8Array) => {
-      const state = conn.data.get('__wsState') as ConnectionState | undefined;
+      const state = conn.data.get(WS_STATE_ENTRY) as ConnectionState | undefined;
       if (!state || state.closed) {
         return;
       }
+
+      // Any frame from the client, a pong included, answers the heartbeat.
+      state.awaitingReply = false;
 
       const str = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
       const frame = decodeFrame(str);
@@ -317,32 +401,41 @@ export function createWsHandlers(
           }
 
           const payload = frame.payload as Record<string, unknown> | undefined;
+          const id = frame.id;
+
+          // Request members are refused through the same parser the HTTP
+          // route uses, so a `variables`, `extensions` or `operationName` of
+          // the wrong type gets the same message and code. The refusal
+          // answers this id with an `error` frame; the socket stays open, the
+          // id was never claimed, and the operation never runs.
+          let members: Omit<GraphqlRequestParams, 'query'>;
+          try {
+            members = parseRequestMembers(payload ?? {});
+          } catch (error) {
+            const { message, code } = error as ParseError;
+            if (conn.isOpen) {
+              conn.send(
+                encodeFrame({
+                  type: GQL_ERROR,
+                  id,
+                  payload: [{ message, extensions: { code } }],
+                }),
+              );
+            }
+            return;
+          }
 
           // Build request params
           const params: GraphqlRequestParams = {
             query: typeof payload?.query === 'string' ? payload.query : '',
+            ...members,
           };
-          if (typeof payload?.operationName === 'string') {
-            params.operationName = payload.operationName;
-          }
-          if (
-            typeof payload?.variables === 'object' &&
-            payload.variables !== null &&
-            !Array.isArray(payload.variables)
-          ) {
-            params.variables = payload.variables as Record<string, unknown>;
-          }
-          if (typeof payload?.extensions === 'object' && payload.extensions !== null) {
-            params.extensions = payload.extensions as Record<string, unknown>;
-          }
-
-          const id = frame.id;
 
           // Claim the id BEFORE any await. The protocol says a client
           // `complete` that arrives while a single-result operation is still
           // resolving must suppress that result, which is unreachable if the
           // id is only registered once a live stream exists.
-          const entry: { iterator: AsyncIterator<unknown> | null; suppressed: boolean } = {
+          const entry: SubscriptionEntry = {
             iterator: null,
             suppressed: false,
           };
@@ -462,9 +555,32 @@ export function createWsHandlers(
             return;
           }
 
-          // Stream: start pumping
+          // Stream: start pumping. The release is memoized on the entry so
+          // the client `complete`, the socket close, and shutdown all share
+          // one `return()` — and shutdown awaits that release.
           entry.iterator = outcome.stream[Symbol.asyncIterator]();
-          void pumpWsSubscription(conn, id, entry.iterator, state, entry, reportReleaseFailure);
+          const iterator = entry.iterator;
+          let releasing: Promise<void> | undefined;
+          const releaseStream = (): Promise<void> => {
+            if (releasing === undefined) {
+              // Tracked until the release has settled, so a shutdown that
+              // starts meanwhile still waits for it.
+              releasing = releaseIterator(iterator, reportReleaseFailure).finally(() =>
+                activeSources?.remove(source),
+              );
+            }
+            return releasing;
+          };
+          const source: ActiveSource = {
+            release: releaseStream,
+          };
+          entry.source = source;
+          activeSources?.add(source);
+          void pumpWsSubscription(conn, id, iterator, state, entry, releaseStream)
+            // A source that finished by itself is never released.
+            .finally(() => {
+              if (releasing === undefined) activeSources?.remove(source);
+            });
           break;
         }
 
@@ -475,7 +591,10 @@ export function createWsHandlers(
               sub.suppressed = true;
               // Release the iterator when one already exists; when the
               // operation is still resolving, `suppressed` is what stops it.
-              if (sub.iterator) releaseIterator(sub.iterator, reportReleaseFailure);
+              if (sub.iterator !== null && sub.source !== undefined) {
+                // The promise cannot reject: the release reports its own failure.
+                void sub.source.release();
+              }
               state.subscriptions.delete(frame.id);
             }
           }
@@ -496,27 +615,10 @@ export function createWsHandlers(
     onClose: (conn: IWebSocketConnection) => {
       // Release the init-timeout and heartbeat timers so a closed socket does
       // not keep scheduling work (and so a `setInterval` heartbeat does not
-      // outlive the connection).
-      // Also release every active subscription iterator so the producer's
-      // resources (DB watch / timer / event listener) are freed.
-      const state = conn.data.get('__wsState') as ConnectionState | undefined;
-      if (state) {
-        state.closed = true;
-        if (state.initTimer !== null) {
-          runtime.clearTimeout(state.initTimer);
-          state.initTimer = null;
-        }
-        if (state.heartbeatTimer) {
-          runtime.clearInterval(state.heartbeatTimer);
-          state.heartbeatTimer = null;
-        }
-        // C1: release every active subscription iterator
-        for (const sub of state.subscriptions.values()) {
-          sub.suppressed = true;
-          if (sub.iterator) releaseIterator(sub.iterator, reportReleaseFailure);
-        }
-        state.subscriptions.clear();
-      }
+      // outlive the connection), and release every active subscription source
+      // so the producer's resources (DB watch / timer / event listener) are
+      // freed. The heartbeat's idle close runs the same release.
+      releaseConnection(conn);
     },
 
     onError: () => {
@@ -533,8 +635,8 @@ async function pumpWsSubscription(
   id: string,
   iterator: AsyncIterator<unknown>,
   state: ConnectionState,
-  entry: { readonly suppressed: boolean },
-  onReleaseFailure: (error: unknown) => void,
+  entry: SubscriptionEntry,
+  release: () => Promise<void>,
 ): Promise<void> {
   // E2: terminal .catch() so a conn.send throw in the catch block does not
   // become an unhandled rejection.
@@ -575,7 +677,7 @@ async function pumpWsSubscription(
     // or it leaks once the entry below is gone (close can no longer reach it).
     // A client `complete` already released it: a pull that rejects because of
     // that close must not close it a second time.
-    if (!entry.suppressed) releaseIterator(iterator, onReleaseFailure);
+    if (!entry.suppressed) void release();
     // The service already converts a source failure into a final MASKED
     // payload, so reaching here means the iterator itself misbehaved. The
     // message is deliberately generic: a raw `err.message` here is how the

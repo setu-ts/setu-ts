@@ -36,7 +36,9 @@ ctx.response.status(outcome.status).json(outcome.result);
 ## Behaviour the types do not show
 
 - Opt into `application/graphql-response+json` with an explicit positive-quality Accept range.
-- The HTTP path defaults to `/graphql`; `graphiql` and `introspection` default to `true`.
+- The HTTP path defaults to `/graphql`. `graphiql` and `introspection` are off by default in
+  production, on elsewhere.
+- Subscriptions reach one server; the README shows `fanOut` messaging for several.
 - Set maxDepth (10 default), maxNodes (0 default), maxTokens (15000) and maxNestingDepth (200) to
   bound work. 0 disables a limit.
 - `maskInternalErrors` defaults true.

@@ -347,12 +347,18 @@ export type GraphqlPluginOptions = (GraphqlSchemaFirstOptions | GraphqlCodeFirst
   path?: string;
 
   /**
-   * Enable GraphiQL UI. Defaults to true.
+   * Enable GraphiQL UI. When omitted, it follows the runtime environment: off
+   * when `NODE_ENV` is `production` (read from `IRuntimeServices.env` at
+   * registration), on anywhere else. Without a registered runtime it is on.
+   * An explicit value always wins.
    */
   graphiql?: boolean;
 
   /**
-   * Enable schema introspection. Defaults to true.
+   * Enable schema introspection. When omitted, it follows the runtime
+   * environment: off when `NODE_ENV` is `production` (read from
+   * `IRuntimeServices.env` at registration), on anywhere else. Without a
+   * registered runtime it is on. An explicit value always wins.
    */
   introspection?: boolean;
 

@@ -531,7 +531,7 @@ describe('createGraphqlHandler', () => {
     expect(captureStatus()).toBe(200);
   });
 
-  it('logs errors when logger is provided', async () => {
+  it('answers an unparseable body with 400', async () => {
     const runtime = createFakeRuntime();
     const schema = createFakeSchema();
     const service = new GraphqlService(runtime, schema, {
@@ -543,19 +543,12 @@ describe('createGraphqlHandler', () => {
       maskInternalErrors: true,
     });
 
-    const logEntries: string[] = [];
-    const logger = {
-      info: (msg: string) => logEntries.push(`INFO: ${msg}`),
-      error: (msg: string) => logEntries.push(`ERROR: ${msg}`),
-    };
-
     const { post } = createGraphqlHandler(service, '/graphql', {
       graphiql: true,
       maxBatchSize: 0,
       apqResolver: null,
-      logger,
     });
-    const { mock } = createMockResponse();
+    const { mock, captureStatus } = createMockResponse();
 
     const mockCtx = {
       request: {
@@ -572,10 +565,10 @@ describe('createGraphqlHandler', () => {
     } as unknown as IRequestContext;
 
     await post(mockCtx);
-    expect(logEntries.some((e) => e.includes('ERROR'))).toBe(true);
+    expect(captureStatus()).toBe(400);
   });
 
-  it('logs parse error in POST when logger is provided', async () => {
+  it('answers a POST body without a query string with 400', async () => {
     const runtime = createFakeRuntime();
     const schema = createFakeSchema();
     const service = new GraphqlService(runtime, schema, {
@@ -587,19 +580,12 @@ describe('createGraphqlHandler', () => {
       maskInternalErrors: true,
     });
 
-    const logEntries: string[] = [];
-    const logger = {
-      info: (msg: string) => logEntries.push(`INFO: ${msg}`),
-      error: (msg: string) => logEntries.push(`ERROR: ${msg}`),
-    };
-
     const { post } = createGraphqlHandler(service, '/graphql', {
       graphiql: true,
       maxBatchSize: 0,
       apqResolver: null,
-      logger,
     });
-    const { mock } = createMockResponse();
+    const { mock, captureStatus } = createMockResponse();
 
     const mockCtx = {
       request: {
@@ -616,7 +602,7 @@ describe('createGraphqlHandler', () => {
     } as unknown as IRequestContext;
 
     await post(mockCtx);
-    expect(logEntries.some((e) => e.includes('ERROR'))).toBe(true);
+    expect(captureStatus()).toBe(400);
   });
 
   it('handles parse error in GET request', async () => {

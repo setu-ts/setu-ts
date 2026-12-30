@@ -28,7 +28,6 @@ import { graphiqlPageParts, nonceAttribute } from '../ui/graphiql.ts';
 /** Handler options shared by both verbs. */
 interface HandlerOptions {
   graphiql: boolean;
-  logger?: { info(message: string): void; error(message: string, error?: unknown): void };
   maxBatchSize: number;
   apqResolver: ApqResolver | null;
 }
@@ -116,7 +115,7 @@ async function handleGraphqlPost(
   graphqlService: GraphqlService,
   options: HandlerOptions,
 ): Promise<HandlerResult> {
-  const { logger, maxBatchSize, apqResolver } = options;
+  const { maxBatchSize, apqResolver } = options;
 
   // Negotiated once, up front: every response this handler can produce answers
   // in the media type the client asked for, transport failures included.
@@ -146,10 +145,10 @@ async function handleGraphqlPost(
     // reject with a framework refusal carrying its own status — the
     // `maxBodyBytes` cap rejects with a 413-hinted error — and answering the
     // fixed `400 INVALID_JSON` below told the client its JSON was bad when the
-    // body had never been parsed at all.
+    // body had never been parsed at all. A request the client got wrong is
+    // answered, not logged; a server failure is what reaches the log.
     const refusal = bodyRefusalOf(e);
     if (refusal !== null) {
-      logger?.error('Request body refused before parsing', e);
       return sendGraphqlError(
         response,
         refusal.status,
@@ -160,7 +159,6 @@ async function handleGraphqlPost(
         mediaType,
       );
     }
-    logger?.error('Failed to parse JSON body', e);
     return sendGraphqlError(
       response,
       400,
@@ -232,7 +230,14 @@ async function handleGraphqlPost(
       body.map(async (item: unknown) => {
         if (typeof item !== 'object' || item === null || Array.isArray(item)) {
           return {
-            result: { errors: [{ message: 'Batch item must be a JSON object' }] },
+            result: {
+              errors: [
+                {
+                  message: 'Batch item must be a JSON object',
+                  extensions: { code: 'BAD_REQUEST' },
+                },
+              ],
+            },
           };
         }
         const obj = item as Record<string, unknown>;
@@ -265,7 +270,13 @@ async function handleGraphqlPost(
         }
 
         if (typeof query !== 'string') {
-          return { result: { errors: [{ message: 'Query parameter is required' }] } };
+          return {
+            result: {
+              errors: [
+                { message: 'Query parameter is required', extensions: { code: 'BAD_REQUEST' } },
+              ],
+            },
+          };
         }
         return await graphqlService.execute({ query, ...members }, ctx, 'POST');
       }),
@@ -298,7 +309,6 @@ async function handleGraphqlPost(
     members = parseRequestMembers(obj);
   } catch (error) {
     const { message, code } = error as ParseError;
-    logger?.error(message);
     return sendGraphqlError(response, 400, { message, extensions: { code } }, mediaType);
   }
 
@@ -329,7 +339,6 @@ async function handleGraphqlPost(
   // Now parse request params with the resolved query
   // Validate that query is present (required by GraphQL spec)
   if (typeof query !== 'string') {
-    logger?.error('Query parameter is required');
     return sendGraphqlError(
       response,
       400,
@@ -356,7 +365,7 @@ async function handleGraphqlGet(
   graphiqlParts: readonly string[] | undefined,
   options: HandlerOptions,
 ): Promise<HandlerResult> {
-  const { logger, apqResolver } = options;
+  const { apqResolver } = options;
 
   const mediaType = negotiateGraphqlMediaType(ctx.request.headers.get('accept'));
   const queryParam = ctx.query.query;
@@ -394,7 +403,6 @@ async function handleGraphqlGet(
     params = parseGetQuery(ctx.query as Record<string, string | string[]>);
   } catch (e) {
     const err = e as ParseError;
-    logger?.error('Failed to parse GraphQL request', err);
     return sendGraphqlError(
       response,
       400,

@@ -22,6 +22,9 @@ import type {
 import type { ApqResolveResult, IApqResolver } from '../../apq/apq-resolver.ts';
 import { bodyRefusalOf } from '../../http/body-refusal.ts';
 import { isJsonContentType } from '../../http/json-content-type.ts';
+import type { ParseError } from '../../http/request-parser.ts';
+import { parseGetQuery, parseRequestMembers } from '../../http/request-parser.ts';
+import type { ActiveSource, ActiveSources } from '../active-sources.ts';
 import { encodeSseComment, encodeSseComplete, encodeSseEvent } from './sse-frame.ts';
 
 /**
@@ -31,6 +34,8 @@ import { encodeSseComment, encodeSseComplete, encodeSseEvent } from './sse-frame
  * @param runtime - Runtime services, for the keep-alive timer
  * @param heartbeatMs - Milliseconds between keep-alive comments (0 disables)
  * @param apqResolver - APQ resolver for persisted queries; `null` when APQ is off
+ * @param activeSources - The registry shutdown uses to end live streams; absent
+ *   when subscriptions are configured without one
  * @returns POST and GET route handlers
  */
 export function createSseHandler(
@@ -38,6 +43,7 @@ export function createSseHandler(
   runtime: IRuntimeServices,
   heartbeatMs: number = 0,
   apqResolver: IApqResolver | null = null,
+  activeSources?: ActiveSources,
 ): { post: RouteHandler; get: RouteHandler } {
   return {
     post: async (ctx: IRequestContext): Promise<HandlerResult> => {
@@ -48,6 +54,7 @@ export function createSseHandler(
         runtime,
         heartbeatMs,
         apqResolver,
+        activeSources,
       );
     },
     get: async (ctx: IRequestContext): Promise<HandlerResult> => {
@@ -58,6 +65,7 @@ export function createSseHandler(
         runtime,
         heartbeatMs,
         apqResolver,
+        activeSources,
       );
     },
   };
@@ -70,6 +78,7 @@ async function handleSseRequest(
   runtime: IRuntimeServices,
   heartbeatMs: number,
   apqResolver: IApqResolver | null,
+  activeSources?: ActiveSources,
 ): Promise<HandlerResult> {
   // Refuse a non-JSON body BEFORE reading it, with the HTTP route's own rule
   // and 415. A `text/plain` or form POST is a CORS simple request: answering it
@@ -142,23 +151,24 @@ async function handleSseRequest(
 
   const obj = body as Record<string, unknown>;
 
+  // Request members are parsed by the same parser the HTTP route uses, so a
+  // `variables`, `extensions` or `operationName` of the wrong type is refused
+  // with the same message and code — as a buffered 400, before any stream.
+  let members: Omit<GraphqlRequestParams, 'query'>;
+  try {
+    members = parseRequestMembers(obj);
+  } catch (error) {
+    const { message, code } = error as ParseError;
+    return sendBufferedError(response, 400, {
+      errors: [{ message, extensions: { code } }],
+    });
+  }
+
   // Build params — APQ may supply query
   const params: GraphqlRequestParams = {
     query: typeof obj.query === 'string' ? obj.query : '',
+    ...members,
   };
-  if (typeof obj.operationName === 'string') {
-    params.operationName = obj.operationName;
-  }
-  if (
-    typeof obj.variables === 'object' &&
-    obj.variables !== null &&
-    !Array.isArray(obj.variables)
-  ) {
-    params.variables = obj.variables as Record<string, unknown>;
-  }
-  if (typeof obj.extensions === 'object' && obj.extensions !== null) {
-    params.extensions = obj.extensions as Record<string, unknown>;
-  }
 
   // If query is missing and no extensions.persistedQuery, that is a transport failure
   if (!params.query && !params.extensions) {
@@ -177,12 +187,10 @@ async function handleSseRequest(
   // Resolve APQ before subscribe — C6: resolve unconditionally so the
   // query+hash verify+persist path also works (cache gets warmed via SSE POST).
   if (apqResolver !== null) {
-    const apqParams: { query?: string; extensions?: Record<string, unknown> } = {};
-    if (typeof params.query === 'string') apqParams.query = params.query;
-    if (typeof params.extensions === 'object' && params.extensions !== null) {
-      apqParams.extensions = params.extensions;
-    }
-    const apqResult: ApqResolveResult = await apqResolver.resolve(apqParams);
+    const apqResult: ApqResolveResult = await apqResolver.resolve({
+      query: params.query,
+      ...(params.extensions !== undefined ? { extensions: params.extensions } : {}),
+    });
     if (!apqResult.ok) {
       // A persisted-query miss is a GraphQL REQUEST error, not a transport
       // failure, so it belongs inside the accepted event stream — a `400` here
@@ -196,7 +204,15 @@ async function handleSseRequest(
     params.query = apqResult.query;
   }
 
-  return streamSseResult(ctx, response, graphqlService, runtime, heartbeatMs, params);
+  return streamSseResult(
+    ctx,
+    response,
+    graphqlService,
+    runtime,
+    heartbeatMs,
+    params,
+    activeSources,
+  );
 }
 
 async function handleSseGet(
@@ -206,6 +222,7 @@ async function handleSseGet(
   runtime: IRuntimeServices,
   heartbeatMs: number,
   apqResolver: IApqResolver | null,
+  activeSources?: ActiveSources,
 ): Promise<HandlerResult> {
   const query = ctx.query.query;
   if (typeof query !== 'string' || query.length === 0) {
@@ -222,39 +239,26 @@ async function handleSseGet(
     );
   }
 
-  const params: GraphqlRequestParams = { query };
-  if (typeof ctx.query.operationName === 'string') {
-    params.operationName = ctx.query.operationName;
-  }
-  if (typeof ctx.query.variables === 'string') {
-    try {
-      const parsed = JSON.parse(ctx.query.variables);
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        params.variables = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // Ignore malformed variables
-    }
-  }
-  if (typeof ctx.query.extensions === 'string') {
-    try {
-      const parsed = JSON.parse(ctx.query.extensions);
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        params.extensions = parsed as Record<string, unknown>;
-      }
-    } catch {
-      // Ignore malformed extensions
-    }
+  // Members come from the same parser the HTTP GET route uses: a `variables`,
+  // `extensions` or `operationName` of the wrong type is refused with the same
+  // message and code instead of being ignored, and an EMPTY `variables=` or
+  // `extensions=` counts as absent.
+  let params: GraphqlRequestParams;
+  try {
+    params = parseGetQuery(ctx.query as Record<string, string | string[]>);
+  } catch (error) {
+    const { message, code } = error as ParseError;
+    return sendBufferedError(response, 400, {
+      errors: [{ message, extensions: { code } }],
+    });
   }
 
   // Resolve APQ if query is a hash-only request
   if (apqResolver !== null) {
-    const apqParams: { query?: string; extensions?: Record<string, unknown> } = {};
-    if (typeof params.query === 'string') apqParams.query = params.query;
-    if (typeof params.extensions === 'object' && params.extensions !== null) {
-      apqParams.extensions = params.extensions;
-    }
-    const apqResult: ApqResolveResult = await apqResolver.resolve(apqParams);
+    const apqResult: ApqResolveResult = await apqResolver.resolve({
+      query: params.query,
+      ...(params.extensions !== undefined ? { extensions: params.extensions } : {}),
+    });
     if (!apqResult.ok) {
       // Delivered in-stream for the same reason as the POST path above.
       return streamSseError(response, {
@@ -264,7 +268,15 @@ async function handleSseGet(
     params.query = apqResult.query;
   }
 
-  return streamSseResult(ctx, response, graphqlService, runtime, heartbeatMs, params);
+  return streamSseResult(
+    ctx,
+    response,
+    graphqlService,
+    runtime,
+    heartbeatMs,
+    params,
+    activeSources,
+  );
 }
 
 /**
@@ -321,6 +333,7 @@ async function streamSseResult(
   runtime: IRuntimeServices,
   heartbeatMs: number,
   params: GraphqlRequestParams,
+  activeSources?: ActiveSources,
 ): Promise<HandlerResult> {
   // Build operation context (SSE path supplies requestContext)
   const context: GraphqlOperationContext = {
@@ -344,7 +357,7 @@ async function streamSseResult(
   response.header('Cache-Control', 'no-cache');
   response.header('Connection', 'keep-alive');
 
-  const controller = new StreamController();
+  const controller = new StreamController({ signal: ctx.signal });
 
   // Handle outcome
   if (outcome.kind === 'error') {
@@ -361,7 +374,7 @@ async function streamSseResult(
     // Stream: pump async iterable
     // Fire-and-forget — the pump cleans up on abort, on cancel, and on
     // normal completion.
-    void pumpStream(controller, outcome.stream, runtime, heartbeatMs, ctx.signal);
+    void pumpStream(controller, outcome.stream, runtime, heartbeatMs, ctx.signal, activeSources);
   }
 
   return response.stream(controller.readable);
@@ -369,18 +382,28 @@ async function streamSseResult(
 
 /**
  * Pump an async iterable into a stream controller with optional heartbeat.
+ *
+ * The pump takes the next event from the source only when the reader has room
+ * (`controller.ready()`), so a reader that falls behind holds the source back
+ * instead of building an unbounded queue — while `enqueue` itself never drops
+ * a `next`, error, or `complete` frame.
  */
 async function pumpStream(
   controller: StreamController,
   stream: AsyncIterable<unknown>,
   runtime: IRuntimeServices,
   heartbeatMs: number,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  activeSources?: ActiveSources,
 ): Promise<void> {
   const heartbeatTimer =
     heartbeatMs > 0
       ? runtime.setInterval(() => {
           if (signal?.aborted || controller.closed) {
+            return;
+          }
+          // A comment is skipped while the reader has no room for it.
+          if (!controller.hasRoom) {
             return;
           }
           controller.enqueue(encodeSseComment());
@@ -392,36 +415,67 @@ async function pumpStream(
   // Both matter because this pump is started fire-and-forget: a rejection from
   // `return()` — a DB cursor whose close fails, a generator with a throwing
   // `finally` — has nowhere to go and would surface as an unhandled rejection.
-  // And the abort path reaches this twice (the listener, then the `finally`
-  // after the loop breaks on `signal.aborted`), which would double-release an
-  // iterator whose `return()` is not idempotent.
+  // The abort path reaches this twice (the listener, then the `finally` after
+  // the loop breaks on `signal.aborted`), and shutdown reaches it through the
+  // registry: `releasing` memoizes the in-flight promise so every caller
+  // awaits the SAME close instead of starting a second `return()`.
   let iteratorReturn: (() => Promise<unknown>) | undefined;
-  let released = false;
-  const releaseIterator = async (): Promise<void> => {
-    if (released || iteratorReturn === undefined) {
-      return;
+  let releasing: Promise<void> | undefined;
+  const releaseIterator = (): Promise<void> => {
+    if (releasing !== undefined) {
+      return releasing;
     }
-    released = true;
-    try {
-      await iteratorReturn();
-    } catch {
-      // The stream is already finished for the client; a failed release is the
-      // producer's problem and must not become an unhandled rejection.
-    }
+    // Not remembered: a stream that ended before its iterator exists still
+    // needs the release at the end of the pump.
+    const close = iteratorReturn;
+    if (close === undefined) return Promise.resolve();
+    releasing = (async () => {
+      try {
+        await close();
+      } catch {
+        // The stream is already finished for the client; a failed release is
+        // the producer's problem and must not become an unhandled rejection.
+      }
+      // Here too: a source whose pending pull never settles keeps the pump open.
+      activeSources?.remove(source);
+    })();
+    return releasing;
   };
 
   // Proactive abort listener so an idle subscription source is cancelled
-  // promptly on disconnect (not only when the next value arrives).
+  // promptly on disconnect (not only when the next value arrives). The same
+  // callback is what a cancelled stream runs, which covers a source that is
+  // idle — the abort signal alone never reaches that case.
   const abortListener = () => {
+    // The promise cannot reject: `releaseIterator` catches its own failure.
     void releaseIterator();
   };
   signal?.addEventListener('abort', abortListener, { once: true });
+  controller.registerOnCancel(abortListener);
+
+  const source: ActiveSource = {
+    // Shutdown ends the stream with its `complete` frame; the pump's own
+    // finalizers below no-op once the controller is closed.
+    end: () => {
+      controller.enqueue(encodeSseComplete());
+      controller.close();
+    },
+    release: () => releaseIterator(),
+  };
+  activeSources?.add(source);
 
   try {
     const iterator = stream[Symbol.asyncIterator]();
     iteratorReturn =
       typeof iterator.return === 'function' ? iterator.return.bind(iterator) : undefined;
     while (true) {
+      if (signal?.aborted || controller.closed) {
+        break;
+      }
+      // Room first: the next event is taken from the source only when the
+      // reader can take it. The wait settles too on close, cancel, or abort,
+      // and the check above then ends the loop.
+      await controller.ready();
       if (signal?.aborted || controller.closed) {
         break;
       }
@@ -455,36 +509,96 @@ async function pumpStream(
       runtime.clearInterval(heartbeatTimer);
     }
     signal?.removeEventListener('abort', abortListener);
+    // Tracked until the release has settled, so a shutdown that starts
+    // meanwhile still waits for it.
     await releaseIterator();
+    activeSources?.remove(source);
   }
 }
 
 /**
- * Simple stream controller wrapping a ReadableStream.
+ * A stream controller wrapping a ReadableStream, with room-aware signalling
+ * for the pump: `ready()` resolves when the reader has taken enough for the
+ * next event, and the `cancel` hook reaches the pump's source release.
  */
 class StreamController {
   #controller!: ReadableStreamDefaultController<Uint8Array>;
   #closed = false;
+  #onCancel: (() => void) | undefined;
+  #awaken: (() => void) | undefined;
+  #ready: Promise<void>;
   readonly readable: ReadableStream<Uint8Array>;
 
-  constructor() {
+  constructor(options: { signal?: AbortSignal } = {}) {
+    this.#ready = new Promise<void>((resolve) => {
+      this.#awaken = resolve;
+    });
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
         this.#controller = controller;
+      },
+      // The stream calls `pull` whenever it has room for another chunk. Each
+      // call releases a pump waiting on `ready()`; the first call, at
+      // construction, releases nobody and is harmlessly absorbed.
+      pull: () => {
+        this.#settle();
       },
       // A consumer that goes away cancels the stream. Without this hook the
       // pump keeps producing into a dead controller, and every `enqueue`
       // throws `TypeError: Invalid state` out of a fire-and-forget promise.
       cancel: () => {
         this.#closed = true;
+        this.#settle();
+        this.#onCancel?.();
       },
     });
     this.readable = stream;
+    // The request ending releases a pump that is waiting for room; the pump
+    // re-checks the signal and exits.
+    options.signal?.addEventListener('abort', () => this.#settle(), { once: true });
+  }
+
+  /** Releases a waiting pump; the next `ready()` arms a fresh wait. */
+  #settle(): void {
+    const awaken = this.#awaken;
+    this.#awaken = undefined;
+    awaken?.();
+  }
+
+  /**
+   * Sets the callback the stream's `cancel` hook runs — the pump's source
+   * release. Called by the pump before the readable leaves this module.
+   */
+  registerOnCancel(onCancel: () => void): void {
+    this.#onCancel = onCancel;
   }
 
   /** Whether the stream is finished — closed here, or cancelled downstream. */
   get closed(): boolean {
     return this.#closed;
+  }
+
+  /** Whether the reader has taken enough that another chunk has room. */
+  get hasRoom(): boolean {
+    // `null` once the stream has failed, `0` once it is closed.
+    return !this.#closed && (this.#controller.desiredSize ?? 0) > 0;
+  }
+
+  /**
+   * Resolves when the stream has room for the next event: at once when
+   * `desiredSize > 0`, otherwise on the next `pull`, on close or cancel, or
+   * when the request aborts.
+   */
+  ready(): Promise<void> {
+    if (this.hasRoom) {
+      return Promise.resolve();
+    }
+    if (this.#awaken === undefined) {
+      this.#ready = new Promise<void>((resolve) => {
+        this.#awaken = resolve;
+      });
+    }
+    return this.#ready;
   }
 
   enqueue(chunk: Uint8Array): void {
@@ -496,8 +610,9 @@ class StreamController {
     // queuing strategy) has `desiredSize === 1`, so the FIRST enqueue drops it
     // to 0 and the `complete` frame that must follow a `next` is skipped. The
     // graphql-sse protocol REQUIRES that terminator, and native `EventSource`
-    // never fires its listener without it. The stream's own backpressure is
-    // applied via the underlying source, not by dropping protocol frames here.
+    // never fires its listener without it. Backpressure is applied by the
+    // pump waiting on `ready()` before each pull, never by dropping protocol
+    // frames here.
     this.#controller.enqueue(chunk);
   }
 
@@ -506,6 +621,8 @@ class StreamController {
       return;
     }
     this.#closed = true;
+    // Release a pump waiting for room, so it can observe the close and end.
+    this.#settle();
     this.#controller.close();
   }
 }

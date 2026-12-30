@@ -22,6 +22,8 @@ export const GQL_COMPLETE = 'complete';
 
 /** Close codes. */
 export const CLOSE_NORMAL = 1000;
+/** Going away — what the heartbeat's idle close reports. */
+export const CLOSE_IDLE_TIMEOUT = 1001;
 export const CLOSE_INVALID_MESSAGE = 4400;
 export const CLOSE_SUBSCRIBE_BEFORE_ACK = 4401;
 export const CLOSE_FORBIDDEN = 4403;

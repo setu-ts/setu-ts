@@ -87,7 +87,7 @@ const READMES: Readonly<Record<string, number>> = {
   // production" and a broken one would be worse than none.
   'packages/diagnostics-plugin/README.md': 3,
   'packages/grpc-plugin/README.md': 4,
-  'packages/graphql-plugin/README.md': 6,
+  'packages/graphql-plugin/README.md': 7,
   // M70n: every README the documentation workstream touched, folded into this
   // gate rather than a second one (plan §3.16). Counts are pinned so a fence
   // added later cannot slip past unclassified.
@@ -151,7 +151,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/validation-plugin/README.md': 5,
   'packages/sse-plugin/README.md': 6,
   'packages/websocket-plugin/README.md': 11,
-  'packages/realtime-backplane-plugin/README.md': 3,
+  'packages/realtime-backplane-plugin/README.md': 4,
   // Resilience policies for per-request arguments: +1 for the policy()/execute
   // example in Usage.
   'packages/resilience-plugin/README.md': 3,
@@ -212,7 +212,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M143n: the CLI README is trimmed to install, commands and `runCli`; its other
   // examples move to the CLI guide pages.
   'packages/cli/README.md': 1,
-  'packages/cloudflare-plugin/README.md': 11,
+  'packages/cloudflare-plugin/README.md': 14,
   'packages/cqrs-plugin/README.md': 2,
   // M148: +1 for the data-change-hooks subscription example.
   // M149: +1 for the createDatabaseNotificationStore example (the SQL table

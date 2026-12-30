@@ -73,23 +73,28 @@ describe('codedError', () => {
 });
 
 describe('toParseError', () => {
-  it('passes through a graphql error message and locations', () => {
+  it('passes through a graphql error message and locations, with the parse code', () => {
     const err = toParseError({
       message: 'Syntax Error: unexpected `}`',
       locations: [{ line: 1, column: 2 }],
     });
     expect(err.message).toBe('Syntax Error: unexpected `}`');
     expect(err.locations).toEqual([{ line: 1, column: 2 }]);
+    expect(err.extensions).toEqual({ code: 'GRAPHQL_PARSE_FAILED' });
     expect(err.toJSON()).toEqual({
       message: 'Syntax Error: unexpected `}`',
       locations: [{ line: 1, column: 2 }],
+      extensions: { code: 'GRAPHQL_PARSE_FAILED' },
     });
   });
 
   it('substitutes a default message when none is present', () => {
     const err = toParseError({ message: '' });
     expect(err.message).toBe('Parse error');
-    expect(err.toJSON()).toEqual({ message: 'Parse error' });
+    expect(err.toJSON()).toEqual({
+      message: 'Parse error',
+      extensions: { code: 'GRAPHQL_PARSE_FAILED' },
+    });
   });
 
   it('substitutes a default message for a non-error throw', () => {

@@ -79,6 +79,7 @@ describe('createReportErrorLogger', () => {
         },
         has: (token: string) => token === CAPABILITIES.RUNTIME,
         get: () => ({
+          env: {},
           reportError: (record: Readonly<Record<string, unknown>>) => records.push(record),
         }),
       },
@@ -158,6 +159,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: (token: string) => {
             registeredToken = token;
           },
@@ -190,6 +192,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -221,6 +224,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -249,6 +253,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -281,6 +286,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -316,6 +322,7 @@ describe('GraphqlPlugin', () => {
         },
         router: { post: () => {}, get: () => {} },
         services: {
+          has: () => false,
           register: (_token: string, service: unknown) => {
             registeredService = service;
           },
@@ -359,6 +366,7 @@ describe('GraphqlPlugin', () => {
           get: (p: string) => routes.push(['get', p]),
         },
         services: {
+          has: () => false,
           register: (token: string, service: unknown) => registered.push([token, service]),
         },
         health: {
@@ -394,6 +402,7 @@ describe('GraphqlPlugin', () => {
             get: () => {},
           },
           services: {
+            has: () => false,
             register: () => {},
           },
           health: {
@@ -427,6 +436,7 @@ describe('GraphqlPlugin', () => {
             get: () => {},
           },
           services: {
+            has: () => false,
             register: () => {},
           },
           health: {
@@ -469,6 +479,7 @@ describe('GraphqlPlugin', () => {
           },
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -530,6 +541,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -565,6 +577,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -600,6 +613,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -630,6 +644,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -668,6 +683,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {
@@ -710,6 +726,7 @@ describe('GraphqlPlugin', () => {
             get: () => {},
           },
           services: {
+            has: () => false,
             register: () => {},
           },
           health: {
@@ -782,6 +799,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: (_token: string, service: unknown) => {
             registeredService = service;
           },
@@ -885,6 +903,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: (_token: string, service: unknown) => {
             registeredService = service;
           },
@@ -932,6 +951,7 @@ describe('GraphqlPlugin', () => {
           get: () => {},
         },
         services: {
+          has: () => false,
           register: () => {},
         },
         health: {

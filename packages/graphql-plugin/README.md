@@ -108,8 +108,8 @@ GraphqlPlugin({
 | `resolvers`          | `ResolverMap`                                     | -          | Resolver map (schema-first mode)                                                                                                                                                                                                                                                                                                                                                              |
 | `schema`             | `GraphqlSchemaLike`                               | -          | Pre-built schema (code-first mode)                                                                                                                                                                                                                                                                                                                                                            |
 | `path`               | `string`                                          | `/graphql` | Endpoint path                                                                                                                                                                                                                                                                                                                                                                                 |
-| `graphiql`           | `boolean`                                         | `true`     | Enable GraphiQL UI                                                                                                                                                                                                                                                                                                                                                                            |
-| `introspection`      | `boolean`                                         | `true`     | Enable schema introspection                                                                                                                                                                                                                                                                                                                                                                   |
+| `graphiql`           | `boolean`                                         | see text   | Enable GraphiQL UI. Off when the runtime's `NODE_ENV` is `production`, on otherwise                                                                                                                                                                                                                                                                                                           |
+| `introspection`      | `boolean`                                         | see text   | Enable schema introspection. Off when the runtime's `NODE_ENV` is `production`, on otherwise                                                                                                                                                                                                                                                                                                  |
 | `maxDepth`           | `number`                                          | `10`       | Maximum query **depth** — nesting only, counted through fragment spreads; only fields add a level (0 to disable); a value that is not a non-negative integer is refused at registration                                                                                                                                                                                                       |
 | `maxNodes`           | `number`                                          | `0`        | Maximum fields a document's **largest operation** may resolve, aliases counted separately and fragment spreads expanded at each site. `0` (the default) is unbounded                                                                                                                                                                                                                          |
 | `maxTokens`          | `number`                                          | `15000`    | Maximum lexical tokens in a document, checked by the parser before validation; over the limit is answered like a parse error (status 400 under `application/graphql-response+json`, 200 with `errors` under `application/json`, an error message over WebSocket and SSE); a value that is not a non-negative integer is refused at registration. `0` disables it. Needs graphql 16.6 or newer |
@@ -122,7 +122,9 @@ GraphqlPlugin({
 | `rootValue`          | `unknown`                                         | -          | Root value for resolvers                                                                                                                                                                                                                                                                                                                                                                      |
 | `graphqlModule`      | `GraphqlModuleLike`                               | -          | Injected graphql module; its `parse` must honour `maxTokens` or `maxLexicalTokens` (graphql 16.6+ reads one of them; the plugin passes both)                                                                                                                                                                                                                                                  |
 
-A request's `operationName`, `variables` or `extensions` set to `null` counts as left out.
+A request's `operationName`, `variables` or `extensions` set to `null` counts as left out, and so
+does an empty `variables=` or `extensions=` in a `GET` query. A value of the wrong type is refused
+the same way over HTTP, SSE and WebSocket.
 
 ## Platform Notes
 
@@ -147,8 +149,9 @@ compatibility_flags = ["nodejs_compat"]
 ## Subscriptions
 
 Subscriptions are **opt-in**. Without a `subscriptions` option no transport route is registered, and
-`POST`/`GET /graphql` continues to refuse a subscription operation with
-`400 SUBSCRIPTIONS_NOT_SUPPORTED_OVER_HTTP`.
+`POST`/`GET /graphql` refuses a subscription operation with the error code
+`SUBSCRIPTIONS_NOT_SUPPORTED_OVER_HTTP`: status `200` with `application/json`, and `400` when the
+client asks for `application/graphql-response+json`.
 
 ```typescript
 GraphqlPlugin({
@@ -198,6 +201,104 @@ const resolvers: ResolverMap = {
 };
 ```
 
+A `subscribe` generator that waits for something is released only once that wait ends, so return an
+iterator with its own `return()` when an event may never come, as in the next section.
+
+At `app.stop()` every SSE stream ends with its `complete` frame and every source is released before
+your databases close. The plugin waits at most one second for them, then logs how many are left.
+
+### Subscriptions on more than one server
+
+A subscriber sees only the events of its own server. To reach the subscribers of every server,
+publish the event through
+[`@setu-ts/messaging-plugin`](https://github.com/setu-ts/setu-ts/blob/main/packages/messaging-plugin/README.md)
+and let each server receive its own copy with `fanOut: true`:
+
+```typescript
+import { CAPABILITIES, type IMessageBroker } from '@setu-ts/common';
+import { type DefaultGraphqlContext, GraphqlPlugin } from '@setu-ts/graphql-plugin';
+import { createApplication } from '@setu-ts/kernel';
+import { MessagingPlugin, type MessagingPluginOptions } from '@setu-ts/messaging-plugin';
+import { RuntimePlugin } from '@setu-ts/runtime';
+
+type Order = { readonly id: string };
+
+/** The subscribers connected to this server. */
+const listeners = new Set<(order: Order) => void>();
+
+function orders(): AsyncIterable<Order> {
+  const waiting: Order[] = [];
+  let wake: ((result: IteratorResult<Order>) => void) | undefined;
+  const listener = (order: Order): void => {
+    if (wake !== undefined) wake({ value: order, done: false });
+    else if (waiting.length < 1_000) waiting.push(order); // a slow client misses the rest
+    wake = undefined;
+  };
+  listeners.add(listener);
+  const iterator: AsyncIterator<Order> = {
+    next: () => {
+      const order = waiting.shift();
+      if (order !== undefined) return Promise.resolve({ value: order, done: false });
+      return new Promise((resolve) => (wake = resolve));
+    },
+    return: () => {
+      listeners.delete(listener);
+      wake?.({ value: undefined, done: true });
+      return Promise.resolve({ value: undefined, done: true });
+    },
+  };
+  return { [Symbol.asyncIterator]: () => iterator };
+}
+
+export function createOrdersApp(messaging: MessagingPluginOptions) {
+  return createApplication({
+    plugins: [
+      RuntimePlugin(),
+      MessagingPlugin({
+        ...messaging,
+        subscriptions: [
+          {
+            topic: 'orders.placed',
+            options: { fanOut: true },
+            handler: (message) => {
+              for (const listener of listeners) listener(message as Order);
+            },
+          },
+        ],
+      }),
+      GraphqlPlugin({
+        typeDefs: `
+          type Order { id: ID! }
+          type Query { ready: Boolean! }
+          type Mutation { placeOrder(id: ID!): Order! }
+          type Subscription { orderPlaced: Order! }
+        `,
+        resolvers: {
+          Query: { ready: () => true },
+          Mutation: {
+            placeOrder: async (_source, args, context) => {
+              const { services } = context as DefaultGraphqlContext;
+              const order: Order = { id: String(args.id) };
+              await services
+                .get<IMessageBroker>(CAPABILITIES.MESSAGING)
+                .publish('orders.placed', order);
+              return order;
+            },
+          },
+          Subscription: { orderPlaced: { subscribe: () => orders(), resolve: (order) => order } },
+        },
+        subscriptions: {},
+      }),
+    ],
+  });
+}
+
+const app = createOrdersApp({ broker: 'redis-streams', url: 'redis://localhost:6379' });
+```
+
+The resolver only publishes: its own server receives a copy as well. The queue broker of Cloudflare
+Workers has no `fanOut`.
+
 ### `onConnect` and a route guard cannot both authenticate the socket
 
 <!-- version:history -->
@@ -235,13 +336,15 @@ The default context a resolver receives is `DefaultGraphqlContext`, and its shap
   `requestContext` is **absent**, because the runtime closes the upgrade request once the handshake
   response is returned — a synthesized one would be dead by the time a resolver runs. The upgrade
   request's headers and query live on `connection.headers` and `connection.query`; identity set by
-  your `onConnect` hook (`info.data.set('user', …)`) surfaces as `ctx.user`.
+  your `onConnect` hook (`info.data.set('user', …)`) surfaces as `ctx.user`, and so does the user a
+  guard signed in on the upgrade request, unless `onConnect` sets another.
 
 `requestContext` is typed optional for exactly this reason: the compiler enforces the caveat.
 
 The WebSocket route opts out of `websocket-plugin`'s shared heartbeat sweep, because that sweeper
 sends a raw text frame a `graphql-transport-ws` client must answer by closing `4400`. Liveness on
-this route is the protocol's own `ping`/`pong` via `subscriptions.websocket.heartbeatMs`.
+this route is the protocol's own `ping`/`pong` via `subscriptions.websocket.heartbeatMs`. A client
+that sends nothing for a whole interval after a `ping` is closed with `1001` and `Idle timeout`.
 
 The SSE transport follows the graphql-sse protocol for distinct-connections mode: a GraphQL request
 error is delivered inside the accepted event stream as a `next` event, not as a `400`, because a
@@ -301,8 +404,12 @@ when the plugin registers. `apq: false` switches APQ off; omitting `apq` leaves 
   request a substring test would accept. A mutation over `GET` is `405` on both `/graphql` and
   `/graphql/stream`, because a top-level navigation is a `GET` that carries `SameSite=Lax` cookies
 - APQ verifies a submitted hash against the submitted document before persisting it
-- Introspection is enabled by default (disable in production if needed)
-- GraphiQL is enabled by default (disable in production with `graphiql: false`)
+- GraphiQL and introspection are off when the runtime's `NODE_ENV` is `production`, and on anywhere
+  else. An explicit `graphiql` or `introspection` always wins
+- A request the client got wrong says why: a syntax error has the code `GRAPHQL_PARSE_FAILED`, a
+  validation error `GRAPHQL_VALIDATION_FAILED`, and a variable or argument the schema refuses
+  `BAD_USER_INPUT`, unless the error already has a code. With masking on, the text a custom scalar
+  threw is left out. A resolver's own error stays masked
 - Under a Content Security Policy with a nonce, the GraphiQL page writes the request's nonce on
   every `<script>`, `<style>` and stylesheet `<link>`. The nonce alone admits its scripts, with or
   without `'strict-dynamic'`. Do not add `https://unpkg.com` to `scriptSrc`: the policy covers every
@@ -326,7 +433,9 @@ when the plugin registers. `apq: false` switches APQ off; omitting `apq` leaves 
 
 The shared `Accept` parser ignores malformed quality values. The endpoint can send
 `application/graphql-response+json` when the header explicitly names it with positive quality.
-Otherwise it uses `application/json`.
+Otherwise it uses `application/json`, where a refused request answers `200` with its errors. With
+`application/graphql-response+json` a request that never ran answers `400`: a syntax or validation
+error, or a value the schema refuses.
 
 ## License
 

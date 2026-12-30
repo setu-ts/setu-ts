@@ -1563,12 +1563,12 @@ it('refuses a scalar onConnect failure without exposing the thrown value', async
   handlers.onClose!(conn, { code: 1000 } as CloseEvent);
 });
 
-it('excludes array variables from the subscription parameters', async () => {
-  let captured: GraphqlRequestParams | undefined;
+it('refuses array variables with an error frame for the id, and never subscribes', async () => {
+  let subscribed = 0;
   const { runtime } = createFakeRuntime();
   const handlers = createWsHandlers(
-    createMockService((params) => {
-      captured = params;
+    createMockService(() => {
+      subscribed++;
       return { kind: 'single', status: 200, result: {} };
     }),
     {},
@@ -1580,8 +1580,24 @@ it('excludes array variables from the subscription parameters', async () => {
     conn,
     encodeFrame({ type: GQL_SUBSCRIBE, id: 'array', payload: { query: '{ x }', variables: [] } }),
   );
-  expect(captured?.query).toBe('{ x }');
-  expect(captured?.variables).toBeUndefined();
+  // The refusal answers the id with the same message and code the HTTP route
+  // uses, the socket stays open, and the id is free again.
+  expect(conn.closed).toBeUndefined();
+  expect(subscribed).toBe(0);
+  expect(conn.sent.slice(1)).toEqual([
+    JSON.stringify({
+      type: GQL_ERROR,
+      id: 'array',
+      payload: [
+        { message: 'Variables must be a JSON object', extensions: { code: 'INVALID_VARIABLES' } },
+      ],
+    }),
+  ]);
+  await handlers.onMessage!(
+    conn,
+    encodeFrame({ type: GQL_SUBSCRIBE, id: 'array', payload: { query: '{ x }' } }),
+  );
+  expect(subscribed).toBe(1);
   handlers.onClose!(conn, { code: 1000 } as CloseEvent);
 });
 

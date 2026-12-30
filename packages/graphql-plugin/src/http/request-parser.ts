@@ -134,7 +134,9 @@ export function parseGetQuery(query: Record<string, string | string[]>): Graphql
     result.operationName = query.operationName;
   }
 
-  if (typeof query.variables === 'string') {
+  // An EMPTY `variables=` or `extensions=` counts as absent: a client that
+  // sends the parameter with no value meant to send none.
+  if (typeof query.variables === 'string' && query.variables.length > 0) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(query.variables);
@@ -153,7 +155,7 @@ export function parseGetQuery(query: Record<string, string | string[]>): Graphql
   }
 
   // C6: parse extensions from GET query string so APQ works over GET.
-  if (typeof query.extensions === 'string') {
+  if (typeof query.extensions === 'string' && query.extensions.length > 0) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(query.extensions);

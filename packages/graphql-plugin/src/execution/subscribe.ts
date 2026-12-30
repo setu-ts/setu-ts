@@ -109,13 +109,22 @@ export async function subscribeGraphql(
     if (prepared.operation === 'subscription') {
       const result = await runtime.subscribe(execArgs);
       // graphql 16 returns a single `{errors}` result — not an iterable — when
-      // the event stream cannot be created at all.
+      // the event stream cannot be created at all. When that result carries
+      // only errors without a `path` and no `data`, the schema refused the
+      // request (a variable it could not coerce): a request error, answered
+      // 400 like its HTTP counterpart.
       const maybeIterable = result as { [Symbol.asyncIterator]?: unknown };
       if (typeof maybeIterable[Symbol.asyncIterator] !== 'function') {
+        const single = fromFacade<GraphqlExecutionResult>(result);
+        const refused =
+          single.data === undefined &&
+          single.errors !== undefined &&
+          single.errors.length > 0 &&
+          single.errors.every((error) => error.path === undefined);
         return {
           kind: 'error',
-          status: 200,
-          result: fromFacade<GraphqlExecutionResult>(result),
+          status: refused ? 400 : 200,
+          result: single,
         };
       }
       return {
