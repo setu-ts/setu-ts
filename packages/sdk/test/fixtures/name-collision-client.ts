@@ -51,6 +51,7 @@ export function createApi(client: IHttpClient): Api {
       path: `clients/${encodePathArgument(_client, 'client')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
@@ -66,6 +67,7 @@ export function createApi(client: IHttpClient): Api {
       query: { 'filter': opts?.filter },
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
@@ -79,6 +81,7 @@ export function createApi(client: IHttpClient): Api {
       path: `encoded/${encodePathArgument(_encodeURIComponent, 'encodeURIComponent')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
@@ -92,6 +95,7 @@ export function createApi(client: IHttpClient): Api {
       path: `requests/${encodePathArgument(_request, 'request')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
@@ -104,6 +108,7 @@ export function createApi(client: IHttpClient): Api {
       path: 'items',
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 

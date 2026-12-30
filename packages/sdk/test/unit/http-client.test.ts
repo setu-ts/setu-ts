@@ -470,7 +470,7 @@ describe('HttpClient', () => {
     expect(limiterAcquired).toBe(true);
   });
 
-  it('passes signal to fetch', async () => {
+  it('passes the caller signal to fetch unchanged with timeoutMs 0', async () => {
     const controller = new AbortController();
     let receivedSignal: AbortSignal | null | undefined;
     const fetchImpl: (input: RequestInfo, init?: RequestInit) => Promise<Response> = (
@@ -485,10 +485,42 @@ describe('HttpClient', () => {
     const client = new HttpClient({
       baseUrl: 'https://api.example.com',
       timing: fakeTiming,
+      timeoutMs: 0,
       fetch: fetchImpl,
     });
     await client.request({ method: 'GET', path: 'x', signal: controller.signal });
     expect(receivedSignal).toBe(controller.signal);
+  });
+
+  it('mirrors a caller abort onto the signal fetch receives with the deadline on', async () => {
+    const controller = new AbortController();
+    let receivedSignal: AbortSignal | null | undefined;
+    let resolveFetch: ((response: Response) => void) | undefined;
+    const fetchImpl: (input: RequestInfo, init?: RequestInit) => Promise<Response> = (
+      _input,
+      init,
+    ) => {
+      receivedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+    };
+    const client = new HttpClient({
+      baseUrl: 'https://api.example.com',
+      timing: fakeTiming,
+      fetch: fetchImpl,
+    });
+    const pending = client.request({ method: 'GET', path: 'x', signal: controller.signal });
+    expect(receivedSignal).toBeDefined();
+    expect(receivedSignal).not.toBe(controller.signal);
+    controller.abort();
+    resolveFetch?.(
+      new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+    await pending;
+    // The caller's abort reached the deadline's signal with the caller's reason.
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(receivedSignal?.reason).toBe(controller.signal.reason);
   });
 
   it('breaker predicate classifies HttpClientError 5xx as failure', async () => {
@@ -767,5 +799,203 @@ describe('HttpClient', () => {
     // sent. Were the 404s left out, the two 503s would be 100 % of the window.
     await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow(HttpClientError);
     expect(calls).toBe(6);
+  });
+
+  describe('base URL resolution', () => {
+    it.each([
+      ['https://host.test/v1', 'items', 'https://host.test/v1/items'],
+      ['https://host.test/v1/', 'items', 'https://host.test/v1/items'],
+    ] as const)(
+      'sends items of baseUrl %s to the base path, not beside it',
+      async (base, path, sent) => {
+        const { client, calls } = buildClient({ baseUrl: base });
+        await client.request({ method: 'GET', path });
+        expect(calls[0].url).toBe(sent);
+      },
+    );
+
+    it('keeps a base without a path where it was', async () => {
+      const { client, calls } = buildClient({ baseUrl: 'https://host.test' });
+      await client.request({ method: 'GET', path: 'items' });
+      expect(calls[0].url).toBe('https://host.test/items');
+    });
+
+    it.each([
+      ['', 'https://host.test/v1?x=1', 'https://host.test/v1?x=1'],
+      ['?y=2', 'https://host.test/v1', 'https://host.test/v1?y=2'],
+    ] as const)(
+      'resolves a %j path to the base address exactly as written',
+      async (path, base, sent) => {
+        const { client, calls } = buildClient({ baseUrl: base });
+        await client.request({ method: 'GET', path });
+        expect(calls[0].url).toBe(sent);
+      },
+    );
+
+    it('still refuses paths that leave the base origin', async () => {
+      const { client, calls } = buildClient({ baseUrl: 'https://host.test/v1/' });
+      await expect(client.request({ method: 'GET', path: '//elsewhere.test/x' })).rejects.toThrow(
+        /must be relative/,
+      );
+      await expect(
+        client.request({ method: 'GET', path: 'https://elsewhere.test/x' }),
+      ).rejects.toThrow(/must be relative/);
+      expect(calls.length).toBe(0);
+    });
+  });
+
+  describe('query dates', () => {
+    it('sends a Date as an ISO-8601 instant', async () => {
+      const { client, calls } = buildClient();
+      await client.request({
+        method: 'GET',
+        path: 'items',
+        query: {
+          from: new Date('2024-06-01T12:34:56.789Z'),
+          tags: [new Date('2020-01-01T00:00:00.000Z'), 'plain'],
+        },
+      });
+      const url = new URL(calls[0].url);
+      expect(url.searchParams.get('from')).toBe('2024-06-01T12:34:56.789Z');
+      expect(url.searchParams.getAll('tags')).toEqual(['2020-01-01T00:00:00.000Z', 'plain']);
+    });
+
+    it('refuses an invalid Date before any request, as any other bad value', async () => {
+      const { client, calls } = buildClient();
+      await expect(
+        client.request({
+          method: 'GET',
+          path: 'items',
+          query: { from: new Date('not a date') },
+        }),
+      ).rejects.toThrow(
+        'ClientRequest.query entries must be strings, numbers, booleans, bigints or dates.',
+      );
+      expect(calls).toEqual([]);
+    });
+
+    it('keeps the text, number, boolean and bigint spellings unchanged', async () => {
+      const { client, calls } = buildClient();
+      await client.request({
+        method: 'GET',
+        path: 'items',
+        query: { a: 'x', b: 1, c: true, d: 12n },
+      });
+      const url = new URL(calls[0].url);
+      expect(url.searchParams.get('a')).toBe('x');
+      expect(url.searchParams.get('b')).toBe('1');
+      expect(url.searchParams.get('c')).toBe('true');
+      expect(url.searchParams.get('d')).toBe('12');
+    });
+  });
+
+  describe('a response interceptor that throws ends the call', () => {
+    const jsonOk = (): Response =>
+      new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+    it('makes no second request on GET, whatever the retry policy says', async () => {
+      let fetched = 0;
+      const client = new HttpClient({
+        baseUrl: 'https://api.example.com',
+        timing: fakeTiming,
+        retry: { limit: 3, delay: 0, backoff: 'fixed' },
+        fetch: () => {
+          fetched += 1;
+          return Promise.resolve(jsonOk());
+        },
+        responseInterceptors: [
+          () => {
+            throw new Error('interceptor refused');
+          },
+        ],
+      });
+      await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow(
+        'interceptor refused',
+      );
+      expect(fetched).toBe(1);
+    });
+
+    it.each([
+      ['a string', 'plain string refusal'],
+      ['a number', 42],
+      ['null', null],
+    ] as const)(
+      'propagates the thrown value (%s) without repeating a keyed POST',
+      async (_name, thrown) => {
+        let fetched = 0;
+        const client = new HttpClient({
+          baseUrl: 'https://api.example.com',
+          timing: fakeTiming,
+          retry: { limit: 3, delay: 0, backoff: 'fixed' },
+          fetch: () => {
+            fetched += 1;
+            return Promise.resolve(jsonOk());
+          },
+          responseInterceptors: [
+            () => {
+              throw thrown;
+            },
+          ],
+        });
+        const failure = await client
+          .request({ method: 'POST', path: 'x', idempotencyKey: 'k' })
+          .then(
+            () => undefined,
+            (e: unknown) => e,
+          );
+        expect(failure).toBe(thrown);
+        expect(fetched).toBe(1);
+      },
+    );
+
+    it('propagates an async interceptor rejection without repeating the call', async () => {
+      let fetched = 0;
+      const client = new HttpClient({
+        baseUrl: 'https://api.example.com',
+        timing: fakeTiming,
+        retry: { limit: 2, delay: 0, backoff: 'fixed' },
+        fetch: () => {
+          fetched += 1;
+          return Promise.resolve(jsonOk());
+        },
+        responseInterceptors: [() => Promise.reject(new Error('async refusal'))],
+      });
+      await expect(client.request({ method: 'GET', path: 'x' })).rejects.toThrow('async refusal');
+      expect(fetched).toBe(1);
+    });
+
+    it('keeps repeating an unreadable body for GET, but not for a keyed POST', async () => {
+      let fetched = 0;
+      const fetch = (): Promise<Response> => {
+        fetched += 1;
+        return Promise.resolve(
+          new Response('not-json{', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      };
+      const getClient = new HttpClient({
+        baseUrl: 'https://api.example.com',
+        timing: fakeTiming,
+        retry: { limit: 2, delay: 0, backoff: 'fixed' },
+        fetch,
+      });
+      await expect(getClient.request({ method: 'GET', path: 'x' })).rejects.toThrow(
+        'Failed to parse JSON',
+      );
+      expect(fetched).toBe(2);
+      fetched = 0;
+      const keyedClient = new HttpClient({
+        baseUrl: 'https://api.example.com',
+        timing: fakeTiming,
+        retry: { limit: 2, delay: 0, backoff: 'fixed' },
+        fetch,
+      });
+      await expect(
+        keyedClient.request({ method: 'POST', path: 'x', idempotencyKey: 'k' }),
+      ).rejects.toThrow('Failed to parse JSON');
+      expect(fetched).toBe(1);
+    });
   });
 });

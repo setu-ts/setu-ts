@@ -48,3 +48,119 @@ export function createDefaultClientTiming(): IClientTiming {
     },
   };
 }
+
+/**
+ * The system-clock reading, in epoch milliseconds.
+ *
+ * The one wall-clock reader in the client: the `Retry-After` HTTP-date wait is
+ * the difference between two instants a SERVER named on the wall clock, so the
+ * wait must be measured on the same clock — a monotonic reading has an
+ * arbitrary origin and cannot be compared with them. The value is only ever
+ * subtracted from another epoch reading, never from the monotonic
+ * `IClientTiming.now()`.
+ *
+ * @returns The current epoch time in milliseconds
+ * @since 0.15.0
+ */
+export function systemNow(): number {
+  return new Date().getTime();
+}
+
+/**
+ * One attempt's deadline for the HTTP client: an own `AbortController` whose
+ * signal goes to `fetch`, a platform-timer deadline over the attempt, and the
+ * caller's signal mirrored onto it.
+ *
+ * The timer runs on the platform `setTimeout`/`clearTimeout` directly — never
+ * {@linkcode IClientTiming.sleep}, which a caller's own timing may resolve at
+ * once and which would end the attempt early.
+ *
+ * @since 0.15.0
+ */
+export interface AttemptTimeout {
+  /** The signal to hand to `fetch` for every hop of the attempt. */
+  readonly signal: AbortSignal;
+
+  /**
+   * Rejects with a `DOMException` named `'TimeoutError'` when the deadline
+   * elapses before {@linkcode AttemptTimeout.arrived}; pending until then.
+   * The race against it is what rejects an attempt whose `fetch` ignores its
+   * signal.
+   */
+  readonly deadline: Promise<never>;
+
+  /** Stops the timer: the response headers arrived, and reading the body is not cut off. */
+  arrived(): void;
+
+  /**
+   * Clears the timer and the caller-signal listener. Called when the whole
+   * attempt has ended — body reading and response interceptors included, so a
+   * caller abort still ends body reading through {@linkcode AttemptTimeout.signal}.
+   * Safe to call more than once.
+   */
+  dispose(): void;
+}
+
+/**
+ * Opens one attempt's deadline.
+ *
+ * The caller's signal is mirrored onto the attempt signal with the caller's
+ * own abort reason, so a caller abort surfaces unchanged; the deadline's own
+ * expiry aborts the attempt signal with the `TimeoutError` reason. Neither
+ * path leaves a listener or a timer behind after {@linkcode AttemptTimeout.dispose}.
+ *
+ * @param timeoutMs - The deadline in milliseconds (greater than `0`)
+ * @param callerSignal - The caller's signal, if one was supplied
+ * @returns The attempt's deadline plumbing
+ * @since 0.15.0
+ */
+export function createAttemptTimeout(
+  timeoutMs: number,
+  callerSignal?: AbortSignal,
+): AttemptTimeout {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const reason = new DOMException(`No answer within ${timeoutMs} ms.`, 'TimeoutError');
+      // The attempt's own controller is aborted first: a fetch honoring its
+      // signal stops here. The race against `deadline` then rejects the
+      // attempt even when the fetch ignores the signal.
+      controller.abort(reason);
+      reject(reason);
+    }, timeoutMs);
+  });
+
+  // Mirrors the caller's signal, with a detach that removes exactly the
+  // listener this call added. An already-aborted caller aborts the attempt at
+  // once; the deadline timer keeps running, harmless after the mirror.
+  let detachCaller: (() => void) | undefined;
+  if (callerSignal !== undefined) {
+    const onCallerAbort = (): void => {
+      controller.abort(callerSignal.reason);
+    };
+    if (callerSignal.aborted) {
+      onCallerAbort();
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort);
+    }
+    detachCaller = (): void => {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    };
+  }
+
+  return {
+    signal: controller.signal,
+    deadline,
+    arrived(): void {
+      // Idempotent: `clearTimeout` ignores an undefined or settled handle.
+      clearTimeout(timer);
+      timer = undefined;
+    },
+    dispose(): void {
+      clearTimeout(timer);
+      timer = undefined;
+      detachCaller?.();
+    },
+  };
+}

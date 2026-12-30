@@ -25,11 +25,19 @@ export type { ClientIdempotencyOptions };
  *
  * @since 0.9.0
  */
-export type ClientRetryPolicy = Omit<RetryPolicy, 'retryOn'> & {
+export type ClientRetryPolicy = Omit<RetryPolicy, 'retryOn' | 'backoff'> & {
   /**
-   * Largest `Retry-After` delta the client will honor, up to the portable
-   * JavaScript timer maximum of 2,147,483,647 ms. A larger server hint surfaces
-   * the response error immediately instead of sleeping or retrying.
+   * Backoff applied to `delay`. Omitted means `'fixed'`: the delay repeats
+   * unchanged at every attempt, which is also how the client behaves at run
+   * time when the field is left out.
+   */
+  readonly backoff?: BackoffStrategy;
+
+  /**
+   * Largest `Retry-After` hint the client will honor — delta-seconds or an
+   * HTTP-date wait alike — up to the portable JavaScript timer maximum of
+   * 2,147,483,647 ms. A larger server hint surfaces the response error
+   * immediately instead of sleeping or retrying.
    */
   readonly maxRetryAfterMs?: number;
 };
@@ -111,6 +119,21 @@ export interface ClientRequest<TBody = unknown> {
 
   /** Abort signal that cancels fetches and queued waits. */
   readonly signal?: AbortSignal;
+
+  /**
+   * Deadline for ONE attempt of this request, in whole milliseconds from `0`
+   * to `2_147_483_647`; `0` disables it. It runs from the call of `fetch`
+   * until the response headers have arrived, redirects included, and never
+   * cuts off reading the body. Waiting for the rate limiter and the retry
+   * delay does not count. On expiry the attempt rejects with a
+   * `DOMException` named `'TimeoutError'` and is treated as a transport
+   * failure: retried like one, and a circuit-breaker failure. The caller's
+   * {@linkcode signal} keeps working the whole time, body reading included,
+   * and an abort by it is not retried.
+   *
+   * @since 0.15.0
+   */
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -127,6 +150,14 @@ export interface OperationRequestOptions {
 
   /** Abort signal that cancels fetches and queued waits, as in {@linkcode ClientRequest.signal}. */
   readonly signal?: AbortSignal;
+
+  /**
+   * Deadline for one attempt, as in {@linkcode ClientRequest.timeoutMs}. A
+   * value here wins over {@linkcode ClientOptions.timeoutMs}.
+   *
+   * @since 0.15.0
+   */
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -246,6 +277,16 @@ export interface ClientOptions {
 
   /** Timing abstraction. Defaults to `createDefaultClientTiming()`. */
   readonly timing?: IClientTiming;
+
+  /**
+   * Default deadline for one attempt, in whole milliseconds from `0` to
+   * `2_147_483_647`; `0` disables the deadline. Defaults to 30,000 ms. A
+   * request's own {@linkcode ClientRequest.timeoutMs} wins over it. See that
+   * field for what the deadline covers.
+   *
+   * @since 0.15.0
+   */
+  readonly timeoutMs?: number;
 
   /** Retry policy. Invalid/non-finite counts, delays, and derived backoffs throw at construction. */
   readonly retry?: ClientRetryPolicy;

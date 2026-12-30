@@ -2129,7 +2129,7 @@ export function generateOpenApiClient(
       }
     }
 
-    for (const field of ['idempotencyKey', 'signal']) {
+    for (const field of ['idempotencyKey', 'signal', 'timeoutMs']) {
       L(`${i3}...(request?.${field} === undefined ? {} : { ${field}: request.${field} }),`);
     }
     L(`${i2}});`);

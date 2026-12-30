@@ -101,6 +101,7 @@ describe('deprecated OpenAPI operations', () => {
             path: 'old',
             ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
             ...(request?.signal === undefined ? {} : { signal: request.signal }),
+            ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
           });
         }
 
@@ -111,6 +112,7 @@ describe('deprecated OpenAPI operations', () => {
             path: 'new',
             ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
             ...(request?.signal === undefined ? {} : { signal: request.signal }),
+            ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
           });
         }
 
@@ -244,7 +246,7 @@ describe('per-operation request options and generated local names', () => {
     expect(out.match(/request\?: OperationRequestOptions/g)).toHaveLength(10);
     expect(out).toContain('opts?: ListUsersArgs,\n    request?: OperationRequestOptions,');
     expect(out).toContain('id: string,\n    request?: OperationRequestOptions,');
-    for (const field of ['idempotencyKey', 'signal']) {
+    for (const field of ['idempotencyKey', 'signal', 'timeoutMs']) {
       expect(
         out.split(`...(request?.${field} === undefined ? {} : { ${field}: request.${field} }),`),
       ).toHaveLength(6);

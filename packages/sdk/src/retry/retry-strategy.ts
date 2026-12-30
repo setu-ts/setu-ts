@@ -12,6 +12,7 @@
  */
 
 import { checks } from '../http/client-checks.ts';
+import { systemNow } from '../http/timing.ts';
 import type { ClientRetryPolicy, IClientTiming } from '../http/contracts.ts';
 
 // The one retry-delay schedule, shared with the resilience plugin's retry
@@ -127,20 +128,53 @@ function isRetryableStatus(status: number): boolean {
 }
 
 /**
- * Parse `Retry-After` header value as delta-seconds (a non-negative integer).
- *
- * Returns the delta as milliseconds, or `null` for HTTP-date form, empty,
- * fractional, or otherwise malformed values. Per plan §3.4 only the
- * delta-seconds form is honored; the HTTP-date form is intentionally ignored.
+ * IMF fixdate — `Sun, 06 Nov 1994 08:49:37 GMT` — the one HTTP-date form the
+ * `Retry-After` date form is honored in. The match runs BEFORE `Date.parse`:
+ * the parser also accepts spellings outside the HTTP date rules (two-digit
+ * years, `UTC`, a missing weekday, a one-digit day), and honoring those would
+ * disagree with every sender that spells the header per RFC 9110.
  */
-function parseRetryAfterDelta(headers: Headers): number | null {
+const IMF_FIXDATE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$/;
+
+/**
+ * Read a string as an IMF-fixdate epoch value.
+ *
+ * @param value - A header value
+ * @returns The epoch milliseconds, or `null` when the spelling is not the one
+ * honored form or names no real instant
+ */
+function parseFixdate(value: string): number | null {
+  if (!IMF_FIXDATE.test(value)) return null;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : at;
+}
+
+/**
+ * Parse a `Retry-After` header value into the milliseconds to wait.
+ *
+ * Delta-seconds (one or more decimal digits, RFC 9110) counts as today. The
+ * HTTP-date form waits until that instant by the system clock — measured from
+ * the answer's own `Date` header when it is a readable fixdate (so a server
+ * clock skew does not shift the wait), from the local clock otherwise — and
+ * never waits backwards: the delta is at least `0`. Any other spelling is
+ * unreadable and yields `null`, like today.
+ *
+ * @param headers - The failing response's headers
+ * @returns The wait in milliseconds, or `null` for no or unreadable header
+ */
+function parseRetryAfterMs(headers: Headers): number | null {
   const value = headers.get('Retry-After');
   if (value === null) return null;
-  const deltaSeconds = value.trim();
+  const text = value.trim();
   // RFC delta-seconds is one or more decimal digits. `Number()` alone also
   // accepts JavaScript spellings such as `1e3`, `+3`, and `0x10`.
-  if (!/^[0-9]+$/.test(deltaSeconds)) return null;
-  return Number(deltaSeconds) * 1000;
+  if (/^[0-9]+$/.test(text)) return Number(text) * 1000;
+  const at = parseFixdate(text);
+  if (at === null) return null;
+  const dateHeader = headers.get('Date');
+  const from = (dateHeader !== null ? parseFixdate(dateHeader.trim()) : null) ?? systemNow();
+  return Math.max(0, at - from);
 }
 
 /**
@@ -148,11 +182,12 @@ function parseRetryAfterDelta(headers: Headers): number | null {
  *
  * Retries transport rejections and `HttpClientError` responses with retryable
  * status codes, and only for safe/idempotent methods. When a retryable
- * response carries a `Retry-After` delta-seconds header, that delay replaces
- * the computed backoff for that attempt. A refusal from a guarded outbound
- * request (`OutboundRequestRefusedError`, recognised by its name) is never
- * retried, whatever its reason and method: the guard refuses the same request
- * again.
+ * response carries a `Retry-After` header — delta-seconds, or the HTTP-date
+ * form — that wait replaces the computed backoff for that attempt. A refusal
+ * from a guarded outbound request (`OutboundRequestRefusedError`, recognised
+ * by its name) is never retried, whatever its reason and method: the guard
+ * refuses the same request again. A call that `callEnded` reports as over —
+ * a response interceptor that threw — is never retried either, on any method.
  *
  * @internal
  */
@@ -164,6 +199,7 @@ export async function runWithRetry<T>(
   signal?: AbortSignal,
   keyed = false,
   successfulResponseReceived?: () => boolean,
+  callEnded?: () => boolean,
 ): Promise<T> {
   let lastError: unknown;
   const safeMethod = SAFE_METHODS.has(method.toUpperCase());
@@ -193,6 +229,11 @@ export async function runWithRetry<T>(
       // Never retry aborted requests.
       if (signal?.aborted) throw error;
 
+      // A response interceptor that threw has ended the call on EVERY method:
+      // the caller's own code refused the answer, so no second request is
+      // made — whatever was thrown, a primitive included.
+      if (callEnded?.()) throw error;
+
       // A keyed, non-safe method whose response already arrived is never
       // repeated: the server executed (M109b §3.9).
       if (keyed && !safeMethod && (successfulResponseReceived?.() || isExecuted(error))) {
@@ -206,7 +247,7 @@ export async function runWithRetry<T>(
         // HTTP response error — classify on the real error type. A keyed
         // request also retries 109a's and tier C's `409` (M109b §3.9).
         isRetryable = isRetryableStatus(error.status) || (keyed && error.status === 409);
-        retryAfter = parseRetryAfterDelta(error.headers);
+        retryAfter = parseRetryAfterMs(error.headers);
       } else if (outboundRefusalReasonOf(error) !== undefined) {
         // A guarded outbound request the guard refused is permanent, whatever
         // its reason: the same request is refused again. Never repeated, on

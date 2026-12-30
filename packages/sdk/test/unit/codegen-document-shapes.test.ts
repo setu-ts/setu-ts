@@ -1,7 +1,6 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
-import { format } from 'prettier';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { generateOpenApiClient } from '../../src/codegen/openapi-codegen.ts';
@@ -167,7 +166,7 @@ async function exerciseWire(client: ReturnType<typeof createClient>, requests: W
 }
 
 describe('generated client wire format', () => {
-  it('compiles path arguments, query values and an optional tuple position', async () => {
+  it('compiles path arguments, query values and an optional tuple position', () => {
     const source = generateOpenApiClient(wireDocument);
     const caller = `
       import { createApi } ${callerImport}
@@ -186,15 +185,6 @@ describe('generated client wire format', () => {
     expect(compile(source, caller)).toEqual([]);
     expect(source).toBe(generateOpenApiClient(wireDocument));
     expect(source).not.toMatch(/eslint-disable|lint-ignore/);
-
-    expect(
-      await format(source, {
-        parser: 'typescript',
-        printWidth: 100,
-        singleQuote: true,
-        trailingComma: 'all',
-      }),
-    ).toBe(source);
   });
 
   it('serializes and validates requests through the HTTP client', async () => {

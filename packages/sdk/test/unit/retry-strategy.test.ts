@@ -422,17 +422,124 @@ describe('runWithRetry', () => {
     expect(sleepCalls[0].ms).toEqual(30000);
   });
 
-  it('ignores HTTP-date Retry-After (falls back to computed backoff)', async () => {
+  it('honors an HTTP-date Retry-After measured from the answer Date header', async () => {
+    // Server time, not the local clock: the Date header anchors the wait, so
+    // the delta is exact whatever the machine's clock reads.
+    const dateHeader = new Date(1_800_000_000_000).toUTCString();
+    const retryAfter = new Date(1_800_000_000_000 + 5_000).toUTCString();
     const { timing, sleepCalls } = createTiming();
     let attempts = 0;
     const fn = () => {
       attempts++;
       if (attempts < 2) {
-        return Promise.reject(httpError(429, { 'Retry-After': 'Wed, 21 Oct 2025 07:28:00 GMT' }));
+        return Promise.reject(httpError(429, { 'Retry-After': retryAfter, Date: dateHeader }));
       }
       return Promise.resolve('ok');
     };
+    await runWithRetry(
+      fn,
+      { limit: 2, delay: 10, backoff: 'fixed', maxRetryAfterMs: 5_000 },
+      'GET',
+      timing,
+    );
+    expect(sleepCalls[0].ms).toEqual(5000);
+  });
+
+  it('waits until an HTTP-date Retry-After by the system clock without a Date header', async () => {
+    const retryAfter = new Date(Date.now() + 2_000).toUTCString();
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      if (attempts < 2) return Promise.reject(httpError(429, { 'Retry-After': retryAfter }));
+      return Promise.resolve('ok');
+    };
+    await runWithRetry(
+      fn,
+      { limit: 2, delay: 10, backoff: 'fixed', maxRetryAfterMs: 5_000 },
+      'GET',
+      timing,
+    );
+    // The wait runs from the local clock, which only moves forward.
+    expect(sleepCalls[0].ms).toBeGreaterThan(1_000);
+    expect(sleepCalls[0].ms).toBeLessThanOrEqual(2_000);
+  });
+
+  it('clamps a past HTTP-date Retry-After to zero, with and without a Date header', async () => {
+    const past = new Date(0).toUTCString();
+    const future = new Date(Date.now() + 60_000).toUTCString();
+    for (const headers of [{ 'Retry-After': past }, { 'Retry-After': past, Date: future }]) {
+      const { timing, sleepCalls } = createTiming();
+      let attempts = 0;
+      const fn = () => {
+        attempts++;
+        if (attempts < 2) return Promise.reject(httpError(429, headers));
+        return Promise.resolve('ok');
+      };
+      await runWithRetry(
+        fn,
+        { limit: 2, delay: 10, backoff: 'fixed', maxRetryAfterMs: 5_000 },
+        'GET',
+        timing,
+      );
+      expect(attempts).toEqual(2);
+      expect(sleepCalls[0].ms).toEqual(0);
+    }
+  });
+
+  it('surfaces an HTTP-date Retry-After beyond the cap without sleeping', async () => {
+    const retryAfter = new Date(Date.now() + 60_000).toUTCString();
+    const { timing, sleepCalls } = createTiming();
+    const error = httpError(429, { 'Retry-After': retryAfter });
+    await expect(
+      runWithRetry(
+        () => Promise.reject(error),
+        { limit: 2, delay: 100, backoff: 'fixed', maxRetryAfterMs: 1_000 },
+        'GET',
+        timing,
+      ),
+    ).rejects.toBe(error);
+    expect(sleepCalls).toEqual([]);
+  });
+
+  it('falls back to the system clock when the Date header is not a readable date', async () => {
+    const retryAfter = new Date(Date.now() + 2_000).toUTCString();
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      if (attempts < 2) {
+        return Promise.reject(httpError(429, { 'Retry-After': retryAfter, Date: 'not a date' }));
+      }
+      return Promise.resolve('ok');
+    };
+    await runWithRetry(
+      fn,
+      { limit: 2, delay: 10, backoff: 'fixed', maxRetryAfterMs: 5_000 },
+      'GET',
+      timing,
+    );
+    expect(sleepCalls[0].ms).toBeGreaterThan(1_000);
+    expect(sleepCalls[0].ms).toBeLessThanOrEqual(2_000);
+  });
+
+  it.each([
+    ['a two-digit year', 'Sun, 06 Nov 94 08:49:37 GMT'],
+    ['a non-GMT zone', 'Sun, 06 Nov 1994 08:49:37 UTC'],
+    ['no weekday', '06 Nov 1994 08:49:37 GMT'],
+    ['a one-digit day', 'Sun, 6 Nov 1994 08:49:37 GMT'],
+    ['an impossible day', 'Sun, 32 Nov 1994 08:49:37 GMT'],
+    ['prose', 'tomorrow'],
+  ])('keeps treating an unreadable date form (%s) as no hint', async (_name, value) => {
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      if (attempts < 2) return Promise.reject(httpError(429, { 'Retry-After': value }));
+      return Promise.resolve('ok');
+    };
     await runWithRetry(fn, { limit: 2, delay: 42, backoff: 'fixed' }, 'GET', timing);
+    expect(attempts).toEqual(2);
     expect(sleepCalls[0].ms).toEqual(42);
   });
 
@@ -552,6 +659,36 @@ describe('runWithRetry', () => {
 });
 
 describe('validateRetryPolicy — jitter, maxDelay and the overflow refusals', () => {
+  it('accepts a policy without backoff and waits the fixed delay', async () => {
+    expect(() => validateRetryPolicy({ limit: 3, delay: 10 })).not.toThrow();
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      if (attempts < 3) return Promise.reject(new Error('network'));
+      return Promise.resolve('ok');
+    };
+    await runWithRetry(fn, { limit: 3, delay: 10 }, 'GET', timing);
+    expect(attempts).toEqual(3);
+    expect(sleepCalls).toEqual([{ ms: 10 }, { ms: 10 }]);
+  });
+
+  it('bounds the default Retry-After cap at the fixed delay without backoff', async () => {
+    const { timing, sleepCalls } = createTiming();
+    let attempts = 0;
+    const fn = () => {
+      attempts++;
+      return Promise.reject(httpError(429, { 'Retry-After': '60' }));
+    };
+    // The schedule without backoff is fixed at `delay`, so a hint beyond it
+    // surfaces instead of replacing the backoff.
+    await expect(runWithRetry(fn, { limit: 3, delay: 30 }, 'GET', timing)).rejects.toBeInstanceOf(
+      HttpClientError,
+    );
+    expect(attempts).toEqual(1);
+    expect(sleepCalls).toEqual([]);
+  });
+
   it('accepts in-range jitter and maxDelay values', () => {
     expect(() =>
       validateRetryPolicy({ limit: 3, delay: 10, backoff: 'exponential', jitter: 'none' }),

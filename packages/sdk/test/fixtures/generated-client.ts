@@ -103,6 +103,7 @@ export function createApi(client: IHttpClient): Api {
       })(),
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
@@ -116,6 +117,7 @@ export function createApi(client: IHttpClient): Api {
       path: `users/${encodePathArgument(id, 'id')}`,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
@@ -131,6 +133,7 @@ export function createApi(client: IHttpClient): Api {
       json: opts.body,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
@@ -142,6 +145,7 @@ export function createApi(client: IHttpClient): Api {
       binaryResponse: true,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
@@ -163,6 +167,7 @@ export function createApi(client: IHttpClient): Api {
       }),
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 
