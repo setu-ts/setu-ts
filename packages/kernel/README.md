@@ -27,7 +27,7 @@ deno add npm:@setu-ts/kernel
 | Service registry  | `ServiceRegistry` (internal), single/multi/lazy-factory registrations, request-scoped children                                                                 |
 | Middleware        | `MiddlewarePipeline` (internal), priority-ordered execution, short-circuit, double-next guard                                                                  |
 | Router            | `Router` (internal), 7 verbs, route groups, static-over-param matching preference                                                                              |
-| Lifecycle         | `LifecycleManager` (internal), init/bootstrap/shutdown (LIFO)/close + request/response/error                                                                   |
+| Lifecycle         | `LifecycleManager` (internal), init/bootstrap, stopping/shutdown/close (each LIFO), request/response/error                                                     |
 
 Only the eight public exports listed above are part of the public API; all concrete classes are
 internal.

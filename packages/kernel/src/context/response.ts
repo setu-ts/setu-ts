@@ -328,6 +328,25 @@ export class ResponseBuilder implements IResponse {
     }
   }
 
+  /**
+   * Hands this buffered answer to a separate builder, so work that is still
+   * running cannot change it through `ctx.response`.
+   *
+   * @returns A builder holding the same status, headers and body
+   * @internal Called by the kernel for a request that failed.
+   */
+  detach(): ResponseBuilder {
+    const answer = new ResponseBuilder();
+    answer.#status = this.#status;
+    answer.#headers = this.#headers === undefined ? undefined : new Headers(this.#headers);
+    answer.#builderContentType = this.#builderContentType;
+    answer.#responseInit = this.#responseInit;
+    answer.#initHeaderName = this.#initHeaderName;
+    answer.#body = this.#body;
+    answer.#ended = this.#ended;
+    return answer;
+  }
+
   /** Shapes and serializes before replacing the existing response. */
   #writeJson(body: unknown, shape: boolean): HandlerResult {
     const shaper = shape ? this.#shapeResponse : undefined;

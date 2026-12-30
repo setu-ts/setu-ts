@@ -14,6 +14,7 @@ import type {
   IPlugin,
   IPluginContext,
   IWebSocketService,
+  MiddlewareFunction,
   RouteHandler,
   RpcCall,
   RpcReply,
@@ -141,6 +142,46 @@ describe('a request that ends without an answer', () => {
       // A leaked in-flight count would hold this drain until its deadline.
       await expect(app.stop()).resolves.toBeUndefined();
     }
+  });
+
+  it('keeps its answer when a handler nothing awaited writes later', async () => {
+    const tick = async (count: number): Promise<void> => {
+      for (let n = 0; n < count; n++) await Promise.resolve();
+    };
+    const seen: string[] = [];
+    for (let delay = 0; delay <= 10; delay++) {
+      const app = createApplication({ plugins: [runtimePlugin()] });
+      app.router.get('/late', {
+        middleware: [
+          ((_ctx, next): void => {
+            void next();
+          }) as (...args: Parameters<MiddlewareFunction>) => unknown as MiddlewareFunction,
+        ],
+        handler: async (ctx) => {
+          await tick(delay);
+          return ctx.response.status(200).json({ late: true });
+        },
+      });
+      await app.start();
+      try {
+        const injected = await app.inject({ method: 'GET', url: '/late' });
+        const fetched = await app.fetch(new Request('http://localhost/late'));
+        const answers = [
+          `${injected.statusCode} ${injected.body}`,
+          `${fetched.status} ${await fetched.text()}`,
+        ];
+        for (const answer of answers) {
+          // The handler may answer first; an answer is never a mix of the two.
+          expect(['200 {"late":true}', '500 {"error":"Internal Server Error"}']).toContain(answer);
+          seen.push(answer);
+        }
+      } finally {
+        // The fake runtime's timers never fire, so the stop must find nothing in flight.
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await app.stop();
+      }
+    }
+    expect(seen.at(-1)).toMatch(/^500/);
   });
 
   it('never carries the request path in the message', async () => {

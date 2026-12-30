@@ -49,8 +49,11 @@ try {
 - Injection JSON-serializes plain object bodies; it drops bodies on GET and HEAD.
 - `app.inject` refuses streaming responses (a HEAD answer drops the body and cancels the stream);
   use `app.fetch` and read the response stream.
-- `app.start({ drainTimeoutMs })` sets shutdown drain (default 10000 ms). Stopping during startup
-  rejects start with `StartCancelledError`.
+- `app.start({ drainTimeoutMs })` sets shutdown drain (default 10000 ms); `hookTimeoutMs` (default
+  30000, `0` for no limit) bounds each stopping, shutdown and close hook. These hooks also run after
+  a failed start.
+- A request that nothing answers is a 500.
+- Stopping during startup rejects start with `StartCancelledError`.
 
 ## Other options
 

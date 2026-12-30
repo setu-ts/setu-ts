@@ -1,6 +1,6 @@
 /**
  * Lifecycle manager — registers and executes lifecycle hooks in the correct
- * ordering. Shutdown hooks run in reverse (LIFO) for proper cleanup.
+ * ordering. Stopping, shutdown and close hooks run in reverse (LIFO).
  *
  * @module
  */
@@ -40,7 +40,7 @@ export interface LifecycleHookObservation {
   readonly phase: LifecycleHookPhase;
   /**
    * 1-based EXECUTION order within the phase: the first hook run is `1`. In
-   * the LIFO phases (`stopping`, `shutdown`) that first hook is the one
+   * the LIFO phases (`stopping`, `shutdown`, `close`) that first hook is the one
    * registered last, so the ordinal counts runs, not registrations.
    */
   readonly ordinal: number;

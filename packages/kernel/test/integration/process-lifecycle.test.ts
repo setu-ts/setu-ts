@@ -131,6 +131,33 @@ describe('fatal-error log (V13-11)', () => {
   });
 });
 
+it('logs a hook that fails after a failed start and keeps the start error', async () => {
+  const calls: LogCall[] = [];
+  const app = createApplication({
+    plugins: [
+      recordingLogger(calls),
+      runtimeWith(createFakeRuntime(), (ctx) => {
+        for (const phase of ['onStopping', 'onShutdown', 'onClose'] as const) {
+          ctx.lifecycle[phase](() => {
+            throw new Error(`${phase} failed`);
+          });
+        }
+        ctx.lifecycle.onInit(() => {
+          throw new Error('init failed');
+        });
+      }),
+    ],
+  });
+  await expect(app.start()).rejects.toThrow('init failed');
+  const lines = withMessage(calls, 'A hook failed after a failed start');
+  expect(lines.map(({ level }) => level)).toEqual(['warn', 'warn', 'warn']);
+  expect(lines.map(({ metadata }) => metadata?.error)).toEqual([
+    expect.stringContaining('onStopping failed'),
+    expect.stringContaining('onShutdown failed'),
+    expect.stringContaining('onClose failed'),
+  ]);
+});
+
 describe('stop and drain log lines (V13-13)', () => {
   it('logs stopping, drain finished and stopped', async () => {
     const fake = createFakeRuntime();

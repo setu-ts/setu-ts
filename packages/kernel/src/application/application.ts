@@ -119,9 +119,10 @@ interface ResolvedStartOptions {
  * wrong value is refused by name and a retry with a corrected value works.
  *
  * @param options - The options given to `start()`
- * @returns The port and hostname to listen on, when given, and the drain bound
- * @throws {TypeError} When a member has the wrong type
- * @throws {RangeError} When `port` or `drainTimeoutMs` is outside its range
+ * @returns The port and hostname to listen on, when given, and the stop bounds
+ * @throws {TypeError} When a member has the wrong type, or `drainTimeoutMs` or
+ *   `hookTimeoutMs` is outside its range
+ * @throws {RangeError} When `port` is outside its range
  */
 function resolveStartOptions(options?: StartOptions): ResolvedStartOptions {
   checks.object('options', options);
@@ -703,7 +704,7 @@ class Application implements IKernelApplication {
   }
 
   /**
-   * Explains a lookup the registry could not satisfy, in the two cases where
+   * Explains a lookup the registry could not satisfy, in the cases where
    * the generic advice ("register a plugin that provides it") is wrong:
    *
    * - **Before any plugin has registered.** Plugins register their
@@ -815,9 +816,13 @@ class Application implements IKernelApplication {
       // registered so far run here, in the order of a normal stop: work finishes
       // before the resources it uses close. The caller gets the startup failure;
       // a failing hook never replaces it or holds back the next phase.
-      await this.#lifecycle.runStopping().catch(() => {});
-      await this.#lifecycle.runShutdown().catch(() => {});
-      await this.#lifecycle.runClose().catch(() => {});
+      const report = (failure: unknown): void =>
+        this.#logSafely('warn', 'A hook failed after a failed start', {
+          error: describeError(failure),
+        });
+      await this.#lifecycle.runStopping().catch(report);
+      await this.#lifecycle.runShutdown().catch(report);
+      await this.#lifecycle.runClose().catch(report);
       this.#unsubscribeFatalErrors();
       this.#started = false;
       // Terminal failure state: retained node/edge/event buffers are cleared
@@ -1824,7 +1829,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    * @returns `undefined` when complete, else a promise that settles when it is
    */
@@ -1851,7 +1856,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    * @param requestHooks - Resolved `onRequest` hooks
    * @param responseHooks - Resolved `onResponse` hooks
@@ -1992,7 +1997,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    * @returns `undefined` when complete, else a promise that settles when it is
    */
@@ -2022,7 +2027,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    */
   async #dispatchProtocol(
@@ -2105,7 +2110,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    * @returns `undefined` when complete, else a promise that settles when it is
    */
@@ -2538,7 +2543,12 @@ class Application implements IKernelApplication {
       if (settled instanceof Promise) keepAlive(this.#registry, settled);
       throw failure;
     }
-    return this.#settleRequest(ctx, handle, 'error');
+    // A handler that nothing awaited can still write to `ctx.response`.
+    const response = ctx.response as ResponseBuilder;
+    const answer = response.streamingBody === undefined ? response.detach() : undefined;
+    const settled = this.#settleRequest(ctx, handle, 'error');
+    if (answer === undefined) return settled;
+    return settled instanceof Promise ? settled.then(() => answer) : answer;
   }
 
   /** Retains selector and handler work without changing promises propagated to middleware. */
@@ -3148,11 +3158,8 @@ class Application implements IKernelApplication {
   }
 
   /**
-   * Builds a bare `400 Bad Request` response for a client error detected
-   * before request processing begins (a malformed request URL or a
-   * malformed percent-escape in the path). Kept as a helper so both
-   * rejection sites in {@linkcode Application.#handleRequest} produce an
-   * identical body.
+   * Builds a bare `400 Bad Request` response for a request URL that cannot be
+   * parsed, before the pipeline runs.
    *
    * Pre-pipeline: no request context exists yet, so the responder is seeded
    * from the startup cache ({@linkcode Application.#errorResponder}) into the
