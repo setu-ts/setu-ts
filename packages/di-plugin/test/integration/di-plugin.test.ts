@@ -211,7 +211,8 @@ describe('DiPlugin integration', () => {
     let stop: Promise<void> | undefined;
     let outcome: unknown;
     try {
-      await app.start();
+      // The container's own limit is what is measured, so the kernel's is off.
+      await app.start({ hookTimeoutMs: 0 });
       const root = app.services.get<IContainer>(CAPABILITIES.DI_CONTAINER);
       root.resolve('first');
       root.resolve('hung-singleton');
@@ -274,7 +275,11 @@ describe('DiPlugin integration', () => {
   it('closes after bootstrap registrations, logs opaque tokens once, and disposes on close', async () => {
     const { ctx, services } = createFakeContext();
     const bootstrap: (() => void | Promise<void>)[] = [];
+    const shutdown: (() => void | Promise<void>)[] = [];
     const close: (() => void | Promise<void>)[] = [];
+    ctx.lifecycle.onShutdown = (fn) => {
+      shutdown.push(fn);
+    };
     ctx.lifecycle.onBootstrap = (fn) => {
       bootstrap.push(fn);
     };
@@ -298,6 +303,8 @@ describe('DiPlugin integration', () => {
     expect(debug).toHaveBeenCalledExactlyOnceWith('DI factories without inject are unchecked', {
       tokens: ['opaque'],
     });
+    for (const hook of shutdown) await hook();
+    expect(dispose).not.toHaveBeenCalled();
     for (const hook of close) await hook();
     expect(dispose).toHaveBeenCalledOnce();
   });

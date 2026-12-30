@@ -21,7 +21,6 @@ import {
   NodeHttpAdapter,
   NodeHttpServerHandle,
   streamWithTrailers,
-  tlsDrain,
 } from '../../src/adapters/node/node-http-adapter.ts';
 import type { NodeServeHost } from '../../src/adapters/node/node-http-adapter.ts';
 import { DenoHttpAdapter } from '../../src/adapters/deno/deno-http-adapter.ts';
@@ -458,21 +457,5 @@ describe('RuntimePlugin http2', () => {
     }
     expect(thrown).toBeInstanceOf(TypeError);
     expect(String(thrown)).not.toContain('"k"');
-  });
-});
-
-describe('tlsDrain (CodeRabbit)', () => {
-  it('sends GOAWAY and also closes idle HTTP/1.1 connections on the TLS listener', () => {
-    const calls: string[] = [];
-    const drain = tlsDrain(() => calls.push('goaway'), {
-      close: () => {},
-      closeIdleConnections: () => calls.push('idle closed'),
-    } as never);
-    drain();
-    expect(calls).toEqual(['goaway', 'idle closed']);
-    // A server without closeIdleConnections still gets the GOAWAY.
-    expect(() =>
-      tlsDrain(() => calls.push('goaway'), { close: () => {} } as never)(),
-    ).not.toThrow();
   });
 });

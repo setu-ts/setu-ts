@@ -328,8 +328,7 @@ describe('MessagingPlugin outbox wiring', () => {
     const app = buildApp({
       outbox: { store: store.entry, relay: { intervalMs: 20 } },
       messaging: { broker: 'custom', instance: broker },
-      // Registered BEFORE MessagingPlugin, so its close hook runs before the
-      // broker's — the position DatabasePlugin's disconnect takes.
+      // The recorder closes after the broker because it registered first.
       before: [closeRecorder('earlier-close', order)],
     });
     await app.start();
@@ -349,13 +348,31 @@ describe('MessagingPlugin outbox wiring', () => {
     expect(order).toEqual([]);
     release();
     await stopping;
-    expect(order).toEqual(['publish-settled', 'markSent', 'earlier-close', 'disconnect']);
+    expect(order).toEqual(['publish-settled', 'markSent', 'disconnect', 'earlier-close']);
     // The relay job is gone, and dispatch after stop does nothing.
     await expect(scheduler.getNextRun('outbox-relay')).rejects.toThrow();
     await expect(scheduler.getNextRun('outbox-purge')).rejects.toThrow();
     outbox.dispatch();
     await settle();
     expect(broker.calls.length).toBe(1);
+  });
+
+  it('disconnects the broker when the drain outlasts the hook limit', async () => {
+    const order: string[] = [];
+    const broker = new RecordingBroker(order);
+    const publish = Promise.withResolvers<void>();
+    broker.behaviour = () => publish.promise;
+    const app = buildApp({
+      outbox: { store: createDatabaseOutboxStore(), relay: { intervalMs: 20 } },
+      messaging: { broker: 'custom', instance: broker },
+    });
+    await app.start({ hookTimeoutMs: 200 });
+    await writeOrder(app, 1);
+    await waitFor(() => broker.calls.length === 1, 'the scheduled publish');
+    await expect(app.stop()).rejects.toThrow(/shutdown hook timed out after 200 ms/);
+    expect(order).toEqual(['disconnect']);
+    publish.resolve();
+    await settle(50);
   });
 
   it.each(['before', 'after'] as const)(

@@ -21,6 +21,7 @@ import {
   Controller,
   createDecorator,
   Get,
+  HttpCode,
   Inject,
   Injectable,
   Module,
@@ -223,6 +224,43 @@ describe('DecoratorPlugin registration (integration)', () => {
     expect(schema?.operationId).toBe('createUser');
     expect(schema?.description).toBe('Creates a user.');
     expect(schema?.response?.[201]).toMatchObject({ description: 'Created' });
+  });
+
+  it('checks the success status set by a decorated handler against its response declarations', async () => {
+    const schema = { safeParse: () => ({ success: true, data: {} }) };
+    @Controller('/orders')
+    class Orders {
+      @Post('/')
+      @HttpCode(201)
+      @ApiResponse({ status: 200, schema })
+      create() {
+        return { id: 1 };
+      }
+    }
+
+    const application = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        DecoratorPlugin({ controllers: [Orders] }),
+        {
+          name: 'response-schema-provider',
+          version: '1.0.0',
+          provides: [CAPABILITIES.RESPONSE_SCHEMA],
+          register(ctx) {
+            ctx.services.register(CAPABILITIES.RESPONSE_SCHEMA, {
+              compile: () => ({ shape: (body) => ({ success: true, value: body }) }),
+            });
+          },
+        },
+      ],
+    });
+    await application.start();
+    try {
+      const response = await application.inject({ method: 'POST', url: '/orders' });
+      expect(response.statusCode).toBe(500);
+    } finally {
+      await application.stop();
+    }
   });
 
   it('passes @ApiResponse content through to schema.response verbatim (M143l X3)', async () => {

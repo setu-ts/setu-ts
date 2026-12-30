@@ -243,7 +243,8 @@ identity and behaviour are unchanged, and removing it would change nothing this 
 
 This plugin also provides `CAPABILITIES.RESPONSE_SCHEMA`. The kernel refuses a parseable response
 declaration without a provider. The plugin uses the parsed value for JSON at the declared status. A
-schema mismatch becomes a server error.
+schema mismatch becomes a server error. When the route declares a 2xx status and has an enforced
+schema, declare every 2xx status the route serves with `json()`.
 
 Top-level objects with a supported strip operation lose extra fields. Nested schemas keep their own
 policy, and a top-level union or transform can retain extra fields. Framework error JSON bypasses

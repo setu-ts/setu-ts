@@ -285,13 +285,7 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     await app.stop();
   });
 
-  it('refuses an undecorated subclass listed in both lists: it registers no routes of its own', async () => {
-    // The docs-claims open point, settled: an undecorated subclass listed in
-    // `controllers` is never a working controller — `registerController` reads
-    // the class's OWN controller record, so Sub registers no routes — so the
-    // base's class-level declaration enforces nothing through it and the
-    // 'unlisted' refusal is correct. The exemption follows the declaring
-    // base's listing (the next test).
+  it('runs a base guard on the inherited HTTP route when the subclass is listed in both families', async () => {
     const order: string[] = [];
 
     @UseGuards((_ctx, next) => {
@@ -319,11 +313,10 @@ describe('decorated non-HTTP ingress through real plugins', () => {
       ],
     });
     try {
-      await expect(app.start()).rejects.toThrow(
-        'Sub (declared on Base) uses @UseGuards with non-HTTP ingress. Use @UseIngressBehaviors ' +
-          'or @UsePipelineBehaviors for the handler kind instead, or list Base in `controllers` ' +
-          'so its routes, and with them the declaration, register.',
-      );
+      await app.start();
+      const response = await app.inject({ method: 'GET', url: '/sub-base' });
+      expect(response.statusCode).toBe(200);
+      expect(order).toEqual(['guard', 'handler']);
     } finally {
       await app.stop();
     }

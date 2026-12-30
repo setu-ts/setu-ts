@@ -13,7 +13,7 @@ import type {
   MiddlewareFunction,
 } from '@setu-ts/common';
 
-import { CLASS_POSITION_KEY } from './metadata/context-bridge.ts';
+import { CLASS_POSITION_KEY } from './metadata/pending.ts';
 
 /**
  * A middleware value accepted by pipeline decorators: a bare
@@ -126,7 +126,7 @@ export function isHandlerResult(value: unknown): value is HandlerResult {
  * @since 0.1.0
  */
 export function className(target: Constructor): string {
-  return (target as unknown as { name?: string }).name ?? 'anonymous';
+  return (target as unknown as { name?: string }).name || 'anonymous';
 }
 
 /**

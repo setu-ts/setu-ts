@@ -359,6 +359,7 @@ while requests are still served.
   running handler gets its `job.signal` aborted with a `SchedulerShutdownError` as the reason;
   `drainTimeoutMs: 0` aborts at once. A handler that ignores the signal goes on running.
 - At the bound, one warning names the jobs still running and the stop goes on.
+- For a bound above 30 seconds, also set `app.start({ hookTimeoutMs })` higher.
 
 Count this wait in your grace period together with the other drains.
 

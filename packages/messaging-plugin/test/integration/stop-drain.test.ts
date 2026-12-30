@@ -39,7 +39,7 @@ async function start(
     plugins: [
       RuntimePlugin(),
       createMockPlugin({ name: 'logger', service: logger }),
-      // Listed before messaging, so its resource closes as early as it can.
+      // Listed before messaging, so its close hook runs after the broker disconnects.
       {
         name: 'resource',
         version: '1.0.0',

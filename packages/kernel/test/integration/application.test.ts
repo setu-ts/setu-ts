@@ -1666,6 +1666,40 @@ describe('Application review fixes', () => {
     await app.stop();
   });
 
+  it('runs hooks and global middleware for a path that cannot be decoded, but no route', async () => {
+    const calls: string[] = [];
+    const app = createApplication({
+      plugins: [
+        runtimePlugin(),
+        {
+          name: 'edges',
+          version: '1.0.0',
+          register(ctx) {
+            ctx.lifecycle.onRequest(() => void calls.push('request'));
+            ctx.lifecycle.onResponse((c) => void calls.push(`response ${c.route}`));
+            ctx.middleware.add(async (c, next) => {
+              c.response.header('x-frame-options', 'DENY');
+              await next();
+            });
+            ctx.router.get('/files/*', (c) => {
+              calls.push('route');
+              return c.response.text('file');
+            });
+          },
+        },
+      ],
+    });
+    await app.start();
+
+    const res = await app.inject({ method: 'GET', url: 'http://localhost/files/%zz' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: 'Bad Request' });
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(calls).toEqual(['request', 'response undefined']);
+
+    await app.stop();
+  });
+
   // ---- Fix: startup state rolled back on failure; stop() idempotency ----
 
   it('rolls back started state after a failed start so register + retry work', async () => {
@@ -1790,11 +1824,6 @@ describe('Application review fixes', () => {
   });
 
   it('runs EVERY close hook even when an earlier one rejects', async () => {
-    // A close hook releases one plugin's resources. Aborting the loop at the
-    // first failure meant one plugin that could not disconnect kept every
-    // later plugin from releasing anything — the M50 `onStopping` defect in a
-    // second place. Reverting `runClose` to `await fn()` in a bare loop fails
-    // this: only 'a' runs.
     const ran: string[] = [];
     const app = createApplication({
       plugins: [
@@ -1805,7 +1834,6 @@ describe('Application review fixes', () => {
           register(ctx) {
             ctx.lifecycle.onClose(() => {
               ran.push('a');
-              throw new Error('a failed to disconnect');
             });
           },
         },
@@ -1815,6 +1843,7 @@ describe('Application review fixes', () => {
           register(ctx) {
             ctx.lifecycle.onClose(() => {
               ran.push('b');
+              throw new Error('b failed to disconnect');
             });
           },
         },
@@ -1824,8 +1853,8 @@ describe('Application review fixes', () => {
 
     // The caller still learns about it, and a lone failure is rethrown as
     // itself so an existing `instanceof` check still matches.
-    await expect(app.stop()).rejects.toThrow('a failed to disconnect');
-    expect(ran).toEqual(['a', 'b']);
+    await expect(app.stop()).rejects.toThrow('b failed to disconnect');
+    expect(ran).toEqual(['b', 'a']);
   });
 
   it('aggregates when more than one close hook rejects', async () => {

@@ -134,6 +134,7 @@ export interface SelfRegistration {
    * The point of the delay is propagation: callers that already hold a stale
    * instance list keep sending traffic for a moment after the registry forgets
    * this instance, and this window serves them normally instead of refusing.
+   * Above 30 seconds, also set `app.start({ hookTimeoutMs })` higher.
    */
   readonly drainDelayMs?: number;
 }

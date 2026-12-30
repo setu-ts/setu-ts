@@ -147,6 +147,7 @@ Kafka, Pub/Sub and Service Bus, and for a batch subscription on RabbitMQ. A hand
 own `unsubscribe()` therefore waits that long; its message is still settled. On the memory broker,
 on NATS and for single messages on RabbitMQ it does not wait, and running handlers go on. Add
 `drainTimeoutMs` to the [time your platform gives the process](./deployment.md) before it is killed.
+Above 30 seconds, also set `app.start({ hookTimeoutMs })` higher.
 
 ### RabbitMQ durability
 

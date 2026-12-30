@@ -10,9 +10,9 @@
  * `start()` settles, does not cancel: `start()` resolves and `stop()` shuts
  * down normally.
  *
- * The close hooks registered before the cancellation have run by the time it
- * is thrown; a close hook an abandoned step registers afterwards is started
- * at once but not awaited. No later startup step runs: a `listen()` already
+ * The stopping, shutdown and close hooks registered before the cancellation have run by the time it
+ * is thrown; a close hook an abandoned step registers after the close phase
+ * began is started at once but not awaited. No later startup step runs: a `listen()` already
  * pending may still bind, and the kernel closes that handle as soon as it
  * resolves. An entry point can tell a cancelled start (the process is being
  * stopped on purpose) from a start that failed with `instanceof`.

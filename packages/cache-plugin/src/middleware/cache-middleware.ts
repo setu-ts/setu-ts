@@ -324,7 +324,7 @@ function replay(
   if (unchanged || body === null) response.send();
   else if (typeof body === 'string') response.text(body);
   else response.send(body);
-  // After the body: `text()` and `send()` set a content type of their own.
+  // After the body: `text()` and `send()` set a content type of their own when none is set.
   for (const [name, value] of headers) {
     if (!unchanged || NOT_MODIFIED_HEADERS.has(name)) response.header(name, value);
   }

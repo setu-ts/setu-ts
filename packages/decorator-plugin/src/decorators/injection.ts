@@ -7,7 +7,7 @@
 import '../metadata/symbol-metadata.ts';
 
 import { optionChecks } from '@setu-ts/common';
-import type { ServiceScope } from '@setu-ts/common';
+import type { InjectionToken, ServiceScope } from '@setu-ts/common';
 
 import { classDecorator } from '../metadata/context-bridge.ts';
 import type { SetuClassDecorator } from '../metadata/context-bridge.ts';
@@ -23,19 +23,19 @@ const SCOPES = ['singleton', 'scoped', 'transient'] as const;
  * @since 0.1.0
  */
 export interface InjectableOptions {
-  /** Lifecycle scope. */
+  /** Lifecycle scope. A scoped service or policy requires DiPlugin. */
   readonly scope?: ServiceScope;
-  /** Capability token to register the service under. */
+  /** Token to register the service under. Defaults to the class name. */
   readonly token?: string;
 }
 
 /**
- * A constructor dependency: a capability token, or a token wrapped by
+ * A constructor dependency: a string token, a token from `createToken()`, or a token wrapped by
  * {@linkcode Optional}.
  *
  * @since 0.2.0
  */
-export type InjectToken = string | OptionalToken;
+export type InjectToken = string | InjectionToken<unknown> | OptionalToken;
 
 /**
  * A token marked optional by {@linkcode Optional}.
@@ -43,8 +43,8 @@ export type InjectToken = string | OptionalToken;
  * @since 0.2.0
  */
 export interface OptionalToken {
-  /** The capability token to resolve. */
-  readonly token: string;
+  /** The string or typed token to resolve. */
+  readonly token: string | InjectionToken<unknown>;
   /** Discriminator marking this dependency as optional. */
   readonly optional: true;
 }
@@ -75,13 +75,15 @@ export function Injectable(options?: InjectableOptions): SetuClassDecorator {
 
 /**
  * Declares the constructor injection tokens for a class, one per constructor
- * argument in argument order. The `DecoratorPlugin` resolves each token (from
+ * argument in argument order. Name every required argument up to the first
+ * default or rest parameter. The `DecoratorPlugin` resolves each token (from
  * the DI container or the service registry) and passes the results to the
  * constructor.
  *
  * A token is always required: TC39 standard decorators carry no parameter type
  * information on any runtime, so `@Inject` must name the token.
  *
+ * A token from `createToken()` requires DiPlugin.
  * Wrap a token in {@linkcode Optional} to let the argument receive `undefined`
  * when the token has no provider.
  *
@@ -98,17 +100,17 @@ export function Injectable(options?: InjectableOptions): SetuClassDecorator {
  * @since 0.1.0
  */
 export function Inject(...tokens: readonly InjectToken[]): SetuClassDecorator {
-  const names: string[] = [];
+  const names: Array<string | InjectionToken<unknown>> = [];
   const optional: number[] = [];
   tokens.forEach((entry, index) => {
-    if (typeof entry === 'object' && entry !== null) {
-      names.push(checks.required.text(`tokens[${index}].token`, entry.token));
+    if (typeof entry === 'object' && entry !== null && 'optional' in entry) {
+      names.push(checkedToken(`tokens[${index}].token`, entry.token));
       // Only `true` makes a dependency optional; `Optional(token)` sets it.
       if (checks.required.boolean(`tokens[${index}].optional`, entry.optional)) {
         optional.push(index);
       }
     } else {
-      names.push(checks.required.text(`tokens[${index}]`, entry));
+      names.push(checkedToken(`tokens[${index}]`, entry));
     }
   });
   return classDecorator((store, target) => {
@@ -131,10 +133,10 @@ export function Inject(...tokens: readonly InjectToken[]): SetuClassDecorator {
  * while building it — a circular dependency, a throwing factory — propagates
  * rather than being swallowed into `undefined`.
  *
- * Honored identically on both construction paths: the DI container when one is
- * registered, and the kernel's service registry otherwise.
+ * String tokens work with the DI container or the kernel's service registry.
+ * Tokens from `createToken()` require DiPlugin.
  *
- * @param token - The capability token to resolve when a provider exists
+ * @param token - The string or typed token to resolve when a provider exists
  * @returns An optional-token marker for use inside `@Inject`
  * @example
  * ```typescript
@@ -146,7 +148,17 @@ export function Inject(...tokens: readonly InjectToken[]): SetuClassDecorator {
  * ```
  * @since 0.2.0
  */
-export function Optional(token: string): OptionalToken {
-  checks.required.text('token', token);
-  return { token, optional: true };
+export function Optional(token: string | InjectionToken<unknown>): OptionalToken {
+  return { token: checkedToken('token', token), optional: true };
+}
+
+function checkedToken(
+  label: string,
+  token: string | InjectionToken<unknown>,
+): string | InjectionToken<unknown> {
+  if (typeof token === 'object' && token !== null && 'name' in token) {
+    checks.required.text(`${label}.name`, token.name);
+    return token;
+  }
+  return checks.required.text(label, token);
 }

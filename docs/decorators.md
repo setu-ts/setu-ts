@@ -24,6 +24,25 @@ The `DecoratorPlugin` reads the metadata and translates it into framework capabi
   (or registered programmatically via `app.middleware.add`). Prose below explains the differences;
   the copyable Setu-TS blocks never import those names.
 
+## Inheritance
+
+List a subclass to use its base decorators. Base guards run before subclass guards, and a refusal
+stops the chain. Middleware, interceptors, filters and ingress behaviors also run base first.
+
+The nearest controller path, version, role and permission declarations win field by field. Roles and
+permissions on a method, inherited or not, win over those on a class. Tags are combined without
+duplicates. On a method, a new HTTP verb declaration replaces the inherited bindings. An undecorated
+override keeps the route and runs the subclass method. A new primary ingress declaration replaces
+the inherited primary bindings for that method. Schema fields, OpenAPI fields and response headers
+can be overridden individually, responses by status. `@Redirect` and `@HttpCode` replace each other.
+
+Service scope and policy abilities are inherited. A subclass with no constructor parameters can
+inherit its base's injection list and optional indices, unless a class in between has required
+constructor parameters of its own. Give such a subclass its own `@Inject` list; without one, its
+arguments are `undefined`. A subclass whose own constructor takes no arguments declares `@Inject()`
+to leave out the inherited list. Service tokens and `@Module` declarations stay with the declaring
+class. Discovery requires `@Controller` on the class itself.
+
 ## Setup
 
 ### Install Dependencies
@@ -72,12 +91,13 @@ fallback off.
 
 On `0.8.0` and earlier the default was `false`, so pass `autoRegister: true` there.
 
-`DecoratorPlugin` is required — the metadata decorators are inert without it, and the three data
-decorators reject with `DecoratedMethodUnboundError` on an instance the plugin never built or bound.
-**`DiPlugin` is not.** `DecoratorPlugin` branches on the container's presence: with `DiPlugin`
-registered, an `@Injectable` class is constructed through the container and its `scope` is honored;
-without it, the class is constructed once and registered in the kernel's `ServiceRegistry`. The
-decorated source is identical either way — what changes is the lifecycle.
+Register `DecoratorPlugin` to activate metadata decorators and bind decorated instances. The four
+data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict`, and `@Retryable`) reject with
+`DecoratedMethodUnboundError` on an instance the plugin never built or bound.
+
+With `DiPlugin` registered first, the container constructs injectable services and honors their
+scope. Without a container, services are constructed once and registered in the kernel's
+`ServiceRegistry`. Scoped services, policies, and module factories require the container.
 
 `setu new app --template rest --style class-based` scaffolds both together, which is the only
 combination the CLI writes: the default templates install neither plugin, and the independent `--di`
@@ -150,16 +170,17 @@ class UpdatesGateway {
 
 `@Gateway('/ws', { guards: [guard] })` is what authorizes a WebSocket handshake. `@Roles`,
 `@Permissions`, `@RequirePolicy`, the scoped variants and `@Public` on a gateway's WebSocket handler
-methods always fail startup. On a gateway class, class-level HTTP authorization is accepted only
-when the class is listed in `controllers`, has HTTP routes and handshake guards; a gRPC class is
-refused. Class-level `@UseGuards` and `@UseMiddleware` are refused on a gateway class — the
-declaration would guard the HTTP routes only, never the handshake, so put the same decorator on each
-HTTP route method instead and guard the upgrade with `@Gateway(path, { guards })` — and on a gRPC
-class. On a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler, event,
-messaging or CQRS they are accepted. A listed class with no HTTP routes is refused too: the
-declaration would guard nothing. For an inherited declaration, the declaring class is the one that
-must be listed with HTTP routes. An accepted class-level declaration guards the HTTP routes only;
-the handshake is guarded by `@Gateway(path, { guards })`.
+methods always fail startup. For class-level HTTP authorization on a gateway, list either the
+gateway class or the declaring class in `controllers` with HTTP routes and configure handshake
+guards on the gateway. A gRPC class refuses HTTP authorization decorators. Class-level `@UseGuards`
+and `@UseMiddleware` are refused on a gateway class — the declaration would guard the HTTP routes
+only, never the handshake, so put the same decorator on each HTTP route method instead and guard the
+upgrade with `@Gateway(path, { guards })` — and on a gRPC class. On a class listed in `controllers`
+with HTTP routes whose ingress is queue, scheduler, event, messaging or CQRS they are accepted. A
+listed class with no HTTP routes is refused too: the declaration would guard nothing. For an
+inherited declaration, list either the ingress class or the declaring class in `controllers` with
+HTTP routes. An accepted class-level declaration guards the HTTP routes only; the handshake is
+guarded by `@Gateway(path, { guards })`.
 
 Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin:
@@ -388,8 +409,14 @@ project without `DiPlugin`**. With a container, reach it by injecting it
 — the Nth entry binds the Nth parameter. There is no parameter-level form: the TC39 proposal has no
 parameter position, so a decorator cannot be attached to an argument at all.
 
-A token is always explicit, because TC39 standard decorators carry no parameter type information on
-any runtime, so a parameter's type cannot be read.
+Name every required constructor argument up to the first default or rest parameter. Setu-TS refuses
+an incomplete list at startup. Use string tokens with either composition. To inject a token from
+`createToken()`, register `DiPlugin` before `DecoratorPlugin`; `Optional(token)` accepts either
+token form.
+
+Each listed class that supplies a token needs a distinct one. The default token is the class name.
+Set a token with `@Injectable({ token })` to resolve a collision. Without a container, list a
+service before any service that injects it. Break cycles in either composition.
 
 ```typescript
 import { Inject, Injectable } from '@setu-ts/decorator-plugin';
@@ -516,6 +543,10 @@ export class UserController {
 
 ### Query Parameters
 
+`Query('name')` resolves to `string | undefined` by default. Use a default value or handle a missing
+value in the method. For validated values, declare the expected output type such as
+`Query<number>('page')`.
+
 ```typescript
 import { Controller, Get, Params, Query } from '@setu-ts/decorator-plugin';
 
@@ -530,6 +561,9 @@ export class UserController {
 ```
 
 ### Path Parameters
+
+Use the name of a parameter in the matched path. A name missing from the path resolves to
+`undefined`.
 
 ```typescript
 import { Controller, Get, Param, Params } from '@setu-ts/decorator-plugin';
@@ -569,8 +603,8 @@ import { Controller, Cookie, Get, Params } from '@setu-ts/decorator-plugin';
 export class UserController {
   @Get()
   @Params(Cookie('session'))
-  async list(session: string) {
-    return { session };
+  async list(session: string | undefined) {
+    return { signedIn: session !== undefined };
   }
 }
 ```
@@ -604,6 +638,11 @@ undecorated that is the DEFAULT — `200`, JSON, no headers — and the three me
 change it, each writing to the response builder before the handler runs. So a handler can state
 something fixed about its response in its declaration, without accepting a request context it has no
 other use for.
+
+For bytes or a stream, take the context with `@Params(Ctx())`. Return `ctx.response.send(bytes)`
+with a `Uint8Array` or `ctx.response.stream(body)` with a `ReadableStream<Uint8Array>`. Returning a
+web `Response`, `ArrayBuffer`, array-buffer view, `Blob`, or `ReadableStream` directly logs
+`UnsupportedReturnValueError` and answers `500`, including on a rendered route.
 
 | Decorator                      | What it sets                                     |
 | ------------------------------ | ------------------------------------------------ |
@@ -781,11 +820,11 @@ export class UserController {
 `@Roles`, `@Permissions`, and `@Public` attach authorization metadata to a route, and
 `DecoratorPlugin` **enforces** `@Roles` and `@Permissions`. A restricted route answers `401` to an
 unauthenticated request and `403` to a principal without the role or permission, before the handler
-runs. It fails closed: with no authorization service registered (`AuthPlugin` with an `rbac`
-option), it answers `501` rather than serving the route unguarded, and `register()` warns once per
-affected route. Several roles on one route mean any of them; roles and permissions together mean
-both. `@Public` marks a route public for the OpenAPI document.
-`DecoratorPlugin({ enforceRoles: false })` restores metadata-only behaviour.
+runs. Without an authorization provider, it answers `401` to anonymous callers and `501` to
+authenticated callers. The plugin warns once per affected route when no provider is registered.
+Several roles on one route mean any of them; roles and permissions together mean both. `@Public`
+marks a route public for the OpenAPI document. `DecoratorPlugin({ enforceRoles: false })` restores
+metadata-only behaviour.
 
 ```typescript
 import { Controller, Get, Permissions, Public, Roles } from '@setu-ts/decorator-plugin';
@@ -933,7 +972,8 @@ export class ItemController {
 ### Method/Class Decorator
 
 `createDecorator(name, metadata)` stores class/method metadata replayed at registration time against
-handlers registered under `CAPABILITIES.DECORATOR_HANDLER`.
+handlers registered under `CAPABILITIES.DECORATOR_HANDLER`. A handler is called for the class that
+declares the decorator, not again for a subclass.
 
 ```typescript
 import { Controller, createDecorator, Get } from '@setu-ts/decorator-plugin';
@@ -975,8 +1015,8 @@ for (const [target, routes] of metadataStore.routes) {
 
 ## Discovery
 
-Discover all controllers automatically with `discoverControllers`, which scans a directory and
-imports files, attributing newly-appeared decorated classes to each file:
+Discover controllers that declare `@Controller` with `discoverControllers`, which scans a directory
+and imports its files:
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
@@ -1135,8 +1175,7 @@ const authGuard: MiddlewareFunction = async (ctx: IRequestContext, next) => {
   await next();
 };
 
-// @Roles is enforced: register AuthPlugin with an `rbac` option, or every
-// request to this controller answers 501.
+// Register AuthPlugin with an `rbac` option to check the caller's role.
 @Controller('/api/users')
 @UseGuards(authGuard)
 @Roles('admin')

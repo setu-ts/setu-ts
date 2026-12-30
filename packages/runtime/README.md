@@ -45,7 +45,7 @@ for the refusal families and trust limits.
 | --------------- | -------------------------------------------------------------------------------------- |
 | Plugin          | `RuntimePlugin`, `RuntimeOptions`, `HttpAdapterOptions`, `RequestBodyTooLargeError`    |
 | Detection       | `detectRuntime`, `GlobalScope`                                                         |
-| Deno adapter    | `createDenoRuntimeServices`, `DenoHost`, `DenoFileInfo`, `DenoDirEntry`                |
+| Deno adapter    | `createDenoRuntimeServices`, `DenoHost`, `DenoFile`, `DenoFileInfo`, `DenoDirEntry`    |
 | Node adapter    | `createNodeRuntimeServices`, `NodeHost`, `NodeFsInfo`                                  |
 | Bun adapter     | `createBunRuntimeServices`, `BunHost`, `BunFileInfo`                                   |
 | Workers adapter | `createCloudflareRuntimeServices`, `CloudflareRuntimeOptions`                          |
@@ -195,10 +195,18 @@ waiting for events, keeps it, as does a request whose body never ends — as in 
 bounds an open stream), and HTTP/1.1 on the shared port keeps `node:http`'s own `headersTimeout` (60
 s) and `requestTimeout` (300 s), as on the plain listener.
 
-`close()` is bounded on every listener: it waits up to 1000 ms for the server to close, then ends
-connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket clients); if
-the Node or Bun server has still not closed 1000 ms after that, shutdown resolves anyway and a
-warning is reported. Deno waits up to 1000 ms for its server and does not end connections.
+`close(handle, { graceMs })` closes the server and lets answers that are still being sent finish,
+for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`. Bun and Deno refuse
+new connections at once, Node once those answers are sent or `graceMs` is over; until then the
+kernel answers a request on Node with `503`. Streams such as SSE do not count. With no such answer,
+or without `graceMs`, there is no extra wait. On Deno the time comes after the 1000 ms below, and
+none is given while a stream is open.
+
+`close()` is bounded on every listener: it then waits up to 1000 ms for the server to close, then
+ends connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket
+clients); if the Node or Bun server has still not closed 1000 ms after that, shutdown resolves
+anyway and a warning is reported. Deno waits up to 1000 ms for its server and does not end
+connections.
 
 An HTTP/2 request on the Node adapter carries `IRequest.responseTrailers: true`, and a streamed
 response's trailers (`IResponse.stream(body, { trailers })`) are written after its last chunk. That
@@ -559,6 +567,7 @@ returning null for absent read/stat/resolve operations yield an `ENOENT` error.
 | `CreateRuntimeServicesOptions`         | interface |
 | `DenoDirEntry`                         | interface |
 | `DenoDnsHost`                          | interface |
+| `DenoFile`                             | interface |
 | `DenoFileInfo`                         | interface |
 | `DenoHost`                             | interface |
 | `DenoServeHost`                        | interface |

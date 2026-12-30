@@ -27,7 +27,7 @@ deno add npm:@setu-ts/kernel
 | Service registry  | `ServiceRegistry` (internal), single/multi/lazy-factory registrations, request-scoped children                                                                 |
 | Middleware        | `MiddlewarePipeline` (internal), priority-ordered execution, short-circuit, double-next guard                                                                  |
 | Router            | `Router` (internal), 7 verbs, route groups, static-over-param matching preference                                                                              |
-| Lifecycle         | `LifecycleManager` (internal), init/bootstrap/shutdown (LIFO)/close + request/response/error                                                                   |
+| Lifecycle         | `LifecycleManager` (internal), init/bootstrap, stopping/shutdown/close (each LIFO), request/response/error                                                     |
 
 Only the eight public exports listed above are part of the public API; all concrete classes are
 internal.
@@ -38,15 +38,19 @@ internal.
 
 - `app.start({ port, drainTimeoutMs })` sets how long `stop()` waits for in-flight requests (default
   10 000 ms). A streamed gRPC, Connect or gRPC-Web reply, and a streamed body whose request
-  registered `ctx.defer` cleanups, hold the drain until they end; other streams (SSE) do not.
+  registered `ctx.defer` cleanups, hold the drain until they end; other streams (SSE) do not. An
+  answer still being sent gets the time that is left.
+- `app.start({ hookTimeoutMs })` sets the limit for each stopping, shutdown or close hook (default
+  30 000 ms, use 0 to wait without a limit). A timeout logs the plugin and phase, runs the remaining
+  hooks, and rejects `stop()` after cleanup.
 - With a logger registered, `stop()` logs `Server stopping`, `Shutdown drain finished` (with
   `remaining` and `timedOut`) and `Server stopped`; an uncaught exception or unhandled rejection
   while the application runs logs one `fatal` line, `Process failed`, and the process still ends as
   it would have.
 - `stop()` during `start()` cancels the start: `ctx.signal` aborts, `start()` rejects with
-  `StartCancelledError`, the close hooks run and no later startup step runs (a `listen()` already
-  pending is closed when it resolves); once startup has passed its last step, a `stop()` waits for
-  `start()` to resolve and stops normally.
+  `StartCancelledError`, the stopping, shutdown and close hooks run and no later startup step runs
+  (a `listen()` already pending is closed when it resolves); once startup has passed its last step,
+  a `stop()` waits for `start()` to resolve and stops normally.
 - Every `GET` route answers `HEAD`, with an explicit `HEAD` route preferred at equal rank;
   `inject()`, `dispatch()` and `app.fetch()` hand back a `HEAD` answer with no body.
 - A request that called `ctx.defer` and whose signal aborts before its response is logged as
@@ -200,12 +204,12 @@ header or media-type parameter in `versionSelector`.
 
 Register a response schema provider when any route declares a parseable JSON response schema. The
 kernel compiles it at startup or when a route is registered after startup, then shapes JSON in
-`json()` at the current status. A later `status()` change to a status with an enforced schema
-re-checks the original body; a change to any other status leaves the body, and any failed re-check,
-as they were. If the handler, middleware, or `onResponse` hook keeps a body that failed this
-re-check, that stage fails. A replacement `json()` call checks the new body. Raw responses, streams,
-and framework error writers bypass shaping. Branded JSON Schema and documentation metadata remain
-documentation.
+`json()` at the current status. When the route declares a 2xx status and has an enforced schema,
+declare every 2xx status it serves with `json()`. A later `status()` change re-checks the original
+body at an enforced status and rejects a missing 2xx declaration when required. If the handler,
+middleware, or `onResponse` hook keeps a body that failed this re-check, that stage fails. A
+replacement `json()` call checks the new body. Raw responses, streams, and framework error writers
+bypass shaping. Branded JSON Schema and documentation metadata remain documentation.
 
 ## Exports
 

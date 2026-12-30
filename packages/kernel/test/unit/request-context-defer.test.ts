@@ -214,79 +214,53 @@ it.each([false, true])(
   },
 );
 
-it.each([false, true])(
-  'drains a newer handler tracked after early dispatch when handler rejects=%s',
-  async (fails) => {
-    const { createApplication } = await import('../../src/index.ts');
-    const { RuntimePlugin } = await import('@setu-ts/runtime');
-    const selection = Promise.withResolvers<void>();
-    const handlerGate = Promise.withResolvers<void>();
-    const started = Promise.withResolvers<void>();
-    const cleaned = vi.fn();
-    const late = vi.fn();
-    const selectedStage = vi.fn();
-    const app = createApplication({ plugins: [RuntimePlugin()] });
-    app.router.get('/', {
-      // Return the default buffered response while selection is still pending.
-      // No terminal response has ended the builder, so the selected group may run.
-      middleware: [
-        (_ctx, next) => {
-          void next().catch(() => {});
-        },
-      ],
-      middlewareGroups: {
-        groups: {
-          early: [
-            (ctx, next) => {
-              void next().catch(() => {});
-              selectedStage();
-              return ctx.response.text('group early');
-            },
-          ],
-        },
-        select: async () => {
-          await selection.promise;
-          return ['early'];
-        },
+it('starts no handler once a request that was not awaited has been answered', async () => {
+  const { createApplication } = await import('../../src/index.ts');
+  const { RuntimePlugin } = await import('@setu-ts/runtime');
+  const selection = Promise.withResolvers<void>();
+  const selectedStage = vi.fn();
+  const handler = vi.fn();
+  const app = createApplication({ plugins: [RuntimePlugin()] });
+  app.router.get('/', {
+    // Not awaited, so the request ends while the selection is still pending.
+    middleware: [
+      (_ctx, next) => {
+        void next().catch(() => {});
       },
-      handler: async (ctx) => {
-        ctx.defer?.(cleaned);
-        started.resolve();
-        await handlerGate.promise;
-        ctx.defer?.(late);
-        if (fails) throw new Error('late handler failure');
-        return ctx.response.text('late');
+    ],
+    middlewareGroups: {
+      groups: {
+        early: [
+          (_ctx, next) => {
+            selectedStage();
+            return next();
+          },
+        ],
       },
-    });
-    await app.start();
-    try {
-      const response = await app.inject({ method: 'GET', url: '/' });
-      expect(response.body).toBeNull();
-      expect(selectedStage).not.toHaveBeenCalled();
-      selection.resolve();
-      await started.promise;
-      expect(selectedStage).toHaveBeenCalledOnce();
-      let stopped = false;
-      const stopping = app.stop().then(() => {
-        stopped = true;
-      });
-      await new Promise<void>((done) => setTimeout(done, 75));
-      expect({ cleaned: cleaned.mock.calls.length, stopped }).toEqual({
-        cleaned: 0,
-        stopped: false,
-      });
-      handlerGate.resolve();
-      await stopping;
-      expect(late).toHaveBeenCalledOnce();
-      expect(cleaned).toHaveBeenCalledOnce();
-      expect(response.body).toBeNull();
-    } finally {
-      selection.resolve();
-      handlerGate.resolve();
-      await app.stop();
-    }
-  },
-);
+      select: async () => {
+        await selection.promise;
+        return ['early'];
+      },
+    },
+    handler: (ctx) => {
+      handler();
+      return ctx.response.text('late');
+    },
+  });
+  await app.start();
+  try {
+    const response = await app.inject({ method: 'GET', url: '/' });
+    expect(response.statusCode).toBe(500);
+    selection.resolve();
+    // A timer, so the released selection has run on before the check.
+    await new Promise<void>((done) => setTimeout(done, 25));
+    expect(selectedStage).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  } finally {
+    selection.resolve();
+    await app.stop();
+  }
+});
 
 it('M131b review: a handler that streams after an early buffered response still releases the request', async () => {
   const { createApplication } = await import('../../src/index.ts');

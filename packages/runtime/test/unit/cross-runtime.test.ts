@@ -40,6 +40,16 @@ describe('cross-runtime services', () => {
       expect(bytes.length).toBe(0);
     });
 
+    it.each([65_536, 65_537, 200_000])('fills every part of %i bytes', (length) => {
+      const bytes = crossRandomBytes(length);
+      expect(bytes.length).toBe(length);
+      // 32 zero bytes in a row would mean a part that was never filled.
+      for (let start = 0; start + 32 <= length; start += 32) {
+        expect(bytes.subarray(start, start + 32).some((byte) => byte !== 0)).toBe(true);
+      }
+      expect(bytes.subarray(-32).some((byte) => byte !== 0)).toBe(true);
+    });
+
     it('produces different values on subsequent calls', () => {
       const a = crossRandomBytes(16);
       const b = crossRandomBytes(16);

@@ -139,6 +139,65 @@ describe('respondWithError', () => {
     expect(new TextDecoder().decode(recorded.body!)).toBe('{"error":"ISE"}');
   });
 
+  describe('dropping the replaced body headers', () => {
+    /** A fake builder that holds headers and mirrors the kernel's drop member. */
+    function makeDroppingResponse() {
+      const headers = new Headers({
+        etag: '"v1"',
+        'cache-control': 'public, max-age=60',
+        vary: 'Origin',
+      });
+      let dropped = 0;
+      const response: IResponse & { dropBodyHeaders(): void } = {
+        ...makeResponse().response,
+        header(name: string, value: string) {
+          headers.set(name, value);
+          return response;
+        },
+        dropBodyHeaders(): void {
+          dropped++;
+          headers.delete('etag');
+          headers.delete('cache-control');
+        },
+      };
+      return { response, headers, calls: () => dropped };
+    }
+
+    it('drops through the builder member before delegating to a responder', () => {
+      const state = new Map<string, unknown>();
+      const { response, headers, calls } = makeDroppingResponse();
+      let etagDuringRespond: string | null = 'not-called';
+      const responder = {
+        respond(_t: ErrorResponderTarget, _init: ErrorResponseInit): void {
+          etagDuringRespond = headers.get('etag');
+        },
+      };
+      state.set(ERROR_RESPONDER_STATE_KEY, responder);
+      respondWithError({ state, response, request: { path: '/x' } }, { status: 500, title: 'ISE' });
+      expect(calls()).toBe(1);
+      expect(etagDuringRespond).toBeNull();
+      expect(headers.has('cache-control')).toBe(false);
+      expect(headers.get('vary')).toBe('Origin');
+    });
+
+    it('drops before writing the fallback body too', () => {
+      const state = new Map<string, unknown>();
+      const { response, headers, calls } = makeDroppingResponse();
+      respondWithError({ state, response }, { status: 404, title: 'Not Found' });
+      expect(calls()).toBe(1);
+      expect(headers.has('etag')).toBe(false);
+    });
+
+    it('leaves a response without the member untouched', () => {
+      const state = new Map<string, unknown>();
+      const { response, recorded } = makeResponse();
+      expect(() =>
+        respondWithError({ state, response }, { status: 500, title: 'ISE' }),
+      ).not.toThrow();
+      expect(recorded.status).toBe(500);
+    });
+  });
+
   it('exposes a stable string state key', () => {
     expect(typeof ERROR_RESPONDER_STATE_KEY).toBe('string');
     expect(ERROR_RESPONDER_STATE_KEY.length).toBeGreaterThan(0);

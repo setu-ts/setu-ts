@@ -283,10 +283,12 @@ export function buildValidationMiddleware<S>(
  * requires.
  *
  * Problem Details bodies go out as `application/problem+json` via
- * `send(bytes)`, because `response.json()` would overwrite the header with
- * `application/json`. Every format writes through common's shared
+ * `send(bytes)` with their own content type. Every format writes through common's shared
  * `writeUnshapedJson`/unshaped path: a declared `400` response schema never
  * strips — or turns into a 500 — the validation body itself.
+ *
+ * Headers set for a body this answer replaces, such as `etag`, are removed
+ * first.
  *
  * Returns nothing: the response is terminal, and the executor stops downstream
  * stages once the response has ended.
@@ -296,6 +298,8 @@ export function buildValidationMiddleware<S>(
  * @param isProblemJson - Whether the body is RFC 9457 Problem Details
  */
 function respond(ctx: IRequestContext, body: FormatValidationErrors, isProblemJson: boolean): void {
+  // The headers of a body this answer replaces go with it, as in `respondWithError`.
+  (ctx.response as { dropBodyHeaders?: () => void }).dropBodyHeaders?.();
   if (!isProblemJson) {
     writeUnshapedJson(ctx.response, 400, body);
     return;

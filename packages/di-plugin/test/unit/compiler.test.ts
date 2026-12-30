@@ -66,6 +66,51 @@ describe('graph validation', () => {
     }
   });
 
+  it('checks each shared dependency once, however many layers share it', () => {
+    const c = createContainer();
+    const LAYERS = 60;
+    for (let layer = 0; layer < LAYERS; layer++) {
+      const inject = layer + 1 < LAYERS ? [`a${layer + 1}`, `b${layer + 1}`] : [];
+      c.register(`a${layer}`, { useFactory: () => ({}), inject });
+      c.register(`b${layer}`, { useFactory: () => ({}), inject });
+    }
+    const enter = vi.spyOn(CircularDetector.prototype, 'enter');
+    let calls = 0;
+    enter.mockImplementation(function (this: CircularDetector) {
+      if (++calls > 1_000) throw new Error('walked too often');
+    });
+    try {
+      c.close();
+      expect(calls).toBeLessThan(10 * LAYERS);
+    } finally {
+      enter.mockRestore();
+    }
+  });
+
+  it('still reports a cycle, a missing and a captive dependency below a shared one', () => {
+    const c = createContainer();
+    c.register('A', { useFactory: () => ({}), inject: ['shared', 'other'] });
+    c.register('other', { useFactory: () => ({}), inject: ['shared'] }, { scope: 'singleton' });
+    c.register(
+      'shared',
+      { useFactory: () => ({}), inject: ['scoped', 'missing', 'loop'] },
+      { scope: 'transient' },
+    );
+    c.register('scoped', { useValue: {} }, { scope: 'scoped' });
+    c.register('loop', { useFactory: () => 1, inject: ['shared'] }, { scope: 'transient' });
+    try {
+      c.close();
+      throw new Error('expected invalid graph');
+    } catch (error) {
+      const found = (error as ContainerValidationError).findings.map(
+        ({ kind, token }) => `${kind} ${String(token)}`,
+      );
+      expect(new Set(found)).toEqual(
+        new Set(['captive A', 'captive other', 'missing missing', 'cycle shared']),
+      );
+    }
+  });
+
   it('permits absent optional deps, validates present optionals, and lists opaque factories', () => {
     const c = createContainer();
     c.register('optional', {

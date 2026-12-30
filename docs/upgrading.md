@@ -12,6 +12,120 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Check `DecoratorPlugin` classes that extend a decorated class
+
+**Who:** Apps with `DecoratorPlugin` whose controllers, services or ingress classes extend another
+decorated class.
+
+- Remove a guard, interceptor or middleware from the subclass when the base class has the same one;
+  it would run twice.
+- When both classes are listed, override each inherited `@RouteName` method and give it its own
+  name.
+- Move HTTP guards off a base class that ingress-only classes extend, unless the base is a listed
+  controller with routes; the start is refused.
+- Put `@Inject()` on a subclass whose own constructor takes no arguments when the base class has an
+  `@Inject` list.
+- Keep `@Controller` on every class that `autoDiscover` should find.
+
+### Correct the classes listed in `DecoratorPlugin`
+
+**Who:** Apps whose start is now refused.
+
+- **Two classes with one token** (without `DiPlugin`, only when one is a service): give one its own
+  `@Injectable({ token })`. The default token is the class name.
+- **A service, policy, controller or ingress class with `scope: 'scoped'`:** register `DiPlugin`
+  before `DecoratorPlugin`, or remove the scope.
+- **An `@Inject` list shorter than the constructor:** name a token for each required argument, or
+  give the argument a default value.
+
+### Answer bytes and streams through `ctx.response`
+
+**Who:** Decorated controllers that return a web `Response`, bytes, a `Blob` or a `ReadableStream`.
+
+```typescript
+// Before
+@Get('/report')
+report() { return new Response(bytes); }
+// After
+@Get('/report')
+@Params(Ctx())
+report(ctx: IRequestContext) { return ctx.response.send(bytes); }
+```
+
+For a stream, return `ctx.response.stream(body)`.
+
+### Handle a missing `ctx.query` value
+
+**Who:** Code that reads `ctx.query`, and controllers that use `Query('name')`, `Header('name')` or
+`Cookie('name')`.
+
+```typescript
+// Before
+@Params(Query('page'))
+list(page: string) { … }
+// After
+@Params(Query('page'))
+list(page = '1') { … }
+```
+
+On a validated route, name the schema's type: `Query<number>('page')`.
+
+### Check `onStopping`, `onShutdown` and `onClose` hooks
+
+**Who:** Apps and plugins that register these hooks.
+
+- Hooks now also run after a start that failed. Register a hook that needs the finished start inside
+  `onBootstrap`.
+- `onClose` hooks run newest first. Close a resource in the plugin that opens it, and list that
+  plugin in `dependencies` of the plugins that use it.
+
+### Answer every request and await `next()`
+
+**Who:** Apps with a handler or middleware that can finish without calling a response method, or
+that pass a computed status.
+
+- Await or return `next()` in every middleware.
+- For an empty answer, call `ctx.response.send()`.
+- Pass `status()` and `redirect()` a whole number from 200 to 599.
+- Catch the error when a global middleware or request hook passes `ctx.request.path` to
+  `decodeURIComponent`: paths with a malformed escape reach it now.
+
+### Declare every 2xx status sent with `json()`
+
+**Who:** Apps with routes that declare response schemas.
+
+- Add each 2xx status that the handler sends with `json()` to `schema.response`. A description
+  without a schema is enough, but then the body is sent as it is.
+- Call `status(201)` before `json()`; the body is checked at the status that is set at that moment.
+
+### Expect encoded paths from `urlFor()`
+
+**Who:** Apps whose route patterns hold spaces or non-ASCII text, such as `/café`.
+
+- Use the path `urlFor()` returns as it is; don't encode it again.
+- Remove the encoded copy, `/caf%C3%A9`, if you registered both.
+
+### Set the content type you want before `json()`
+
+**Who:** Apps that set a `content-type` before `json()`, `text()` or `html()`.
+
+- Remove the header, or correct it: it is sent now, where the method's own type replaced it before.
+
+### Raise `hookTimeoutMs` for slow shutdown hooks
+
+**Who:** Apps with a stopping, shutdown or close hook that can take longer than 30 seconds, such as
+a plugin's `drainTimeoutMs` or a `selfRegistration.drainDelayMs` above that.
+
+- Pass `app.start({ hookTimeoutMs })` with a higher number of milliseconds, or `0` for no limit.
+
+### Set caching headers for errors in `respond`
+
+**Who:** Apps that set `cache-control`, `etag` or another header about the body before an error is
+answered, and want it on the error.
+
+- Set the header in the `respond` hook of `errorHandler`. A `cache-control` with `no-store` stays on
+  the error without a change.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

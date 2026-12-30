@@ -526,6 +526,37 @@ describe('guarded fetch | resolver option', () => {
     expect((answer.error as OutboundRequestRefusedError).address).toBe('10.0.0.1');
   });
 
+  it.each<[string, () => unknown]>([
+    ['nothing', () => Promise.resolve(undefined)],
+    ['a single string', () => Promise.resolve('8.8.8.8')],
+    ['a list holding something else', () => Promise.resolve([undefined])],
+    ['nothing, without a promise', () => undefined],
+    [
+      'a synchronous throw',
+      () => {
+        throw new Error("the 'resolver' must answer: thrown");
+      },
+    ],
+  ])('fails only the request when the resolver answers with %s', async (_title, resolveHost) => {
+    const seen: IGuardedRequest[] = [];
+    const guard = createGuardedFetchWith(
+      {
+        ...depsWith({}),
+        request: (request) => {
+          seen.push(request);
+          return new Promise<IGuardedResponse>(() => {});
+        },
+      },
+      {
+        resolver: { resolveHost, resolveSrv: () => Promise.resolve([]) } as unknown as IDnsResolver,
+        timeoutMs: 50,
+      },
+    )('http://pinned.example/');
+    await guard.catch(() => undefined);
+    const answer = await lookupOnce(seen[0]!.lookup, 'pinned.example', { all: true });
+    expect((answer.error as Error).message).toContain("the 'resolver' must answer");
+  });
+
   it('validates the raw node:dns-shaped lookup when no resolver is given', async () => {
     const rawLookups: { hostname: string; all: boolean | undefined }[] = [];
     const rawLookup: IGuardedLookup = (hostname, options, callback) => {

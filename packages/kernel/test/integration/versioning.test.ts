@@ -336,8 +336,8 @@ describe("'uri' versioning", () => {
       '/v1 beta/items',
       '/2/items',
     ]);
-    // urlFor builds the same prefixed path the router registered.
-    expect(app.router.urlFor('items')).toBe('/v1 beta/items');
+    // urlFor builds the same prefixed path, encoded as a request carries it.
+    expect(app.router.urlFor('items')).toBe('/v1%20beta/items');
   });
 
   it('puts the group prefix before the version, for nested groups and urlFor', async () => {

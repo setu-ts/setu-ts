@@ -254,6 +254,8 @@ interface StartOptions {
   hostname?: string;
   /** Longest wait for in-flight requests in stop(); 0–2147483647 ms, default 10000. @since 0.14.0 */
   drainTimeoutMs?: number;
+  /** Time per stopping, shutdown or close hook. 0 waits without a limit. Default 30000. */
+  hookTimeoutMs?: number;
 }
 ```
 
@@ -263,20 +265,22 @@ wait for their own running work before the HTTP drain.
 **The shutdown waits, in one place.** Everything `app.stop()` waits for must fit inside the
 orchestrator's grace period (the time between `SIGTERM` and `SIGKILL`) minus the pre-stop delay:
 
-| Wait                     | Option                                | Default                |
-| ------------------------ | ------------------------------------- | ---------------------- |
-| running jobs of a queue  | `QueuePluginOptions.drainTimeoutMs`   | 10,000 ms              |
-| running message handlers | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms               |
-| running scheduled jobs   | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms               |
-| open HTTP requests       | `StartOptions.drainTimeoutMs`         | 10,000 ms              |
-| shutdown and close hooks | —                                     | what your plugins need |
+| Wait                                  | Option                                | Default   |
+| ------------------------------------- | ------------------------------------- | --------- |
+| running jobs of a queue               | `QueuePluginOptions.drainTimeoutMs`   | 10,000 ms |
+| running message handlers              | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms  |
+| running scheduled jobs                | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms  |
+| open HTTP requests                    | `StartOptions.drainTimeoutMs`         | 10,000 ms |
+| each stopping, shutdown or close hook | `StartOptions.hookTimeoutMs`          | 30,000 ms |
 
 The waits run one after another, and each plugin instance has its own, so two named queues count
 twice. A wait ends as soon as nothing is running; the numbers are upper bounds. The manifests
 `setu new` generates give 45 s of grace and a 5 s pre-stop sleep. That leaves 40 s: 30 s for the
 four waits and 10 s for the hooks. On Node, up to 2 s of those 10 s go to a slow log reader, which
-the generated entry waits for last. With more instances, or longer waits, raise the grace period
-too.
+the generated entry waits for last. Several hooks reaching their deadlines in a row can exceed the
+40 s available after pre-stop. When a plugin's `drainTimeoutMs` or `selfRegistration.drainDelayMs`
+is above 30 s, set `hookTimeoutMs` higher than its drain bound. Raise the platform grace period to
+fit the total.
 
 When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
 connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
@@ -346,22 +350,23 @@ With a logger registered, `stop()` logs `Server stopping` (`{ inFlight }`) as it
 `Shutdown drain finished` (`{ durationMs, remaining, timedOut }`, at `warn` when `timedOut`) and
 `Server stopped` (`{ durationMs }`, at `warn` with `{ error }` when a hook failed). After the
 `onStopping` hooks the kernel calls `IHttpAdapter.beginDrain` once (Node: HTTP/2 `GOAWAY`, idle
-HTTP/1.1 connections closed; since 0.15.0 later HTTP/1.1 responses close theirs, on Bun too, and on
-Deno ask the client to), then waits up to `drainTimeoutMs` for in-flight requests. A streamed RPC
-reply (gRPC, Connect, gRPC-Web) holds the drain until it ends, and so does a streamed body whose
-request registered `ctx.defer` cleanups; other streamed bodies do not.
+HTTP/1.1 connections closed once no answer is still being sent; since 0.15.0 later HTTP/1.1
+responses close theirs, on Bun too, and on Deno ask the client to), then waits up to
+`drainTimeoutMs` for in-flight requests. A streamed RPC reply (gRPC, Connect, gRPC-Web) holds the
+drain until it ends, and so does a streamed body whose request registered `ctx.defer` cleanups;
+other streamed bodies do not.
 
 While it runs, the kernel subscribes `IRuntimeServices.onFatalError`, so an uncaught exception or an
 unhandled rejection logs one `fatal` line, `Process failed` (`{ origin, error }`); the process still
 ends as it would have.
 
 `stop()` called before `start()` finishes cancels the start: `ctx.signal` aborts, every awaited
-startup step is abandoned, `start()` rejects with `StartCancelledError`, the close hooks run (not
-`onStopping` or `onShutdown`), a close hook registered after that runs at once, and no later startup
-step runs: a `listen()` already pending when `stop()` is called may still bind, and the kernel
-closes that handle as soon as it resolves. `stop()` resolves; the kernel logs `Startup cancelled` at
-`warn`. Once startup has passed its last step, a `stop()` that lands before `start()` resolves waits
-for it and stops normally.
+startup step is abandoned, `start()` rejects with `StartCancelledError`, the stopping, shutdown and
+close hooks registered so far run, each newest first, a close hook registered once the close phase
+has begun runs at once, and no later startup step runs: a `listen()` already pending when `stop()`
+is called may still bind, and the kernel closes that handle as soon as it resolves. `stop()`
+resolves; the kernel logs `Startup cancelled` at `warn`. Once startup has passed its last step, a
+`stop()` that lands before `start()` resolves waits for it and stops normally.
 
 <!-- version:history -->
 
@@ -10406,10 +10411,8 @@ value out of range, `NaN` or a fraction throws a `RangeError` naming the option,
 - **Shutdown.** A scheduled sweep ends after its current row once the application begins to stop.
   The relay then drains in an `onShutdown` hook, which the kernel runs before ANY close hook — the
   broker's and the database's included: the outbox becomes closing (`dispatch()` is a no-op and a
-  failure writes no attempt), both jobs are removed, and the in-flight sweep is awaited. An
-  `onClose` hook repeats the same drain idempotently, because a failed `start()` runs close hooks
-  only; it is registered ahead of the broker's own close hook, so the drain precedes the disconnect
-  on that path too.
+  failure writes no attempt), both jobs are removed, and the in-flight sweep is awaited. The same
+  happens after a failed or cancelled start.
 - **Health.** `down` with `ready: false` before the store is verified and once closing; `down` with
   `reachable: false` when `stats()` does not answer (cached 5 s, bounded 2 s); `up` with
   `data.reasons` from a fixed vocabulary — cluster-wide, from the store: `oldest-pending-age` (past
@@ -10544,8 +10547,7 @@ the store's.
   (`down` before verification and after close, `up` with `data.reasons: ['parked-rows']`,
   `up`/`reachable: 'unknown'` when the count does not answer within 2 s), verifies the store at
   `onInit` before any inbox subscription is resolved, schedules `inbox-purge[.<name>]`, and closes
-  in an `onClose` hook registered after the broker's, so a delivery in flight during `stop()` is not
-  refused.
+  after the broker disconnects, so deliveries can finish while the broker is disconnecting.
 - **Backends.** Memory, Prisma, Drizzle, D1, a MongoDB replica set and DynamoDB; Cosmos and Bigtable
   are refused. The DDL is in the messaging plugin README.
 
@@ -16523,7 +16525,7 @@ export function DatabasePlugin(options: DatabasePluginOptions): IPlugin {
       });
 
       // Lifecycle
-      ctx.lifecycle.onShutdown(async () => {
+      ctx.lifecycle.onClose(async () => {
         logger.info('Closing database connection');
         await db.close();
       });
@@ -16916,8 +16918,9 @@ open. They compose by re-`pick()`ing inside the wrapped call.
 Only the Consul arm (and a custom provider implementing `registerSelf`) can advertise this instance.
 Registration runs at `onBootstrap`; deregistration runs at **`onStopping`**, the lifecycle hook that
 fires before the application starts refusing requests, so the change propagates while traffic is
-still being served. `selfRegistration.drainDelayMs` (default `0`) then holds that window open. It is
-a whole number of milliseconds from `0` to `2147483647`.
+still being served. `selfRegistration.drainDelayMs` (default `0`) then holds that window open; above
+30 seconds, also set `StartOptions.hookTimeoutMs` higher. It is a whole number of milliseconds from
+`0` to `2147483647`.
 
 `selfRegistration.check` is **not optional** and cannot be disabled — it defaults to
 `{ httpPath: '/health', intervalSeconds: 10, deregisterAfterSeconds: 60 }`. `intervalSeconds` and
@@ -17316,9 +17319,8 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
 }
 // stop() runs onStopping hooks, refuses new requests and drains in-flight
 // requests (up to drainTimeoutMs), starts the server close (Node sends HTTP/2
-// GOAWAY), runs onShutdown hooks (LIFO) and onClose hooks (registration
-// order) while the close is in progress, and then waits for the server to
-// finish closing.
+// GOAWAY), runs onShutdown and onClose hooks (both LIFO) while the close is
+// in progress, and then waits for the server to finish closing.
 ```
 
 ### Composition Over Configuration
@@ -17473,13 +17475,13 @@ is encoded as one segment. A wildcard value keeps slash separators and encodes e
 version independently of the selected strategy.
 
 `RouteSchema.response` maps status codes to schemas or documentation wrappers. Parseable schemas,
-including wrapped `schema` values, require a provider. `json()` shapes at the current status and a
-later `status()` change to a status with an enforced schema re-checks the original body; a change to
-any other status leaves the body, and any failed re-check, as they were. A failed `json()` throws
-`ResponseSchemaError` at the call. A failed status re-check throws when the handler, middleware, or
-`onResponse` hook returns with the rejected body still in place. Branded JSON Schema and
-metadata-only wrappers remain documentation. Streams, raw responses and framework error writers
-bypass shaping.
+including wrapped `schema` values, require a provider. When a route declares a 2xx status and has an
+enforced schema, declare every 2xx status it serves with `json()`. `json()` shapes at the current
+status. A later `status()` change re-checks the original body at an enforced status and rejects a
+missing 2xx declaration when required. A failed `json()` throws `ResponseSchemaError` at the call. A
+failed status re-check throws when the handler, middleware, or `onResponse` hook returns with the
+rejected body still in place. Branded JSON Schema and metadata-only wrappers remain documentation.
+Streams, raw responses and framework error writers bypass shaping.
 
 <!-- version:history -->
 
@@ -18110,22 +18112,30 @@ Contract notes:
   to the `register` closure — and a hand-built `IPluginContext` in a test must not carry it.
 - `StartOptions.port?: number` is a whole number from 0 to 65 535, and
   `StartOptions.drainTimeoutMs?: number` (0.14.0) is the shutdown drain bound: a whole number from 0
-  to 2 147 483 647, default 10 000; `start()` refuses any other value before a plugin registers.
+  to 2 147 483 647, default 10 000. `StartOptions.hookTimeoutMs?: number` uses the same range,
+  defaults to 30 000, and applies to each stopping, shutdown and close hook, including cleanup after
+  a failed or cancelled start. Use 0 to wait without a hook limit. At expiry the kernel logs the
+  plugin and phase and runs the remaining hooks. `stop()` reports the timeout, and a failed
+  `start()` keeps its original error. Invalid option values fail before any plugin registers.
 - `IHttpAdapter.beginDrain?(handle)` (0.14.0) starts the drain while in-flight requests continue:
   the Node adapter sends HTTP/2 `GOAWAY` to every session (and to any that opens later) and closes
-  idle HTTP/1.1 connections. Since 0.15.0 an HTTP/1.1 response during the drain closes its
-  connection: on Node and Bun the server closes it, except while the request body may still be
-  arriving or, on Node, when `@hono/node-server` refused the request itself; on Deno the response
-  carries `Connection: close` and the client closes. Deno sends no `GOAWAY` (`Deno.serve` has no
-  session control) and says so once at `listen` when HTTP/2 is configured; Bun serves HTTP/2 through
-  the Node adapter. Workers omits the method.
-- `IHttpAdapter.close(handle)` stops accepting requests at once and resolves when the adapter has
-  finished closing: the promise settles when the adapter finished closing, or when its bound is
-  reached. On Node and Bun, connections still open after 1 000 ms are ended — Node also ends the
-  HTTP/2 sessions and WebSocket clients; Node and Bun both resolve and report a warning once the
-  second bound passes; on Deno the wait ends after 1 000 ms and open connections are left to finish.
-  A handle that is not one of the adapter's rejects the returned promise rather than throwing before
-  it is returned.
+  idle HTTP/1.1 connections once no answer is still being sent. Since 0.15.0 an HTTP/1.1 response
+  during the drain closes its connection: on Node and Bun the server closes it, except while the
+  request body may still be arriving or, on Node, when `@hono/node-server` refused the request
+  itself; on Deno the response carries `Connection: close` and the client closes. Deno sends no
+  `GOAWAY` (`Deno.serve` has no session control) and says so once at `listen` when HTTP/2 is
+  configured; Bun serves HTTP/2 through the Node adapter. Workers omits the method.
+- `IHttpAdapter.close(handle, { graceMs }?)` starts closing the server and resolves when the adapter
+  has finished closing: the promise settles when the adapter finished closing, or when its bound is
+  reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on Node, Bun
+  and Deno, answers that are still being sent get that time to finish. Bun and Deno refuse new
+  connections at once; Node does so once those answers are sent, or that time is up. A streamed body
+  does not count (on Deno, no extra time is given while one is open), Workers ignores the option,
+  and so may a custom adapter. After that, on Node and Bun, connections still open after 1 000 ms
+  are ended — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve
+  and report a warning once the second bound passes; on Deno the wait ends after 1 000 ms and open
+  connections are left to finish. A handle that is not one of the adapter's rejects the returned
+  promise rather than throwing before it is returned.
 - `EnvVarSpec.default` (0.14.0) is written into `runtime.env` as a string when the variable is
   absent, or present as blank text and a declaration requires it — `process.env` on Node and Bun —
   after it is type-checked, so a default that fails its `type` fails the start. All plugins' specs
@@ -18145,18 +18155,19 @@ Contract notes:
   begins refusing new requests with a 503 and before the socket closes — the only hook that fires
   while the application is still serving normally. It exists for "tell the outside world to stop
   routing here" work, most obviously deregistering from service discovery; doing that in
-  `onShutdown` leaves callers routed at a closed port for up to one health-check interval.
-  `onStopping` and `onShutdown` hooks run in reverse registration order (last registered first);
-  every other phase runs in registration order. A hook registered while the stopping, shutdown or
-  close phase runs is not run in it, so a hook that registers another cannot make a phase repeat or
-  never end. In the stopping, shutdown and close phases every hook runs even when an earlier one
-  rejects — the failures are reported when `stop()` settles, one failure as itself and several as an
-  `AggregateError`. Hooks are awaited, so a slow hook delays shutdown. A rejecting hook surfaces
-  from `stop()`, but only after the drain, the socket close, and the `onShutdown`/`onClose` phases
-  have run: a failing hook must not be able to prevent the application from stopping. A failing
-  socket close is observed at the same `stop()` settlement point, reported alongside the phase
-  failures the same way. With no hook registered the phase is skipped and `stop()` behaves exactly
-  as before.
+  `onShutdown` leaves callers routed at an instance that refuses requests for up to one health-check
+  interval. `onStopping`, `onShutdown` and `onClose` hooks run in reverse registration order (last
+  registered first). Every other phase runs in registration order. A hook registered while the
+  stopping, shutdown or close phase runs is not run in it, so a hook that registers another cannot
+  make a phase repeat or never end. In the stopping, shutdown and close phases every hook runs even
+  when an earlier one rejects — the failures are reported when `stop()` settles, one failure as
+  itself and several as an `AggregateError`. Hooks are awaited, so a slow hook delays shutdown. A
+  rejecting hook surfaces from `stop()`, but only after the drain, the socket close, and the
+  `onShutdown`/`onClose` phases have run: a failing hook must not be able to prevent the application
+  from stopping. A failing socket close is observed at the same `stop()` settlement point, reported
+  alongside the phase failures the same way. With no hook registered the phase is skipped and
+  `stop()` behaves exactly as before. A failed or cancelled start runs the hooks registered so far
+  in the same three phases; `start()` still rejects with its own error, never with a hook's.
 - Schema positions (`RouteSchema`, `IValidationService`, `IOpenApiApi`) are typed `unknown` so
   `common` carries no validator dependency; the validation plugin narrows them (Zod by default).
 - `RouteSchema.operationId?: string` and `RouteSchema.description?: string` (since 0.10.0) declare
@@ -18392,8 +18403,10 @@ Contract notes:
 - `IResponse.html(body: string): HandlerResult` — sends an HTML response with
   `content-type: text/html; charset=utf-8`. The charset is not optional: a bare `text/html` lets a
   browser sniff the encoding. Added because every CSRF-protected form example was setting the header
-  by hand. **Breaking for out-of-repo `IResponse` implementors** (both in-repo implementors — the
-  kernel's `ResponseBuilder` and `testing`'s `MockResponse` — implement it).
+  by hand. Since 0.15.0 `html()`, `json()` and `text()` keep a `content-type` the application set
+  before; error answers write their own. **Breaking for out-of-repo `IResponse` implementors** (both
+  in-repo implementors — the kernel's `ResponseBuilder` and `testing`'s `MockResponse` — implement
+  it).
 - `IResponse.stream(body: ReadableStream<Uint8Array>): HandlerResult` — sends a streaming response
   body. The runtime maps this to `new Response(streamBody, { status, headers })`; streaming is free
   on every platform (Node via Hono, Deno, Bun, Cloudflare Workers) with no buffer-then-send. Added
@@ -18460,6 +18473,8 @@ Contract notes:
   replaced stream without delaying the replacement (`json` serializes first, so a body it cannot
   serialize throws and leaves the stream in place), so the replaced source is released promptly
   (0.14.0).
+- `IResponse.status(code)` and `redirect(url, status)` throw a `RangeError` for anything but a whole
+  number from 200 to 599, and leave the response unchanged.
 - `IResponse.redirect(url, status?)` percent-encodes `url` before it becomes the `Location` header
   (0.14.0): tabs, line breaks and spaces at either end are dropped first, as `Headers` drops them;
   then valid `%XX` escapes and URL punctuation are kept, while spaces, control characters (CR and LF
@@ -18839,8 +18854,12 @@ outside a final `prefix*`, optional parameters that are not last, and optional p
 after a `*` segment. Use `/files/*` in place of `/files/*/:name?`. `router.group()` joins its prefix
 and each path with exactly one `/`. A request may carry one extra trailing slash (`/users/` reaches
 `/users`); a static route registered with a trailing slash answers only that spelling, while a
-parameter route's trailing slash is not significant (`/users/:id/` answers `/users/42`). A pattern
-written without a leading slash is the same route as its slash-prefixed spelling.
+parameter route's trailing slash is not significant (`/users/:id/` answers `/users/42`). Since
+0.15.0 one warning at start lists the routes whose pattern an earlier route of the same method and
+version already has, such as `/users/:name` after `/users/:id`. A pattern written without a leading
+slash is the same route as its slash-prefixed spelling. Since 0.15.0 a pattern may hold spaces and
+non-ASCII text: `/café` and `/caf%C3%A9` are the same route, `ctx.route` and `listRoutes()` show it
+as written, and `urlFor()` returns the encoded path.
 
 ### Values (runtime exports)
 
@@ -18889,8 +18908,8 @@ Contract notes:
   `Cannot retry start() after plugins have registered … Create a new application instead.`: the
   plugins that ran left their services (in a registry that may already be sealed), lifecycle hooks,
   routes and middleware behind, and possibly resources outside the kernel, none of which can be
-  un-run. The failed attempt's `onClose` hooks have already run. Restart after a successful
-  `start()` + `stop()` is not supported either — `start()` throws
+  un-run. The failed attempt's stopping, shutdown and close hooks have already run. Restart after a
+  successful `start()` + `stop()` is not supported either — `start()` throws
   `Application has already been started.`
 - **`hasPlugin(name: string): boolean`** reports whether a plugin carrying that name is pending. A
   pure read — it resolves and constructs nothing. It exists so a caller applying several exclusions
@@ -18934,6 +18953,13 @@ Contract notes:
   responds without calling `next()` short-circuits, and the handler does not run. As
   defense-in-depth, a stage that responds AND calls `next()` still does not let downstream stages
   overwrite the response (the chain stops once the response is ended).
+- A path with a malformed percent-escape is answered 400 after the request hooks and global
+  middleware, like an unmatched path, so the answer carries the headers they set. It never reaches a
+  route, a WebSocket gateway or gRPC. A URL that cannot be read at all is answered 400 before them.
+- A request that ends without a call to a response method is answered 500, and the logged error
+  names its route. Middleware that calls `next()` must await or return it, and an empty answer is
+  `ctx.response.send()`. An accepted WebSocket upgrade and a request whose client has left are not
+  reported.
 
 ---
 
@@ -19068,6 +19094,7 @@ Per-runtime upgrade seams:
 | `RuntimeAdapterFactories`           | type | Platform → runtime adapter factory map                                                                                                                                                          |
 | `GlobalScope`                       | type | Injectable global scope shape for `detectRuntime`                                                                                                                                               |
 | `DenoHost`                          | type | Host interface for the Deno adapter (extension point)                                                                                                                                           |
+| `DenoFile`                          | type | An open file returned by `DenoHost.open()` — 0.15.0                                                                                                                                             |
 | `DenoFileInfo`                      | type | File info returned by `DenoHost.stat()`                                                                                                                                                         |
 | `DenoDirEntry`                      | type | Directory entry yielded by `DenoHost.readDir()` (an `AsyncIterable`)                                                                                                                            |
 | `NodeHost`                          | type | Host interface for the Node adapter (extension point)                                                                                                                                           |
@@ -19283,6 +19310,12 @@ Contract notes:
   `{ statusCode, message, details? }`: it is the framework's pre-formatter shape, written directly
   by `respondWithError`, and it is what an application without `errorHandler` keeps receiving
   byte-for-byte.
+- **Headers of an error answer**: an error answer drops the headers set for the body it replaces:
+  `content-type`, `content-length`, `content-encoding`, `content-language`, `content-location`,
+  `content-disposition`, `content-range`, `content-digest`, `repr-digest`, `digest`, `content-md5`,
+  `accept-ranges`, `etag`, `last-modified`, `expires`, `age`, and every `*cache-control` header
+  without `no-store`. All other headers stay, such as CORS headers, cookies and `vary`. This happens
+  before `respond` runs, so set caching headers for an error there.
 - **Application-owned caught-error response**: `ErrorHandlerOptions.respond` runs after a caught
   value has been normalized, status-hinted or masked, and resolved to a serveable status. It
   receives that `HttpError` and the live `IRequestContext`; returning or resolving a `HandlerResult`
@@ -19437,14 +19470,14 @@ Contract notes:
   own registry only when it registers a token, and instances of its own registrations are held by
   the scope that resolves them, so request volume never grows anything the root holds.
 - **Disposal**: `ProviderOptions.dispose` runs from `dispose()` — for a request scope when the
-  request finishes, for the root in `DiPlugin`'s `onClose` hook. Each asynchronous dispose is
-  bounded at 5000 ms, on the runtime's timers when a runtime is registered
-  (`ContainerConfig.timing`); one that never settles is reported in the `AggregateError` and the
-  rest still run, so `app.stop()` is never held indefinitely. The bound is per disposal, not a
-  total: k disposals that never settle take about k × 5000 ms, which can exceed the 10 s shutdown
-  drain. A request scope reports each disposal failure itself, through `DiPlugin`'s logger at `warn`
-  (`ContainerConfig.reportDisposeError`), whenever it settles — also after the kernel's 5000 ms
-  cleanup bound has already reported its own timeout.
+  request finishes, for the root before any other plugin's `onClose` hook, so a disposer can still
+  use the database, cache or broker. Each asynchronous dispose is bounded at 5000 ms, on the
+  runtime's timers when a runtime is registered (`ContainerConfig.timing`); one that never settles
+  is reported in the `AggregateError` and the rest still run, so `app.stop()` is never held
+  indefinitely. The bound is per disposal, not a total: k disposals that never settle take about k ×
+  5000 ms, which can exceed the 10 s shutdown drain. A request scope reports each disposal failure
+  itself, through `DiPlugin`'s logger at `warn` (`ContainerConfig.reportDisposeError`), whenever it
+  settles — also after the kernel's 5000 ms cleanup bound has already reported its own timeout.
 - **Auto-registration** (`autoRegister`, default `true` since 0.9.0): a token not in the container
   falls back to the kernel's `ServiceRegistry`, checked with `has()` during validation and resolved
   lazily once, then cached as a singleton; `false` confines resolution to the container's own
@@ -19472,17 +19505,17 @@ bindings.
 
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
-`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
-`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
-`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always. A
-class-level declaration is accepted on a class listed in `controllers` with HTTP routes whose
-ingress is queue, scheduler, event, messaging or CQRS; a gateway class is refused — the declaration
-would guard the HTTP routes only, never the handshake, so put `@UseGuards` on each HTTP route method
-instead — and a gRPC class is refused. A listed class with no HTTP routes is refused too: the
-declaration would guard nothing. For an inherited declaration, the declaring class is the one that
-must be listed with HTTP routes. Class-level HTTP authorization on a gateway is accepted only when
-the class is listed in `controllers`, has HTTP routes and handshake guards; it guards the HTTP
-routes only, never the handshake. The WebSocket handler methods are always checked.
+`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and `@Public` on
+WebSocket handler methods fail registration. `@UseGuards` and `@UseMiddleware` (both bands) are
+refused on non-HTTP ingress: a method-level declaration always. A class-level declaration is
+accepted on a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler,
+event, messaging or CQRS; a gateway class is refused — the declaration would guard the HTTP routes
+only, never the handshake, so put `@UseGuards` on each HTTP route method instead — and a gRPC class
+is refused. A listed class with no HTTP routes is refused too: the declaration would guard nothing.
+For an inherited declaration, list either the ingress class or the declaring class in `controllers`
+with HTTP routes. For class-level HTTP authorization on a gateway, list either the gateway class or
+the declaring class in `controllers` with HTTP routes and configure handshake guards on the gateway.
+The declaration applies only to HTTP routes. The WebSocket handler methods are always checked.
 
 <!-- version:history -->
 
@@ -19491,8 +19524,11 @@ kernel's programmatic API. Decorator factories check the types of their argument
 defined. Decorators capture metadata in a plain `MetadataStore` (no `reflect-metadata`); the
 `DecoratorPlugin` reads that store at registration and registers routes, services, and middleware
 with the kernel. The store is published under `CAPABILITIES.METADATA_STORE` so `ctx.metadata`
-resolves to it. The metadata decorators are inert unless the `DecoratorPlugin` is registered — they
-write to the shared singleton regardless, but only the plugin reads it; the three data decorators
+resolves to it. A handler returning a web `Response`, bytes, a `Blob` or a `ReadableStream` answers
+`500` with a logged `UnsupportedReturnValueError`; answer those through `ctx.response`. A class
+listed only in `services`, `policies` or `controllers` that also carries ingress decorators logs a
+warning. The metadata decorators are inert unless the `DecoratorPlugin` is registered — they write
+to the shared singleton regardless, but only the plugin reads it; the four data decorators
 (`@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable`, since 0.14.0) are not: on an
 instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before the
 method body runs. Implemented in 0.1.0-alpha.1; this section is the authoritative export list
@@ -19547,12 +19583,12 @@ method body runs. Implemented in 0.1.0-alpha.1; this section is the authoritativ
 | `Gateway` with `OnOpen`/`OnMessage`/`OnClose`                | function | Class and method decorators — assemble one `IWebSocketService.route()` declaration from a gateway class during `onInit`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `CommandHandler`/`QueryHandler`                              | function | Method decorators — register bound `ICommandHandler` / `IQueryHandler` objects during `onInit`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `UseIngressBehaviors`/`UsePipelineBehaviors`                 | function | Method decorators — scope `IIngressBehavior` (or a `RegistryFactory` producing one, e.g. `idempotentIngress(...)`, resolved once at registration against the service registry; a throwing factory refuses `start()` naming the class and method, and so does a factory whose result has no `handle` method, with a `TypeError`; an object without a `handle` method is refused when the decorator is called) to one supported non-HTTP ingress handler (queue, scheduler, `@Subscribe`/`@SubscribeBatch`, gateway); `@UseIngressBehaviors` on a `@Respond` or `@Subscription` method refuses `start()`, and `@UsePipelineBehaviors` on anything but a command/query handler is refused at startup                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `Params`                                                     | function | Method decorator binding handler arguments to sources, positionally; type-checked against the handler's signature                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `Params`                                                     | function | Method decorator binding handler arguments to sources, positionally; type-checked against the handler's signature: name one source per parameter, and each parameter must accept every value of its source                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `Service`                                                    | function | Parameter source for `@Params(...)`: `Service<T>(token)` resolves `token` from the request's DI scope (`container.forRequest(ctx)`) on every call, so a singleton controller reaches `scoped` services per request. `token` is any `ContainerToken<T>`. Without a registered DI container it is reported at startup as unresolvable. A controller constructor that reaches a `scoped` service fails the boot, and its error names this source                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `Injectable`                                                 | function | Class decorator — marks a class for DI registration                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `Inject`                                                     | function | Class decorator declaring constructor injection tokens, one per argument in argument order                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `Injectable`                                                 | function | Class decorator — marks a class for DI registration. The default token is the class name; two listed classes with one token are refused at start (without `DiPlugin`, when one of them is a service), and so is a `scoped` service or policy without `DiPlugin`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `Inject`                                                     | function | Class decorator declaring constructor injection tokens, one per argument in argument order: a string or a token from `createToken()`, which needs `DiPlugin`. A list shorter than the required arguments is refused at start                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `Optional`                                                   | function | Wraps a token inside `@Inject(...)`; that argument receives `undefined` when the token has no provider                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `Roles`/`Permissions`                                        | function | Class/method decorator — authorization requirements. ENFORCED when `enforceRoles` is not `false`: each decorated route gets middleware resolving `CAPABILITIES.AUTHORIZATION` per request, answering `401` without a principal and `403` on a failed check with the same bodies the equivalent `@UseGuards(requireRole(...))` spelling produces. With no authorization provider the route FAILS CLOSED — `501`, never served unguarded — and `DecoratorPlugin` warns once per route. Method-level declarations override class-level; a route carrying both `@Roles` and `@Permissions` requires (any role) AND (any permission)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `Roles`/`Permissions`                                        | function | Class/method decorator — authorization requirements. ENFORCED when `enforceRoles` is not `false`: each decorated route gets middleware resolving `CAPABILITIES.AUTHORIZATION` per request, answering `401` without a principal and `403` on a failed check with the same bodies the equivalent `@UseGuards(requireRole(...))` spelling produces. With no authorization provider the route is never served: it answers `401` to an anonymous caller and `501` to an authenticated one, and `DecoratorPlugin` warns once per route. Method-level declarations override class-level; a route carrying both `@Roles` and `@Permissions` requires (any role) AND (any permission)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `Public`                                                     | function | Method decorator — contributes `security: []` only for a route without an enforced `@Roles`/`@Permissions` restriction. It does NOT exempt a route from a guard or from enforcement; a restricted route keeps its derived OpenAPI security requirement                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `UseGuards`/`UseInterceptors`/`UseFilters`                   | function | Class/method pipeline decorators. Each entry is a middleware function, an `IMiddleware` class (constructed per request), or a capability token resolved once per application at `onInit` (see `UseMiddleware`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `UseMiddleware`                                              | function | Class/method decorator (since 0.14.0) — attaches middleware in the band between interceptors and filters, class-level before method-level. An optional LAST argument `{ position: 'after-idempotency' }` appends those entries after the idempotency middleware and before the handler — on a route without `@Idempotent`, at the same point (after validation, before the handler) — so a middleware that must not run on a REPLAYED request (a per-key quota) sits behind the replay check. `position` is the only option and `'after-idempotency'` its only value; any other position or key is a `TypeError` at decoration time. Entries are middleware functions, `IMiddleware` classes, or capability tokens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -19574,7 +19610,7 @@ method body runs. Implemented in 0.1.0-alpha.1; this section is the authoritativ
 | `ApiOperation`/`ApiResponse`                                 | function | Method decorators — OpenAPI operation metadata                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `Module`                                                     | function | Class decorator grouping controllers, providers, and imported modules for `DecoratorPlugin({ modules })`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `createDecorator`                                            | function | Custom class/method decorator factory                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `Body`/`Query`/`Param`/`Header`/`Cookie`/`CurrentUser`/`Ctx` | function | Built-in parameter SOURCES, declared inside `@Params(...)`; `Ctx` yields the active `IRequestContext` without reserving the application custom type name `context`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `Body`/`Query`/`Param`/`Header`/`Cookie`/`CurrentUser`/`Ctx` | function | Built-in parameter SOURCES, declared inside `@Params(...)`; `Query('x')`, `Header('x')` and `Cookie('x')` give `string \| undefined`; `Query<T>('x')` declares another type for a validated query; `Ctx` yields the active `IRequestContext` without reserving the application custom type name `context`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `Custom`                                                     | function | Declares a parameter source resolved by a resolver registered under the same name                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `resolveParameters`                                          | function | Resolves an ordered argument array from parameter metadata                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `resolveParameter`                                           | function | Resolves a single parameter value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -19599,7 +19635,7 @@ method body runs. Implemented in 0.1.0-alpha.1; this section is the authoritativ
 | `HttpMethodDecorator`                                         | type | `(path?: string) => SetuMethodDecorator`                                                                                                                                                                                                                                                             |
 | `ParamSource`                                                 | type | One entry in a `@Params(...)` declaration; carries the resolved value type                                                                                                                                                                                                                           |
 | `SourceValues`                                                | type | Maps a source tuple onto the handler parameter tuple it binds                                                                                                                                                                                                                                        |
-| `InjectToken`                                                 | type | `string \| OptionalToken` — one entry in an `@Inject(...)` list                                                                                                                                                                                                                                      |
+| `InjectToken`                                                 | type | `string \| InjectionToken<unknown> \| OptionalToken` — one entry in an `@Inject(...)` list                                                                                                                                                                                                           |
 | `OptionalToken`                                               | type | A token wrapped by `Optional(...)`, marking that argument absent-tolerant                                                                                                                                                                                                                            |
 | `SetuClassDecorator`                                          | type | A standard class decorator that records metadata and leaves the class unchanged                                                                                                                                                                                                                      |
 | `SetuMethodDecorator`                                         | type | A standard method decorator that records metadata and leaves the method unchanged                                                                                                                                                                                                                    |
@@ -19629,19 +19665,19 @@ Contract notes:
   singleton at class-definition time regardless of whether the plugin is registered. Only
   `DecoratorPlugin.register()` reads the store and calls the kernel APIs; without it, no
   routes/services/middleware are registered.
-- **The data decorators bind per instance (since 0.14.0)**: `@Transactional`, `@Cacheable` and
-  `@CacheEvict` replace the decorated method and work only on an instance `DecoratorPlugin` built or
-  bound — classes listed in `services`, `controllers`, `ingress` or `policies`, a `@Module`
-  factory's product, or an instance the application registered under a listed class's token. For
-  singleton overrides, binding uses the instance's runtime class, including a decorated subclass.
-  For a listed class without intercepted methods, a decorated subclass resolved directly through a
-  request-scoped or transient override token is unbound. Resolve through the class token to get a
-  bound instance. For a request-scoped override, resolve within the request scope and declare the
-  listed class with `@Injectable({ scope: 'scoped' })`. DI rejects a singleton class alias that
-  depends on a scoped provider as a captive dependency. On an unbound instance, including an
-  override of a `@Module` factory token supplied outside the plugin, the call rejects with
-  `DecoratedMethodUnboundError` before the method body runs. For a factory override, list the
-  decorated class itself or resolve through its class token.
+- **The data decorators bind per instance (since 0.14.0)**: `@Transactional`, `@Cacheable`,
+  `@CacheEvict` and `@Retryable` replace the decorated method and work only on an instance
+  `DecoratorPlugin` built or bound — classes listed in `services`, `controllers`, `ingress` or
+  `policies`, a `@Module` factory's product, or an instance the application registered under a
+  listed class's token. For singleton overrides, binding uses the instance's runtime class,
+  including a decorated subclass. For a listed class without intercepted methods, a decorated
+  subclass resolved directly through a request-scoped or transient override token is unbound.
+  Resolve through the class token to get a bound instance. For a request-scoped override, resolve
+  within the request scope and declare the listed class with `@Injectable({ scope: 'scoped' })`. DI
+  rejects a singleton class alias that depends on a scoped provider as a captive dependency. On an
+  unbound instance, including an override of a `@Module` factory token supplied outside the plugin,
+  the call rejects with `DecoratedMethodUnboundError` before the method body runs. For a factory
+  override, list the decorated class itself or resolve through its class token.
 - **Late binding**: For classes in `services` or `controllers` without intercepted methods, the
   plugin retries a pre-registered provider during bootstrap if it failed to resolve during register.
   A controller that still cannot resolve fails startup. A service stays unbound. Policies must
@@ -19677,11 +19713,10 @@ Contract notes:
   `grpcClientProvider()` from `@setu-ts/grpc-plugin` returns one. Entries register before the
   classes, so a class can `@Inject` one. With a DI container an entry is a container provider under
   `provide` (the boot-time graph check covers it, and a provider already registered under the token
-  keeps its place); `@Inject` names string tokens, so a class injects an entry provided under one,
-  while a `createToken` token suits `container.resolve`. Without a container the factory runs once
-  against the service registry and needs string tokens throughout: a typed token, as the entry or a
-  dependency, or a required dependency not registered, throws a `TypeError` naming the provider at
-  `register()`.
+  keeps its place); a class injects an entry by its string or `createToken()` token. Without a
+  container the factory runs once against the service registry and needs string tokens throughout: a
+  typed token, as the entry or a dependency, or a required dependency not registered, throws a
+  `TypeError` naming the provider at `register()`.
 - **Validation schemas are enforced, not just described** (`enforceSchemas`, default `true`): for
   each of `schema.body`/`query`/`params` present on a route, `registerController` resolves
   `CAPABILITIES.VALIDATION` and appends that capability's middleware after guards, authorization
@@ -19695,12 +19730,12 @@ Contract notes:
   carrying both kinds is refused by the one that failed — after guards and BEFORE interceptors,
   ordinary middleware, filters, and validation, so no later stage can short-circuit a declared
   restriction. The middleware resolves `CAPABILITIES.AUTHORIZATION` PER REQUEST, so a provider
-  registered after `register()` is honoured; with none, the route answers
-  `501 Not Implemented / "Authorization is not configured"` and `register()` warns once per affected
-  route naming the controller, handler, restriction and both remedies (register a provider, or
-  `enforceRoles: false`). `enforceRoles: false` keeps the metadata description-only and silences the
-  warning — the pre-0.4.0 behaviour. The appended middleware carries the `SECURITY_METADATA` brand,
-  so `deriveSecurity` documents decorated routes.
+  registered after `register()` is honoured; with none, the route answers `401` to an anonymous
+  caller and `501 Not Implemented / "Authorization is not configured"` to an authenticated one, and
+  `register()` warns once per affected route naming the controller, handler, restriction and both
+  remedies (register a provider, or `enforceRoles: false`). `enforceRoles: false` keeps the metadata
+  description-only and silences the warning — the pre-0.4.0 behaviour. The appended middleware
+  carries the `SECURITY_METADATA` brand, so `deriveSecurity` documents decorated routes.
 - **`@RequirePolicy` is validated at `register()` and always enforced.** Each `@RequirePolicy`
   appends one middleware AFTER `@Roles`/`@Permissions` and BEFORE interceptors, ordinary middleware,
   filters and validation — so a target extractor reading the body sees the UNVALIDATED body.
@@ -19831,9 +19866,9 @@ Contract notes:
   ```
 
   A token cannot be inferred from the parameter's type: TC39 standard decorators carry no parameter
-  type information on any runtime, and no source in this repo reads `design:paramtypes`. A list
-  shorter than the constructor leaves the trailing arguments `undefined` — a positional list cannot
-  have gaps, so the legacy "parameter N has no `@Inject` token" and "declares both `@Inject` forms"
+  type information on any runtime, and no source in this repo reads `design:paramtypes`. A list that
+  names fewer tokens than the required arguments is refused at start. A positional list cannot have
+  gaps, so the legacy "parameter N has no `@Inject` token" and "declares both `@Inject` forms"
   refusals no longer have any reachable input and are gone. Method parameters bind with
   `@Params(...)`.
 

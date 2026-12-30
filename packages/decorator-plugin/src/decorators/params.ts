@@ -21,7 +21,7 @@
  * class WidgetController {
  *   @Get('/:id')
  *   @Params(Param('id'), Query('page'))
- *   show(id: string, page: string) { … }
+ *   show(id: string, page?: string) { … }
  * }
  * ```
  * @module
@@ -63,6 +63,22 @@ export type SourceValues<S extends readonly ParamSource<unknown>[]> = {
   [K in keyof S]: S[K] extends ParamSource<infer T> ? T : never;
 };
 
+/** What a parameter has to accept: an undeclared (`unknown`) source fits any type. */
+type RequiredValues<S extends readonly ParamSource<unknown>[]> = {
+  [K in keyof S]: S[K] extends ParamSource<infer T> ? (unknown extends T ? never : T) : never;
+};
+
+/**
+ * `unknown` when the method takes as many arguments as sources are declared,
+ * and otherwise a type no context has, so the decorator does not compile.
+ */
+type TakesEverySource<
+  S extends readonly ParamSource<unknown>[],
+  A extends readonly unknown[],
+> = S['length'] extends Required<A>['length']
+  ? unknown
+  : { readonly 'name one source for every parameter': never };
+
 /** Builds a source descriptor, omitting absent optional fields. */
 function source<T>(descriptor: Omit<ParameterMetadata, 'index'>): ParamSource<T> {
   return { descriptor };
@@ -77,8 +93,10 @@ function source<T>(descriptor: Omit<ParameterMetadata, 'index'>): ParamSource<T>
  * The list is checked against the handler's own signature, so it must name
  * EVERY parameter — one source per argument, in argument order. A shorter or
  * longer list is a compile error rather than the silently-`undefined` argument
- * the legacy parameter decorators produced. A handler that genuinely wants
- * nothing bound simply carries no `@Params`.
+ * the legacy parameter decorators produced. Each parameter must accept every
+ * value of its source: `Header('x')` can be `undefined`, so its parameter is
+ * `string | undefined` or optional. A handler that genuinely wants nothing
+ * bound simply carries no `@Params`.
  *
  * @param sources - One source per handler argument, in argument order
  * @returns A method decorator
@@ -92,14 +110,14 @@ function source<T>(descriptor: Omit<ParameterMetadata, 'index'>): ParamSource<T>
  */
 export function Params<const S extends readonly ParamSource<unknown>[]>(
   ...sources: S
-): <A extends SourceValues<S>, R>(
-  value: (...args: A) => R,
-  context: ClassMethodDecoratorContext,
-) => (...args: A) => R {
-  return <A extends SourceValues<S>, R>(
-    value: (...args: A) => R,
-    context: ClassMethodDecoratorContext,
-  ): ((...args: A) => R) => {
+): <F extends (...args: RequiredValues<S>) => unknown>(
+  value: F,
+  context: ClassMethodDecoratorContext & TakesEverySource<S, Parameters<F>>,
+) => F {
+  return <F extends (...args: RequiredValues<S>) => unknown>(
+    value: F,
+    context: ClassMethodDecoratorContext & TakesEverySource<S, Parameters<F>>,
+  ): F => {
     const handler = String(context.name);
     sources.forEach((src, index) => {
       defer(requireDecoratorMetadata(context), (store, target) => {
@@ -136,22 +154,24 @@ export function Body<T = unknown>(): ParamSource<T> {
  * @returns A query source resolving to every query parameter
  * @since 0.2.0
  */
-export function Query<T = Readonly<Record<string, string>>>(): ParamSource<T>;
+export function Query<T = Readonly<Record<string, string | undefined>>>(): ParamSource<T>;
 /**
- * Binds one named query parameter.
+ * Binds one named query parameter, `undefined` when the request does not have
+ * it. On a validated route, pass the schema's output type as `T`.
  *
  * @param name - Query parameter name
  * @returns A query source resolving to that parameter's value
  * @since 0.2.0
  */
-export function Query<T = string>(name: string): ParamSource<T>;
+export function Query<T = string | undefined>(name: string): ParamSource<T>;
 export function Query<T>(name?: string): ParamSource<T> {
   checks.text('name', name);
   return source<T>(name === undefined ? { type: 'query' } : { type: 'query', name });
 }
 
 /**
- * Binds a path parameter.
+ * Binds a path parameter. A name the matched path does not have resolves to
+ * `undefined`.
  *
  * @param name - Path parameter name; must match a `:name` route segment
  * @returns A path-parameter source

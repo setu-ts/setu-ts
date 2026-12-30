@@ -36,6 +36,7 @@ function entry(pattern: string, method: HttpMethod, definition: RouteDefinition)
     statics: 1,
     wildcards: 0,
     paramNames: [],
+    matchPattern: pattern,
   };
 }
 
@@ -96,6 +97,26 @@ describe('prepareRouteResponseSchemas', () => {
     expect(route.shapeResponse).toBeTypeOf('function');
     const shaped = route.shapeResponse?.(200, { id: 1 });
     expect(shaped).toEqual({ id: 1 });
+  });
+
+  it('names the missing declaration in the response schema error cause', () => {
+    const route = entry('/users', 'GET', {
+      handler: () => ({ __handlerResult: true }) as never,
+      schema: { response: { 200: fakeSchema(() => undefined) } },
+    });
+    const { service } = fakeService();
+    prepareRouteResponseSchemas([route], service, undefined);
+    expect(route.shapeResponse?.declares?.(299)).toBe(true);
+    expect(() => route.shapeResponse?.(299, {})).toThrow(
+      expect.objectContaining({
+        route: 'GET /users',
+        status: 299,
+        issues: [],
+        cause: expect.objectContaining({
+          message: expect.stringMatching(/no declared response.*Declare it/),
+        }),
+      }),
+    );
   });
 
   it('unwraps a wrapper value and passes its schema to compile', () => {

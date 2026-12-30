@@ -32,8 +32,7 @@ describe('Hono dispatch parity — inject() round-trip', () => {
     const app = createApplication({ plugins: [runtimePlugin()] });
     await app.start();
 
-    const handler = () => ({ __handlerResult: true }) as never;
-    app.router.get('/hello', handler);
+    app.router.get('/hello', (ctx) => ctx.response.send());
 
     const result = await app.inject({ method: 'GET', url: 'http://localhost/hello' });
     expect(result.statusCode).toBe(200);

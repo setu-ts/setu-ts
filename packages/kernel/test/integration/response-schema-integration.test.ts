@@ -9,7 +9,12 @@
  * @module
  */
 import { describe, expect, it, vi } from 'vitest';
-import { CAPABILITIES, ResponseSchemaError, respondWithError } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  ResponseSchemaError,
+  respondWithError,
+  withJsonSchema,
+} from '@setu-ts/common';
 import type {
   CompiledResponseSchema,
   ILogger,
@@ -17,6 +22,7 @@ import type {
   IPlugin,
   IPluginContext,
   IResponseSchemaService,
+  RouteDefinition,
 } from '@setu-ts/common';
 import { errorHandler, HttpError } from '@setu-ts/exceptions';
 
@@ -111,6 +117,117 @@ function runtime(): IPlugin {
 }
 
 describe('route response shaping', () => {
+  it.each(['direct', 'status change', 'late', 'versioned', 'HEAD'] as const)(
+    'refuses an undeclared success response through %s',
+    async (entry) => {
+      const { plugin, records } = capturingLoggerPlugin();
+      const application = app([
+        plugin,
+        schemaProvider(new Map([[jsonSchemaLike, stripPasswordHash]])),
+      ]);
+      const path = entry === 'versioned' ? '/v1/result' : '/result';
+      const register = () => {
+        application.router.get('/result', {
+          ...(entry === 'versioned' ? { version: 'v1' } : {}),
+          schema: { response: { 200: jsonSchemaLike } },
+          handler: (ctx) => {
+            const body = { privateField: 'private-value' };
+            if (entry !== 'status change') return ctx.response.status(201).json(body);
+            const result = ctx.response.json(body);
+            ctx.response.status(201);
+            return result;
+          },
+        });
+      };
+      if (entry !== 'late') register();
+      await application.start();
+      try {
+        if (entry === 'late') register();
+        const response = await application.inject({
+          method: entry === 'HEAD' ? 'HEAD' : 'GET',
+          url: path,
+        });
+        expect(response.statusCode).toBe(500);
+        expect(records).toContainEqual(
+          expect.objectContaining({ route: 'GET ' + path, status: 201, issues: [] }),
+        );
+        for (const text of [response.body ?? '', JSON.stringify(records)]) {
+          expect(text).not.toContain('privateField');
+          expect(text).not.toContain('private-value');
+        }
+      } finally {
+        await application.stop();
+      }
+    },
+  );
+
+  it.each([
+    { status: 201, response: { 200: jsonSchemaLike, 201: { description: 'Created' } } },
+    { status: 201, response: { 200: jsonSchemaLike, 201: { schema: { type: 'object' } } } },
+    { status: 201, response: { 200: jsonSchemaLike, 201: withJsonSchema({ type: 'object' }) } },
+    { status: 201, response: { 200: { description: 'OK' } } },
+    { status: 201, response: { 400: jsonSchemaLike } },
+    { status: 201, response: { 200: { description: 'OK' }, 400: jsonSchemaLike }, expected: 500 },
+    { status: 302, response: { 200: jsonSchemaLike } },
+    { status: 400, response: { 200: jsonSchemaLike } },
+    { status: 500, response: { 200: jsonSchemaLike } },
+  ] satisfies {
+    status: number;
+    response: NonNullable<NonNullable<RouteDefinition['schema']>['response']>;
+    expected?: number;
+  }[])(
+    'answers JSON at $status with declarations $response',
+    async ({ status, response, expected }) => {
+      const application = app([schemaProvider(new Map([[jsonSchemaLike, stripPasswordHash]]))]);
+      const body = { id: 1 };
+      application.router.get('/result', {
+        schema: { response },
+        handler: (ctx) => ctx.response.status(status).json(body),
+      });
+      await application.start();
+      try {
+        const result = await application.inject({ method: 'GET', url: '/result' });
+        expect(result.statusCode).toBe(expected ?? status);
+        if (expected === undefined) expect(result.json()).toEqual(body);
+      } finally {
+        await application.stop();
+      }
+    },
+  );
+
+  it.each(['text', 'html', 'send', 'stream'] as const)(
+    'serves %s at an undeclared success status',
+    async (writer) => {
+      const application = app([schemaProvider(new Map([[jsonSchemaLike, stripPasswordHash]]))]);
+      application.router.get('/result', {
+        schema: { response: { 200: jsonSchemaLike } },
+        handler: (ctx) => {
+          const response = ctx.response.status(201);
+          if (writer === 'stream') {
+            return response.stream(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode('created'));
+                  controller.close();
+                },
+              }),
+            );
+          }
+          if (writer === 'send') return response.send(new TextEncoder().encode('created'));
+          return response[writer]('created');
+        },
+      });
+      await application.start();
+      try {
+        const result = await application.dispatch?.(new Request('http://localhost/result'));
+        expect(result?.status).toBe(201);
+        expect(await result?.text()).toBe('created');
+      } finally {
+        await application.stop();
+      }
+    },
+  );
+
   it.each(['handler', 'onResponse hook'])(
     'keeps the stripped body when the %s moves to an undeclared status',
     async (setBy) => {

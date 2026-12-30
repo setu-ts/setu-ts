@@ -126,7 +126,9 @@ export function DiPlugin(options?: DiPluginOptions): IPlugin {
           }
         });
       });
-      ctx.lifecycle.onClose(() => container.dispose());
+      // Close hooks run newest first. Registered during shutdown, this one runs
+      // before every other plugin's, so disposers can still use their services.
+      ctx.lifecycle.onShutdown(() => ctx.lifecycle.onClose(() => container.dispose()));
     },
   };
 }

@@ -131,7 +131,7 @@ describe('curated guide source-derived contracts', () => {
     }
     expect(guide).toContain('stopping hooks while requests are still accepted');
     expect(guide).toContain('the server close starts');
-    expect(guide).toContain('shutdown hooks (LIFO) and close hooks (registration order)');
+    expect(guide).toContain('shutdown hooks (LIFO) and close hooks (LIFO)');
     expect(guide).toContain('`stop()` waits for the server to finish closing');
   });
 

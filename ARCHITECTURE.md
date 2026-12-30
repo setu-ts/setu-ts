@@ -283,7 +283,7 @@ Three rules follow:
 Decorators are provided by the `DecoratorPlugin`. When registered, it reads metadata stored by
 decorators and registers routes, services, and middleware with the kernel. When not registered, the
 metadata decorators are inert — they store metadata that is never read — while `@Transactional`,
-`@Cacheable` and `@CacheEvict` reject every call with `DecoratedMethodUnboundError`.
+`@Cacheable`, `@CacheEvict` and `@Retryable` reject every call with `DecoratedMethodUnboundError`.
 
 ### Optional Dependency Injection
 
@@ -686,30 +686,31 @@ Plugins never communicate directly. They communicate through:
 
 Plugins register lifecycle hooks via `ctx.lifecycle`:
 
-| Hook          | Order          | When                               | Use Case                           |
-| ------------- | -------------- | ---------------------------------- | ---------------------------------- |
-| `onRegister`  | registration   | Plugin registration                | Initialize plugin state            |
-| `onInit`      | registration   | All plugins registered             | Validate cross-plugin state        |
-| `onBootstrap` | registration   | Server about to start              | Final preparation                  |
-| `onRequest`   | registration   | Every request                      | Per-request setup                  |
-| `onResponse`  | registration   | Every response                     | Per-response cleanup               |
-| `onError`     | registration   | Unhandled error                    | Error logging, alerting            |
-| `onStopping`  | reverse (LIFO) | `stop()` begins, **still serving** | Deregister from a service registry |
-| `onShutdown`  | reverse (LIFO) | Application shutting down          | Close connections, flush buffers   |
-| `onClose`     | registration   | Application closed                 | Final cleanup                      |
+| Hook          | Order          | When                                  | Use Case                           |
+| ------------- | -------------- | ------------------------------------- | ---------------------------------- |
+| `onRegister`  | registration   | Plugin registration                   | Initialize plugin state            |
+| `onInit`      | registration   | All plugins registered                | Validate cross-plugin state        |
+| `onBootstrap` | registration   | Server about to start                 | Final preparation                  |
+| `onRequest`   | registration   | Every request                         | Per-request setup                  |
+| `onResponse`  | registration   | Every response                        | Per-response cleanup               |
+| `onError`     | registration   | Unhandled error                       | Error logging, alerting            |
+| `onStopping`  | reverse (LIFO) | `stop()` begins, **still serving**    | Deregister from a service registry |
+| `onShutdown`  | reverse (LIFO) | Application shutting down             | Finish work, flush buffers         |
+| `onClose`     | reverse (LIFO) | After shutdown or an incomplete start | Close connections                  |
 
 `onStopping` is the only hook that runs while the application is still answering requests normally:
 it fires at the very start of `stop()`, **before** the application begins refusing new requests with
 a 503 and before the socket closes. That ordering is what makes it the right home for telling the
 outside world to stop routing here — deregistering from service discovery, for instance.
-Deregistering in `onShutdown` instead means the server has already stopped accepting connections by
-the time the registry hears about it, so callers keep being routed at a dead port for up to one
-health-check interval on every rolling deploy. Every stopping, shutdown and close hook runs even
-when one rejects — a rejection does not skip the later hooks in the phase. `onStopping` hooks run
-LIFO and are awaited, so a slow hook delays shutdown and a rejecting one surfaces from `stop()` —
-but only after the rest of the shutdown has run, so a failing hook cannot leave an application that
-keeps serving and can never be stopped; with no hook registered the phase is skipped entirely and
-`stop()` behaves exactly as it did before.
+Deregistering in `onShutdown` instead means the application has already stopped serving by the time
+the registry hears about it, so callers keep being routed to it for up to one health-check interval
+on every rolling deploy. Every stopping, shutdown and close hook runs even when one rejects — a
+rejection does not skip the later hooks in the phase. Each of them may take up to `hookTimeoutMs`
+(30 seconds by default); then the kernel logs the plugin and the phase and goes on. `onStopping`
+hooks run LIFO and are awaited, so a slow hook delays shutdown and a rejecting one surfaces from
+`stop()` — but only after the rest of the shutdown has run, so a failing hook cannot leave an
+application that keeps serving and can never be stopped; with no hook registered the phase is
+skipped entirely and `stop()` behaves exactly as it did before.
 
 ### Extension Points
 
@@ -1842,7 +1843,8 @@ graph LR
 
 The middleware pipeline is a chain of functions that execute in order. Each middleware receives the
 request context and a `next()` function. Calling `next()` passes control to the next middleware. Not
-calling `next()` short-circuits the pipeline.
+calling `next()` short-circuits the pipeline; that middleware then has to answer, or the request is
+a 500.
 
 **The pipeline runs for ALL inbound traffic, not only ordinary HTTP routes.** WebSocket upgrades and
 gRPC/Connect requests go through the same chain before anything protocol-specific happens, so auth,
@@ -2025,7 +2027,7 @@ interface RequestContext {
   services: ServiceRegistry;
   state: Map<string, unknown>;
   params: Record<string, string>;
-  query: Record<string, string>;
+  query: Record<string, string | undefined>;
   id: string;
   startTime: number;
 }
@@ -2359,11 +2361,11 @@ validation failures itself; an application sets the two to the same format, as t
 sees a genuine `statusCode` and the validation `errors` extension, and `maskInternalErrors` never
 masks a deliberate 4xx), runs the resolved formatter over it, and writes status, `content-type`, and
 the serialized body — the same three-step tail `errorHandler`'s catch path performs. Three kernel
-sites run **before** the pipeline — the shutdown-drain `503`, the malformed-URL / undecodable-path
-`400`, and an `onRequest` lifecycle hook that throws (answered as the unhandled `500`) — so they
-cannot see `errorHandler`'s `ctx.state` publication; the kernel seeds the same resolved responder
-into their state from a cache it reads off the pipeline's `errorHandler` at startup, and the
-fallback below applies when no `errorHandler` is registered.
+sites run **before** the pipeline — the shutdown-drain `503`, the unreadable-URL `400`, and an
+`onRequest` lifecycle hook that throws (answered as the unhandled `500`) — so they cannot see
+`errorHandler`'s `ctx.state` publication; the kernel seeds the same resolved responder into their
+state from a cache it reads off the pipeline's `errorHandler` at startup, and the fallback below
+applies when no `errorHandler` is registered.
 
 With **no** `errorHandler` registered, `respondWithError` falls back to the no-handler shape
 `{ error, detail? }` — the framework's pre-formatter shape, written directly by the seam and **not**

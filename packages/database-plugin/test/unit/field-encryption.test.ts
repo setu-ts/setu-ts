@@ -84,7 +84,10 @@ describe('FieldCipher', () => {
     expect(
       await decryptionFailure(c.decrypt('users', 'name', 't1', stored.replace(':v1:', ':v2:'))),
     ).toBe('tampered');
-    const flipped = stored.slice(0, -2) + (stored.endsWith('A') ? 'BA' : 'AA');
+    // The first character of the ciphertext carries six whole bits, so another one always changes it.
+    const start = stored.lastIndexOf(':') + 1;
+    const flipped =
+      stored.slice(0, start) + (stored[start] === 'A' ? 'B' : 'A') + stored.slice(start + 1);
     expect(await decryptionFailure(c.decrypt('users', 'name', 't1', flipped))).toBe('tampered');
   });
 

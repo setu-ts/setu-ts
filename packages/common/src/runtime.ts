@@ -801,8 +801,10 @@ export interface IHttpAdapter {
    * promise rather than throwing before it is returned.
    *
    * @param handle - The server handle returned by `listen`
+   * @param options - `graceMs`: how long, in milliseconds, answers that are
+   *   still being sent may take to finish. An adapter may ignore it.
    */
-  close(handle: ServerHandle): Promise<void>;
+  close(handle: ServerHandle, options?: { readonly graceMs?: number }): Promise<void>;
   /**
    * Starts the drain: tells clients with persistent connections that this
    * server is going away, while every request already in flight continues.
@@ -816,7 +818,8 @@ export interface IHttpAdapter {
    * Deno the response carries `Connection: close` and the client closes. The Node adapter also sends HTTP/2
    * `GOAWAY` on every open session (a client then opens new streams elsewhere;
    * a stream it opened after the `GOAWAY` is refused without being processed)
-   * and closes idle HTTP/1.1 keep-alive connections. Bun serving HTTP/2 runs
+   * and closes idle HTTP/1.1 keep-alive connections, once no answer is still
+   * being sent. Bun serving HTTP/2 runs
    * on the Node adapter. Deno gives no session control, so it sends no
    * `GOAWAY`. Absent on Workers, which has no server to drain.
    *

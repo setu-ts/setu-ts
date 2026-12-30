@@ -405,9 +405,8 @@ describe('AuditPlugin record.authentication — real kernel app', () => {
     let rowsAtClose: number | undefined;
     // Registered BEFORE AuthPlugin: its onStopping hook runs after auth's
     // onStopping drain (newest-first), so that drain finds nothing pending,
-    // and only then does the parked request sign in. Its onClose hook runs
-    // before AuthPlugin's and AuditPlugin's (close hooks run in registration
-    // order), so it counts the rows before the auth or audit close steps run.
+    // and only then does the parked request sign in. Its close hook counts
+    // the rows after the auth and audit close hooks.
     const releaseLogin: IPlugin = {
       name: 'test-login-release',
       version: '0.0.0',

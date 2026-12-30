@@ -544,7 +544,8 @@ describe('generated projects keep being read', () => {
     const sorted = (entries: Iterable<readonly [string, Iterable<string>]>) =>
       Object.fromEntries([...entries].map(([module, names]) => [module, [...names].sort()]));
     expect(sorted(found)).toEqual(sorted(GENERATED_IMPORTS));
-  });
+    // It writes 63 projects, so it gets more than the suite's 30 seconds.
+  }, 90_000);
 
   for (const [app, expected] of Object.entries(APP_DECLARATIONS)) {
     it(`reads what apps/${app} loads`, async () => {

@@ -290,6 +290,10 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         );
       }
 
+      // Headers of the replaced body go before `respond` runs, so that the hook
+      // can set caching headers for the error answer itself.
+      (ctx.response as { dropBodyHeaders?: () => void }).dropBodyHeaders?.();
+
       // The hook sees the same safe error and served status that the formatter
       // would receive. It can perform asynchronous view rendering; only
       // `undefined` means "use the framework formatter". A hook failure stays
@@ -340,9 +344,8 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         body.stack = error.stack;
       }
 
-      // Serialize and send via `.send(bytes)` rather than `.json(body)` so
-      // the content-type header we set is not overwritten by json()'s own
-      // `application/json` default — RFC 9457 requires `application/problem+json`.
+      // The body is already serialized (masked), so it is sent as bytes with
+      // its own content type — RFC 9457 requires `application/problem+json`.
       const bytes = new TextEncoder().encode(stringifyMasked(body));
       const output = ctx.response.header('content-type', contentType).send(bytes);
       ctx.response.status(responseError.statusCode);

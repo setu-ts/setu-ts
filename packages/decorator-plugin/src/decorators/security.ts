@@ -5,8 +5,8 @@
  * `@Roles`/`@Permissions` are ENFORCED by `DecoratorPlugin` (unless
  * `enforceRoles: false`): each decorated route gets middleware that checks the
  * declared restriction against the `CAPABILITIES.AUTHORIZATION` service, and
- * a route decorated in an application with no such provider fails closed — it
- * answers `501`, never serving unguarded. `@Public` sets the `isPublic`
+ * a route decorated in an application with no such provider is never served: it
+ * answers `401` to an anonymous caller and `501` to an authenticated one. `@Public` sets the `isPublic`
  * metadata flag only: it does not exempt a route from a guard.
  *
  * @module
@@ -69,8 +69,8 @@ export function isContextParameter(metadata?: Readonly<Record<string, unknown>>)
  * Enforced by `DecoratorPlugin` unless `enforceRoles: false`: the route's
  * chain gets middleware that answers `401` without a principal, `403` when
  * the principal holds none of the roles, and — when no authorization provider
- * is registered at all — `501` (fail closed, with a startup warning naming
- * both remedies).
+ * is registered at all — `501` for a principal, with a startup warning naming
+ * both remedies.
  *
  * @param roles - One or more role names
  * @returns A class or method decorator

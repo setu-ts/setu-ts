@@ -92,7 +92,7 @@ describe('decorator-driven application (e2e)', () => {
     class UserController {
       @Post('/')
       @Params(Body(), Query('source'))
-      create(body: { name: string }, source: string) {
+      create(body: { name: string }, source?: string) {
         return { id: '2', name: body.name, source };
       }
     }
