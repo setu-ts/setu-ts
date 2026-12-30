@@ -914,7 +914,8 @@ All notable changes to this project are documented here. The format follows
   time no longer doubles with every shared layer.
 - **runtime** (PR pending) — `randomBytes` accepts any length, a custom resolver of
   `createGuardedFetch` that answers something other than a list of addresses fails its own request
-  with a clear error, and the published types compile without `skipLibCheck`.
+  with a clear error, and the published types compile without `skipLibCheck`. The new type
+  `DenoFile` is what `DenoHost.open()` returns.
 - **decorator-plugin** (PR pending) — Without `DiPlugin`, a service listed before the one it needs
   is refused with the order that works, and a circle of services is named.
 - **session-plugin** (PR pending) — A session is tied to its tenant only when it holds application

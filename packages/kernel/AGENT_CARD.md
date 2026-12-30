@@ -1,15 +1,14 @@
 # @setu-ts/kernel — application lifecycle and routing
 
-**Add it:** scaffolds use `createApplication()` in `setu.config.ts`. The kernel is installed with
-them.
+**Add it:** scaffolds install it and call `createApplication()` in `setu.config.ts`.
 
 ## Named routes, API versioning and JSON responses
 
-Set `RouteDefinition.name` and `version` from the @setu-ts/common contract. Use `app.router.urlFor`.
-Run `setu types` after adding or renaming a named route. Configure
-`createApplication({ versioning })`: strategy uri (default), header (header name) or media-type
-(Accept parameter). The latter two accept defaultVersion. Register `ValidationPlugin` from
-@setu-ts/validation-plugin for JSON response shaping.
+Set `RouteDefinition.name` and `version`; build URLs with `app.router.urlFor`. Run `setu types`
+after adding or renaming a named route. Configure `createApplication({ versioning })`: strategy uri
+(default), header (header name) or media-type (Accept parameter). The latter two accept
+defaultVersion. Register `ValidationPlugin` from @setu-ts/validation-plugin for JSON response
+shaping.
 
 ## Register a module's routes
 
@@ -25,8 +24,6 @@ export function registerGreetingRoutes(router: IRouterApi): void {
 
 ## Exercise the configured application without a socket
 
-Use the scaffold's constructed application:
-
 ```ts
 await app.start();
 try {
@@ -40,18 +37,16 @@ try {
 
 ## Behaviour the types do not show
 
-- Drain refusals set reserved `x-setu-unprocessed: shutdown` before request processing, independent
-  of status; an application setting it claims the same, and a client may send that request again.
-- Plugins register during `app.start()`, in dependency order; their capabilities are absent
-  beforehand. Startup requires a provider for `CAPABILITIES.RUNTIME`.
-- Starting without a port does not bind a socket; `app.start({ port: 3000 })` listens.
+- Drain refusals set reserved `x-setu-unprocessed: shutdown`, whatever the status: the request was
+  not processed and a client may resend it. An application setting it claims the same.
+- Plugins register during `app.start()`, in dependency order; before it their capabilities are
+  absent. A `CAPABILITIES.RUNTIME` provider is required.
+- `app.start({ port: 3000 })` listens; without a port no socket is bound.
 - Duplicate route registrations throw.
-- Injection JSON-serializes plain object bodies; it drops bodies on GET and HEAD.
-- `app.inject` refuses streaming responses (a HEAD answer drops the body and cancels the stream);
-  use `app.fetch` and read the response stream.
+- `app.inject` serializes plain object bodies as JSON and drops bodies on GET and HEAD.
+- It refuses streaming responses (HEAD cancels the stream); use `app.fetch` and read the stream.
 - `app.start({ drainTimeoutMs })` sets shutdown drain (default 10000 ms); `hookTimeoutMs` (default
-  30000, `0` for no limit) bounds each stopping, shutdown and close hook. These hooks also run after
-  a failed start.
+  30000, `0`: no limit) bounds each stop hook. Stop hooks also run after a failed start.
 - A request that nothing answers is a 500.
 - Stopping during startup rejects start with `StartCancelledError`.
 
@@ -60,5 +55,5 @@ try {
 - GET also answers HEAD with no body. An equally ranked explicit HEAD wins. Middleware and handlers
   can read `ctx.route`.
 - Environment defaults from `EnvVarSpec` are written at startup and must pass the declared type.
-- All shutdown hooks run. Multiple failures reject with AggregateError.
+- All stop hooks (stopping, shutdown, close) run; several failures reject with AggregateError.
 - `app.unregister(name)` removes pending plugins. `app.hasPlugin(name)` checks exact names.
