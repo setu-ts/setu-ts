@@ -1831,8 +1831,9 @@ export type BuiltInErrorFormatter = (
 ) => FormatValidationErrors;
 
 export interface ValidationErrorInfo {
-  readonly location?: 'body' | 'query' | 'params' | 'headers' | 'cookies';
-  readonly omitted?: number; // errors the answer leaves out
+
+  readonly location: 'body' | 'query' | 'params' | 'headers' | 'cookies';
+  readonly omitted: number; // errors the answer leaves out
 }
 ```
 
@@ -2036,23 +2037,24 @@ The first-party validation service requires `application/json` or any `applicati
 type, ignoring case and parameters, or a recognised form type when forms are enabled. Unsupported
 types, including `text/plain` and an absent header, answer `415` before any body read, through the
 application's error responder. Clients must send `Content-Type: application/json` for JSON,
-including on an empty body-validated request. Routes reading `ctx.request.json()` directly are
-unchanged; replacement `IValidationService` implementations own their media-type handling.
-Cookie-authenticated routes still need `csrfMiddleware` or `csrfFormMiddleware`. The 415 takes the
-error responder's format, while a `400` validation failure takes
-`ValidationPlugin({ errorFormat })`, so set both to the same format; the CLI templates set both to
-`'rfc9457'`.
+including on an empty body-validated request, unless the schema accepts `undefined`. Routes reading
+`ctx.request.json()` directly are unchanged; replacement `IValidationService` implementations own
+their media-type handling. Cookie-authenticated routes still need `csrfMiddleware` or
+`csrfFormMiddleware`. The 415 takes the error responder's format, while a `400` validation failure
+takes `ValidationPlugin({ errorFormat })`, so set both to the same format; the CLI templates set
+both to `'rfc9457'`.
 
-The form is converted to a record before validation: a field sent once is a single value, a repeated
-field becomes an array of its values in wire order, and a name ending `[]` is always an array (kept
-under the name as written). Values are strings or the framework's `FormFile` — NOT a web `File`, so
-`z.instanceof(File)` refuses a file part and a schema checks the `FormFile` shape instead; numbers
-and booleans arrive as strings, so schemas use `z.coerce` for them. A form that carries the session
-plugin's `_csrf` field reaches the schema, where a Zod object strips the unknown key by default and
-`forbidNonWhitelisted` (or the schema's own `.strict()`) refuses it. A body the runtime refuses for
-size (`RuntimePlugin({ maxBodyBytes })`) answers `413` — on a validated route it used to answer
-`400` — and a form body that cannot be parsed answers the same `400` a malformed body does. The
-generated OpenAPI document still describes a validated body as `application/json`.
+The form is converted to a record before validation: a field sent once is a single value, or a list
+of one when the schema declares a list, a repeated field becomes an array of its values in wire
+order, and a name ending `[]` is always an array (kept under the name as written). Values are
+strings or the framework's `FormFile` — NOT a web `File`, so `z.instanceof(File)` refuses a file
+part and a schema checks the `FormFile` shape instead; numbers and booleans arrive as strings, so
+schemas use `z.coerce` for them. A form that carries the session plugin's `_csrf` field reaches the
+schema, where a Zod object strips the unknown key by default and `forbidNonWhitelisted` (or the
+schema's own `.strict()`) refuses it. A body the runtime refuses for size
+(`RuntimePlugin({ maxBodyBytes })`) answers `413` — on a validated route it used to answer `400` —
+and a form body that cannot be parsed answers the same `400` a malformed body does. The generated
+OpenAPI document still describes a validated body as `application/json`.
 
 ### Sanitization
 
@@ -14010,10 +14012,10 @@ Neither flag enforces access control or adds `Deprecation`/`Sunset` headers.
 Since 0.13.0. `OpenApiGeneratorOptions` (and so `OpenApiPluginOptions` and `OpenApiServiceOptions`)
 adds:
 
-| Option                 | Type        | Default | Behaviour                                                                                                 |
-| ---------------------- | ----------- | ------- | --------------------------------------------------------------------------------------------------------- |
-| `deriveErrorResponses` | `boolean`   | `true`  | Adds the statuses and headers the route's own branded middleware answers with; `false` adds none.         |
-| `errorSchema`          | `'rfc9457'` | —       | Points every generated error response at one `ProblemDetails` component under `application/problem+json`. |
+| Option                 | Type        | Default | Behaviour                                                                                                                                          |
+| ---------------------- | ----------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deriveErrorResponses` | `boolean`   | `true`  | Adds the statuses and headers the route's own branded middleware answers with; `false` adds none.                                                  |
+| `errorSchema`          | `'rfc9457'` | —       | Points every generated error response, and each declared one without a schema, at one `ProblemDetails` component under `application/problem+json`. |
 
 What a route's `middleware` array adds (a status the route declares is never replaced):
 
@@ -14047,7 +14049,7 @@ Also since 0.15.0: a `*` in a path is documented as the path parameter `wildcard
 path, so the derived id of `GET /files/*` is `get-files-by-wildcard`. Routes whose paths differ only
 in parameter names share one path item under the first route's names, with a warning.
 `requestBody.required` is `false` when the Zod body schema is optional or has a default; an upload
-stays required. A schema with `format: 'email'` carries no `pattern`.
+stays required. A schema from `z.email()` carries no `pattern` unless you give one.
 
 A `response` value that owns any of `schema`, `description` and `headers` is read as a
 `RouteResponseDocumentation`. Its `headers` become the response's `headers` object: each header's
@@ -18335,14 +18337,14 @@ Contract notes:
 - `JSON_SCHEMA_BRAND = Symbol.for("setu.json-schema")`,
   `withJsonSchema<T extends object>(schema: T): T` and
   `jsonSchemaOf(value: unknown): object | undefined` mark a plain JSON Schema object that
-  `@setu-ts/openapi-plugin`'s `ZodToOpenApi.transform` passes through as a deep-frozen copy (without
-  the `pattern` beside `format: 'email'`) before its Zod check; nothing duck-types `toJSONSchema`. A
-  branded schema that carries `$defs` or `definitions` (anywhere in its schema positions) is refused
-  at document build with `OpenApiDocumentOptionsError`, reason `json-schema-defs`: its `#/$defs/...`
-  pointers would dangle in an OpenAPI document; register shared parts with `addSchema` and reference
-  them as `#/components/schemas/<name>`. The brand's value IS the schema object, so the reader hands
-  it back verbatim. The brand is symbol-keyed and non-enumerable, and a foreign value — including a
-  brand whose value is not the branded object — reads as absent rather than being trusted.
+  `@setu-ts/openapi-plugin`'s `ZodToOpenApi.transform` passes through as a deep-frozen copy before
+  its Zod check; nothing duck-types `toJSONSchema`. A branded schema that carries `$defs` or
+  `definitions` (anywhere in its schema positions) is refused at document build with
+  `OpenApiDocumentOptionsError`, reason `json-schema-defs`: its `#/$defs/...` pointers would dangle
+  in an OpenAPI document; register shared parts with `addSchema` and reference them as
+  `#/components/schemas/<name>`. The brand's value IS the schema object, so the reader hands it back
+  verbatim. The brand is symbol-keyed and non-enumerable, and a foreign value — including a brand
+  whose value is not the branded object — reads as absent rather than being trusted.
 - `ConditionalOptions`, `computeETag(stat: StatResult): string`,
   `shouldReturn304(options: ConditionalOptions): boolean` and `formatHttpDate(date: Date): string`
   are the shared conditional-request helpers moved from `@setu-ts/static-plugin` in 0.14.0: a strong
@@ -18492,6 +18494,8 @@ Contract notes:
   included, set by the kernel once a route matches and left `undefined` before routing and on a 404.
   It is the one outward-facing spelling of the matched route; `ctx.params` alone cannot tell which
   template matched.
+- `IRequestContext.queries?(name): readonly string[]` (0.15.0) — every value the request sent under
+  one query name, in order; empty when there is none. `query` holds the last one.
 - `IResponse` terminal calls — the **last** terminal call decides the response body. A buffered
   terminal call (`json`, `text`, `send`, `redirect`, `html`) made after `stream()` cancels the
   replaced stream without delaying the replacement (`json` serializes first, so a body it cannot
@@ -20235,8 +20239,8 @@ Since 0.15.0:
 - The SSE client stops for good after a `204`, a `4xx` other than `408` and `429` (`onError` gets an
   `HttpClientError`), or an answer that is not `text/event-stream`. The WebSocket client stops after
   close code `1008` or `4401`. `onError` gets the reason and the state becomes `closed`.
-- An SSE event whose data cannot be parsed, or one over 10 MiB, is reported through `onError` and
-  skipped. A `retry:` value below 100 ms counts as 100 ms.
+- An SSE event whose data cannot be parsed, or one over 10,485,760 characters, is reported through
+  `onError` and skipped. A `retry:` value below 100 ms counts as 100 ms.
 - Each reconnect wait of either client is multiplied by a random factor from 0.5 to 1.
 
 Portable, zero-npm-dependency client SDK for consuming Setu-TS APIs from browsers and servers. Does
@@ -20582,7 +20586,8 @@ supplied that header.
 
 Since 0.15.0, a request with a key from `createApiKeyAuthInterceptor` follows at most 20 redirects,
 within the same origin. Any other redirect throws an `HttpClientError` with the redirect's status
-and no body, and is not retried. In a browser this applies to every redirect of such a request.
+and no body, and is not retried. In a browser this applies to every redirect of such a request, and
+the status is `0`.
 
 ### Errors
 
@@ -20638,7 +20643,7 @@ interface OpenApiCodegenOptions {
 | Response alias           | PascalCase from `operationId` plus `Response<status>`, emitted only when a 2xx schema is inline and spans lines                                                                                                                                                                                                                                                                                |
 | Parameter alias          | PascalCase from `operationId` plus the parameter name plus `Param`, emitted only when the parameter schema is inline and spans lines                                                                                                                                                                                                                                                           |
 | Leading digit / reserved | digit run prefixed `n`; reserved word prefixed `_`; a name that sanitizes to nothing becomes `operation`                                                                                                                                                                                                                                                                                       |
-| Local-identifier rename  | a path parameter whose identifier is `client`, `opts`, `request` or `encodeURIComponent` gets a `_` prefix (positional, so callers are unaffected); an operation whose method name is `client` or `encodeURIComponent` gets a `_` prefix — each name otherwise shadows a factory binding or the global the generated paths call                                                                |
+| Local-identifier rename  | a path parameter whose identifier is `client`, `opts`, `request`, `encodeURIComponent`, `encodePathArgument` or `joinQueryList` gets a `_` prefix (positional, so callers are unaffected); an operation whose method name is `client` or `encodeURIComponent` gets a `_` prefix — each name otherwise shadows a factory binding or a function the generated file calls                         |
 | Duplicate derived name   | a name the document or the caller WROTE throws `OpenApiCodegenError` naming both originals — component schemas, `*Args`, `*Error` unions, the guard, the client interface and the `apiTypeName`/`factoryName` options share ONE registry. A HOISTED alias instead allocates: its preferred name, then `…Response<status>Body` on the success arm, then a registry-allocated `2`, `3`, … suffix |
 
 **No multi-line type is written at a use site.** An inline (non-`$ref`) request body, parameter or
@@ -20706,16 +20711,19 @@ as the same-named field of `ClientRequest`.
 - A path argument that is empty, `.` or `..` throws a `TypeError` that names it, before anything is
   sent. A parameter marked `x-setu-wildcard` keeps its slashes, and each part between them follows
   the same rule.
-- Dates in paths, queries and headers are sent as ISO text.
+- Dates in paths and queries are sent as ISO text. A header that is `null` is left out.
 - A query list repeats its name; with `explode: false` it is joined with commas, and an empty list
   sends nothing.
 - `$ref`s to shared parameters, request bodies and responses are read.
 - An operation without a documented answer body returns `data` typed `unknown`; one that answers
   only `204` or `205`, a `HEAD` and an event stream return `void`.
 - An error body is read from every JSON media type, `application/problem+json` included.
-- These are refused with an `OpenApiCodegenError` that names the operation: a `$ref` as a whole path
-  item, a query object or a list of objects, a header list, the query styles `spaceDelimited`,
-  `pipeDelimited` and `deepObject`, and a parameter described by `content`.
+- These are refused with an `OpenApiCodegenError` whose `path` and `method` name the operation:
+  - a `$ref` as a whole path item;
+  - a parameter that is an object, a list of objects, or described by `content`;
+  - a list in a path or a header, and a path parameter that may be `null`;
+  - a query tuple with optional positions, and a parameter schema that contains itself;
+  - a query style other than `form`, and a path or header style other than `simple`.
 - A component named like a type the file uses (`Promise`, `Record`, `PropertyKey`) is emitted as
   `<Name>Schema`.
 

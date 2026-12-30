@@ -504,8 +504,8 @@ All notable changes to this project are documented here. The format follows
 - **sdk** (PR pending) — `generateOpenApiClient` reads shared parameters, request bodies and
   responses given by `$ref`, comma-joined query lists, and wildcard parameters whose slashes are
   kept.
-- **common, kernel, testing** (PR pending) — `ctx.queries(name)` returns every value sent under one
-  query name; `ctx.query` still holds the last.
+- **common, kernel, testing** (PR pending) — `ctx.queries?.(name)` returns every value sent under
+  one query name; `ctx.query` still holds the last.
 - **validation-plugin** (PR pending) — `maxErrors`, and a third argument for a custom formatter,
   `ValidationErrorInfo`, with the part of the request and the number of errors left out.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
@@ -710,7 +710,7 @@ All notable changes to this project are documented here. The format follows
 - **sdk** (PR pending) — Reconnect waits of the realtime clients are shortened by a random part of
   up to half, and a server's `retry:` below 100 ms counts as 100 ms.
 - **openapi-plugin** (PR pending) — `ProblemDetails` documents `errors` and `omittedErrors`, and a
-  schema with `format: 'email'` carries no `pattern`.
+  schema from `z.email()` carries no `pattern` unless you give one.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -829,8 +829,8 @@ All notable changes to this project are documented here. The format follows
   `validateHeaders` finds a header in any case, and a body nested too deeply answers `400`.
 - **openapi-plugin** (PR pending) — A body schema that is optional or has a default is documented as
   an optional request body.
-- **sdk** (PR pending) — An event that `createSseClient` cannot read, or one over 10 MiB, is
-  reported through `onError` and skipped; the next events arrive.
+- **sdk** (PR pending) — An event that `createSseClient` cannot read, or one over 10,485,760
+  characters, is reported through `onError` and skipped; the next events arrive.
 - **decorator-plugin** (PR pending) — A controller method that returns nothing answers an empty body
   without a JSON media type.
 - **cli** (PR pending) — A generated module documents its `404`, and the form of a generated page

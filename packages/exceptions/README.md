@@ -174,8 +174,9 @@ is how `rateLimitMiddleware` answers `429` as the registered `quota-exceeded` pr
 
 > **`'rfc7807'` is deprecated.** RFC 7807 was obsoleted by RFC 9457 in July 2023. The `'rfc7807'`
 > alias and `rfc7807Formatter` still emit the status-derived `type`
-> (`https://setu-ts.dev/errors/404`) they always did — a deprecated symbol must not silently change
-> behavior — so upgrading is a deliberate one-word edit. Removal is scheduled for v1.0.0.
+> (`https://setu-ts.dev/errors/404`) they always did, except for `validationError()`, which has the
+> same type and title in both formats. Upgrading is a deliberate one-word edit. Removal is scheduled
+> for v1.0.0.
 
 ## HTTP negotiation and response shaping errors
 

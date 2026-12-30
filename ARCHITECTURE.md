@@ -2308,8 +2308,9 @@ would identify nothing `status` does not already convey. The one error that _doe
 extension member, `validationError()`, gets a concrete type URI
 (`https://setu-ts.dev/errors/validation`).
 
-The `'rfc7807'` format alias is retained, deprecated, and unchanged; it still emits the
-status-derived `type`. Removal is scheduled for v1.0.0.
+The `'rfc7807'` format alias is retained and deprecated; it still emits the status-derived `type`,
+except for `validationError()`, which has the same type and title in both formats. Removal is
+scheduled for v1.0.0.
 
 ### Global Error Handler
 

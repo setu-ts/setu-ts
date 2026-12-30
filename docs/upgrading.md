@@ -77,7 +77,10 @@ Call `request` again in the application instead. Failed statuses and connections
 **Who:** Apps that call `validationError()`, or create an `HttpError` with a status below 400 or
 above 599.
 
-- Change clients and tests that wait for `422`, or throw `new HttpError(422, message, { errors })`.
+- Change clients and tests that wait for `422`, or throw `new HttpError(422, message, { errors })`;
+  its `type` is then `about:blank`.
+- With `rfc7807`, the `type` ends in `validation`, not `422`. In GraphQL, a resolver's error has the
+  code `BAD_REQUEST`, not `BAD_USER_INPUT`.
 - `new HttpError(302, …)` throws a `RangeError`. Answer with `ctx.response` instead.
 - `respondWithError` with a status below 400 answers `500` when `errorHandler` is registered.
 

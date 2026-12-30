@@ -186,7 +186,7 @@ throw `TypeError` at construction. `SwaggerUiOptions.assets` selects the same mo
 | `excludeOwners`        | `readonly string[]`              | `['health-plugin', 'metrics-plugin']` | Plugin names whose routes are omitted, by `RouteInfo.owner`. |
 | `deriveRequestSchemas` | `boolean`                        | `true`                                | Fill `requestBody`/`parameters` from validation middleware.  |
 | `deriveErrorResponses` | `boolean`                        | `true`                                | Document the errors a route's own middleware answers with.   |
-| `errorSchema`          | `'rfc9457'`                      | —                                     | Give generated error responses an RFC 9457 body.             |
+| `errorSchema`          | `'rfc9457'`                      | —                                     | Give error responses an RFC 9457 body.                       |
 
 <!-- version:history -->
 

@@ -63,10 +63,10 @@ console.log(res.data); // User
 | `requestInterceptors`  | `ClientRequestInterceptor[]`  | `[]`                                    | Run in order before the request.                                        |
 | `responseInterceptors` | `ClientResponseInterceptor[]` | `[]`                                    | Run in order after the response.                                        |
 
-`fetch` and `timing` are the two seams that keep the client testable without a network or real time
-— only a `Retry-After` date without a `Date` header beside it reads the system clock. See
-[Resilience](#resilience) for the three policy shapes and [Authentication](#authentication) for the
-bundled interceptors.
+`fetch` and `timing` are the two seams that keep the client testable without a network or real time.
+Two things still use the platform's clock: `timeoutMs`, and a `Retry-After` date without a `Date`
+header beside it. See [Resilience](#resilience) for the three policy shapes and
+[Authentication](#authentication) for the bundled interceptors.
 
 The `fetch` default needs no browser-specific value: it resolves `globalThis.fetch` **at call
 time**, with the global as its receiver, so the default transport works in a browser unchanged. (An
@@ -205,7 +205,7 @@ only set when the request has not already supplied that header.
 A request with a key from `createApiKeyAuthInterceptor` follows redirects within the same origin. A
 redirect to another address throws an `HttpClientError` with the redirect's status: call the final
 address directly. In a browser every redirect of such a request does, because the page cannot see
-its address.
+its address; the status is then `0`.
 
 ## Resilience
 
@@ -540,13 +540,14 @@ publish or format it has nowhere to go.
   `request?: OperationRequestOptions`, after the path parameters and after `opts` — whose
   `idempotencyKey`, `signal` and `timeoutMs` fields carry the same meaning as the same-named fields
   of `ClientRequest`; the generated code forwards only those fields. A path parameter whose
-  identifier is `client`, `opts`, `request` or `encodeURIComponent` is emitted with a `_` prefix, so
-  it cannot shadow the factory's `client`, the method's locals or the global its path expression
-  calls; path parameters are positional, so no caller changes. An operation whose method name is
-  `client` or `encodeURIComponent` is emitted as `_client` or `_encodeURIComponent` — a renamed
-  method, but before, `client` never compiled and `encodeURIComponent` broke every generated path
-  that encodes a parameter. A document component named `OperationRequestOptions` is refused like
-  `ClientResponse`, rather than shadowing the import the generated file claims from `sdkImport`.
+  identifier is `client`, `opts`, `request`, `encodeURIComponent`, `encodePathArgument` or
+  `joinQueryList` is emitted with a `_` prefix, so it cannot shadow the factory's `client`, the
+  method's locals or the functions the file calls; path parameters are positional, so no caller
+  changes. An operation whose method name is `client` or `encodeURIComponent` is emitted as
+  `_client` or `_encodeURIComponent` — a renamed method, but before, `client` never compiled and
+  `encodeURIComponent` broke every generated path that encodes a parameter. A document component
+  named `OperationRequestOptions` is refused like `ClientResponse`, rather than shadowing the import
+  the generated file claims from `sdkImport`.
 - **`opts` is required when any of its fields is required.** A required query parameter or a
   `requestBody` marked `required` makes the `opts` parameter itself required, so a caller cannot
   omit it and silently skip a mandatory value.
@@ -565,16 +566,19 @@ publish or format it has nowhere to go.
 - A path argument that is empty, `.` or `..` throws a `TypeError` that names it, before anything is
   sent. A parameter marked `x-setu-wildcard` keeps its slashes, and each part between them follows
   the same rule.
-- Dates in paths, queries and headers are sent as ISO text.
+- Dates in paths and queries are sent as ISO text. A header that is `null` is left out.
 - A query list repeats its name; with `explode: false` it is joined with commas, and an empty list
   sends nothing.
 - `$ref`s to shared parameters, request bodies and responses are read.
 - An operation without a documented answer body returns `data` typed `unknown`; one that answers
   only `204` or `205`, a `HEAD` and an event stream return `void`.
 - An error body is read from every JSON media type, `application/problem+json` included.
-- These are refused with an `OpenApiCodegenError` that names the operation: a `$ref` as a whole path
-  item, a query object or a list of objects, a header list, the query styles `spaceDelimited`,
-  `pipeDelimited` and `deepObject`, and a parameter described by `content`.
+- These are refused with an `OpenApiCodegenError` whose `path` and `method` name the operation:
+  - a `$ref` as a whole path item;
+  - a parameter that is an object, a list of objects, or described by `content`;
+  - a list in a path or a header, and a path parameter that may be `null`;
+  - a query tuple with optional positions, and a parameter schema that contains itself;
+  - a query style other than `form`, and a path or header style other than `simple`.
 - A component named like a type the file uses (`Promise`, `Record`, `PropertyKey`) is emitted as
   `<Name>Schema`.
 
@@ -720,8 +724,8 @@ default and are never replayed on reconnect. A late acknowledgement is discarded
 no event listener goes to `onMessage`.
 
 Exponential HTTP retry defaults to full jitter. Use `jitter: 'none'` for deterministic waits and
-`maxDelay` to cap the calculated schedule. The default delta-seconds `Retry-After` limit follows the
-policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
+`maxDelay` to cap the calculated schedule. The default `Retry-After` limit, for seconds and dates,
+follows the policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
 
 ## Realtime clients
 
@@ -791,9 +795,9 @@ const board = createRealtimeClient({
 });
 ```
 
-An SSE event that cannot be parsed, or one over 10 MiB, is reported through `onError` and skipped. A
-server's `retry:` below 100 ms counts as 100 ms. Each wait of either client is shortened by a random
-part of up to half, so that many clients do not return at the same moment.
+An SSE event that cannot be parsed, or one over 10,485,760 characters, is reported through `onError`
+and skipped. A server's `retry:` below 100 ms counts as 100 ms. Each wait of either client is
+shortened by a random part of up to half, so that many clients do not return at the same moment.
 
 Both realtime clients reset their reconnect budget after a connection that stays open at least 5
 seconds, so `maxAttempts` caps consecutive failed or short-lived connections: a healthy session does

@@ -94,8 +94,8 @@ schema a JSON client passes, and reads back through `value(ctx)`.
 
 The first-party validation service accepts `application/json` and any `application/*+json` media
 type (case-insensitive, parameters ignored). Unsupported types, including `text/plain` and an absent
-`Content-Type`, answer `415` before any body read, in the application's configured error format.
-Send `Content-Type: application/json` when posting JSON. A request without a body and without a
+`Content-Type`, answer `415`, in the application's configured error format. Send
+`Content-Type: application/json` when posting JSON. A request without a body and without a
 `Content-Type` also answers `415`, unless the schema accepts `undefined`: with `.optional()`,
 `.default()`, `.prefault()` or `.catch()` as its outermost part, it validates `undefined`. Routes
 that call `ctx.request.json()` themselves are unchanged, and replacement `IValidationService`
@@ -104,7 +104,7 @@ implementations own their media-type handling. Cookie-authenticated routes still
 validation failure takes `ValidationPlugin({ errorFormat })`, so set both to the same format; the
 CLI templates set both to `'rfc9457'`.
 
-A JSON body nested too deeply for its schema answers `400`.
+A JSON body or `formJson` part nested too deeply for its schema answers `400`.
 
 The form is converted to a record before validation:
 
@@ -123,12 +123,13 @@ The document lists form media types only when every body validator on the route 
 A field that the schema declares as an array or a tuple gets a list, also when it is sent once:
 `?tag=a` gives `['a']` to `z.object({ tag: z.array(z.string()) })`. A union of a list and something
 else, such as `z.union([z.string(), z.array(z.string())])`, gets the list when the field is
-repeated. This holds for Zod 4 and Zod Mini schemas, also through `.optional()`, `.default()` and
-similar wrappers, and for a JSON Schema marked with `withJsonSchema`.
+repeated. The options of a top-level union of objects are read too. This holds for Zod 4 and Zod
+Mini schemas, also through `.optional()`, `.default()` and similar wrappers, and for a JSON Schema
+marked with `withJsonSchema`.
 
 `z.preprocess(…, z.array(…))` hides the list, so its function gets what was sent: one text, or the
 last value of a query. Declare the array directly. `ctx.query` does not change; it holds the last
-value of each name, and `ctx.queries(name)` returns all of them.
+value of each name, and `ctx.queries?.(name)` returns all of them.
 
 ### File fields
 
