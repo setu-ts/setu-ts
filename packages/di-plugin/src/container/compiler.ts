@@ -127,7 +127,10 @@ export class Compiler {
 
   #validate(tokens: readonly ContainerToken[]): void {
     const findings: ValidationFinding[] = [];
-    const walked = new Set<ProviderEntry>();
+    // Checked entries, with the singletons that were seen to hold each one. A
+    // shared dependency has one answer per holder, so walking it again finds
+    // nothing new and would double the work with every shared layer.
+    const walked = new Map<ProviderEntry, Set<ContainerToken | undefined>>();
     const keys: { kind: ValidationFinding['kind']; members: readonly unknown[] }[] = [];
     const add = (finding: ValidationFinding): void => {
       const path = finding.path;
@@ -173,7 +176,7 @@ export class Compiler {
             if (!this.has(token)) add({ kind: 'missing', token, path: next });
             return;
           }
-          walked.add(entry);
+          if (walked.get(entry)?.has(captive) === true) return;
           if (captive !== undefined && entry.scope === 'scoped') {
             add({
               kind: 'captive',
@@ -183,12 +186,15 @@ export class Compiler {
           }
           const owner = entry.scope === 'singleton' ? token : captive;
           const provider = entry.provider;
-          if ('useValue' in provider) return;
-          for (const inject of provider.inject ?? []) {
+          const injected = 'useValue' in provider ? [] : (provider.inject ?? []);
+          for (const inject of injected) {
             const dep = dependency(inject);
             if (dep.optional && !this.has(dep.token)) continue;
             walk(dep.token, next, owner);
           }
+          // Only now: a second name of this entry inside its own subtree is a cycle.
+          const holders = walked.get(entry) ?? new Set();
+          walked.set(entry, holders.add(captive));
         } finally {
           detector.leave();
         }
