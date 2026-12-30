@@ -73,6 +73,29 @@ export function readAzureOptions(
   };
 }
 
+/**
+ * Reads a Vault token: visible ASCII, the characters a header value takes. An
+ * absent or empty one is left to `connect()`, which refuses it. The value is
+ * never quoted.
+ */
+function readVaultToken(value: unknown): string | undefined {
+  if (value === undefined || value === '') return value;
+  if (typeof value !== 'string') {
+    throw new TypeError(
+      "secrets-plugin: 'token' must be visible ASCII characters without spaces; received a non-string value.",
+    );
+  }
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x21 || code > 0x7e) {
+      throw new TypeError(
+        "secrets-plugin: 'token' must be visible ASCII characters without spaces; received a string.",
+      );
+    }
+  }
+  return value;
+}
+
 /** Checks Vault options. @since 0.15.0 */
 export function readVaultOptions(
   options: HashiCorpVaultProviderOptions = {},
@@ -80,7 +103,7 @@ export function readVaultOptions(
   options = checks.required.object('options', options);
   return {
     address: checks.text('address', options.address),
-    token: checks.text('token', options.token),
+    token: readVaultToken(options.token),
     mount: checks.text('mount', options.mount),
     http: checks.func('http', options.http)?.bind(options),
     requestTimeoutMs: readTimeout(options.requestTimeoutMs),

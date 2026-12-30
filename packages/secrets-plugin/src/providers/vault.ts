@@ -210,6 +210,60 @@ function isValidAddress(address: string): boolean {
   }
 }
 
+/** Redirect statuses a Vault answer may carry. */
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+
+/** Why a redirect was not followed; never quotes the `Location` value. */
+function redirectError(): Error {
+  return new Error(
+    'Vault answered with a redirect to another address; set address to the cluster address or the active node.',
+  );
+}
+
+/**
+ * Resolves `location` against the request URL, returning the target only
+ * when it shares the request's origin (scheme, host and port).
+ */
+function resolveSameOriginRedirect(currentUrl: string, location: string | null): string | null {
+  if (location === null || location.trim() === '') return null;
+  try {
+    const resolved = new URL(location, currentUrl);
+    return resolved.origin === new URL(currentUrl).origin ? resolved.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Releases a response body without letting a failed cancel fail the call. */
+async function releaseBody(res: Response): Promise<void> {
+  await res.body?.cancel().catch(() => {
+    // A body the transport already closed cannot be cancelled; the
+    // status still answered.
+  });
+}
+
+/**
+ * Whether any text of a failure contains `token`: its own properties (message,
+ * stack, cause and the errors of an aggregate included), at any depth. A
+ * failure that cannot be read counts as containing it.
+ */
+function failureContainsToken(value: unknown, token: string, seen: Set<object>): boolean {
+  if (typeof value === 'string') return value.includes(token);
+  if (value === null || typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  try {
+    const { message } = value as { readonly message?: unknown };
+    return (
+      failureContainsToken(message, token, seen) ||
+      Reflect.ownKeys(value).some((key) =>
+        failureContainsToken((value as Record<PropertyKey, unknown>)[key], token, seen),
+      )
+    );
+  } catch {
+    return true;
+  }
+}
+
 /**
  * HashiCorp Vault (KV v2) provider.
  *
@@ -282,6 +336,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
         headers: { 'X-Vault-Token': this.#token },
       },
       true,
+      false,
     );
     if (res.status === HTTP_NOT_FOUND) {
       return null;
@@ -329,6 +384,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
         body: JSON.stringify({ data: { [VALUE_FIELD]: value } }),
       },
       false,
+      false,
     );
     if (res.status >= 500) {
       throw new SecretProviderUnavailableError(
@@ -357,7 +413,7 @@ export class HashiCorpVaultProvider implements SecretProvider {
       return false;
     }
     try {
-      await this.#request(`${this.#address}/v1/sys/health`, { method: 'GET' }, false);
+      await this.#request(`${this.#address}/v1/sys/health`, { method: 'GET' }, false, true);
       return true;
     } catch {
       return false;
@@ -373,22 +429,58 @@ export class HashiCorpVaultProvider implements SecretProvider {
    * status is returned unchanged. The body is consumed inside the same bound:
    * read as text when `readBody` is set and the status carries one worth
    * reading, otherwise cancelled so the connection is not held open — so a
-   * server that sends headers and then stalls is unreachable too.
+   * server that sends headers and then stalls is unreachable too. Redirects
+   * are manual: one same-origin redirect is followed inside the same bound,
+   * any other redirect is an outage, and a probe treats any redirect as an
+   * answer without following it.
    */
-  async #request(url: string, init: RequestInit, readBody: boolean): Promise<VaultAnswer> {
+  async #request(
+    url: string,
+    init: RequestInit,
+    readBody: boolean,
+    isProbe: boolean,
+  ): Promise<VaultAnswer> {
     try {
       return await withDeadline(
         async (signal) => {
-          const res = await this.#http(url, { ...init, signal });
-          if (readBody && res.ok) {
-            const text = await readCappedText(res);
-            return { status: res.status, ok: true, text, oversized: text === null };
+          let currentUrl = url;
+          let followed = false;
+          // One redirect at most, inside this same bound: the loop only
+          // continues after a same-origin redirect, and every other
+          // redirect returns or throws.
+          for (;;) {
+            const res = await this.#http(currentUrl, {
+              ...init,
+              signal,
+              redirect: 'manual',
+            });
+            if (res.status === 0 || REDIRECT_STATUSES.has(res.status)) {
+              if (isProbe) {
+                await releaseBody(res);
+                return { status: res.status, ok: res.ok, text: null, oversized: false };
+              }
+              const location =
+                typeof res.headers?.get === 'function' ? res.headers.get('location') : null;
+              const nextUrl =
+                res.status === 0 || followed
+                  ? null
+                  : resolveSameOriginRedirect(currentUrl, location);
+              if (nextUrl === null) {
+                await releaseBody(res);
+                throw redirectError();
+              }
+              await releaseBody(res);
+              currentUrl = nextUrl;
+              followed = true;
+              continue;
+            }
+            if (readBody && res.ok) {
+              const text = await readCappedText(res);
+              return { status: res.status, ok: true, text, oversized: text === null };
+            }
+            await releaseBody(res);
+            return { status: res.status, ok: res.ok, text: null, oversized: false };
           }
-          await res.body?.cancel().catch(() => {
-            // A body the transport already closed cannot be cancelled; the
-            // status still answered.
-          });
-          return { status: res.status, ok: res.ok, text: null, oversized: false };
         },
         {
           timeoutMs: this.#timeoutMs,
@@ -397,7 +489,12 @@ export class HashiCorpVaultProvider implements SecretProvider {
         },
       );
     } catch (error) {
-      throw new SecretProviderUnavailableError(PROVIDER_NAME, error);
+      // The error names the outage only; it never holds the token.
+      const cause =
+        this.#token !== '' && failureContainsToken(error, this.#token, new Set())
+          ? new Error('Vault request failed')
+          : error;
+      throw new SecretProviderUnavailableError(PROVIDER_NAME, cause);
     }
   }
 
