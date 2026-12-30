@@ -230,7 +230,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/openapi-plugin/README.md': 9,
   // M147: +2 for the credentials-file option and the editing script.
   'packages/secrets-plugin/README.md': 9,
-  'packages/service-discovery-plugin/README.md': 6,
+  // Shutdown hooks: +1 for the hookTimeoutMs example.
+  'packages/service-discovery-plugin/README.md': 7,
 };
 
 /**

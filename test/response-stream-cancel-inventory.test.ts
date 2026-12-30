@@ -144,7 +144,7 @@ const CONSTRUCTIONS: readonly Row[] = [
     count: 1,
     cancelSettles: 'as-its-source',
     kind: 'forwards-cancel',
-    evidence: /cancel\(reason\) \{\s*return reader\.cancel\(reason\);/,
+    evidence: /cancel\(reason\) \{\s*onEnd\(\);\s*return reader\.cancel\(reason\);/,
   },
   {
     // Node's `Readable.toWeb` over a file read stream: cancel destroys the
@@ -160,7 +160,7 @@ const CONSTRUCTIONS: readonly Row[] = [
     count: 1,
     cancelSettles: 'as-its-source',
     kind: 'forwards-cancel',
-    evidence: /cancel\(reason\) \{\s*return reader\.cancel\(reason\);/,
+    evidence: /cancel\(reason\) \{\s*onEnd\(\);\s*return reader\.cancel\(reason\);/,
   },
   {
     // A file read stream: its pull touches only the file handle it closes.
