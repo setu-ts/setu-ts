@@ -159,6 +159,68 @@ export interface AgentRunSweepReport {
   /** Number of terminal runs purged. */
   readonly purged: number;
 }
+/**
+ * One keyset page of runs for one tenant, newest first. @since 0.15.0
+ */
+export interface AgentRunListQuery {
+  /** Tenant whose runs are listed; the empty string is a tenant value. */
+  readonly tenantId: string;
+  /** When given, only runs in this status. */
+  readonly status?: AgentRunStatus;
+  /** When given, only runs with this principal; `null` finds runs without one. */
+  readonly principalId?: string | null;
+  /**
+   * When given, only runs without a principal, runs owned by
+   * `principalId` when it is a string, or runs whose definition is listed.
+   */
+  readonly visibleTo?: {
+    /** Principal whose own runs are visible, or `null` for none. */
+    readonly principalId: string | null;
+    /** Definition names whose runs are visible. */
+    readonly definitions: readonly string[];
+  };
+  /** Position to read after, by `createdAt` then `id`, both descending. */
+  readonly after?: { readonly createdAt: number; readonly id: string };
+  /** Maximum number of rows to read. */
+  readonly limit: number;
+}
+/** A page of listed runs. @since 0.15.0 */
+export interface AgentRunListPage {
+  /** The readable runs read, newest first. */
+  readonly runs: readonly AgentRunRow[];
+  /**
+   * Position of the last row read, present when the page read `limit` rows,
+   * so more may follow. A page can hold fewer rows than were read.
+   */
+  readonly next?: { readonly createdAt: number; readonly id: string };
+}
+/** One keyset page of pending approvals for one tenant. @since 0.15.0 */
+export interface AgentRunPendingQuery {
+  /** Tenant whose approvals are listed. */
+  readonly tenantId: string;
+  /** Approvals with a deadline at or after this time are listed. */
+  readonly now: number;
+  /** Position to read after, by `deadline` then `id`, both ascending. */
+  readonly after?: { readonly deadline: number; readonly id: string };
+  /** Maximum number of approvals to read. */
+  readonly limit: number;
+}
+/** A page of pending approvals with their runs. @since 0.15.0 */
+export interface AgentRunPendingPage {
+  /** The approvals read whose runs are readable and still open, in order. */
+  readonly approvals: readonly {
+    /** The pending approval. */
+    readonly approval: AgentRunApprovalRow;
+    /** The run carrying the approval. */
+    readonly run: AgentRunRow;
+  }[];
+  /**
+   * Position of the last approval read, present when the page read `limit`
+   * approvals, so more may follow. A page can hold fewer approvals than
+   * were read.
+   */
+  readonly next?: { readonly deadline: number; readonly id: string };
+}
 /** Persistence port; all holder mutations are fenced. @since 0.12.0 */
 export interface IAgentRunStore {
   /** Probe conditional writes before registration succeeds. */
@@ -195,6 +257,16 @@ export interface IAgentRunStore {
   terminal(before: number, limit: number): Promise<readonly AgentRunRow[]>;
   /** Delete a terminal run's children, then the run itself conditionally. */
   purge(run: AgentRunRow, limit?: number): Promise<boolean>;
+  /**
+   * Read one tenant's runs, newest first, after an optional keyset cursor.
+   * Unreadable rows are left out without being changed. @since 0.15.0
+   */
+  list(query: AgentRunListQuery): Promise<AgentRunListPage>;
+  /**
+   * Read one tenant's pending approvals at or after `now`, with their runs,
+   * after an optional keyset cursor. @since 0.15.0
+   */
+  pendingApprovals(query: AgentRunPendingQuery): Promise<AgentRunPendingPage>;
 }
 /** Durable run API registered under CAPABILITIES.AGENT_RUNS. @since 0.12.0 */
 export interface IAgentRunService {

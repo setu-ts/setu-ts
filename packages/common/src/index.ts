@@ -1108,6 +1108,10 @@ export type {
   AgentRunJson,
   AgentRunView,
   AgentRunSweepReport,
+  AgentRunListQuery,
+  AgentRunListPage,
+  AgentRunPendingQuery,
+  AgentRunPendingPage,
 } from './services/agent-runs.ts';
 /** Durable run errors and their value-free HTTP hints. */
 export {

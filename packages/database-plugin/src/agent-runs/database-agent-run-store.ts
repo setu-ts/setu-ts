@@ -10,6 +10,10 @@ import type {
   AgentRunEntryRow,
   AgentRunChunkBatch,
   AgentRunApprovalRow,
+  AgentRunListQuery,
+  AgentRunListPage,
+  AgentRunPendingQuery,
+  AgentRunPendingPage,
   IAgentRunStore,
   IServiceRegistry,
   RegistryFactory,
@@ -50,6 +54,9 @@ const TERMINAL = ['completed', 'failed', 'cancelled'];
 const EXPIRY_PAGES = 4;
 function comparison(field: string, operator: 'lt' | 'gte', value: number): FilterExpression {
   return { type: 'comparison', field, operator, value };
+}
+function eq(field: string, value: unknown): FilterExpression {
+  return { type: 'comparison', field, operator: 'eq', value };
 }
 function decode<T>(row: Row): T {
   const copy = { ...row };
@@ -148,6 +155,26 @@ export class DatabaseAgentRunStore implements IAgentRunStore {
         ['run', this.#waitingQuery(1, undefined)],
         ['run', this.#waitingQuery(1, '')],
         ['run', this.#terminalQuery(0, 1)],
+        ['run', this.#listQuery({ tenantId: '', limit: 1 })],
+        ['run', this.#listQuery({ tenantId: '', limit: 1, after: { createdAt: 0, id: '' } })],
+        [
+          'run',
+          this.#listQuery({
+            tenantId: '',
+            limit: 1,
+            visibleTo: { principalId: 'probe', definitions: ['probe'] },
+          }),
+        ],
+        ['approval', this.#pendingQuery({ tenantId: '', now: 0, limit: 1 })],
+        [
+          'approval',
+          this.#pendingQuery({
+            tenantId: '',
+            now: 0,
+            limit: 1,
+            after: { deadline: 0, id: '' },
+          }),
+        ],
       ];
       for (const [kind, query] of probes) await this.#repo(kind).findAll(query);
     } catch (cause) {
@@ -357,6 +384,56 @@ export class DatabaseAgentRunStore implements IAgentRunStore {
     const rows = await this.#repo('run').findAll(this.#terminalQuery(before, limit));
     return await this.#valid(rows, 'purge');
   }
+  /** @inheritdoc */
+  async list(query: AgentRunListQuery): Promise<AgentRunListPage> {
+    const raw = await this.#repo('run').findAll(this.#listQuery(query));
+    const runs: AgentRunRow[] = [];
+    for (const row of raw) {
+      const decoded = decode<AgentRunRow>(row);
+      if (valid(decoded)) runs.push(decoded);
+    }
+    const last =
+      raw.length > 0 && raw.length === query.limit ? decode<AgentRunRow>(raw.at(-1)!) : undefined;
+    return {
+      runs,
+      ...(last === undefined ? {} : { next: { createdAt: last.createdAt, id: last.id } }),
+    };
+  }
+  /** @inheritdoc */
+  async pendingApprovals(query: AgentRunPendingQuery): Promise<AgentRunPendingPage> {
+    const raw = await this.#repo('approval').findAll(this.#pendingQuery(query));
+    const approvals = raw.map((row) => decode<AgentRunApprovalRow>(row));
+    const result: { approval: AgentRunApprovalRow; run: AgentRunRow }[] = [];
+    if (approvals.length > 0) {
+      const runIds = [...new Set(approvals.map((approval) => approval.runId))];
+      const runs = new Map<string, AgentRunRow>();
+      for (const row of await this.#repo('run').findAll({
+        filter: { type: 'comparison', field: 'id', operator: 'in', value: runIds },
+      })) {
+        const decoded = decode<AgentRunRow>(row);
+        if (valid(decoded)) runs.set(decoded.id, decoded);
+      }
+      for (const approval of approvals) {
+        const run = runs.get(approval.runId);
+        if (
+          run === undefined ||
+          run.tenantId !== query.tenantId ||
+          !run.approvalIds.includes(approval.id) ||
+          TERMINAL.includes(run.status)
+        )
+          continue;
+        result.push({ approval, run });
+      }
+    }
+    const last =
+      raw.length > 0 && raw.length === query.limit
+        ? decode<AgentRunApprovalRow>(raw.at(-1)!)
+        : undefined;
+    return {
+      approvals: result,
+      ...(last === undefined ? {} : { next: { deadline: last.deadline, id: last.id } }),
+    };
+  }
   /** Pending approvals past their deadline, after a `(deadline, id)` cursor. */
   #overdueQuery(
     now: number,
@@ -431,6 +508,71 @@ export class DatabaseAgentRunStore implements IAgentRunStore {
         : { filter: { type: 'comparison', field: 'id', operator: 'gt', value: after } }),
       orderBy: { id: 'asc' },
       limit,
+    };
+  }
+  /** Runs for a list page, newest first, after an optional keyset cursor. */
+  #listQuery(query: AgentRunListQuery): Query {
+    const filters: FilterExpression[] = [];
+    if (query.status !== undefined) filters.push(eq('status', query.status));
+    if (query.principalId !== undefined) filters.push(eq('principalId', query.principalId));
+    if (query.visibleTo !== undefined) {
+      const arms: FilterExpression[] = [eq('principalId', null)];
+      if (typeof query.visibleTo.principalId === 'string')
+        arms.push(eq('principalId', query.visibleTo.principalId));
+      if (query.visibleTo.definitions.length > 0)
+        arms.push({
+          type: 'comparison',
+          field: 'definition',
+          operator: 'in',
+          value: [...query.visibleTo.definitions],
+        });
+      filters.push(arms.length === 1 ? arms[0]! : { type: 'or', filters: arms });
+    }
+    if (query.after !== undefined) {
+      filters.push({
+        type: 'or',
+        filters: [
+          comparison('createdAt', 'lt', query.after.createdAt),
+          {
+            type: 'and',
+            filters: [
+              eq('createdAt', query.after.createdAt),
+              { type: 'comparison', field: 'id', operator: 'lt', value: query.after.id },
+            ],
+          },
+        ],
+      });
+    }
+    return {
+      where: { tenantId: query.tenantId },
+      ...(filters.length === 0 ? {} : { filter: { type: 'and', filters } }),
+      orderBy: { createdAt: 'desc', id: 'desc' },
+      limit: query.limit,
+    };
+  }
+  /** Pending approvals at or after `now`, by deadline then id, after a cursor. */
+  #pendingQuery(query: AgentRunPendingQuery): Query {
+    const filters: FilterExpression[] = [comparison('deadline', 'gte', query.now)];
+    if (query.after !== undefined) {
+      filters.push({
+        type: 'or',
+        filters: [
+          { type: 'comparison', field: 'deadline', operator: 'gt', value: query.after.deadline },
+          {
+            type: 'and',
+            filters: [
+              eq('deadline', query.after.deadline),
+              { type: 'comparison', field: 'id', operator: 'gt', value: query.after.id },
+            ],
+          },
+        ],
+      });
+    }
+    return {
+      where: { tenantId: query.tenantId, status: 'pending' },
+      filter: { type: 'and', filters },
+      orderBy: { deadline: 'asc', id: 'asc' },
+      limit: query.limit,
     };
   }
   /** Terminal runs last changed before `before`. */

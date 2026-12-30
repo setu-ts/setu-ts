@@ -10,7 +10,13 @@ import {
   AgentRunLeaseLostError,
   AgentRunStoreUnavailableError,
 } from '../../src/index.ts';
-import type { AgentRunRow } from '../../src/index.ts';
+import type {
+  AgentRunRow,
+  AgentRunListQuery,
+  AgentRunListPage,
+  AgentRunPendingQuery,
+  AgentRunPendingPage,
+} from '../../src/index.ts';
 
 describe('agent run contracts', () => {
   it('uses a legal capability and masked status hints', () => {
@@ -102,5 +108,28 @@ describe('agent run contracts', () => {
       updatedAt: 1,
     };
     expect(run.crashes).toBe(2);
+  });
+  it('states list and pending queries with optional filters and cursors', () => {
+    const list: AgentRunListQuery = {
+      tenantId: '',
+      status: 'running',
+      principalId: null,
+      visibleTo: { principalId: 'user', definitions: ['demo'] },
+      after: { createdAt: 10, id: 'run' },
+      limit: 2,
+    };
+    const page: AgentRunListPage = { runs: [], next: { createdAt: 10, id: 'run' } };
+    const pending: AgentRunPendingQuery = {
+      tenantId: 'tenant',
+      now: 5,
+      after: { deadline: 4, id: 'approval' },
+      limit: 1,
+    };
+    const pendingPage: AgentRunPendingPage = { approvals: [] };
+    expect(list.principalId).toBeNull();
+    expect(page.next).toEqual({ createdAt: 10, id: 'run' });
+    expect(pending.after).toEqual({ deadline: 4, id: 'approval' });
+    expect(pendingPage.approvals).toEqual([]);
+    expect('next' in pendingPage).toBe(false);
   });
 });
