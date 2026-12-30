@@ -151,6 +151,13 @@ describe('a body nested too deeply for the schema', () => {
       ]);
       const request = new Request('http://localhost/tree', { method: 'POST', body });
       expect((await app.fetch(request)).status).toBe(500);
+      // A JSON body on the same route holds values that are no form parts.
+      const json = new Request('http://localhost/tree', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{"count":1}',
+      });
+      expect((await app.fetch(json)).status).toBe(500);
     } finally {
       await app.stop();
     }

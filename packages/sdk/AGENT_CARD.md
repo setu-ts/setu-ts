@@ -32,36 +32,28 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
 
 ## Behaviour the types do not show
 
-- Once open, `emit` sends without an ack. `request(event, data, options)` awaits one. It rejects
-  with `RealtimeAckError`, `RealtimeAckTimeoutError` or `RealtimeDisconnectedError`. Pending
-  requests are never replayed.
-- `on` handles pushes. `onBinary` receives ArrayBuffers. Without it, binary frames go to `onError`.
-- `request` returns status, headers and parsed data; a Blob when `binaryResponse` is set,
-  `undefined` for `204` or an empty body. Non-2xx responses throw `HttpClientError`.
+- `emit` sends without an ack. `request(event, data, options)` awaits one and rejects with
+  `RealtimeAckError`, `RealtimeAckTimeoutError` or `RealtimeDisconnectedError`; nothing is replayed.
+- `on` handles pushes, `onBinary` ArrayBuffers; without it, binary frames go to `onError`.
+- HTTP `request` returns status, headers and parsed data: a Blob with `binaryResponse`, `undefined`
+  for `204` or an empty body. Non-2xx throws `HttpClientError`.
 - `timeoutMs` limits each attempt until the answer starts: 30 seconds by default, `0` for none.
 - `baseUrl` keeps its path: `https://host/v1` and `users` give `https://host/v1/users`.
-- A request with a key from `createApiKeyAuthInterceptor` follows redirects on the same origin only.
+- With `createApiKeyAuthInterceptor`, only redirects on the same origin are followed.
 - Generated methods refuse a path argument that is empty, `.` or `..`.
-- `retry.limit` counts attempts. Exponential uses full jitter by default. Set `jitter: 'none'`,
-  `maxDelay` or `maxRetryAfterMs` to adjust it.
+- `retry.limit` counts attempts. Exponential uses full jitter unless `jitter: 'none'`; see
+  `maxDelay` and `maxRetryAfterMs`.
 - A per-request `idempotencyKey` enables retries on any method and on `409`. Client `idempotency`
-  generates one key per request and reuses it across attempts. Generated keyed operations supply one
-  unless supplied. Regenerate for per-operation `idempotencyHeader`.
-- SSE payloads default to JSON parsing. Reconnects are unlimited unless bounded by `maxAttempts`;
-  `client.close()` or the abort signal stops the stream and future reconnects.
-- SSE stops for good on `204`, on `4xx` except `408` and `429`, and on an answer that is no event
-  stream; the WebSocket client on close code `1008` or `4401`. For a fresh token per connection,
-  pass a function as `headers` (SSE) or `url` (WebSocket).
-- An SSE event that cannot be parsed goes to `onError` and is skipped.
-- Realtime and SSE reset their reconnect budget after five seconds open. `parse` and event callbacks
-  may be asynchronous.
+  makes one key per request; generated keyed operations supply one.
+- SSE data is parsed as JSON; an event that cannot be parsed goes to `onError` and is skipped.
+- SSE stops on `204`, a `4xx` except `408` and `429`, or an answer that is no event stream;
+  WebSocket on close code `1008` or `4401`. Otherwise both reconnect, up to `maxAttempts`, until
+  `client.close()`.
+- For a fresh token per connection, pass a function: `headers` (SSE), `url` (WebSocket).
 
 ## Other options
 
-- `multipart` sends form fields; generated clients select JSON when listed, else multipart.
-- `circuitBreaker` takes a count or rate arm (failureRateThreshold and minimumCalls for rate).
-  `rateLimit` limits starts.
-- `createBearerAuthInterceptor` and `createApiKeyAuthInterceptor` add credentials;
-  `createTraceContextInterceptor` propagates traces.
-- `createRealtimeClient` covers WebSocket; `generateOpenApiClient` generates typed operation
-  methods.
+- `multipart` sends form fields. `circuitBreaker` takes a count or a rate arm. `rateLimit` limits
+  starts.
+- `createBearerAuthInterceptor`, `createTraceContextInterceptor`, `createRealtimeClient`
+  (WebSocket), `generateOpenApiClient`.

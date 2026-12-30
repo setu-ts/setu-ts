@@ -1293,6 +1293,58 @@ it('reports a refusal whose body never finishes its cancel', async () => {
   expect(client.state).toBe('closed');
 });
 
+it('keeps going when onError throws and the stream refuses to be cancelled', async () => {
+  let calls = 0;
+  const second = Promise.withResolvers<void>();
+  const client = createSseClient({
+    url: 'https://example.test/events',
+    timing: immediateTiming,
+    reconnect: { maxAttempts: 1, delayMs: 0 },
+    fetch: () => {
+      calls++;
+      if (calls === 2) second.resolve();
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new TextEncoder().encode('data: 1\n\n')),
+        cancel: () => Promise.reject(new Error('cancel failed')),
+      });
+      return Promise.resolve(
+        new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+      );
+    },
+    onEvent: () => {
+      throw new Error('handler failed');
+    },
+    onError: () => {
+      throw new Error('reporter failed');
+    },
+  });
+  await second.promise;
+  client.close();
+  await flush();
+  expect(client.state).toBe('closed');
+});
+
+it('closes for good when it is closed during the reconnect wait', async () => {
+  let calls = 0;
+  const waiting = Promise.withResolvers<void>();
+  const client = createSseClient({
+    url: 'https://example.test/events',
+    reconnect: { delayMs: 60_000 },
+    fetch: () => {
+      calls++;
+      return Promise.reject(new Error('offline'));
+    },
+    onEvent: () => {},
+    onError: () => waiting.resolve(),
+  });
+  await waiting.promise;
+  await flush();
+  client.close();
+  await flush();
+  expect(calls).toBe(1);
+  expect(client.state).toBe('closed');
+});
+
 it.each(['an error status', 'a failing onEvent'])(
   'closes the previous stream before it reconnects after %s',
   async (cause) => {

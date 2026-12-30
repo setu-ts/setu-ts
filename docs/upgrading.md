@@ -35,7 +35,7 @@ retries. Set `timeoutMs` on the client or on the request, or `0` for no limit.
 A redirect to another origin, and any redirect in a browser, now throws an `HttpClientError`. Set
 `baseUrl` to the address the API answers on.
 
-### Retry without a throwing response interceptor
+### Retry without an error from `responseInterceptors`
 
 **Who:** Apps with `retry` and an entry in `responseInterceptors` that throws to have the call sent
 again.

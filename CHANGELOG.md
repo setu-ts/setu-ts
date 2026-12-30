@@ -19,7 +19,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#call-the-final-address-with-createapikeyauthinterceptor)).
 - **BREAKING — sdk** (PR pending) — A response interceptor that throws ends the call; `GET` and
   other safe calls were retried
-  ([upgrade step](docs/upgrading.md#retry-without-a-throwing-response-interceptor)).
+  ([upgrade step](docs/upgrading.md#retry-without-an-error-from-responseinterceptors)).
 - **BREAKING — sdk** (PR pending) — `createSseClient` and `createRealtimeClient` stop when the
   server refuses the connection, instead of connecting again
   ([upgrade step](docs/upgrading.md#reopen-createsseclient-and-createrealtimeclient-after-a-refusal)).

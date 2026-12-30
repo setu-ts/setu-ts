@@ -20,6 +20,11 @@ export default defineConfig(
   },
   tseslint.configs.recommended,
   {
+    // `setu client` writes this file with a blanket disable, which may have nothing to disable.
+    files: ['src/clientsdk/api.ts'],
+    linterOptions: { reportUnusedDisableDirectives: 'off' },
+  },
+  {
     files: ['**/*.ts', '**/*.tsx'],
     rules: {
       '@typescript-eslint/consistent-type-imports': 'error',
