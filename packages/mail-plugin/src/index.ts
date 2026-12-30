@@ -93,6 +93,9 @@ export type { MailProviderType } from './interfaces/index.ts';
 /** Provider-specific options. */
 export type { MailProviderOptions } from './interfaces/index.ts';
 
+/** TLS options for an SMTP transport the provider builds itself. */
+export type { SmtpTlsOptions } from './interfaces/index.ts';
+
 /** A named body template, and its two arms (M102). */
 export type {
   MailComponentTemplate,

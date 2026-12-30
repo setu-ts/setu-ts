@@ -1,15 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
+import { BackendUnavailableError, httpStatusHintOf } from '@setu-ts/common';
 import type { MailSendResult } from '@setu-ts/common';
 
 import {
   adaptNodemailerModule,
+  buildTransportConfig,
+  isPreCommandFailure,
   loadNodemailerModule,
   type NodemailerModule,
   SmtpProvider,
   toNodemailerMessage,
   validateSmtpTransport,
 } from '../../src/providers/smtp-provider.ts';
-import type { ISmtpTransport, OutgoingMail } from '../../src/interfaces/index.ts';
+import { toSmtpError } from '../../src/providers/bounded-send.ts';
+import { MailPlugin } from '../../src/plugin/mail-plugin.ts';
+import type { ISmtpTransport, OutgoingMail, SmtpTlsOptions } from '../../src/interfaces/index.ts';
 
 /** Fake transport recording sent mail and the config it was built with. */
 class FakeTransport implements ISmtpTransport {
@@ -168,7 +173,13 @@ describe('adaptNodemailerModule', () => {
   it('builds a transport from config defaults and sends through it', async () => {
     const { mod, configs } = fakeModule();
     const transport = adaptNodemailerModule(mod, {});
-    expect(configs[0]).toEqual({ port: 587, secure: false });
+    expect(configs[0]).toEqual({
+      port: 587,
+      secure: false,
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 15_000,
+    });
 
     await transport.sendMail({ from: 'me@x.com', to: 'a@x.com', subject: 'Hi' });
     expect((transport as FakeTransport).sent).toHaveLength(1);
@@ -187,7 +198,305 @@ describe('adaptNodemailerModule', () => {
       port: 465,
       secure: true,
       auth: { user: 'u', pass: 'p' },
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 15_000,
     });
+  });
+});
+
+describe('buildTransportConfig encryption and time limits', () => {
+  const auth = { user: 'u', pass: 'p' };
+  const cases: {
+    name: string;
+    options: Parameters<typeof buildTransportConfig>[0];
+    requireTLS?: boolean;
+    secure: boolean;
+  }[] = [
+    {
+      name: 'secure: true never sets requireTLS',
+      options: { secure: true, auth, host: 'smtp.example.com' },
+      secure: true,
+    },
+    {
+      name: 'secure: true wins over requireTls: true',
+      options: { secure: true, requireTls: true },
+      secure: true,
+    },
+    {
+      name: 'requireTls: true',
+      options: { requireTls: true, host: '127.0.0.1' },
+      requireTLS: true,
+      secure: false,
+    },
+    {
+      name: 'requireTls: false wins over auth',
+      options: { requireTls: false, auth, host: 'smtp.example.com' },
+      requireTLS: false,
+      secure: false,
+    },
+    {
+      name: 'auth to a non-local host requires encryption',
+      options: { auth, host: 'smtp.example.com' },
+      requireTLS: true,
+      secure: false,
+    },
+    {
+      name: 'auth to localhost requires none',
+      options: { auth, host: 'localhost' },
+      secure: false,
+    },
+    {
+      name: 'auth to LOCALHOST requires none',
+      options: { auth, host: 'LOCALHOST' },
+      secure: false,
+    },
+    {
+      name: 'auth to 127.0.0.1 requires none',
+      options: { auth, host: '127.0.0.1' },
+      secure: false,
+    },
+    { name: 'auth to ::1 requires none', options: { auth, host: '::1' }, secure: false },
+    {
+      name: 'auth to a lookalike host requires encryption',
+      options: { auth, host: 'localhost.example.com' },
+      requireTLS: true,
+      secure: false,
+    },
+    { name: 'no auth requires none', options: { host: 'smtp.example.com' }, secure: false },
+    { name: 'port 465 defaults to secure', options: { port: 465 }, secure: true },
+    {
+      name: 'port 465 with auth is encrypted from the start, so no STARTTLS is asked for',
+      options: { auth, host: 'smtp.example.com', port: 465 },
+      secure: true,
+    },
+    {
+      name: 'port 465 with explicit secure: false stays false',
+      options: { port: 465, secure: false },
+      secure: false,
+    },
+    { name: 'port 587 defaults to not secure', options: { port: 587 }, secure: false },
+    {
+      name: 'explicit secure: true on port 587',
+      options: { port: 587, secure: true },
+      secure: true,
+    },
+  ];
+  for (const { name, options, requireTLS, secure } of cases) {
+    it(name, () => {
+      const config = buildTransportConfig(options);
+      expect(config.secure).toBe(secure);
+      if (requireTLS === undefined) expect(config).not.toHaveProperty('requireTLS');
+      else expect(config.requireTLS).toBe(requireTLS);
+    });
+  }
+
+  it('always passes all three timeouts, defaulting to 15000', () => {
+    expect(buildTransportConfig({})).toMatchObject({
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 15_000,
+    });
+    expect(
+      buildTransportConfig({
+        connectionTimeoutMs: 1000,
+        greetingTimeoutMs: 2000,
+        socketTimeoutMs: 3000,
+      }),
+    ).toMatchObject({ connectionTimeout: 1000, greetingTimeout: 2000, socketTimeout: 3000 });
+  });
+
+  it('copies tls members by name and omits undefined ones', () => {
+    const ca = new Uint8Array([1, 2]);
+    const tls: SmtpTlsOptions = {
+      ca: ['pem', ca],
+      cert: 'cert',
+      key: ca,
+      servername: 'smtp.example.com',
+      rejectUnauthorized: false,
+      minVersion: 'TLSv1.2',
+    };
+    expect(buildTransportConfig({ host: 'smtp.example.com', tls }).tls).toEqual(tls);
+    expect(
+      buildTransportConfig({ host: 'smtp.example.com', tls: { minVersion: 'TLSv1.3' } }).tls,
+    ).toEqual({
+      minVersion: 'TLSv1.3',
+    });
+    expect(buildTransportConfig({ host: 'smtp.example.com' })).not.toHaveProperty('tls');
+  });
+
+  it('under an address, tls is { servername: host, ...given }', () => {
+    expect(buildTransportConfig({ host: 'smtp.x.test' }, '10.0.0.9').tls).toEqual({
+      servername: 'smtp.x.test',
+    });
+    expect(
+      buildTransportConfig(
+        { host: 'smtp.x.test', tls: { rejectUnauthorized: false, minVersion: 'TLSv1.3' } },
+        '10.0.0.9',
+      ).tls,
+    ).toEqual({ servername: 'smtp.x.test', rejectUnauthorized: false, minVersion: 'TLSv1.3' });
+    expect(
+      buildTransportConfig({ host: 'smtp.x.test', tls: { servername: 'other.test' } }, '10.0.0.9')
+        .tls,
+    ).toEqual({ servername: 'other.test' });
+  });
+
+  it('the local check uses the configured host, not the resolved address', () => {
+    // Resolved to a loopback address, but the configured host is not local.
+    expect(buildTransportConfig({ host: 'smtp.example.com', auth }, '127.0.0.1').requireTLS).toBe(
+      true,
+    );
+    expect(buildTransportConfig({ host: '127.0.0.1', auth }, '10.0.0.9')).not.toHaveProperty(
+      'requireTLS',
+    );
+  });
+});
+
+describe('requireTls and tls with an injected transport', () => {
+  const transport = new FakeTransport();
+  it('SmtpProvider refuses requireTls and tls with a transport', () => {
+    for (const options of [
+      { transport, requireTls: true },
+      { transport, requireTls: false },
+      { transport, tls: {} },
+    ]) {
+      expect(() => new SmtpProvider(options)).toThrow(/the transport decides encryption itself/);
+    }
+  });
+  it('MailPlugin refuses requireTls and tls with a transport', () => {
+    expect(() =>
+      MailPlugin({ provider: 'smtp', options: { transport, requireTls: true } }),
+    ).toThrow(/the transport decides encryption itself/);
+    expect(() =>
+      MailPlugin({ provider: 'smtp', options: { transport, tls: { minVersion: 'TLSv1.2' } } }),
+    ).toThrow(/the transport decides encryption itself/);
+  });
+  it('accepts a transport alone', () => {
+    expect(() => new SmtpProvider({ transport })).not.toThrow();
+    expect(() => MailPlugin({ provider: 'smtp', options: { transport } })).not.toThrow();
+  });
+});
+
+describe('tls option checks', () => {
+  it('accepts every declared member shape', () => {
+    const tls: SmtpTlsOptions = {
+      ca: 'pem',
+      cert: new Uint8Array([1]),
+      key: 'key',
+      servername: 'smtp.example.com',
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.3',
+    };
+    expect(() => new SmtpProvider({ host: 'h', tls })).not.toThrow();
+    expect(
+      () => new SmtpProvider({ host: 'h', tls: { ca: [new Uint8Array([1]), 'pem'] } }),
+    ).not.toThrow();
+  });
+  it('refuses malformed tls members, naming them', () => {
+    for (const [name, tls] of [
+      ['tls.ca', { ca: 42 }],
+      ['tls.ca', { ca: [42] }],
+      ['tls.cert', { cert: 42 }],
+      ['tls.key', { key: {} }],
+      ['tls.servername', { servername: 42 }],
+      ['tls.rejectUnauthorized', { rejectUnauthorized: 'yes' }],
+      ['tls.minVersion', { minVersion: 'TLSv1.1' }],
+    ] as const) {
+      expect(() => new SmtpProvider({ host: 'h', tls } as never)).toThrow(name);
+    }
+    expect(() => new SmtpProvider({ host: 'h', tls: 'pem' as never })).toThrow('tls');
+    expect(() => new SmtpProvider({ host: 'h', requireTls: 'yes' as never })).toThrow('requireTls');
+  });
+});
+
+describe('ETLS when encryption was required', () => {
+  const noStartTls = Object.assign(new Error('no STARTTLS'), {
+    code: 'ETLS',
+    command: 'STARTTLS',
+  });
+  const text =
+    'mail-plugin (smtp): the server offers no encryption (STARTTLS), so the mail was not sent. Use secure: true for a TLS port, or requireTls: false to send without encryption.';
+
+  it('throws the encryption refusal with the rejection as cause', () => {
+    const error = toSmtpError(noStartTls, false, true);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe(text);
+    expect(error.cause).toBe(noStartTls);
+    expect(httpStatusHintOf(error)).toBeUndefined();
+  });
+  it('leaves an ETLS with a 4yz answer as the 503 it is today', () => {
+    const answered = Object.assign(new Error('busy'), {
+      code: 'ETLS',
+      command: 'STARTTLS',
+      responseCode: 454,
+    });
+    expect(toSmtpError(answered, false, true)).toBeInstanceOf(BackendUnavailableError);
+  });
+  it('does not convert ETLS when encryption was not required', () => {
+    expect(toSmtpError(noStartTls, false, false)).toBe(noStartTls);
+    expect(toSmtpError(noStartTls, false)).toBe(noStartTls);
+  });
+  it('does not convert a different code or command', () => {
+    const other = Object.assign(new Error('x'), { code: 'ETLS', command: 'EHLO' });
+    expect(toSmtpError(other, false, true)).toBe(other);
+  });
+});
+
+describe('multi-address AggregateError connect failure', () => {
+  const aggregate = (): AggregateError =>
+    Object.assign(
+      new AggregateError(
+        [
+          Object.assign(new Error('connect ECONNREFUSED ::1'), {
+            code: 'ECONNREFUSED',
+            syscall: 'connect',
+          }),
+          Object.assign(new Error('connect ECONNREFUSED 127.0.0.1'), {
+            code: 'ECONNREFUSED',
+            syscall: 'connect',
+          }),
+        ],
+        '',
+      ),
+      { code: 'ESOCKET', command: 'CONN' },
+    );
+
+  it('is a pre-command failure and a 503, even without the notSent flag', () => {
+    expect(isPreCommandFailure(aggregate())).toBe(true);
+    const error = toSmtpError(aggregate(), false);
+    expect(error).toBeInstanceOf(BackendUnavailableError);
+    expect(httpStatusHintOf(error)?.status).toBe(503);
+  });
+  it('is not one when an entry did not fail on connect, or the list is bad', () => {
+    const shapes: unknown[] = [
+      Object.assign(new AggregateError([], ''), { code: 'ESOCKET', command: 'CONN' }),
+      Object.assign(
+        new AggregateError(
+          [
+            Object.assign(new Error('x'), { code: 'ECONNREFUSED', syscall: 'connect' }),
+            Object.assign(new Error('y'), { code: 'ECONNRESET', syscall: 'read' }),
+          ],
+          '',
+        ),
+        { code: 'ESOCKET', command: 'CONN' },
+      ),
+      Object.assign(new Error('x'), { code: 'ESOCKET', command: 'CONN', errors: 'no' }),
+      Object.assign(new Error('x'), { code: 'ESOCKET', command: 'CONN', errors: [42] }),
+      Object.assign(new Error('x'), { code: 'ESOCKET', command: 'CONN', errors: [{}] }),
+      Object.assign(new Error('x'), {
+        code: 'OTHER',
+        command: 'CONN',
+        errors: [{ syscall: 'connect' }],
+      }),
+      Object.assign(new Error('x'), {
+        code: 'ESOCKET',
+        command: 'EHLO',
+        errors: [{ syscall: 'connect' }],
+      }),
+      null,
+      'text',
+    ];
+    for (const shape of shapes) expect(isPreCommandFailure(shape)).toBe(false);
   });
 });
 

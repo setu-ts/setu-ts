@@ -75,6 +75,8 @@ export function createProvider(
           secure: options.secure,
           auth: options.auth,
           transport: options.transport,
+          requireTls: options.requireTls,
+          tls: options.tls,
           connectionTimeoutMs: options.connectionTimeoutMs,
           greetingTimeoutMs: options.greetingTimeoutMs,
           socketTimeoutMs: options.socketTimeoutMs,

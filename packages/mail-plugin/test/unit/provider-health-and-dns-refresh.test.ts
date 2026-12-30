@@ -356,6 +356,18 @@ const FAILURE_PHASES: readonly { name: string; error: object; retried: boolean }
     retried: true,
   },
   {
+    name: 'multi-address connect refused',
+    error: {
+      code: 'ESOCKET',
+      command: 'CONN',
+      errors: [
+        { code: 'ECONNREFUSED', syscall: 'connect' },
+        { code: 'ECONNREFUSED', syscall: 'connect' },
+      ],
+    },
+    retried: true,
+  },
+  {
     name: 'connection timeout',
     error: { code: 'ETIMEDOUT', command: 'CONN', timeoutType: 'CONNECT_TIMEOUT' },
     retried: true,

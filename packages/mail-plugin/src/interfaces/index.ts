@@ -206,6 +206,28 @@ export interface MailComponentTemplate {
 export type MailTemplate = MailStringTemplate | MailComponentTemplate;
 
 /**
+ * TLS options for an SMTP transport the provider builds itself, copied by
+ * name into nodemailer's `tls`. An injected `transport` decides encryption
+ * itself and refuses these together with `requireTls`.
+ *
+ * @since 0.15.0
+ */
+export interface SmtpTlsOptions {
+  /** Certificate authority data trusted for the server certificate. */
+  ca?: string | Uint8Array | readonly (string | Uint8Array)[] | undefined;
+  /** Client certificate data, when the server asks for one. */
+  cert?: string | Uint8Array | undefined;
+  /** Client private key data, matching `cert`. */
+  key?: string | Uint8Array | undefined;
+  /** Server name presented and verified, overriding the configured host. */
+  servername?: string | undefined;
+  /** Whether to reject an untrusted server certificate. */
+  rejectUnauthorized?: boolean | undefined;
+  /** Lowest TLS version accepted. */
+  minVersion?: 'TLSv1.2' | 'TLSv1.3' | undefined;
+}
+
+/**
  * Provider-specific options. Fields are consumed only by the matching provider;
  * unrelated fields are ignored (mirrors `SecretsProviderOptions`).
  *
@@ -216,15 +238,34 @@ export interface MailProviderOptions {
   host?: string;
   /** (`smtp`) SMTP server port. Default `587`. */
   port?: number;
-  /** (`smtp`) Use an implicit TLS connection. Default `false`. */
+  /**
+   * (`smtp`) Use an implicit TLS connection. Default `false`, except `true`
+   * for port 465 when absent.
+   */
   secure?: boolean;
   /** (`smtp`) SMTP auth credentials. */
   auth?: { user: string; pass: string };
   /** (`smtp`) Injected transport facade; bypasses the lazy `nodemailer` import. */
   transport?: ISmtpTransport;
   /**
+   * (`smtp`) Require an encrypted connection (nodemailer `requireTLS`). When
+   * absent, encryption is required only when `auth` is set and the configured
+   * `host` is not local; never set when `secure` is `true`. Refused with an
+   * injected `transport`.
+   *
+   * @since 0.15.0
+   */
+  requireTls?: boolean;
+  /**
+   * (`smtp`) TLS options copied by name into nodemailer's `tls`. Refused with
+   * an injected `transport`.
+   *
+   * @since 0.15.0
+   */
+  tls?: SmtpTlsOptions;
+  /**
    * (`smtp`) How long to wait for the TCP connection, in milliseconds
-   * (nodemailer `connectionTimeout`; default 120000 ms). Also bounds each
+   * (nodemailer `connectionTimeout`; default 15000 ms). Also bounds each
    * DNS refresh when `dnsTtlMs` is set.
    *
    * @since 0.14.0
@@ -232,14 +273,14 @@ export interface MailProviderOptions {
   connectionTimeoutMs?: number;
   /**
    * (`smtp`) How long to wait for the server's greeting, in milliseconds
-   * (nodemailer `greetingTimeout`).
+   * (nodemailer `greetingTimeout`; default 15000 ms).
    *
    * @since 0.14.0
    */
   greetingTimeoutMs?: number;
   /**
    * (`smtp`) How long an idle connection may stay silent, in milliseconds
-   * (nodemailer `socketTimeout`).
+   * (nodemailer `socketTimeout`; default 15000 ms).
    *
    * @since 0.14.0
    */

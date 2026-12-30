@@ -127,6 +127,12 @@ const smtpTable: Record<keyof Required<SmtpProviderOptions>, Case> = {
     accept: [...objectAccept],
     control: { sendMail: () => Promise.resolve({}) },
   },
+  requireTls: booleanCase,
+  tls: {
+    kind: 'object',
+    accept: [...objectAccept],
+    control: { minVersion: 'TLSv1.2' },
+  },
   connectionTimeoutMs: timerNoZero,
   greetingTimeoutMs: timerNoZero,
   socketTimeoutMs: timerNoZero,

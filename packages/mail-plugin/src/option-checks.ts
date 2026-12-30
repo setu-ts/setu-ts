@@ -37,6 +37,8 @@ interface SmtpOptionInput {
   readonly secure?: unknown;
   readonly auth?: unknown;
   readonly transport?: unknown;
+  readonly requireTls?: unknown;
+  readonly tls?: unknown;
   readonly connectionTimeoutMs?: unknown;
   readonly greetingTimeoutMs?: unknown;
   readonly socketTimeoutMs?: unknown;
@@ -83,6 +85,49 @@ function checkRequestTimeoutMs(value: unknown): void {
   if (refusal !== null) throw refusal;
 }
 
+function checkTlsBytes(name: string, value: unknown): void {
+  if (value !== undefined && typeof value !== 'string' && !(value instanceof Uint8Array)) {
+    throw new TypeError(
+      `mail-plugin: '${name}' must be a string or Uint8Array; received ${describeValueKind(value)}.`,
+    );
+  }
+}
+
+function checkTlsBytesOrList(name: string, value: unknown): void {
+  if (value === undefined) return;
+  if (typeof value === 'string' || value instanceof Uint8Array) return;
+  if (Array.isArray(value)) {
+    for (const [index, entry] of value.entries()) {
+      if (typeof entry !== 'string' && !(entry instanceof Uint8Array)) {
+        throw new TypeError(
+          `mail-plugin: '${name}[${index}]' must be a string or Uint8Array; received ${describeValueKind(entry)}.`,
+        );
+      }
+    }
+    return;
+  }
+  throw new TypeError(
+    `mail-plugin: '${name}' must be a string, Uint8Array or a list of those; received ${describeValueKind(value)}.`,
+  );
+}
+
+/**
+ * Checks SMTP `tls` options. Only checks; the provider keeps reading the object it was given.
+ *
+ * @param value - The raw `tls` value
+ * @throws {TypeError} If a member is malformed
+ */
+function checkSmtpTls(value: unknown): void {
+  const tls = checks.object('tls', value as Record<string, unknown> | null | undefined);
+  if (tls === undefined) return;
+  checkTlsBytesOrList('tls.ca', tls.ca);
+  checkTlsBytes('tls.cert', tls.cert);
+  checkTlsBytes('tls.key', tls.key);
+  checks.text('tls.servername', tls.servername);
+  checks.boolean('tls.rejectUnauthorized', tls.rejectUnauthorized);
+  checks.oneOf('tls.minVersion', tls.minVersion, ['TLSv1.2', 'TLSv1.3'] as const);
+}
+
 /**
  * Checks SMTP options. Only checks; the provider keeps reading the object it was given.
  *
@@ -95,6 +140,16 @@ export function readSmtpOptions(options: SmtpOptionInput): void {
   checks.text('host', checked.host);
   checks.number('port', checked.port, { min: 1, max: 65535, integer: true });
   checks.boolean('secure', checked.secure);
+  checks.boolean('requireTls', checked.requireTls);
+  checkSmtpTls(checked.tls);
+  if (
+    checked.transport !== undefined &&
+    (checked.requireTls !== undefined || checked.tls !== undefined)
+  ) {
+    throw new Error(
+      "mail-plugin: 'requireTls' and 'tls' cannot be set with an injected 'transport': the transport decides encryption itself.",
+    );
+  }
   const auth = checks.object('auth', checked.auth as Record<string, unknown> | null | undefined);
   if (auth !== undefined) {
     checkCredential('auth.user', auth.user);
