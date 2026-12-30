@@ -4407,12 +4407,15 @@ registered method throws `TypeError`, as does signing a named HEAD route. Name a
 route for a link that also verifies on HEAD. With header or media-type versioning, the signature can
 verify for another version of the same method and path with the same bindings.
 
-With `jwt: {}`, registration resolves JWT_SECRET from the explicit secret option, then the secrets
-manager, then configuration, then the runtime environment. HS256 requires at least 32 UTF-8 bytes
-for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing, short or wrongly typed keys
-throw `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup; they are
-read, compared and tried at startup, and an unreadable key, one under 2048 bits or a pair that does
-not belong together throws `AuthPluginConfigurationError`. Configure `jwt` explicitly to enable
+With `jwt: {}`, registration resolves the key named `jwt.secretName` (`JWT_SECRET` by default) from
+the explicit `jwt.secret` option, then the secrets manager, then configuration, then the runtime
+environment. `jwt.secret` takes one HS256 key or a rotation list: the first key signs and every key
+verifies. A key is at least 32 UTF-8 bytes for a string or 32 raw bytes for a byte array (RFC 7518
+§3.2); a value found under the name is split on commas into such a list, with spaces around a part
+ignored, while a key passed in code is never split. Missing, short or wrongly typed keys throw
+`AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup; they are read,
+compared and tried at startup, and an unreadable key, one under 2048 bits or a pair that does not
+belong together throws `AuthPluginConfigurationError`. Configure `jwt` explicitly to enable
 self-issued tokens; RBAC alone supplies no passive authentication strategy.
 
 <!-- version:history -->
@@ -4877,12 +4880,12 @@ Both are inert until configured, and neither changes an existing option.
   is read under `secretName` (default `SIGNING_SECRET`) from the secrets manager, then
   configuration, then the environment, in that order. A value read under `secretName` that holds
   commas, or an array given as `secret`, is a rotation list whose first entry signs; a literal
-  `secret` string is one secret. Each entry is at least 32 bytes and must differ from the JWT
-  secret, else `AuthPluginConfigurationError`. A token is `sv1.<kid>.<payload>.<mac>`, with an
-  HMAC-SHA-256 key derived per purpose by HKDF, so a value signed for one purpose never verifies for
-  another and no JWT verifier parses it. Values are signed, not encrypted. `sign` refuses a purpose
-  outside `^[a-z0-9][a-z0-9.-]{0,63}$`, the reserved `setu.` prefix, a lifetime outside 400 days and
-  a payload above 4 KiB; `verify` answers
+  `secret` string is one secret. Each entry is at least 32 bytes and must differ from every JWT key,
+  else `AuthPluginConfigurationError`. A token is `sv1.<kid>.<payload>.<mac>`, with an HMAC-SHA-256
+  key derived per purpose by HKDF, so a value signed for one purpose never verifies for another and
+  no JWT verifier parses it. Values are signed, not encrypted. `sign` refuses a purpose outside
+  `^[a-z0-9][a-z0-9.-]{0,63}$`, the reserved `setu.` prefix, a lifetime outside 400 days and a
+  payload above 4 KiB; `verify` answers
   `{ ok: false, reason: 'malformed' | 'invalid' | 'expired' }`.
 - **`signUrl(target, { expiresIn, origin?, tenant?, method? })`** appends a `signature` query
   parameter covering the path and every other query parameter in order (a target that already has a
@@ -5078,7 +5081,7 @@ import { AuthPlugin } from '@setu-ts/auth-plugin';
 app.register(
   AuthPlugin({
     jwt: {
-      secret: config.get('JWT_SECRET'), // HS256; use privateKey/publicKey PEMs for RS256
+      // No `secret`: the HS256 key is looked up under `secretName`, by default JWT_SECRET.
       audience: 'my-app-users', // written as `aud`, and enforced on verify
       issuer: 'my-app', // written as `iss`, and enforced on verify
     },
@@ -8209,12 +8212,14 @@ app.register(
 );
 
 // AWS Secrets Manager (KMS-backed)
-app.register(SecretsPlugin({ provider: 'aws-kms', options: { region: 'us-east-1' } }));
+app.register(
+  SecretsPlugin({ provider: 'aws-secrets-manager', options: { region: 'us-east-1' } }),
+);
 ```
 
-> `provider: 'aws-kms'` retrieves named secrets from AWS Secrets Manager, which encrypts values with
-> AWS KMS. KMS alone cannot store/retrieve named secrets by path, so `get`/`rotate` go through
-> Secrets Manager.
+> `provider: 'aws-secrets-manager'` retrieves named secrets from AWS Secrets Manager, which encrypts
+> values with AWS KMS. KMS alone cannot store/retrieve named secrets by path, so `get`/`rotate` go
+> through Secrets Manager.
 
 ### Usage
 
@@ -8232,34 +8237,46 @@ await secrets.rotate('database/password', newPassword); // throws for the env pr
 
 <!-- version:history -->
 
-| Option                                               | Provider                                          | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ---------------------------------------------------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                                           | —                                                 | `'env'` (default), `'aws-kms'`, `'gcp'`, `'azure'`, `'vault'`, `'credentials-file'` (0.14.0).                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `options.cacheTtl`                                   | all                                               | Read-cache TTL in seconds; `0` disables. Default `300`.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `options.prefix`                                     | `env`                                             | Prefix prepended to the derived env key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `options.configFallback`                             | `env`                                             | Default `true`: fall back to string values from `CAPABILITIES.CONFIG` for missing environment keys. `false` reads env only. Non-booleans throw at plugin construction naming `options.configFallback`; other providers ignore it. Absent CONFIG is silent.                                                                                                                                                                                                                                                      |
-| `options.region` / `accessKeyId` / `secretAccessKey` | `aws-kms`                                         | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are set together or neither.                                                                                                                                                                                                                                                                                                                                                                                            |
-| `options.endpoint`                                   | `aws-kms`                                         | LocalStack / emulator / private endpoint for the lazy client (ignored when `client` injected).                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `options.projectId`                                  | `gcp`                                             | GCP project id for resource paths.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `options.endpoint`                                   | `gcp`                                             | Private/regional endpoint for the lazy client as `host` or `host:port`, no scheme; TLS only (ignored when `client` injected).                                                                                                                                                                                                                                                                                                                                                                                   |
-| `options.vaultUrl`                                   | `azure`                                           | Key Vault URL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `options.disableChallengeResourceVerification`       | `azure`                                           | Since 0.14.0. Passed to the SDK's `SecretClient`; turns off its check that the authentication challenge names the vault's own domain. For an emulator or a test vault at `localhost` only. Default `false`.                                                                                                                                                                                                                                                                                                     |
-| `options.address` / `token` / `mount`                | `vault`                                           | Vault server address, token, KV mount (default `secret`).                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `fieldKeys`                                          | all                                               | Since 0.14.0. `SecretsFieldKeysOptions` `{ current, keys: Record<keyId, secretName>, blindIndex? }`: also provides `CAPABILITIES.FIELD_KEYRING`, an `IFieldKeyring` with keys derived by `createFieldKeyring`. Since 0.15.0 the named secrets are read through this plugin during `start()`, which fails naming the key id and the secret name, never the value, when one is missing or shorter than 32 bytes. Key ids are checked at construction (`RangeError`). The blind-index secret has no rotation path. |
-| `options.client`                                     | `aws-kms`/`gcp`/`azure`                           | Injected structural client facade (bypasses lazy import).                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `options.http`                                       | `vault`                                           | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `options.requestTimeoutMs`                           | `vault`, and since 0.14.0 `aws-kms`/`gcp`/`azure` | Bound on one backend call in ms, an SDK's own retries included; `0` disables. Default `5000`. A value outside `0`–`2147483647` throws `RangeError` at startup.                                                                                                                                                                                                                                                                                                                                                  |
-| `options.credentialsFile`                            | `credentials-file`                                | Since 0.14.0. `CredentialsFileOptions` `{ path?, contents?, keyName? }`: exactly one of `path` (read once with `runtime.fs`) and `contents` (Workers); the key is read from `runtime.env[keyName]`, default `SETU_CREDENTIALS_KEY`. Invalid shapes throw `TypeError` at construction.                                                                                                                                                                                                                           |
+| Option                                               | Provider                                                      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                                           | —                                                             | `'env'` (default), `'aws-secrets-manager'`, `'gcp'`, `'azure'`, `'vault'`, `'credentials-file'` (0.14.0), `'custom'`.                                                                                                                                                                                                                                                                                                                                                                                           |
+| `options.cacheTtlSeconds`                            | all                                                           | Read-cache TTL in seconds; `0` disables. Default `300`.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `options.staleOnOutage`                              | all                                                           | Serve the last cached value while the provider cannot be reached. Default `true`.                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `options.prefix`                                     | `env`                                                         | Prefix prepended to the derived env key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `options.configFallback`                             | `env`                                                         | Default `true`: fall back to string values from `CAPABILITIES.CONFIG` for missing environment keys. `false` reads env only. Non-booleans throw at plugin construction naming `options.configFallback`; other providers ignore it. Absent CONFIG is silent.                                                                                                                                                                                                                                                      |
+| `options.region` / `accessKeyId` / `secretAccessKey` | `aws-secrets-manager`                                         | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are set together or neither.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `options.endpoint`                                   | `aws-secrets-manager`                                         | LocalStack / emulator / private endpoint for the lazy client (ignored when `client` injected).                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `options.projectId`                                  | `gcp`                                                         | GCP project id for resource paths.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `options.endpoint`                                   | `gcp`                                                         | Private/regional endpoint for the lazy client as `host` or `host:port`, no scheme; TLS only (ignored when `client` injected).                                                                                                                                                                                                                                                                                                                                                                                   |
+| `options.vaultUrl`                                   | `azure`                                                       | Key Vault URL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `options.disableChallengeResourceVerification`       | `azure`                                                       | Since 0.14.0. Passed to the SDK's `SecretClient`; turns off its check that the authentication challenge names the vault's own domain. For an emulator or a test vault at `localhost` only. Default `false`.                                                                                                                                                                                                                                                                                                     |
+| `options.address` / `token` / `mount`                | `vault`                                                       | Vault server address, token, KV mount (default `secret`). The token is text or a function that supplies one.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `fieldKeys`                                          | all                                                           | Since 0.14.0. `SecretsFieldKeysOptions` `{ current, keys: Record<keyId, secretName>, blindIndex? }`: also provides `CAPABILITIES.FIELD_KEYRING`, an `IFieldKeyring` with keys derived by `createFieldKeyring`. Since 0.15.0 the named secrets are read through this plugin during `start()`, which fails naming the key id and the secret name, never the value, when one is missing or shorter than 32 bytes. Key ids are checked at construction (`RangeError`). The blind-index secret has no rotation path. |
+| `options.client`                                     | `aws-secrets-manager`/`gcp`/`azure`                           | Injected structural client facade (bypasses lazy import).                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `options.http`                                       | `vault`                                                       | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `options.requestTimeoutMs`                           | `vault`, and since 0.14.0 `aws-secrets-manager`/`gcp`/`azure` | Bound on one backend call in ms, an SDK's own retries included; `0` disables. Default `5000`. A value outside `0`–`2147483647` throws `RangeError` at startup.                                                                                                                                                                                                                                                                                                                                                  |
+| `options.credentialsFile`                            | `credentials-file`                                            | Since 0.14.0. `CredentialsFileOptions` `{ path?, contents?, keyName? }`: exactly one of `path` (read once with `runtime.fs`) and `contents` (Workers); the key is read from `runtime.env[keyName]`, default `SETU_CREDENTIALS_KEY`, and when it is not set there from the configuration under the same name. Invalid shapes throw `TypeError` at construction.                                                                                                                                                  |
+| `options.instance`                                   | `custom`                                                      | An application-supplied `SecretProvider` (`connect`, `disconnect`, `isReady`, optional `isHealthy`, `get`, `set`), validated at construction. `provider` and `options` are refused beside it.                                                                                                                                                                                                                                                                                                                   |
+
+Each provider takes only the rows named for it, and the plugin takes only `provider`, `options`,
+`fieldKeys` and `instance`; any other key is refused by name at construction, as are the old names
+`aws-kms` and `cacheTtl`, each refusal naming the current one. Concurrent reads of one secret share
+one provider read (on a request-bound runtime such as Workers each request reads for itself). While
+the provider cannot be reached, the last value of a secret stays in use and the provider is asked
+again every 10 seconds; an answer that the secret is not found, or a refusal, ends the stale value
+for that name. `staleOnOutage: false` turns that off, so a refresh that fails fails the read.
 
 <!-- version:history -->
 
-Since 0.14.0 the `aws-kms`, `gcp` and `azure` arms answer an outage — a refused or lost connection,
-an expired `requestTimeoutMs`, a `5xx`, a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED` — with
-`SecretProviderUnavailableError` (`503`), as Vault does; any other failure (a refused credential) is
-an `Error` whose message starts `<ProviderClass> <get|set> failed:`. Their lazily adapted clients
-carry a non-mutating readiness probe — `ListSecrets` (`MaxResults: 1`), `listSecrets`
-(`pageSize: 1`), `listPropertiesOfSecrets` (one page of one) — that reads reachable whenever the
-backend answers, a refused credential included.
+Since 0.14.0 the `aws-secrets-manager`, `gcp` and `azure` arms answer an outage — a refused or lost
+connection, an expired `requestTimeoutMs`, a `5xx`, a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED` —
+with `SecretProviderUnavailableError` (`503`), as Vault does; any other failure (a refused
+credential) is an `Error` whose message starts `<ProviderClass> <get|set> failed:`. Their lazily
+adapted clients carry a non-mutating readiness probe — `ListSecrets` (`MaxResults: 1`),
+`listSecrets` (`pageSize: 1`), `listPropertiesOfSecrets` (one page of one) — that reads reachable
+whenever the backend answers, a refused credential included. Since 0.15.0 a stored value that is not
+text — AWS `SecretBinary`, GCP bytes that are not valid UTF-8 — is refused by name, and an AWS
+secret marked for deletion reads as absent; the providers return text only.
 
 ### Exports
 
@@ -8268,7 +8285,7 @@ backend answers, a refused credential included.
 - `SecretsPlugin(options?)` — plugin factory.
 - `SecretsService` — the `ISecretManager` implementation (provider + read cache). Its `get` throws
   `SecretNotFoundError` from `@setu-ts/common` when a secret does not exist.
-- `EnvProvider`, `AwsKmsProvider`, `GcpSecretManagerProvider`, `AzureKeyVaultProvider`,
+- `EnvProvider`, `AwsSecretsManagerProvider`, `GcpSecretManagerProvider`, `AzureKeyVaultProvider`,
   `HashiCorpVaultProvider` — provider classes.
 - `SecretProviderUnavailableError` — **since 0.9.0**, a provider that cannot be reached, answered
   **`503 Service Unavailable`** through a status hint. `HashiCorpVaultProvider` rejects with it when
@@ -8293,23 +8310,44 @@ backend answers, a refused credential included.
   documented rather than removed: making `set()` mean one thing is a contract question deliberately
   ungrouped.
 
-| Provider        | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                        |
-| --------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `env`           | rejects                       | rejects                                                                                             | yes — `readonly-status.test.ts` pins the `501` refusal |
-| `vault` (KV v2) | writes a new version          | **creates** the secret                                                                              | yes — real HashiCorp Vault (X20)                       |
-| `aws-kms`       | writes a new version          | **refuses** — `PutSecretValueCommand` requires the secret to exist; the provider has no create path | yes — real LocalStack (X20 addendum)                   |
-| `gcp`           | adds a new version            | **refuses** — `addSecretVersion` requires the secret container to pre-exist                         | no — no local emulator; stated, not claimed            |
-| `azure`         | writes a new version          | **creates** the secret                                                                              | no — no local emulator; stated, not claimed            |
+| Provider              | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                        |
+| --------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `env`                 | rejects                       | rejects                                                                                             | yes — `readonly-status.test.ts` pins the `501` refusal |
+| `vault` (KV v2)       | writes a new version          | **creates** the secret                                                                              | yes — real HashiCorp Vault (X20)                       |
+| `aws-secrets-manager` | writes a new version          | **refuses** — `PutSecretValueCommand` requires the secret to exist; the provider has no create path | yes — real LocalStack (X20 addendum)                   |
+| `gcp`                 | adds a new version            | **refuses** — `addSecretVersion` requires the secret container to pre-exist                         | no — no local emulator; stated, not claimed            |
+| `azure`               | writes a new version          | **creates** the secret                                                                              | no — no local emulator; stated, not claimed            |
 
-A bootstrap that assumes `set()` creates is correct for `vault` and `azure`, and wrong for `aws-kms`
-and `gcp`. On those two, create the secret out of band before the first `set()`.
+A bootstrap that assumes `set()` creates is correct for `vault` and `azure`, and wrong for
+`aws-secrets-manager` and `gcp`. On those two, create the secret out of band before the first
+`set()`.
+
+<!-- version:history -->
+
+**Vault fields and tokens (0.15.0).** A name without `#` reads and writes the KV item's `value`
+field; `db/main#password` addresses the `password` field of `db/main`. A write reads the item first,
+changes that one field and sends the version it read, keeping every other field: an item changed in
+between fails the write instead of losing that change, and a write is refused when another field
+holds a number that cannot be written back exactly, so the token needs read as well as create/update
+rights on the path. The `token` option takes a function, asked once at start and again only after
+Vault refuses the token with HTTP 403, which retries the request once; while a fresh token is
+refused as well, the function rests for 10 seconds. A token is visible ASCII characters without
+spaces. The client follows one redirect, and only to the configured address; a cluster that
+redirects elsewhere refuses the request with that reason, so set `address` to the active node or the
+load balancer.
 
 <!-- version:history -->
 
 - `SecretsServiceOptions`, `SecretsPluginOptions`, `SecretsFieldKeysOptions` (0.14.0),
-  `SecretsProviderType`, `SecretsProviderOptions`, `AwsKmsProviderOptions`,
-  `GcpSecretManagerProviderOptions`, `AzureKeyVaultProviderOptions`, `HashiCorpVaultProviderOptions`
-  — option types.
+  `SecretsProviderType`, `AwsSecretsManagerProviderOptions`, `GcpSecretManagerProviderOptions`,
+  `AzureKeyVaultProviderOptions`, `HashiCorpVaultProviderOptions` — option types. The per-provider
+  arms of `SecretsPluginOptions` are `EnvSecretsOptions`, `AwsSecretsOptions`, `GcpSecretsOptions`,
+  `AzureSecretsOptions`, `VaultSecretsOptions`, `CredentialsFileSecretsOptions` and
+  `CustomSecretsOptions`; `SecretProvider` is the contract a `'custom'` store implements.
+- `loadSecrets(runtime, options?)` — a ready `ISecretManager` built outside an application, from the
+  same options the plugin takes plus `config`. Hand the manager it returned to
+  `SecretsPlugin({ instance })`, which registers it unchanged, keeps its provider's reachability
+  check and disconnects the provider when the application closes.
 - `IAwsSecretsClient`, `IGcpSecretsClient`, `IAzureSecretsClient`, `IVaultHttp` — structural
   injection types.
 - `ISecretManager` — re-exported from `@setu-ts/common` (`get` / `has` / `rotate`).
@@ -8352,6 +8390,10 @@ capability. The probe is cached for 5 seconds and bounded at 2 seconds through `
 
 `data` reports `{ provider, reachable }`, where `reachable` is `true`, `false`, or `'unknown'`.
 
+Since 0.15.0 the indicator registers with `readiness: false`: it reports in `/health` and no longer
+takes the application out of `/ready`, because the last cached values keep serving during an outage.
+Include it in readiness again with `HealthPlugin({ readiness: { include: ['secrets'] } })`.
+
 ### Notes
 
 - `EnvProvider` is read-only: `rotate()` and provider `set` reject. It reads `IRuntimeServices.env`
@@ -8363,8 +8405,8 @@ capability. The probe is cached for 5 seconds and bounded at 2 seconds through `
 - Direct construction accepts `new EnvProvider(env, { prefix?, config? })`, where `config` is
   `Pick<IConfig, 'get'>` and is consulted only when the environment lacks a string at the derived
   key. On Node the environment map is live; Deno and Workers use copies. The service's normal
-  `options.cacheTtl` applies to found values from either source; misses are never cached. Provider
-  health remains lifecycle-only.
+  `options.cacheTtlSeconds` applies to found values from either source; misses are never cached.
+  Provider health remains lifecycle-only.
 - ConfigPlugin's `.env`-only keys now resolve through this fallback. A validation schema must
   declare the secret key or pass it through; a stripped key remains missing. `${NAME}` references in
   config-sourced secrets are expanded by default: use `ConfigPlugin({ expandVariables: false })` for

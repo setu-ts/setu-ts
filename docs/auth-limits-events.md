@@ -414,7 +414,7 @@ gets the next event as usual.
 
 ```typescript
 AuthPlugin({
-  jwt: { secret: config.get('JWT_SECRET') },
+  jwt: {},
   signIn: {
     providers: [],
     events: { maxPending: 10_000, listenerTimeoutMs: 5_000, drainTimeoutMs: 5_000 }, // the defaults

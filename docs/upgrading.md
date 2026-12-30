@@ -1582,6 +1582,149 @@ RabbitMQ connection wrappers (`queue-plugin`, `common`).
 - The channels of an injected RabbitMQ connection must also provide `assertExchange`, `bindQueue`,
   `bindExchange`, `checkQueue`, `nack` and `on`; a missing one is refused when the adapter connects.
 
+### Fill `${NAME}` references in environment values only with `'all'`
+
+**Who:** `config-plugin` apps that set `${NAME}` references in real environment variables.
+
+- Set `ConfigPlugin({ expandVariables: 'all' })` to keep filling references in environment values.
+- In a file, a backslash before the dollar sign keeps the reference as text.
+- An unknown or circular reference names the variable that holds it.
+
+### Expect a `percentage` rollout's membership to change once
+
+**Who:** `feature-flags-plugin` apps using `percentage` rollouts.
+
+Users are placed again by a MurmurHash3 hash over 10,000 steps, so some move in or out of a share
+once, on this upgrade. Two flags now place users independently, and shares down to 0.01% hold.
+
+### Test with a few users using `percentage: 0`
+
+**Who:** `feature-flags-plugin` apps that kept a `users` list on a flag with `enabled: false`.
+
+```typescript
+// Before
+{ enabled: false, users: ['qa-1'] }
+// After: the users list alone decides
+{ enabled: true, percentage: 0, users: ['qa-1'] }
+```
+
+### Remove unknown fields and empty lists from a flag definition
+
+**Who:** `feature-flags-plugin` apps that pass flag definitions in code or in a store.
+
+- A flag may carry only `enabled`, `percentage`, `users` and `tenants`; remove anything else.
+- Give every `users` and `tenants` list at least one entry.
+- In code the definition is refused; from a store the flag is off, the other flags still load, and
+  the problem is logged once until the flag loads cleanly.
+- Select only the known fields in your store's query, not every column:
+
+```typescript
+flags[row.name] = { enabled: row.enabled, percentage: row.percentage };
+```
+
+### Rename the `config` flag provider to `static`
+
+**Who:** `feature-flags-plugin` apps with `provider: 'config'`.
+
+```typescript
+// Before
+FeatureFlagsPlugin({ provider: 'config', options: { flags } })
+// After
+FeatureFlagsPlugin({ provider: 'static', options: { flags } })
+```
+
+Replace an import of `ConfigProvider` with `StaticProvider`, and of `ConfigProviderOptions` with
+`StaticProviderOptions`.
+
+### Remove unknown `FeatureFlagsPlugin` options
+
+**Who:** `feature-flags-plugin` apps that pass options the plugin does not document.
+
+The unknown option is refused by name at construction, in the plugin options and in a provider's
+`options`. Remove it, or move it into the arm of the provider it belongs to.
+
+### Expect `false` from `isEnabledAsync` for an unknown LaunchDarkly flag
+
+**Who:** `feature-flags-plugin` apps on LaunchDarkly with `fallbackValue: true`.
+
+Once connected, `isEnabledAsync` and the route guard answer `false` for a flag LaunchDarkly doesn't
+know, as `isEnabled` already did. Create the flag there to turn it on.
+
+### Rename `aws-kms` to `aws-secrets-manager` and `cacheTtl` to `cacheTtlSeconds`
+
+**Who:** `secrets-plugin` apps with `provider: 'aws-kms'` or an `options.cacheTtl`.
+
+```typescript
+// Before
+SecretsPlugin({ provider: 'aws-kms', options: { region: 'us-east-1', cacheTtl: 60 } })
+// After
+SecretsPlugin({ provider: 'aws-secrets-manager', options: { region: 'us-east-1', cacheTtlSeconds: 60 } })
+```
+
+Replace an import of `AwsKmsProvider` with `AwsSecretsManagerProvider`, and of
+`AwsKmsProviderOptions` with `AwsSecretsManagerProviderOptions`. The old names are refused with the
+new one.
+
+### Replace `SecretsProviderOptions` with the per-provider options types
+
+**Who:** `secrets-plugin` code that imports `SecretsProviderOptions` or passes one provider's
+options to another.
+
+- Use the arm's own type: `EnvSecretsOptions`, `AwsSecretsOptions`, `GcpSecretsOptions`,
+  `AzureSecretsOptions`, `VaultSecretsOptions`, `CredentialsFileSecretsOptions` or
+  `CustomSecretsOptions`.
+- Move each option into the `options` of the provider that takes it; an option the chosen provider
+  does not take, and any unknown key, is refused by name at construction.
+
+### Include `secrets` in readiness when an outage must withdraw a replica
+
+**Who:** deployments whose orchestrator relied on `/ready` failing during a `secrets-plugin`
+provider outage.
+
+```typescript
+HealthPlugin({ readiness: { include: ['secrets'] } })
+```
+
+Without it the indicator stays in `/health` only, and the last cached values keep serving.
+
+### Name one Vault field with `#`
+
+**Who:** `secrets-plugin` Vault users whose secret paths carry a `#`.
+
+A name with `#` now names a field of the item: `db/main#password` reads the field `password`, and a
+name without `#` the field `value`. A path that carried `#` as text must move to a name without it.
+
+### Give the Vault token read as well as write rights
+
+**Who:** `secrets-plugin` Vault deployments whose token could only create and update.
+
+A write reads the item first and sends the version it read, keeping every other field, so Vault
+refuses it without read rights on the path. Grant read, or write through a token that has it.
+
+### Point `address` at the active node or a load balancer
+
+**Who:** `secrets-plugin` Vault deployments whose cluster answers with a redirect to another
+address.
+
+The client follows one redirect, and only to the configured `address`; a redirect elsewhere refuses
+the request. Set `address` to the active node or the load balancer that answers directly.
+
+### Store large Vault numbers as text
+
+**Who:** writers of Vault items whose fields hold numbers that JSON numbers cannot keep exactly.
+
+A write refuses when a field it must keep holds such a number, instead of rounding it. Store the
+value as a JSON string.
+
+### Split `JWT_SECRET` on commas into a rotation list
+
+**Who:** `auth-plugin` deployments whose `JWT_SECRET` value contains commas.
+
+- A value with commas is a rotation list now: the first key signs, every key verifies, and each
+  needs 32 bytes; spaces around a part are ignored.
+- To keep one literal key, remove the commas, or pass it as `jwt.secret` in code, which is never
+  split.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node
