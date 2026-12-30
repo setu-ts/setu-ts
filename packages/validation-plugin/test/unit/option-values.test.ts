@@ -116,6 +116,9 @@ const pluginOptions = {
   },
   whitelist: optional('boolean', true),
   forbidNonWhitelisted: optional('boolean', true),
+  // A whole number from 1: zero, a negative and a fraction are refused, and
+  // one is the boundary the range accepts.
+  maxErrors: optional('number', 5, ['one']),
 } satisfies Entries<ValidationPluginOptions>;
 
 checkOptions('ValidationPluginOptions', pluginOptions, (name, value) => {

@@ -30,6 +30,12 @@ export interface FakeRequestOptions {
   body?: unknown;
   /** When true, `json()` throws a SyntaxError. */
   bodyError?: boolean;
+  /**
+   * A request with no body at all: `text()` and `bytes()` answer empty and
+   * `json()` throws the SyntaxError a real empty body produces. A request
+   * like this carries no `content-type` unless `headers` set one.
+   */
+  emptyBody?: boolean;
   /** Initial headers as a record. */
   headers?: Record<string, string>;
   /** Client IP. */
@@ -53,14 +59,14 @@ export function createFakeRequest(opts: FakeRequestOptions = {}): IRequest {
     headers,
     ...(opts.ip !== undefined && { ip: opts.ip }),
     json<T = unknown>(): Promise<T> {
-      if (opts.bodyError) {
-        throw new SyntaxError('Unexpected token in JSON');
+      if (opts.bodyError || opts.emptyBody) {
+        throw new SyntaxError('Unexpected end of JSON input');
       }
       return Promise.resolve((opts.body ?? {}) as T);
     },
     text(): Promise<string> {
-      if (opts.bodyError) {
-        throw new SyntaxError('Unexpected token in JSON');
+      if (opts.bodyError || opts.emptyBody) {
+        throw new SyntaxError('Unexpected end of JSON input');
       }
       if (typeof opts.body === 'string') {
         return Promise.resolve(opts.body);
@@ -68,6 +74,9 @@ export function createFakeRequest(opts: FakeRequestOptions = {}): IRequest {
       return Promise.resolve(JSON.stringify(opts.body ?? ''));
     },
     async bytes(): Promise<Uint8Array> {
+      if (opts.emptyBody) {
+        return new Uint8Array(0);
+      }
       const text = await this.text();
       return new TextEncoder().encode(text);
     },
