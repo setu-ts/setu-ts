@@ -10,30 +10,32 @@ All notable changes to this project are documented here. The format follows
 
 - **BREAKING — mail-plugin, common** (PR pending) — `from`, `to`, `cc`, `bcc` and `replyTo` take one
   address each, with an optional name; several people go in a list. Anything else is refused with a
-  400 ([upgrade step](docs/upgrading.md#give-each-mail-address-its-own-list-entry)).
+  400 ([upgrade step](docs/upgrading.md#give-to-cc-and-bcc-one-address-per-list-entry)).
 - **BREAKING — mail-plugin** (PR pending) — With `auth`, SMTP needs an encrypted connection unless
   the host is `localhost`, `127.0.0.1` or `::1`. `requireTls` decides otherwise, and port 465 is
   encrypted from the start
-  ([upgrade step](docs/upgrading.md#encrypt-smtp-logins-or-set-requiretls-false)).
+  ([upgrade step](docs/upgrading.md#encrypt-smtp-logins-or-turn-requiretls-off)).
 - **BREAKING — mail-plugin** (PR pending) — SMTP waits 15 seconds for a connection, a greeting and
-  each answer; the connection wait was two minutes and the answer wait ten
-  ([upgrade step](docs/upgrading.md#raise-the-smtp-waits-for-a-slow-server)).
+  each answer (`socketTimeoutMs`); the connection wait was two minutes and the answer wait ten
+  ([upgrade step](docs/upgrading.md#raise-sockettimeoutms-for-a-slow-smtp-server)).
 - **BREAKING — storage-plugin** (PR pending) — The local provider refuses a key with an empty part,
   such as `a//b` or `a/`, with a 400
-  ([upgrade step](docs/upgrading.md#use-local-storage-keys-without-empty-parts)).
-- **BREAKING — storage-plugin** (PR pending) — S3, B2, GCS and Azure refuse metadata that cannot
+  ([upgrade step](docs/upgrading.md#write-local-storage-keys-such-as-ab-without-the-empty-part)).
+- **BREAKING — storage-plugin** (PR pending) — S3, B2, GCS and Azure refuse `metadata` that cannot
   travel in a header with a 400 that names the rule
-  ([upgrade step](docs/upgrading.md#store-plain-ascii-metadata)).
+  ([upgrade step](docs/upgrading.md#use-plain-ascii-in-storage-metadata)).
 - **BREAKING — storage-plugin** (PR pending) — A file field left empty is no upload:
-  `getUploadedFile` returns `undefined` ([upgrade step](docs/upgrading.md#handle-a-missing-upload)).
+  `getUploadedFile` returns `undefined`
+  ([upgrade step](docs/upgrading.md#handle-undefined-from-getuploadedfile)).
 - **BREAKING — storage-plugin** (PR pending) — A storage outage no longer turns `/ready` to 503;
   `/health` still shows it
-  ([upgrade step](docs/upgrading.md#add-storage-to-readiness-if-you-rely-on-it)).
+  ([upgrade step](docs/upgrading.md#keep-ready-watching-storage-if-you-rely-on-it)).
 - **BREAKING — static-plugin** (PR pending) — Every file is sent with
   `public, max-age=0, must-revalidate`. File names no longer decide; `cacheControl` opts into a long
   cache ([upgrade step](docs/upgrading.md#set-cachecontrol-for-hashed-files)).
-- **BREAKING — static-plugin** (PR pending) — A folder asked for without its closing slash answers
-  with a redirect to the slash ([upgrade step](docs/upgrading.md#follow-the-folder-redirect)).
+- **BREAKING — static-plugin** (PR pending) — A folder asked for without its closing slash, such as
+  `/docs`, redirects to `/docs/`
+  ([upgrade step](docs/upgrading.md#ask-for-docs-not-docs-or-follow-the-redirect)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503

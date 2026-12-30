@@ -12,7 +12,7 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
-### Give each mail address its own list entry
+### Give `to`, `cc` and `bcc` one address per list entry
 
 **Who:** apps that send mail, and mail sent through `notification-plugin`.
 
@@ -28,7 +28,7 @@ cutting a release renames that heading to the version and is a rename, not a rec
 - Check text a user typed with `parseMailAddress` from `@setu-ts/common`: it returns `undefined` for
   anything but one address.
 
-### Encrypt SMTP logins or set `requireTls: false`
+### Encrypt SMTP logins, or turn `requireTls` off
 
 **Who:** apps that use `provider: 'smtp'` with `auth`.
 
@@ -37,20 +37,20 @@ cutting a release renames that heading to the version and is a rename, not a rec
 - For a server without encryption, set `requireTls: false`. The login then travels unencrypted.
 - A `transport` you pass in decides this itself.
 
-### Raise the SMTP waits for a slow server
+### Raise `socketTimeoutMs` for a slow SMTP server
 
 **Who:** apps whose SMTP server answers slowly.
 
 Set `connectionTimeoutMs`, `greetingTimeoutMs` or `socketTimeoutMs` to the time it needs.
 
-### Use local storage keys without empty parts
+### Write local storage keys such as `a//b` without the empty part
 
 **Who:** apps with `provider: 'local'`.
 
 Remove the empty parts from the keys you pass. The files stay where they are: `a//b` was always
 stored as `a/b`, so use `a/b` to read it.
 
-### Store plain ASCII metadata
+### Use plain ASCII in storage `metadata`
 
 **Who:** apps that pass `metadata` to `put` or `putStream`.
 
@@ -58,14 +58,14 @@ Use letters, digits, `-` and `_` in names, and printable ASCII in values. Encode
 yourself, for example with `encodeURIComponent`. On Azure, a name is letters, digits and `_`, and
 does not start with a digit.
 
-### Handle a missing upload
+### Handle `undefined` from `getUploadedFile`
 
 **Who:** apps that use `createUploadMiddleware`.
 
 Answer the request yourself when `getUploadedFile(ctx)` returns `undefined`. It returned an empty
 file without a name when the form's file field was left empty.
 
-### Add `storage` to readiness if you rely on it
+### Keep `/ready` watching storage if you rely on it
 
 **Who:** apps that take a replica out of service when storage is down.
 
@@ -88,7 +88,7 @@ StaticPlugin({
 Use it only for a folder whose file names change with their content. The React Router build folder
 keeps its long cache without a change.
 
-### Follow the folder redirect
+### Ask for `/docs/`, not `/docs`, or follow the redirect
 
 **Who:** clients and tests that ask for a folder without its closing slash.
 

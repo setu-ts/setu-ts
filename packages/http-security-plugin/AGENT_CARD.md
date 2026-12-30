@@ -45,8 +45,8 @@ export function registerImportRoutes(router: IRouterApi): void {
 - `requestSize.maxBodySize` is in bytes and defaults to 1048576. It checks the declared length only:
   larger returns 413, not plain digits 400, absent passes through. Bound the read itself with
   `RuntimePlugin({ maxBodyBytes })`.
-- A route's `maxBodyBytes` (or `@MaxBodyBytes`) replaces both limits there, before sign-in is
-  checked. Raise it only where needed.
+- A route's `maxBodyBytes` replaces both limits there, before sign-in is checked. Raise it only
+  where needed.
 
 ## Other options
 

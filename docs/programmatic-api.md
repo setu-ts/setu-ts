@@ -440,6 +440,7 @@ interface IRequest {
   signal?: AbortSignal; // fires on client disconnect
   readonly raw?: Request; // The undisturbed web-standard Request, preserved for WebSocket upgrade and gRPC dispatch after the middleware pipeline.
   readonly responseTrailers?: boolean; // set by the adapter: true only where the response can carry HTTP trailers (HTTP/2 on Node)
+  readonly routeMaxBodyBytes?: number | undefined; // the matched route's own maxBodyBytes (0.15.0)
 
   // Body readers (consume the body exactly once)
   json<T = unknown>(): Promise<T>;

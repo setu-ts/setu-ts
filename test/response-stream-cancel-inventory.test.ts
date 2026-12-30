@@ -218,6 +218,22 @@ const CONSTRUCTIONS: readonly Row[] = [
       /async cancel\(\): Promise<void> \{\s*release\(\);\s*(?:\/\/[^\n]*\n\s*)*await iterator\.return\?\.\(\);/,
   },
   {
+    // One buffered read, for a file system without `readStream`.
+    file: 'packages/storage-plugin/src/providers/local-provider.ts',
+    count: 1,
+    cancelSettles: 'always',
+    kind: 'push',
+    evidence: /start\(controller\) \{\s*controller\.enqueue\(data\);\s*controller\.close\(\);/,
+  },
+  {
+    // A copied part of the stored bytes.
+    file: 'packages/storage-plugin/src/providers/memory-provider.ts',
+    count: 1,
+    cancelSettles: 'always',
+    kind: 'push',
+    evidence: /start\(controller\) \{\s*controller\.enqueue\(slice\);\s*controller\.close\(\);/,
+  },
+  {
     // Node Readable adapter (pull waits for 'readable'), the eager iterable
     // pump (in start), and the event-push adapter. Each cancel sets a flag
     // and returns without awaiting.
