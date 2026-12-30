@@ -654,13 +654,13 @@ Plugin defaults: `leaseMs` 30000 (renew every third; greater than three skew mar
 `maxClockSkewMs` 5000 (max 60000), `maxCrashes` 5 (max 1000), `sweepIntervalMs` 5000 (0 disables),
 `sweepBatch` 25, `retentionMs` 86400000, `flushIntervalMs` 100, `flushChunks` 64, `maxLogBytes`
 8388608, `pollIntervalMs` 250, `maxInputBytes` 262144; all integers. `background(ctx, work)?`
-receives detached execution promises. `onApprovalPending(approval, run)?` is called once when a run
-starts to wait; it does not hold the run up.
+receives detached execution promises. `onApprovalPending(approval, run)?` is called once for each
+approval a run waits for; it does not hold the run up, and a stop waits for it.
 
 A tool gets the value its `inputSchema` produces, checked again when a run is resumed. A tool named
 in `transactionalTools` runs inside `IIdempotencyService.within`, and its database writes commit
 with its result. Any other tool keeps its result in the run's log, and runs again with the same
-`idempotencyKey` when the process died before the result was stored.
+`idempotencyKey` when the result was not stored: after a crash, a stop or a timeout.
 
 A model timeout fails the run with `execution-failed`. A tool timeout is tried again once the lease
 has run out; at the `toolAttempts` limit the run fails with `tool-timeout`. After `maxCrashes`
@@ -22270,8 +22270,9 @@ conforming results return `structuredContent` plus JSON text. Any other success 
 `isError` result that says the call succeeded and must not be repeated. A stored idempotent answer
 gains a note and `_meta: { 'setu-ts.dev/replayed': true }`. Other JSON/text successes return text,
 and 4xx Problem Details/default errors return caller-visible titles, details and field lines.
-Redirects, unsupported media, oversized results, 5xx and thrown failures become generic `isError`
-results. The executor never throws into the SDK.
+Redirects, 5xx and thrown failures become generic `isError` results; a success that is too large or
+has another media type says that the call succeeded and must not be repeated. The executor never
+throws into the SDK.
 
 Calls use `IApplication.dispatch` with the bound route pattern, outer IP and a signal combining the
 runtime deadline with the SDK abort signal. The deadline races dispatch and result reading, so a

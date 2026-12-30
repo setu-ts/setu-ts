@@ -3,7 +3,7 @@ import { describeValueKind, optionChecks } from '@setu-ts/common';
 import { McpPluginConfigurationError } from './errors.ts';
 import { VERSION } from './version.ts';
 
-/** One explicitly exposed route; annotations are derived from the route.
+/** One explicitly exposed route; its hints come from the route and from `readOnly` and `destructive`.
  * @since 0.12.0
  */
 export interface McpToolDeclaration {
@@ -22,7 +22,8 @@ export interface McpToolDeclaration {
   readonly repeatable?: true;
   /**
    * Hint for the model that the tool only reads and changes nothing. It
-   * enforces nothing. When omitted, the hint defaults to true for GET tools
+   * restricts nothing, and `true` lets a POST or PATCH route be a tool without
+   * `repeatable` or idempotency middleware. When omitted, the hint defaults to true for GET tools
    * whose `destructive` is not true, and to false otherwise.
    * @since 0.15.0
    */

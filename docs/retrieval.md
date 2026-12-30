@@ -307,9 +307,10 @@ with an advisory lock; a version is read and checked under that lock, from the
 `source_version bigint` column (`ensure: 'create'` adds it to an existing table, and
 `ensure: 'verify'` refuses a table without it).
 
-All tenants share one HNSW index per collection. A tenant with up to 20,000 records is searched
-record by record, so no match is missed. Above that, the index is used, and it can miss matches.
-Change the number with `exactSearchLimit`, or give a very large tenant its own collection. The
+All tenants share one HNSW index per collection. A search that up to 20,000 of the tenant's records
+fit compares each of them, so no match is missed. Above that, the index is used, and it can miss
+matches. Change the number with `exactSearchLimit`, or give a very large tenant its own collection.
+The
 [package README](https://github.com/setu-ts/setu-ts/blob/main/packages/vector-store-plugin/README.md#how-pgvector-searches)
 has the measurements.
 

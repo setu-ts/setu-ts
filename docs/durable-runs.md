@@ -85,6 +85,66 @@ The service installs no routes; your middleware decides who may start a run.
 - **Tool results** reach the model as JSON or as an error text, so a tool cannot return an image as
   an image.
 
+### A chat page
+
+Each question is one run. The page sends the new text and the id of the run before it; the server
+adds that run's stored messages, so the browser cannot change the history.
+
+```ts
+import { CAPABILITIES } from '@setu-ts/common';
+import type { AgentRunJson, IAgentRunService, IRouterApi } from '@setu-ts/common';
+import { z } from 'zod';
+
+const question = z.object({ text: z.string().min(1).max(4000), after: z.string().optional() });
+
+export function addChatRoute(router: IRouterApi): void {
+  router.post('/chat', async (ctx) => {
+    const { text, after } = question.parse(await ctx.request.json());
+    const runs = ctx.services.get<IAgentRunService>(CAPABILITIES.AGENT_RUNS);
+    // `get` answers 404 for a run this caller may not see.
+    const earlier: readonly AgentRunJson[] = after === undefined ? [] : (await runs.get(ctx, after)).messages;
+    const messages = [...earlier, { role: 'user', content: text }];
+    const { runId } = await runs.start(ctx, 'assistant', { messages });
+    return runs.respond(ctx, runId);
+  });
+}
+```
+
+In the browser, this transport remembers the run and reopens its stream:
+
+```ts
+import { DefaultChatTransport } from 'ai';
+
+/** `runId` is the last run of a saved conversation; leave it out for a new one. */
+export function runTransport(runId?: string) {
+  let current = runId;
+  return new DefaultChatTransport({
+    api: '/chat',
+    prepareSendMessagesRequest: ({ messages }) => ({
+      body: {
+        text: messages.at(-1)?.parts.map((part) => (part.type === 'text' ? part.text : '')).join(''),
+        after: current,
+      },
+    }),
+    prepareReconnectToStreamRequest: () => ({ api: `/runs/${current}/stream` }),
+    fetch: async (url, init) => {
+      const response = await fetch(url, init);
+      current = response.headers.get('x-setu-run-id') ?? current;
+      return response;
+    },
+  });
+}
+```
+
+Then use the SDK's `useChat({ transport, messages })`. Create the transport once, not in every
+render.
+
+- **After a reload:** read `/runs/:id`, pass its `uiMessages` as `messages`, and follow the run.
+- **Approval:** a tool part with the state `approval-requested` has `approval.id`, and the message's
+  id is the run's id. Post the decision to `/runs/:id/approvals/:approval`, then follow the run.
+- **Follow a run:** call `resumeStream()`. When it is done, read `/runs/:id` again and pass its
+  `uiMessages` to `setMessages`. Do not skip this: a run that ended meanwhile has no stream (204).
+
 ## Tools and approvals
 
 Definitions take SDK tools with `execute`.
@@ -163,7 +223,8 @@ the HTTP chat route's budget middleware.
 `approval.tools` maps a tool name to `true` or `(input, run) => boolean | Promise<boolean>`. A tool
 without an entry uses its own `needsApproval`, as a value or a function. The answer is stored before
 the tool runs, so it is asked once. When the function throws, the run fails and the tool does not
-run.
+run. If the tool's schema produces another value after the decision, the call fails and the tool
+does not run.
 
 - **Who decides.** The user who started the run, or whoever `canDecide(principal, run)` allows. Such
   a person finds the approval in `listApprovals()` with the tool's name and input, even without
@@ -172,9 +233,10 @@ run.
   `execution-denied` result with `timed out`.
 - **Refusals.** A decision that is not well formed, or a `reason` over 1,024 characters, is a 400.
   Someone who may see the run but not decide gets a 403. An approval that is already decided, past
-  its deadline or not of this run is a 409, and the text says which.
-- **Notice.** The plugin option `onApprovalPending(approval, run)` is called when a run starts to
-  wait, for example to send a mail. It is not repeated after a crash, so show people
+  its deadline or not of this run is a 409, and the text says which. Once the run has ended, every
+  decision is a 409 with one general text.
+- **Notice.** The plugin option `onApprovalPending(approval, run)` is called for each approval a run
+  waits for, for example to send a mail. It is not repeated after a crash, so show people
   `listApprovals()`.
 
 ## Recovery and stream resume
@@ -226,10 +288,10 @@ cancellation. This wait has no separate bound; configure the store's own call bo
 
 No tool result is lost, but a tool can run twice. What that means depends on the tool:
 
-| The tool is                   | Database writes                                          | After a crash                                               |
-| ----------------------------- | -------------------------------------------------------- | ----------------------------------------------------------- |
-| named in `transactionalTools` | commit with the tool's result, through `call.unitOfWork` | a committed tool does not run again                         |
-| any other tool                | are its own                                              | runs again if the process died before its result was stored |
+| The tool is                   | Database writes                                          | Runs again                                                                  |
+| ----------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| named in `transactionalTools` | commit with the tool's result, through `call.unitOfWork` | not after it committed                                                      |
+| any other tool                | are its own                                              | when its result was not stored: after a crash, an `app.stop()` or a timeout |
 
 - Pass `call.idempotencyKey` to every outside service a tool calls. The key is the same in every
   attempt, so the service can tell a repeat. This is needed for a named tool too: a transaction does
@@ -268,11 +330,11 @@ finishes after the response when its promise is handed to `runtime.waitUntil`. W
 as on Node, Deno and Bun by default, await the sweep.
 
 A run that fails is logged at `warn` (`Agent run failed.`) with its definition name, the error's
-original class name and any HTTP status hint, never its message, inputs or ids. A failed model call
-preserves the error passed to the UI stream's `onError` callback; an error chunk with no captured
-error keeps the generic `Error` fallback. A tool that fails is logged the same way
-(`Agent tool failed.`) with the tool's name. Supply a logger plugin to see both; the SDK's own
-provider-error log is switched off.
+original class name and any HTTP status hint, never its message, inputs or ids. One hint is the
+exception: it names a tool that needs `transactionalTools`. A failed model call preserves the error
+passed to the UI stream's `onError` callback; an error chunk with no captured error keeps the
+generic `Error` fallback. A tool that fails is logged the same way (`Agent tool failed.`) with the
+tool's name. Supply a logger plugin to see both; the SDK's own provider-error log is switched off.
 
 Defaults: 30-second lease, 5-second skew and sweep, 25 rows per sweep query, one-day retention,
 100-ms/64-chunk flushes, 250-ms polling, 256-KiB input and 8-MiB retained deltas. All numeric bounds

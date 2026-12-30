@@ -342,8 +342,8 @@ with an advisory lock; a version is read and checked under that lock. The versio
 
 #### How pgvector searches
 
-All tenants of a collection share one table and one HNSW index. How a tenant is searched depends on
-how many records it has:
+All tenants of a collection share one table and one HNSW index. How a search runs depends on how
+many of the tenant's records fit its filter; without a filter that is all of them:
 
 - **Up to `exactSearchLimit` records (default 20,000):** every record is compared. No match is
   missed.
@@ -354,18 +354,18 @@ how many records it has:
 The scope and the filter are part of each of these statements. The index settings apply to that one
 query only.
 
-Measured with invented vectors, in tables of 100,000 to 530,000 records:
+Measured with invented vectors, in tables of 130,000 to 615,000 records:
 
-| Search                                                    | Matches found | Time                                 |
-| --------------------------------------------------------- | ------------- | ------------------------------------ |
-| 20,000 records, compared one by one                       | 100%          | 14 ms (384 numbers), 105 ms (1,536)  |
-| Above the limit, a question about the tenant's own topics | 95–100%       | under 20 ms                          |
-| Above the limit, with a filter                            | 90–100%       | 25 ms; 470 ms in a tenant of 500,000 |
-| Above the limit, a question about another tenant's topics | 71–96%        | up to 360 ms                         |
+| Search                                                    | Matches found | Time                                                              |
+| --------------------------------------------------------- | ------------- | ----------------------------------------------------------------- |
+| 20,000 records, compared one by one                       | 100%          | 14 ms (384 numbers), 105 ms (1,536)                               |
+| Above the limit, a question about the tenant's own topics | 87–100%       | under 20 ms                                                       |
+| Above the limit, with a filter                            | 90–100%       | 25 ms; 70–140 ms in a tenant of 300,000; 470 ms in one of 500,000 |
+| Above the limit, a question about another tenant's topics | 71–98%        | usually under 360 ms, at worst 550 ms                             |
 
 Real embeddings can behave better or worse, so measure with yours. The last row is the weak case: a
-large tenant, no filter, and a question that fits another tenant's texts better. Vectors without any
-topics did worse there: 34–62%.
+large tenant, no filter, and a question that fits another tenant's texts better. Vectors with much
+noise did worse there: 34–84%.
 
 - Give a tenant like that its own collection, so its own table and index.
 - Or raise `exactSearchLimit`, up to 1,000,000. The time grows with the number of records.

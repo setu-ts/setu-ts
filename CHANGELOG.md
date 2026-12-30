@@ -13,7 +13,7 @@ All notable changes to this project are documented here. The format follows
   idempotency plugin is needed only when a tool is named
   ([upgrade step](docs/upgrading.md#name-the-tools-that-need-a-transaction-transactionaltools)).
 - **BREAKING — agent-runs-plugin** (#PENDING) — A tool's own `needsApproval` makes the run wait for
-  a decision; it was ignored. An entry in `approval.tools` still decides first
+  a decision. An entry in `approval.tools` still decides first
   ([upgrade step](docs/upgrading.md#expect-a-tools-own-needsapproval-to-stop-the-run)).
 - **BREAKING — agent-runs-plugin** (#PENDING) — A tool whose `inputSchema` cannot be described as
   JSON Schema, such as one with `z.date()`, is refused at start; its runs failed before
@@ -704,10 +704,10 @@ All notable changes to this project are documented here. The format follows
   (`AgentRunListOptions`, `AgentRunList`, `AgentRunSummary`, `AgentRunApprovalListOptions`,
   `AgentRunApprovalList`, `AgentRunPendingApproval`, `AgentRunApprovalView`, `AgentRunListQuery`,
   `AgentRunListPage`, `AgentRunPendingQuery`, `AgentRunPendingPage`).
-- **vector-store-plugin** (#PENDING) — `PgVectorStore({ exactSearchLimit })` sets up to how many
-  records a tenant's search compares every one of them; default 20,000.
+- **vector-store-plugin** (#PENDING) — `PgVectorStore({ exactSearchLimit })` compares every record
+  that fits a search, up to that many; default 20,000.
 - **agent-runs-plugin** (#PENDING) — `maxCrashes` (default 5) fails a run whose process keeps dying
-  with `crash-limit`; `onApprovalPending` is called when a run starts to wait for a person.
+  with `crash-limit`; `onApprovalPending` is called for each approval a run waits for.
 - **agent-runs-plugin, common** (#PENDING) — `get()` returns the conversation as `uiMessages` for
   the chat, and `finishReason` for a completed run.
 
@@ -718,7 +718,7 @@ All notable changes to this project are documented here. The format follows
 - **agent-runs-plugin, common** (#PENDING) — A refused decision says whether it is not well formed
   (400), already decided, past its deadline or unknown (409).
 - **agent-runs-plugin** (#PENDING) — A failed tool logs a warning with the definition, the tool and
-  the class of the error, never its message or input.
+  the class of the error, never its input.
 - **mcp-plugin** (#PENDING) — An answer replayed from the idempotency store tells the model that
   nothing ran this time, and carries `_meta: { 'setu-ts.dev/replayed': true }`.
 - **mcp-plugin** (#PENDING) — An argument that cannot be used is named with what was expected, never
@@ -841,14 +841,14 @@ All notable changes to this project are documented here. The format follows
   model is told that it succeeded and must not be repeated; it read as a failure. The same holds for
   a result that is too large or cannot be delivered.
 - **vector-store-plugin** (#PENDING) — pgvector finds the right matches when tenants share a table.
-  A tenant with up to `exactSearchLimit` records is searched exactly; above it, the index collects
+  Up to `exactSearchLimit` fitting records are compared one by one; above it, the index collects
   more candidates.
 - **vector-store-plugin** (#PENDING) — Several replicas can start at once with pgvector's
   `ensure: 'create'`, and two upserts of the same records no longer deadlock.
 - **vector-store-plugin, cloudflare-plugin** (#PENDING) — `minScore: 1` finds a vector of the same
   direction in every store, although scores are rounded.
-- **vector-store-plugin** (#PENDING) — The error of a failed pgvector statement no longer carries
-  the statement's values.
+- **vector-store-plugin** (#PENDING) — The error of a failed pgvector statement carries no values of
+  the statement.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

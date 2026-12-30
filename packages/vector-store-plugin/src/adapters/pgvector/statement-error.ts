@@ -3,7 +3,7 @@
  * Drizzle query wrapper carries the statement text and bound values, and a
  * driver error with an SQLSTATE can carry a value in its message, detail or
  * other fields, so the wrapper is unwrapped and an SQLSTATE error is rebuilt
- * with only its name, code and message.
+ * with only its name, code and message; a refused value (class 22) gets a fixed message.
  *
  * @module
  */

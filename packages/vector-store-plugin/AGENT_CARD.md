@@ -37,7 +37,7 @@ verified at registration, so a bad backend fails startup.
 - Limits: 4,096 dimensions, 10 filterable fields, 500 records per `upsert`, 5,000 per
   `replaceSource` (the whole source), 1,000 ids per delete, 64-byte scope, 256-byte ids, 8 KiB
   content.
-- Adapters: `MemoryVectorStore`, `PgVectorStore` (exact up to `exactSearchLimit` records),
+- Adapters: `MemoryVectorStore`, `PgVectorStore` (exact up to `exactSearchLimit` fitting records),
   `QdrantVectorStore`; `VectorizeVectorStore` (`@setu-ts/cloudflare-plugin`) refuses `replaceSource`
   and `deleteScope`.
 - It does not embed text: pass vectors in, one model per collection.

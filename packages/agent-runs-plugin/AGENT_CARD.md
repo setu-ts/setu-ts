@@ -25,9 +25,10 @@ named in `transactionalTools`. Handlers call `start`, `respond`, `get`, `list`, 
 - `start` takes model messages (`convertToModelMessages()`); anything else is a 400.
 - A tool gets the value its `inputSchema` produces. A schema without a JSON Schema, such as
   `z.date()`, stops the start: use `z.iso.datetime().transform(...)`.
-- A tool can run again after a crash, with the same `call.idempotencyKey` from `toolsContext`: pass
-  it to the service it calls. Only a tool in `transactionalTools` has `call.unitOfWork`; its writes
-  commit with its result, and it holds a database connection while it runs.
+- A tool can run again after a crash, stop or timeout, with the same `call.idempotencyKey` from
+  `toolsContext`: pass it to the service it calls. Only a tool in `transactionalTools` has
+  `call.unitOfWork`; its writes commit with its result, and it holds a database connection while it
+  runs.
 - `approval.tools` decides which calls wait, else the tool's own `needsApproval`. `canDecide` says
   who decides; the default is the user who started the run.
 - `canAccess` widens who sees a run; the default is the same user. Any other caller gets a 404.

@@ -96,10 +96,11 @@ on Workers the next sweep continues a run that was cut off.
 | `pollIntervalMs`    | 250      | Cross-instance stream polling                                                                  |
 | `maxInputBytes`     | 262144   | UTF-8 JSON input bound; refusal carries 413                                                    |
 | `background`        | absent   | Receives `(ctx, work)` for hosts requiring explicit background lifetime                        |
-| `onApprovalPending` | absent   | Called with `(approval, run)` when a run starts to wait, for example to send a mail            |
+| `onApprovalPending` | absent   | Called with `(approval, run)` for each approval a run waits for, for example to send a mail    |
 
 `onApprovalPending` does not hold up the run, and an error in it is one warning in the log. It is
-not called again after a crash, so use `listApprovals()` as the list of open work.
+not called again after a crash, so use `listApprovals()` as the list of open work. A stop waits for
+it.
 
 ### A definition
 
@@ -136,19 +137,25 @@ error text, so a tool cannot return an image as an image.
   `z.set()` have none, and the application does not start with them.
 - **Approval.** `approval.tools` maps a tool name to `true` or to `(input, run) => boolean`. A tool
   without an entry uses its own `needsApproval`. When such a function throws, the run fails and the
-  tool does not run.
+  tool does not run. The approved value is the one the tool gets: if the schema produces another
+  value after the decision, the call fails and the tool does not run.
 - **Errors.** An error in a tool goes to the model as `Agent tool failed.` and the run goes on.
 
 ### A tool can run twice
 
-| The tool is                   | Database writes                                       | After a crash                                               |
-| ----------------------------- | ----------------------------------------------------- | ----------------------------------------------------------- |
-| named in `transactionalTools` | commit together with the tool's result, or not at all | a committed tool does not run again                         |
-| any other tool                | are its own                                           | runs again if the process died before its result was stored |
+| The tool is                   | Database writes                                       | Runs again                                                                  |
+| ----------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------- |
+| named in `transactionalTools` | commit together with the tool's result, or not at all | not after it committed                                                      |
+| any other tool                | are its own                                           | when its result was not stored: after a crash, an `app.stop()` or a timeout |
 
 Both get the same `call.idempotencyKey` in `toolsContext` each time. Pass it to the service the tool
 calls, so that service can tell a repeat. A named tool writes through `call.unitOfWork`; reading
-that in another tool is an error that names the setting.
+that in another tool is an error that names the setting. A named tool's own `needsApproval` function
+is asked before the transaction starts: it gets no context when `toolsContext` reads
+`call.unitOfWork`.
+
+A tool that ignores its abort signal can still be working on the old instance while the new one
+starts it again.
 
 A named tool holds a database connection for as long as it runs. Name only tools that need it, and
 do not wait for slow services in them.
@@ -173,8 +180,9 @@ query.
 | `cancelled` | none                                                                                                   |
 
 - **Retry.** `retry()` continues a failed run after its last finished step. A finished tool does not
-  run again, and an unfinished one gets the same key. Of two retries at the same moment one wins;
-  the other gets a 409. A run whose retention time is over cannot be retried.
+  run again, and an unfinished one gets the same key. The result of a named tool is kept a day
+  longer than `retentionMs`, at most 30 days. Of two retries at the same moment one wins; the other
+  gets a 409. A run whose retention time is over cannot be retried.
 - **Clean stop.** `app.stop()` hands every active run back, and another instance continues it at its
   next sweep. Only a run inside a named tool waits until its lease has run out.
 - **Crash.** Another instance takes the run over after `leaseMs` plus `maxClockSkewMs`. After
@@ -182,8 +190,8 @@ query.
   does not count.
 
 A failed run and a failed tool are each one warning in the log, with the definition, the tool and
-the class of the error, and its HTTP status if it has one. The message and the input are never
-logged.
+the class of the error, and its HTTP status if it has one. The message and the input are not logged,
+except the hint to name a tool in `transactionalTools`, which holds no values.
 
 ## Storage
 
@@ -200,8 +208,8 @@ retention time.
 
 Refusals carry a status and a fixed text without values: 400 for input, a decision or list options
 that are not valid, 403 for a decision by someone who may see the run but not decide, 404 for a run
-that is not there, 409 for an action the run's state does not allow, 413 for input that is too long,
-503 for a store that does not answer.
+that is not there, 409 for an action the run's state does not allow or a wrong identity in a method
+that ends in `As`, 413 for input that is too long, 503 for a store that does not answer.
 
 Cancelling a stream, or a client that disconnects, waits for the store read already under way. Set a
 bound on the store, such as `query_timeout` of pg, so the response can finish.

@@ -112,7 +112,7 @@ export interface AgentRunApprovalRow {
   readonly toolCallId: string;
   /** Application tool name. */
   readonly toolName: string;
-  /** Original JSON model input. */
+  /** The value the tool's input schema produced, as JSON; the raw input when it is not JSON. */
   readonly input: AgentRunJson;
   /** Persisted lifecycle state. */
   readonly status: 'pending' | 'approved' | 'denied' | 'expired';
@@ -204,7 +204,7 @@ export interface AgentRunPendingApproval {
   readonly toolCallId: string;
   /** Application tool name. */
   readonly toolName: string;
-  /** Original JSON model input. */
+  /** The value the tool's input schema produced, as JSON; the raw input when it is not JSON. */
   readonly input: AgentRunJson;
   /** Persisted lifecycle state. */
   readonly status: AgentRunApprovalRow['status'];

@@ -1621,7 +1621,8 @@ export interface RouteMcpToolMetadata {
   readonly repeatable?: true;
   /**
    * Hint for the model that the tool only reads and changes nothing. It
-   * enforces nothing. When omitted, the hint defaults to true for GET tools
+   * restricts nothing, and `true` lets a POST or PATCH route be a tool without
+   * `repeatable` or idempotency middleware. When omitted, the hint defaults to true for GET tools
    * whose `destructive` is not true, and to false otherwise.
    * @since 0.15.0
    */

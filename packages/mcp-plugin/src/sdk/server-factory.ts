@@ -154,8 +154,8 @@ export async function createServerFactory(
                         ctx.logger?.warn(
                           `MCP route ${tool.declaration.route.method} ` +
                             `${tool.declaration.route.path} answered with status ${status}, but ` +
-                            'not with the result its response schema declares. Declare every ' +
-                            'success status of the route.',
+                            'not with the result its response schema declares. Answer with that ' +
+                            'result, or declare no response schema.',
                         );
                       },
                     );

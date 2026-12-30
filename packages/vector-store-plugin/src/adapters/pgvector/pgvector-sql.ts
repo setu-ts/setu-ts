@@ -269,8 +269,8 @@ export function deleteScopeStatement(
 
 /*
  * The settings of an index search. They come from measurements with pgvector 0.8.1, in tables of
- * 100,000 to 530,000 records with 384 and 1,536 dimensions: a scan of 40 candidates found 43 to
- * 100% of the matches a tenant of 30,000 records or more had on its own topics, this one 95 to 100%.
+ * 130,000 to 615,000 records with 384 and 1,536 dimensions: a scan of 40 candidates found 43 to
+ * 100% of the matches a tenant of 30,000 records or more had on its own topics, this one 87 to 100%.
  */
 const HNSW_EF_SEARCH = 400;
 const HNSW_MAX_SCAN_TUPLES = 100_000;

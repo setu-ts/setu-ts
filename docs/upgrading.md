@@ -18,8 +18,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 - Add `transactionalTools: ['refund']` to the run definition, with the tools that write through
   `call.unitOfWork`. Those writes commit together with the tool's result, as before.
-- Another tool runs without a transaction and can run again after a crash, with the same
-  `call.idempotencyKey`. Pass that key to the service it calls.
+- Another tool runs without a transaction and can run again after a crash, a stop or a timeout, with
+  the same `call.idempotencyKey`. Pass that key to the service it calls.
 - With no named tool you can remove `IdempotencyPlugin`, unless something else uses it.
 
 ### Expect a tool's own `needsApproval` to stop the run
@@ -39,7 +39,8 @@ The application no longer starts, and names the tool. Take text or a number and 
 
 ### Stop converting agent-run tool input yourself
 
-**Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` has a `transform` or `default`.
+**Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` changes its input: a
+`transform`, a `default`, `z.coerce`, or an object schema that drops unknown keys.
 
 The tool now gets the converted value, as `streamText` gives it. Remove a second conversion in
 `execute`, in `needsApproval` and in the functions of `approval.tools`.
@@ -72,6 +73,7 @@ Then add `crashes` to the Drizzle table or the Prisma model.
 `pendingApprovals`.
 
 - A service adds `list`, `listApprovals`, `retry`, `getAs`, `cancelAs` and `retryAs`.
+- `get` and `getAs` also return `uiMessages`.
 - A store adds `list` and `pendingApprovals`, and keeps `crashes` on the run row.
 - Items of `pendingApprovals` keep `id`, `runId`, `toolCallId`, `toolName`, `input`, `status` and
   `deadline`. Read nothing else from them.
