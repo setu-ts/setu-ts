@@ -619,11 +619,11 @@ carry no parameter type information).
 | ---- | ---- | --- | ----------------------------------------------- |
 | ✅   | ✅   | ✅  | ✅ (host background lifetime and cron required) |
 
-Persists model/tool runs with fenced leases, transactional idempotency, timed approvals and
-UI-message SSE replay. Provides `CAPABILITIES.AGENT_RUNS` (`IAgentRunService`); requires runtime,
-idempotency, a supplied run store and the `ai@^7.0.159` peer. Install manually and register
-`AgentRunsPlugin({ store, definitions })`. See [durable runs](./durable-runs.md), the
-[README](../packages/agent-runs-plugin/README.md),
+Persists model/tool runs with timed approvals, lists, retry and UI-message SSE replay. Provides
+`CAPABILITIES.AGENT_RUNS` (`IAgentRunService`); requires runtime, a supplied run store and the
+`ai@^7.0.159` peer, and `IdempotencyPlugin` when a tool needs a database transaction. Install
+manually and register `AgentRunsPlugin({ store, definitions })`. See
+[durable runs](./durable-runs.md), the [README](../packages/agent-runs-plugin/README.md),
 [agent card](../packages/agent-runs-plugin/AGENT_CARD.md) and
 [API Reference](./api/modules/agent-runs-plugin_src.html).
 

@@ -37,6 +37,45 @@ run without one, or give the tool an entry in `approval.tools`, which decides fi
 The application no longer starts, and names the tool. Take text or a number and convert it:
 `z.iso.datetime().transform((text) => new Date(text))`.
 
+### Stop converting agent-run tool input yourself
+
+**Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` has a `transform` or `default`.
+
+The tool now gets the converted value, as `streamText` gives it. Remove a second conversion in
+`execute`, in `needsApproval` and in the functions of `approval.tools`.
+
+### Send model messages to an agent run
+
+**Who:** callers of `start()` and `startAs()`.
+
+Send at least one message. Convert a chat's messages first:
+`start(ctx, 'assistant', { messages: await convertToModelMessages(uiMessages) })`.
+
+### Add the `crashes` column to the agent-runs table
+
+**Who:** apps with `AgentRunsPlugin`.
+
+Add the column before you deploy, and the two indexes. For PostgreSQL:
+
+```sql
+ALTER TABLE agent_runs ADD COLUMN crashes integer NOT NULL DEFAULT 0;
+CREATE INDEX agent_runs_tenant_created ON agent_runs (tenant_id, created_at, id);
+CREATE INDEX agent_run_approvals_tenant_pending
+  ON agent_run_approvals (tenant_id, status, deadline, id);
+```
+
+Then add `crashes` to the Drizzle table or the Prisma model.
+
+### Complete custom agent-run services and stores
+
+**Who:** custom `IAgentRunService` or `IAgentRunStore` implementations, and code that reads
+`pendingApprovals`.
+
+- A service adds `list`, `listApprovals`, `retry`, `getAs`, `cancelAs` and `retryAs`.
+- A store adds `list` and `pendingApprovals`, and keeps `crashes` on the run row.
+- Items of `pendingApprovals` keep `id`, `runId`, `toolCallId`, `toolName`, `input`, `status` and
+  `deadline`. Read nothing else from them.
+
 ### Renew the token when MCP answers 401
 
 **Who:** MCP clients that send a Bearer token.

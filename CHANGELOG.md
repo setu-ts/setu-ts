@@ -18,6 +18,19 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — agent-runs-plugin** (#PENDING) — A tool whose `inputSchema` cannot be described as
   JSON Schema, such as one with `z.date()`, is refused at start; its runs failed before
   ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-agent-run-tools)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — A tool, its `needsApproval` and a function in
+  `approval.tools` get the value the `inputSchema` produces; they got the model's raw input
+  ([upgrade step](docs/upgrading.md#stop-converting-agent-run-tool-input-yourself)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — `start` and `startAs` refuse an empty list and
+  anything that is no model message with a 400, before a run is stored
+  ([upgrade step](docs/upgrading.md#send-model-messages-to-an-agent-run)).
+- **BREAKING — agent-runs-plugin, database-plugin, common** (#PENDING) — The runs table needs the
+  column `crashes`, which counts takeovers after a crash; two indexes serve the new lists
+  ([upgrade step](docs/upgrading.md#add-the-crashes-column-to-the-agent-runs-table)).
+- **BREAKING — common** (#PENDING) — `IAgentRunService` and `IAgentRunStore` have new required
+  members, and `AgentRunView.pendingApprovals` items have no `tenantId`, `seq`, `decidedBy`,
+  `decidedAt` or `reason`
+  ([upgrade step](docs/upgrading.md#complete-custom-agent-run-services-and-stores)).
 - **BREAKING — mcp-plugin** (#PENDING) — An expired or invalid Bearer token gets `401`; it was
   treated as no token. A request without a token still sees the public tools
   ([upgrade step](docs/upgrading.md#renew-the-token-when-mcp-answers-401)).
@@ -684,9 +697,26 @@ All notable changes to this project are documented here. The format follows
   not a 403, when it submits a form after its session ended; new full-stack projects set it. Not
   breaking: without the option the answer stays 403
   ([upgrade step](docs/upgrading.md#send-an-expired-form-to-the-sign-in-page-csrfsigninpage)).
+- **agent-runs-plugin, common** (#PENDING) — `retry(ctx, runId)` and `retryAs(identity, runId)`
+  continue a failed run after its last finished step; `getAs` and `cancelAs` serve jobs.
+- **agent-runs-plugin, database-plugin, common** (#PENDING) — `list(ctx)` returns the runs a caller
+  may see and `listApprovals(ctx)` the open approvals they may see or decide, page by page
+  (`AgentRunListOptions`, `AgentRunList`, `AgentRunSummary`, `AgentRunApprovalListOptions`,
+  `AgentRunApprovalList`, `AgentRunPendingApproval`, `AgentRunApprovalView`, `AgentRunListQuery`,
+  `AgentRunListPage`, `AgentRunPendingQuery`, `AgentRunPendingPage`).
+- **vector-store-plugin** (#PENDING) — `PgVectorStore({ exactSearchLimit })` sets up to how many
+  records a tenant's search compares every one of them; default 20,000.
+- **agent-runs-plugin** (#PENDING) — `maxCrashes` (default 5) fails a run whose process keeps dying
+  with `crash-limit`; `onApprovalPending` is called when a run starts to wait for a person.
+- **agent-runs-plugin, common** (#PENDING) — `get()` returns the conversation as `uiMessages` for
+  the chat, and `finishReason` for a completed run.
 
 ### Changed
 
+- **agent-runs-plugin** (#PENDING) — `app.stop()` hands active runs back, so another instance
+  continues them at its next sweep, not after the lease.
+- **agent-runs-plugin, common** (#PENDING) — A refused decision says whether it is not well formed
+  (400), already decided, past its deadline or unknown (409).
 - **agent-runs-plugin** (#PENDING) — A failed tool logs a warning with the definition, the tool and
   the class of the error, never its message or input.
 - **mcp-plugin** (#PENDING) — An answer replayed from the idempotency store tells the model that
@@ -809,6 +839,9 @@ All notable changes to this project are documented here. The format follows
 
 - **mcp-plugin** (#PENDING) — When a call succeeds with another result than the tool declares, the
   model is told that it succeeded and must not be repeated; it read as a failure.
+- **vector-store-plugin** (#PENDING) — pgvector finds the right matches when tenants share a table.
+  A tenant with up to `exactSearchLimit` records is searched exactly; above it, the index collects
+  more candidates.
 - **vector-store-plugin** (#PENDING) — Several replicas can start at once with pgvector's
   `ensure: 'create'`, and writes to the same records no longer deadlock.
 - **vector-store-plugin, cloudflare-plugin** (#PENDING) — `minScore: 1` finds an identical vector in

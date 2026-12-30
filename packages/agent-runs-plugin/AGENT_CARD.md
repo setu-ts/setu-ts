@@ -1,7 +1,7 @@
 # @setu-ts/agent-runs-plugin — durable agent runs
 
 Provides `CAPABILITIES.AGENT_RUNS` (`IAgentRunService`). Install manually; no CLI add arm yet.
-Requires runtime and idempotency capabilities and the `ai@^7.0.159` peer. Supply persistent storage.
+Requires the runtime capability, the `ai@^7.0.159` peer and a persistent database.
 
 ## Register
 
@@ -17,29 +17,27 @@ export function runs(model: LanguageModel) {
 }
 ```
 
-<!-- version:history -->
+Register the database first, and `IdempotencyPlugin` with a `transactional` store when a tool is
+named in `transactionalTools`. Handlers call `start`, `respond`, `get`, `list`, `listApprovals`,
+`decide`, `cancel`, `retry`; Workers cron calls `sweep`. Jobs call `startAs`, `getAs`, `cancelAs`,
+`retryAs` with `{ tenantId, principalId }` from your own data, never from a request body.
 
-Register a database and transactional idempotency store first; missing `transactional` throws
-TypeError. Handlers use `start`, `respond`, `decide`, `cancel`, `get`; Workers cron calls `sweep`.
-Jobs use `startAs({ tenantId, principalId }, definition, { messages })` (0.13.0): tenant is a
-string, principal non-empty or null. No background hook runs; a sweep recovers evicted work. Custom
-`IAgentRunService` implementations must add `startAs`.
+- `start` takes model messages (`convertToModelMessages()`); anything else is a 400.
+- A tool gets the value its `inputSchema` produces. A schema without a JSON Schema, such as
+  `z.date()`, stops the start: use `z.iso.datetime().transform(...)`.
+- A tool can run again after a crash, with the same `call.idempotencyKey` from `toolsContext`: pass
+  it to the service it calls. Only a tool in `transactionalTools` has `call.unitOfWork`; its writes
+  commit with its result, and it holds a database connection while it runs.
+- `approval.tools` decides which calls wait, else the tool's own `needsApproval`. `canDecide` says
+  who decides; the default is the user who started the run.
+- `canAccess` widens who sees a run; the default is the same user. Any other caller gets a 404.
+- `decide` answers 400 for a bad decision, 403 for a viewer who may not decide, 409 when it is
+  decided or expired.
+- Lists return a `cursor`; a page can be empty while there is one.
+- `retry` continues a failed run after its last finished step. `error` says why it failed,
+  `finishReason` why it completed.
+- Definitions are versioned; list the older versions they may continue in `compatibleVersions`.
+- The stream resumes from `Last-Event-ID`; an ended run without one answers 204.
 
-- Model messages commit before tools. SDK tools have no execution hooks; writes use fenced leases.
-- Tools use transactional idempotency: use the supplied unit of work for database writes and stable
-  idempotency key for outside calls.
-- Approvals have deadlines and single-use decisions; default deciders match the original principal.
-  Tenant mismatch is the same 404 as a missing run; both are 503 (or 500 for an unusable user) while
-  authentication is failing.
-- Definitions are frozen and versioned. Supply `compatibleVersions` for deliberate migrations.
-- Reading, streaming and cancelling default to the starting principal; `canAccess` widens it.
-- `decide`: 404 unless `canAccess` or `canDecide` passes, 403 when visible but not decidable;
-  `reason` is a string of at most 1,024 characters.
-- Input messages are `user` or `assistant`; `system` is refused and `role: 'tool'` messages dropped.
-  Tool parts are stripped; `image` and `file` parts pass through as JSON values.
-- The UI-message log resumes from a `<batch>.<index>.<epoch>` Last-Event-ID; a diverged id gets a
-  `data-setu-replay` chunk and a full replay. Idle terminal reconnect returns 204.
-- `background(ctx, work)` integrates with host lifetime. `ctx.defer` does not run the agent.
-
-Example: `setu new my-agent --example durable-agent`. See README for schema, limits and options.
+Example: `setu new my-agent --example durable-agent`. See README for tables, limits and options.
 Edit loop: `pnpm test:coverage agent-runs-plugin --no-tooling`.

@@ -68,8 +68,7 @@ Then try what the example is for:
   card is still there. Approve it from the new process and the run finishes.
 - **Stop the server while the agent is working**, for example straight after you approve. The page
   says it lost the connection and keeps reconnecting. When the server is back, the run continues
-  from its last committed step: the restarted server takes it over once the old process's lease
-  has expired (about 35 seconds with the defaults). A refund that had already been written is not
+  from its last committed step. After Ctrl+C the restarted server takes it over within a few seconds; after a kill, once the old process's lease has expired (about 35 seconds with the defaults). A refund that had already been written is not
   written again.
 - **Change "Acting as"** to another customer. Runs belong to the customer who started them (and the
   leads who review them), so another customer gets "does not exist" for the same run id. Ask the
@@ -125,10 +124,7 @@ The project is what `setu new --template rest`, `setu generate module support`,
   tools, which only see orders owned by the customer who started the run; an approval policy that
   always asks before `issueRefund` and lets only a lead decide (`canDecide`); and `canAccess`, so a
   run is visible to its customer and the leads.
-- Each tool call runs inside `IIdempotencyService.within`. Its writes go through the unit of work
-  the run supplies (`toolsContext`), so the refund row commits in the same transaction as the call's
-  recorded result. A run that resumes after a crash finds that result and does not call the tool
-  again.
+- `issueRefund` is named in `transactionalTools`. It writes through the unit of work `toolsContext` hands it, so the refund row commits in the same transaction as the tool's result. A run that resumes after a crash finds that result and does not issue the refund again. `lookupOrder` only reads, so it runs without a transaction and may run twice.
 - A refund's id is its number on the order (`A-1001#1`, `A-1001#2`). Two refunds racing on one
   order read the same count and try the same key, so on PostgreSQL the second waits for the first
   and fails instead of both passing the "not more than is left" check. Each row also stores the

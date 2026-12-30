@@ -214,8 +214,8 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - `sendgrid` stays printed on every runtime, because an empty `SENDGRID_API_KEY` stops the app at
   registration. On Workers no dotenv entry is written: supply it as a Workers var or secret.
 - `add websocket` says the idle timeout closes a client that does not answer the server's `ping`.
-- Beside `AgentRunsPlugin`, `add idempotency` writes the transactional option that plugin requires
-  at startup —
+- Beside `AgentRunsPlugin`, `add idempotency` writes the transactional option that a run definition
+  with `transactionalTools` needs —
   `transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }` — beside
   the `store` that `--store` selects.
 - `--backplane messaging` writes
