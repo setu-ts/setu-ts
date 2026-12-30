@@ -344,9 +344,8 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         body.stack = error.stack;
       }
 
-      // Serialize and send via `.send(bytes)` rather than `.json(body)` so
-      // the content-type header we set is not overwritten by json()'s own
-      // `application/json` default — RFC 9457 requires `application/problem+json`.
+      // The body is already serialized (masked), so it is sent as bytes with
+      // its own content type — RFC 9457 requires `application/problem+json`.
       const bytes = new TextEncoder().encode(stringifyMasked(body));
       const output = ctx.response.header('content-type', contentType).send(bytes);
       ctx.response.status(responseError.statusCode);

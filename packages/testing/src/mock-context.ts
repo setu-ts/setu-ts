@@ -14,6 +14,7 @@ import type { HttpMethod } from '@setu-ts/common';
 import type { IPrincipal } from '@setu-ts/common';
 import type { ITenant } from '@setu-ts/common';
 import {
+  cacheControlDirectives,
   encodeRedirectLocation,
   installRequestIdentityGuard,
   parseFormBody,
@@ -23,6 +24,32 @@ import {
 
 import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
 import { MockServiceRegistry } from './mock-registry.ts';
+
+/** The headers an error answer drops; `mock-response-parity.test.ts` holds it to the kernel's set. */
+const BODY_HEADER_NAMES: ReadonlySet<string> = new Set([
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'content-disposition',
+  'content-range',
+  'content-digest',
+  'repr-digest',
+  'digest',
+  'content-md5',
+  'accept-ranges',
+  'etag',
+  'last-modified',
+  'expires',
+  'age',
+]);
+
+/** Whether a header (lowercase name) describes the body an error answer replaces. */
+function describesReplacedBody(name: string, value: string): boolean {
+  if (!name.endsWith('cache-control')) return BODY_HEADER_NAMES.has(name);
+  return cacheControlDirectives(value)?.includes('no-store') !== true;
+}
 
 // ---------------------------------------------------------------------------
 // Internal default fake runtime (monotonic, never wall-clock time)
@@ -450,6 +477,32 @@ export class MockResponse implements IResponse {
       headers: this.#headers,
       body: this.#body,
     };
+  }
+
+  /**
+   * Writes an error body, as the kernel's builder does: its JSON content type
+   * replaces any other.
+   *
+   * @internal Called by `writeUnshapedJson` in `@setu-ts/common`.
+   */
+  writeUnshapedJson(body: unknown, status: number = this.#status): HandlerResult {
+    this.#headers.delete('content-type');
+    const result = this.json(body);
+    this.#status = status;
+    return result;
+  }
+
+  /**
+   * Removes the headers that describe the body an error answer replaces, as
+   * the kernel's builder does.
+   *
+   * @internal Called by the error writers only.
+   */
+  dropBodyHeaders(): void {
+    for (const [name, value] of [...this.#headers]) {
+      if (describesReplacedBody(name, value)) this.#headers.delete(name);
+    }
+    if (!this.#headers.has('content-type')) this.#ownContentType = undefined;
   }
 
   /** Writes a content type unless the test set another, as the kernel's builder does. */

@@ -1,18 +1,26 @@
 /**
  * The response double against the kernel's own builder: the same calls end in
- * the same status and content type, or are refused alike.
+ * the same status, headers and body, or are refused alike.
  *
  * @module
  */
 import { describe, expect, it } from 'vitest';
 
+import { respondWithError } from '@setu-ts/common';
 import type { IResponse } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 
 import { createTestContext } from '../../src/index.ts';
 
-const CASES: readonly (readonly [string, (response: IResponse) => unknown])[] = [
+type Case = readonly [string, (response: IResponse) => unknown];
+
+/** Writes an error answer over whatever the response holds. */
+function fail(response: IResponse): void {
+  respondWithError({ state: new Map(), response }, { status: 409, title: 'Conflict' });
+}
+
+const CASES: readonly Case[] = [
   ['json', (r) => r.json({})],
   ['a type before json', (r) => r.header('Content-Type', 'application/hal+json').json({})],
   ['a type before text', (r) => r.header('content-type', 'text/csv').text('a')],
@@ -26,6 +34,32 @@ const CASES: readonly (readonly [string, (response: IResponse) => unknown])[] = 
   ['status 200.5', (r) => r.status(200.5).json({})],
   ['redirect 99', (r) => r.redirect('/', 99)],
   ['redirect 303', (r) => r.redirect('/', 303)],
+  ['an error after a type', (r) => fail(r.header('content-type', 'text/csv'))],
+  ['an error after a body', (r) => (r.header('etag', '"1"').text('a'), fail(r))],
+  ...[
+    'content-type',
+    'content-length',
+    'content-encoding',
+    'content-language',
+    'content-location',
+    'content-disposition',
+    'content-range',
+    'content-digest',
+    'repr-digest',
+    'digest',
+    'content-md5',
+    'accept-ranges',
+    'etag',
+    'last-modified',
+    'expires',
+    'age',
+    'cache-control',
+    'cdn-cache-control',
+    'vary',
+    'retry-after',
+    'set-cookie',
+  ].map((name): Case => [`an error after ${name}`, (r) => fail(r.header(name, 'x=1'))]),
+  ['an error after no-store', (r) => fail(r.header('cache-control', 'private, no-store'))],
 ];
 
 describe('MockResponse and the kernel builder', () => {
@@ -36,8 +70,8 @@ describe('MockResponse and the kernel builder', () => {
       } catch (error) {
         return String(error);
       }
-      const { status, headers } = response.snapshot();
-      return { status, type: headers.get('content-type') };
+      const { status, headers, body } = response.snapshot();
+      return { status, headers: Object.fromEntries(headers), body };
     };
     let real: unknown;
     const app = createApplication({ plugins: [RuntimePlugin()] });

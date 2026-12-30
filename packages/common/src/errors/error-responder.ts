@@ -262,9 +262,7 @@ export function respondWithError(target: ErrorResponderTarget, init: ErrorRespon
   }
   // The no-responder fallback writes through `.json()` — the SAME call the
   // framework's sites made before this seam existed — so the body AND the
-  // content-type header are byte-identical to today. (The responder, by
-  // contrast, must use `.send(bytes)` so its `application/problem+json`
-  // content type is not overwritten by `.json()`'s own default.)
+  // content-type header are byte-identical to today.
   const body: Record<string, unknown> = { error: safeInit.title };
   if (safeInit.detail !== undefined) {
     body.detail = safeInit.detail;
