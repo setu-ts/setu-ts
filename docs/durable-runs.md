@@ -88,7 +88,9 @@ The service installs no routes; your middleware decides who may start a run.
 ### A chat page
 
 Each question is one run. The page sends the new text and the id of the run before it; the server
-adds that run's stored messages, so the browser cannot change the history.
+adds that run's stored messages, so the browser cannot change the history. A run starts from texts
+only: the model does not see the tool calls of earlier questions, and the page no longer shows them
+once it has read the run again.
 
 ```ts
 import { CAPABILITIES } from '@setu-ts/common';
@@ -223,8 +225,8 @@ the HTTP chat route's budget middleware.
 `approval.tools` maps a tool name to `true` or `(input, run) => boolean | Promise<boolean>`. A tool
 without an entry uses its own `needsApproval`, as a value or a function. The answer is stored before
 the tool runs, so it is asked once. When the function throws, the run fails and the tool does not
-run. If the tool's schema produces another value after the decision, the call fails and the tool
-does not run.
+run. The tool runs only with the value that a person or such a function saw. If its schema later
+produces another one, the call fails and the tool does not run.
 
 - **Who decides.** The user who started the run, or whoever `canDecide(principal, run)` allows. Such
   a person finds the approval in `listApprovals()` with the tool's name and input, even without

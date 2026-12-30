@@ -138,8 +138,8 @@ error text, so a tool cannot return an image as an image.
   `z.set()` have none, and the application does not start with them.
 - **Approval.** `approval.tools` maps a tool name to `true` or to `(input, run) => boolean`. A tool
   without an entry uses its own `needsApproval`. When such a function throws, the run fails and the
-  tool does not run. The approved value is the one the tool gets: if the schema produces another
-  value after the decision, the call fails and the tool does not run.
+  tool does not run. The tool runs only with the value that a person or such a function saw. If the
+  schema later produces another one, the call fails and the tool does not run.
 - **Errors.** An error in a tool goes to the model as `Agent tool failed.` and the run goes on.
 
 ### A tool can run twice

@@ -52,6 +52,13 @@ The tool now gets the converted value, as `streamText` gives it. Remove a second
 Send at least one message. Convert a chat's messages first:
 `start(ctx, 'assistant', { messages: await convertToModelMessages(uiMessages) })`.
 
+### Expect a 400 for a malformed decision
+
+**Who:** callers of `decide()` that handle its refusals by status.
+
+A decision without a boolean `approved`, or with a `reason` over 1,024 characters, is now a 400. A
+409 means that the approval or the run can no longer be decided.
+
 ### Add the `crashes` column to the agent-runs table
 
 **Who:** apps with `AgentRunsPlugin`.

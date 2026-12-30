@@ -24,6 +24,8 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — agent-runs-plugin** (#PENDING) — `start` and `startAs` refuse an empty list and
   anything that is no model message with a 400, before a run is stored
   ([upgrade step](docs/upgrading.md#send-model-messages-to-an-agent-run)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — A decision that is not well formed gets a 400; it
+  got a 409 ([upgrade step](docs/upgrading.md#expect-a-400-for-a-malformed-decision)).
 - **BREAKING — agent-runs-plugin, database-plugin, common** (#PENDING) — The runs table needs the
   column `crashes`, which counts takeovers after a crash; two indexes serve the new lists
   ([upgrade step](docs/upgrading.md#add-the-crashes-column-to-the-agent-runs-table)).
@@ -715,8 +717,8 @@ All notable changes to this project are documented here. The format follows
 
 - **agent-runs-plugin** (#PENDING) — `app.stop()` hands active runs back, so another instance
   continues them at its next sweep, not after the lease.
-- **agent-runs-plugin, common** (#PENDING) — A refused decision says whether it is not well formed
-  (400), already decided, past its deadline or unknown (409).
+- **agent-runs-plugin, common** (#PENDING) — A 409 for a decision says whether it is already
+  decided, past its deadline or unknown.
 - **agent-runs-plugin** (#PENDING) — A failed tool logs a warning with the definition, the tool and
   the class of the error, never its input.
 - **mcp-plugin** (#PENDING) — An answer replayed from the idempotency store tells the model that
