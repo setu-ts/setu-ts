@@ -12,12 +12,7 @@
 import type { IRequestContext } from '@setu-ts/common';
 
 import type { ErrorHandlerFormatter } from './error-formatter.ts';
-import {
-  ABOUT_BLANK,
-  buildProblemDetails,
-  type ProblemDetails,
-  VALIDATION_TYPE,
-} from './problem-details.ts';
+import { ABOUT_BLANK, buildProblemDetails, type ProblemDetails } from './problem-details.ts';
 
 export { ERROR_TYPE_BASE } from './problem-details.ts';
 export type { ProblemDetails } from './problem-details.ts';
@@ -28,24 +23,23 @@ export type { ProblemDetails } from './problem-details.ts';
  * An {@linkcode HttpError} carries no problem-type identity beyond its status
  * code, so a URI minted from that status would identify nothing the `status`
  * member does not already convey — which is exactly the case RFC 9457 §4.2
- * registers `about:blank` for. The one exception is the body produced by
- * `validationError()`, which defines an `errors` extension member and is
- * therefore a distinct problem type deserving its own URI.
+ * registers `about:blank` for. The one problem type this package produces
+ * that carries more — the validation problem, a `400` with an `errors`
+ * extension member — is identified and titled in the shared assembly, not
+ * here.
  *
- * @param _statusCode - The HTTP status code (not used; the status member carries it)
- * @param hasErrors - Whether the error carries a validation `errors` extension
- * @returns `about:blank`, or the validation problem type URI
+ * @returns The RFC 9457 default problem type URI
  */
-const resolveRfc9457Type = (_statusCode: number, hasErrors: boolean): string =>
-  hasErrors ? VALIDATION_TYPE : ABOUT_BLANK;
+const resolveRfc9457Type = (): string => ABOUT_BLANK;
 
 /**
  * Format an error as RFC 9457 Problem Details.
  *
  * `type` is `about:blank` for problems whose only semantics are their status
- * code, and the framework validation problem type when the error carries an
- * `errors` extension. Every other member is assembled identically to the
- * deprecated RFC 7807 formatter.
+ * code, the framework validation problem type for the validation problem (a
+ * `400` carrying an `errors` extension, titled `Validation Error`), and a
+ * supplied problem identity when the error carries one. Every other member is
+ * assembled identically to the deprecated RFC 7807 formatter.
  *
  * @param error - The thrown error to format
  * @param ctx - Optional request context (used for `instance`)

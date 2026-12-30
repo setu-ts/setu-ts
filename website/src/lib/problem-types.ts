@@ -13,8 +13,6 @@ export interface ProblemType {
   readonly meaning: string;
   /** What a client can do about it. */
   readonly action: string;
-  /** What the page adds when the title and status are not always the same. */
-  readonly note?: string;
 }
 
 /** The database refused one call; what the request wrote before it may stay. */
@@ -33,7 +31,6 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     status: 400,
     meaning: 'The request does not match what the endpoint accepts.',
     action: 'Correct the fields listed in the errors member, then send the request again.',
-    note: 'A service that checks the content itself can answer 422 Unprocessable Entity instead.',
   },
   {
     slug: 'not-acceptable',

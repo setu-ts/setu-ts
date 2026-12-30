@@ -108,7 +108,7 @@ describe('errorHandler in a kernel application', () => {
       }
     });
 
-    it('carries the validation problem type and errors extension for a 422', async () => {
+    it('carries the validation problem type and errors extension for a 400', async () => {
       const thrown = validationError([
         { field: 'email', message: 'Invalid email', code: 'invalid_type' },
       ]);
@@ -116,10 +116,10 @@ describe('errorHandler in a kernel application', () => {
       try {
         const { status, contentType, body } = await fetchProblem(app);
 
-        expect(status).toBe(422);
+        expect(status).toBe(400);
         expect(contentType).toBe('application/problem+json');
         expect(body.type).toBe('https://setu-ts.dev/errors/validation');
-        expect(body.title).toBe('Unprocessable Entity');
+        expect(body.title).toBe('Validation Error');
         expect(body.errors).toEqual([
           { field: 'email', message: 'Invalid email', code: 'invalid_type' },
         ]);

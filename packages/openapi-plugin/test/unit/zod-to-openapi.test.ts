@@ -246,6 +246,30 @@ describe('a branded JSON Schema carrying $defs is refused (review)', () => {
       zodToOpenApi(withJsonSchema({ type: 'object', default: { $defs: { not: 'a schema' } } })),
     ).toEqual({ type: 'object', default: { $defs: { not: 'a schema' } } });
   });
+
+  it('passes a branded email schema through with the pattern it wrote, and never changes the caller’s object', () => {
+    const source = withJsonSchema({
+      type: 'object',
+      properties: {
+        email: { type: 'string', format: 'email', pattern: '^x$' },
+        other: { type: 'string', format: 'uri', pattern: '^y$' },
+      },
+    });
+    const result = zodToOpenApi(source) as {
+      properties: Record<string, { format?: string; pattern?: string }>;
+    };
+    expect(result.properties.email).toEqual({
+      type: 'string',
+      format: 'email',
+      pattern: '^x$',
+    });
+    expect(result.properties.other).toEqual({ type: 'string', format: 'uri', pattern: '^y$' });
+    // The caller's object keeps every key, and the copy stays a deep-frozen one.
+    expect(
+      (jsonSchemaOf(source) as { properties: Record<string, unknown> }).properties.email,
+    ).toEqual({ type: 'string', format: 'email', pattern: '^x$' });
+    expect(Object.isFrozen(result)).toBe(true);
+  });
 });
 
 describe('a `__proto__` key in instance data survives copying (review)', () => {

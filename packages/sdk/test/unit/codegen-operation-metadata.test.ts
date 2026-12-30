@@ -126,7 +126,7 @@ describe('generated success media types', () => {
     expect(source).toContain('binaryResponse: true,');
   });
 
-  it('leaves followed redirects unknown and leaves non-JSON error arms unknown', () => {
+  it('types JSON errors and leaves redirects and non-JSON error bodies unknown', () => {
     const source = generate({
       parameters: [pathParam],
       responses: {
@@ -141,7 +141,7 @@ describe('generated success media types', () => {
     // The 2xx `image/png` arm still decides `binaryResponse` even though the
     // operation also declares a 303: the declared body must be read.
     expect(source).toContain('binaryResponse: true,');
-    expect(source).toContain('HttpClientError<unknown> & { readonly status: 400 }');
+    expect(source).toContain('HttpClientError<string> & { readonly status: 400 }');
     expect(source).toContain('HttpClientError<string> & { readonly status: 422 }');
     expect(source).toContain('HttpClientError<unknown> & { readonly status: 500 }');
   });

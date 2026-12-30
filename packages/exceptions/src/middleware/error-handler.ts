@@ -269,15 +269,15 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         );
       }
 
-      // An `HttpError` carries whatever status its thrower passed: the
-      // constructor validates nothing, and its own JSDoc says the factory
-      // functions are what "guarantee a correct status code". So
-      // `throw new HttpError(4004, ...)` — a typo for `404` — reached
-      // `response.status()` and threw `RangeError` out of the one `catch` that
-      // exists to contain throws. The status is clamped BEFORE the log and the
-      // body are built, so the logged status, the body's own status member and
-      // the written status are one number. Rebuilding rather than clamping at
-      // the write also makes `responseError === error` false, which suppresses
+      // An `HttpError`'s status is a whole number from 400 to 599 by
+      // construction (the constructor refuses anything else), and so is the
+      // status of every conforming hint — the remaining source of
+      // `requested`. `resolveResponseStatus` passes every such number through
+      // unchanged, so the status is clamped BEFORE the log and the body are
+      // built only when a value outside those ranges somehow arrives. The
+      // clamp keeps the logged status, the body's own status member and the
+      // written status one number. Rebuilding rather than clamping at the
+      // write also makes `responseError === error` false, which suppresses
       // the stack — correct by that check's own stated invariant, since the
       // error being SERVED is no longer the error that was LOGGED.
       const servedStatus = resolveResponseStatus(thrownErrorStatus(rawError).requested, ctx);

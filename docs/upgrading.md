@@ -214,6 +214,96 @@ called.
 Set `minRefreshIntervalMs` to at most `maxStaleMs`. Its default is 60 seconds, so set it too when
 `maxStaleMs` is shorter than that.
 
+### Set `timeoutMs` for calls that take longer than 30 seconds
+
+**Who:** Apps whose SDK client calls an API that needs more than 30 seconds to begin its answer.
+
+Such a call now fails with a `DOMException` named `TimeoutError`, or is retried where the client
+retries. Set `timeoutMs` on the client or on the request, or `0` for no limit.
+
+### Keep the path of `baseUrl` out of request paths
+
+**Who:** Apps whose SDK `baseUrl` has a path and no final `/`, and apps that pass a `Date` in
+`query`.
+
+- With `https://api.example.com/v1`, `users` went to `/users`. It goes to `/v1/users` now. Remove
+  the path from `baseUrl`, or from the request paths that repeat it.
+- A `Date` arrives as `2026-01-02T03:04:05.000Z`. Read that form on the server.
+
+### Call the final address with `createApiKeyAuthInterceptor`
+
+**Who:** Apps that send an API key through the SDK to an address that redirects.
+
+A redirect to another origin, and any redirect in a browser, now throws an `HttpClientError`. Set
+`baseUrl` to the address the API answers on.
+
+### Retry without an error from `responseInterceptors`
+
+**Who:** Apps with `retry` and an entry in `responseInterceptors` that throws to have the call sent
+again.
+
+Call `request` again in the application instead. Failed statuses and connections are still retried.
+
+### Reopen `createSseClient` and `createRealtimeClient` after a refusal
+
+**Who:** Apps that rely on a realtime client to connect again after the server refused it.
+
+- The SSE client stops after a `204`, a `4xx` other than `408` and `429`, or an answer that is not
+  an event stream. The WebSocket client stops after close code `1008` or `4401`.
+- `onError` gets the reason and the state becomes `closed`. Create a new client to connect again.
+- For a token that expires, pass a function: `headers` for SSE, `url` for WebSocket. It runs before
+  every connection.
+
+### Regenerate a client made with `setu client`
+
+**Who:** Apps with a client from `setu client` or `generateOpenApiClient`.
+
+- Run `setu client`, or your own generation script, and compile.
+- `data` typed `void` may now be `unknown`. Document the answer, or check the value.
+- Pass path arguments that are not empty, `.` or `..`; the method throws a `TypeError` for them.
+- For an `OpenApiCodegenError`, change the parameter it names. The SDK README lists what is refused.
+
+### Compare the document of `OpenApiPlugin`
+
+**Who:** Apps whose OpenAPI document is stored, compared or used to generate code.
+
+- The derived id of `GET /files/*` is `get-files-by-wildcard`. Declare an `operationId` to choose
+  it.
+- `GET /users/:id` and `POST /users/:userId` share `/users/{id}`. Use one name to avoid the warning.
+- With `errorSchema`, a declared error schema is under `application/problem+json` as well as
+  `application/json`, and an error without a schema has the Problem Details body. Write
+  `content: {}` for an error without a body.
+
+### Expect `400` from `validationError()`
+
+**Who:** Apps that call `validationError()`, or create an `HttpError` with a status below 400 or
+above 599.
+
+- Change clients and tests that wait for `422`, or throw `new HttpError(422, message, { errors })`;
+  with `rfc9457` its `type` is then `about:blank`.
+- With `rfc7807`, the `type` ends in `validation`, not `422`. In GraphQL, a resolver's error has the
+  code `BAD_REQUEST`, not `BAD_USER_INPUT`.
+- `new HttpError(302, …)` throws a `RangeError`. Answer with `ctx.response` instead.
+- `respondWithError` with a status below 400 answers `500` when `errorHandler` is registered.
+
+### Set `maxErrors` to list more than 100 errors
+
+**Who:** Apps whose clients read more than 100 errors from one answer, and tests that compare whole
+errors.
+
+- Set `ValidationPlugin({ maxErrors: 500 })`, for example.
+- Add `location` to the errors your tests compare: `body`, `query`, `params`, `headers` or
+  `cookies`.
+
+### Handle lists and empty requests in `validateQuery` and `validateBody`
+
+**Who:** Routes with a query field such as `z.union([z.string(), z.array(z.string())])`, or an
+optional body.
+
+- Handle the list for a repeated name, or declare the field as `z.string()` to get the last value.
+- `z.object(…).optional()` answered `415` to a request without a body. Remove `.optional()` to keep
+  that.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

@@ -31,7 +31,31 @@ export interface SdkOpenApiDocument {
   /** Optional component definitions (schemas, parameters, etc.). */
   readonly components?: {
     readonly schemas?: Record<string, SdkOpenApiSchema>;
+    /** Reusable operation parameters. @since 0.15.0 */
+    readonly parameters?: Record<string, SdkOpenApiParameter | Reference>;
+    /** Reusable operation request bodies. @since 0.15.0 */
+    readonly requestBodies?: Record<string, SdkOpenApiRequestBody | RequestBodyReference>;
+    /** Reusable operation responses. @since 0.15.0 */
+    readonly responses?: Record<string, SdkOpenApiResponse | Reference>;
   };
+}
+
+/** A reference to a reusable OpenAPI component. @since 0.15.0 */
+interface Reference {
+  /** URI of the reusable definition. @since 0.15.0 */
+  readonly $ref: string;
+  /** Short annotation on the reference. @since 0.15.0 */
+  readonly summary?: string;
+  /** Description annotation on the reference. @since 0.15.0 */
+  readonly description?: string;
+}
+
+/** A request-body reference has no inline content or required flag. */
+interface RequestBodyReference extends Reference {
+  /** The content comes from the referenced request body. @since 0.15.0 */
+  readonly content?: never;
+  /** The required flag comes from the referenced request body. @since 0.15.0 */
+  readonly required?: never;
 }
 
 // ---------------------------------------------------------------------------
@@ -44,6 +68,8 @@ export interface SdkOpenApiDocument {
  * @since 0.1.0
  */
 export interface SdkOpenApiPathItem {
+  /** Path-item reference, which the generator refuses. @since 0.15.0 */
+  readonly $ref?: string;
   readonly get?: SdkOpenApiOperation;
   readonly put?: SdkOpenApiOperation;
   readonly post?: SdkOpenApiOperation;
@@ -52,7 +78,8 @@ export interface SdkOpenApiPathItem {
   readonly head?: SdkOpenApiOperation;
   readonly patch?: SdkOpenApiOperation;
   readonly trace?: SdkOpenApiOperation;
-  readonly parameters?: SdkOpenApiParameter[];
+  /** Parameters, including references to reusable definitions. */
+  readonly parameters?: (SdkOpenApiParameter | Reference)[];
 }
 
 // ---------------------------------------------------------------------------
@@ -74,9 +101,12 @@ export interface SdkOpenApiOperation {
   readonly tags?: string[];
   /** Marks the generated interface member deprecated when true. @since 0.13.0 */
   readonly deprecated?: boolean;
-  readonly parameters?: SdkOpenApiParameter[];
-  readonly requestBody?: SdkOpenApiRequestBody;
-  readonly responses?: Record<string, SdkOpenApiResponse>;
+  /** Parameters, including references to reusable definitions. */
+  readonly parameters?: (SdkOpenApiParameter | Reference)[];
+  /** Inline or referenced operation request body. */
+  readonly requestBody?: SdkOpenApiRequestBody | RequestBodyReference;
+  /** Inline or referenced operation responses by status. */
+  readonly responses?: Record<string, SdkOpenApiResponse | Reference>;
   /**
    * The `Accept` value the generated client sends, which selects the operation's API version.
    *
@@ -103,6 +133,14 @@ export interface SdkOpenApiParameter {
   readonly in: 'path' | 'query' | 'header' | 'cookie';
   readonly required?: boolean;
   readonly schema?: SdkOpenApiSchema;
+  /** Parameter media types. Query content is unsupported. @since 0.15.0 */
+  readonly content?: Record<string, SdkOpenApiMediaType>;
+  /** Query serialization style. Defaults to form. @since 0.15.0 */
+  readonly style?: string;
+  /** Whether form query lists repeat the key. Defaults to true. @since 0.15.0 */
+  readonly explode?: boolean;
+  /** Whether a path argument preserves its segment separators. @since 0.15.0 */
+  readonly 'x-setu-wildcard'?: boolean;
   readonly description?: string;
   /**
    * Marks an idempotency-key header. When also required, the generated client supplies it.
@@ -172,11 +210,11 @@ export interface SdkOpenApiResponse {
  * OpenAPI schema supporting the M21 emitted vocabulary:
  *
  * - Primitive types: {@code string}, {@code number}, {@code integer}, {@code boolean}, {@code null}
- * - Arrays: {@code type: 'array'} with {@code items}
+ * - Arrays and tuples: {@code type: 'array'} with {@code items} or {@code prefixItems}
  * - Objects: {@code type: 'object'} with {@code properties}/{@code required}/{@code additionalProperties}
  * - Enums: {@code enum} array of literals
  * - Const: {@code const} single literal
- * - References: {@code $ref}
+ * - Local schema references: {@code $ref}, with sibling constraints intersected
  * - Unions: {@code anyOf} (used for nullable schemas)
  * - Intersections: {@code allOf}
  * - {@code oneOf} (union, mapped like {@code anyOf})
@@ -190,7 +228,14 @@ export interface SdkOpenApiSchema {
   readonly properties?: Record<string, SdkOpenApiSchema>;
   readonly required?: string[];
   readonly additionalProperties?: boolean | SdkOpenApiSchema;
-  readonly items?: SdkOpenApiSchema;
+  /** Schema or boolean controlling items after the tuple prefix. */
+  readonly items?: SdkOpenApiSchema | boolean;
+  /** Positional schemas in a tuple. @since 0.15.0 */
+  readonly prefixItems?: SdkOpenApiSchema[];
+  /** Minimum array length, used to mark tuple positions required. @since 0.15.0 */
+  readonly minItems?: number;
+  /** Maximum array length, used to close a tuple. @since 0.15.0 */
+  readonly maxItems?: number;
   readonly enum?: unknown[];
   readonly const?: unknown;
   readonly anyOf?: SdkOpenApiSchema[];
@@ -198,4 +243,18 @@ export interface SdkOpenApiSchema {
   readonly oneOf?: SdkOpenApiSchema[];
   readonly description?: string;
   readonly format?: string;
+  /** Display title. @since 0.15.0 */
+  readonly title?: string;
+  /** Default value annotation. @since 0.15.0 */
+  readonly default?: unknown;
+  /** Example value annotations. @since 0.15.0 */
+  readonly examples?: unknown[];
+  /** Deprecation annotation. @since 0.15.0 */
+  readonly deprecated?: boolean;
+  /** Read-only annotation. @since 0.15.0 */
+  readonly readOnly?: boolean;
+  /** Write-only annotation. @since 0.15.0 */
+  readonly writeOnly?: boolean;
+  /** OpenAPI extension annotations. @since 0.15.0 */
+  readonly [extension: `x-${string}`]: unknown;
 }

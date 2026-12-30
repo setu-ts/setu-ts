@@ -5,6 +5,7 @@
  * and that `validationError` packs its errors into `details`.
  */
 import { describe, expect, it } from 'vitest';
+import { httpStatusHintOf } from '@setu-ts/common';
 
 import {
   badRequest,
@@ -47,8 +48,8 @@ describe('exception factories', () => {
     it('unsupportedMediaType → 415', () => {
       expect(unsupportedMediaType('wrong type').statusCode).toBe(415);
     });
-    it('validationError → 422', () => {
-      expect(validationError([]).statusCode).toBe(422);
+    it('validationError → 400', () => {
+      expect(validationError([]).statusCode).toBe(400);
     });
     it('tooManyRequests → 429', () => {
       expect(tooManyRequests('slow down').statusCode).toBe(429);
@@ -134,7 +135,7 @@ describe('exception factories', () => {
     it('packs errors into details.errors', () => {
       const errors = [
         { field: 'email', message: 'Invalid email', code: 'invalid_type' },
-        { field: 'age', message: 'Must be positive' },
+        { field: 'age', message: 'Must be positive', location: 'body' },
       ];
       const err = validationError(errors);
       expect(err.details).toEqual({ errors });
@@ -152,6 +153,15 @@ describe('exception factories', () => {
     it('accepts a custom message', () => {
       const err = validationError([{ field: 'a', message: 'x' }], 'Custom validation message');
       expect(err.message).toBe('Custom validation message');
+    });
+
+    it('brands the 400 with its status hint like every other caller error', () => {
+      const err = validationError([{ field: 'a', message: 'x' }]);
+      expect(httpStatusHintOf(err)).toEqual({
+        status: 400,
+        title: 'Bad Request',
+        detail: err.message,
+      });
     });
   });
 

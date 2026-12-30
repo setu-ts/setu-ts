@@ -14,7 +14,11 @@
  * @module
  */
 import type { IRequestContext, ValidationIssue } from '@setu-ts/common';
-import type { FormatValidationErrors, BuiltInErrorFormatter } from './error-formatter.ts';
+import type {
+  BuiltInErrorFormatter,
+  FormatValidationErrors,
+  ValidationErrorInfo,
+} from './error-formatter.ts';
 
 /**
  * The problem type URI identifying a validation failure.
@@ -29,28 +33,39 @@ const VALIDATION_TYPE = 'https://setu-ts.dev/errors/validation';
 /**
  * Format validation issues as RFC 9457 Problem Details.
  *
+ * When the validation middleware passes {@linkcode ValidationErrorInfo}, the
+ * count in `detail` is the TOTAL number of issues — the ones listed plus any
+ * omitted, which a body with omitted issues also reports in an
+ * `omittedErrors` member — and every entry of `errors` carries the request
+ * part as `location`. Left out, the body is formatted exactly as before.
+ *
  * @param issues - The validation issues to format
  * @param ctx - Optional request context (used for `instance`)
+ * @param info - What the middleware limited; left out, the body is formatted exactly as before
  * @returns The RFC 9457 formatted error body
  * @since 0.1.0
  */
 export const rfc9457Formatter: BuiltInErrorFormatter = (
   issues: readonly ValidationIssue[],
   ctx?: IRequestContext,
+  info?: ValidationErrorInfo,
 ): FormatValidationErrors => {
+  const total = issues.length + (info?.omitted ?? 0);
   return {
     type: VALIDATION_TYPE,
     title: 'Validation Error',
     status: 400,
-    detail: `The request contains ${issues.length} validation error(s).`,
+    detail: `The request contains ${total} validation error(s).`,
     // RFC 9457 §3.1: `instance` is a URI reference. Omit it when there is no
     // request context rather than emitting an empty string, matching the
     // exceptions package's formatter for the same spec.
     ...(ctx !== undefined && { instance: ctx.request.path }),
+    ...(info !== undefined && info.omitted > 0 && { omittedErrors: info.omitted }),
     errors: issues.map((issue) => ({
       field: issue.path,
       message: issue.message,
       ...(issue.code !== undefined && { code: issue.code }),
+      ...(info !== undefined && { location: info.location }),
     })),
   };
 };

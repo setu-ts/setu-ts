@@ -9,6 +9,7 @@ const MODULES = [
   'sse-client.ts',
   'websocket-contracts.ts',
   'realtime-client.ts',
+  'reconnect-jitter.ts',
 ] as const;
 
 /**

@@ -585,10 +585,8 @@ export function createTestContext(options?: TestContextOptions): IRequestContext
 
   // Parse query from URL when not provided
   let query = options?.query;
-  if (query === undefined) {
-    const urlObj = new URL(url);
-    query = Object.fromEntries(urlObj.searchParams.entries());
-  }
+  const search = query === undefined ? new URL(url).searchParams : new URLSearchParams(query);
+  query ??= Object.fromEntries(search.entries());
 
   const state = options?.state ?? new Map();
   const services = options?.services ?? new MockServiceRegistry();
@@ -604,6 +602,7 @@ export function createTestContext(options?: TestContextOptions): IRequestContext
     services,
     params: options?.params ?? {},
     query,
+    queries: (name) => search.getAll(name),
     state,
     startTime,
     signal,

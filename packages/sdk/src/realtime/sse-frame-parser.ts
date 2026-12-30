@@ -7,6 +7,9 @@
  * @module
  */
 
+/** The largest character count one event may hold before it is skipped. */
+export const MAX_EVENT_CHARS: number = 10 * 1024 * 1024;
+
 /** One complete SSE record parsed at a blank-line boundary. */
 export interface ParsedSseFrame {
   /** The event identifier when the record supplied one. */
@@ -23,15 +26,38 @@ export interface ParsedSseFrame {
  * Parses decoded chunks without assuming frame or UTF-8 boundaries align with
  * transport chunks. `TextDecoder` streaming belongs to the caller because it
  * owns the byte stream; this class receives decoded text only.
+ *
+ * One event, meaning every line since the last blank line and an unfinished
+ * one, may hold at most {@linkcode MAX_EVENT_CHARS} characters. A larger one is
+ * dropped up to its blank line, nothing of it is kept, and `onOversize` runs
+ * once for it. Each character is searched once, however the text is split.
  */
 export class SseFrameParser {
-  #buffer = '';
+  /** The unfinished line; stays empty while an oversized event is dropped. */
+  #line = '';
+  /** Whether the unfinished line has any text, also while it is dropped. */
+  #lineHasText = false;
+  /** Characters of the current event, each line ending counted as one. */
+  #eventChars = 0;
+  #skipping = false;
+  /** Whether the last chunk ended with a CR, so a leading LF belongs to it. */
+  #afterCr = false;
   #firstChunk = true;
   #id: string | undefined;
   #event: string | undefined;
   #data: string[] = [];
   #retry: number | undefined;
   #hasField = false;
+  readonly #onOversize: (() => void) | undefined;
+
+  /**
+   * Creates the parser.
+   *
+   * @param onOversize - Called once for each dropped event; must not throw
+   */
+  constructor(onOversize?: () => void) {
+    this.#onOversize = onOversize;
+  }
 
   /**
    * Feeds one decoded chunk and returns every completed record it contains.
@@ -40,35 +66,60 @@ export class SseFrameParser {
    * @returns Complete frames, in wire order.
    */
   push(chunk: string): readonly ParsedSseFrame[] {
-    this.#buffer += this.#firstChunk ? stripLeadingBom(chunk) : chunk;
-    // Only a chunk that carried text disarms the strip. A streaming decoder
-    // returns '' when a transport chunk ends mid-sequence, and the BOM is three
-    // bytes, so clearing unconditionally would let a split BOM through and
-    // corrupt the first field name.
-    if (chunk !== '') this.#firstChunk = false;
+    // Only a chunk that carried text disarms the BOM strip and settles the CR.
+    // A streaming decoder returns '' when a transport chunk ends mid-sequence,
+    // and the BOM is three bytes, so clearing unconditionally would let a split
+    // BOM through and corrupt the first field name.
+    if (chunk === '') return [];
+    const text = this.#firstChunk ? stripLeadingBom(chunk) : chunk;
+    this.#firstChunk = false;
 
     const frames: ParsedSseFrame[] = [];
-    let terminator = findLineTerminator(this.#buffer);
-    while (terminator !== -1) {
-      // A CR at the end of a chunk may be the first half of CRLF. Retain it
-      // until the next chunk rather than manufacturing a second blank line.
-      if (this.#buffer[terminator] === '\r' && terminator === this.#buffer.length - 1) break;
-
-      const line = this.#buffer.slice(0, terminator);
-      const width =
-        this.#buffer[terminator] === '\r' && this.#buffer[terminator + 1] === '\n' ? 2 : 1;
-      this.#buffer = this.#buffer.slice(terminator + width);
-      this.#consumeLine(line, frames);
-      terminator = findLineTerminator(this.#buffer);
+    let index = this.#afterCr && text.startsWith('\n') ? 1 : 0;
+    this.#afterCr = false;
+    const lineEnding = /\r\n?|\n/g;
+    for (;;) {
+      lineEnding.lastIndex = index;
+      const match = lineEnding.exec(text);
+      this.#appendToLine(text.slice(index, match?.index));
+      if (match === null) return frames;
+      this.#endLine(frames);
+      index = lineEnding.lastIndex;
+      this.#afterCr = match[0] === '\r' && index === text.length;
     }
-    return frames;
   }
 
-  #consumeLine(line: string, frames: ParsedSseFrame[]): void {
-    if (line === '') {
-      this.#dispatch(frames);
+  #appendToLine(piece: string): void {
+    if (piece === '') return;
+    this.#lineHasText = true;
+    if (this.#skipping) return;
+    this.#eventChars += piece.length;
+    if (this.#eventChars <= MAX_EVENT_CHARS) {
+      this.#line += piece;
       return;
     }
+    this.#skipping = true;
+    this.#line = '';
+    this.#resetEvent();
+    this.#onOversize?.();
+  }
+
+  #endLine(frames: ParsedSseFrame[]): void {
+    if (!this.#lineHasText) {
+      if (!this.#skipping) this.#dispatch(frames);
+      this.#skipping = false;
+      this.#eventChars = 0;
+      return;
+    }
+    this.#lineHasText = false;
+    if (this.#skipping) return;
+    const line = this.#line;
+    this.#line = '';
+    this.#eventChars++;
+    this.#consumeField(line);
+  }
+
+  #consumeField(line: string): void {
     if (line.startsWith(':')) return;
 
     const colon = line.indexOf(':');
@@ -109,6 +160,10 @@ export class SseFrameParser {
       ...(this.#retry === undefined ? {} : { retry: this.#retry }),
     };
     frames.push(frame);
+    this.#resetEvent();
+  }
+
+  #resetEvent(): void {
     this.#id = undefined;
     this.#event = undefined;
     this.#data = [];
@@ -120,13 +175,4 @@ export class SseFrameParser {
 /** Removes the UTF-8 byte-order mark permitted only at stream start. */
 function stripLeadingBom(value: string): string {
   return value.startsWith('\uFEFF') ? value.slice(1) : value;
-}
-
-/** Finds the first CR or LF, whichever appears first. */
-function findLineTerminator(value: string): number {
-  const cr = value.indexOf('\r');
-  const lf = value.indexOf('\n');
-  if (cr === -1) return lf;
-  if (lf === -1) return cr;
-  return Math.min(cr, lf);
 }

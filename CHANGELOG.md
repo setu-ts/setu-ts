@@ -82,6 +82,39 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — auth-plugin** (PR pending) — A `keySet.minRefreshIntervalMs` above `maxStaleMs` is
   refused at start
   ([upgrade step](docs/upgrading.md#keep-keysetminrefreshintervalms-within-maxstalems)).
+- **BREAKING — sdk** (PR pending) — Each attempt of `createClient` may wait 30 seconds for the
+  answer to start; set `timeoutMs` for another limit. Reading a body has no limit
+  ([upgrade step](docs/upgrading.md#set-timeoutms-for-calls-that-take-longer-than-30-seconds)).
+- **BREAKING — sdk** (PR pending) — `createClient` keeps the path of `baseUrl` when it has no final
+  `/`, and sends a `Date` in `query` as ISO text
+  ([upgrade step](docs/upgrading.md#keep-the-path-of-baseurl-out-of-request-paths)).
+- **BREAKING — sdk** (PR pending) — A request with a key from `createApiKeyAuthInterceptor` follows
+  redirects within one origin only, and none in a browser
+  ([upgrade step](docs/upgrading.md#call-the-final-address-with-createapikeyauthinterceptor)).
+- **BREAKING — sdk** (PR pending) — An error thrown in `responseInterceptors` ends the call; `GET`
+  and other safe calls were retried
+  ([upgrade step](docs/upgrading.md#retry-without-an-error-from-responseinterceptors)).
+- **BREAKING — sdk** (PR pending) — `createSseClient` and `createRealtimeClient` stop when the
+  server refuses the connection, instead of connecting again
+  ([upgrade step](docs/upgrading.md#reopen-createsseclient-and-createrealtimeclient-after-a-refusal)).
+- **BREAKING — sdk, cli** (PR pending) — Clients from `setu client` type an answer without a
+  documented body as `unknown` and refuse empty and dot path arguments. The generator refuses
+  documents it cannot serve
+  ([upgrade step](docs/upgrading.md#regenerate-a-client-made-with-setu-client)).
+- **BREAKING — openapi-plugin** (PR pending) — `OpenApiPlugin` documents a `*` in a path as
+  `{wildcard}`, and paths that differ only in parameter names are one path. A declared error schema
+  is under two media types with `errorSchema`
+  ([upgrade step](docs/upgrading.md#compare-the-document-of-openapiplugin)).
+- **BREAKING — exceptions** (PR pending) — `validationError()` is a `400` titled "Validation Error";
+  it was a `422`. `HttpError` refuses a status outside 400 to 599
+  ([upgrade step](docs/upgrading.md#expect-400-from-validationerror)).
+- **BREAKING — validation-plugin** (PR pending) — An answer lists the first 100 errors and counts
+  the rest in `omittedErrors`; `maxErrors` changes the limit. Each error names its `location`
+  ([upgrade step](docs/upgrading.md#set-maxerrors-to-list-more-than-100-errors)).
+- **BREAKING — validation-plugin** (PR pending) — In `validateQuery`, a field declared as a union of
+  text and a list gets every value when it is repeated; it got the last one. In `validateBody`, an
+  optional schema, or one with a default, accepts a request without a body
+  ([upgrade step](docs/upgrading.md#handle-lists-and-empty-requests-in-validatequery-and-validatebody)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -547,6 +580,16 @@ All notable changes to this project are documented here. The format follows
   when `DiPlugin` is registered.
 - **decorator-plugin** (PR pending) — A class listed in `services` or `policies` that also has
   ingress decorators, such as `@Every` or `@OnEvent`, logs a warning when it is not in `ingress`.
+- **sdk** (PR pending) — `timeoutMs` on `createClient`, on a request and on generated methods.
+- **sdk** (PR pending) — `headers` of `createSseClient` and `url` of `createRealtimeClient` accept a
+  function that runs before every connection, for a fresh token.
+- **sdk** (PR pending) — `generateOpenApiClient` reads shared parameters, request bodies and
+  responses given by `$ref`, comma-joined query lists, and wildcard parameters whose slashes are
+  kept.
+- **common, kernel, testing** (PR pending) — `ctx.queries?.(name)` returns every value sent under
+  one query name; `ctx.query` still holds the last.
+- **validation-plugin** (PR pending) — `maxErrors`, and a third argument for a custom formatter,
+  `ValidationErrorInfo`, with the part of the request and the number of errors left out.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -744,6 +787,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **sdk** (PR pending) — `backoff` in `retry` may be left out and is then `'fixed'`, and
+  `Retry-After` is read as an HTTP date as well as in seconds.
+- **sdk** (PR pending) — Reconnect waits of the realtime clients are shortened by a random part of
+  up to half, and a server's `retry:` below 100 ms counts as 100 ms.
+- **openapi-plugin** (PR pending) — `ProblemDetails` documents `errors` and `omittedErrors`, and a
+  schema from `z.email()` carries no `pattern` unless you give one.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -884,6 +933,18 @@ All notable changes to this project are documented here. The format follows
   name.
 - **cli** (PR pending) — `setu add session` and `setu add multi-tenancy` print the first options to
   consider.
+- **validation-plugin** (PR pending) — A query or form field declared as a list accepts one value,
+  `validateHeaders` finds a header in any case, and a body nested too deeply answers `400`.
+- **openapi-plugin** (PR pending) — A body schema that is optional or has a default is documented as
+  an optional request body.
+- **sdk** (PR pending) — An event that `createSseClient` cannot read, or one over 10,485,760
+  characters, is reported through `onError` and skipped; the next events arrive.
+- **decorator-plugin** (PR pending) — A controller method that returns nothing answers an empty body
+  without a JSON media type.
+- **cli** (PR pending) — A generated module documents its `404`, and the form of a generated page
+  cannot be edited while it is being sent.
+- **validation-plugin, exceptions, openapi-plugin** (PR pending) — The READMEs name the install
+  command.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

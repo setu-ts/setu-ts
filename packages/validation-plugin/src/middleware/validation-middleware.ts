@@ -11,6 +11,7 @@
  * @module
  */
 import type {
+  IRequest,
   IRequestContext,
   IValidationService,
   MiddlewareFunction,
@@ -35,7 +36,10 @@ import type {
 } from '../formatters/error-formatter.ts';
 import { rfc9457Formatter } from '../formatters/rfc9457-formatter.ts';
 import { exposesSafeParseAsync, validateSchemaAsync } from '../services/schema-parse.ts';
+import type { FieldKind } from './list-fields.ts';
+import { acceptsUndefinedBody, listFieldsOf, topLevelFields } from './list-fields.ts';
 import { formRecord } from './form-record.ts';
+import { parseJsonPart } from '../zod/form-part.ts';
 import type { ValidatedOutput, ValidatorMiddleware } from './validator-reader.ts';
 import { bindValidatorReader, recordValidated, serviceMiddleware } from './validator-reader.ts';
 
@@ -55,9 +59,95 @@ const PROBLEM_JSON = 'application/problem+json';
 
 const checks = optionChecks('validation-plugin');
 
+/** How many issues one 400 answer lists when no limit is configured. */
+export const DEFAULT_MAX_ERRORS = 100;
+
+/**
+ * Checks the one-answer issue limit and returns it, defaulting to
+ * {@linkcode DEFAULT_MAX_ERRORS}. The plugin and a directly built
+ * {@linkcode ValidationService} both read the option through here, so the two
+ * refuse the same values.
+ *
+ * @param maxErrors - The limit as the caller gave it
+ * @returns The checked limit
+ * @throws {RangeError} When `maxErrors` is not a whole number from 1
+ * @since 0.15.0
+ */
+export function resolveMaxErrors(maxErrors: number | undefined): number {
+  return checks.number('maxErrors', maxErrors, { min: 1, integer: true }) ?? DEFAULT_MAX_ERRORS;
+}
+
+/** The longest field a formatted answer reports; longer paths are cut to this. */
+const MAX_FIELD_LENGTH = 1000;
+
+/**
+ * The body depth the middleware measures before answering that the body is
+ * nested too deeply. A schema that overflows on a SHALLOWER body rethrows,
+ * because the overflow is then the application's own rule.
+ */
+const MAX_BODY_DEPTH = 500;
+
+/** The single issue a body whose nesting overflows the schema answers with. */
+const NESTED_TOO_DEEP = 'The request body is nested too deeply.';
+
 /** Reads the `forms` option; both places a middleware is declared go through here. */
 function readForms(options: ValidationMiddlewareOptions | undefined): boolean | undefined {
   return checks.boolean('forms', checks.object('options', options)?.forms);
+}
+
+// ---------------------------------------------------------------------------
+// What the middleware reads from the schema once, when it is built
+// ---------------------------------------------------------------------------
+
+/**
+ * The schema facts a middleware instance resolves once at build time and
+ * never per request.
+ */
+interface SchemaReading {
+  /**
+   * The top-level fields that take a list, read once at build time. Empty
+   * for targets where the answer is unused.
+   */
+  readonly listFields: ReadonlyMap<string, FieldKind>;
+  /**
+   * Each lowercase header name that the schema also spells with capitals,
+   * mapped to every schema key that matches it, read once at build time. Empty for other targets.
+   */
+  readonly headerSpellings: ReadonlyMap<string, readonly string[]>;
+  /** Whether a request with no body validates `undefined`, decided once. */
+  readonly optionalBody: boolean;
+}
+
+/** Reads the schema once for the target the middleware validates. */
+function readSchema(schema: unknown, target: ValidationTarget, forms: boolean): SchemaReading {
+  return {
+    listFields:
+      target === 'query' || (target === 'body' && forms)
+        ? listFieldsOf(schema)
+        : new Map<string, FieldKind>(),
+    headerSpellings: target === 'headers' ? headerSpellingsOf(topLevelFields(schema)) : new Map(),
+    optionalBody: target === 'body' && acceptsUndefinedBody(schema),
+  };
+}
+
+/**
+ * Maps the schema's field names to the header spellings to restore: every key
+ * that is not all lower case lands under the lowercase header name it
+ * matches, and keys that differ only in case, the lowercase one included, all
+ * receive the value.
+ */
+function headerSpellingsOf(
+  fields: ReadonlyMap<string, unknown>,
+): ReadonlyMap<string, readonly string[]> {
+  const spellings = new Map<string, string[]>();
+  for (const name of fields.keys()) {
+    const lowercase = name.toLowerCase();
+    if (lowercase === name) continue;
+    const known = spellings.get(lowercase);
+    if (known !== undefined) known.push(name);
+    else spellings.set(lowercase, fields.has(lowercase) ? [lowercase, name] : [name]);
+  }
+  return spellings;
 }
 
 // ---------------------------------------------------------------------------
@@ -71,10 +161,122 @@ class BodyParseError extends Error {}
 const BODY_REFUSED = Symbol('body-refused');
 
 /**
+ * Whether the request carries a body.
+ *
+ * A `transfer-encoding` header or a non-zero `content-length` says it does;
+ * otherwise the body bytes decide. Read only when the schema accepts an
+ * `undefined` body and no content type is declared.
+ */
+async function requestHasBody(request: IRequest): Promise<boolean> {
+  if (request.headers.get('transfer-encoding') !== null) return true;
+  const contentLength = request.headers.get('content-length');
+  if (contentLength !== null && contentLength !== '0') return true;
+  const bytes = await request.bytes();
+  return bytes.length > 0;
+}
+
+/**
+ * Builds the record a query schema validates.
+ *
+ * Without list fields the target is `ctx.query` itself. With them, the target
+ * is a null-prototype copy of the query's own properties where a list field
+ * holds ALL its values — even one — and a maybe field holds the list only
+ * when the key was repeated. `ctx.query` is never written.
+ */
+function queryTarget(
+  ctx: IRequestContext,
+  listFields: ReadonlyMap<string, FieldKind>,
+): Readonly<Record<string, unknown>> {
+  if (listFields.size === 0) return ctx.query;
+  const target: Record<string, unknown> = Object.create(null);
+  for (const key of Object.getOwnPropertyNames(ctx.query)) {
+    const value: unknown = ctx.query[key];
+    const kind = listFields.get(key);
+    if (kind === undefined) {
+      target[key] = value;
+      continue;
+    }
+    const values: readonly unknown[] = ctx.queries?.(key) ?? [value];
+    target[key] = kind === 'list' || values.length > 1 ? values : value;
+  }
+  return target;
+}
+
+/**
+ * Wraps a list field that was present once into a one-item list, so a list
+ * field validates the same whether it arrived once or repeated. A maybe field
+ * keeps the single value it carries when it was not repeated, and everything
+ * else `formRecord` produced stays.
+ */
+function listAwareFormRecord(
+  form: Record<string, unknown>,
+  listFields: ReadonlyMap<string, FieldKind>,
+): Record<string, unknown> {
+  for (const [name, kind] of listFields) {
+    if (kind === 'list' && Object.hasOwn(form, name) && !Array.isArray(form[name])) {
+      Object.defineProperty(form, name, {
+        value: [form[name]],
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+  }
+  return form;
+}
+
+/** The depth a value reaches, measured iteratively past `MAX_BODY_DEPTH`. */
+function bodyNestedTooDeeply(value: unknown): boolean {
+  // Iterative on purpose: the recursive schema parse has already overflowed,
+  // so a recursive walk here would overflow on the very value it measures.
+  // The walk stops at the first level beyond the limit, so it never descends
+  // a deep body further than that.
+  let depth = 0;
+  const pending: unknown[][] = [[value]];
+  // Each pass consumes one level, and a level is only ever replaced by the
+  // children of the level below the limit, so the loop ends.
+  while (pending.length > 0) {
+    const level = pending.pop()!;
+    depth += 1;
+    if (depth > MAX_BODY_DEPTH) return true;
+    const children: unknown[] = [];
+    for (const item of level) {
+      // The bytes of an uploaded file nest nothing.
+      if (item === null || typeof item !== 'object' || ArrayBuffer.isView(item)) continue;
+      if (Array.isArray(item)) {
+        for (const child of item) children.push(child);
+      } else {
+        for (const key of Object.keys(item)) {
+          children.push((item as Record<string, unknown>)[key]);
+        }
+      }
+    }
+    if (children.length > 0) pending.push(children);
+  }
+  return false;
+}
+
+/** Whether a form field holds JSON nested beyond the depth limit. */
+function partNestedTooDeeply(form: unknown): boolean {
+  if (form === null || typeof form !== 'object') return false;
+  return Object.values(form)
+    .flat()
+    .some((part) => {
+      try {
+        return bodyNestedTooDeeply(parseJsonPart(part));
+      } catch {
+        return false;
+      }
+    });
+}
+
+/**
  * Extract raw data from the request based on the target.
  *
  * @param ctx - The request context
  * @param target - Which request part to extract
+ * @param forms - Whether form media types are validated (body target only)
+ * @param reading - The schema facts resolved once at build time
  * @returns The extracted data
  * @throws {BodyParseError} When the body cannot be read
  */
@@ -82,10 +284,18 @@ async function extractTarget(
   ctx: IRequestContext,
   target: ValidationTarget,
   forms: boolean,
+  reading: SchemaReading,
 ): Promise<unknown> {
   switch (target) {
     case 'body': {
       const contentType = ctx.request.headers.get('content-type');
+      // A schema that accepts `undefined` validates a request with neither a
+      // content type nor a body as `undefined` instead of refusing its media
+      // type. A request that declares a type or carries bytes is handled as
+      // before.
+      if (reading.optionalBody && contentType === null && !(await requestHasBody(ctx.request))) {
+        return undefined;
+      }
       const mediaType = contentType?.split(';', 1)[0]?.trim();
       if (
         forms &&
@@ -95,7 +305,7 @@ async function extractTarget(
         try {
           const form = await ctx.request.formData?.();
           if (form === undefined) throw new BodyParseError('Unsupported form body');
-          return formRecord(form);
+          return listAwareFormRecord(formRecord(form), reading.listFields);
         } catch (error) {
           const hint = httpStatusHintOf(error);
           if (hint !== undefined && hint.status !== 400) throw error;
@@ -122,7 +332,7 @@ async function extractTarget(
     }
 
     case 'query':
-      return ctx.query;
+      return queryTarget(ctx, reading.listFields);
 
     case 'params':
       return ctx.params;
@@ -130,7 +340,16 @@ async function extractTarget(
     case 'headers': {
       const record: Record<string, string> = {};
       for (const [key, value] of ctx.request.headers.entries()) {
-        record[key] = value;
+        // `Headers` entries carry lowercase names. A schema key written with
+        // capitals receives its header's value under the key as written,
+        // instead of the lowercase name; keys that differ only in case all
+        // receive it.
+        const spelled = reading.headerSpellings.get(key);
+        if (spelled === undefined) {
+          record[key] = value;
+          continue;
+        }
+        for (const name of spelled) record[name] = value;
       }
       return record;
     }
@@ -169,7 +388,7 @@ async function extractTarget(
 // ---------------------------------------------------------------------------
 
 /**
- * Create a validation middleware function.
+ * Creates a validation middleware function.
  *
  * The middleware extracts data from the specified request target, validates it
  * via the provided validation service, and either stores the validated value
@@ -183,6 +402,11 @@ async function extractTarget(
  * starts asynchronous rules and leaves their promises unobserved. Such a
  * service's own `validate` logic (a strictness policy, sanitizing, messages)
  * therefore does not run for Zod schemas; give it `validateAsync` to keep it.
+ *
+ * The middleware limits how many issues one 400 answer lists to
+ * {@linkcode DEFAULT_MAX_ERRORS}, cuts a longer field to
+ * {@linkcode MAX_FIELD_LENGTH} characters, and passes every formatter the
+ * request part and the omitted count.
  *
  * @param schema - The schema (must expose `safeParse` or `safeParseAsync`)
  * @param target - Which request part to validate (`'body'`, `'query'`, etc.)
@@ -210,6 +434,7 @@ export function buildValidationMiddleware<S>(
   formatter: ValidationErrorFormatter,
   token: object = {},
   options?: ValidationMiddlewareOptions,
+  maxErrors: number = DEFAULT_MAX_ERRORS,
 ): ValidatorMiddleware<ValidatedOutput<S>> {
   // A `forms` that is not a boolean is refused here, where the middleware is
   // built, before any request reaches it.
@@ -222,6 +447,10 @@ export function buildValidationMiddleware<S>(
   // `rfc7807Formatter` is the same object, so it is covered by this membership
   // test without a second entry.
   const isProblemJson = PROBLEM_DETAILS_FORMATTERS.has(formatter);
+  // The schema shape is read ONCE, when the middleware is built, never per
+  // request: which fields take a list, which names the header fields use, and
+  // whether an absent body validates as `undefined`.
+  const reading = readSchema(schema, target, forms);
 
   // Branded so `@setu-ts/openapi-plugin` can DESCRIBE what this route
   // validates without importing this package (AI_GUIDELINES §2.2). The brand
@@ -238,11 +467,10 @@ export function buildValidationMiddleware<S>(
       async (ctx, next) => {
         let rawData: unknown;
         try {
-          rawData = await extractTarget(ctx, target, forms);
+          rawData = await extractTarget(ctx, target, forms, reading);
         } catch (e) {
           if (e instanceof BodyParseError) {
-            const issues: readonly ValidationIssue[] = [{ path: '', message: e.message }];
-            respond(ctx, await formatter(issues, ctx), isProblemJson);
+            respond(ctx, await parseFailure(ctx, formatter, e.message, target), isProblemJson);
             return;
           }
           throw e;
@@ -254,12 +482,32 @@ export function buildValidationMiddleware<S>(
         // for a schema that exposes `safeParseAsync`: parsing that one
         // synchronously starts its asynchronous rules and leaves their promises
         // unobserved, so a rule that later rejects would end the process.
-        const result =
-          service.validateAsync !== undefined
-            ? await service.validateAsync(schema, rawData)
-            : exposesSafeParseAsync(schema)
-              ? await validateSchemaAsync(schema, rawData)
-              : service.validate(schema, rawData);
+        let result;
+        try {
+          result =
+            service.validateAsync !== undefined
+              ? await service.validateAsync(schema, rawData)
+              : exposesSafeParseAsync(schema)
+                ? await validateSchemaAsync(schema, rawData)
+                : service.validate(schema, rawData);
+        } catch (error) {
+          // A schema so deep it overflows the stack is the request's fault
+          // when the raw body really is deeper than the depth limit, and the
+          // application's own rule otherwise, so that error is rethrown.
+          if (
+            target === 'body' &&
+            error instanceof RangeError &&
+            (bodyNestedTooDeeply(rawData) || (forms && partNestedTooDeeply(rawData)))
+          ) {
+            respond(
+              ctx,
+              await parseFailure(ctx, formatter, NESTED_TOO_DEEP, target),
+              isProblemJson,
+            );
+            return;
+          }
+          throw error;
+        }
 
         if (result.success) {
           ctx.state.set(validatedStateKey(target), result.value);
@@ -268,13 +516,57 @@ export function buildValidationMiddleware<S>(
           return;
         }
 
-        respond(ctx, await formatter(result.error, ctx), isProblemJson);
+        const omitted = result.error.length > maxErrors ? result.error.length - maxErrors : 0;
+        respond(
+          ctx,
+          await formatter(listedIssues(result.error, maxErrors), ctx, {
+            location: target,
+            omitted,
+          }),
+          isProblemJson,
+        );
         return;
       },
       { target, schema, ...(forms ? { forms: true as const } : {}) },
     ),
     target,
     token,
+  );
+}
+
+/**
+ * Formats the one-issue body of a 400 the middleware answered before any
+ * schema result existed: an unreadable body, or one nested too deeply.
+ */
+function parseFailure(
+  ctx: IRequestContext,
+  formatter: ValidationErrorFormatter,
+  message: string,
+  target: ValidationTarget,
+): FormatValidationErrors | Promise<FormatValidationErrors> {
+  const issues: readonly ValidationIssue[] = [{ path: '', message }];
+  return formatter(issues, ctx, { location: target, omitted: 0 });
+}
+
+/**
+ * The issues one 400 answer lists: at most `maxErrors` of them, with a field
+ * longer than {@linkcode MAX_FIELD_LENGTH} characters cut to that length with
+ * the last character replaced by an ellipsis. Custom formatters receive the
+ * listed, cut issues like the built-in ones do.
+ */
+function listedIssues(
+  issues: readonly ValidationIssue[],
+  maxErrors: number,
+): readonly ValidationIssue[] {
+  const listed = issues.length > maxErrors ? issues.slice(0, maxErrors) : issues;
+  return listed.map((issue) =>
+    issue.path.length <= MAX_FIELD_LENGTH
+      ? issue
+      : {
+          path: `${issue.path.slice(0, MAX_FIELD_LENGTH - 1)}…`,
+          message: issue.message,
+          ...(issue.code !== undefined && { code: issue.code }),
+        },
   );
 }
 
@@ -320,7 +612,8 @@ function respond(ctx: IRequestContext, body: FormatValidationErrors, isProblemJs
  *
  * The first-party service requires a JSON media type (`application/json` or
  * `application/*+json`), or a form media type when `options.forms` is `true`.
- * Unsupported or absent types answer 415 before the body is read. A replacement
+ * Any other type, or none, answers 415, unless the schema accepts `undefined`
+ * and the request has neither a type nor a body. A replacement
  * service owns its own media-type handling. Cookie-authenticated routes still
  * need `csrfMiddleware` or `csrfFormMiddleware`, including opted-in form routes.
  *

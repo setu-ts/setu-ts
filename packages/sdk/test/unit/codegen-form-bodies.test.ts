@@ -73,8 +73,8 @@ describe('codegen form bodies', () => {
       }
     }
   });
-  it('keeps bodies without content and supported media without a schema bodiless', () => {
-    for (const body of [undefined, {}, { content: { 'application/json': {} } }]) {
+  it('keeps bodies without content bodiless', () => {
+    for (const body of [undefined, {}]) {
       const source = generateOpenApiClient(doc(body));
       expect(source).not.toContain('json:');
       expect(source).not.toContain('multipart:');
@@ -286,8 +286,8 @@ describe('codegen form bodies', () => {
     expect(source.match(/function toJsonPart\(/g)).toHaveLength(1);
     expect(source).toContain('toJsonPart: _toJsonPart,');
     expect(source).toContain('globalThis: _globalThis,');
-    expect(source).toContain('encodeURIComponent(_toJsonPart)');
-    expect(source).toContain('encodeURIComponent(_globalThis)');
+    expect(source).toContain("encodePathArgument(_toJsonPart, 'toJsonPart')");
+    expect(source).toContain("encodePathArgument(_globalThis, 'globalThis')");
     expect(source.match(/toJsonPart\(opts.body.a, 'application\/json'\)/g)).toHaveLength(2);
   });
 

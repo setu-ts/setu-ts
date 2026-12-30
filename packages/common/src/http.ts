@@ -480,6 +480,19 @@ export interface IRequestContext<Params = Readonly<Record<string, string>>> {
   readonly route?: string | undefined;
   /** Query string parameters. A name the request does not have is `undefined`. */
   readonly query: Readonly<Record<string, string | undefined>>;
+  /**
+   * Returns every value the query string sends under one name, in the order sent, and an empty
+   * list for a name it does not send. `query` holds the last of them.
+   *
+   * @param name - The query parameter's name
+   * @returns The values sent
+   * @example
+   * ```typescript
+   * ctx.queries?.('tag'); // ['a', 'b'] for ?tag=a&tag=b
+   * ```
+   * @since 0.15.0
+   */
+  queries?(name: string): readonly string[];
   /** Request-scoped state for passing data between middleware and handlers. */
   readonly state: Map<string, unknown>;
   /** High-resolution timestamp captured when the context was created. */

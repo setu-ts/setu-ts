@@ -19,6 +19,7 @@ import { resolveSchemaPolicy, ValidationService } from '../services/validation-s
 import { ResponseSchemaService } from '../services/response-schema-service.ts';
 import type { ErrorFormat, ValidationErrorFormatter } from '../formatters/error-formatter.ts';
 import { resolveFormatter } from '../formatters/error-formatter.ts';
+import { resolveMaxErrors } from '../middleware/validation-middleware.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -55,6 +56,20 @@ export interface ValidationPluginOptions {
    * used unchanged.
    */
   readonly forbidNonWhitelisted?: boolean;
+
+  /**
+   * How many issues one 400 answer lists. A whole number from 1; the default
+   * is 100.
+   *
+   * The limit lives in the validation middleware, so every format — a custom
+   * formatter included — receives at most this many issues, each answer's
+   * summary count still names the TOTAL number of issues, and a body with
+   * omitted issues carries an `omittedErrors` member with their number. The
+   * results of `ValidationService.validate` and `validateAsync` stay complete.
+   *
+   * @since 0.15.0
+   */
+  readonly maxErrors?: number;
 }
 
 /** Plugin name — matches the package name without the scope. */
@@ -86,6 +101,8 @@ const checks = optionChecks(PLUGIN_NAME);
  * @throws {TypeError} When `whitelist` or `forbidNonWhitelisted` is not a
  *   boolean, or `errorFormat` is neither a built-in format name nor a
  *   function; refused when `ValidationPlugin()` is called
+ * @throws {RangeError} When `maxErrors` is not a whole number from 1; refused
+ *   when `ValidationPlugin()` is called
  * @since 0.1.0
  */
 export function ValidationPlugin(options?: ValidationPluginOptions): IPlugin {
@@ -100,6 +117,7 @@ export function ValidationPlugin(options?: ValidationPluginOptions): IPlugin {
       ? {}
       : { forbidNonWhitelisted: options.forbidNonWhitelisted }),
   });
+  const maxErrors = resolveMaxErrors(options?.maxErrors);
 
   return {
     name: PLUGIN_NAME,
@@ -108,7 +126,7 @@ export function ValidationPlugin(options?: ValidationPluginOptions): IPlugin {
     priority: PLUGIN_PRIORITY.HIGH,
 
     register(ctx: IPluginContext): void {
-      const service = new ValidationService(formatter, policy);
+      const service = new ValidationService(formatter, policy, maxErrors);
       ctx.services.register<IValidationService>(CAPABILITIES.VALIDATION, service);
       ctx.services.register<IResponseSchemaService>(
         CAPABILITIES.RESPONSE_SCHEMA,

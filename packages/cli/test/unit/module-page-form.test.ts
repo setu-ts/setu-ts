@@ -65,7 +65,7 @@ describe('generated module page form', () => {
       );
       expect(page).toContain(`<label className='${LABEL_CLASS}'>`);
       expect(flat(page)).toContain(
-        `<input name='name' maxLength={200} className='${INPUT_CLASS}' />`,
+        `<input name='name' maxLength={200} readOnly={submitting} className='${INPUT_CLASS}' />`,
       );
       expect(page).toContain(
         "{result?.error\n            ? <p role='alert' className='text-sm text-destructive'>{result.error}</p>\n            : null}",
@@ -79,31 +79,42 @@ describe('generated module page form', () => {
     const page = pageFor('articles');
     expect(page).toContain(`<label className='${LABEL_CLASS}'>\n            Name`);
     expect(flat(page)).toContain(
-      `<input name='name' maxLength={200} className='${INPUT_CLASS}' />`,
+      `<input name='name' maxLength={200} readOnly={submitting} className='${INPUT_CLASS}' />`,
     );
     expect(flat(page)).not.toContain("<input name='name' required");
     // One attribute a line, as Prettier and `deno fmt` lay an input of this length out.
     expect(page).toContain(
-      `            <input\n              name='name'\n              maxLength={200}\n              className='${INPUT_CLASS}'\n            />\n`,
+      `            <input\n              name='name'\n              maxLength={200}\n              readOnly={submitting}\n              className='${INPUT_CLASS}'\n            />\n`,
     );
   });
 
   it.each([
     [
       'title:string',
-      "<input name='title' required maxLength={200} className='" + INPUT_CLASS + "' />",
+      "<input name='title' required maxLength={200} readOnly={submitting} className='" +
+        INPUT_CLASS +
+        "' />",
     ],
-    ['title:string?', "<input name='title' maxLength={200} className='" + INPUT_CLASS + "' />"],
+    [
+      'title:string?',
+      "<input name='title' maxLength={200} readOnly={submitting} className='" +
+        INPUT_CLASS +
+        "' />",
+    ],
     [
       'price:number',
-      "<input type='number' name='price' required step='any' className='" + INPUT_CLASS + "' />",
+      "<input type='number' name='price' required step='any' readOnly={submitting} className='" +
+        INPUT_CLASS +
+        "' />",
     ],
     [
       'price:number?',
-      "<input type='number' name='price' step='any' className='" + INPUT_CLASS + "' />",
+      "<input type='number' name='price' step='any' readOnly={submitting} className='" +
+        INPUT_CLASS +
+        "' />",
     ],
-    ['active:boolean', "<input type='checkbox' name='active' />"],
-    ['active:boolean?', "<input type='checkbox' name='active' />"],
+    ['active:boolean', "<input type='checkbox' name='active' disabled={submitting} />"],
+    ['active:boolean?', "<input type='checkbox' name='active' disabled={submitting} />"],
   ] as const)('renders %s with the products classes', (spec, input) => {
     const parsed = parseFields(spec);
     if ('message' in parsed) throw new Error(parsed.message);

@@ -200,7 +200,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/runtime/README.md': 7,
   // M98n: +1 for the devtool-gated observed-fetch composition.
   // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
-  'packages/sdk/README.md': 16,
+  'packages/sdk/README.md': 17,
   'packages/telemetry-plugin/README.md': 3,
   // Recording fakes: +1 for the capability override example.
   'packages/testing/README.md': 11,

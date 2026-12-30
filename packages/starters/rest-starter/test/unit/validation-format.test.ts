@@ -81,7 +81,7 @@ describe('rest-starter validation format (C3)', () => {
       const v = JSON.parse(val.body as string) as Record<string, unknown>;
       expect(v.type).toBeUndefined();
       expect(v.message).toBe('Validation failed with 1 issue(s).');
-      expect(v.errors).toEqual([{ field: 'name', message: 'name is required' }]);
+      expect(v.errors).toEqual([{ field: 'name', message: 'name is required', location: 'body' }]);
     } finally {
       await app.stop();
     }

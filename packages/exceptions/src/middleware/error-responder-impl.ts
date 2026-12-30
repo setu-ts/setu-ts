@@ -167,7 +167,10 @@ export function createErrorResponder(
       // written, so the formatted body's `status` member agrees with the status
       // actually written. Idempotent, so the common path through
       // `respondWithError` — which already sanitized — reports nothing twice.
-      const status = resolveResponseStatus(init.status, target);
+      // A status below 400 is no error status, so the answer is a 500, as for a
+      // status that cannot be served: only the number is wrong.
+      const served = resolveResponseStatus(init.status, target);
+      const status = served < 400 ? 500 : served;
       const error = buildErrorFromInit(status === init.status ? init : { ...init, status });
       // The formatter's `ctx` parameter is a FULL `IRequestContext` by its
       // contract (M70f re-review round 2, finding 2). The target is a full

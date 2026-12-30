@@ -815,7 +815,8 @@ function unsupportedReturnKind(value: unknown): string | undefined {
 /**
  * Builds the route handler wrapper: resolves decorator parameters, applies the
  * declared response shaping, calls the controller method, and serializes the
- * return value (unless the method already returned a `HandlerResult`).
+ * return value (unless the method already returned a `HandlerResult`). A method
+ * that returns nothing answers with an empty body and no media type.
  *
  * The shaping is written BEFORE the method is invoked, and both halves of that
  * position are load-bearing. Writing before the `isHandlerResult` test is what
@@ -835,6 +836,7 @@ function createHandler(
   render?: RenderRoute,
   shaping?: ResponseShaping,
   resolveInstance?: () => unknown,
+  declaresResponse = false,
 ): RouteHandler {
   let deferredMethod: ((...args: unknown[]) => unknown) | undefined;
   const method =
@@ -860,6 +862,9 @@ function createHandler(
       );
     }
     if (render === undefined) {
+      // Nothing to serialize: an empty body, without a JSON media type. A
+      // declared response still goes through `json()`, which checks it.
+      if (result === undefined && !declaresResponse) return ctx.response.send();
       return ctx.response.json(result);
     }
     // The render branch: the engine is resolved per request through the same
@@ -1347,6 +1352,14 @@ function buildResponseSchemas(route: RouteMetadata): Record<number, unknown> | u
     }
   }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Whether a route declares a schema for one of its successful answers. */
+function declaresResponseSchema(route: RouteMetadata): boolean {
+  return Object.entries(route.openapi?.responses ?? {}).some(
+    ([status, response]) =>
+      status.startsWith('2') && (response as { readonly schema?: unknown }).schema !== undefined,
+  );
 }
 
 /**
@@ -1867,6 +1880,7 @@ function registerController(
       render,
       shaping,
       resolveInstance,
+      declaresResponseSchema(route),
     );
     // D14: function entries pass through unchanged; a capability token entry
     // becomes a slot resolved once per application at `onInit`. The label is

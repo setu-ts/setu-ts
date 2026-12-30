@@ -1804,6 +1804,9 @@ interface ValidationPluginOptions {
   /** Error response format. Defaults to 'default'. */
   readonly errorFormat?: ErrorFormat | ValidationErrorFormatter;
 
+  /** How many errors one answer lists, a whole number from 1. Defaults to 100. */
+  readonly maxErrors?: number;
+
   /**
    * Strip properties the schema does not declare. Applied once per middleware
    * at registration time via the schema's own `.strip()` (Zod-style). A schema
@@ -1823,13 +1826,38 @@ interface ValidationPluginOptions {
 export type ValidationErrorFormatter = (
   issues: readonly ValidationIssue[],
   ctx?: IRequestContext,
+  info?: ValidationErrorInfo,
 ) => FormatValidationErrors | Promise<FormatValidationErrors>;
 
 export type BuiltInErrorFormatter = (
   issues: readonly ValidationIssue[],
   ctx?: IRequestContext,
+  info?: ValidationErrorInfo,
 ) => FormatValidationErrors;
+
+export interface ValidationErrorInfo {
+
+  readonly location: 'body' | 'query' | 'params' | 'headers' | 'cookies';
+  readonly omitted: number; // errors the answer leaves out
+}
 ```
+
+Since 0.15.0, every entry of `errors` in the built-in formats has `location` beside `field`,
+`message` and `code`. An answer lists at most `maxErrors` errors and then carries `omittedErrors`,
+the number left out; the count in its text is the total. A `field` over 1,000 characters is cut.
+`validate()` and `validateAsync()` return every issue.
+
+### What a request value becomes before validation
+
+Since 0.15.0:
+
+- A query or form field that the schema declares as an array or a tuple gets a list, also for one
+  value. A union of a list and something else gets it when the field is repeated. An array inside
+  `z.preprocess` is not seen. `ctx.query` does not change.
+- `validateHeaders` finds a header whatever the case of the schema's key, and keeps that key.
+- `validateBody` gives `undefined` to a schema that accepts it (`.optional()`, `.default()`,
+  `.prefault()` or `.catch()` outermost) when a request has no body and no `Content-Type`.
+- A body nested too deeply for its schema answers `400`.
 
 ### Form-file schemas (`@setu-ts/validation-plugin/zod`)
 
@@ -2014,23 +2042,24 @@ The first-party validation service requires `application/json` or any `applicati
 type, ignoring case and parameters, or a recognised form type when forms are enabled. Unsupported
 types, including `text/plain` and an absent header, answer `415` before any body read, through the
 application's error responder. Clients must send `Content-Type: application/json` for JSON,
-including on an empty body-validated request. Routes reading `ctx.request.json()` directly are
-unchanged; replacement `IValidationService` implementations own their media-type handling.
-Cookie-authenticated routes still need `csrfMiddleware` or `csrfFormMiddleware`. The 415 takes the
-error responder's format, while a `400` validation failure takes
-`ValidationPlugin({ errorFormat })`, so set both to the same format; the CLI templates set both to
-`'rfc9457'`.
+including on an empty body-validated request, unless the schema is optional or has a default. Routes
+reading `ctx.request.json()` directly are unchanged; replacement `IValidationService`
+implementations own their media-type handling. Cookie-authenticated routes still need
+`csrfMiddleware` or `csrfFormMiddleware`. The 415 takes the error responder's format, while a `400`
+validation failure takes `ValidationPlugin({ errorFormat })`, so set both to the same format; the
+CLI templates set both to `'rfc9457'`.
 
-The form is converted to a record before validation: a field sent once is a single value, a repeated
-field becomes an array of its values in wire order, and a name ending `[]` is always an array (kept
-under the name as written). Values are strings or the framework's `FormFile` — NOT a web `File`, so
-`z.instanceof(File)` refuses a file part and a schema checks the `FormFile` shape instead; numbers
-and booleans arrive as strings, so schemas use `z.coerce` for them. A form that carries the session
-plugin's `_csrf` field reaches the schema, where a Zod object strips the unknown key by default and
-`forbidNonWhitelisted` (or the schema's own `.strict()`) refuses it. A body the runtime refuses for
-size (`RuntimePlugin({ maxBodyBytes })`) answers `413` — on a validated route it used to answer
-`400` — and a form body that cannot be parsed answers the same `400` a malformed body does. The
-generated OpenAPI document still describes a validated body as `application/json`.
+The form is converted to a record before validation: a field sent once is a single value, or a list
+of one when the schema declares a list, a repeated field becomes an array of its values in wire
+order, and a name ending `[]` is always an array (kept under the name as written). Values are
+strings or the framework's `FormFile` — NOT a web `File`, so `z.instanceof(File)` refuses a file
+part and a schema checks the `FormFile` shape instead; numbers and booleans arrive as strings, so
+schemas use `z.coerce` for them. A form that carries the session plugin's `_csrf` field reaches the
+schema, where a Zod object strips the unknown key by default and `forbidNonWhitelisted` (or the
+schema's own `.strict()`) refuses it. A body the runtime refuses for size
+(`RuntimePlugin({ maxBodyBytes })`) answers `413` — on a validated route it used to answer `400` —
+and a form body that cannot be parsed answers the same `400` a malformed body does. The generated
+OpenAPI document still describes a validated body as `application/json`.
 
 ### Sanitization
 
@@ -14009,12 +14038,12 @@ Neither flag enforces access control or adds `Deprecation`/`Sunset` headers.
 Since 0.13.0. `OpenApiGeneratorOptions` (and so `OpenApiPluginOptions` and `OpenApiServiceOptions`)
 adds:
 
-| Option                 | Type        | Default | Behaviour                                                                                                 |
-| ---------------------- | ----------- | ------- | --------------------------------------------------------------------------------------------------------- |
-| `deriveErrorResponses` | `boolean`   | `true`  | Adds the statuses and headers the route's own branded middleware answers with; `false` adds none.         |
-| `errorSchema`          | `'rfc9457'` | —       | Points every generated error response at one `ProblemDetails` component under `application/problem+json`. |
+| Option                 | Type        | Default | Behaviour                                                                                                                                          |
+| ---------------------- | ----------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deriveErrorResponses` | `boolean`   | `true`  | Adds the statuses and headers the route's own branded middleware answers with; `false` adds none.                                                  |
+| `errorSchema`          | `'rfc9457'` | —       | Points every generated error response, and each declared one without a schema, at one `ProblemDetails` component under `application/problem+json`. |
 
-What a route's `middleware` array adds (a status the route declares is never changed):
+What a route's `middleware` array adds (a status the route declares is never replaced):
 
 | Brand on the route's middleware                                 | Statuses                                                            | Headers                                                                                                     |
 | --------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -14031,11 +14060,23 @@ is not visible to the generator. `501`, `503`, a recorded `504` and the `signInP
 not documented.
 
 The `ProblemDetails` component is
-`{ type: 'object', properties: { type: { type: 'string', format: 'uri-reference', default: 'about:blank' }, title: { type: 'string' }, status: { type: 'integer', minimum: 100, maximum: 599 }, detail: { type: 'string' }, instance: { type: 'string', format: 'uri-reference' } } }`,
-with no `required` list and no `additionalProperties: false`. It is added only when a generated
-error response uses it, claimed after every operation, so an application schema already named
+`{ type: 'object', properties: { type: { type: 'string', format: 'uri-reference', default: 'about:blank' }, title: { type: 'string' }, status: { type: 'integer', minimum: 100, maximum: 599 }, detail: { type: 'string' }, instance: { type: 'string', format: 'uri-reference' }, errors: { type: 'array', items: { type: 'object', properties: { field: { type: 'string' }, message: { type: 'string' }, code: { type: 'string' }, location: { type: 'string', enum: ['body', 'query', 'params', 'headers', 'cookies'] } }, required: ['field', 'message'] } }, omittedErrors: { type: 'integer', minimum: 1 } } }`,
+with no `required` list and no `additionalProperties: false`. It is added only when an error
+response uses it, claimed after every operation, so an application schema already named
 `ProblemDetails` keeps the name and this one is suffixed. Any `errorSchema` other than `'rfc9457'`
 throws `OpenApiDocumentOptionsError` with `reason: 'error-schema'`.
+
+Since 0.15.0, with `errorSchema` set, a declared response from 400 to 599 that names only a schema
+is documented under `application/problem+json` and `application/json`, both with that schema. One
+that names neither a schema nor `content` has the `ProblemDetails` body. One with its own `content`
+stays as declared.
+
+Also since 0.15.0: a `*` in a path is documented as the path parameter `wildcard` (then
+`wildcard2`), with `x-setu-wildcard: true` on `OpenApiParameter` when it matches the rest of the
+path, so the derived id of `GET /files/*` is `get-files-by-wildcard`. Routes whose paths differ only
+in parameter names share one path item under the first route's names, with a warning.
+`requestBody.required` is `false` when the Zod body schema is optional or has a default; an upload
+stays required. A schema from `z.email()` carries no `pattern` unless you give one.
 
 A `response` value that owns any of `schema`, `description` and `headers` is read as a
 `RouteResponseDocumentation`. Its `headers` become the response's `headers` object: each header's
@@ -17894,7 +17935,7 @@ empty string is allowed.
 | `UnsupportedFormEncodingError`                         | class     | The not-a-form rejection behind `parseFormBody` and `IRequest.formData?()`, branded `415 Unsupported Media Type` at construction — the `MalformedRequestBodyError` precedent: answered in the application's configured format rather than a masked `500`, and exported so a handler catching its own `formData()` rejection can use `instanceof`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `RequestBodyTooLargeError`, `RequestBodyReadError`     | class     | **Since 0.15.0 exported here too.** The `413` and `400` a bounded body read rejects with; see [Bounding the request body](#bounding-the-request-body)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `RouteVersionSelector`                                 | type      | **Since 0.15.0.** Where a request carries its API version, on `RouteInfo.versionSelector`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `resolveResponseStatus(status, target)`                | function  | Returns a status the web `Response` constructor accepts, clamping anything outside `[200, 599]`, any non-integer, and the null-body statuses `204`/`205`/`304` (in range, but the Fetch standard forbids the body every path here writes — unclamped, the runtime mapper would drop that body and serve a bodiless `204`, discarding the error) to `500` and reporting it through the logger capability when the target carries one. Applied by `respondWithError` before it delegates, and by `createErrorResponder`'s responder before it builds the error, so the formatted body's status member and the written status cannot disagree. Exists because two shipped call sites take a status the APPLICATION authors (the multi-tenancy `rejectionStatus`, a `WebSocketGuardDecision.status`; `FlagGuardOptions.statusCode` was a third until 0.14.0, when `createFlagGuard` began refusing any status outside 400–599 at guard creation), so a typo such as `4004` for `404` otherwise threw `RangeError` out of the error path itself.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `resolveResponseStatus(status, target)`                | function  | Returns a status the web `Response` constructor accepts, clamping anything outside `[200, 599]`, any non-integer, and the null-body statuses `204`/`205`/`304` (in range, but the Fetch standard forbids the body every path here writes — unclamped, the runtime mapper would drop that body and serve a bodiless `204`, discarding the error) to `500` and reporting it through the logger capability when the target carries one. A status below `400` passes here, and the `errorHandler` responder answers it as `500`. Applied by `respondWithError` before it delegates, and by `createErrorResponder`'s responder before it builds the error, so the formatted body's status member and the written status cannot disagree. Exists because a shipped call site takes a status the APPLICATION authors (a `WebSocketGuardDecision.status`; `FlagGuardOptions.statusCode` was another until 0.14.0, when `createFlagGuard` began refusing any status outside 400–599 at guard creation), so a typo such as `4004` for `404` otherwise threw `RangeError` out of the error path itself.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `resolveViewEngine(services)`                          | function  | The one lookup `renderView` (`@setu-ts/view-plugin`) and `@Render` (`@setu-ts/decorator-plugin`) use per request: the registry's `CAPABILITIES.VIEW`, else the DI container's when it has the token. A container construction failure propagates; absent means absent — the caller's per-route refusal is the diagnostic. `services` is `ctx.services` at request time; `DecoratorPlugin` also calls it during startup when a `@Render` route exists (at `register()`, or once the DI container closes for an engine waiting on a later plugin's dependency), so an engine that cannot be built fails the start (0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `respondWithError(ctx, init)`                          | function  | Writes an error response through the request's published `IErrorResponder` (the application's configured format), falling back to `{ error, detail? }` when `errorHandler` has not published one. The seam that lets a package that produces error responses but may not import `@setu-ts/exceptions` answer in the configured format. An optional `problem` on the init is honoured by both Problem Details formats only — the fallback and `default` format ignore it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `ProblemTypeInit`                                      | type      | **Since 0.12.0.** `{ type, title, extensions? }` carried by `ErrorResponseInit.problem`. Both Problem Details formats (`rfc9457`, `rfc7807`) emit its `type` and `title` instead of the status-derived ones and merge `extensions` into the body, dropping any extension named after a core member (`type`, `title`, `status`, `detail`, `instance`, `errors`, `stack`) even when that member is absent. The `default` format and the no-responder fallback ignore it, so their output is unchanged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -18264,9 +18305,8 @@ Contract notes:
   `statusCode` shape an HTTP client's error also has: the GraphQL masker answers it with a code, the
   kernel's fallback (no `errorHandler` registered) answers its status instead of an opaque `500`,
   and the resource-server Bearer challenge adds `WWW-Authenticate` to a thrown `unauthorized()`. A
-  5xx or out-of-range `HttpError` is not branded — a hint promises a caller-safe `detail`, and a
-  server fault's message makes no such promise. `errorHandler` still reads the `HttpError` itself,
-  never its brand.
+  5xx `HttpError` is not branded — a hint promises a caller-safe `detail`, and a server fault's
+  message makes no such promise. `errorHandler` still reads the `HttpError` itself, never its brand.
 
   A hint may also carry an optional `problem` (`ProblemTypeInit`): `errorHandler` builds through the
   same `buildErrorFromInit` the responder uses, so both Problem Details formats emit the problem's
@@ -18281,12 +18321,11 @@ Contract notes:
   so an unserveable status would make the error handler itself the fault — a throw escaping the one
   `catch` that exists to contain throws — and a hint says how an ERROR is answered, which is never a
   success or a redirect. This is deliberately stricter than the `ErrorResponseInit` it extends,
-  whose `status` is a plain `number` that an application authors (the multi-tenancy
-  `rejectionStatus` is the shipped example — `FlagGuardOptions.statusCode` was one until 0.14.0,
-  when `createFlagGuard` began refusing any status outside 400–599 at guard creation) and so may
-  legitimately be any serveable status, not only an error one. `ErrorResponseInit.status` is guarded
-  separately, by `resolveResponseStatus`, against the serveability bound `[200, 599]` rather than
-  this error-ness one.
+  whose `status` is a plain `number` that an application may author (a
+  `WebSocketGuardDecision.status` is the shipped example — `FlagGuardOptions.statusCode` was one
+  until 0.14.0, when `createFlagGuard` began refusing any status outside 400–599 at guard creation).
+  `ErrorResponseInit.status` is guarded separately, by `resolveResponseStatus`, against the
+  serveability bound `[200, 599]` rather than this error-ness one.
 
 <!-- version:history -->
 
@@ -18334,14 +18373,15 @@ Contract notes:
 - `JSON_SCHEMA_BRAND = Symbol.for("setu.json-schema")`,
   `withJsonSchema<T extends object>(schema: T): T` and
   `jsonSchemaOf(value: unknown): object | undefined` mark a plain JSON Schema object that
-  `@setu-ts/openapi-plugin`'s `ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy)
-  before its Zod check; nothing duck-types `toJSONSchema`. A branded schema that carries `$defs` or
-  `definitions` (anywhere in its schema positions) is refused at document build with
-  `OpenApiDocumentOptionsError`, reason `json-schema-defs`: its `#/$defs/...` pointers would dangle
-  in an OpenAPI document; register shared parts with `addSchema` and reference them as
-  `#/components/schemas/<name>`. The brand's value IS the schema object, so the reader hands it back
-  verbatim. The brand is symbol-keyed and non-enumerable, and a foreign value — including a brand
-  whose value is not the branded object — reads as absent rather than being trusted.
+  `@setu-ts/openapi-plugin`'s `ZodToOpenApi.transform` passes through as a deep-frozen copy (without
+  the `pattern` that Zod writes for `z.email()`) before its Zod check; nothing duck-types
+  `toJSONSchema`. A branded schema that carries `$defs` or `definitions` (anywhere in its schema
+  positions) is refused at document build with `OpenApiDocumentOptionsError`, reason
+  `json-schema-defs`: its `#/$defs/...` pointers would dangle in an OpenAPI document; register
+  shared parts with `addSchema` and reference them as `#/components/schemas/<name>`. The brand's
+  value IS the schema object, so the reader hands it back verbatim. The brand is symbol-keyed and
+  non-enumerable, and a foreign value — including a brand whose value is not the branded object —
+  reads as absent rather than being trusted.
 - `ConditionalOptions`, `computeETag(stat: StatResult): string`,
   `shouldReturn304(options: ConditionalOptions): boolean` and `formatHttpDate(date: Date): string`
   are the shared conditional-request helpers moved from `@setu-ts/static-plugin` in 0.14.0: a strong
@@ -18493,6 +18533,8 @@ Contract notes:
   included, set by the kernel once a route matches and left `undefined` before routing and on a 404.
   It is the one outward-facing spelling of the matched route; `ctx.params` alone cannot tell which
   template matched.
+- `IRequestContext.queries?(name): readonly string[]` (0.15.0) — every value the request sent under
+  one query name, in order; empty when there is none. `query` holds the last one.
 - `IResponse` terminal calls — the **last** terminal call decides the response body. A buffered
   terminal call (`json`, `text`, `send`, `redirect`, `html`) made after `stream()` cancels the
   replaced stream without delaying the replacement (`json` serializes first, so a body it cannot
@@ -19275,35 +19317,35 @@ middleware via the application's pipeline.
 
 ### Values (exceptions exports)
 
-| Export                 | Kind     | Purpose                                                                                                                                                       |
-| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `HttpError`            | class    | The single HTTP error type (`extends Error`, carries `statusCode`); a 4xx instance also carries the `common` status hint `{ status, title, detail: message }` |
-| `badRequest`           | function | Factory → `400` `HttpError`                                                                                                                                   |
-| `unauthorized`         | function | Factory → `401` `HttpError`                                                                                                                                   |
-| `forbidden`            | function | Factory → `403` `HttpError`                                                                                                                                   |
-| `notFound`             | function | Factory → `404` `HttpError`                                                                                                                                   |
-| `conflict`             | function | Factory → `409` `HttpError`                                                                                                                                   |
-| `payloadTooLarge`      | function | Factory → `413` `HttpError`                                                                                                                                   |
-| `unsupportedMediaType` | function | Factory → `415` `HttpError`                                                                                                                                   |
-| `validationError`      | function | Factory → `422` `HttpError` wrapping `ValidationError[]`                                                                                                      |
-| `tooManyRequests`      | function | Factory → `429` `HttpError`                                                                                                                                   |
-| `internalServerError`  | function | Factory → `500` `HttpError` (accepts `cause` for error chaining)                                                                                              |
-| `notImplemented`       | function | Factory → `501` `HttpError`                                                                                                                                   |
-| `serviceUnavailable`   | function | Factory → `503` `HttpError`                                                                                                                                   |
-| `statusTitle`          | function | Resolves a status code to a human-readable title                                                                                                              |
-| `STATUS_TITLES`        | const    | Readonly record of well-known status-code → title mappings                                                                                                    |
-| `errorHandler`         | function | Creates the global error-handler `MiddlewareFunction`                                                                                                         |
-| `defaultFormatter`     | const    | Framework-standard error body formatter (`{ statusCode, message }`)                                                                                           |
-| `rfc9457Formatter`     | const    | RFC 9457 Problem Details formatter                                                                                                                            |
-| `rfc7807Formatter`     | const    | **Deprecated.** RFC 7807 Problem Details formatter                                                                                                            |
-| `selectFormatter`      | function | Resolves an `ErrorFormat` or custom function to a formatter                                                                                                   |
-| `ERROR_TYPE_BASE`      | const    | Re-export of the common literal `https://setu-ts.dev/errors`; the value is unchanged.                                                                         |
+| Export                 | Kind     | Purpose                                                                                                                                                                                                                              |
+| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `HttpError`            | class    | The single HTTP error type (`extends Error`, carries `statusCode`, a whole number from 400 to 599; any other value throws a `RangeError`); a 4xx instance also carries the `common` status hint `{ status, title, detail: message }` |
+| `badRequest`           | function | Factory → `400` `HttpError`                                                                                                                                                                                                          |
+| `unauthorized`         | function | Factory → `401` `HttpError`                                                                                                                                                                                                          |
+| `forbidden`            | function | Factory → `403` `HttpError`                                                                                                                                                                                                          |
+| `notFound`             | function | Factory → `404` `HttpError`                                                                                                                                                                                                          |
+| `conflict`             | function | Factory → `409` `HttpError`                                                                                                                                                                                                          |
+| `payloadTooLarge`      | function | Factory → `413` `HttpError`                                                                                                                                                                                                          |
+| `unsupportedMediaType` | function | Factory → `415` `HttpError`                                                                                                                                                                                                          |
+| `validationError`      | function | Factory → `400` `HttpError` titled "Validation Error", wrapping `ValidationError[]`                                                                                                                                                  |
+| `tooManyRequests`      | function | Factory → `429` `HttpError`                                                                                                                                                                                                          |
+| `internalServerError`  | function | Factory → `500` `HttpError` (accepts `cause` for error chaining)                                                                                                                                                                     |
+| `notImplemented`       | function | Factory → `501` `HttpError`                                                                                                                                                                                                          |
+| `serviceUnavailable`   | function | Factory → `503` `HttpError`                                                                                                                                                                                                          |
+| `statusTitle`          | function | Resolves a status code to a human-readable title                                                                                                                                                                                     |
+| `STATUS_TITLES`        | const    | Readonly record of well-known status-code → title mappings                                                                                                                                                                           |
+| `errorHandler`         | function | Creates the global error-handler `MiddlewareFunction`                                                                                                                                                                                |
+| `defaultFormatter`     | const    | Framework-standard error body formatter (`{ statusCode, message }`)                                                                                                                                                                  |
+| `rfc9457Formatter`     | const    | RFC 9457 Problem Details formatter                                                                                                                                                                                                   |
+| `rfc7807Formatter`     | const    | **Deprecated.** RFC 7807 Problem Details formatter                                                                                                                                                                                   |
+| `selectFormatter`      | function | Resolves an `ErrorFormat` or custom function to a formatter                                                                                                                                                                          |
+| `ERROR_TYPE_BASE`      | const    | Re-export of the common literal `https://setu-ts.dev/errors`; the value is unchanged.                                                                                                                                                |
 
 ### Types
 
 | Export                  | Kind | Purpose                                                                                                                                                                                                                       |
 | ----------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ValidationError`       | type | A single validation failure (`{ field, message, code? }`)                                                                                                                                                                     |
+| `ValidationError`       | type | A single validation failure (`{ field, message, code?, location? }`)                                                                                                                                                          |
 | `HttpErrorInit`         | type | Options object for `HttpError.from()`                                                                                                                                                                                         |
 | `ErrorHandlerOptions`   | type | Options for `errorHandler()` (`{ format?, includeStackTrace?, logErrors?, maskInternalErrors?, respond? }`); `respond(error: HttpError, ctx: IRequestContext)` returns or resolves a `HandlerResult` or `undefined` fallback. |
 | `ErrorHandlerFormatter` | type | `(error: Error, ctx?) => Record<string, unknown>`                                                                                                                                                                             |
@@ -19371,11 +19413,13 @@ Contract notes:
   the `'rfc9457'` alias.
 - **`type` is `about:blank` for status-only problems.** RFC 9457 §4.2 registers `about:blank` for a
   problem carrying "no semantics beyond the HTTP status code", which is every error this package
-  produces except the one from `validationError()`. That one defines an `errors` extension member,
-  so it is a distinct problem type identified by `https://setu-ts.dev/errors/validation` — the same
-  URI `@setu-ts/validation-plugin` emits for it. Read `status` for the HTTP category and `type` for
-  the condition and its client action. Database hints have thirteen concrete types and titles; see
-  [Database problem types](docs/problem-types.md). They share ERROR_TYPE_BASE from common.
+  produces except a `400` with an `errors` extension member, such as the one from
+  `validationError()`. That is the validation problem: type `https://setu-ts.dev/errors/validation`,
+  title "Validation Error", as `@setu-ts/validation-plugin` answers it. An error with `errors` and
+  another status keeps the member and has the type and title of its status. Read `status` for the
+  HTTP category and `type` for the condition and its client action. Database hints have thirteen
+  concrete types and titles; see [Database problem types](docs/problem-types.md). They share
+  ERROR_TYPE_BASE from common.
 
   ```json
   {
@@ -19387,11 +19431,11 @@ Contract notes:
   }
   ```
 
-- **`'rfc7807'` is deprecated but unchanged.** RFC 7807 was obsoleted by RFC 9457 in July 2023. The
-  `'rfc7807'` alias and the `rfc7807Formatter` export are retained through a deprecation period
-  (AI_GUIDELINES §9.2) and still emit the status-derived `type` (`https://setu-ts.dev/errors/404`)
-  they always did for status-only errors — a deprecated symbol must not silently change behavior
-  (§9.4). A supplied problem identity overrides type and title in both formats. Both spellings carry
+- **`'rfc7807'` is deprecated.** RFC 7807 was obsoleted by RFC 9457 in July 2023. The `'rfc7807'`
+  alias and the `rfc7807Formatter` export are retained through a deprecation period (AI_GUIDELINES
+  §9.2) and still emit the status-derived `type` (`https://setu-ts.dev/errors/404`) they always did
+  for status-only errors. The validation problem has the same type and title in both formats. A
+  supplied problem identity overrides type and title in both formats. Both spellings carry
   `application/problem+json`. Removal is scheduled for v1.0.0.
 - **Logger is optional**: `errorHandler` logs via `ILogger` resolved from
   `ctx.services.get(CAPABILITIES.LOGGER)` only when a logger is registered; otherwise logging is
@@ -20238,7 +20282,7 @@ disconnect and are never replayed. `on(event, handler)` subscribes to pushes and
 unsubscribe function.
 
 `ClientRetryPolicy` shares the capped and jittered backoff, with HTTP method and status eligibility
-controlled by the SDK. `maxRetryAfterMs` explicitly bounds delta-seconds retries.
+controlled by the SDK. `maxRetryAfterMs` explicitly bounds the wait a `Retry-After` header asks for.
 `createTraceContextInterceptor` accepts an optional `activeBaggage` source alongside the active span
 source. An existing `traceparent` reserves propagation for the caller.
 
@@ -20248,6 +20292,18 @@ be absolute. For both realtime clients, `reconnect.maxAttempts` is a whole numbe
 `onMessage`, `onBinary`, `onError`, `onStateChange` and `on` handlers may be asynchronous for the
 realtime client; `parse`, `onEvent`, `onError` and `onStateChange` may be asynchronous for the SSE
 client.
+
+Since 0.15.0:
+
+- `SseClientOptions.headers` is `HeadersInit | (() => HeadersInit | Promise<HeadersInit>)` and
+  `RealtimeClientOptions.url` is `string | (() => string | Promise<string>)`. The function runs
+  before every connection; one that fails counts as a failed connection.
+- The SSE client stops for good after a `204`, a `4xx` other than `408` and `429` (`onError` gets an
+  `HttpClientError`), or an answer that is not `text/event-stream`. The WebSocket client stops after
+  close code `1008` or `4401`. `onError` gets the reason and the state becomes `closed`.
+- An SSE event whose data cannot be parsed, or one over 10,485,760 characters, is reported through
+  `onError` and skipped. A `retry:` value below 100 ms counts as 100 ms.
+- Each reconnect wait of either client is multiplied by a random factor from 0.5 to 1.
 
 Portable, zero-npm-dependency client SDK for consuming Setu-TS APIs from browsers and servers. Does
 not register a plugin or resolve capability tokens — it is an external-consumer library.
@@ -20302,6 +20358,7 @@ interface ClientOptions {
   headers?: HeadersInit;
   fetch?: (input: RequestInfo, init?: RequestInit) => Promise<Response>;
   timing?: IClientTiming;
+  timeoutMs?: number;
   retry?: ClientRetryPolicy;
   circuitBreaker?: CircuitBreakerPolicy;
   rateLimit?: ClientRateLimitPolicy;
@@ -20314,17 +20371,19 @@ interface ClientOptions {
 `ClientRetryPolicy` adds the client-side server-hint cap to the shared retry policy:
 
 ```typescript
-type ClientRetryPolicy = Omit<RetryPolicy, 'retryOn'> & {
+type ClientRetryPolicy = Omit<RetryPolicy, 'retryOn' | 'backoff'> & {
+  readonly backoff?: BackoffStrategy; // 'fixed' when left out
   readonly maxRetryAfterMs?: number;
 };
 ```
 
 | Option                 | Consumer                     | Behavior                                                                                                                                                  |
 | ---------------------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `baseUrl`              | `HttpClient` URL resolver    | Required base for every relative `ClientRequest.path`                                                                                                     |
+| `baseUrl`              | `HttpClient` URL resolver    | Required base for every relative `ClientRequest.path`; its own path is kept, with or without a final `/`                                                  |
 | `headers`              | `HttpClient` request builder | Cloned into each request; request-specific values win                                                                                                     |
 | `fetch`                | `HttpClient` transport       | Called after policy gates; defaults to global `fetch`                                                                                                     |
 | `timing`               | retry, breaker, limiter      | Optional; defaults to `createDefaultClientTiming()`                                                                                                       |
+| `timeoutMs`            | `HttpClient` transport       | Time limit of one attempt, `0` (off) to `2_147_483_647`; default 30,000. See `ClientRequest.timeoutMs`                                                    |
 | `retry`                | retry strategy               | `limit` must be a positive safe integer; every configured or derived delay must be finite, non-negative, and at most `2_147_483_647` ms                   |
 | `maxRetryAfterMs`      | retry strategy               | `ClientRetryPolicy` member; same timer-safe bound. A larger `Retry-After` surfaces the response error immediately, without sleeping or retrying           |
 | `circuitBreaker`       | origin breaker map           | Count or rate arm of `CircuitBreakerPolicy`; an invalid policy throws `breakerPolicyRangeError`'s `RangeError` at construction, and a frozen copy is kept |
@@ -20335,7 +20394,9 @@ type ClientRetryPolicy = Omit<RetryPolicy, 'retryOn'> & {
 When `maxRetryAfterMs` is absent, the bound is the policy's largest pre-jitter backoff, capped by
 `maxDelay` or the timer ceiling. A `Retry-After` at or below the effective cap replaces the computed
 delay. Policy validation rejects runtime strings and non-finite or timer-overflowing values so the
-derived cap cannot fail open or be clamped into an immediate retry by the runtime.
+derived cap cannot fail open or be clamped into an immediate retry by the runtime. `Retry-After` is
+read as seconds or, since 0.15.0, as an HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`), measured from
+the answer's `Date` header or the system clock.
 
 ### ClientRequest
 
@@ -20361,11 +20422,19 @@ interface ClientRequest<TBody = unknown> {
   idempotencyHeader?: string;
   binaryResponse?: boolean;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
 ```
 
-Query values are text, numbers, booleans, bigints or dates, or lists of them. `undefined` and `null`
-entries are left out; arrays repeat the key.
+Query values are text, numbers, booleans, bigints or dates, or lists of them. A date is sent as ISO
+text (`2026-01-02T03:04:05.000Z`). `undefined` and `null` entries are left out; arrays repeat the
+key.
+
+`ClientRequest.timeoutMs` (since 0.15.0) limits one attempt, from the request until the headers of
+the answer arrive, redirects included: 30 seconds by default, `0` for no limit. It never stops the
+reading of a body, and waits for the rate limiter or a retry do not count. An attempt that takes
+longer fails with a `DOMException` named `TimeoutError`, is retried like a connection failure, and
+counts as a failure for the circuit breaker. `signal` ends the whole call at any time.
 
 `ClientRequest.multipart` encodes own enumerable flat fields as FormData, repeating array keys and
 skipping undefined and null fields and array elements. Blob (including File), string, number,
@@ -20394,10 +20463,10 @@ the configured header, that header's value is validated and used as the key, and
 `idempotencyHeader` instead. Without `idempotency`, merely setting the header does not opt into
 keyed retries. With a retry policy, a keyed request can retry any method, including `409`, as well
 as the existing 408/425/429/5xx and transport failures. A keyed request outside the safe method set
-(for example, POST or PATCH) never retries a parsing or interceptor failure after a `2xx` arrives.
-Safe methods retain their existing retry behavior. A refusal from a guarded outbound request
-(`OutboundRequestRefusedError`) is never retried, whatever its reason and method. Without either
-idempotency option, retry behavior is unchanged.
+(for example, POST or PATCH) never retries a parsing failure after a `2xx` arrives; safe methods do.
+A response interceptor that throws ends the call on every method. A refusal from a guarded outbound
+request (`OutboundRequestRefusedError`) is never retried, whatever its reason and method. Without
+either idempotency option, retry behavior is unchanged.
 
 <!-- version:history -->
 
@@ -20434,14 +20503,15 @@ preflight; the server must list the configured header (default `Idempotency-Key`
 interface OperationRequestOptions {
   readonly idempotencyKey?: string;
   readonly signal?: AbortSignal;
+  readonly timeoutMs?: number;
 }
 ```
 
 The per-call options every generated operation takes as its optional trailing `request` parameter,
-after the path parameters and after `opts`. `idempotencyKey` and `signal` carry the same meaning as
-the same-named fields of `ClientRequest`, and the generated code forwards only those two fields.
-`headers` is deliberately absent: header parameters the document declares are already typed fields
-of the operation's `opts`, and a free header map would conflict with the key header. A keyed
+after the path parameters and after `opts`. `idempotencyKey`, `signal` and `timeoutMs` carry the
+same meaning as the same-named fields of `ClientRequest`, and the generated code forwards only those
+fields. `headers` is deliberately absent: header parameters the document declares are already typed
+fields of the operation's `opts`, and a free header map would conflict with the key header. A keyed
 operation is called as `api.op({ body }, { idempotencyKey })` or without it: the generated client
 supplies a key when the caller does not.
 
@@ -20576,6 +20646,11 @@ sets the header named `X-API-Key` (default) or `headerName`. Each accepts a lite
 provider that may be asynchronous, and sets its header only when the request has not already
 supplied that header.
 
+Since 0.15.0, a request with a key from `createApiKeyAuthInterceptor` follows at most 20 redirects,
+within the same origin. Any other redirect throws an `HttpClientError` with the redirect's status
+and no body, and is not retried. In a browser this applies to every redirect of such a request, and
+the status is `0`.
+
 ### Errors
 
 | Error                    | When thrown                             | Fields                      |
@@ -20630,7 +20705,7 @@ interface OpenApiCodegenOptions {
 | Response alias           | PascalCase from `operationId` plus `Response<status>`, emitted only when a 2xx schema is inline and spans lines                                                                                                                                                                                                                                                                                |
 | Parameter alias          | PascalCase from `operationId` plus the parameter name plus `Param`, emitted only when the parameter schema is inline and spans lines                                                                                                                                                                                                                                                           |
 | Leading digit / reserved | digit run prefixed `n`; reserved word prefixed `_`; a name that sanitizes to nothing becomes `operation`                                                                                                                                                                                                                                                                                       |
-| Local-identifier rename  | a path parameter whose identifier is `client`, `opts`, `request` or `encodeURIComponent` gets a `_` prefix (positional, so callers are unaffected); an operation whose method name is `client` or `encodeURIComponent` gets a `_` prefix — each name otherwise shadows a factory binding or the global the generated paths call                                                                |
+| Local-identifier rename  | a path parameter whose identifier is `client`, `opts`, `request`, `encodeURIComponent`, `encodePathArgument` or `joinQueryList` gets a `_` prefix (positional, so callers are unaffected); an operation whose method name is `client` or `encodeURIComponent` gets a `_` prefix — each name otherwise shadows a factory binding or a function the generated file calls                         |
 | Duplicate derived name   | a name the document or the caller WROTE throws `OpenApiCodegenError` naming both originals — component schemas, `*Args`, `*Error` unions, the guard, the client interface and the `apiTypeName`/`factoryName` options share ONE registry. A HOISTED alias instead allocates: its preferred name, then `…Response<status>Body` on the success arm, then a registry-allocated `2`, `3`, … suffix |
 
 **No multi-line type is written at a use site.** An inline (non-`$ref`) request body, parameter or
@@ -20690,8 +20765,30 @@ header that is not required stays an ordinary optional `opts` field.
 
 Every operation ends with an optional trailing `request?: OperationRequestOptions`, after the path
 parameters and after `opts`; it is optional even when `opts` is required. The generated code
-forwards only the `idempotencyKey` and `signal` fields, each carrying the same meaning as the
-same-named field of `ClientRequest`.
+forwards only the `idempotencyKey`, `signal` and `timeoutMs` fields, each carrying the same meaning
+as the same-named field of `ClientRequest`.
+
+**How a generated method builds a request** (since 0.15.0):
+
+- A path argument that is empty, `.` or `..` throws a `TypeError` that names it, before anything is
+  sent. A parameter marked `x-setu-wildcard` keeps its slashes, and each part between them follows
+  the same rule.
+- Dates in paths and queries are sent as ISO text. A header that is `null` is left out.
+- A query list repeats its name; with `explode: false` it is joined with commas, and an empty list
+  sends nothing.
+- `$ref`s to shared parameters, request bodies and responses are read.
+- An operation without a documented answer body returns `data` typed `unknown`; one that answers
+  only `204` or `205`, a `HEAD` and an event stream return `void`.
+- An error body is read from every JSON media type, `application/problem+json` included.
+- These are refused with an `OpenApiCodegenError` whose `path`, and `method` where there is one,
+  name the operation:
+  - a `$ref` as a whole path item;
+  - a parameter that is an object, a list of objects, or described by `content`;
+  - a list in a path or a header, and a path parameter that may be `null`;
+  - a query tuple with optional positions, and a parameter schema that contains itself;
+  - a query style other than `form`, and a path or header style other than `simple`.
+- A component named like a type the file uses (`Promise`, `Record`, `PropertyKey`) is emitted as
+  `<Name>Schema`.
 
 All eight operation slots are generated, including `trace`. Path-item-level `parameters` are merged
 into every operation on that path, with an operation's own entry overriding a shared one of the same
@@ -22282,8 +22379,8 @@ type), `413` (the body exceeds the size limit), `415` (the `Content-Type` is not
 and `500` (an internal server error). A JSON-RPC batch is a legacy-era form: one of 1 to 100
 messages, none of them a 2026-07-28 request, is passed to the SDK. The package has no Zod, so the
 schemas are plain JSON Schema objects branded with `withJsonSchema` from `@setu-ts/common`, which
-`ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check; nothing
-duck-types `toJSONSchema`.
+`ZodToOpenApi.transform` passes through as a deep-frozen copy (without the `pattern` that Zod writes
+for `z.email()`) before its Zod check; nothing duck-types `toJSONSchema`.
 
 | Export                        | Kind      | Purpose                                                                                                          |
 | ----------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------- |

@@ -1144,3 +1144,46 @@ function passthrough(): MiddlewareFunction {
     await next();
   };
 }
+
+describe('the email format carries no pattern anywhere in the document', () => {
+  /** What a schema object looks like in these assertions. */
+  type SchemaOut = {
+    properties?: Record<string, { format?: string; pattern?: string } | undefined>;
+  };
+
+  it('documents body, parameter and component email schemas without a pattern', () => {
+    const shared = z.object({ contact: z.string().email() });
+    const generator = new OpenApiGenerator({ title: 'T', version: '1' });
+    const doc = generator.generate([
+      route('POST', '/things/:id', {
+        body: z.object({ email: z.string().email() }),
+        query: z.object({ replyTo: z.string().email() }),
+      }),
+      route('PUT', '/other', { body: shared }),
+      route('POST', '/second', { body: shared }),
+    ]);
+    const paths = doc.paths as Record<
+      string,
+      {
+        post?: {
+          parameters?: readonly { name: string; schema: SchemaOut }[];
+          requestBody?: { content: { 'application/json': { schema: SchemaOut } } };
+        };
+        put?: { requestBody?: { content: { 'application/json': { schema: SchemaOut } } } };
+      }
+    >;
+    const body = paths['/things/{id}']!.post!.requestBody!.content['application/json'].schema;
+    expect(body.properties?.['email']).toEqual({ type: 'string', format: 'email' });
+    // The parameter site keeps the format and loses the pattern.
+    const replyTo = paths['/things/{id}']!.post!.parameters?.find(
+      (parameter) => parameter.name === 'replyTo',
+    );
+    expect(replyTo?.schema).toEqual({ type: 'string', format: 'email' });
+    // The reused body is hoisted to a component, and the component carries
+    // the rule too.
+    const ref = paths['/second']!.post!.requestBody!.content['application/json'].schema;
+    const name = (ref as { $ref: string }).$ref.slice('#/components/schemas/'.length);
+    const component = doc.components?.schemas?.[name] as SchemaOut;
+    expect(component.properties?.['contact']).toEqual({ type: 'string', format: 'email' });
+  });
+});

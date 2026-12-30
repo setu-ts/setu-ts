@@ -97,6 +97,7 @@ class RequestContext implements IRequestContext {
   #services: IServiceRegistry | undefined;
   #state: Map<string, unknown> | undefined;
   #query: Readonly<Record<string, string>> | undefined;
+  #search: URLSearchParams | undefined;
   #signal: AbortSignal | undefined;
   #deferred: DeferredCleanup[] | undefined;
   #completed = false;
@@ -154,14 +155,24 @@ class RequestContext implements IRequestContext {
   /** Parsed query-string parameters. */
   get query(): Readonly<Record<string, string>> {
     if (this.#query === undefined) {
-      const url = new URL(this.request.url);
       const query: Record<string, string> = {};
-      for (const [key, value] of url.searchParams.entries()) {
+      for (const [key, value] of this.#searchParams().entries()) {
         query[key] = value;
       }
       this.#query = query;
     }
     return this.#query;
+  }
+
+  /** Every value the query string sends under one name, in order; empty when it sends none. */
+  queries(name: string): readonly string[] {
+    return this.#searchParams().getAll(name);
+  }
+
+  /** The query string, parsed once per request. */
+  #searchParams(): URLSearchParams {
+    this.#search ??= new URL(this.request.url).searchParams;
+    return this.#search;
   }
 
   /** Per-request scratch state. */

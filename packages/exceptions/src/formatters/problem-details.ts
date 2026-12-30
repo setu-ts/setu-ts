@@ -65,11 +65,13 @@ export interface ProblemDetails {
   readonly detail: string;
   /** A URI reference identifying the specific occurrence (request path). */
   readonly instance?: string;
-  /** Optional validation failures extension (present for `422` errors). */
+  /** Optional validation failures extension (present for a validation error). */
   readonly errors?: ReadonlyArray<{
     field: string;
     message: string;
     code?: string;
+    /** Where the value came from, as the validation middleware reports it. */
+    location?: string;
   }>;
   /** Optional stack trace (present only when `includeStackTrace` is on). */
   readonly stack?: string;
@@ -120,14 +122,16 @@ export const RESPONDER_DETAIL: unique symbol = Symbol('setu.exceptions.responder
 export const RESPONDER_PROBLEM: unique symbol = Symbol('setu.exceptions.responder-problem');
 
 /**
- * Resolves the `type` member of a Problem Details body.
+ * Resolves the `type` member of a Problem Details body for a problem that is
+ * not the validation problem (a `400` carrying the errors extension, which
+ * both specification versions identify and title alike) and carries no
+ * {@linkcode ProblemTypeInit}.
  *
  * @param statusCode - The HTTP status code of the occurrence
- * @param hasErrors - Whether the error carries a validation `errors` extension
  * @returns The problem type URI
  * @since 0.1.0
  */
-export type ProblemTypeResolver = (statusCode: number, hasErrors: boolean) => string;
+export type ProblemTypeResolver = (statusCode: number) => string;
 
 /**
  * Extracts the validation `errors` extension from an error's `details`, if any.
@@ -152,9 +156,11 @@ function extractErrors(error: HttpError): ProblemDetails['errors'] {
  * - `instance` is the request path when a context is supplied.
  * - `errors` is included when the error carries validation details.
  * - `type` is delegated to `resolveType`, the only member the two supported
- *   specification versions disagree on — unless the error was built with a
- *   {@linkcode ProblemTypeInit}, whose `type` and `title` replace them and
- *   whose `extensions` are merged in without overriding a core member.
+ *   specification versions disagree on — unless the error is a validation
+ *   problem (a `400` carrying the errors extension, identified and titled
+ *   alike in both versions) or was built with a {@linkcode ProblemTypeInit},
+ *   whose `type` and `title` replace them and whose `extensions` are merged in
+ *   without overriding a core member.
  *
  * @param error - The thrown error to format
  * @param ctx - Optional request context (used for `instance`)
@@ -211,8 +217,24 @@ export function buildProblemDetails(
     };
   }
 
+  // The validation problem: a `400` carrying the errors extension. Both
+  // specification versions identify and title it alike — the errors member is
+  // what makes it a distinct problem type, and only with the `400` status.
+  // An error whose errors detail rides on ANOTHER status keeps the member but
+  // reads as its own status's type and title, like any other error.
+  if (statusCode === 400 && errors !== undefined) {
+    return {
+      type: VALIDATION_TYPE,
+      title: 'Validation Error',
+      status: statusCode,
+      detail,
+      ...(ctx !== undefined && { instance: ctx.request.path }),
+      errors,
+    };
+  }
+
   return {
-    type: resolveType(statusCode, errors !== undefined),
+    type: resolveType(statusCode),
     title: statusTitle(statusCode),
     status: statusCode,
     detail,

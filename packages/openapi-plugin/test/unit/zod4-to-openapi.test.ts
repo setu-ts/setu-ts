@@ -11,6 +11,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import { withJsonSchema } from '@setu-ts/common';
 import { z as z4 } from 'zod-v4';
 
 import type { OpenApiSchemaObject, SchemaNodeHook } from '../../src/transformers/zod-to-openapi.ts';
@@ -608,5 +609,48 @@ describe('ZodToOpenApi — a $ref inside instance data is not a pointer (review)
     expect(result).not.toHaveProperty('$ref');
     expect(result.properties).toEqual(expected.properties);
     expect((result as Record<string, unknown>)['examples']).toEqual([{ $ref: '#' }]);
+  });
+});
+
+describe('the email pattern Zod writes by itself', () => {
+  it('strips the pattern beside the email format and keeps the format', () => {
+    const result = new ZodToOpenApi().transform(
+      z4.object({ email: z4.email(), id: z4.string().uuid() }),
+    ) as { properties: Record<string, { format?: string; pattern?: string }> };
+
+    expect(result.properties.email).toEqual({ type: 'string', format: 'email' });
+    // Another format keeps its pattern, and a pattern without the email
+    // format keeps it too.
+    expect(result.properties.id.format).toBe('uuid');
+    expect(result.properties.id.pattern).toBeDefined();
+    const bare = new ZodToOpenApi().transform(z4.string().regex(/^x$/));
+    expect(bare).toEqual({ type: 'string', pattern: '^x$' });
+  });
+
+  it('strips it nested and inside allOf/anyOf members', () => {
+    const nested = new ZodToOpenApi().transform(z4.object({ list: z4.array(z4.email()) })) as {
+      properties: { list: { items: { pattern?: string } } };
+    };
+    expect(nested.properties.list.items).toEqual({ type: 'string', format: 'email' });
+
+    const conjoined = new ZodToOpenApi().transform(
+      z4.intersection(z4.email(), z4.object({ ok: z4.boolean() })),
+    ) as { allOf: { format?: string; pattern?: string }[] };
+    expect(conjoined.allOf[0]).toEqual({ type: 'string', format: 'email' });
+    expect(conjoined.allOf[1]?.pattern).toBeUndefined();
+  });
+
+  it('keeps the checks a caller adds beside the email', () => {
+    const result = new ZodToOpenApi().transform(z4.email().regex(/@example\.com$/));
+    expect(result).toEqual({
+      type: 'string',
+      allOf: [{ format: 'email' }, { pattern: '@example\\.com$' }],
+    });
+  });
+
+  it('keeps an email pattern the application wrote', () => {
+    const schema = { type: 'string', format: 'email', pattern: '@example\\.com$' };
+    expect(new ZodToOpenApi().transform(z4.email({ pattern: /@example\.com$/ }))).toEqual(schema);
+    expect(new ZodToOpenApi().transform(withJsonSchema({ ...schema }))).toEqual(schema);
   });
 });

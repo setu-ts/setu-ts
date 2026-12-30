@@ -20,6 +20,10 @@ import { buildProblemDetails, ERROR_TYPE_BASE, type ProblemDetails } from './pro
 /**
  * Resolves the RFC 7807 `type` member: a URI minted from the status code.
  *
+ * The validation problem is the one problem type both specification versions
+ * identify alike; it is decided in the shared assembly before this resolver
+ * runs, so every other problem keeps the status-derived URI.
+ *
  * @param statusCode - The HTTP status code of the occurrence
  * @returns The status-derived problem type URI
  */

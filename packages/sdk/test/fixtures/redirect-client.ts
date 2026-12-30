@@ -23,6 +23,7 @@ export function createApi(client: IHttpClient): Api {
       path: 'redirect',
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 

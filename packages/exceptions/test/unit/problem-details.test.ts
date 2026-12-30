@@ -20,14 +20,14 @@ import { createFakeContext } from '../fixtures/fake-runtime.ts';
 
 /** A resolver that records what the core passed it. */
 function recordingResolver(): {
-  calls: Array<{ statusCode: number; hasErrors: boolean }>;
-  resolve: (statusCode: number, hasErrors: boolean) => string;
+  calls: number[];
+  resolve: (statusCode: number) => string;
 } {
-  const calls: Array<{ statusCode: number; hasErrors: boolean }> = [];
+  const calls: number[] = [];
   return {
     calls,
-    resolve: (statusCode: number, hasErrors: boolean): string => {
-      calls.push({ statusCode, hasErrors });
+    resolve: (statusCode: number): string => {
+      calls.push(statusCode);
       return 'test:type';
     },
   };
@@ -40,22 +40,29 @@ describe('buildProblemDetails', () => {
       expect(body.type).toBe('urn:example:custom');
     });
 
-    it('passes the resolved status code and a false hasErrors flag', () => {
+    it('passes the resolved status code', () => {
       const { calls, resolve } = recordingResolver();
       buildProblemDetails(notFound('gone'), undefined, resolve);
-      expect(calls).toEqual([{ statusCode: 404, hasErrors: false }]);
-    });
-
-    it('passes hasErrors true when the error carries a validation extension', () => {
-      const { calls, resolve } = recordingResolver();
-      buildProblemDetails(validationError([{ field: 'a', message: 'b' }]), undefined, resolve);
-      expect(calls).toEqual([{ statusCode: 422, hasErrors: true }]);
+      expect(calls).toEqual([404]);
     });
 
     it('reports 500 to the resolver for a generic Error', () => {
       const { calls, resolve } = recordingResolver();
       buildProblemDetails(new Error('boom'), undefined, resolve);
-      expect(calls).toEqual([{ statusCode: 500, hasErrors: false }]);
+      expect(calls).toEqual([500]);
+    });
+
+    it('never reaches the resolver for a validation problem', () => {
+      // A 400 carrying the errors extension is identified and titled in the
+      // shared assembly; both specification versions name it alike.
+      const { calls, resolve } = recordingResolver();
+      const body = buildProblemDetails(
+        validationError([{ field: 'a', message: 'b' }]),
+        undefined,
+        resolve,
+      );
+      expect(calls).toEqual([]);
+      expect(body.type).toBe(VALIDATION_TYPE);
     });
   });
 
@@ -77,6 +84,55 @@ describe('buildProblemDetails', () => {
       const error = validationError([{ field: 'email', message: 'bad' }]);
       const body = buildProblemDetails(error, undefined, () => VALIDATION_TYPE);
       expect(body.errors).toEqual([{ field: 'email', message: 'bad' }]);
+    });
+
+    it('makes a 400 with errors the validation problem, titled Validation Error', () => {
+      const body = buildProblemDetails(
+        validationError([{ field: 'email', message: 'bad', code: 'custom', location: 'body' }]),
+        undefined,
+        () => ABOUT_BLANK,
+      );
+      expect(body).toEqual({
+        type: 'https://setu-ts.dev/errors/validation',
+        title: 'Validation Error',
+        status: 400,
+        detail: 'Validation failed with 1 error(s).',
+        errors: [{ field: 'email', message: 'bad', code: 'custom', location: 'body' }],
+      });
+    });
+
+    it('keeps the errors member but reads another status as its own problem', () => {
+      // An errors detail riding on a status other than 400 is not the
+      // validation problem: the type and title come from the status, like
+      // any other error, and the member survives.
+      const error = new HttpError(422, 'cannot process', {
+        errors: [{ field: 'a', message: 'b' }],
+      });
+      const { calls, resolve } = recordingResolver();
+      const body = buildProblemDetails(error, undefined, resolve);
+      expect(calls).toEqual([422]);
+      expect(body.type).toBe('test:type');
+      expect(body.title).toBe('Unprocessable Entity');
+      expect(body.status).toBe(422);
+      expect(body.errors).toEqual([{ field: 'a', message: 'b' }]);
+    });
+
+    it('keeps a supplied problem identity above the validation problem', () => {
+      const error = buildErrorFromInit({
+        status: 400,
+        title: 'Bad Request',
+        detail: 'D',
+        problem: { type: 'urn:example:custom', title: 'Custom' },
+      });
+      // Give the responder-built error an errors extension to carry.
+      Object.defineProperty(error, 'details', {
+        value: { errors: [{ field: 'a', message: 'b' }] },
+        configurable: true,
+      });
+      const body = buildProblemDetails(error, undefined, () => ABOUT_BLANK);
+      expect(body.type).toBe('urn:example:custom');
+      expect(body.title).toBe('Custom');
+      expect(body.errors).toEqual([{ field: 'a', message: 'b' }]);
     });
 
     it('is omitted when details exist but carry no errors key', () => {

@@ -526,9 +526,10 @@ package imports no rendering runtime.
 
 ## Response shaping
 
-A decorated handler returning a plain value is answered with `ctx.response.json(result)`. Left
-undecorated that is the DEFAULT — `200`, JSON, no headers — and the three decorators below change
-it, each writing to the response builder before the handler runs. `@HttpCode(status)`,
+A decorated handler returning a plain value is answered with `ctx.response.json(result)`. One that
+returns nothing answers an empty body, unless the route declares a schema for a successful response.
+Left undecorated that is the DEFAULT — `200`, JSON, no headers — and the three decorators below
+change it, each writing to the response builder before the handler runs. `@HttpCode(status)`,
 `@ResponseHeader(name, value)` (repeatable, for distinct names) and `@Redirect(url, status?)` let a
 route state something FIXED about its response in its declaration, instead of accepting a request
 context purely to say it.

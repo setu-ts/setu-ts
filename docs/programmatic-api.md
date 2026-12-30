@@ -477,7 +477,9 @@ interface IRequestContext<Params = Readonly<Record<string, string>>> {
   readonly response: IResponse;
   readonly services: IServiceRegistry;
   readonly params: Params;
+  // The last value of each name; undefined for a name the request does not have.
   readonly query: Readonly<Record<string, string | undefined>>;
+  queries?(name: string): readonly string[]; // every value sent under one name
   readonly state: Map<string, unknown>;
   readonly startTime: number;
   readonly signal: AbortSignal;

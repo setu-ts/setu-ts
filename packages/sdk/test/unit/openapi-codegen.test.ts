@@ -78,7 +78,7 @@ describe('deprecated OpenAPI operations', () => {
       },
     });
 
-  it('preserves the pre-change client bytes for absent and false flags', () => {
+  it('emits identical client bytes for absent and false flags', () => {
     const source = generateOpenApiClient(doc());
     expect(generateOpenApiClient(doc(false))).toBe(source);
     expect(source).toMatchInlineSnapshot(`
@@ -89,28 +89,30 @@ describe('deprecated OpenAPI operations', () => {
       import type { ClientResponse, IHttpClient, OperationRequestOptions } from '@setu-ts/sdk';
 
       export interface Api {
-        oldOp(request?: OperationRequestOptions): Promise<ClientResponse<void>>;
-        newOp(request?: OperationRequestOptions): Promise<ClientResponse<void>>;
+        oldOp(request?: OperationRequestOptions): Promise<ClientResponse<unknown>>;
+        newOp(request?: OperationRequestOptions): Promise<ClientResponse<unknown>>;
       }
 
       export function createApi(client: IHttpClient): Api {
         /** oldOp */
-        function oldOp(request?: OperationRequestOptions): Promise<ClientResponse<void>> {
-          return client.request<void>({
+        function oldOp(request?: OperationRequestOptions): Promise<ClientResponse<unknown>> {
+          return client.request<unknown>({
             method: 'GET',
             path: 'old',
             ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
             ...(request?.signal === undefined ? {} : { signal: request.signal }),
+            ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
           });
         }
 
         /** newOp */
-        function newOp(request?: OperationRequestOptions): Promise<ClientResponse<void>> {
-          return client.request<void>({
+        function newOp(request?: OperationRequestOptions): Promise<ClientResponse<unknown>> {
+          return client.request<unknown>({
             method: 'GET',
             path: 'new',
             ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
             ...(request?.signal === undefined ? {} : { signal: request.signal }),
+            ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
           });
         }
 
@@ -244,7 +246,7 @@ describe('per-operation request options and generated local names', () => {
     expect(out.match(/request\?: OperationRequestOptions/g)).toHaveLength(10);
     expect(out).toContain('opts?: ListUsersArgs,\n    request?: OperationRequestOptions,');
     expect(out).toContain('id: string,\n    request?: OperationRequestOptions,');
-    for (const field of ['idempotencyKey', 'signal']) {
+    for (const field of ['idempotencyKey', 'signal', 'timeoutMs']) {
       expect(
         out.split(`...(request?.${field} === undefined ? {} : { ${field}: request.${field} }),`),
       ).toHaveLength(6);
@@ -271,7 +273,7 @@ describe('per-operation request options and generated local names', () => {
       );
       const expected = name === '_client' ? '_client' : `_${name}`;
       expect(out.match(new RegExp(`${expected}: string`, 'g'))).toHaveLength(2);
-      expect(out).toContain(`encodeURIComponent(${expected})`);
+      expect(out).toContain(`encodePathArgument(${expected}, '${name}')`);
       expect(out).toContain("'opts': opts.opts");
     });
   }
@@ -418,7 +420,7 @@ describe('renderSchema via generated output', () => {
         type: 'object',
         additionalProperties: { allOf: [{ type: 'string' }, { type: 'number' }] },
       },
-      expected: 'Record<string, string & number>[]',
+      expected: '{ [key: string]: string & number }[]',
     },
     {
       name: 'an array item',
@@ -477,7 +479,7 @@ describe('renderSchema via generated output', () => {
         additionalProperties: { type: 'number' },
       }),
     );
-    expect(out).toContain('Record<string, number>');
+    expect(out).toContain('{ [key: string]: number }');
   });
 
   it('maps enum to union', () => {
@@ -897,26 +899,14 @@ describe('renderSchema edge cases', () => {
     expect(out).toContain("'a' | 'b' | 'c'");
   });
 
-  it('maps $ref without components to string', () => {
-    const out = generateOpenApiClient(
-      makeDoc({
-        '/x': {
-          get: makeOp('x', {
-            responses: {
-              '200': {
-                description: 'OK',
-                content: {
-                  'application/json': { schema: { $ref: '#/components/schemas/Missing' } },
-                },
-              },
-            },
-          }),
-        },
+  it('refuses a missing schema component at its response', () => {
+    expect(() => generateOpenApiClient(genDoc({ $ref: '#/components/schemas/Missing' }))).toThrow(
+      expect.objectContaining({
+        path: '/x',
+        method: 'get',
+        message: expect.stringContaining('Missing'),
       }),
     );
-    // A dangling $ref still renders as the derived PascalCase type name; the
-    // generated file then fails to compile, which is the actionable outcome.
-    expect(out).toContain('Missing');
   });
 });
 
@@ -1100,7 +1090,7 @@ describe('component schemas', () => {
     expect(out).toContain('return {');
   });
 
-  it('generates void return type for operation with no responses', () => {
+  it('generates unknown return type for operation with no responses', () => {
     const opWithoutResponses: SdkOpenApiOperation = {
       operationId: 'x',
     };
@@ -1109,7 +1099,7 @@ describe('component schemas', () => {
         '/x': { delete: opWithoutResponses },
       }),
     );
-    expect(out).toContain('void');
+    expect(out).toContain('Promise<ClientResponse<unknown>>');
   });
 
   it('generates correct return type for multiple 2xx responses', () => {
@@ -1416,32 +1406,31 @@ describe('inline schemas are hoisted (X11-9)', () => {
     expect(out).toContain('client.request<PlaceOrderResponse201>(');
   });
 
-  it('hoists an inline parameter schema', () => {
-    const doc = {
-      openapi: '3.1.0',
-      paths: {
-        '/search': {
-          get: {
-            operationId: 'run-search',
-            parameters: [
-              {
-                name: 'filter',
-                in: 'query',
-                schema: {
-                  type: 'object',
-                  properties: { a: { type: 'string' } },
-                  required: ['a'],
-                },
+  it('refuses an inline object parameter schema at its operation', () => {
+    const doc = makeDoc({
+      '/search': {
+        get: makeOp('run-search', {
+          parameters: [
+            {
+              name: 'filter',
+              in: 'query',
+              schema: {
+                type: 'object',
+                properties: { a: { type: 'string' } },
+                required: ['a'],
               },
-            ],
-            responses: { '200': { description: 'ok' } },
-          },
-        },
+            },
+          ],
+        }),
       },
-    } as const;
-    const out = generateOpenApiClient(doc as unknown as SdkOpenApiDocument, {});
-    expect(out).toContain('export type RunSearchFilterParam = {');
-    expect(out).toContain('  filter?: RunSearchFilterParam;');
+    });
+    expect(() => generateOpenApiClient(doc)).toThrow(
+      expect.objectContaining({
+        path: '/search',
+        method: 'get',
+        message: expect.stringContaining('filter'),
+      }),
+    );
   });
 
   it('hoists multi-line types out of signatures and request type arguments', () => {
@@ -1525,9 +1514,9 @@ describe('compile regression', () => {
     // `{fileId}.json` is not a whole segment. An anchored `^\{(.+)\}$` match
     // emitted it as the LITERAL text `{fileId}.json`, silently dropping the
     // substitution and requesting a nonexistent path.
-    expect(generated).toContain(
-      'path: `tenants/${encodeURIComponent(tenantId)}/files/${encodeURIComponent(fileId)}.json`,',
-    );
+    expect(generated).toContain("encodePathArgument(tenantId, 'tenantId'),");
+    expect(generated).toContain("encodePathArgument(fileId, 'fileId'),");
+    expect(generated).toContain("'.json',");
     expect(generated).not.toContain('{fileId}');
   });
 
@@ -1588,7 +1577,7 @@ describe('hostile path templates', () => {
 
   it('substitutes a placeholder followed by literal text in the same segment', () => {
     expect(pathLine('/files/{id}.json', ['id'])).toBe(
-      'path: `files/${encodeURIComponent(id)}.json`,',
+      "path: `files/${encodePathArgument(id, 'id')}.json`,",
     );
   });
 
@@ -1596,13 +1585,13 @@ describe('hostile path templates', () => {
     // A greedy `^\{(.+)\}$` match would treat `{x}y{z}` as ONE placeholder named
     // `x}y{z`, deriving the nonsense identifier `xYZ`.
     expect(pathLine('/a/{x}y{z}/b', ['x', 'z'])).toBe(
-      'path: `a/${encodeURIComponent(x)}y${encodeURIComponent(z)}/b`,',
+      "path: `a/${encodePathArgument(x, 'x')}y${encodePathArgument(z, 'z')}/b`,",
     );
   });
 
   it('escapes a backtick in the literal text so the template literal cannot be broken out of', () => {
     expect(pathLine('/back`tick/{id}', ['id'])).toBe(
-      'path: `back\\`tick/${encodeURIComponent(id)}`,',
+      "path: `back\\`tick/${encodePathArgument(id, 'id')}`,",
     );
   });
 
@@ -1610,13 +1599,13 @@ describe('hostile path templates', () => {
     // Without escaping, the literal `$` would fuse with the emitted `${` and
     // inject an unintended substitution.
     expect(pathLine('/dollar${x}/{id}', ['x', 'id'])).toBe(
-      'path: `dollar\\$${encodeURIComponent(x)}/${encodeURIComponent(id)}`,',
+      "path: `dollar\\$${encodePathArgument(x, 'x')}/${encodePathArgument(id, 'id')}`,",
     );
   });
 
   it('escapes a backslash in the literal text', () => {
     expect(pathLine('/back\\slash/{id}', ['id'])).toBe(
-      'path: `back\\\\slash/${encodeURIComponent(id)}`,',
+      "path: `back\\\\slash/${encodePathArgument(id, 'id')}`,",
     );
   });
 
@@ -1672,7 +1661,7 @@ describe('generated-source injection hardening', () => {
 
 describe('path template / parameter agreement', () => {
   it('throws when a placeholder has no matching path parameter', () => {
-    // Previously emitted `encodeURIComponent(id)` with no `id` argument, so the
+    // Previously emitted a call on `id` with no `id` argument, so the
     // generated file failed to compile with TS2304 and no diagnostic named the op.
     expect(() =>
       generateOpenApiClient(
@@ -1737,7 +1726,7 @@ describe('path template / parameter agreement', () => {
     expect(out).toContain(
       'function op(\n    userId: string,\n    request?: OperationRequestOptions,\n  )',
     );
-    expect(out).toContain('path: `a/${encodeURIComponent(userId)}`,');
+    expect(out).toContain("path: `a/${encodePathArgument(userId, 'user-id')}`,");
   });
 });
 
@@ -1773,7 +1762,7 @@ describe('path-item level operations and parameters', () => {
     expect(out).toContain(
       'function sharedDelete(\n    tid: string,\n    request?: OperationRequestOptions,\n  )',
     );
-    expect(out).toContain('path: `tenants/${encodeURIComponent(tid)}/x`,');
+    expect(out).toContain("path: `tenants/${encodePathArgument(tid, 'tid')}/x`,");
   });
 
   it('lets an operation-level parameter override a shared one of the same name and location', () => {
@@ -1824,7 +1813,7 @@ describe('Api interface and explicit return type (X11-4)', () => {
 
     expect(out).toContain('export interface Api {');
     expect(out).toContain(
-      '  listUsers(request?: OperationRequestOptions): Promise<ClientResponse<void>>;',
+      '  listUsers(request?: OperationRequestOptions): Promise<ClientResponse<unknown>>;',
     );
     expect(out).toContain('export function createApi(client: IHttpClient): Api {');
   });
@@ -2215,7 +2204,7 @@ describe('emitted formatting (X11-9)', () => {
 
     expect(out).toContain('path: [');
     expect(out).toContain("      ].join(''),");
-    expect(out).toContain('        encodeURIComponent(alphaIdentifier),');
+    expect(out).toContain("        encodePathArgument(alphaIdentifier, 'alphaIdentifier'),");
     expect(out).not.toContain('path: `');
   });
 
@@ -2231,7 +2220,7 @@ describe('emitted formatting (X11-9)', () => {
       }),
     );
 
-    expect(out).toContain('path: `users/${encodeURIComponent(id)}`,');
+    expect(out).toContain("path: `users/${encodePathArgument(id, 'id')}`,");
     expect(out).not.toContain('path: [');
   });
 
@@ -2248,7 +2237,7 @@ describe('emitted formatting (X11-9)', () => {
         },
       }),
     );
-    expect(shortForm).toContain('path: `files/${encodeURIComponent(id)}.json`,');
+    expect(shortForm).toContain("path: `files/${encodePathArgument(id, 'id')}.json`,");
 
     const longForm = generateOpenApiClient(
       makeDoc({
@@ -2260,7 +2249,7 @@ describe('emitted formatting (X11-9)', () => {
         },
       }),
     );
-    expect(longForm).toContain('        encodeURIComponent(id),');
+    expect(longForm).toContain("        encodePathArgument(id, 'id'),");
     expect(longForm).toContain("        '.json',");
   });
 });

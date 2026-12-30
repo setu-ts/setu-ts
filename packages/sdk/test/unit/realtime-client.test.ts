@@ -1,11 +1,16 @@
 /** Behavior tests for the WebSocket realtime client. */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IClientTiming } from '../../src/http/contracts.ts';
 import { createRealtimeClient } from '../../src/realtime/realtime-client.ts';
+import { RealtimeDisconnectedError } from '../../src/errors.ts';
 import type { IWebSocketTransport } from '../../src/realtime/websocket-contracts.ts';
 
 const immediateTiming: IClientTiming = { now: () => 0, sleep: () => Promise.resolve() };
+
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
 
 class FakeSocket implements IWebSocketTransport {
   readyState = 0;
@@ -22,6 +27,12 @@ class FakeSocket implements IWebSocketTransport {
   close(): void {
     this.readyState = 3;
     this.onclose?.({} as CloseEvent);
+  }
+
+  /** Fires the close event the SERVER sent, with its code. */
+  serverCloses(code?: number): void {
+    this.readyState = 3;
+    this.onclose?.({ code } as CloseEvent);
   }
 
   open(): void {
@@ -128,37 +139,42 @@ describe('createRealtimeClient', () => {
   it.each([1_000, 60])(
     'keeps reconnecting after stable opens with a %i ms ceiling',
     async (ceiling) => {
-      let now = 0;
-      const delays: number[] = [];
-      const sockets: FakeSocket[] = [];
-      const client = createRealtimeClient({
-        url: 'wss://example.test/live',
-        timing: {
-          now: () => now,
-          sleep: (delay) => {
-            delays.push(delay);
-            return Promise.resolve();
-          },
-        },
-        reconnect: { maxAttempts: 3, delayMs: 100, maxDelayMs: ceiling },
-        webSocket: () => {
-          const socket = new FakeSocket();
-          sockets.push(socket);
-          return socket;
-        },
-        onMessage: () => {},
-      });
+      const random = vi.spyOn(Math, 'random').mockReturnValue(1);
       try {
-        for (let index = 0; index < 5; index++) {
-          sockets[index]?.open();
-          now += 5_000;
-          sockets[index]?.close();
-          await Promise.resolve();
+        let now = 0;
+        const delays: number[] = [];
+        const sockets: FakeSocket[] = [];
+        const client = createRealtimeClient({
+          url: 'wss://example.test/live',
+          timing: {
+            now: () => now,
+            sleep: (delay) => {
+              delays.push(delay);
+              return Promise.resolve();
+            },
+          },
+          reconnect: { maxAttempts: 3, delayMs: 100, maxDelayMs: ceiling },
+          webSocket: () => {
+            const socket = new FakeSocket();
+            sockets.push(socket);
+            return socket;
+          },
+          onMessage: () => {},
+        });
+        try {
+          for (let index = 0; index < 5; index++) {
+            sockets[index]?.open();
+            now += 5_000;
+            sockets[index]?.close();
+            await Promise.resolve();
+          }
+          expect(sockets).toHaveLength(6);
+          expect(delays).toEqual(Array<number>(5).fill(Math.min(100, ceiling)));
+        } finally {
+          client.close();
         }
-        expect(sockets).toHaveLength(6);
-        expect(delays).toEqual(Array<number>(5).fill(Math.min(100, ceiling)));
       } finally {
-        client.close();
+        random.mockRestore();
       }
     },
   );
@@ -841,5 +857,366 @@ it('answers a reply and a heartbeat while an earlier message is still being pars
     await expect(later).resolves.toBe('after the request');
   } finally {
     client.close();
+  }
+});
+
+it('opens the first socket synchronously for a string url, as before', () => {
+  let sockets = 0;
+  const client = createRealtimeClient({
+    url: 'wss://example.test/live',
+    webSocket: () => {
+      sockets++;
+      return new FakeSocket();
+    },
+    onMessage: () => {},
+  });
+  try {
+    expect(sockets).toBe(1);
+  } finally {
+    client.close();
+  }
+});
+
+it('resolves a url function before every connection and applies the room', async () => {
+  const urls: string[] = [];
+  const sockets: FakeSocket[] = [];
+  let asks = 0;
+  const client = createRealtimeClient({
+    url: () => {
+      asks++;
+      return asks === 1 ? 'wss://example.test/first' : Promise.resolve('wss://example.test/second');
+    },
+    room: 'game-7',
+    timing: immediateTiming,
+    reconnect: { maxAttempts: 1, delayMs: 0 },
+    webSocket: (url) => {
+      urls.push(url);
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+    onMessage: () => {},
+  });
+  try {
+    // The first socket waits for the function's answer.
+    expect(sockets).toHaveLength(0);
+    await flush();
+    expect(sockets).toHaveLength(1);
+    sockets[0]?.open();
+    sockets[0]?.serverCloses(1000);
+    await flush();
+    sockets[1]?.open();
+    expect(asks).toBe(2);
+    expect(urls).toEqual([
+      'wss://example.test/first?room=game-7',
+      'wss://example.test/second?room=game-7',
+    ]);
+    expect(client.state).toBe('open');
+  } finally {
+    client.close();
+  }
+});
+
+it.each([
+  {
+    name: 'a throw',
+    answer: (): string | Promise<string> => {
+      throw new Error('discovery down');
+    },
+    failure: new Error('discovery down'),
+  },
+  {
+    name: 'a rejection',
+    answer: (): Promise<string> => Promise.reject(new Error('discovery down')),
+    failure: new Error('discovery down'),
+  },
+  {
+    name: 'an unacceptable address',
+    answer: (): string => 'https://example.test/live',
+    failure: new TypeError("sdk: 'url' must be an absolute ws: or wss: URL without credentials."),
+  },
+])(
+  'fails the connection on %s from the url function, then reconnects',
+  async ({ answer, failure }) => {
+    const errors: unknown[] = [];
+    const sockets: FakeSocket[] = [];
+    let asks = 0;
+    const client = createRealtimeClient({
+      url: () => {
+        asks++;
+        return asks === 1 ? answer() : 'wss://example.test/live';
+      },
+      timing: immediateTiming,
+      reconnect: { maxAttempts: 1, delayMs: 0 },
+      webSocket: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      onMessage: () => {},
+      onError: (error) => errors.push(error),
+    });
+    try {
+      await flush();
+      expect(asks).toBe(2);
+      expect(sockets).toHaveLength(1);
+      expect(errors).toEqual([failure]);
+      sockets[0]?.open();
+      expect(client.state).toBe('open');
+    } finally {
+      client.close();
+    }
+  },
+);
+
+it('opens no socket when the client closes while the url function is pending', async () => {
+  let sockets = 0;
+  const answer = Promise.withResolvers<string>();
+  const client = createRealtimeClient({
+    url: () => answer.promise,
+    webSocket: () => {
+      sockets++;
+      return new FakeSocket();
+    },
+    onMessage: () => {},
+  });
+
+  await flush();
+  client.close();
+  answer.resolve('wss://example.test/live');
+  await flush();
+
+  expect(sockets).toBe(0);
+  expect(client.state).toBe('closed');
+});
+
+it('reports nothing when the url function fails after the client closed', async () => {
+  const answer = Promise.withResolvers<string>();
+  const errors: unknown[] = [];
+  const client = createRealtimeClient({
+    url: () => answer.promise,
+    webSocket: () => new FakeSocket(),
+    onMessage: () => {},
+    onError: (error) => errors.push(error),
+  });
+
+  await flush();
+  client.close();
+  answer.reject(new Error('late'));
+  await flush();
+
+  expect(errors).toEqual([]);
+});
+
+it.each([1008, 4401])('stops for good when the server closes with %i after opening', (code) => {
+  let sockets = 0;
+  const socket = new FakeSocket();
+  const errors: unknown[] = [];
+  const states: string[] = [];
+  const client = createRealtimeClient({
+    url: 'wss://example.test/live',
+    webSocket: () => {
+      sockets++;
+      return socket;
+    },
+    onMessage: () => {},
+    onError: (error) => errors.push(error),
+    onStateChange: (state) => states.push(state),
+  });
+  try {
+    socket.open();
+    socket.serverCloses(code);
+
+    expect(errors).toEqual([new Error(`Realtime connection refused with close code ${code}.`)]);
+    expect(states[states.length - 1]).toBe('closed');
+    expect(client.state).toBe('closed');
+    expect(sockets).toBe(1);
+  } finally {
+    client.close();
+  }
+});
+
+it('stops for good when the refusal close arrives before the socket opens', () => {
+  let sockets = 0;
+  const socket = new FakeSocket();
+  const errors: unknown[] = [];
+  const states: string[] = [];
+  const client = createRealtimeClient({
+    url: 'wss://example.test/live',
+    webSocket: () => {
+      sockets++;
+      return socket;
+    },
+    onMessage: () => {},
+    onError: (error) => errors.push(error),
+    onStateChange: (state) => states.push(state),
+  });
+  try {
+    expect(client.state).toBe('connecting');
+    socket.serverCloses(4401);
+
+    expect(errors).toEqual([new Error('Realtime connection refused with close code 4401.')]);
+    expect(states).not.toContain('open');
+    expect(states[states.length - 1]).toBe('closed');
+    expect(client.state).toBe('closed');
+    expect(sockets).toBe(1);
+  } finally {
+    client.close();
+  }
+});
+
+it('answers requests in flight when the server closes with a refusal code', async () => {
+  const socket = new FakeSocket();
+  const client = createRealtimeClient({
+    url: 'wss://example.test/live',
+    webSocket: () => socket,
+    onMessage: () => {},
+  });
+  try {
+    socket.open();
+    const pending = client.request('save', { id: 1 });
+    socket.serverCloses(1008);
+    await expect(pending).rejects.toThrow(RealtimeDisconnectedError);
+    expect(client.state).toBe('closed');
+  } finally {
+    client.close();
+  }
+});
+
+it.each([1000, 1006, 4400, 4402])(
+  'reconnects after a close with code %i, as before',
+  async (code) => {
+    const sockets: FakeSocket[] = [];
+    const errors: unknown[] = [];
+    const client = createRealtimeClient({
+      url: 'wss://example.test/live',
+      timing: immediateTiming,
+      reconnect: { maxAttempts: 1, delayMs: 0 },
+      webSocket: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      onMessage: () => {},
+      onError: (error) => errors.push(error),
+    });
+    try {
+      sockets[0]?.open();
+      sockets[0]?.serverCloses(code);
+      await flush();
+
+      expect(sockets).toHaveLength(2);
+      expect(errors).toEqual([]);
+      expect(client.state).toBe('connecting');
+    } finally {
+      client.close();
+    }
+  },
+);
+
+it('reconnects when a close event carries no readable code', async () => {
+  const sockets: FakeSocket[] = [];
+  const client = createRealtimeClient({
+    url: 'wss://example.test/live',
+    timing: immediateTiming,
+    reconnect: { maxAttempts: 2, delayMs: 0 },
+    webSocket: () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+    onMessage: () => {},
+  });
+  try {
+    sockets[0]?.serverCloses(undefined);
+    await flush();
+    expect(sockets).toHaveLength(2);
+
+    // A code member whose getter throws is no more readable than an absent one.
+    sockets[1]?.onclose?.({
+      get code(): number {
+        throw new Error('unreadable');
+      },
+    } as unknown as CloseEvent);
+    await flush();
+    expect(sockets).toHaveLength(3);
+  } finally {
+    client.close();
+  }
+});
+
+it('jitters realtime reconnect delays after the cap, halving on random zero', async () => {
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+  try {
+    const delays: number[] = [];
+    const sockets: FakeSocket[] = [];
+    const client = createRealtimeClient({
+      url: 'wss://example.test/live',
+      timing: {
+        now: () => 0,
+        sleep: (delay) => {
+          delays.push(delay);
+          return Promise.resolve();
+        },
+      },
+      reconnect: { maxAttempts: 3, delayMs: 100, maxDelayMs: 250 },
+      webSocket: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      onMessage: () => {},
+    });
+    try {
+      for (let index = 0; index < 3; index++) {
+        sockets[index]?.open();
+        sockets[index]?.serverCloses(1000);
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      // The capped values 100, 200 and 250 halve; the doubling works on the
+      // value without the random part, and the capped 250 is what halves last.
+      expect(delays).toEqual([50, 100, 125]);
+    } finally {
+      client.close();
+    }
+  } finally {
+    random.mockRestore();
+  }
+});
+
+it('keeps a zero realtime reconnect delay at zero', async () => {
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.25);
+  try {
+    const delays: number[] = [];
+    const sockets: FakeSocket[] = [];
+    const client = createRealtimeClient({
+      url: 'wss://example.test/live',
+      timing: {
+        now: () => 0,
+        sleep: (delay) => {
+          delays.push(delay);
+          return Promise.resolve();
+        },
+      },
+      reconnect: { maxAttempts: 1, delayMs: 0 },
+      webSocket: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+      onMessage: () => {},
+    });
+    try {
+      sockets[0]?.open();
+      sockets[0]?.serverCloses(1000);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(delays).toEqual([0]);
+    } finally {
+      client.close();
+    }
+  } finally {
+    random.mockRestore();
   }
 });

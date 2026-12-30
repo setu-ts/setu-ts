@@ -22,7 +22,10 @@ import type {
 
 import type { ValidationErrorFormatter } from '../formatters/error-formatter.ts';
 import { registerServiceMiddleware } from '../middleware/validator-reader.ts';
-import { buildValidationMiddleware } from '../middleware/validation-middleware.ts';
+import {
+  buildValidationMiddleware,
+  resolveMaxErrors,
+} from '../middleware/validation-middleware.ts';
 import { parseSync, toValidationResult, validateSchemaAsync } from './schema-parse.ts';
 
 const checks = optionChecks('validation-plugin');
@@ -41,14 +44,19 @@ const checks = optionChecks('validation-plugin');
  */
 export class ValidationService implements IValidationService {
   private readonly schemaPolicy: SchemaPolicy;
+  private readonly maxErrors: number;
 
   constructor(
     private readonly formatter: ValidationErrorFormatter,
     schemaPolicy: SchemaPolicy = {},
+    maxErrors?: number,
   ) {
     // The same check the plugin runs, so a service built directly refuses the
     // policy values the plugin refuses.
     this.schemaPolicy = resolveSchemaPolicy(schemaPolicy);
+    // The same issue limit the plugin reads, so a service built directly
+    // refuses the values the plugin refuses and defaults the same way.
+    this.maxErrors = resolveMaxErrors(maxErrors);
     if (this.middleware === ValidationService.prototype.middleware) {
       registerServiceMiddleware(this, (schema, target, token, options) =>
         this.buildMiddleware(schema, target, token, options),
@@ -130,6 +138,7 @@ export class ValidationService implements IValidationService {
       this.formatter,
       token,
       options,
+      this.maxErrors,
     );
   }
 }

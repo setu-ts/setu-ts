@@ -34,7 +34,6 @@ const heading = problem.slug === String(problem.status) ? `${problem.status} ${p
       <li><code>title</code>: {problem.title}</li>
       <li><code>status</code>: {problem.status}</li>
     </ul>
-    {problem.note && <p>{problem.note}</p>}
     <p>
       The <code>detail</code> member, when there is one, says more about this occurrence, and
       <code>instance</code> is the path of the request.
