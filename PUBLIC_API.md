@@ -770,9 +770,10 @@ integer 1–4,096, and `filterable` declares at most 10 fields matching `^[a-z][
 not named `scope`, `id`, `source_id` or `content`. Since 0.15.0, `stored` declares at most 20 more
 under the same rules: they come back with a match and a filter on one throws `VectorFilterError`.
 `PgVectorStore` takes `db` (a raw Drizzle database, not the opaque `DrizzleDatabase` given to
-`DatabasePlugin`) and `ensure: 'create' | 'verify'`; `QdrantVectorStore` takes a structural
-`QdrantClientLike`; every built-in adapter takes `onClose` and never closes a client it did not
-create. `drizzle-orm@^0.45.2` is an optional peer, loaded lazily only by `PgVectorStore`.
+`DatabasePlugin`), `ensure: 'create' | 'verify'` and `exactSearchLimit` (since 0.15.0; 0–1,000,000,
+default 20,000: up to how many records a search compares every one); `QdrantVectorStore` takes a
+structural `QdrantClientLike`; every built-in adapter takes `onClose` and never closes a client it
+did not create. `drizzle-orm@^0.45.2` is an optional peer, loaded lazily only by `PgVectorStore`.
 
 Limits, enforced by the service before any adapter call: `topK` 1–50, 500 records per `upsert`,
 1,000 ids per delete, 64-byte scope, 256-byte record or source id, 8 KiB content, 64-byte filterable

@@ -290,8 +290,8 @@ filter value that contains it is refused, because removing it could make two of 
 
 ### pgvector
 
-`new PgVectorStore({ db, ensure?, onClose? })` takes a raw Drizzle PostgreSQL database
-(`drizzle(pool)` from `drizzle-orm/node-postgres`, `drizzle(client)` from
+`new PgVectorStore({ db, ensure?, exactSearchLimit?, onClose? })` takes a raw Drizzle PostgreSQL
+database (`drizzle(pool)` from `drizzle-orm/node-postgres`, `drizzle(client)` from
 `drizzle-orm/postgres-js`), not the opaque handle given to `DatabasePlugin`. Construction refuses a
 database without `execute` and `transaction`. pgvector 0.8 or later is required.
 
@@ -335,18 +335,43 @@ distinguishes a missing name from a present but wrong relation, including an inv
 index. Drop the wrong relation and create the expected index. `ensure: 'create'` does not replace
 such an index either, so it refuses it too. Every collection uses cosine distance.
 
-Every query runs in a transaction with `hnsw.ef_search` raised to at least 40 and
-`hnsw.iterative_scan = strict_order`, so filtered searches keep recall and results stay in distance
-order. `replaceSource` runs in one transaction and serialises concurrent replacements of the same
-source with an advisory lock; a version is read and checked under that lock. The version is the
+`replaceSource` runs in one transaction and serialises concurrent replacements of the same source
+with an advisory lock; a version is read and checked under that lock. The version is the
 `source_version bigint` column: `ensure: 'create'` adds it to an existing table, and
 `ensure: 'verify'` refuses a table without it.
 
-All tenants share one HNSW index per collection, and the scope is applied while the index is
-scanned. The iterative scan stops after `hnsw.max_scan_tuples` index tuples (20,000 by default), so
-a tenant that owns a small share of a large table can get fewer than `topK` matches. Raise the limit
-for the application's role (`ALTER ROLE app SET hnsw.max_scan_tuples = 100000`), or give large
-tenants their own collection.
+#### How pgvector searches
+
+All tenants of a collection share one table and one HNSW index. How a tenant is searched depends on
+how many records it has:
+
+- **Up to `exactSearchLimit` records (default 20,000):** every record is compared. No match is
+  missed.
+- **Above it:** the index collects 200 candidates, and they are sorted. This is fast, but it can
+  miss matches. When it finds fewer than 200, for example with a narrow filter, every record of the
+  tenant that fits the filter is compared instead.
+
+The scope and the filter are part of each of these statements. The index settings apply to that one
+query only.
+
+Measured with invented vectors, in tables of 100,000 to 530,000 records:
+
+| Search                                                    | Matches found | Time                                 |
+| --------------------------------------------------------- | ------------- | ------------------------------------ |
+| 20,000 records, compared one by one                       | 100%          | 14 ms (384 numbers), 105 ms (1,536)  |
+| Above the limit, a question about the tenant's own topics | 95–100%       | under 20 ms                          |
+| Above the limit, with a filter                            | 90–100%       | 25 ms; 470 ms in a tenant of 500,000 |
+| Above the limit, a question about another tenant's topics | 71–96%        | up to 360 ms                         |
+
+Real embeddings can behave better or worse, so measure with yours. The last row is the weak case: a
+large tenant, no filter, and a question that fits another tenant's texts better. Vectors without any
+topics did worse there: 34–62%.
+
+- Give a tenant like that its own collection, so its own table and index.
+- Or raise `exactSearchLimit`, up to 1,000,000. The time grows with the number of records.
+- `exactSearchLimit: 0` always tries the index first.
+- One index search can use up to 8 times `work_mem`. Take that into account when you set the number
+  of connections.
 
 **Bound every backend call.** The adapters set no timeouts of their own. Give the clients one, or a
 hung backend holds the request: node-postgres `connectionTimeoutMillis` and `query_timeout` (a

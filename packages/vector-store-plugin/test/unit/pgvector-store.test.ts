@@ -17,9 +17,11 @@ import {
   VectorOperationUnsupportedError,
   VectorVersionConflictError,
 } from '@setu-ts/common';
-import type { VectorCollectionSpec } from '@setu-ts/common';
+import type { VectorCollectionSpec, VectorQuery } from '@setu-ts/common';
 import {
+  DEFAULT_EXACT_SEARCH_LIMIT,
   isPoolAcquireTimeout,
+  MAX_EXACT_SEARCH_LIMIT,
   PgVectorStore,
   poolSaturated,
   QUERY_PROGRESS_WINDOW_MS,
@@ -604,18 +606,25 @@ describe('PgVectorStore', () => {
     await expect(store.replaceSource(spec, 'tenant-a', 's1', [], 3)).resolves.toBeUndefined();
   });
 
-  it('queries inside a transaction with the HNSW settings, an inner scan and an outer order', async () => {
+  it('serves a scope at the exact limit with the count and the exact statement, no transaction', async () => {
     const respond: Responder = (rendered) =>
-      rendered.text.startsWith('SELECT candidates')
-        ? {
-            rows: [
-              { id: 'r1', source_id: 's1', content: 'text', metadata: { tag: 'x' }, score: '0.9' },
-              { id: 'r2', source_id: null, content: null, metadata: '{"year":1}', score: 0.5 },
-              { id: 'r3', source_id: null, content: null, metadata: null, score: 0.1 },
-            ],
-          }
-        : healthy()(rendered);
-    const { store, statements } = await opened(respond);
+      rendered.text.startsWith('SELECT count(*)')
+        ? { rows: [{ count: 20000 }] }
+        : rendered.text.startsWith('SELECT candidates')
+          ? {
+              rows: [
+                {
+                  id: 'r1',
+                  source_id: 's1',
+                  content: 'text',
+                  metadata: { tag: 'x' },
+                  score: '0.9',
+                },
+                { id: 'r2', source_id: null, content: null, metadata: '{"year":1}', score: 0.5 },
+              ],
+            }
+          : healthy()(rendered);
+    const { store, statements, transactions } = await opened(respond);
     statements.length = 0;
     const matches = await store.query(spec, 'tenant-a', {
       vector: [1, 0, 0],
@@ -626,17 +635,17 @@ describe('PgVectorStore', () => {
     expect(matches).toEqual([
       { id: 'r1', score: 0.9, sourceId: 's1', content: 'text', metadata: { tag: 'x' } },
       { id: 'r2', score: 0.5, metadata: { year: 1 } },
-      { id: 'r3', score: 0.1, metadata: {} },
     ]);
-    expect(statements).toHaveLength(3);
-    expect(statements[0]!.text).toBe('SET LOCAL hnsw.ef_search = 50');
-    expect(statements[1]!.text).toBe('SET LOCAL hnsw.iterative_scan = strict_order');
-    expect(statements[2]!.text.startsWith('SELECT candidates.id, candidates.source_id')).toBe(true);
-    expect(statements.every((s) => s.inTransaction)).toBe(true);
-    expect(statements[2]!.text).toBe(
-      'SELECT candidates.id, candidates.source_id, candidates.content, candidates.metadata, candidates.score FROM (SELECT id, source_id, content, metadata, 1 - (embedding <=> $1::vector) AS score FROM "vs_documents" WHERE scope = $2 AND (metadata -> $3::text) = $4::jsonb ORDER BY embedding <=> $5::vector LIMIT $6) AS candidates WHERE candidates.score >= $7 ORDER BY candidates.score DESC, candidates.id COLLATE "C" ASC',
+    // The default limit is 20,000: the count runs to 20,001 and the answer at
+    // the limit itself is still exact.
+    expect(statements[0]!.text).toBe(
+      'SELECT count(*) FROM (SELECT 1 FROM "vs_documents" WHERE scope = $1 AND (metadata -> $2::text) = $3::jsonb LIMIT $4) AS c',
     );
-    expect(statements[2]!.params).toEqual([
+    expect(statements[0]!.params).toEqual(['tenant-a', 'tag', '"x"', 20001]);
+    expect(statements[1]!.text).toBe(
+      'SELECT candidates.id, candidates.source_id, candidates.content, candidates.metadata, candidates.score FROM (SELECT id, source_id, content, metadata, 1 - (embedding <=> $1::vector) AS score FROM "vs_documents" WHERE scope = $2 AND (metadata -> $3::text) = $4::jsonb ORDER BY (embedding <=> $5::vector) + 0, id COLLATE "C" LIMIT $6) AS candidates WHERE candidates.score >= $7 ORDER BY candidates.score DESC, candidates.id COLLATE "C" ASC',
+    );
+    expect(statements[1]!.params).toEqual([
       '[1,0,0]',
       'tenant-a',
       'tag',
@@ -645,16 +654,266 @@ describe('PgVectorStore', () => {
       50,
       0.2,
     ]);
+    // No transaction and no HNSW settings: the exact statement's distance
+    // expression keeps PostgreSQL off the index on its own.
+    expect(statements.map((s) => s.inTransaction)).toEqual([false, false]);
+    expect(statements.some((s) => s.text.startsWith('SET '))).toBe(false);
+    expect(transactions()).toBe(0);
   });
 
-  it('uses at least 40 HNSW candidates and no filter or minScore clause when absent', async () => {
-    const { store, statements } = await opened();
+  it('reads an empty count answer as an empty scope and searches exactly', async () => {
+    const respond: Responder = (rendered) =>
+      rendered.text.startsWith('SELECT count(*)')
+        ? { rows: [] }
+        : rendered.text.startsWith('SELECT candidates')
+          ? { rows: [{ id: 'r1', source_id: null, content: null, metadata: null, score: 1 }] }
+          : healthy()(rendered);
+    const { store, statements } = await opened(respond);
     statements.length = 0;
-    await store.query(spec, 'tenant-a', { vector: [1, 0, 0], topK: 5 });
-    expect(statements[0]!.text).toBe('SET LOCAL hnsw.ef_search = 40');
-    expect(statements[2]!.text).not.toContain('WHERE candidates.score');
-    expect(statements[2]!.text).toContain('WHERE scope = $2 ORDER BY');
+    expect(await store.query(spec, 'tenant-a', { vector: [1, 0, 0], topK: 5 })).toHaveLength(1);
+    // Without a filter or minScore the exact statement carries neither clause.
+    expect(statements[1]!.text).toContain('WHERE scope = $2 ORDER BY');
+    expect(statements[1]!.text).not.toContain('WHERE candidates.score');
+    expect(statements[1]!.text).not.toContain('metadata ->');
   });
+
+  it('serves a scope above the exact limit through the index, its settings as SET LOCAL', async () => {
+    const respond: Responder = (rendered) =>
+      rendered.text.startsWith('SELECT count(*)')
+        ? { rows: [{ count: 20001 }] }
+        : rendered.text.startsWith('WITH a AS MATERIALIZED')
+          ? {
+              rows: [
+                {
+                  id: 'r1',
+                  source_id: 's1',
+                  content: 'text',
+                  metadata: { tag: 'x' },
+                  score: '0.9',
+                  candidates: 200,
+                },
+                {
+                  id: 'r2',
+                  source_id: null,
+                  content: null,
+                  metadata: null,
+                  score: 0.1,
+                  candidates: 200,
+                },
+              ],
+            }
+          : healthy()(rendered);
+    const { store, statements, transactions } = await opened(respond);
+    statements.length = 0;
+    const matches = await store.query(spec, 'tenant-a', { vector: [1, 0, 0], topK: 5 });
+    // The candidate count stays inside the adapter: the matches carry it not.
+    expect(matches).toEqual([
+      { id: 'r1', score: 0.9, sourceId: 's1', content: 'text', metadata: { tag: 'x' } },
+      { id: 'r2', score: 0.1, metadata: {} },
+    ]);
+    expect(statements.slice(1, 5).map((s) => s.text)).toEqual([
+      'SET LOCAL hnsw.ef_search = 400',
+      'SET LOCAL hnsw.iterative_scan = relaxed_order',
+      'SET LOCAL hnsw.max_scan_tuples = 100000',
+      'SET LOCAL hnsw.scan_mem_multiplier = 8',
+    ]);
+    // SET LOCAL only: nothing outlives this query's transaction.
+    expect(
+      statements.every((s) => s.text.startsWith('SET LOCAL hnsw.') || !s.text.startsWith('SET ')),
+    ).toBe(true);
+    expect(statements.slice(1, 6).map((s) => s.inTransaction)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(transactions()).toBe(1);
+    expect(statements[5]!.text).toBe(
+      'WITH a AS MATERIALIZED (SELECT id, embedding <=> $1::vector AS d FROM "vs_documents" WHERE scope = $2 ORDER BY embedding <=> $3::vector LIMIT $4), b AS (SELECT id, d FROM a ORDER BY d + 0, id COLLATE "C" LIMIT $5) SELECT m.id, m.source_id, m.content, m.metadata, 1 - b.d AS score, n.candidates FROM (SELECT count(*) AS candidates FROM a) n LEFT JOIN (b JOIN "vs_documents" m ON m.scope = $6 AND m.id = b.id) ON true ORDER BY b.d, b.id COLLATE "C"',
+    );
+    expect(statements[5]!.params).toEqual(['[1,0,0]', 'tenant-a', '[1,0,0]', 200, 5, 'tenant-a']);
+    // 200 candidates is the full scan: the answer is not redone exactly.
+    expect(statements.some((s) => s.text.startsWith('SELECT candidates'))).toBe(false);
+  });
+
+  it('exactSearchLimit 0 skips the count and always searches the index', async () => {
+    const respond: Responder = (rendered) =>
+      rendered.text.startsWith('WITH a AS MATERIALIZED')
+        ? {
+            rows: [
+              {
+                id: 'r1',
+                source_id: null,
+                content: null,
+                metadata: null,
+                score: 1,
+                candidates: 200,
+              },
+            ],
+          }
+        : healthy()(rendered);
+    const recording = recordingDb(respond);
+    const store = new PgVectorStore({ db: recording.db, exactSearchLimit: 0 });
+    await store.open();
+    recording.statements.length = 0;
+    await store.query(spec, 'tenant-a', { vector: [1, 0, 0], topK: 5 });
+    expect(recording.statements[0]!.text).toBe('SET LOCAL hnsw.ef_search = 400');
+    expect(recording.statements.some((s) => s.text.startsWith('SELECT count(*)'))).toBe(false);
+  });
+
+  it('does not search again when minScore leaves none of 200 candidates', async () => {
+    const recording = recordingDb((rendered) =>
+      rendered.text.startsWith('WITH a AS MATERIALIZED')
+        ? { rows: [{ id: null, score: null, candidates: '200' }] }
+        : healthy()(rendered),
+    );
+    const store = new PgVectorStore({ db: recording.db, exactSearchLimit: 0 });
+    await store.open();
+    expect(await store.query(spec, 't', { vector: [1, 0, 0], topK: 5, minScore: 0.9 })).toEqual([]);
+    expect(recording.statements.some((s) => s.text.startsWith('SELECT candidates'))).toBe(false);
+  });
+
+  it.each([199, 0] as const)(
+    'an index search collecting %i candidates is redone exactly',
+    async (candidates) => {
+      const respond: Responder = (rendered) =>
+        rendered.text.startsWith('SELECT count(*)')
+          ? { rows: [{ count: 30000 }] }
+          : rendered.text.startsWith('WITH a AS MATERIALIZED')
+            ? candidates === 0
+              ? { rows: [] }
+              : {
+                  rows: [
+                    {
+                      id: 'r1',
+                      source_id: null,
+                      content: null,
+                      metadata: {},
+                      score: 0.5,
+                      candidates,
+                    },
+                  ],
+                }
+            : rendered.text.startsWith('SELECT candidates')
+              ? { rows: [{ id: 'r9', source_id: null, content: null, metadata: {}, score: 0.4 }] }
+              : healthy()(rendered);
+      const { store, statements, transactions } = await opened(respond);
+      statements.length = 0;
+      expect(await store.query(spec, 'tenant-a', { vector: [1, 0, 0], topK: 5 })).toEqual([
+        { id: 'r9', score: 0.4, metadata: {} },
+      ]);
+      // The count runs first; the settings and the index search hold in one
+      // transaction; the exact redo runs after it, on its own.
+      expect(statements.map((s) => [s.text.slice(0, 24), s.inTransaction])).toEqual([
+        ['SELECT count(*) FROM (SE', false],
+        ['SET LOCAL hnsw.ef_search', true],
+        ['SET LOCAL hnsw.iterative', true],
+        ['SET LOCAL hnsw.max_scan_', true],
+        ['SET LOCAL hnsw.scan_mem_', true],
+        ['WITH a AS MATERIALIZED (', true],
+        ['SELECT candidates.id, ca', false],
+      ]);
+      expect(transactions()).toBe(1);
+    },
+  );
+
+  it('carries the filter in the count, the exact statement and the index search and join', async () => {
+    const filter: VectorQuery['filter'] = { field: 'tag', op: 'eq', value: 'x' };
+    // Above the limit the index search finds no candidates, so the answer is
+    // redone exactly: every statement of one query, filter included.
+    const respond: Responder = (rendered) =>
+      rendered.text.startsWith('SELECT count(*)')
+        ? { rows: [{ count: 30000 }] }
+        : rendered.text.startsWith('WITH a AS MATERIALIZED')
+          ? { rows: [] }
+          : rendered.text.startsWith('SELECT candidates')
+            ? { rows: [] }
+            : healthy()(rendered);
+    const { store, statements } = await opened(respond);
+    statements.length = 0;
+    await store.query(spec, 'tenant-a', { vector: [1, 0, 0], topK: 5, filter });
+    expect(statements[0]!.text).toContain(
+      'WHERE scope = $1 AND (metadata -> $2::text) = $3::jsonb LIMIT $4',
+    );
+    expect(statements[0]!.params).toEqual(['tenant-a', 'tag', '"x"', 20001]);
+    const index = statements[5]!;
+    expect(index.text).toContain('WHERE scope = $2 AND (metadata -> $3::text) = $4::jsonb');
+    expect(index.text).toContain('(b JOIN "vs_documents" m ON m.scope = $8 AND m.id = b.id)');
+    expect(index.params).toEqual([
+      '[1,0,0]',
+      'tenant-a',
+      'tag',
+      '"x"',
+      '[1,0,0]',
+      200,
+      5,
+      'tenant-a',
+    ]);
+    const exact = statements[6]!;
+    expect(exact.text).toContain('WHERE scope = $2 AND (metadata -> $3::text) = $4::jsonb');
+    expect(exact.params.slice(0, 5)).toEqual(['[1,0,0]', 'tenant-a', 'tag', '"x"', '[1,0,0]']);
+    expect(exact.inTransaction).toBe(false);
+  });
+
+  it('applies minScore outside the scan on both paths', async () => {
+    const query = { vector: [1, 0, 0], topK: 5, minScore: 0.2 } as const;
+    const exactStore = await opened((rendered) =>
+      rendered.text.startsWith('SELECT count(*)')
+        ? { rows: [{ count: 5 }] }
+        : rendered.text.startsWith('SELECT candidates')
+          ? { rows: [] }
+          : healthy()(rendered),
+    );
+    exactStore.statements.length = 0;
+    await exactStore.store.query(spec, 'tenant-a', query);
+    expect(exactStore.statements[1]!.text).toContain('WHERE candidates.score >= $5');
+    const respond: Responder = (rendered) =>
+      rendered.text.startsWith('WITH a AS MATERIALIZED')
+        ? {
+            rows: [
+              {
+                id: 'r1',
+                source_id: null,
+                content: null,
+                metadata: null,
+                score: 0.9,
+                candidates: 200,
+              },
+            ],
+          }
+        : healthy()(rendered);
+    const indexRecording = recordingDb(respond);
+    const indexStore = new PgVectorStore({ db: indexRecording.db, exactSearchLimit: 0 });
+    await indexStore.open();
+    indexRecording.statements.length = 0;
+    await indexStore.query(spec, 'tenant-a', query);
+    const index = indexRecording.statements.at(-1)!;
+    expect(index.text).toContain('AND 1 - b.d >= $7) ON true');
+    expect(index.params.at(-1)).toBe(0.2);
+    expect(index.text.endsWith('ORDER BY b.d, b.id COLLATE "C"')).toBe(true);
+  });
+
+  it.each([0, 1, DEFAULT_EXACT_SEARCH_LIMIT, MAX_EXACT_SEARCH_LIMIT])(
+    'accepts exactSearchLimit %i',
+    (limit) => {
+      expect(
+        () => new PgVectorStore({ db: recordingDb().db, exactSearchLimit: limit }),
+      ).not.toThrow();
+    },
+  );
+
+  it.each([-1, 1_000_001, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'refuses exactSearchLimit %j',
+    (limit) => {
+      expect(() => new PgVectorStore({ db: recordingDb().db, exactSearchLimit: limit })).toThrow(
+        RangeError,
+      );
+      expect(() => new PgVectorStore({ db: recordingDb().db, exactSearchLimit: limit })).toThrow(
+        `'exactSearchLimit' must be a whole number at least 0 at most ${MAX_EXACT_SEARCH_LIMIT}`,
+      );
+    },
+  );
 
   it('deletes by ids and by scope with the scope bound', async () => {
     const { store, statements } = await opened();
