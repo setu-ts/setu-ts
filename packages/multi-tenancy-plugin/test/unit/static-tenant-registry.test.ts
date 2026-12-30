@@ -122,4 +122,15 @@ describe('StaticTenantRegistry', () => {
     const hit = await registry.lookup('acme');
     expect(hit.present && hit.value).toEqual({ id: 'acme' });
   });
+
+  it('ids returns the listed ids in entry order as a fresh array', () => {
+    const registry = new StaticTenantRegistry([{ id: 'acme', name: 'Acme' }, 'globex']);
+    const first = registry.ids();
+    expect(first).toEqual(['acme', 'globex']);
+    const second = registry.ids();
+    expect(second).toEqual(['acme', 'globex']);
+    expect(second).not.toBe(first);
+    (first as string[]).push('initech');
+    expect(registry.ids()).toEqual(['acme', 'globex']);
+  });
 });

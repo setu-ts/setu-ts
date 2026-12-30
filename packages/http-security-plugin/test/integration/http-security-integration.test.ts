@@ -287,7 +287,7 @@ describe('HttpSecurityPlugin — integration', () => {
   });
 
   describe('execution order via observable side effects', () => {
-    it('clientIp in state before handler runs (IP priority 120)', async () => {
+    it('clientIp in state before handler runs (IP priority 35)', async () => {
       const { ctx: pluginCtx, middlewareAdded } = createPluginContext();
       const plugin = HttpSecurityPlugin({
         ipSecurity: { trustProxy: true },

@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Breaking changes
 
+- **BREAKING — http-security-plugin** (PR pending) — Client address resolution runs at priority 35
+  and CORS at 38, before tenant (40) and locale (45) resolution and request logging (100); they ran
+  at 120 and 125 ([upgrade step](docs/upgrading.md#check-middleware-between-priority-35-and-125)).
+- **BREAKING — http-security-plugin** (PR pending) — A `cors.origin` or `csrf.trustedOrigins` entry
+  that is not spelled as a browser sends it is refused at start
+  ([upgrade step](docs/upgrading.md#write-corsorigin-and-csrftrustedorigins-as-a-browser-sends-them)).
+- **BREAKING — multi-tenancy-plugin** (PR pending) — A tenant resolver that throws answers `503` and
+  stops the chain; it was treated as no tenant
+  ([upgrade step](docs/upgrading.md#return-none-from-a-tenant-resolver-instead-of-throwing)).
+- **BREAKING — multi-tenancy-plugin** (PR pending) — The path resolver decodes its segment, so an id
+  with an encoded character changes
+  ([upgrade step](docs/upgrading.md#expect-decoded-ids-from-the-path-tenant-resolver)).
+- **BREAKING — auth-plugin** (PR pending) — A `keySet.minRefreshIntervalMs` above `maxStaleMs` is
+  refused at start
+  ([upgrade step](docs/upgrading.md#keep-keysetminrefreshintervalms-within-maxstalems)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -778,6 +793,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **multi-tenancy-plugin, http-security-plugin** (PR pending) — The subdomain resolver reads the
+  public host when `trustForwardedHost` is on.
+- **multi-tenancy-plugin** (PR pending) — `header.name` and `jwt.headerName` must be HTTP header
+  names, and a static `tenants` list whose ids cannot name schemas is refused at start.
+- **http-security-plugin** (PR pending) — CSRF refuses an unsafe request with
+  `Sec-Fetch-Site: cross-site` that has neither `Origin` nor `Referer`.
+- **database-plugin** (PR pending) — A tenant repository's `find` answers a filter that is not a
+  plain equality map with `400`.
+- **cli** (PR pending) — `setu add idempotency --store redis` takes the namespace from the project
+  name.
+- **cli** (PR pending) — `setu add session` and `setu add multi-tenancy` print the first options to
+  consider.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

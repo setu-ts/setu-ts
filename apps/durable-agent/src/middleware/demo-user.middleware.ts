@@ -8,11 +8,11 @@ import { badRequest } from '@setu-ts/exceptions';
  * Change it HERE, not in `src/middleware/index.ts` — the CLI regenerates that barrel
  * from this constant, so an edit there is lost on the next generate.
  *
- * For reference, the framework's own middleware occupy 0 (error handler), 20
- * (metrics), 30 (telemetry), 40 (tenant resolution), 100 (request logging),
- * 120–325 (HTTP security, session, authentication and form CSRF). Keep a value
- * above 0, so an installed error handler still formats what this middleware
- * throws.
+ * For reference, the framework's own middleware occupy 0 (error handler), 10
+ * (security headers), 20 (metrics), 30 (telemetry), 35–40 (client address, CORS
+ * and tenant resolution), 100 (request logging), 180–325 (request size, session,
+ * CSRF and authentication). Keep a value above 0, so an installed error handler
+ * still formats what this middleware throws.
  */
 export const DEMO_USER_MIDDLEWARE_PRIORITY = 500;
 

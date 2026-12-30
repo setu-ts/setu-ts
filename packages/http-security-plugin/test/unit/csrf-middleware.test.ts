@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { csrfMiddleware } from '../../src/middleware/csrf-middleware.ts';
+import type { CsrfOptions } from '../../src/middleware/csrf-middleware.ts';
 import { createFakeContext } from '../fixtures/fake-request-context.ts';
 import { REQUEST_ORIGIN_STATE_KEY } from '@setu-ts/common';
 
@@ -590,6 +591,96 @@ describe('csrfMiddleware', () => {
       });
       expect(nextCalled).toHaveLength(0);
       expect(response.statuses).toContain(403);
+    });
+  });
+
+  describe('Sec-Fetch-Site without a source origin', () => {
+    async function run(options: {
+      method?: string;
+      headers?: Record<string, string>;
+      path?: string;
+      url?: string;
+      rawFetchSite?: string | null;
+      middleware?: CsrfOptions;
+    }) {
+      const { ctx, response, nextCalled } = createFakeContext({
+        request: {
+          method: options.method ?? 'POST',
+          ...(options.path === undefined ? {} : { path: options.path }),
+          ...(options.url === undefined ? {} : { url: options.url }),
+          headers: options.headers ?? {},
+        },
+      });
+      const rawFetchSite = options.rawFetchSite;
+      if (rawFetchSite !== undefined) {
+        const original = ctx.request.headers.get.bind(ctx.request.headers);
+        ctx.request.headers.get = (name) =>
+          name.toLowerCase() === 'sec-fetch-site' ? rawFetchSite : original(name);
+      }
+      let handlerRan = false;
+      await csrfMiddleware(options.middleware ?? {})(ctx, async () => {
+        handlerRan = true;
+        nextCalled.push(true);
+      });
+      return { response, nextCalled, handlerRan };
+    }
+
+    it('refuses cross-site with no source origin and returns the disallowed-origin 403', async () => {
+      const result = await run({ headers: { 'Sec-Fetch-Site': 'cross-site' } });
+      expect(result.handlerRan).toBe(false);
+      expect(result.nextCalled).toHaveLength(0);
+      expect(result.response.statuses).toEqual([403]);
+      expect(result.response.body).toEqual({
+        error: 'Forbidden',
+        detail: 'Cross-origin request not allowed',
+      });
+    });
+
+    it('refuses a trimmed mixed-case cross-site value', async () => {
+      const result = await run({ rawFetchSite: ' Cross-Site ' });
+      expect(result.handlerRan).toBe(false);
+      expect(result.nextCalled).toHaveLength(0);
+      expect(result.response.statuses).toEqual([403]);
+      expect(result.response.body).toEqual({
+        error: 'Forbidden',
+        detail: 'Cross-origin request not allowed',
+      });
+    });
+
+    it.each(['same-origin', 'same-site', 'none'])(
+      'passes when Sec-Fetch-Site is %s',
+      async (site) => {
+        const result = await run({ headers: { 'Sec-Fetch-Site': site } });
+        expect(result.handlerRan).toBe(true);
+        expect(result.nextCalled).toHaveLength(1);
+        expect(result.response.statuses).toEqual([]);
+      },
+    );
+
+    it('passes when Sec-Fetch-Site is absent', async () => {
+      const result = await run({ headers: {} });
+      expect(result.handlerRan).toBe(true);
+      expect(result.nextCalled).toHaveLength(1);
+      expect(result.response.statuses).toEqual([]);
+    });
+
+    it('passes a safe method carrying cross-site', async () => {
+      const result = await run({ method: 'GET', headers: { 'Sec-Fetch-Site': 'cross-site' } });
+      expect(result.handlerRan).toBe(true);
+      expect(result.nextCalled).toHaveLength(1);
+      expect(result.response.statuses).toEqual([]);
+    });
+
+    it('passes an excluded path carrying cross-site', async () => {
+      const result = await run({
+        path: '/auth/acs',
+        url: 'https://api.example.com/auth/acs',
+        headers: { 'Sec-Fetch-Site': 'cross-site' },
+        middleware: { exclude: ['/auth/acs'] },
+      });
+      expect(result.handlerRan).toBe(true);
+      expect(result.nextCalled).toHaveLength(1);
+      expect(result.response.statuses).toEqual([]);
     });
   });
 });

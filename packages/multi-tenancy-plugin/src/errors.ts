@@ -31,6 +31,13 @@ export const REGISTRY_UNAVAILABLE_TITLE = 'Tenant Registry Unavailable';
 export const REGISTRY_UNAVAILABLE_DETAIL = 'The tenant could not be checked; try again later';
 
 /**
+ * Title of the `503` a resolver fault answers — written by the tenant
+ * middleware when a consulted resolver throws or rejects. Internal (not
+ * exported from `src/index.ts`).
+ */
+export const RESOLVER_UNAVAILABLE_TITLE = 'Tenant Resolver Unavailable';
+
+/**
  * Thrown by the tenant registry check when the configured `tenants` registry
  * could not answer: its `lookup` threw (the original is the `cause`), it
  * returned a malformed answer, or a factory registry is consulted before the

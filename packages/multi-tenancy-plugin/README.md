@@ -71,6 +71,18 @@ request header should set `varyHeaders: ['x-my-header']`.
 **`subdomain` takes an optional `baseDomain`.** With one, it constrains resolution to that domain: a
 request for an unrelated host does not resolve a tenant. Without one, the first label of any
 multi-label host is the tenant id, and a single-label host such as `localhost` resolves nothing.
+Behind a proxy that rewrites `Host`, turn on `trustForwardedHost` in `HttpSecurityPlugin`'s
+`ipSecurity` option: the resolver then reads the public host that plugin publishes.
+
+**`path` decodes its segment once**, so `/acme%20west/orders` names the tenant `acme west`. A
+segment that cannot be decoded names no tenant.
+
+**A resolver that throws answers `503` (`Tenant Resolver Unavailable`)**, with `required: false`
+too, and later resolvers are not asked. The failure is logged. Return `none()` when the request
+names no tenant, and return `null` from `jwt.decode` for a token it cannot read.
+
+**`header.name` and `jwt.headerName` must be HTTP header names.** Any other text is refused at
+start.
 
 **`jwt` reads an UNVERIFIED claim** — the tenant id comes from a token whose signature nobody has
 checked, so a client can mint a token naming any tenant. Use it only alongside authentication
@@ -183,15 +195,16 @@ derived name would fail the schema-name grammar `^[a-z_][a-z0-9_]{0,62}$` — a 
 empty id throws the exported `TenantSchemaNameRefusedError`, answered `404 Not Found`, before any
 database call; the message names the grammar and never the id or the derived name. A prefix that
 cannot start a valid name throws `TypeError` at construction: it must be empty or match
-`^[a-z_][a-z0-9_]*$` and be at most 62 characters, leaving room for the id to complete a name. An
-application's own `ITenantIsolationStrategy` that returns a bad name is still caught by the database
-tenant data store's `TypeError` guard — a server fault, a masked `500` — which is why the default
-strategy refuses here. The bridge runs every tenant operation inside a transaction whose FIRST
-statement is `SET LOCAL search_path TO "<schema>"` on the transaction's OWN connection, and neither
-stamps nor filters a tenant column: the rows live in the tenant's own schema. `SET LOCAL` ends with
-the transaction, so a pooled connection never carries a tenant's search path to the next request —
-the statement lives and dies with the transaction, never with the connection, which is what makes
-the arm work behind a transaction-mode pooler.
+`^[a-z_][a-z0-9_]*$` and be at most 62 characters, leaving room for the id to complete a name. With
+this strategy, a static `tenants` list holding such an id is refused at start. An application's own
+`ITenantIsolationStrategy` that returns a bad name is still caught by the database tenant data
+store's `TypeError` guard — a server fault, a masked `500` — which is why the default strategy
+refuses here. The bridge runs every tenant operation inside a transaction whose FIRST statement is
+`SET LOCAL search_path TO "<schema>"` on the transaction's OWN connection, and neither stamps nor
+filters a tenant column: the rows live in the tenant's own schema. `SET LOCAL` ends with the
+transaction, so a pooled connection never carries a tenant's search path to the next request — the
+statement lives and dies with the transaction, never with the connection, which is what makes the
+arm work behind a transaction-mode pooler.
 
 The arm needs Drizzle on PostgreSQL. A store over another adapter throws
 `TenantStoreStrategyUnsupportedError`

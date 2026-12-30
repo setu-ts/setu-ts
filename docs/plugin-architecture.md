@@ -152,11 +152,11 @@ The default middleware priority order:
 | 15       | Audit attribution (when `record.dataChanges.attribute` is set) | `AuditPlugin`                                       |
 | 20       | Metrics collection                                             | `MetricsPlugin`                                     |
 | 30       | Request tracing                                                | `TelemetryPlugin`                                   |
+| 35       | Client address resolution                                      | `HttpSecurityPlugin`                                |
+| 38       | CORS                                                           | `HttpSecurityPlugin`                                |
 | 40       | Tenant resolution                                              | `MultiTenancyPlugin`                                |
 | 45       | Locale resolution                                              | `LocalizationPlugin`                                |
 | 100      | Request logging                                                | `LoggerPlugin`                                      |
-| 120      | Client address resolution                                      | `HttpSecurityPlugin`                                |
-| 125      | CORS                                                           | `HttpSecurityPlugin`                                |
 | 180      | Request size limit                                             | `HttpSecurityPlugin`                                |
 | 255      | Redirects for page-data requests                               | `ReactRouterPlugin`                                 |
 | 260      | Session load and commit                                        | `SessionPlugin`                                     |

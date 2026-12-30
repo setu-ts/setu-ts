@@ -648,7 +648,7 @@ if absent) and `undefined` otherwise, so it never starts a session. Swagger UI's
 
 | Priority | Middleware           | Why there                                                                                                                                                                    |
 | -------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 260      | `sessionMiddleware`  | After CORS (125) and request size (180), before auth (300)                                                                                                                   |
+| 260      | `sessionMiddleware`  | After CORS (38) and request size (180), before auth (300)                                                                                                                    |
 | 325      | `csrfFormMiddleware` | After the session loads (260) and after authentication (300), before authorization (350): the bearer exemption reads the credential source recorded and the session it parks |
 
 Session sits below authentication so an auth strategy can read it. Anything that reads the session

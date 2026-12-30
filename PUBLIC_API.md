@@ -5680,11 +5680,11 @@ app.register(
 
 | Option         | Type                     | Default            | Description                                                      |
 | -------------- | ------------------------ | ------------------ | ---------------------------------------------------------------- |
-| `cors?`        | `CorsOptions`            | —                  | Presence enables CORS (priority 125).                            |
+| `cors?`        | `CorsOptions`            | —                  | Presence enables CORS (priority 38).                             |
 | `headers?`     | `SecurityHeadersOptions` | default secure set | Omitted → defaults ON (priority 10). `{ enabled: false }` → off. |
 | `csrf?`        | `CsrfOptions`            | —                  | Presence enables CSRF (priority 270).                            |
 | `requestSize?` | `RequestSizeOptions`     | —                  | Presence enables size limiting (priority 180).                   |
-| `ipSecurity?`  | `IpSecurityOptions`      | —                  | Presence enables IP resolution (priority 120).                   |
+| `ipSecurity?`  | `IpSecurityOptions`      | —                  | Presence enables IP resolution (priority 35).                    |
 
 ### Per-concern Behavior
 
@@ -5714,10 +5714,12 @@ to a denied origin or the reverse.
 reflecting an arbitrary origin while allowing credentials lets any site the user visits read
 credentialed responses. List the origins, or pass a `CorsOriginMatcher`.
 
-`origin` also takes a text or a list of texts; a text or list entry that holds `*` or `,` is
-refused. A matcher function may be asynchronous: `true` reflects the request origin and a non-empty
-text allows that origin; `false` denies it. `cors.maxAge` is a whole number of at least `-1`; `-1`
-switches the preflight cache off.
+`origin` also takes a text or a list of texts. Each is written as a browser sends it: scheme and
+host in lower case, without a default port, path or final slash. Another spelling (since 0.15.0),
+and an entry that holds `*` or `,`, throws `TypeError` at start; `csrf.trustedOrigins` follows the
+same rule. A matcher function may be asynchronous: `true` reflects the request origin and a
+non-empty text allows that origin; `false` denies it. `cors.maxAge` is a whole number of at least
+`-1`; `-1` switches the preflight cache off.
 
 #### Security Headers (`securityHeadersMiddleware`)
 
@@ -5781,15 +5783,15 @@ the request also carries `Sec-Fetch-Site: same-origin` — the pair a browser se
 form POST under `Referrer-Policy: no-referrer`; `acceptNullOriginSameOrigin?: boolean` (default
 `true`; a non-boolean throws `TypeError` when the middleware is built) set to `false` restores the
 earlier refusal of every `null` origin. `trustedOrigins` adds further allowed origins. Both headers
-absent → pass through (non-browser clients). Optional `customHeader` requires that header on unsafe
-methods (403 when absent). `exclude` lists paths (exact string or `RegExp`) that skip the check
-entirely — checked before the method test, so an excluded path is never inspected. It is for a
-protocol endpoint whose own defences make the check redundant (the SAML ACS: its signed assertion,
-single-use request and binding cookie), not for an application form route. An origin allowlist
-cannot admit an IdP that serves `Referrer-Policy: no-referrer` (Keycloak does) — the browser posts
-with `Origin: null`, and `trustedOrigins: ['null']` admits every opaque-origin `POST` on every route
-— so the documented SAML recipe is `exclude: ['/auth/<provider>/acs']` here and in the session
-plugin's form CSRF.
+absent → pass through (non-browser clients), unless `Sec-Fetch-Site` is `cross-site`, which answers
+`403` (since 0.15.0). Optional `customHeader` requires that header on unsafe methods (403 when
+absent). `exclude` lists paths (exact string or `RegExp`) that skip the check entirely — checked
+before the method test, so an excluded path is never inspected. It is for a protocol endpoint whose
+own defences make the check redundant (the SAML ACS: its signed assertion, single-use request and
+binding cookie), not for an application form route. An origin allowlist cannot admit an IdP that
+serves `Referrer-Policy: no-referrer` (Keycloak does) — the browser posts with `Origin: null`, and
+`trustedOrigins: ['null']` admits every opaque-origin `POST` on every route — so the documented SAML
+recipe is `exclude: ['/auth/<provider>/acs']` here and in the session plugin's form CSRF.
 
 #### Request Size (`requestSizeMiddleware`)
 
@@ -13031,13 +13033,21 @@ A JWT claim that is a non-empty string names the tenant as given; a safe whole n
 - **`JwtResolver` uses unverified decode.** Tenant identity comes from an unsigned token claim. This
   is acceptable only alongside auth middleware which separately verifies the token.
 - **`PathResolver` reads path segments by index, not router `:param` values.** The resolver receives
-  `IRequest` (not `IRequestContext`), so it cannot access `ctx.params`.
+  `IRequest` (not `IRequestContext`), so it cannot access `ctx.params`. It decodes the segment once
+  (since 0.15.0); one that cannot be decoded resolves to none.
+- **A resolver that throws or rejects answers `503`** (`Tenant Resolver Unavailable`, since 0.15.0)
+  for both `required` values, and later resolvers are not asked. Return `none()` for "no tenant".
+- **`header.name` and `jwt.headerName` must be HTTP header names** (since 0.15.0). Under
+  `SchemaPerTenant`, a static `tenants` list with an id that cannot name a schema is refused at
+  start.
 - **`SubdomainResolver`'s `baseDomain` constrains resolution, it does not merely strip.** With
   `baseDomain: 'example.com'`, only a strict subdomain resolves (`acme.example.com` → `acme`,
   left-most label for deeper hosts, port ignored). The apex (`example.com`), an unrelated host
   (`evil.com`), and a bare suffix match (`notexample.com`) all resolve to no tenant. Without
   `baseDomain`, the first label of any multi-label host is the tenant and a single-label host
-  (`localhost`) resolves to none.
+  (`localhost`) resolves to none. The host is the one `HttpSecurityPlugin`'s `ipSecurity` publishes
+  when it runs, which is `X-Forwarded-Host` only with `trustForwardedHost`; otherwise it is the
+  request URL's.
 - **`MemoryTenantDataStore` hands out detached snapshots.** Every entity returned by
   `create`/`findAll`/`find`/`findById`/`update` is a shallow copy, so mutating a returned object
   never rewrites the stored record. Read paths (`findAll`/`find`/`findById`/`delete`/a missing

@@ -47,9 +47,9 @@ export const FRAMEWORK_MIDDLEWARE_BANDS: readonly FrameworkMiddlewareBand[] = [
   { from: 10, to: 10, owner: 'security headers' },
   { from: 20, to: 20, owner: 'metrics' },
   { from: 30, to: 30, owner: 'telemetry' },
-  { from: 40, to: 40, owner: 'tenant resolution' },
+  { from: 35, to: 40, owner: 'client address, CORS and tenant resolution' },
   { from: 100, to: 100, owner: 'request logging' },
-  { from: 120, to: 325, owner: 'HTTP security, session, authentication and form CSRF' },
+  { from: 180, to: 325, owner: 'request size, session, CSRF and authentication' },
 ];
 
 /**

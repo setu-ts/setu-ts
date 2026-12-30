@@ -12,6 +12,48 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Check middleware between priority 35 and 125
+
+**Who:** applications that register `HttpSecurityPlugin` with `cors` or `ipSecurity`.
+
+- Middleware of your own between 35 and 125 now runs after CORS and sees the resolved client
+  address. Give it a priority below 35 to keep it before both.
+- A `cors.origin` function can no longer read the tenant or the locale. Decide from the origin
+  itself.
+- An answered preflight no longer appears in the request log.
+
+### Write `cors.origin` and `csrf.trustedOrigins` as a browser sends them
+
+**Who:** applications that list origins for `HttpSecurityPlugin`.
+
+```typescript
+// Before
+const origin = ['https://App.example.com:443/'];
+// After: lower case, no default port, no final slash
+const origin = ['https://app.example.com'];
+```
+
+### Return `none()` from a tenant resolver instead of throwing
+
+**Who:** applications with their own `ITenantResolver` or `jwt.decode` for `MultiTenancyPlugin`.
+
+- Return `none()` when the request names no tenant. A throw now answers `503`.
+- Return `null` from `jwt.decode` for a token it cannot read.
+
+### Expect decoded ids from the `path` tenant resolver
+
+**Who:** applications that use `resolver: 'path'` with ids that hold encoded characters.
+
+`/acme%20west` now names the tenant `acme west`, not `acme%20west`. If you stored the encoded form
+as the tenant id, store the decoded one.
+
+### Keep `keySet.minRefreshIntervalMs` within `maxStaleMs`
+
+**Who:** applications that set `keySet` on an `AuthPlugin` issuer.
+
+Set `minRefreshIntervalMs` to at most `maxStaleMs`. Its default is 60 seconds, so set it too when
+`maxStaleMs` is shorter than that.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

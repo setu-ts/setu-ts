@@ -234,15 +234,17 @@ describe('tenant middleware — Vary names the headers the consulted resolvers r
       expect(made.vary()).toBe('x-first, x-second');
     });
 
-    it('names a throwing resolver’s header, because it was consulted', async () => {
+    it('names a throwing resolver’s header on the 503 and does not consult later resolvers', async () => {
       const made = makeContext({ headers: { 'x-tenant-id': 'acme' } });
       await tenantMiddleware({
         service: makeService(),
         resolvers: [declaringResolver(['x-first'], 'throw'), new HeaderResolver()],
         options: {},
       })(made.ctx, made.next);
-      expect(made.tenant()?.id).toBe('acme');
-      expect(made.vary()).toBe('x-first, x-tenant-id');
+      expect(made.nextCalls()).toBe(0);
+      expect(made.tenant()).toBeUndefined();
+      expect(made.status()).toBe(503);
+      expect(made.vary()).toBe('x-first');
     });
   });
 

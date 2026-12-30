@@ -1879,11 +1879,12 @@ last outbound).
 | 15       | audit-attribution         | Install the request context for audit attribution (only when `record.dataChanges.attribute` is configured) |
 | 20       | MetricsMiddleware         | Record metrics                                                                                             |
 | 30       | TelemetryMiddleware       | Propagate trace context                                                                                    |
+| 35       | IpSecurityMiddleware      | Resolve the client address                                                                                 |
+| 38       | CorsMiddleware            | Handle CORS                                                                                                |
 | 40       | TenantMiddleware          | Resolve request tenant                                                                                     |
 | 45       | LocaleMiddleware          | Resolve request locale                                                                                     |
 | 50       | LoggingMiddleware         | Log incoming request                                                                                       |
 | 100      | RequestIdMiddleware       | Generate request ID                                                                                        |
-| 125      | CorsMiddleware            | Handle CORS                                                                                                |
 | 150      | CorrelationIdMiddleware   | Propagate correlation ID                                                                                   |
 | 260      | SessionMiddleware         | Load/commit the session                                                                                    |
 | 270      | CsrfMiddleware            | Origin/Referer check                                                                                       |
@@ -1893,8 +1894,8 @@ last outbound).
 | 400      | ValidationMiddleware      | Validate request                                                                                           |
 
 These priorities are conventional bands. Metrics (20), telemetry (30), tenant resolution (40),
-locale resolution (45), HTTP security (10 and 120–270), session (260), authentication (300), and
-form CSRF (325) are self-registered by their own plugins, as is the audit plugin's
+locale resolution (45), HTTP security (10, 35, 38, 180 and 270), session (260), authentication
+(300), and form CSRF (325) are self-registered by their own plugins, as is the audit plugin's
 `audit-attribution` middleware (15, only when `record.dataChanges.attribute` is configured). The
 application (or a starter) adds the error handler and any application middleware.
 `AuthPluginOptions.middleware` can move authentication, exclude selected paths, or disable its

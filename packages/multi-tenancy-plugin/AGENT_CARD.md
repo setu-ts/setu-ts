@@ -33,7 +33,8 @@ export function orderRoutes(router: IRouterApi): void {
 ## Behaviour the types do not show
 
 - The middleware runs at priority 40, sets `ctx.request.tenant`; a required unresolved tenant
-  answers `rejectionStatus` (400) before the handler.
+  answers `rejectionStatus` (400) before the handler. A resolver that throws answers 503: return
+  `none()` for no tenant.
 - `getRepository` throws `TenantNotResolvedError` when unresolved.
 - The default store is in-process memory. `createDatabaseTenantDataStore` (@setu-ts/database-plugin)
   serves column, schema or database isolation. Provision schemas/databases first. Schema names must

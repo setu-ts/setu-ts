@@ -182,6 +182,37 @@ const ORIGIN_RULE =
   '`origin: true` to reflect the request origin, `false`, one origin, a list of origins or a ' +
   "matcher function; each origin is text without '*' or ','";
 
+/** A non-HTTP origin's scheme and authority, with no path, query, fragment or userinfo. */
+const SCHEME_AUTHORITY_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/[^\s/?#@]+$/;
+
+/**
+ * Checks one origin value in the form a browser sends it.
+ *
+ * @param option - The option, for the message
+ * @param value - The origin text
+ * @throws {TypeError} When the value cannot be an origin a browser sends
+ */
+function assertBrowserOrigin(option: string, value: string): void {
+  const refused = (): TypeError =>
+    new TypeError(
+      `http-security-plugin: '${option}' must be an origin as a browser sends it: scheme and ` +
+        'host, lower case, without a default port, path or final slash.',
+    );
+  if (/[*,]/.test(value)) throw refused();
+  if (value === 'null') return;
+  if (value.startsWith('http://') || value.startsWith('https://')) {
+    let origin: string | undefined;
+    try {
+      origin = new URL(value).origin;
+    } catch {
+      throw refused();
+    }
+    if (origin !== value) throw refused();
+    return;
+  }
+  if (!SCHEME_AUTHORITY_ORIGIN.test(value) || /[A-Z]/.test(value)) throw refused();
+}
+
 function readCorsOrigin(value: CorsOptions['origin']): CorsOrigin {
   if (value === undefined) return [];
   if (value === true || value === false) return value;
@@ -191,6 +222,7 @@ function readCorsOrigin(value: CorsOptions['origin']): CorsOrigin {
     if (/[*,]/.test(text)) {
       throw new TypeError(`http-security-plugin: 'cors.origin' must be ${ORIGIN_RULE}.`);
     }
+    assertBrowserOrigin('cors.origin', text);
     return text;
   }
   if (Array.isArray(value)) {
@@ -198,6 +230,7 @@ function readCorsOrigin(value: CorsOptions['origin']): CorsOrigin {
     if (list.some((entry) => /[*,]/.test(entry))) {
       throw new TypeError(`http-security-plugin: 'cors.origin' must be ${ORIGIN_RULE}.`);
     }
+    for (const entry of list) assertBrowserOrigin('cors.origin', entry);
     return list;
   }
   throw new TypeError(
@@ -279,9 +312,11 @@ export function readCsrfOptions(options: CsrfOptions): CsrfSettings | { readonly
   const customHeader = readHeaderName('csrf.customHeader', options.customHeader);
 
   // Only an absent option is the empty list: `null` reaches the matcher's own check.
+  const trustedOrigins = checks.textList('csrf.trustedOrigins', options.trustedOrigins) ?? [];
+  for (const origin of trustedOrigins) assertBrowserOrigin('csrf.trustedOrigins', origin);
   return {
     enabled: true,
-    trustedOrigins: checks.textList('csrf.trustedOrigins', options.trustedOrigins) ?? [],
+    trustedOrigins,
     customHeader,
     exclude: options.exclude === undefined ? [] : options.exclude,
     acceptNullOriginSameOrigin: acceptNullSameOrigin ?? true,

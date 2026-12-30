@@ -6,7 +6,8 @@ import { MultiTenancyPlugin } from '../../src/plugin/multi-tenancy-plugin.ts';
 import { HeaderResolver } from '../../src/resolvers/header-resolver.ts';
 import { PathResolver } from '../../src/resolvers/path-resolver.ts';
 import { CAPABILITIES, type ITenantResolver, none, PLUGIN_PRIORITY, some } from '@setu-ts/common';
-import { TenantRegistryUnavailableError } from '../../src/errors.ts';
+import { TenantRegistryUnavailableError, TenantSchemaNameRefusedError } from '../../src/errors.ts';
+import { SchemaPerTenant } from '../../src/strategies/schema-strategy.ts';
 import type { ITenantDataStore } from '../../src/interfaces/index.ts';
 import { createRecordingFakeStore } from '../fixtures/fake-store.ts';
 import type { MultiTenancyService } from '../../src/services/multi-tenancy-service.ts';
@@ -77,6 +78,8 @@ interface MockContext {
   logger?: ILogger;
   runtime: {
     uuid(): string;
+    hrtime(): number;
+    platform(): string;
   };
   // Exposed for assertions
   registeredServices: RegisteredServices;
@@ -149,6 +152,8 @@ function makeMockContext(): MockContext {
     },
     runtime: {
       uuid: () => `uuid-${Math.random().toString(36).slice(2)}`,
+      hrtime: () => 0,
+      platform: () => 'node',
     },
     // Exposed for assertions
     registeredServices,
@@ -980,6 +985,93 @@ describe('multi tenancy plugin', () => {
           }).register(ctxAsPlugin(ctxWithClock())),
         ),
       ).rejects.toThrow('unknownTenantStatus must be an integer in 400-499');
+    });
+  });
+
+  describe('static tenants and the schema strategy', () => {
+    it('refuses a listed id the schema strategy cannot use, naming the entry and never the id', () => {
+      const ctx = makeMockContext();
+      const plugin = MultiTenancyPlugin({
+        resolver: 'header',
+        database: 'schema-per-tenant',
+        tenants: ['acme', 'big-corp'],
+      });
+      let caught: unknown;
+      try {
+        plugin.register(ctxAsPlugin(ctx));
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      const error = caught as Error;
+      expect(error.message).toMatch(/^MultiTenancyPlugin: the `tenants` option entry 1 /);
+      expect(error.message).toContain('cannot name a schema under the schema strategy');
+      expect(error.message).toContain('lowercase letter or underscore');
+      expect(error.message).not.toContain('big-corp');
+      expect(error.cause).toBeInstanceOf(TenantSchemaNameRefusedError);
+      expect(ctx.registeredServices.has(CAPABILITIES.MULTI_TENANCY)).toBe(false);
+      expect(ctx.addedMiddlewares).toHaveLength(0);
+    });
+
+    it.each(['column-per-tenant', 'database-per-tenant'] as const)(
+      'accepts the same list under %s',
+      (database) => {
+        const ctx = makeMockContext();
+        const plugin = MultiTenancyPlugin({
+          resolver: 'header',
+          database,
+          tenants: ['acme', 'big-corp'],
+        });
+        expect(() => plugin.register(ctxAsPlugin(ctx))).not.toThrow();
+        expect(ctx.registeredServices.has(CAPABILITIES.MULTI_TENANCY)).toBe(true);
+      },
+    );
+
+    it('accepts a valid static list under the schema strategy', () => {
+      const ctx = makeMockContext();
+      const plugin = MultiTenancyPlugin({
+        resolver: 'header',
+        database: 'schema-per-tenant',
+        tenants: [{ id: 'acme', name: 'Acme' }, 'big_corp'],
+      });
+      expect(() => plugin.register(ctxAsPlugin(ctx))).not.toThrow();
+      expect(ctx.registeredServices.has(CAPABILITIES.MULTI_TENANCY)).toBe(true);
+    });
+
+    it('does not check ids of a registry instance or a factory under the schema strategy', () => {
+      const instanceCtx = makeMockContext();
+      expect(() =>
+        MultiTenancyPlugin({
+          resolver: 'header',
+          database: 'schema-per-tenant',
+          tenants: { lookup: () => Promise.resolve(none()) },
+        }).register(ctxAsPlugin(instanceCtx)),
+      ).not.toThrow();
+
+      const factoryCtx = makeMockContext();
+      expect(() =>
+        MultiTenancyPlugin({
+          resolver: 'header',
+          database: 'schema-per-tenant',
+          tenants: () => ({ lookup: () => Promise.resolve(none()) }),
+        }).register(ctxAsPlugin(factoryCtx)),
+      ).not.toThrow();
+    });
+
+    it('rethrows a schema strategy error that is not a schema-name refusal', () => {
+      class ExplodingSchema extends SchemaPerTenant {
+        override resolveSchema(_tenantId: string): string {
+          throw new Error('schema lookup exploded');
+        }
+      }
+      const ctx = makeMockContext();
+      const plugin = MultiTenancyPlugin({
+        resolver: 'header',
+        database: new ExplodingSchema(),
+        tenants: ['acme'],
+      });
+      expect(() => plugin.register(ctxAsPlugin(ctx))).toThrow('schema lookup exploded');
+      expect(ctx.registeredServices.has(CAPABILITIES.MULTI_TENANCY)).toBe(false);
     });
   });
 });

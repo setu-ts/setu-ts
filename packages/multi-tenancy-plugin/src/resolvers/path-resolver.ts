@@ -11,8 +11,9 @@ import { readPathOptions } from '../option-values.ts';
 /**
  * Extracts the tenant id from the given path segments at the specified index.
  *
- * Returns the segment when non-empty, otherwise `null`. This pure function
- * allows every branch of the extraction logic to be tested directly.
+ * Returns the decoded segment when non-empty, otherwise `null`. A segment that
+ * cannot be decoded yields `null`. This pure function allows every branch of
+ * the extraction logic to be tested directly.
  *
  * @internal
  */
@@ -20,7 +21,11 @@ export function extractPathTenant(segments: string[], index: number): string | n
   if (index < 0 || index >= segments.length) return null;
   const segment = segments[index];
   if (!segment) return null;
-  return segment;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
 }
 
 /**

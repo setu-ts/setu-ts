@@ -27,7 +27,7 @@ import { readTenantBinding, sealTenantBinding } from '../services/session-tenant
 /**
  * Builds the session middleware.
  *
- * Registered by the plugin at priority 260: after CORS (125) and request size
+ * Registered by the plugin at priority 260: after CORS (38) and request size
  * (180) so a request those refuse never loads a session, and before
  * authentication (300) so an auth strategy can read one.
  *
