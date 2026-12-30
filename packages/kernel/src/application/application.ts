@@ -67,7 +67,7 @@ import type { ChainObserver } from '../pipeline/execute-chain.ts';
 import { findUnsatisfiedConsumers, resolvePluginOrder } from '../registry/plugin-resolver.ts';
 import { ServiceRegistry } from '../registry/service-registry.ts';
 import { Router } from '../router/router.ts';
-import type { RouteEntry } from '../router/router.ts';
+import type { RouteEntry, RouteMatchResult } from '../router/router.ts';
 import { isPathDecodable } from '../router/route-matcher.ts';
 import { resolveVersioning, versionFromAccept, versionFromHeader } from '../router/versioning.ts';
 import type { ResolvedVersioning, VersioningStrategy } from '../router/versioning.ts';
@@ -109,6 +109,29 @@ interface ResolvedStartOptions {
   readonly port?: number;
   readonly hostname?: string;
   readonly drainTimeoutMs: number;
+}
+
+/**
+ * The early route match the kernel makes when some route declares a body-size
+ * limit, so the bound is on the request before hooks and global middleware run.
+ * Carries the version and method it was made under, so dispatch can reuse it
+ * when neither changed and match again when a middleware altered the version.
+ */
+interface BodyLimitMatch {
+  readonly version: string | undefined;
+  readonly method: HttpMethod;
+  readonly result: RouteMatchResult | null;
+}
+
+/**
+ * The body-size limit a match carries: the entry's `maxBodyBytes`, or
+ * `undefined` on no match, a version mismatch, or a route without a limit.
+ *
+ * @param result - The router's match, or `null`
+ * @returns The route's limit, or `undefined`
+ */
+function bodyLimitOf(result: RouteMatchResult | null): number | undefined {
+  return result?.entry?.maxBodyBytes;
 }
 
 /**
@@ -1749,10 +1772,23 @@ class Application implements IKernelApplication {
     // `compile()` caches, so this is a null check after the first request.
     const chain = this.#pipeline.compile();
 
-    if (requestHooks.length === 0 && responseHooks.length === 0 && chain.length === 0) {
-      return this.#dispatch(ctx, handle, path, request);
+    // When some route bounds its body, match once HERE — before the request
+    // hooks and global middleware — so a hook or middleware that reads the body
+    // already sees the route's limit. `Reflect.set` so a frozen hand-made
+    // request is left untouched rather than failing the request. An application
+    // with no such route does no extra match and no assignment.
+    let prematch: BodyLimitMatch | undefined;
+    if (this.#router.hasBodyLimits()) {
+      const { version } = this.#selectVersion(request);
+      const result = this.#router.match(request.method, path, version);
+      prematch = { version, method: request.method, result };
+      Reflect.set(request, 'routeMaxBodyBytes', bodyLimitOf(result));
     }
-    return this.#runRequestFull(ctx, handle, path, request, requestHooks, responseHooks);
+
+    if (requestHooks.length === 0 && responseHooks.length === 0 && chain.length === 0) {
+      return this.#dispatch(ctx, handle, path, request, prematch);
+    }
+    return this.#runRequestFull(ctx, handle, path, request, requestHooks, responseHooks, prematch);
   }
 
   /**
@@ -1765,6 +1801,7 @@ class Application implements IKernelApplication {
    * @param request - The normalized request
    * @param requestHooks - Resolved `onRequest` hooks
    * @param responseHooks - Resolved `onResponse` hooks
+   * @param prematch - The early body-limit match, when some route bounds its body
    */
   async #runRequestFull(
     ctx: IRequestContext,
@@ -1773,6 +1810,7 @@ class Application implements IKernelApplication {
     request: IRequest,
     requestHooks: readonly ((ctx: IRequestContext) => void | Promise<void>)[],
     responseHooks: readonly ((ctx: IRequestContext) => void | Promise<void>)[],
+    prematch: BodyLimitMatch | undefined,
   ): Promise<void> {
     const parentOperationId = this.#collector?.requestOperationIdOf(ctx);
     for (const hook of requestHooks) {
@@ -1785,7 +1823,7 @@ class Application implements IKernelApplication {
     await this.#pipeline.execute(
       ctx,
       async () => {
-        await this.#dispatch(ctx, handle, path, request);
+        await this.#dispatch(ctx, handle, path, request, prematch);
       },
       this.#chainObserver('global', parentOperationId, undefined),
       this.#hasResponseShapers,
@@ -1904,6 +1942,7 @@ class Application implements IKernelApplication {
    * @param handle - The context handle, for installing matched route params
    * @param path - The request path, already resolved and validated
    * @param request - The normalized request
+   * @param prematch - The early body-limit match, when some route bounds its body
    * @returns `undefined` when complete, else a promise that settles when it is
    */
   #dispatch(
@@ -1911,14 +1950,15 @@ class Application implements IKernelApplication {
     handle: RequestContextHandle,
     path: string,
     request: IRequest,
+    prematch?: BodyLimitMatch,
   ): undefined | Promise<unknown> {
     if (
       ctx.raw !== undefined &&
       (this.#registry.has(CAPABILITIES.WEBSOCKET) || this.#registry.has(CAPABILITIES.GRPC))
     ) {
-      return this.#dispatchProtocol(ctx, handle, path, request);
+      return this.#dispatchProtocol(ctx, handle, path, request, prematch);
     }
-    return this.#dispatchRoute(ctx, handle, path, request);
+    return this.#dispatchRoute(ctx, handle, path, request, prematch);
   }
 
   /**
@@ -1929,12 +1969,14 @@ class Application implements IKernelApplication {
    * @param handle - The context handle, for installing matched route params
    * @param path - The request path, already resolved and validated
    * @param request - The normalized request
+   * @param prematch - The early body-limit match, when some route bounds its body
    */
   async #dispatchProtocol(
     ctx: IRequestContext,
     handle: RequestContextHandle,
     path: string,
     request: IRequest,
+    prematch?: BodyLimitMatch,
   ): Promise<void> {
     if (
       this.#registry.has(CAPABILITIES.WEBSOCKET) &&
@@ -1948,7 +1990,7 @@ class Application implements IKernelApplication {
     ) {
       return;
     }
-    await this.#dispatchRoute(ctx, handle, path, request);
+    await this.#dispatchRoute(ctx, handle, path, request, prematch);
   }
 
   /**
@@ -2001,6 +2043,44 @@ class Application implements IKernelApplication {
   }
 
   /**
+   * Resolves the request's API version and the header it was read from, for
+   * both the early body-limit match and route dispatch. ONE helper so the two
+   * selections can never differ. `'uri'` carries no version and varies on
+   * nothing; `'header'` and `'media-type'` read their header and fall back to
+   * the configured default.
+   *
+   * @param request - The normalized request
+   * @returns The resolved version (or `undefined`) and the `Vary` header name
+   */
+  #selectVersion(request: IRequest): {
+    version: string | undefined;
+    vary: string | undefined;
+  } {
+    const versioning = this.#versioning;
+    switch (versioning.strategy) {
+      case 'uri':
+        return { version: undefined, vary: undefined };
+      case 'header':
+        return {
+          version:
+            versionFromHeader(request.headers.get(versioning.header)) ?? versioning.defaultVersion,
+          vary: versioning.header,
+        };
+      case 'media-type':
+        return {
+          version:
+            versionFromAccept(request.headers.get('accept'), versioning.parameter) ??
+            versioning.defaultVersion,
+          vary: 'Accept',
+        };
+      default: {
+        const unreachable: never = versioning;
+        throw new Error(`Unsupported versioning strategy: ${JSON.stringify(unreachable)}.`);
+      }
+    }
+  }
+
+  /**
    * HTTP route matching and handler invocation.
    *
    * Matching reuses the path resolved by the caller rather than parsing the
@@ -2012,6 +2092,7 @@ class Application implements IKernelApplication {
    * @param handle - The context handle, for installing matched route params
    * @param path - The request path, already resolved and validated
    * @param request - The normalized request
+   * @param prematch - The early body-limit match, when some route bounds its body
    * @returns `undefined` when complete, else a promise that settles when it is
    */
   #dispatchRoute(
@@ -2019,32 +2100,29 @@ class Application implements IKernelApplication {
     handle: RequestContextHandle,
     path: string,
     request: IRequest,
+    prematch?: BodyLimitMatch,
   ): undefined | Promise<unknown> {
     // Resolve the request's API version before matching, so selection sees it.
-    // `'uri'` passes nothing and keeps today's match call byte-for-byte.
-    const versioning = this.#versioning;
-    let version: string | undefined;
-    let vary: string | undefined;
-    switch (versioning.strategy) {
-      case 'uri':
-        break;
-      case 'header':
-        version =
-          versionFromHeader(request.headers.get(versioning.header)) ?? versioning.defaultVersion;
-        vary = versioning.header;
-        break;
-      case 'media-type':
-        version =
-          versionFromAccept(request.headers.get('accept'), versioning.parameter) ??
-          versioning.defaultVersion;
-        vary = 'Accept';
-        break;
-      default: {
-        const unreachable: never = versioning;
-        throw new Error(`Unsupported versioning strategy: ${JSON.stringify(unreachable)}.`);
+    // The same helper the early body-limit match used, so the two never differ.
+    const { version, vary } = this.#selectVersion(request);
+
+    // Reuse the early match when the version and method it was made under still
+    // hold, so a request pays for ONE match. When a middleware changed the
+    // version header (or the method), match again and assign the new entry's
+    // limit a second time — which can only lower the effective bound.
+    let routeResult: RouteMatchResult | null;
+    if (
+      prematch !== undefined &&
+      prematch.version === version &&
+      prematch.method === request.method
+    ) {
+      routeResult = prematch.result;
+    } else {
+      routeResult = this.#router.match(request.method, path, version);
+      if (prematch !== undefined) {
+        Reflect.set(request, 'routeMaxBodyBytes', bodyLimitOf(routeResult));
       }
     }
-    const routeResult = this.#router.match(request.method, path, version);
 
     if (routeResult === null) {
       respondWithError(ctx, { status: 404, title: 'Not Found' });

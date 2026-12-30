@@ -1817,6 +1817,7 @@ function registerController(
       ...(middleware.length > 0 ? { middleware } : {}),
       ...(schema !== undefined ? { schema } : {}),
       ...(route.name !== undefined ? { name: route.name } : {}),
+      ...(route.maxBodyBytes !== undefined ? { maxBodyBytes: route.maxBodyBytes } : {}),
       ...(ctrlMeta.version !== undefined ? { version: ctrlMeta.version } : {}),
     };
     registerOnRouter(ctx, route.method, fullPath, routeDef, routeLabel(target, route, labelPath));

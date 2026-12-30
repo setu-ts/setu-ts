@@ -84,6 +84,13 @@ export interface RouteEntry {
    * @internal Written by the startup compiler, read by dispatch only.
    */
   shapeResponse?: ResponseShaper;
+  /**
+   * The route's body-size limit, checked and copied at registration. Absent
+   * when the route declares none. Read by the kernel to bound the request body.
+   *
+   * @since 0.15.0
+   */
+  maxBodyBytes?: number;
 }
 
 /**
@@ -194,18 +201,19 @@ function routeChecks(method: HttpMethod, path: string): RouteChecks {
 /**
  * Checks a route definition's members as the router reads them: `handler` is
  * required, a present `middleware` is a required list of functions, declared
- * groups map names to lists of functions with a `select` function, and `name`
- * and `version` are text. The handler and `select` stay on the caller's object
- * and are called on it; the lists are returned as frozen copies.
+ * groups map names to lists of functions with a `select` function, `name`
+ * and `version` are text, and a present `maxBodyBytes` is a safe integer of at
+ * least 1. The handler and `select` stay on the caller's object and are called
+ * on it; the lists are returned as frozen copies.
  *
  * @param checks - The registration's checks
  * @param definition - The definition the caller registered
- * @returns The checked stage lists dispatch runs
+ * @returns The checked stage lists dispatch runs, and the body limit if declared
  */
 function checkRouteDefinition(
   checks: RouteChecks,
   definition: RouteDefinition,
-): Pick<RouteEntry, 'middleware' | 'middlewareGroups'> {
+): Pick<RouteEntry, 'middleware' | 'middlewareGroups' | 'maxBodyBytes'> {
   checks.required.object('route', definition);
   checks.required.func('handler', definition.handler);
   // A present member is checked as required, so `middleware: undefined` is refused.
@@ -233,7 +241,22 @@ function checkRouteDefinition(
   }
   checks.text('name', definition.name);
   checks.text('version', definition.version);
-  return { middleware, ...(middlewareGroups === undefined ? {} : { middlewareGroups }) };
+  // A present member is checked as required, so `maxBodyBytes: undefined` is
+  // refused. The upper bound is MAX_SAFE_INTEGER, so the whole-number rule is
+  // exactly "a safe integer from 1"; a larger value could not be counted to.
+  const maxBodyBytes =
+    'maxBodyBytes' in definition
+      ? checks.required.number('maxBodyBytes', definition.maxBodyBytes, {
+          min: 1,
+          max: Number.MAX_SAFE_INTEGER,
+          integer: true,
+        })
+      : undefined;
+  return {
+    middleware,
+    ...(middlewareGroups === undefined ? {} : { middlewareGroups }),
+    ...(maxBodyBytes === undefined ? {} : { maxBodyBytes }),
+  };
 }
 
 /**
@@ -466,6 +489,12 @@ export class Router implements IRouterApi {
    * until the application has compiled everything registered so far.
    */
   #responseSchemaInstaller: ((entry: RouteEntry) => void) | undefined;
+  /**
+   * Whether ANY registered route declares a body-size limit. Decided once at
+   * registration, never scanned per request: an application with no such route
+   * does no extra matching or assignment on the request path.
+   */
+  #boundsAnyBody = false;
 
   constructor(
     owner: () => string | undefined = () => undefined,
@@ -634,6 +663,7 @@ export class Router implements IRouterApi {
     // everything registered so far, so no route is compiled twice.
     this.#responseSchemaInstaller?.(entry);
     this.#routes.push(entry);
+    if (entry.maxBodyBytes !== undefined) this.#boundsAnyBody = true;
     this.#entryMap.set(key, entry);
     if (definition.name !== undefined) {
       this.#routesByName.set(definition.name, entry);
@@ -729,6 +759,18 @@ export class Router implements IRouterApi {
    */
   prefixesVersionsInPaths(): boolean {
     return this.#versioning.strategy === 'uri';
+  }
+
+  /**
+   * Reports whether any registered route declares a body-size limit, so the
+   * kernel knows whether to match early and bound the request body. Decided at
+   * registration; this reads a boolean, never scans the routes.
+   *
+   * @returns `true` when at least one route sets `maxBodyBytes`
+   * @since 0.15.0
+   */
+  hasBodyLimits(): boolean {
+    return this.#boundsAnyBody;
   }
 
   /**

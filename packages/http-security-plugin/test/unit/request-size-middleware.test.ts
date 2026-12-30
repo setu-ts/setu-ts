@@ -213,4 +213,51 @@ describe('requestSizeMiddleware', () => {
       expect(response.statuses).toContain(413);
     });
   });
+
+  describe('the matched route’s limit (routeMaxBodyBytes)', () => {
+    it('a route limit above the middleware’s own lets a larger body through', async () => {
+      const { ctx, nextCalled } = createFakeContext({
+        request: { headers: { 'Content-Length': '5000' }, routeMaxBodyBytes: 10_000 },
+      });
+      const mw = requestSizeMiddleware({ maxBodySize: 1_000 });
+      await mw(ctx, async () => {
+        nextCalled.push(true);
+      });
+      expect(nextCalled).toHaveLength(1);
+    });
+
+    it('a route limit below the middleware’s own refuses a smaller body', async () => {
+      const { ctx, nextCalled, response } = createFakeContext({
+        request: { headers: { 'Content-Length': '500' }, routeMaxBodyBytes: 100 },
+      });
+      const mw = requestSizeMiddleware({ maxBodySize: 1_000 });
+      await mw(ctx, async () => {
+        nextCalled.push(true);
+      });
+      expect(nextCalled).toHaveLength(0);
+      expect(response.statuses).toContain(413);
+    });
+
+    it('the refusal names the route limit actually used, not the middleware’s', async () => {
+      const { ctx, response } = createFakeContext({
+        request: { headers: { 'Content-Length': '2000' }, routeMaxBodyBytes: 100 },
+      });
+      await requestSizeMiddleware({ maxBodySize: 1_000 })(ctx, async () => {});
+      const body = response.body as { detail: string };
+      expect(body.detail).toContain('100');
+      expect(body.detail).not.toContain('1000');
+    });
+
+    it('falls back to maxBodySize when no route limit is set', async () => {
+      const { ctx, nextCalled, response } = createFakeContext({
+        request: { headers: { 'Content-Length': '2000' } },
+      });
+      const mw = requestSizeMiddleware({ maxBodySize: 1_000 });
+      await mw(ctx, async () => {
+        nextCalled.push(true);
+      });
+      expect(nextCalled).toHaveLength(0);
+      expect(response.statuses).toContain(413);
+    });
+  });
 });

@@ -16,7 +16,12 @@
  * @module
  */
 import type { FormBody, HttpMethod, IPrincipal, IRequest, ITenant } from '@setu-ts/common';
-import { installRequestIdentityGuard, parseFormBody, parseJsonBody } from '@setu-ts/common';
+import {
+  installRequestIdentityGuard,
+  parseFormBody,
+  parseJsonBody,
+  RequestBodyTooLargeError,
+} from '@setu-ts/common';
 import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
 
 import type { InjectRequest } from './application.ts';
@@ -165,6 +170,12 @@ export class InjectedRequest implements IRequest {
   // A stream takes the body, as it does on a served request.
   #read = false;
   #streamed = false;
+  // The route's body limit, as the kernel assigned it. An injected request has
+  // no server bound, so the effective bound is the route's alone; a later
+  // assignment can only lower it.
+  #routeLimit: number | undefined;
+  #effective: number | undefined;
+  #assigned = false;
 
   /**
    * @param method - The request method
@@ -201,6 +212,31 @@ export class InjectedRequest implements IRequest {
     return new URL(this.url).pathname;
   }
 
+  /** The matched route's body limit, or `undefined` when none was assigned. */
+  get routeMaxBodyBytes(): number | undefined {
+    return this.#routeLimit;
+  }
+
+  /**
+   * Records the route's body limit. The first assignment sets the bound; a
+   * later one can only lower it, so a version change mid-request never widens
+   * what the body may be.
+   */
+  set routeMaxBodyBytes(value: number | undefined) {
+    const current = this.#effective;
+    // No server bound here, so the incoming bound is the route's alone; an
+    // absent side counts as infinite, and a later assignment only lowers.
+    this.#effective = !this.#assigned
+      ? value
+      : current === undefined
+        ? value
+        : value === undefined
+          ? current
+          : Math.min(current, value);
+    this.#assigned = true;
+    this.#routeLimit = value;
+  }
+
   json<T>(): Promise<T> {
     // The shared parse (X37-1): a malformed body rejects with the
     // `400`-branded MalformedRequestBodyError, so `inject()` observes the
@@ -223,13 +259,19 @@ export class InjectedRequest implements IRequest {
     return this.#take().then((bodyBytes) => bodyBytes ?? new Uint8Array(0));
   }
 
-  /** The body as a stream (see `IRequest.bodyStream`); no bound without `maxBytes`. */
+  /**
+   * The body as a stream (see `IRequest.bodyStream`); the route's bound applies
+   * without `maxBytes`, and an injected request has no server bound.
+   */
   bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
     if (this.#streamed) throw bodyTakenError();
-    const stream = boundedBodyStream(
-      Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)),
-      options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes, limitName: 'maxBytes' },
-    );
+    const bound =
+      options?.maxBytes !== undefined
+        ? { maxBytes: options.maxBytes, limitName: 'maxBytes' }
+        : this.#effective === undefined
+          ? {}
+          : { maxBytes: this.#effective };
+    const stream = boundedBodyStream(Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)), bound);
     this.#streamed = !this.#read;
     return stream;
   }
@@ -238,6 +280,14 @@ export class InjectedRequest implements IRequest {
   #take(): Promise<Uint8Array | undefined> {
     if (this.#streamed) return Promise.reject(bodyTakenError());
     this.#read = true;
+    const bound = this.#effective;
+    if (
+      bound !== undefined &&
+      this.#bodyBytes !== undefined &&
+      this.#bodyBytes.byteLength > bound
+    ) {
+      return Promise.reject(new RequestBodyTooLargeError(bound));
+    }
     return Promise.resolve(this.#bodyBytes);
   }
 

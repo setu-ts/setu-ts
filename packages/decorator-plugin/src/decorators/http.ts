@@ -130,3 +130,49 @@ export function RouteName(name: string): SetuMethodDecorator {
     });
   });
 }
+
+/**
+ * Sets the largest request body the decorated route accepts, in bytes — a
+ * whole number from 1 (a safe integer). It REPLACES the application's limits
+ * for that route, up or down: the runtime's `maxBodyBytes` and
+ * http-security-plugin's `requestSize.maxBodySize`. A method decorator only; a
+ * class cannot carry it.
+ *
+ * Anyone who can reach the route can send a body of this size before sign-in
+ * is checked, and middleware such as a CSRF check may read it. Set it no larger
+ * than the route genuinely needs.
+ *
+ * @param bytes - The body limit in bytes
+ * @returns A standard method decorator
+ * @throws {TypeError} When `bytes` is not a number
+ * @throws {RangeError} When `bytes` is not a safe integer of at least 1
+ * @example
+ * ```typescript
+ * import { Body, Controller, MaxBodyBytes, Params, Post } from '@setu-ts/decorator-plugin';
+ *
+ * @Controller('/uploads')
+ * class UploadController {
+ *   @Post('/')
+ *   @MaxBodyBytes(10 * 1024 * 1024)
+ *   @Params(Body())
+ *   create(body: unknown) {
+ *     return this.uploads.store(body);
+ *   }
+ * }
+ * ```
+ * @since 0.15.0
+ */
+export function MaxBodyBytes(bytes: number): SetuMethodDecorator {
+  // Checked at decoration time, exactly as the router checks the route's value:
+  // a safe integer from 1, so a wrong limit never reaches registration.
+  const maxBodyBytes = checks.required.number('maxBodyBytes', bytes, {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+    integer: true,
+  });
+  return methodDecorator((store, target, handler) => {
+    store.mutateMethod(target, handler, (meta) => {
+      meta.maxBodyBytes = maxBodyBytes;
+    });
+  });
+}

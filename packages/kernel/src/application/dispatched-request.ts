@@ -30,6 +30,11 @@ export class DispatchedRequest implements IRequest {
   #bytes: Promise<Uint8Array> | undefined;
   #form: Promise<FormBody> | undefined;
   #streamed = false;
+  // The route's body limit; a dispatched request has no server bound, so the
+  // effective bound is the route's alone and a later assignment only lowers it.
+  #routeLimit: number | undefined;
+  #effective: number | undefined;
+  #assigned = false;
 
   /** @param request - Native request to adapt
    * @param options - Reported peer and expected route supplied by the caller
@@ -48,16 +53,72 @@ export class DispatchedRequest implements IRequest {
   get path(): string {
     return new URL(this.url).pathname;
   }
+
+  /** The matched route's body limit, or `undefined` when none was assigned. */
+  get routeMaxBodyBytes(): number | undefined {
+    return this.#routeLimit;
+  }
+
+  /** Records the route's limit; the first assignment sets it, a later one only lowers. */
+  set routeMaxBodyBytes(value: number | undefined) {
+    const current = this.#effective;
+    this.#effective = !this.#assigned
+      ? value
+      : current === undefined
+        ? value
+        : value === undefined
+          ? current
+          : Math.min(current, value);
+    this.#assigned = true;
+    this.#routeLimit = value;
+  }
+
   async bytes(): Promise<Uint8Array> {
     if (this.#streamed) throw bodyTakenError();
-    this.#bytes ??= this.raw.arrayBuffer().then((buffer) => new Uint8Array(buffer));
+    this.#bytes ??= this.#readBody();
     return await this.#bytes;
   }
-  /** The body as a stream (see `IRequest.bodyStream`); no bound without `maxBytes`. */
+
+  /** Reads the whole body under the route's bound, unbounded when it has none. */
+  async #readBody(): Promise<Uint8Array> {
+    const bound = this.#effective;
+    if (bound === undefined) {
+      return new Uint8Array(await this.raw.arrayBuffer());
+    }
+    const stream = boundedBodyStream(this.raw.body, {
+      maxBytes: bound,
+      release: isInProcessFormData(this.raw.headers.get('content-type')),
+    });
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+    if (chunks.length === 1) return chunks[0] as Uint8Array;
+    const body = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return body;
+  }
+  /**
+   * The body as a stream (see `IRequest.bodyStream`); the route's bound applies
+   * without `maxBytes`, and a dispatched request has no server bound.
+   */
   bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
     if (this.#streamed) throw bodyTakenError();
     const bound =
-      options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes, limitName: 'maxBytes' };
+      options?.maxBytes !== undefined
+        ? { maxBytes: options.maxBytes, limitName: 'maxBytes' }
+        : this.#effective === undefined
+          ? {}
+          : { maxBytes: this.#effective };
     if (this.#bytes !== undefined) return boundedBodyStream(this.#bytes, bound);
     const stream = boundedBodyStream(this.raw.body, {
       ...bound,
