@@ -4483,6 +4483,12 @@ importers:
       '@setu-ts/auth-plugin':
         specifier: workspace:^
         version: link:../auth-plugin
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../decorator-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../exceptions
       '@setu-ts/http-security-plugin':
         specifier: workspace:^
         version: link:../http-security-plugin
@@ -4495,6 +4501,9 @@ importers:
       '@setu-ts/session-plugin':
         specifier: workspace:^
         version: link:../session-plugin
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../validation-plugin
       '@types/node':
         specifier: ^24
         version: 24.19.5
@@ -4510,6 +4519,9 @@ importers:
       ws:
         specifier: ^8.23.0
         version: 8.23.4
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
 
   packages/worker-pool-plugin:
     dependencies:
