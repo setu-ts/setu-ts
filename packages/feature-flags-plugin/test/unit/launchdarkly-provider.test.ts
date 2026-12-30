@@ -337,8 +337,8 @@ describe('LaunchDarklyProvider', () => {
       await provider.stop();
     });
 
-    it('passes the configured fallbackValue as the SDK default', async () => {
-      const client = new FakeLaunchDarklyClient();
+    it('passes the configured fallbackValue as the SDK default before initialization', async () => {
+      const client = new FakeLaunchDarklyClient({ neverInitializes: true });
       const provider = new LaunchDarklyProvider({ client, fallbackValue: true });
       await provider.start();
 

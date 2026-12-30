@@ -186,8 +186,9 @@ export interface LaunchDarklyProviderConfig {
   readonly module?: unknown;
   /**
    * Value returned by the synchronous `isEnabled` for a context whose snapshot
-   * has not loaded yet, and used as the SDK default in `isEnabledAsync`.
-   * Defaults to `false`. A boolean.
+   * has not loaded yet. It is also the SDK default in `isEnabledAsync` while
+   * the client has not completed initialization; once initialized, an unknown
+   * flag defaults to `false` there. Defaults to `false`. A boolean.
    */
   readonly fallbackValue?: boolean;
   /**
