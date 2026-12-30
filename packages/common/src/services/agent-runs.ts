@@ -46,6 +46,11 @@ export interface AgentRunRow {
   readonly toolTimeoutKey: string;
   /** Consecutive timed-out attempts of that tool call. @since 0.12.0 */
   readonly toolTimeouts: number;
+  /**
+   * Takeovers of this run after its holder stopped without handing it over,
+   * since its last committed step. @since 0.15.0
+   */
+  readonly crashes: number;
   /** Whether cancellation has been requested. */
   readonly cancelRequested: boolean;
   /** Value-free terminal failure code, or null. */

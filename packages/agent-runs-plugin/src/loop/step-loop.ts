@@ -9,6 +9,7 @@ import { AgentRunLeaseLostError } from '@setu-ts/common';
 import type { AgentRunContext, AgentRunDefinition } from '../definitions/define-agent-run.ts';
 import type { AiRuntime } from '../runtime/ai-runtime.ts';
 import type { Lease } from '../lease/lease.ts';
+import { RunHandOver } from '../lease/lease.ts';
 import type { ChunkLog } from '../log/chunk-log.ts';
 import { prepareApprovals } from '../approvals/approvals.ts';
 import { calls, childId, json, messages, schemaOnly } from './messages.ts';
@@ -40,6 +41,7 @@ export async function stepLoop(
     logger?: ILogger;
     hooks?: LoopHooks;
     needsApprovalAnswers: CallbackAnswers;
+    maxCrashes: number;
   },
 ): Promise<void> {
   const context: AgentRunContext = {
@@ -67,6 +69,22 @@ export async function stepLoop(
       await lease.write({
         status: 'failed',
         error: 'version-incompatible',
+        leaseOwner: '',
+        leaseUntil: 0,
+      });
+      return;
+    }
+    await lease.renew();
+    if (lease.row.crashes >= deps.maxCrashes) {
+      deps.logger?.warn('Agent run failed.', {
+        definition: lease.row.definition,
+        error: 'crash-limit',
+      });
+      await log.emit({ type: 'error', errorText: 'Agent run stopped after repeated crashes.' });
+      await log.flush();
+      await lease.write({
+        status: 'failed',
+        error: 'crash-limit',
         leaseOwner: '',
         leaseUntil: 0,
       });
@@ -220,6 +238,7 @@ export async function stepLoop(
             await lease.serial(async () => {
               lease.row = await lease.store.appendEntry(lease.row, entry);
             });
+            if (lease.row.crashes !== 0) await lease.write({ crashes: 0 });
             entries.push(entry);
             await deps.hooks?.afterToolEntry?.(entry);
           }
@@ -299,6 +318,7 @@ export async function stepLoop(
       await lease.serial(async () => {
         lease.row = await lease.store.appendEntry(lease.row, entry);
       });
+      if (lease.row.crashes !== 0) await lease.write({ crashes: 0 });
       entries.push(entry);
       await deps.hooks?.afterModelEntry?.(entry);
     }
@@ -313,12 +333,18 @@ export async function stepLoop(
       error instanceof ToolConflict &&
       key !== undefined &&
       definition?.timeouts?.toolMs !== undefined;
-    if (
-      error instanceof AgentRunLeaseLostError ||
-      lease.lost ||
-      (error instanceof ToolConflict && !stillOpen)
-    )
+    if (error instanceof AgentRunLeaseLostError || lease.lost) return;
+    if (error instanceof ToolConflict && !stillOpen) {
+      await lease.write({ leaseOwner: '' });
       return;
+    }
+    if (error instanceof RunHandOver || lease.controller.signal.reason instanceof RunHandOver) {
+      await log.flush();
+      if (toolName !== undefined && definition?.transactionalTools?.includes(toolName))
+        await lease.write({ leaseOwner: '' });
+      else await lease.write({ status: 'ready', leaseOwner: '', leaseUntil: 0 });
+      return;
+    }
     const cancelled = lease.controller.signal.aborted;
     const toolTimeout =
       !cancelled && key !== undefined && (error instanceof CallTimeout || stillOpen);
@@ -338,7 +364,7 @@ export async function stepLoop(
         limit,
       });
       if (attempts < limit) {
-        await lease.write(timeoutData);
+        await lease.write({ ...timeoutData, leaseOwner: '' });
         await log.flush();
         // Retain the lease: stop renewal like a crash, allowing the transaction
         // to settle before the sweep claims the run after expiry plus skew.

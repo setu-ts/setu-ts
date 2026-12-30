@@ -37,6 +37,52 @@ describe('fenced lease', () => {
       await h.close();
     }
   });
+  it('takes a running row with leaseUntil 0 and counts only a held takeover as a crash', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row({ status: 'running', leaseOwner: 'A', leaseUntil: 0, crashes: 2 }));
+      const taken = (await claim(h.store, h.runtime, (await h.store.get('run'))!, 'B', 30000, 0))!;
+      expect(taken.row.crashes).toBe(3);
+      expect(taken.row.leaseOwner).toBe('B');
+      taken.stop();
+      // An unheld running row whose lease still runs is refused.
+      const unheld = row({
+        status: 'running',
+        leaseOwner: '',
+        leaseUntil: h.runtime.now() + 30000,
+      });
+      await h.store.update('run', { leaseVersion: 1 }, { leaseOwner: '', crashes: 3 });
+      expect(
+        await claim(h.store, h.runtime, { ...unheld, leaseVersion: 1 }, 'C', 30000, 0),
+      ).toBeUndefined();
+      // Once that lease runs out, taking it adds nothing.
+      h.advance(30001);
+      const retaken = (await claim(
+        h.store,
+        h.runtime,
+        (await h.store.get('run'))!,
+        'C',
+        30000,
+        0,
+      ))!;
+      expect(retaken.row.crashes).toBe(3);
+      retaken.stop();
+      // A ready row adds nothing.
+      await h.store.update('run', { leaseVersion: 2 }, { status: 'ready', leaseOwner: '' });
+      const fromReady = (await claim(
+        h.store,
+        h.runtime,
+        (await h.store.get('run'))!,
+        'D',
+        30000,
+        0,
+      ))!;
+      expect(fromReady.row.crashes).toBe(3);
+      fromReady.stop();
+    } finally {
+      await h.close();
+    }
+  });
   it('handles lost claim, cancellation returned by renewal and timer failure', async () => {
     const h = await harness();
     try {

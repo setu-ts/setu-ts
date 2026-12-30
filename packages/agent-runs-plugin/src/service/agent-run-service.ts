@@ -27,7 +27,7 @@ import { errorLabel } from '../log/error-label.ts';
 import type { AiRuntime } from '../runtime/ai-runtime.ts';
 import type { LoopHooks } from '../loop/step-loop.ts';
 import { stepLoop } from '../loop/step-loop.ts';
-import { claim, Lease } from '../lease/lease.ts';
+import { claim, Lease, RunHandOver } from '../lease/lease.ts';
 import { ChunkLog } from '../log/chunk-log.ts';
 import { respond, terminal } from '../log/respond.ts';
 import { messages, json, inputMessages } from '../loop/messages.ts';
@@ -68,6 +68,7 @@ export class AgentRunService implements IAgentRunService {
   readonly #approvalAnswers: CallbackAnswers;
   #closed = false;
   #sweeping = false;
+  readonly #claims: Set<Promise<void>> = new Set();
   constructor(deps: ServiceDeps) {
     this.deps = deps;
     this.owner = deps.runtime.uuid();
@@ -111,67 +112,87 @@ export class AgentRunService implements IAgentRunService {
   }
   async resume(run: AgentRunRow, ctx?: IRequestContext): Promise<boolean> {
     if (this.#closed || this.active.has(run.id)) return false;
-    if (run.status === 'waiting') {
-      if (
-        run.leaseOwner !== '' &&
-        this.deps.runtime.now() <= run.leaseUntil + this.deps.options.maxClockSkewMs
-      )
-        return false;
-      if (
-        !run.cancelRequested &&
-        (await this.deps.store.approvals(run.id)).some((row) => row.status === 'pending')
-      )
-        return false;
-      const ready = await this.deps.store.update(
-        run.id,
-        { status: 'waiting', leaseVersion: run.leaseVersion, leaseUntil: run.leaseUntil },
-        { status: 'ready' },
+    let finishClaim!: () => void;
+    const claimDone = new Promise<void>((resolve) => {
+      finishClaim = resolve;
+    });
+    this.#claims.add(claimDone);
+    try {
+      if (run.status === 'waiting') {
+        if (
+          run.leaseOwner !== '' &&
+          this.deps.runtime.now() <= run.leaseUntil + this.deps.options.maxClockSkewMs
+        )
+          return false;
+        if (
+          !run.cancelRequested &&
+          (await this.deps.store.approvals(run.id)).some((row) => row.status === 'pending')
+        )
+          return false;
+        const ready = await this.deps.store.update(
+          run.id,
+          { status: 'waiting', leaseVersion: run.leaseVersion, leaseUntil: run.leaseUntil },
+          { status: 'ready' },
+        );
+        if (!ready) return false;
+        run = ready;
+      }
+      const lease = await claim(
+        this.deps.store,
+        this.deps.runtime,
+        run,
+        this.owner,
+        this.deps.options.leaseMs,
+        this.deps.options.maxClockSkewMs,
       );
-      if (!ready) return false;
-      run = ready;
-    }
-    const lease = await claim(
-      this.deps.store,
-      this.deps.runtime,
-      run,
-      this.owner,
-      this.deps.options.leaseMs,
-      this.deps.options.maxClockSkewMs,
-    );
-    if (!lease) return false;
-    const log = new ChunkLog(lease, this.deps.options);
-    this.active.set(run.id, log);
-    const work = stepLoop(lease, log, this.deps.definitions.get(run.definition), {
-      ...this.deps,
-      needsApprovalAnswers: this.#approvalAnswers,
-    })
-      .finally(() => {
-        if (this.active.get(run.id) === log) this.active.delete(run.id);
-        this.#running.delete(run.id);
-        this.work.delete(work);
+      if (!lease) return false;
+      if (this.#closed) {
+        try {
+          await lease.write({ status: 'ready', leaseOwner: '', leaseUntil: 0 });
+        } catch {
+          // The lease runs out on its own.
+        }
+        lease.stop();
+        return false;
+      }
+      const log = new ChunkLog(lease, this.deps.options);
+      this.active.set(run.id, log);
+      const work = stepLoop(lease, log, this.deps.definitions.get(run.definition), {
+        ...this.deps,
+        needsApprovalAnswers: this.#approvalAnswers,
+        maxCrashes: this.deps.options.maxCrashes,
       })
-      .then(async () => {
-        if (this.#closed) return;
-        const current = await this.deps.store.get(run.id);
-        if (current?.status === 'ready') await this.resume(current, ctx);
-      })
-      .catch(() => {
-        // Leave a failed store operation for the sweep; no unfenced repair.
-        lease.stop(true);
-      });
-    this.work.add(work);
-    this.#running.set(run.id, work);
-    if (ctx && this.deps.background !== undefined) {
-      observeCallback(
-        () => this.deps.background?.(ctx, work),
-        (error: unknown) => {
-          this.deps.logger?.warn('Agent run background callback failed.', {
-            error: errorLabel(error),
-          });
-        },
-      );
+        .finally(() => {
+          if (this.active.get(run.id) === log) this.active.delete(run.id);
+          this.#running.delete(run.id);
+          this.work.delete(work);
+        })
+        .then(async () => {
+          if (this.#closed) return;
+          const current = await this.deps.store.get(run.id);
+          if (current?.status === 'ready') await this.resume(current, ctx);
+        })
+        .catch(() => {
+          // Leave a failed store operation for the sweep; no unfenced repair.
+          lease.stop(true);
+        });
+      this.work.add(work);
+      this.#running.set(run.id, work);
+      if (ctx && this.deps.background !== undefined) {
+        observeCallback(
+          () => this.deps.background?.(ctx, work),
+          (error: unknown) => {
+            this.deps.logger?.warn('Agent run background callback failed.', {
+              error: errorLabel(error),
+            });
+          },
+        );
+      }
+      return true;
+    } finally {
+      this.#claims.delete(claimDone);
+      finishClaim();
     }
-    return true;
   }
   /**
    * Creates a run using the request identity and its background hook.
@@ -245,6 +266,7 @@ export class AgentRunService implements IAgentRunService {
       stepChunkStart: 0,
       toolTimeoutKey: '',
       toolTimeouts: 0,
+      crashes: 0,
       cancelRequested: false,
       error: null,
       createdAt: now,
@@ -440,6 +462,14 @@ export class AgentRunService implements IAgentRunService {
       await Promise.allSettled(recovered);
     }
     return report;
+  }
+  /** Hand active runs back as ready and wait for work and claims to finish. @internal */
+  async drain(): Promise<void> {
+    this.#closed = true;
+    for (const log of this.active.values())
+      log.lease.controller.abort(new RunHandOver('Agent run handed over for shutdown.'));
+    while (this.work.size > 0 || this.#claims.size > 0)
+      await Promise.allSettled([...this.work, ...this.#claims]);
   }
   close(): void {
     this.#closed = true;

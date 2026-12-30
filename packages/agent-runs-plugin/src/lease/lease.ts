@@ -1,6 +1,9 @@
 import { AgentRunLeaseLostError } from '@setu-ts/common';
 import type { AgentRunRow, IAgentRunStore, IRuntimeServices, TimerHandle } from '@setu-ts/common';
 
+/** Abort reason for a holder stopping cleanly and handing its run over. @internal */
+export class RunHandOver extends Error {}
+
 /** Shared holder state; serializes counter and renewal writes. @internal */
 export class Lease {
   row: AgentRunRow;
@@ -18,7 +21,12 @@ export class Lease {
     this.ms = ms;
     this.#timer = runtime.setInterval(
       () => {
-        void this.renew().catch(() => this.stop(!this.row.cancelRequested));
+        // A renewal that ends because of a cancel or a hand-over still holds the lease.
+        void this.renew().catch(() =>
+          this.stop(
+            !this.row.cancelRequested && !(this.controller.signal.reason instanceof RunHandOver),
+          ),
+        );
       },
       Math.floor(ms / 3),
     );
@@ -67,7 +75,7 @@ export async function claim(
 ): Promise<Lease | undefined> {
   if (
     row.status !== 'ready' &&
-    (row.status !== 'running' || (row.leaseOwner !== '' && runtime.now() <= row.leaseUntil + skew))
+    !(row.status === 'running' && (row.leaseUntil === 0 || runtime.now() > row.leaseUntil + skew))
   )
     return undefined;
   const held = await store.update(
@@ -78,6 +86,7 @@ export async function claim(
       leaseVersion: row.leaseVersion + 1,
       leaseOwner: owner,
       leaseUntil: runtime.now() + leaseMs,
+      ...(row.status === 'running' && row.leaseOwner !== '' ? { crashes: row.crashes + 1 } : {}),
       updatedAt: runtime.now(),
     },
   );

@@ -206,6 +206,7 @@ describe('AgentRunsPlugin', () => {
       'maxLogBytes',
       'pollIntervalMs',
       'maxInputBytes',
+      'maxCrashes',
     ])
       for (const value of [NaN, Infinity, -1, 0.5])
         expect(() => AgentRunsPlugin({ ...base, [key]: value })).toThrow();
@@ -226,6 +227,48 @@ describe('AgentRunsPlugin', () => {
     expect(plugin.optionalDependencies).toEqual(
       expect.arrayContaining([CAPABILITIES.LOGGER, CAPABILITIES.IDEMPOTENCY]),
     );
+  });
+  it('leaves a run ready when the app stops during a model call', async () => {
+    const model = new MockLanguageModelV4({
+      doStream: () => Promise.resolve({ stream: new ReadableStream() }),
+    });
+    let captured: IAgentRunStore | undefined;
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        DatabasePlugin({ type: 'memory' }),
+        AgentRunsPlugin({
+          store: (services) => {
+            captured = createDatabaseAgentRunStore()(services);
+            return captured;
+          },
+          definitions: [definition({ model: () => model, maxSteps: 2 })],
+          sweepIntervalMs: 0,
+        }),
+      ],
+    });
+    try {
+      await app.start();
+      const service = app.services.get<IAgentRunService>(CAPABILITIES.AGENT_RUNS);
+      const { runId } = await service.startAs({ tenantId: 'tenant', principalId: 'user' }, 'demo', {
+        messages: [{ role: 'user', content: 'hi' }],
+      });
+      let held = false;
+      for (let attempt = 0; attempt < 200 && !held; attempt++) {
+        held = (await captured?.get(runId))?.leaseOwner !== '';
+        if (!held) await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(held).toBe(true);
+      await app.stop();
+      expect(await captured?.get(runId)).toMatchObject({
+        status: 'ready',
+        leaseOwner: '',
+        leaseUntil: 0,
+        crashes: 0,
+      });
+    } finally {
+      await app.stop();
+    }
   });
   it('registers a real store and SDK; close clears the interval', async () => {
     const app = createApplication({

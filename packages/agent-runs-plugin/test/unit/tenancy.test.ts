@@ -23,6 +23,7 @@ async function storeOpenRun(store: IAgentRunStore, deadline: number): Promise<vo
     stepChunkStart: 0,
     toolTimeoutKey: '',
     toolTimeouts: 0,
+    crashes: 0,
     cancelRequested: false,
     error: null,
     createdAt: 0,

@@ -81,8 +81,9 @@ describe('tool timeout sweep recovery', () => {
         status: 'running',
         error: null,
         toolTimeouts: 1,
+        crashes: 0,
         toolTimeoutKey: await toolKey(h.runtime, runId, 0, 'A'),
-        leaseOwner: service.owner,
+        leaseOwner: '',
       });
       expect(run.leaseUntil).toBe(h.runtime.now() + h.deps.options.leaseMs);
       expect([...h.timers.values()].filter((t) => t.interval)).toEqual([]);
@@ -200,6 +201,7 @@ describe('tool timeout sweep recovery', () => {
           await expect(within.mock.results.at(-1)!.value).rejects.toThrow('Agent tool failed.');
           const run = (await h.store.get(runId))!;
           expect(run.toolTimeouts).toBe(n);
+          expect(run.crashes).toBe(0);
           expect(run.status).toBe(n === attempts ? 'failed' : 'running');
           if (n < attempts) {
             started = gate();

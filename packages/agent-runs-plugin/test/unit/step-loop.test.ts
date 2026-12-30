@@ -148,6 +148,7 @@ describe('step loop', () => {
         expect(r.status).toBe(
           failure === 'tool' ? 'completed' : failure === 'conflict' ? 'running' : 'failed',
         );
+        if (failure === 'conflict') expect(r.leaseOwner).toBe('');
         if (failure === 'tool') {
           expect(ai.model).toHaveBeenCalledTimes(2);
           expect(JSON.stringify(ai.model.mock.calls[1]?.[0].messages)).toContain('error-text');
@@ -615,7 +616,11 @@ describe('step loop: failed tool log lines', () => {
       await begun;
       h.fire(10);
       await h.settle();
-      expect(await h.store.get(runId)).toMatchObject({ status: 'running', toolTimeouts: 1 });
+      expect(await h.store.get(runId)).toMatchObject({
+        status: 'running',
+        toolTimeouts: 1,
+        leaseOwner: '',
+      });
       expect(warn.mock.calls).toEqual([
         ['Agent tool timed out.', { definition: 'demo', tool: 'act', attempt: 1, limit: 3 }],
       ]);

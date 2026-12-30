@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   step_chunk_start integer NOT NULL,
   tool_timeout_key text NOT NULL,
   tool_timeouts integer NOT NULL,
+  crashes integer NOT NULL,
   cancel_requested boolean NOT NULL,
   error            text,
   created_at       bigint  NOT NULL,

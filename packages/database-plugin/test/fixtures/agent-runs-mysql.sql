@@ -15,6 +15,7 @@ CREATE TABLE `agent_run` (
   `stepChunkStart` INT,
   `toolTimeoutKey` VARCHAR(191),
   `toolTimeouts` INT,
+  `crashes` INT,
   `cancelRequested` BOOLEAN,
   `error` LONGTEXT,
   `createdAt` BIGINT,

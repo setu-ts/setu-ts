@@ -30,6 +30,7 @@ function row(): AgentRunRow {
     stepChunkStart: 0,
     toolTimeoutKey: '',
     toolTimeouts: 0,
+    crashes: 0,
     cancelRequested: false,
     error: null,
     createdAt: 1,
@@ -147,18 +148,37 @@ describe('database agent run store', () => {
     const store = await createDatabaseAgentRunStore()(registry);
     try {
       await store.create(row());
-      expect(await store.get('run')).toMatchObject({ toolTimeoutKey: '', toolTimeouts: 0 });
-      await store.update('run', { leaseVersion: 1 }, { toolTimeoutKey: 'hash', toolTimeouts: 2 });
-      expect(await store.get('run')).toMatchObject({ toolTimeoutKey: 'hash', toolTimeouts: 2 });
+      expect(await store.get('run')).toMatchObject({
+        toolTimeoutKey: '',
+        toolTimeouts: 0,
+        crashes: 0,
+      });
+      await store.update(
+        'run',
+        { leaseVersion: 1 },
+        {
+          toolTimeoutKey: 'hash',
+          toolTimeouts: 2,
+          crashes: 3,
+        },
+      );
+      expect(await store.get('run')).toMatchObject({
+        toolTimeoutKey: 'hash',
+        toolTimeouts: 2,
+        crashes: 3,
+      });
       const repo = db.getRepository('AgentRun');
       await repo.update('run', { toolTimeoutKey: 5 });
       await expect(store.get('run')).rejects.toThrow();
       await repo.update('run', { toolTimeoutKey: 'hash', toolTimeouts: -1 });
       await expect(store.get('run')).rejects.toThrow();
+      await repo.update('run', { toolTimeouts: 2, crashes: -1 });
+      await expect(store.get('run')).rejects.toThrow();
       const read = vi
         .spyOn(repo, 'findById')
-        .mockResolvedValue({ ...row(), toolTimeouts: 2n } as never);
+        .mockResolvedValue({ ...row(), toolTimeouts: 2n, crashes: 4n } as never);
       expect((await store.get('run'))?.toolTimeouts).toBe(2);
+      expect((await store.get('run'))?.crashes).toBe(4);
       read.mockRestore();
     } finally {
       await db.close();

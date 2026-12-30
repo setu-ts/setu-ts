@@ -60,6 +60,7 @@ function decode<T>(row: Row): T {
     'chunkCount',
     'stepChunkStart',
     'toolTimeouts',
+    'crashes',
     'createdAt',
     'updatedAt',
     'seq',
@@ -86,6 +87,7 @@ function valid(run: AgentRunRow): boolean {
       'chunkCount',
       'stepChunkStart',
       'toolTimeouts',
+      'crashes',
       'createdAt',
       'updatedAt',
     ].every(

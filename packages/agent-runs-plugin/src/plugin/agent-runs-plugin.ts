@@ -43,6 +43,8 @@ export interface AgentRunsPluginOptions {
   readonly pollIntervalMs?: number;
   /** Maximum UTF-8 byte length of the JSON input. */
   readonly maxInputBytes?: number;
+  /** Takeovers after a holder stops without handing over before a run fails. @since 0.15.0 */
+  readonly maxCrashes?: number;
   /** Optional host callback receiving detached execution promises. */
   readonly background?: (ctx: IRequestContext, work: Promise<void>) => void;
 }
@@ -97,6 +99,10 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
       let timer: TimerHandle | undefined;
       // eslint-disable-next-line prefer-const -- Failed startup closes before service construction.
       let service: AgentRunService | undefined;
+      ctx.lifecycle.onShutdown(async () => {
+        if (timer !== undefined) ctx.runtime.clearInterval(timer);
+        await service?.drain();
+      });
       ctx.lifecycle.onClose(() => {
         if (timer !== undefined) ctx.runtime.clearInterval(timer);
         service?.close();

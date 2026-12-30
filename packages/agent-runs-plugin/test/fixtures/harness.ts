@@ -93,6 +93,7 @@ export function row(overrides: Partial<AgentRunRow> = {}): AgentRunRow {
     stepChunkStart: 0,
     toolTimeoutKey: '',
     toolTimeouts: 0,
+    crashes: 0,
     cancelRequested: false,
     error: null,
     createdAt: 1,

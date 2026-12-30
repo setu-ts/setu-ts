@@ -97,6 +97,14 @@ cases<AgentRunsPluginOptions>(
     maxLogBytes: { ...countCase, control: 8 * 1024 * 1024 },
     pollIntervalMs: { ...timerCase, control: 250 },
     maxInputBytes: { ...countCase, control: 262_144 },
+    maxCrashes: {
+      kind: 'number',
+      accept: ['undefined', 'one'],
+      control: 5,
+      below: 0,
+      above: 1001,
+      extraRefused: [1.5, '5'],
+    },
     background: { kind: 'func', accept: ['undefined'], control: () => {} },
   },
   (key, value) =>

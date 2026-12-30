@@ -10,6 +10,7 @@ import {
   AgentRunLeaseLostError,
   AgentRunStoreUnavailableError,
 } from '../../src/index.ts';
+import type { AgentRunRow } from '../../src/index.ts';
 
 describe('agent run contracts', () => {
   it('uses a legal capability and masked status hints', () => {
@@ -31,5 +32,31 @@ describe('agent run contracts', () => {
       expect(httpStatusHintOf(error)).toBeUndefined();
     }
     expect(new AgentRunDefinitionError('configuration').message).toBe('configuration');
+  });
+  it('builds a row carrying its takeover count', () => {
+    const run: AgentRunRow = {
+      id: 'run',
+      tenantId: 'tenant',
+      principalId: 'user',
+      definition: 'demo',
+      version: '1',
+      status: 'running',
+      input: [],
+      leaseOwner: '',
+      leaseVersion: 0,
+      leaseUntil: 0,
+      entryCount: 0,
+      approvalIds: [],
+      chunkCount: 0,
+      stepChunkStart: 0,
+      toolTimeoutKey: '',
+      toolTimeouts: 0,
+      crashes: 2,
+      cancelRequested: false,
+      error: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    expect(run.crashes).toBe(2);
   });
 });
