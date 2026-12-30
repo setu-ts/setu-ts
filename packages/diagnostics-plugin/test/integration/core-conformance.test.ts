@@ -206,7 +206,7 @@ describe('Strict core validators — the real kernel output conforms (F02)', () 
     }
   });
 
-  it('serves unusual priorities and statuses without refusal, never as null', async () => {
+  it('serves unusual priorities, and the 500 of a status no response can carry', async () => {
     const port = await unusedPort();
     const app = createApplication({
       plugins: [
@@ -260,9 +260,7 @@ describe('Strict core validators — the real kernel output conforms (F02)', () 
       expect(middleware.map((node) => node.priority).sort()).toEqual([-1.5, 1e21]);
       const batch = await client.read(0, 128);
       const requests = batch.events.filter((event) => event.stage === 'request');
-      expect(requests.map((event) => event.statusCode)).toEqual([1000, 99, 200.5, undefined]);
-      // The NaN status is omitted from the event, not carried as `null`.
-      expect(Object.hasOwn(requests[3], 'statusCode')).toBe(false);
+      expect(requests.map((event) => event.statusCode)).toEqual([500, 500, 500, 500]);
     } finally {
       client.close();
       await app.stop();

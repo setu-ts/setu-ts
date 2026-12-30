@@ -91,7 +91,7 @@ describe('the error for a missing capability', () => {
     await app.stop();
 
     const during = createApplication({
-      plugins: [runtimePlugin(), forgetful, earlyConsumer('greeter')],
+      plugins: [runtimePlugin(), forgetful, { ...earlyConsumer('greeter'), priority: 1000 }],
     });
     await expect(during.start()).rejects.toThrow(text);
   });

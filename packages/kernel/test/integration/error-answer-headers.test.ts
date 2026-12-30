@@ -103,7 +103,8 @@ describe('an error answer keeps only its own headers', () => {
       errorHandler({
         format: 'rfc9457',
         logErrors: false,
-        respond: (_error, ctx) => ctx.response.header('retry-after', '30').send(),
+        respond: (error, ctx) =>
+          ctx.response.status(error.statusCode).header('retry-after', '30').send(),
       }),
     );
     app.router.get('/boom', {
@@ -150,7 +151,7 @@ describe('an error answer keeps only its own headers', () => {
       // A client told the body is gzipped cannot read the error at all.
       expect(response.headers.has('content-encoding')).toBe(false);
       expect(response.headers.has('etag')).toBe(false);
-      expect(await response.json()).toEqual({ error: 'Internal Server Error' });
+      expect(await response.json()).toEqual({ statusCode: 500, message: 'Internal Server Error' });
     } finally {
       await app.stop();
     }
