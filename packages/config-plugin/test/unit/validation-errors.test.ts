@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { defineConfigSection, loadConfig } from '../../src/index.ts';
+import { defineConfigSection, getConfigSection, loadConfig } from '../../src/index.ts';
 import type { StructuralSchema } from '../../src/validators/config-validator.ts';
 import { validateConfig } from '../../src/validators/config-validator.ts';
 import { createRuntime } from '../fixtures/fake-runtime.ts';
@@ -141,6 +141,41 @@ describe('validation errors naming the setting', () => {
       expect(thrown.message).toBe('Configuration validation failed.');
       expect(thrown.cause).toBeUndefined();
     }
+  });
+
+  it('gives the short section message, without a cause, when the schema lists no issues', async () => {
+    const section = defineConfigSection({
+      prefix: 'DB_',
+      keys: ['PORT'],
+      schema: throwingSchema(new Error('canary-plain-SYNTHETIC')),
+    });
+    const runtime = createRuntime({ env: { DB_PORT: '1' } });
+    const own = { get: () => undefined, has: () => false, getOrThrow: () => undefined };
+
+    const atStart: unknown = await loadConfig(runtime, { sections: [section] }).catch(
+      (reason: unknown) => reason,
+    );
+    for (const thrown of [atStart, messageOf(() => getConfigSection(own as never, section))]) {
+      expect((thrown as Error).message).toBe('Configuration section "DB_" validation failed.');
+      expect((thrown as Error).cause).toBeUndefined();
+    }
+  });
+
+  it('shows no name for an issue that is not an object', () => {
+    const thrown = messageOf(() =>
+      validateConfig({}, throwingSchema({ issues: ['canary-issue-SYNTHETIC', null] })),
+    );
+    expect(thrown.message).toBe('Configuration validation failed: (unnamed), (unnamed).');
+  });
+
+  it('keeps the old message when reading an issue throws', () => {
+    const issue = Object.defineProperty({}, 'path', {
+      get(): never {
+        throw new Error('canary-path-SYNTHETIC');
+      },
+    });
+    const thrown = messageOf(() => validateConfig({}, throwingSchema({ issues: [issue] })));
+    expect(thrown.message).toBe('Configuration validation failed.');
   });
 
   it('adds the prefix to a section issue key', async () => {

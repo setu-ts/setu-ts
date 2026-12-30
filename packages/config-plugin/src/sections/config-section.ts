@@ -148,14 +148,25 @@ export function getConfigSection<T>(config: IConfig, definition: ConfigSection<T
     firstUseSections.set(config, firstUse);
     return value;
   } catch (error) {
-    const detail = formatValidationIssueDetail(error, definition.prefix);
-    // eslint-disable-next-line preserve-caught-error -- section errors may carry values; never attach a cause
-    throw new Error(
-      detail === undefined
-        ? `Configuration section "${definition.prefix}" validation failed.`
-        : `Configuration section "${definition.prefix}" validation failed: ${detail}.`,
-    );
+    // eslint-disable-next-line preserve-caught-error -- the caught error may carry values
+    throw sectionFailure(definition.prefix, error);
   }
+}
+
+/**
+ * Builds the error of a failed section: the settings at fault, never a value,
+ * and never the caught error as its cause.
+ *
+ * @param prefix - The section's prefix
+ * @param error - What the section's schema threw
+ * @returns The error to throw
+ * @internal
+ */
+export function sectionFailure(prefix: string, error: unknown): Error {
+  const detail = formatValidationIssueDetail(error, prefix);
+  return new Error(
+    `Configuration section "${prefix}" validation failed${detail === undefined ? '' : `: ${detail}`}.`,
+  );
 }
 
 /** Reads an own member; a name such as `constructor` is absent unless it was loaded. */
