@@ -199,7 +199,7 @@ complete example.
 Every export and option is documented in
 [PUBLIC_API.md](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#static-files-plugin-setu-tsstatic-plugin).
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 On runtimes without a filesystem, `static-files` reports `up` with
 `data: { fs: false, detail: 'no file system on this runtime' }`, keeping `/ready` at 200. No static

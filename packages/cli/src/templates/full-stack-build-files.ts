@@ -416,6 +416,8 @@ export const FULL_STACK_DENO_COMPILER_OPTIONS: Readonly<Record<string, unknown>>
   // As in `tsconfig.json`: the generated route types live under
   // `.react-router/types`, so `deno check` resolves `./+types/…` imports.
   rootDirs: ['.', './.react-router/types'],
+  // As in `tsconfig.json`: declares `import.meta.env`, which the login route reads.
+  types: ['vite/client'],
 };
 
 /**

@@ -48,6 +48,7 @@ export function productsService(ctx: IRequestContext): ProductsService {
     parse: (value) => {
       const name = typeof value.name === 'string' ? value.name.trim() : '';
       if (name.length === 0) return 'A non-empty name is required.';
+      if (name.length > 200) return 'Use at most 200 characters for name.';
       // A decimal amount with at most two places: Number() alone reads '' as 0 and '0x10' as 16.
       const price = typeof value.price === 'string' ? value.price.trim() : '';
       if (!/^\d{1,9}(\.\d{1,2})?$/.test(price)) return 'The price must be an amount such as 4.99.';

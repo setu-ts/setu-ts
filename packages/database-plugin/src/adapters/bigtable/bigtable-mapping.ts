@@ -14,6 +14,7 @@
  * @module
  */
 import { UnsupportedQueryFeatureError } from '../../errors.ts';
+import { renderDiagnosticName } from '../../errors/diagnostic-name.ts';
 
 /** The adapter name every mapping refusal carries. */
 const ADAPTER = 'bigtable';
@@ -183,7 +184,7 @@ function requireColumnIdentifier(entity: string, option: string, value: string):
   throw new UnsupportedQueryFeatureError(
     'mapping',
     ADAPTER,
-    `Bigtable entity '${entity}' maps '${option}' to '${value}', which is not a usable column ` +
+    `Bigtable entity '${entity}' maps '${option}' to ${renderDiagnosticName(value)}, which is not a usable column ` +
       `identifier. A family or qualifier must match [A-Za-z0-9_.-]+ — the projection filter ` +
       `selects columns by qualifier name, and a metacharacter would make that selection inexact.`,
   );
@@ -350,7 +351,7 @@ export function tryColumnAddress(
 export function columnAddress(target: BigtableTarget, field: string): BigtableColumnAddress {
   const address = tryColumnAddress(target, field);
   if (address !== null) return address;
-  requireColumnIdentifier(target.entity, `field '${field}'`, field);
+  requireColumnIdentifier(target.entity, 'field', field);
   // Unreachable: `requireColumnIdentifier` throws for exactly the inputs that
   // made `tryColumnAddress` answer `null`. Present so the function's declared
   // return type holds without a cast.

@@ -253,13 +253,26 @@ export function sanitizeTypeName(raw: string): string {
   return finishIdentifier(joined, 'Schema');
 }
 
+// Control characters, lone surrogates, line and paragraph separators, and the
+// characters that change text direction. U+2E2F is the one character in a name
+// Prettier unquotes and TypeScript then refuses. Every other character stays as
+// the document has it, so ordinary names in any language are unchanged.
+const ESCAPED = /[\p{Cc}\p{Cs}\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\u2E2F]/gu;
+
+/** Writes those characters as `\uXXXX`, which reads back as the same text in a string. */
+function escapeCharacters(text: string): string {
+  return text.replace(ESCAPED, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+
 function escapeSingleQuote(s: string): string {
-  return s
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\n/g, '\\n')
-    .replace(/\r/g, '\\r')
-    .replace(/\t/g, '\\t');
+  return escapeCharacters(
+    s
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\n/g, '\\n')
+      .replace(/\r/g, '\\r')
+      .replace(/\t/g, '\\t'),
+  );
 }
 
 /**
@@ -277,7 +290,7 @@ function escapeSingleQuote(s: string): string {
  * the single-line comment either.
  */
 function escapeBlockComment(text: string): string {
-  return text.replace(/[\r\n]+/g, ' ').replace(/\*\//g, '*\\/');
+  return escapeCharacters(text.replace(/[\r\n]+/g, ' ').replace(/\*\//g, '*\\/'));
 }
 
 function renderLiteral(value: unknown): string {
@@ -1364,7 +1377,7 @@ function buildPathLiteral(
  * cannot break out of or inject into the emitted literal.
  */
 function escapeTemplateLiteral(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$');
+  return escapeCharacters(s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$'));
 }
 
 function renderJsonMultipart(

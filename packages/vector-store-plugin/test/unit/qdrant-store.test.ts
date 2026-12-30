@@ -18,7 +18,16 @@ import { QdrantVectorStore } from '../../src/adapters/qdrant/qdrant-store.ts';
 import type { QdrantClientLike } from '../../src/adapters/qdrant/qdrant-store.ts';
 import { translate } from '../../src/adapters/qdrant/qdrant-filter.ts';
 
-const runtime = { subtle: globalThis.crypto.subtle } as IRuntimeServices;
+const runtime = {
+  subtle: globalThis.crypto.subtle,
+  platform: (): string => 'node',
+} as unknown as IRuntimeServices;
+
+/** A runtime whose I/O ends with the request that started it. */
+const workersRuntime = {
+  subtle: globalThis.crypto.subtle,
+  platform: (): string => 'cloudflare-workers',
+} as unknown as IRuntimeServices;
 
 it.each([undefined, 7])(
   'M139c slices Qdrant replacements before count/delete (version %s)',
@@ -551,5 +560,75 @@ describe('QdrantVectorStore.isHealthy', () => {
       recordingClient({ versionFailures: [new Error('ECONNREFUSED'), new Error('ECONNREFUSED')] }),
     );
     await expect(down.store.isHealthy()).rejects.toThrow('ECONNREFUSED');
+  });
+});
+
+describe('QdrantVectorStore version check where I/O ends with its request', () => {
+  const record = { id: 'r1', vector: [1, 0, 0], sourceId: 's1' } as const;
+
+  async function openedWorkers(client: QdrantClientLike & { readonly calls: Call[] }) {
+    const store = new QdrantVectorStore({ client });
+    await store.open(workersRuntime);
+    return { store, client };
+  }
+
+  it('each call checks for itself until the answer is held, then no call checks again', async () => {
+    const client = recordingClient({ serverVersion: '1.20.0' });
+    const { store } = await openedWorkers(client);
+    await store.replaceSource(spec, 'tenant-a', 's1', [record], 5);
+    expect(client.calls.filter((c) => c.method === 'versionInfo')).toHaveLength(1);
+    await store.replaceSource(spec, 'tenant-a', 's1', [], 5);
+    expect(client.calls.filter((c) => c.method === 'versionInfo')).toHaveLength(1);
+  });
+
+  it('two overlapping writes each read for themselves instead of sharing one read', async () => {
+    const client = recordingClient({ serverVersion: '1.20.0' });
+    const { store } = await openedWorkers(client);
+    // Both writes reach the version read before either answer arrives.
+    const gate = Promise.withResolvers<void>();
+    const versionInfo = client.versionInfo.bind(client);
+    let versionCalls = 0;
+    client.versionInfo = async (): Promise<{ version: string }> => {
+      versionCalls++;
+      await gate.promise;
+      return await versionInfo();
+    };
+    const firstWrite = store.replaceSource(spec, 'tenant-a', 's1', [record], 5);
+    const secondWrite = store.replaceSource(spec, 'tenant-a', 's2', [record], 5);
+    // The point ids derive through real crypto, so both writes reach their
+    // version read across macrotasks.
+    for (let n = 0; n < 100 && versionCalls < 2; n++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(versionCalls).toBe(2);
+    gate.resolve();
+    await Promise.all([firstWrite, secondWrite]);
+  });
+
+  it('a server that is too old is refused with the same error, and the next call reads again', async () => {
+    const options: { serverVersion?: string } = { serverVersion: '1.15.4' };
+    const client = recordingClient(options);
+    const { store } = await openedWorkers(client);
+    await expect(store.replaceSource(spec, 'tenant-a', 's1', [record], 5)).rejects.toThrow(
+      'a versioned replaceSource needs Qdrant 1.16 or later; the server is 1.15.4.',
+    );
+    expect(client.calls.filter((c) => c.method === 'versionInfo')).toHaveLength(1);
+    // Not remembered: the next call reads the version again.
+    options.serverVersion = '1.20.0';
+    await store.replaceSource(spec, 'tenant-a', 's1', [record], 5);
+    expect(client.calls.filter((c) => c.method === 'versionInfo')).toHaveLength(2);
+  });
+
+  it('a failed read is retried by the next call', async () => {
+    const unreachable = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:6333'), {
+      code: 'ECONNREFUSED',
+    });
+    const client = recordingClient({ versionFailures: [unreachable] });
+    const { store } = await openedWorkers(client);
+    await expect(store.replaceSource(spec, 'tenant-a', 's1', [record], 5)).rejects.toThrow(
+      BackendUnavailableError,
+    );
+    await store.replaceSource(spec, 'tenant-a', 's1', [record], 5);
+    expect(client.calls.filter((c) => c.method === 'versionInfo')).toHaveLength(2);
   });
 });

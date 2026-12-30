@@ -1328,10 +1328,13 @@ export interface DynamoAdapterOptionsBase extends Pick<DatabaseAdapterOptions, '
  * built-in arm gives (`'prisma'` requires `prismaClient`, `'mongodb'`
  * requires `url` or `client`, `'custom'` requires `adapter`). `region` is
  * the lazy arm's required member because the AWS SDK cannot resolve a region
- * from nothing, while `endpoint` stays optional: it names an emulator such as
- * DynamoDB Local and is absent in production, where the region's own
- * endpoint applies. Both members stay readable on either arm, so the adapter
- * reads `options.region` and `options.client` without narrowing first.
+ * from nothing, while `endpoint` stays optional: it can be any `http://` or
+ * `https://` address — a local emulator such as DynamoDB Local, or a
+ * self-hosted gateway — and is absent in production, where the region's own
+ * endpoint applies. Plain `http://` is not encrypted, so use `https://`
+ * outside a local or private network. Both members stay readable on either
+ * arm, so the adapter reads `options.region` and `options.client` without
+ * narrowing first.
  *
  * @example
  * ```typescript
@@ -1351,8 +1354,10 @@ export type DynamoAdapterOptions =
        */
       readonly region: string;
       /**
-       * An optional custom endpoint, such as DynamoDB Local. Absent in
-       * production, where the region's own endpoint applies.
+       * An optional custom endpoint. It can be any `http://` or `https://`
+       * address, such as DynamoDB Local. Absent in production, where the
+       * region's own endpoint applies. Plain `http://` is not encrypted, so
+       * use `https://` outside a local or private network.
        */
       readonly endpoint?: string;
       /**
@@ -1376,7 +1381,9 @@ export type DynamoAdapterOptions =
       /** The AWS region; unread once a client is injected. */
       readonly region?: string;
       /**
-       * The custom endpoint; unread once a client is injected. It stays an
+       * The custom endpoint; unread once a client is injected. It can be any
+       * `http://` or `https://` address. Plain `http://` is not encrypted, so
+       * use `https://` outside a local or private network. It stays an
        * optional member on both arms so the adapter reads `options.endpoint`
        * without narrowing first — the `MongoAdapterOptions` shape.
        */

@@ -140,6 +140,10 @@ export class CachingTenantRegistry implements ITenantRegistry {
     const bytes = utf8Length(id) + utf8Length(serialized);
     if (bytes > this.#limits.maxBytes) return;
     const expiresAt = from + this.#limits.ttlMs;
+    // A lookup that outlasted the lifetime carries an expiry already past:
+    // storing it would push a live entry out of a full cache and serve
+    // nothing. The answer still reached its caller.
+    if (expiresAt <= this.#now()) return;
     const previous = this.#entries.get(id);
     if (previous !== undefined) {
       if (expiresAt < previous.expiresAt) return;

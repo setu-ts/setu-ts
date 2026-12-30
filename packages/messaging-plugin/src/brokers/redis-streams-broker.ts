@@ -1,4 +1,5 @@
 import {
+  attachConnectionErrorReporter,
   checkMessageHandler,
   checkMessageTopic,
   closeOwnedRedisClient,
@@ -134,14 +135,16 @@ export function validateClient(client: unknown): client is IRedisStreamsClient {
  *   injected client (M131a X88-3): an injected node-redis client's outages must
  *   be as visible as a built ioredis client's. The attach is structural, so a
  *   client without `on` is left alone.
- * @returns The resolved client and the watch on its connection events
+ * @returns The resolved client, and the watch on an injected client's events —
+ *   `undefined` for a built one, whose reporter stays attached for the
+ *   client's lifetime so an error after `disconnect()` is still reported
  * @throws {Error} If no client injected and ioredis cannot be loaded
  */
 async function resolveClient(
   url: string,
   injectedClient: IRedisStreamsClient | undefined,
   reporter: ConnectionErrorReporter | undefined,
-): Promise<{ readonly client: IRedisStreamsClient; readonly watch: ConnectionWatch }> {
+): Promise<{ readonly client: IRedisStreamsClient; readonly watch: ConnectionWatch | undefined }> {
   if (injectedClient !== undefined) {
     if (!validateClient(injectedClient)) {
       throw new Error(
@@ -149,11 +152,15 @@ async function resolveClient(
           '(needs: xadd, xgroup, xreadgroup, xack, quit, connect, xpending, xclaim, xinfo)',
       );
     }
+    // Detached on disconnect: an injected client outlives this broker.
     return { client: injectedClient, watch: watchConnection(injectedClient, reporter) };
   }
   const RedisCtor = await loadIoredis();
   const client = createLazyRedisClient(RedisCtor, url);
-  return { client, watch: watchConnection(client, reporter) };
+  // This broker built and closes the client, so its reporter stays attached
+  // after `disconnect()`, like the queue's, the cache store's and the lock's.
+  attachConnectionErrorReporter(client, reporter);
+  return { client, watch: undefined };
 }
 
 /** What a `connect()` that a `disconnect()` overtook rejects with. */
@@ -218,7 +225,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
   #sharedReadsReported = false;
   #reporter: ConnectionErrorReporter | undefined;
   #client: IRedisStreamsClient | null = null;
-  /** The reporter and reconnect counter on `#client`; detached on disconnect. */
+  /** The reporter on a GIVEN client; detached on disconnect. A built client's reporter stays attached. */
   #watch: ConnectionWatch | undefined;
   #ready = false;
   #disconnecting = false;
@@ -336,7 +343,7 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
     const { client, watch } = resolved;
     if (generation !== this.#generation) {
       if (this.#injectedClient === undefined) forceClose(client);
-      watch.detach();
+      watch?.detach();
       throw disconnectedWhileConnecting();
     }
     this.#client = client;
@@ -357,14 +364,14 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       }
       // Only this attempt's watch: a concurrent attempt may have replaced it
       // with its own, which must stay attached (audit R3-2).
-      watch.detach();
+      watch?.detach();
       if (this.#watch === watch) this.#watch = undefined;
       if (stopped) throw disconnectedWhileConnecting();
       throw error;
     }
     if (generation !== this.#generation) {
       if (this.#injectedClient === undefined) forceClose(client);
-      watch.detach();
+      watch?.detach();
       if (this.#watch === watch) this.#watch = undefined;
       throw disconnectedWhileConnecting();
     }

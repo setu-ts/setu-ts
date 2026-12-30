@@ -1,5 +1,5 @@
 /**
- * Loading the project's dotenv files before a plugin command or `setu client`
+ * Loading the project's dotenv files before a plugin command, `setu client` or `setu types`
  * boots the application.
  *
  * The generated start scripts load the project's dotenv file alongside the app

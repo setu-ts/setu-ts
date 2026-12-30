@@ -193,7 +193,7 @@ export interface IAmqpConnection {
 /**
  * Structural type for NATS connection.
  *
- * Lists the members the broker checks or calls. The JetStream client reads more, so pass a
+ * Lists the methods the broker checks or calls. The JetStream client reads more, so pass a
  * connection opened with `connect` from `@nats-io/transport-node`, not an object of
  * your own with these methods.
  *
@@ -336,7 +336,7 @@ export interface MessagingCommonOptions {
    * short-circuits: the handler never sees the message. A behaviour that
    * throws follows the messaging handler's existing rejection path. The chain
    * wraps SUBSCRIBE handlers only — `respond` (RPC) is deliberately not
-   * chained and not armed in this milestone.
+   * chained.
    *
    * With no behaviours configured, the broker chain is byte-identical to the
    * pre-arm behaviour: no `PipelinedBroker` decorator is applied at all.
@@ -1760,12 +1760,12 @@ export interface InboxOptions {
   /**
    * Park a delivery after this many handler failures (1–1000), acknowledging
    * it so a Kafka partition or a NATS consumer is no longer blocked. Absent
-   * (the default), a failure is rethrown and the broker's own retry budget
-   * applies — RabbitMQ and Redis Streams retry and dead-letter, while NATS
-   * redelivers without limit and Kafka blocks the partition, so set it there.
-   * On RabbitMQ and Redis Streams both budgets apply and the smaller wins:
-   * keep it at or below `consumerRetry.maxAttempts` (or disable
-   * `consumerRetry`), or the broker dead-letters before the inbox parks.
+   * (the default), a failure is rethrown and the broker's `consumerRetry`
+   * retries and dead-letters it (Pub/Sub: with a `deadLetterTopic`); the
+   * in-memory broker reports it and drops the message, also below this limit.
+   * With both, both budgets apply and the smaller wins:
+   * keep it below `consumerRetry.maxAttempts`, because two failures at once
+   * can count as one, or the broker dead-letters before the inbox parks.
    */
   readonly maxAttempts?: number;
   /**

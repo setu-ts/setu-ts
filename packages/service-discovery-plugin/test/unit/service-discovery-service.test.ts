@@ -7,7 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createConnectionErrorReporter, describeError, httpStatusHintOf } from '@setu-ts/common';
-import type { ConnectionErrorReporter } from '@setu-ts/common';
+import type { ConnectionErrorReporter, ServiceInstance } from '@setu-ts/common';
 import { ServiceDiscoveryService } from '../../src/services/service-discovery-service.ts';
 import { RefreshBackoff } from '../../src/services/refresh-backoff.ts';
 import { createProvider } from '../../src/providers/provider-factory.ts';
@@ -772,7 +772,7 @@ it('deduplicates cold failures, reports recovery and evicts the least recently u
   bounded.close();
 });
 
-it('does not overwrite a newer watch delivery with an older in-flight refresh, but records success', async () => {
+it('does not overwrite a newer watch delivery with an older in-flight refresh, and the delivery records success', async () => {
   const runtime = createFakeRuntime();
   const watched = createFakeProvider([a]);
   let finish!: (list: readonly (typeof a)[]) => void;
@@ -1051,4 +1051,445 @@ it('tells the reporter factory whether a failing name is warm', async () => {
   await flush();
   expect(seen.at(-1)).toEqual(['absent', false]);
   service.close();
+});
+
+/**
+ * A Workers-shaped runtime: `resolveProbeTiming` reads its platform as
+ * request-bound, and every promise handed to `waitUntil` is collected.
+ */
+function workersRuntime(): FakeRuntime & { readonly handed: Promise<unknown>[] } {
+  const handed: Promise<unknown>[] = [];
+  const runtime: FakeRuntime & { readonly handed: Promise<unknown>[] } = Object.assign(
+    createFakeRuntime(),
+    {
+      platform: () => 'cloudflare-workers' as const,
+      handed,
+      waitUntil: (promise: Promise<unknown>): void => {
+        handed.push(promise);
+      },
+    },
+  );
+  return runtime;
+}
+
+/** Races `work` against a short timer, so a read that never settles fails fast. */
+function within<T>(work: Promise<T>, ms = 250): Promise<T> {
+  return Promise.race([
+    work,
+    new Promise<never>((_resolve, reject) => {
+      setTimeout(() => reject(new Error('the call never settled')), ms);
+    }),
+  ]);
+}
+
+describe('reads on a runtime whose I/O ends with its request', () => {
+  it('two cold calls make two provider reads, and neither waits for the other', async () => {
+    const runtime = workersRuntime();
+    let calls = 0;
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        calls++;
+        // The first read never answers; the second one does.
+        return calls === 1
+          ? new Promise<readonly ServiceInstance[]>(() => {})
+          : Promise.resolve([a]);
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider }),
+    );
+
+    void service.resolve('billing');
+    await flush();
+    expect(calls).toBe(1);
+
+    // The second call reads for itself instead of waiting behind the first read.
+    const second = await within(service.resolve('billing'));
+    expect(calls).toBe(2);
+    expect(second).toEqual([a]);
+    expect(runtime.handed.length).toBe(2);
+    service.close();
+  });
+
+  it('a warm name is served at once while two overlapping refreshes run in the background', async () => {
+    const runtime = workersRuntime();
+    let calls = 0;
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        calls++;
+        return calls === 1
+          ? Promise.resolve([a])
+          : calls === 2
+            ? new Promise<readonly ServiceInstance[]>(() => {})
+            : Promise.resolve([b]);
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider, cacheTtlMs: 0 }),
+    );
+    expect(await service.resolve('billing')).toEqual([a]);
+
+    // Two warm calls: both answer from the cache at once, each having started
+    // its own refresh; the first refresh never settles and holds nothing.
+    expect(await within(service.resolve('billing'))).toEqual([a]);
+    expect(await within(service.resolve('billing'))).toEqual([a]);
+    expect(calls).toBe(3);
+    // One hand-over per read: the cold one and the two refreshes.
+    expect(runtime.handed.length).toBe(3);
+
+    // The refresh that answered stored its list.
+    await flush();
+    expect(await within(service.resolve('billing'))).toEqual([b]);
+    service.close();
+  });
+
+  it('a read that started before the stored answer returns the stored list and changes nothing', async () => {
+    const runtime = workersRuntime();
+    const reports: string[] = [];
+    let calls = 0;
+    const gates: ((list: readonly ServiceInstance[]) => void)[] = [];
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        calls++;
+        return new Promise<readonly ServiceInstance[]>((resolve) => {
+          gates.push(resolve);
+        });
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider }),
+      undefined,
+      (_name, _warm) => ({
+        report: (error: unknown) => {
+          reports.push(error instanceof Error ? error.message : String(error));
+        },
+        recovered: () => {
+          reports.push('recovered');
+        },
+      }),
+    );
+
+    const older = service.resolve('billing');
+    await flush();
+    const newer = service.resolve('billing');
+    await flush();
+    expect(calls).toBe(2);
+
+    // The NEWER read answers first and its list is stored.
+    gates[1]!([b]);
+    expect(await newer).toEqual([b]);
+
+    // The older read answers afterwards: the stored list stays, the older
+    // caller gets it, and no failure was reported.
+    gates[0]!([a]);
+    expect(await older).toEqual([b]);
+    expect(await within(service.resolve('billing'))).toEqual([b]);
+    expect(reports).toEqual([]);
+    expect(service.degraded).toBe(false);
+    service.close();
+  });
+
+  it('a newer read that answers after an older one stored replaces the list', async () => {
+    const runtime = workersRuntime();
+    const gates: PromiseWithResolvers<readonly ServiceInstance[]>[] = [];
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        const gate = Promise.withResolvers<readonly ServiceInstance[]>();
+        gates.push(gate);
+        return gate.promise;
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider }),
+    );
+
+    const older = service.resolve('billing');
+    await flush();
+    const newer = service.resolve('billing');
+    await flush();
+
+    // The older read answers first; the newer one, which started later,
+    // answers after it and its list is the one kept.
+    gates[0]!.resolve([a]);
+    expect(await older).toEqual([a]);
+    gates[1]!.resolve([b]);
+    expect(await newer).toEqual([b]);
+    expect(await within(service.resolve('billing'))).toEqual([b]);
+    service.close();
+  });
+
+  it('a read that started before a stored answer and fails later reports nothing and keeps the list', async () => {
+    const runtime = workersRuntime();
+    const reports: string[] = [];
+    let calls = 0;
+    const gates: PromiseWithResolvers<readonly ServiceInstance[]>[] = [];
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        calls++;
+        const gate = Promise.withResolvers<readonly ServiceInstance[]>();
+        gates.push(gate);
+        return gate.promise;
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider }),
+      undefined,
+      () => ({
+        report: (error: unknown) => {
+          reports.push(error instanceof Error ? error.message : String(error));
+        },
+        recovered: () => {
+          reports.push('recovered');
+        },
+      }),
+    );
+
+    const older = service.resolve('billing');
+    await flush();
+    const newer = service.resolve('billing');
+    await flush();
+    expect(calls).toBe(2);
+
+    // The newer read answers first and its list is stored; the older read
+    // fails afterwards: the stored list stays, the older caller gets it, and
+    // no failure was reported.
+    gates[1]!.resolve([b]);
+    expect(await newer).toEqual([b]);
+    gates[0]!.reject(new Error('provider down'));
+    expect(await older).toEqual([b]);
+    expect(await within(service.resolve('billing'))).toEqual([b]);
+    expect(reports).toEqual([]);
+    expect(service.degraded).toBe(false);
+    service.close();
+  });
+
+  it('a newer read that fails after an older one stored marks the failure and serves the list', async () => {
+    const runtime = workersRuntime();
+    const reports: string[] = [];
+    const gates: PromiseWithResolvers<readonly ServiceInstance[]>[] = [];
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        const gate = Promise.withResolvers<readonly ServiceInstance[]>();
+        gates.push(gate);
+        return gate.promise;
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider }),
+      undefined,
+      () => ({
+        report: (error: unknown) => {
+          reports.push(error instanceof Error ? error.message : String(error));
+        },
+        recovered: () => {
+          reports.push('recovered');
+        },
+      }),
+    );
+
+    const older = service.resolve('billing');
+    await flush();
+    const newer = service.resolve('billing');
+    await flush();
+
+    // The older read answers first; the newer one fails afterwards and owns
+    // the failure state, while its caller is served the list in hand.
+    gates[0]!.resolve([a]);
+    expect(await older).toEqual([a]);
+    gates[1]!.reject(new Error('provider down'));
+    expect(await newer).toEqual([a]);
+    expect(reports).toEqual(['provider down']);
+    expect(service.degraded).toBe(true);
+    service.close();
+  });
+
+  it('a failed refresh of a held list schedules the next one, without another call', async () => {
+    const runtime = workersRuntime();
+    const answers: (() => Promise<readonly ServiceInstance[]>)[] = [
+      () => Promise.resolve([a]),
+      () => Promise.resolve([]),
+      () => Promise.reject(new Error('down')),
+      () => Promise.resolve([b]),
+    ];
+    let calls = 0;
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => answers[calls++]!(),
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({
+        provider: 'custom',
+        discovery: provider,
+        cacheTtlMs: 0,
+        emptyAnswerGraceMs: 1_000,
+        resolveTimeoutMs: 0,
+      }),
+    );
+    const seen: string[][] = [];
+    await service.watch('billing', (list) => seen.push(list.map((item) => item.id)));
+    await service.resolve('billing');
+    // The empty answer holds the list and sets the timer for the end of the grace time.
+    await service.resolve('billing');
+    await flush();
+    expect(calls).toBe(2);
+
+    runtime.advance(1_000);
+    runtime.runTimeouts();
+    await flush();
+    expect(calls).toBe(3);
+    expect(service.degraded).toBe(true);
+
+    // No call to resolve() from here on: the watcher still learns the new list.
+    runtime.advance(60_000);
+    runtime.runTimeouts();
+    await flush();
+    expect(calls).toBe(4);
+    expect(seen.at(-1)).toEqual(['b']);
+    service.close();
+  });
+
+  it('a read overtaken by a watch delivery leaves a newer failure and its spacing in place', async () => {
+    const runtime = workersRuntime();
+    const reports: string[] = [];
+    const watched = createFakeProvider();
+    const gates: PromiseWithResolvers<readonly ServiceInstance[]>[] = [];
+    const provider = {
+      ...watched,
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        const gate = Promise.withResolvers<readonly ServiceInstance[]>();
+        gates.push(gate);
+        return gate.promise;
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({
+        provider: 'custom',
+        discovery: provider,
+        cacheTtlMs: 0,
+        resolveTimeoutMs: 0,
+      }),
+      undefined,
+      () => ({
+        report: () => {
+          reports.push('failed');
+        },
+        recovered: () => {
+          reports.push('recovered');
+        },
+      }),
+    );
+    await service.watch('billing', () => {});
+    const older = service.resolve('billing');
+    await flush();
+    watched.emit('billing', [b]);
+    // A newer read starts after the delivery and fails.
+    await service.resolve('billing');
+    await flush();
+    gates[1]!.reject(new Error('down'));
+    await flush();
+    expect(reports).toEqual(['failed']);
+
+    gates[0]!.resolve([a]);
+    expect(await older).toEqual([b]);
+    expect(reports).toEqual(['failed']);
+    expect(service.degraded).toBe(true);
+    // The retry spacing still holds: this call starts no read.
+    expect(await service.resolve('billing')).toEqual([b]);
+    await flush();
+    expect(gates.length).toBe(2);
+    service.close();
+  });
+
+  it('two cold calls on a process runtime still share one read', async () => {
+    const runtime = createFakeRuntime();
+    let calls = 0;
+    let finish!: (list: readonly ServiceInstance[]) => void;
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        calls++;
+        return new Promise<readonly ServiceInstance[]>((resolve) => {
+          finish = resolve;
+        });
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider }),
+    );
+    const first = service.resolve('billing');
+    await flush();
+    const second = service.resolve('billing');
+    await flush();
+    expect(calls).toBe(1);
+    finish([a]);
+    expect(await first).toEqual([a]);
+    expect(await second).toEqual([a]);
+    service.close();
+  });
+});
+
+describe('refreshes that overlap and fail together', () => {
+  it('space the next refresh as one failure', async () => {
+    const runtime = workersRuntime();
+    let calls = 0;
+    let down = false;
+    const provider = {
+      ...createFakeProvider(),
+      resolve: (): Promise<readonly ServiceInstance[]> => {
+        calls++;
+        return down ? Promise.reject(new Error('down')) : Promise.resolve([a]);
+      },
+    };
+    const service = new ServiceDiscoveryService(
+      provider,
+      runtime,
+      resolveOptions({ provider: 'custom', discovery: provider, cacheTtlMs: 0 }),
+    );
+    await service.resolve('billing');
+    const failTogether = async (count: number): Promise<void> => {
+      await Promise.all(Array.from({ length: count }, () => service.resolve('billing')));
+      await flush();
+    };
+    /** Whether a call `ms` later starts a refresh. */
+    const refreshesAfter = async (ms: number): Promise<boolean> => {
+      runtime.advance(ms);
+      const before = calls;
+      await failTogether(1);
+      return calls > before;
+    };
+
+    down = true;
+    await failTogether(6);
+    expect(calls).toBe(7);
+    expect(await refreshesAfter(999)).toBe(false);
+    // One second after six failures at once: the next one starts, fails and counts as the second.
+    expect(await refreshesAfter(1)).toBe(true);
+    expect(await refreshesAfter(1_999)).toBe(false);
+    expect(await refreshesAfter(1)).toBe(true);
+    service.close();
+  });
 });

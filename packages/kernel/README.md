@@ -189,7 +189,8 @@ package fits the plugin architecture.
 
 ## Named routes, API versioning and JSON responses
 
-Give a route a unique `name` and call `app.router.urlFor(name, params, query)` to build a link.
+`ctx.params` is typed from the path you register. Give a route a unique `name` and call
+`app.router.urlFor(name, params, query)` to build a link; run `setu types` to have names checked.
 Plugins can also resolve the registered method through `CAPABILITIES.ROUTE_URLS` after startup.
 
 The default URI strategy mounts a versioned route beneath its declared version. A route group's

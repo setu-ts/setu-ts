@@ -163,7 +163,7 @@ describe('full-stack app files', () => {
     expect(page).toContain("products.parse({ name: form.get('name'), price: form.get('price') })");
     expect(page).toContain("pageAction('create', () => products.create(input))");
     expect(page).toContain("redirect('/products', 303)");
-    expect(page).toContain("<Form method='post'");
+    expect(page).toContain("<Form ref={formRef} method='post'");
     expect(page).toContain("<input type='hidden' name='_csrf' value={csrfToken} />");
     expect(page).toContain('csrfToken: getCsrfToken(context)');
     expect(page).not.toContain("/api/products'");

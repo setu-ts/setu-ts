@@ -15,15 +15,16 @@ same status can require different client actions:
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------- |
 | Write conflict: SQLSTATE `40001`/`40P01`, Prisma `P2034`, mysql2 `ER_LOCK_DEADLOCK`, adapter kind `TransactionWriteConflict`, MongoDB `TransientTransactionError`, DynamoDB `TransactionConflictException`, Bigtable gRPC `10` (`ABORTED`), Cosmos `449`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `SerializationConflictError`, reason `write-conflict` | 409           |
 | Lock wait timeout: `55P03`, `ER_LOCK_WAIT_TIMEOUT`, mariadb `1205` only inside Prisma's `kind: 'mysql'` adapter cause                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `SerializationConflictError`, reason `lock-timeout`   | 409           |
-| Unavailable: SQLSTATE class `08` except `08007`, `57P01`/`57P03`, Prisma `P1001`/`P2028`, adapter kind `DatabaseNotReachable`, mysql2 `ER_SERVER_SHUTDOWN`, libsql `SQLITE_BUSY`, MongoDB server-selection (unless its cause is a connection reset)/wait-queue/pool-cleared names and a network error of the handshake, Bigtable gRPC `14`, Cosmos `429`/`503`, `NetworkingError`, and a socket error of a failed connect                                                                                                                                                                                                                                                                                                         | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
+| Unavailable: SQLSTATE `08001`/`08003`/`08004` (no connection existed), `57P01`/`57P03`, Prisma `P1001`/`P2028`, adapter kind `DatabaseNotReachable`, mysql2 `ER_SERVER_SHUTDOWN`, libsql `SQLITE_BUSY`, MongoDB server-selection (unless its cause is a connection reset)/wait-queue/pool-cleared names and a network error of the handshake, Bigtable gRPC `14` whose detail text says nothing was sent, Cosmos `429`/`503`, `NetworkingError`, and a socket error of a failed connect                                                                                                                                                                                                                                           | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | Connection limit: SQLSTATE `53300`, Prisma `P2037`, adapter kind `TooManyConnections`, mysql2 `ER_CON_COUNT_ERROR`/`ER_TOO_MANY_USER_CONNECTIONS`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | pg-pool acquire timeout: exact message `timeout exceeded when trying to connect`, with no string code in the chain                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
 | mysql2 pool refusal: `POOL_ENQUEUELIMIT` (queue full) or `POOL_CONNLIMIT` (`waitForConnections: false`, every connection busy), from mysql2 3.26.7, the first release with these codes; nothing was sent                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
 | Per-tenant pool wait: `acquireTimeoutMs` elapsed at the `maxOpen` bound, no slot freed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| On Cloudflare Workers: a slot was free, but `acquireTimeoutMs` elapsed while another request was opening the tenant's database; an earlier wait for a slot counts too                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
 | New pg connection handshake timeout: `Connection terminated due to connection timeout`, with no string code in the chain                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
-| Bound elapsed: `Query read timeout`, `TimeoutError`, Cosmos `code: 'TimeoutError'`, Bigtable gRPC `4` (`DEADLINE_EXCEEDED`), Prisma `P1008`, adapter kind `SocketTimeout`, MongoDB `MongoNetworkTimeoutError`/`MongoOperationTimeoutError`; a statement the database cancelled: PostgreSQL `57014` (`statement_timeout`), MySQL `ER_QUERY_TIMEOUT` (`max_execution_time`; `3024` only inside Prisma's adapter cause)                                                                                                                                                                                                                                                                                                              | `DatabaseTimeoutError`, reason `bound`                | 504           |
+| Bound elapsed: `Query read timeout`, `TimeoutError`, Cosmos `code: 'TimeoutError'`, Bigtable gRPC `4` (`DEADLINE_EXCEEDED`), Prisma `P1008`, adapter kind `SocketTimeout`, mysql2 `PROTOCOL_SEQUENCE_TIMEOUT` (its per-query `timeout`), MongoDB `MongoNetworkTimeoutError`/`MongoOperationTimeoutError`; a statement the database cancelled: PostgreSQL `57014` (`statement_timeout`), MySQL `ER_QUERY_TIMEOUT` (`max_execution_time`; `3024` only inside Prisma's adapter cause)                                                                                                                                                                                                                                                | `DatabaseTimeoutError`, reason `bound`                | 504           |
 | Connection lost mid-call: Prisma `P1017`, adapter kind `ConnectionClosed`, mysql2 `PROTOCOL_CONNECTION_LOST`, the pg terminated-connection anchor, namespaced mariadb `45009`, `MongoNetworkError`, or a socket error that is not a failed connect: `ECONNRESET`/`EPIPE`/`ETIMEDOUT`, and `EHOSTUNREACH`/`ENETUNREACH` with `syscall` `read` or `write`                                                                                                                                                                                                                                                                                                                                                                           | `DatabaseTimeoutError`, reason `connection-lost`      | 504           |
-| Unconfirmed (since 0.15.0): MongoDB `MongoWriteConcernError`, whatever code it carries, unless the server also refused the write (that answers as the refusal), or `11601` (`Interrupted`); PostgreSQL `08007` (transaction resolution unknown)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `DatabaseTimeoutError`, reason `unconfirmed`          | 504           |
+| Unconfirmed (since 0.15.0): MongoDB `MongoWriteConcernError`, whatever code it carries, unless the server also refused the write (that answers as the refusal), or `11601` (`Interrupted`); PostgreSQL `08007` (transaction resolution unknown) and every other five-character class `08` code except `08001`/`08003`/`08004`; Bigtable gRPC `14` unless its detail text says nothing was sent                                                                                                                                                                                                                                                                                                                                    | `DatabaseTimeoutError`, reason `unconfirmed`          | 504           |
 | Duplicate key: `23505`, `P2002`, adapter kind `UniqueConstraintViolation`, `ER_DUP_ENTRY`, MongoDB `11000`, Cosmos `409`, SQLite `UNIQUE constraint failed:` or `D1_ERROR: UNIQUE constraint failed:`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `DuplicateKeyError`                                   | 409           |
 | Foreign key / restrict: `23503`/`23001`, `P2003`, kinds `ForeignKeyConstraintViolation`/`RestrictViolation`, `ER_NO_REFERENCED_ROW_2`/`ER_ROW_IS_REFERENCED_2`, SQLite `FOREIGN KEY constraint failed` or `D1_ERROR: FOREIGN KEY constraint failed`                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `ForeignKeyViolationError`                            | 409           |
 | NOT NULL: `23502`, `P2011`, kind `NullConstraintViolation`, `ER_BAD_NULL_ERROR`/`ER_NO_DEFAULT_FOR_FIELD`, SQLite `NOT NULL constraint failed:` or `D1_ERROR: NOT NULL constraint failed:`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `NotNullViolationError`                               | 400           |
@@ -51,7 +52,7 @@ Under `rfc9457`, classified errors carry a problem `type` from `DATABASE_PROBLEM
 distinguishes `write-conflict` from `lock-timeout`, and `DatabaseTimeoutError.reason` distinguishes
 `bound`, `connection-lost` and `unconfirmed`. A pg-pool acquire timeout is
 `DatabaseUnavailableError` with `reason: 'pool-saturated'` and type `database-pool-saturated` — so
-are the tenant pool's bounded acquire wait and mysql2's `POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT` pool
+are the tenant pool's bounded wait for a slot and mysql2's `POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT` pool
 refusals; other unavailable failures use `reason: 'unreachable'` and type `database-unavailable`.
 The logged message follows the reason: a full pool had no free connection and sent nothing; for
 `unreachable` the database was unavailable or could not be reached. A full pool the driver does not
@@ -85,10 +86,11 @@ violations, NOT NULL violations and CHECK violations: each is a server refusal. 
 `UnknownTransactionCommitResult` label passes through, as do unavailable and timeout failures,
 because their outcome can be unknown. Since 0.15.0 there are two exceptions: a MongoDB commit that
 failed its write concern (`MongoWriteConcernError`) or was interrupted (`11601`), with or without
-the label, and a PostgreSQL commit that answered `08007` (transaction resolution unknown) are
-`DatabaseTimeoutError` (`504`) with reason `unconfirmed`. The transaction may be committed. A
-statement the database cancelled at the commit itself (`57014`, `3024`) stays unclassified for the
-same reason.
+the label, and a commit that answered an outcome-unknown signal — a PostgreSQL class `08` code
+except `08001`/`08003`/`08004`, or a Bigtable acknowledgement lost over gRPC `14` without a
+nothing-sent detail — are `DatabaseTimeoutError` (`504`) with reason `unconfirmed`. The transaction
+may be committed. A statement the database cancelled at the commit itself (`57014`, `3024`) stays
+unclassified for the same reason.
 
 <!-- version:history -->
 
@@ -101,12 +103,11 @@ also `409`; InnoDB rolls the victim's whole transaction back, so a retry is safe
 
 <!-- version:history -->
 
-**Connection loss during an outage (M128).** The connection-loss signals measured during the
-`0.11.0` outage runs are classified by one rule: if the server said the statement did not run, or
-the driver refused before sending it, the answer is `DatabaseUnavailableError` (`503`); if the
-connection dropped under a statement in flight, with no answer, it is `DatabaseTimeoutError`
-(`504`), because a write's outcome is then unknown. Retry a write after a `504` only when it is
-idempotent.
+**Connection loss during an outage.** The connection-loss signals measured during the `0.11.0`
+outage runs are classified by one rule: if the server said the statement did not run, or the driver
+refused before sending it, the answer is `DatabaseUnavailableError` (`503`); if the connection
+dropped under a statement in flight, with no answer, it is `DatabaseTimeoutError` (`504`), because a
+write's outcome is then unknown. Retry a write after a `504` only when it is idempotent.
 
 <!-- version:history -->
 
@@ -128,11 +129,11 @@ the AWS SDK), a `503` can also follow a first attempt that was sent: repeat a wr
 when it is idempotent. When the driver marked its error as not worth repeating with `withRetryHint`,
 the `503` or `504` error carries the same mark.
 
-**A Drizzle transaction survives a lost connection (M128).** A pg client checked out for a
-transaction has no `'error'` listener of its own, so a backend killed mid-transaction used to exit
-the process. The plugin attaches one to every checked-out client of the pool behind your
-`drizzleInstance` (through pg-pool's `'acquire'`/`'release'` events) and logs the event at `warn`;
-the transaction's next statement answers `503`.
+**A Drizzle transaction survives a lost connection.** A pg client checked out for a transaction has
+no `'error'` listener of its own, so a backend killed mid-transaction used to exit the process. The
+plugin attaches one to every checked-out client of the pool behind your `drizzleInstance` (through
+pg-pool's `'acquire'`/`'release'` events) and logs the event at `warn`; the transaction's next
+statement answers `503`.
 
 <!-- version:history -->
 
@@ -153,8 +154,8 @@ length/type refusals require a repository entity and remain unclassified through
 native transaction work.
 
 Classified errors carry the scrubbed driver diagnostic as `cause` — the SQLSTATE and the failing
-statement stay reachable for the log (M90j) — and none serves driver text: the body's `detail` is a
-fixed sentence. MySQL's wrong-type (1366), truncated-value (1292, whose quoted text can be a stored
+statement stay reachable for the log — and none serves driver text: the body's `detail` is a fixed
+sentence. MySQL's wrong-type (1366), truncated-value (1292, whose quoted text can be a stored
 value), wrong-value (1525, and 1411 for a function), no-partition (1526), out-of-range expression
 (1690), character-set conversion (3854) and duplicate-entry (1062) causes are rebuilt from their
 code, without mysql2's `sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. A
@@ -173,7 +174,10 @@ raw `cause` yourself. On Prisma, a `P2010` (raw statement) or `P2039` (model que
 message embeds the driver's, is rebuilt when the driver error is one of the listed codes or a
 PostgreSQL data exception (SQLSTATE class 22). Prisma's own duplicate error, `P2002`, is not
 rebuilt: on MySQL its `meta.driverAdapterError` keeps the server's `Duplicate entry '<value>' …`
-text, which the framework's logger does not write either.
+text, which the framework's logger does not write either. Outside `db.transaction`, an error from
+`getDrizzleDatabase(...)` or a raw driver call is logged as the driver wrote it. The clean-up
+follows nested causes five levels deep and is not a general log filter. It does not cover the
+request paths that the [request logger](../packages/logger-plugin/README.md#request-logging) writes.
 
 A database reports a refused input and bad stored data with the same codes. On a repository call, a
 refused-value code that comes from a stored row or from a trigger therefore also answers `400`
@@ -334,7 +338,7 @@ Under the `default` format the same refusal reads
 `501` because the condition is permanent and the backend genuinely does not implement what the query
 asked for. This is the shape you meet when **switching backends**, which is what the portable
 contract is for: an application that works on MongoDB will answer `501` on an ordered endpoint under
-DynamoDB rather than the `500 Internal Server Error` it used to (M89b).
+DynamoDB rather than the `500 Internal Server Error` it used to.
 
 A cursor the backend cannot use is not one of these. A `?cursor=` token that is malformed, that was
 made under a different sort (a sort-fingerprint mismatch), whose decoded key-value list is the wrong
@@ -473,8 +477,10 @@ call at 5 s across at most two SDK attempts.
 
 ## Health reporting
 
+<!-- version:history -->
+
 The `database` indicator gates on the service's lifecycle first (a closed database reads `down`
-immediately), then reports reachability from the adapter's own probe. **Since M95b** the payload
+immediately), then reports reachability from the adapter's own probe. **Since 0.7.0** the payload
 carries `reachable` whenever the adapter can probe:
 
 | `reachable`                                                        | Status     | `/ready` |
@@ -485,7 +491,9 @@ carries `reachable` whenever the adapter can probe:
 | `'unknown'` while the pool is saturated and queries are completing | `up`       | 200      |
 | omitted                                                            | `up`       | 200      |
 
-**Since M101a** a saturated pool is not an outage. When queries run that the plugin cannot count, a
+<!-- version:history -->
+
+**Since 0.9.0** a saturated pool is not an outage. When queries run that the plugin cannot count, a
 readable capacity snapshot keeps the saturated row `up` as well; see below.
 
 <!-- version:history -->
@@ -552,10 +560,9 @@ queueing in a mysql2 pool, plus recent progress.
 
 A probe that **exists and did not answer** inside the 2-second bound is evidence of trouble and
 reports `degraded` — never `up`, which is the claim that let a stopped database keep taking traffic
-(X51-1: the indicator used to read the lifecycle `isReady()`, which only says `connect()` once
-succeeded). An adapter that ships **no probe** is the opposite case: a probe that was never written
-is evidence of nothing, so the payload omits `reachable` and the status is today's: a probe that was
-never written says nothing about the backend.
+(the indicator used to read the lifecycle `isReady()`, which only says `connect()` once succeeded).
+An adapter that ships **no probe** is the opposite case: a probe that was never written is evidence
+of nothing, so the payload omits `reachable` and the status stays `up`.
 
 <!-- version:history -->
 
@@ -604,12 +611,13 @@ ledger probe caches reads for 5 seconds and bounds each read at 2 seconds:
 | All expected names present                    | Existing `up` or `degraded` status      | `{ state: 'current', applied: count }` |
 | Read rejected, timed out, or over 10,000 rows | `down`                                  | `{ state: 'unreadable' }`              |
 
+<!-- version:history -->
+
 Additional names from a newer build add `unknown: count` to current data and preserve status, so old
-replicas stay ready during rolling deploys. Names never appear in health data. **Since M119b
-(V10-31)** the ledger is read only when the connection result is not `down` and its `data.reachable`
-is not `false` or `'unknown'`; otherwise the result is returned unchanged with
-`data.migrations.state: 'unknown'` added — an adapter with no reachability check (`reachable`
-omitted) is still checked.
+replicas stay ready during rolling deploys. Names never appear in health data. **Since 0.11.0** the
+ledger is read only when the connection result is not `down` and its `data.reachable` is not `false`
+or `'unknown'`; otherwise the result is returned unchanged with `data.migrations.state: 'unknown'`
+added — an adapter with no reachability check (`reachable` omitted) is still checked.
 
 A paused database therefore reads `degraded` within one ~2 s bound instead of `down` after two
 stacked bounds. Expected names must be unique non-empty strings, at most 10,000; `ledgerEntity`,
@@ -688,7 +696,7 @@ named connection, call `runMigrations('up', { database, ledger: createMigrationL
 from your own module. Workers emit no entry block: call the function from code holding platform
 bindings or use `wrangler d1 migrations`.
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 The database driver's existing unavailable-errno classification uses the shared
 `isConnectionFaultCode(code)` predicate from `@setu-ts/common`. The eight-code set is

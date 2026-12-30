@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import type { IOpenApiService, IServiceRegistry } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
@@ -162,6 +164,17 @@ describe('setu client', () => {
     });
     expect(h.prettier.format).toHaveBeenCalledWith(TEXT, { semi: false, parser: 'typescript' });
     expect(h.fs.read(OUTPUT)).toBe(TEXT);
+  });
+
+  it('refuses a file the application wrote at the output path while it ran', async () => {
+    const h = harness();
+    h.generate.mockImplementation(() => {
+      void h.fs.writeFile(OUTPUT, new TextEncoder().encode('from a startup hook'));
+      return SOURCE;
+    });
+    expect(await h.run()).toBe(1);
+    expect(h.err.join('\n')).toContain('was not written by `setu client`');
+    expect(h.fs.read(OUTPUT)).toBe('from a startup hook');
   });
 
   it('forwards names, directory, config and relative output', async () => {
@@ -353,9 +366,9 @@ describe('setu client', () => {
     const h = harness();
     const stat = h.fs.stat.bind(h.fs);
     let calls = 0;
-    // The ownership check's read passes; the dry-run plan's own read then fails.
+    // Both ownership reads pass; the dry-run plan's own read then fails.
     h.fs.stat = (path: string) =>
-      path === OUTPUT && ++calls >= 2
+      path === OUTPUT && ++calls >= 3
         ? Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }))
         : stat(path);
     expect(await h.run(['--dry-run'])).toBe(1);
@@ -623,6 +636,71 @@ describe('project client generation', () => {
         }),
       ),
     ).rejects.toMatchObject({ message: 'the document declares no paths' });
+  });
+  it('compiles when a property name holds a character TypeScript refuses in a name', async () => {
+    const h = harness();
+    const file = await generateClientFile(
+      {
+        openapi: '3.1.0',
+        paths: {
+          '/items': {
+            get: {
+              operationId: 'listItems',
+              responses: {
+                '200': {
+                  description: 'OK',
+                  content: {
+                    'application/json': {
+                      schema: {
+                        type: 'object',
+                        properties: { 'k\u2E2Fz': { type: 'string' }, über: { type: 'string' } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      {},
+      'node',
+      '/app',
+      OUTPUT,
+      h.error,
+      async (name) =>
+        name === '@setu-ts/sdk'
+          ? { generateOpenApiClient, OpenApiCodegenError }
+          : {
+              ...(await import('prettier')),
+              resolveConfigFile: () => Promise.resolve(null),
+              resolveConfig: () => Promise.resolve(null),
+            },
+    );
+    expect(file.contents).toContain("'k\\u2e2fz'?: string;");
+    expect(file.contents).toContain('über?: string;');
+    const path = resolve(import.meta.dirname, 'generated-client.ts');
+    const config = ts.getParsedCommandLineOfConfigFile(
+      resolve(import.meta.dirname, '../../../../tsconfig.check.json'),
+      { types: ['node'] },
+      { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => {} },
+    )!;
+    const host = ts.createCompilerHost(config.options);
+    const { fileExists, getSourceFile } = host;
+    host.fileExists = (name) => name === path || fileExists(name);
+    host.getSourceFile = (name, options, ...rest) =>
+      name === path
+        ? ts.createSourceFile(name, file.contents, options)
+        : getSourceFile(name, options, ...rest);
+    const program = ts.createProgram([path], config.options, host);
+    const source = program.getSourceFile(path);
+    const problems = [
+      ...program.getSyntacticDiagnostics(source),
+      ...program.getSemanticDiagnostics(source),
+    ];
+    expect(problems.map((one) => ts.flattenDiagnosticMessageText(one.messageText, ' '))).toEqual(
+      [],
+    );
   });
   it('falls back to the CLI Prettier only when the project has none', async () => {
     const h = harness({}, (name) =>

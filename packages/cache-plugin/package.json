@@ -52,6 +52,7 @@
     }
   },
   "devDependencies": {
+    "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/health-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/logger-plugin": "workspace:^",

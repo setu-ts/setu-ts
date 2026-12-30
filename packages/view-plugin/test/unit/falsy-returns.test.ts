@@ -9,7 +9,7 @@
  * whole page being the word "false" — while the identical component nested
  * inside a parent rendered as nothing.
  *
- * Measured against `@hono/hono@4.13.0`: as a CHILD, `false` / `true` / `null`
+ * Measured against `hono@5.0.6`: as a CHILD, `false` / `true` / `null`
  * / `undefined` / `''` all render as nothing, while `0` and `NaN` render
  * their text. This file pins the top level to the same set, with `undefined`
  * the one deliberate exception — it is almost always a missing `return`, so

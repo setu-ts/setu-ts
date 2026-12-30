@@ -9,11 +9,9 @@
  * toolchains (Deno's import resolution and pnpm's install) agreeing on one
  * range table rather than two that can disagree.
  *
- * Ranges are the ones the `npm:` specifiers carried before M111a rewrote them
- * to bare specifiers, so the rewrite moved syntax, not versions. `hono` carries
- * the range `@hono/hono` declared on JSR (`^4.12.30`): M111a moves Deno onto the
- * same npm artifact production loads without narrowing the range consumers
- * were promised, and without moving the version the lockfile already holds.
+ * M111a took the initial ranges from the old `npm:` specifiers. Both the
+ * generated Node dependencies and Deno aliases now use the npm `hono` range
+ * `^5.0.6`.
  *
  * `OVERRIDES` is the committed classification exceptions, each with the reason
  * the plan gave (§3.1). The generator refuses an override without a reason
@@ -43,7 +41,7 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   mysql2: '^3.25.0',
   pg: '^8.0.0',
   '@qdrant/js-client-rest': '1.20.0',
-  hono: '^4.12.30',
+  hono: '^5.0.6',
   '@hono/node-server': '^2.1.13',
   '@opentelemetry/api': '~1.10.0',
   '@opentelemetry/context-async-hooks': '^3.1.2',

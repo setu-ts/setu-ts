@@ -187,15 +187,15 @@ URLs.
 
 <!-- version:history -->
 
-**`Origin: null` is accepted only with `Sec-Fetch-Site: same-origin`** (M119c, V10-1). Under this
-plugin's default `Referrer-Policy: no-referrer`, a browser sends `Origin: null` on a same-origin
-HTML form POST, so before 0.11.0 every such form answered 403 unless `referrerPolicy` was changed.
-The browser also sends `Sec-Fetch-Site: same-origin`, which page script cannot set, so that pair is
-accepted — the Fetch Metadata rule Go's `CrossOriginProtection` and Hono's `secFetchSite` use. A
-`null` origin with any other `Sec-Fetch-Site` value, or without the header (older browsers), is
-still refused: a sandboxed frame, a `data:` or `file:` page and a cross-site redirect all report
-`cross-site`. `trustedOrigins: ['null']` is never implied. To refuse every `null` origin as before
-0.11.0, set `csrf: { acceptNullOriginSameOrigin: false }` (and send a real origin with
+**`Origin: null` is accepted only with `Sec-Fetch-Site: same-origin`**. Under this plugin's default
+`Referrer-Policy: no-referrer`, a browser sends `Origin: null` on a same-origin HTML form POST, so
+before 0.11.0 every such form answered 403 unless `referrerPolicy` was changed. The browser also
+sends `Sec-Fetch-Site: same-origin`, which page script cannot set, so that pair is accepted — the
+Fetch Metadata rule Go's `CrossOriginProtection` and Hono's `secFetchSite` use. A `null` origin with
+any other `Sec-Fetch-Site` value, or without the header (older browsers), is still refused: a
+sandboxed frame, a `data:` or `file:` page and a cross-site redirect all report `cross-site`.
+`trustedOrigins: ['null']` is never implied. To refuse every `null` origin as before 0.11.0, set
+`csrf: { acceptNullOriginSameOrigin: false }` (and send a real origin with
 `headers: { referrerPolicy: 'same-origin' }`).
 
 <!-- version:history -->
@@ -262,6 +262,9 @@ to one shared bucket. A `trustedProxies` entry whose CIDR width is not plain dig
 same way: `Number('')` is `0`, so `'10.0.0.1/'` would otherwise compile to a `/0` matcher that
 trusts every IPv4 address. Omit the slash to compare an entry literally, which is already how a bare
 address is handled.
+
+Use IP addresses or CIDR blocks in `trustedProxies`. The first request logs invalid addresses and
+CIDR ranges once per middleware when an application logger is configured.
 
 Node, Deno and Bun populate `IRequest.ip` with the **socket peer**, which behind a proxy is the
 proxy. Without `trustProxy`, that peer is published as `CLIENT_IP_STATE_KEY`. With `trustedProxies`,

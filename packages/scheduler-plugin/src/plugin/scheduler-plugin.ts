@@ -537,6 +537,9 @@ async function scheduleDefinition(
   definition: SchedulerJobDefinition,
 ): Promise<void> {
   checks.required.object('job', definition);
+  if (Object.hasOwn(definition, 'timezone')) {
+    throw new SchedulerOptionRenamedError('timezone', 'timeZone', '0.14.0');
+  }
   const options: ScheduleOptions = {
     ...(definition.data !== undefined ? { data: definition.data } : {}),
     ...(definition.timeoutMs !== undefined ? { timeoutMs: definition.timeoutMs } : {}),

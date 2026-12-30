@@ -38,7 +38,7 @@ Enterprise architecture without the weight. Runtime freedom without the chaos.
 > be pinned by hand.
 >
 > The label changed; the stability promise did not. This is pre-1.0 software — under semver `0.x`
-> the public API is not stable, and a minor bump carries breaking changes. See
+> the public API is not frozen, and a minor can still include an unavoidable breaking change. See
 > [Versioning](#versioning) for what each bump commits us to, and [CHANGELOG.md](CHANGELOG.md) for
 > known limitations.
 
@@ -120,15 +120,15 @@ Every ✅ row is a package in this repository with 90%+ test coverage on branch,
 
 ### Core
 
-| Feature             | Status | Package              | Description                                            |
-| ------------------- | ------ | -------------------- | ------------------------------------------------------ |
-| Plugin system       | ✅     | `kernel`             | Capability-token-based plugin architecture             |
-| Middleware pipeline | ✅     | `kernel`             | Ordered middleware with priority bands                 |
-| Routing             | ✅     | `kernel`             | Hono `LinearRouter` under the framework's own pipeline |
-| Runtime abstraction | ✅     | `runtime`            | Node.js, Deno, Bun, Cloudflare Workers with detection  |
-| Streaming responses | ✅     | `kernel` + `runtime` | `IResponse.stream()` with request `AbortSignal`        |
-| Exceptions          | ✅     | `exceptions`         | Error hierarchy, RFC 9457 Problem Details, handler     |
-| Testing             | ✅     | `testing`            | Test app factory, mock plugins, request injection      |
+| Feature             | Status | Package              | Description                                           |
+| ------------------- | ------ | -------------------- | ----------------------------------------------------- |
+| Plugin system       | ✅     | `kernel`             | Capability-token-based plugin architecture            |
+| Middleware pipeline | ✅     | `kernel`             | Ordered middleware with priority bands                |
+| Routing             | ✅     | `kernel`             | Hono `TrieRouter` under the framework's own pipeline  |
+| Runtime abstraction | ✅     | `runtime`            | Node.js, Deno, Bun, Cloudflare Workers with detection |
+| Streaming responses | ✅     | `kernel` + `runtime` | `IResponse.stream()` with request `AbortSignal`       |
+| Exceptions          | ✅     | `exceptions`         | Error hierarchy, RFC 9457 Problem Details, handler    |
+| Testing             | ✅     | `testing`            | Test app factory, mock plugins, request injection     |
 
 ### Request path
 
@@ -272,9 +272,9 @@ options or imported lazily, so an application pays only for the capabilities it 
 
 ## Versioning
 
-Setu-TS is pre-1.0: a **minor** (`0.5` → `0.6`) carries breaking changes, and a **patch** carries
-fixes and additions only. The full policy — including how breaking changes are batched and the 1.0
-freeze — is [docs/versioning.md](docs/versioning.md).
+Setu-TS is pre-1.0. After `0.15.0`, a **minor** (`0.15` → `0.16`) carries a breaking change only
+when a fix or a community request needs one, and a **patch** carries fixes and additions only. The
+full policy, including the 1.0 freeze, is [docs/versioning.md](docs/versioning.md).
 
 ## Quick Example
 
@@ -389,14 +389,14 @@ setu-ts/
 │   ├── runtime/           # Runtime services and HTTP adapters (Node, Deno, Bun, Workers)
 │   ├── exceptions/        # Exception factories and error-handler middleware
 │   ├── testing/           # Test utilities
-│   ├── *-plugin/          # 41 capability plugins
+│   ├── *-plugin/          # Capability plugins
 │   ├── cli/               # CLI tool — `setu`, project scaffolding and code generation
 │   ├── sdk/               # Client SDK — HTTP client, interceptors, resilience, OpenAPI codegen
-│   └── starters/          # Plugin bundles — REST, microservice, full-stack starters (M36)
+│   └── starters/          # Plugin bundles — REST, microservice, full-stack starters
 ├── scripts/               # Coverage, plan linting, npm release tooling
 ├── docs/                  # Operator guides (releasing, telemetry fan-out, …)
 ├── docker/                # Docker and OpenTelemetry Collector configurations
-├── k8s/                   # Helm chart and the manifests it renders (M39)
+├── k8s/                   # Helm chart and the manifests it renders
 ├── plans/                 # One plan per milestone, archived on completion
 ├── apps/                  # Runnable example applications, one concept each (docs/examples.md)
 ├── ARCHITECTURE.md        # Technical architecture guide

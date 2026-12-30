@@ -38,12 +38,19 @@ await app.start({ port: 3000 });
 
 const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
 
-await broker.subscribe<{ userId: string }>('user.created', async (message) => {
-  await provisionAccount(message.userId);
-});
+await broker.subscribe<{ userId: string }>(
+  'user.created',
+  async (message) => {
+    await provisionAccount(message.userId);
+  },
+  { queue: 'accounts' },
+);
 
 await broker.publish('user.created', { userId: '123' });
 ```
+
+Name a `queue` when no message may be lost. Subscribers with the same `queue` share the messages. On
+RabbitMQ, a subscription without one loses messages that fail or arrive while it is not running.
 
 ## Publish timing
 
@@ -196,8 +203,10 @@ A `SubscriptionDefinition<T>` types its handler's message, and the handler is ca
 definition, so it may read `this`.
 
 Every other option is arm-specific — `url`/`client` for `'redis-streams'`, credentials for the cloud
-arms, an injected `ICustomMessageBroker` for `'custom'`. A missing per-arm field is a compile error,
-and `'custom'` without `instance` throws `CustomBrokerMissingError`. See
+arms, an injected `ICustomMessageBroker` for `'custom'`. Leaving out `projectId` or `client` for
+Pub/Sub, `connectionString` or `client` for Service Bus, or `instance` for `'custom'` is a compile
+error, and `'custom'` without `instance` throws `CustomBrokerMissingError`. Without `url` or
+`client` (Kafka: `brokers`), RabbitMQ, Redis Streams, NATS and Kafka connect to `localhost`. See
 [Brokers](https://setu-ts.dev/docs/messaging-brokers/#brokers) for the full arm list.
 
 Broker-specific `logger` options are string sinks: `error(message)`, and on some brokers an optional
@@ -290,7 +299,7 @@ transport actually assigns — read the delivered metadata, not a per-broker gue
 
 | `broker`          | `messageId`                                  | `timestamp`                                |
 | ----------------- | -------------------------------------------- | ------------------------------------------ |
-| `'memory'`        | `runtime.uuid()`                             | publish time (`runtime.now()`)             |
+| `'memory'`        | `deduplicationId`, or `runtime.uuid()`       | publish time (`runtime.now()`)             |
 | `'redis-streams'` | stream entry id                              | entry timestamp                            |
 | `'rabbitmq'`      | `properties.messageId` / assigned on publish | publish time / `properties.timestamp`      |
 | `'nats'`          | JetStream stream sequence                    | `info.timestampNanos` (server assign time) |
@@ -298,10 +307,14 @@ transport actually assigns — read the delivered metadata, not a per-broker gue
 | `'pubsub'`        | platform `message.id`                        | platform `message.publishTime`             |
 | `'service-bus'`   | platform `message.messageId`                 | platform `message.enqueuedTimeUtc`         |
 
-An absent member means the transport carried none — never "the adapter did not look" (M90d / X28-4
-closed the two cloud brokers that were not reading what their platforms assign). A consumer reading
-`metadata.messageId` for de-duplication on an at-least-once transport gets a value on every
-first-party broker.
+On Kafka and Redis Streams, two topics can give the same `messageId`. Use it together with the topic
+as a key.
+
+<!-- version:history -->
+
+An absent member means the transport carried none — never "the adapter did not look" (since 0.5.0 on
+the two cloud brokers too). A consumer reading `metadata.messageId` for de-duplication on an
+at-least-once transport gets a value on every first-party broker.
 
 ## Baggage on broker and outbox hops
 

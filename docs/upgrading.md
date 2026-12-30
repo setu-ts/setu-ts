@@ -12,6 +12,73 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Choose `whenUnavailable` for cache reads
+
+**Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.
+
+- Allow for loaders and handlers to call the source during a cache outage.
+- Set `CachePlugin({ whenUnavailable: 'refuse' })` to keep returning 503 through `errorHandler`.
+
+### Replace a cron step larger than its field, such as `*/90`
+
+**Who:** Apps with a queue or scheduler cron job whose step is larger than its field, such as `*/90`
+in minutes.
+
+Such a step matched only the field's first value: `*/90 * * * *` ran every hour, and `0 */90 * * *`
+once a day. Write that value to keep it: `0`, or `1` for the day of the month and the month. For a
+range such as `10-20/90`, write its start. For another interval in the scheduler, use `every`.
+
+### Rename `timezone` to `timeZone` in job options
+
+**Who:** Apps that still pass `timezone` in the options of a scheduler job.
+
+The key was ignored, so the job ran in the scheduler's own zone. Rename it to `timeZone` on cron
+jobs, and remove it from `every` and `delay` jobs.
+
+### Read only the `ctx.params` a route declares
+
+**Who:** inline route handlers that read `ctx.params`.
+
+- Correct a parameter name the path does not have.
+- Handle `undefined` for a `:name?` parameter.
+- A registrar typed `IRouterApi` does not know the prefix it is mounted under. Type it
+  `IRouterApi<'/orders/:id'>`, or annotate the handler's argument.
+- To read a key held in a variable, or one from a `version` or a generic path, annotate the
+  argument: `(ctx: IRequestContext) => …`.
+
+### Declare all of `urlFor` in a fake router
+
+**Who:** tests and custom code that implement `IRouterApi` or `IRouteUrls`.
+
+Declare `urlFor(name: string, params?, query?)`, or `(name: string, ..._: unknown[])` when it
+ignores them. A fake that stores the route declares the parameter as
+`RouteHandler | RouteDefinition`, or casts it to `RouteDefinition`.
+
+### Rename a plugin command called `types`
+
+**Who:** plugins that register a CLI command named `types`.
+
+Give the command another name, such as `app:types`.
+
+### Update `hono` to 5
+
+**Who:** Apps that declare `hono` in `package.json` or register routes like `/files/*/:name?`.
+
+- Update `hono` to `^5.0.6` in your app's `package.json` so it shares one installed copy with
+  Setu-TS. This applies to apps that import `hono/jsx`, `hono/html` or use Hono directly. See
+  [Hono's migration guide](https://github.com/honojs/hono/blob/main/docs/MIGRATION.md).
+- Use `/files/*` in place of `/files/*/:name?`. Registration now refuses an optional parameter
+  directly after a wildcard segment.
+- A path that ends in two wildcards, such as `/a/*/*`, now also matches `/a/b`. Add a route for
+  `/a/:name` if another handler should answer it.
+
+### Write full import paths for `setu generate custom` on Deno
+
+**Who:** Deno projects with a custom schematic, or a `--config` module, whose relative imports have
+no file extension.
+
+Add the extension: `./helper.ts`, not `./helper`. Define aliases in `deno.json`.
+
 ### Pass options of the documented type, not `process.env` text or `null`
 
 **Who:** apps that pass environment text or `null` as an option, or a CORS `origin` that holds `*`
@@ -781,8 +848,8 @@ Tests that relied on development records now start with an empty database.
 
 **Who:** projects where `setu commands` prints `Cannot read the envFilePath declaration`.
 
-There, plugin commands, `setu commands` and `setu client` load no dotenv file. Write the path as
-text, without `./`, in the one call that loads it, or export the variables:
+There, plugin commands, `setu commands`, `setu client` and `setu types` load no dotenv file. Write
+the path as text, without `./`, in the one call that loads it, or export the variables:
 
 ```typescript
 createApplication({
@@ -940,12 +1007,15 @@ the tenant store answers `null` for it under every isolation strategy.
 
 ### Handle `database-unconfirmed` like a timeout
 
-**Who:** MongoDB and PostgreSQL applications that retry on a 503, or list the database problem
-types.
+**Who:** MongoDB, PostgreSQL and Bigtable applications that retry on a 503, or list the database
+problem types.
 
-An applied write whose write concern was not met, one that the server interrupted (`11601`), or a
-PostgreSQL transaction whose result is unknown (`08007`) now answers 504 with the type
-`database-unconfirmed`: it may have been stored, so check before you repeat it.
+These now answer 504 with the type `database-unconfirmed`. The write may have been stored, so check
+before you repeat it.
+
+- **MongoDB:** the write concern was not met, or the server interrupted the write (`11601`).
+- **PostgreSQL:** a connection error of class `08`, except `08001`, `08003` and `08004`.
+- **Bigtable:** gRPC `14`, unless the client says that nothing was sent.
 
 ### Handle a 409 at the commit (`SerializationConflictError`)
 
@@ -4608,13 +4678,17 @@ still need `csrfMiddleware` or `csrfFormMiddleware`.
 
 ### Modules live in `src/modules/<name>/`
 
-**Who:** projects with pre-M114 functional modules (`@setu-ts/cli`).
+<!-- version:history -->
+
+**Who:** projects with pre-0.10.0 functional modules (`@setu-ts/cli`).
 
 Existing modules need no layout changes: `src/controllers/<name>.routes.ts` files stay wired by the
 controllers barrel; only new ones use the new layout. `setu generate module` prints the
 `registerModules(app.router, app.services);` line and import to add.
 
-To adopt the layout for a pre-M114 module, move `src/controllers/<name>.routes.ts` into
+<!-- version:history -->
+
+To adopt the layout for a pre-0.10.0 module, move `src/controllers/<name>.routes.ts` into
 `src/modules/<name>/`, change its service import to `./<name>.service.ts`, widen its registrar to
 `register<Pascal>Routes(router: IRouterApi, services?: IServiceRegistry)`, and replace
 `src/modules/<name>/index.ts` with the CLI-generated registrar — it exports

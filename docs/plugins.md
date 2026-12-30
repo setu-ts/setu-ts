@@ -1287,7 +1287,7 @@ named by reference.
 ### @setu-ts/diagnostics-plugin
 
 **Purpose:** Authenticated local diagnostics connector — signed loopback polling between a native
-devtool client and kernel diagnostics (M98a).
+devtool client and kernel diagnostics.
 
 **Capability Token:** `CAPABILITIES.LOCAL_DIAGNOSTICS_LISTENER` (consumed; provided by the
 RuntimePlugin)

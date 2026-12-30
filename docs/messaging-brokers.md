@@ -12,8 +12,8 @@ the options table.
 | `'memory'`        | none                            | yes           | — (in-process; no backend)          |
 | `'redis-streams'` | `ioredis`                       | yes           | yes — Redis 7 (`redis-real` suites) |
 | `'rabbitmq'`      | `amqplib`                       | yes           | yes — RabbitMQ 4 (outage suite)     |
-| `'nats'`          | NATS JetStream client           | yes           | yes — `nats:2-alpine -js` (M90d)    |
-| `'kafka'`         | `kafkajs`                       | yes¹          | yes — `apache/kafka:4.0.0` (M90d)   |
+| `'nats'`          | NATS JetStream client           | yes           | yes — `nats:2-alpine -js`           |
+| `'kafka'`         | `kafkajs`                       | yes¹          | yes — `apache/kafka:4.0.0`          |
 | `'pubsub'`        | `@google-cloud/pubsub`          | yes²          | no — emulator suite is local-only   |
 | `'service-bus'`   | `@azure/service-bus`            | yes²          | no — emulator suite is local-only   |
 | `'custom'`        | injected `ICustomMessageBroker` | yes³          | — (whatever the adapter provides)   |
@@ -22,8 +22,10 @@ the options table.
 pre-exist (GCP) or require `Manage` right for admin (Azure). ³ Custom brokers carry whatever RPC
 capability their adapter provides.
 
+<!-- version:history -->
+
 "Supported" for `'nats'` and `'kafka'` meant "shipped" for four releases while neither could start
-against its real backend — both were driven for the first time in M90d, which is why the column
+against its real backend — both were driven for the first time in 0.5.0, which is why the column
 above is stated per broker rather than left implied.
 
 <!-- version:history -->
@@ -86,12 +88,12 @@ message is tried again and, once its attempts are used up, kept where you can in
 
 `consumerRetry` changes the attempts and delays. With it on, a message that cannot be read, or that
 `onIntegrationEvent` refuses, is kept there without another attempt, which could not help. Pub/Sub
-without `deadLetterTopic` has no such place and delivers it again. `isRetryable` is not asked about
-those two. It is asked once for a failed batch, and when it throws, rejects or answers no boolean,
-that is logged (no boolean: once) and the failure counts as one to retry. A `fanOut` subscription
-does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor does one without a `queue` on
-RabbitMQ: the failure is logged and the message skipped. Handlers must be idempotent, because every
-broker except memory can deliver a message twice.
+without `deadLetterTopic`, or with `fanOut`, has no such place and delivers it again. `isRetryable`
+is not asked about those two. It is asked once for a failed batch, and when it throws, rejects or
+answers no boolean, that is logged (no boolean: once) and the failure counts as one to retry. A
+`fanOut` subscription does not retry on RabbitMQ, Redis Streams, Kafka and NATS, nor does one
+without a `queue` on RabbitMQ: the failure is logged and the message skipped. Handlers must be
+idempotent, because every broker except memory can deliver a message twice.
 
 A message near a size limit of the broker may be too large with the headers about its failure. Its
 copy then lacks headers, and the log line that reports it says so:
@@ -445,8 +447,9 @@ The NATS broker **requires a JetStream-enabled server**. Start it with the `-js`
 not put a user name, password or token in `url`: the client does not sign in with them. Open such a
 connection yourself and pass it as `client`. `connect()` reports startup failures with these errors:
 
-- `JetStreamUnavailableError` — the server has no JetStream, or does not allow this user to use it
-  (the message says which); the client error is carried as the error's `cause`.
+- `JetStreamUnavailableError` — the server has no JetStream, does not allow this user to use it, or
+  gives no usable answer (the message says which); the client error is carried as the error's
+  `cause`.
 - `JetStreamStreamError` — the configured `streamName` does not exist on the server and no
   `streamSubjects` was supplied (the message names both remedies: create the stream out of band, or
   supply `streamSubjects`), or the server refused the stream read/create (the platform error is
@@ -768,12 +771,11 @@ previous behaviour on Redis Streams).
 For a longer or unbounded wait on node-redis, raise that bound too:
 `fromNodeRedis(factory, { commandTimeoutMs: 0 })`.
 
-**What the client receives (M131a).** `PublishTimeoutError` answers `504 Gateway Timeout` with the
-detail "The backend did not answer; the request may have been applied." On Redis Streams a driver
-failure is classified the same way. A refusal before any send — a refused or unresolvable
-connection, a closed or offline client, ioredis with its offline queue switched off — means the
-message was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503` with "The backend is
-unavailable.".
+**What the client receives.** `PublishTimeoutError` answers `504 Gateway Timeout` with the detail
+"The backend did not answer; the request may have been applied." On Redis Streams a driver failure
+is classified the same way. A refusal before any send — a refused or unresolvable connection, a
+closed or offline client, ioredis with its offline queue switched off — means the message was not
+sent: `BackendUnavailableError` from `@setu-ts/common`, `503` with "The backend is unavailable.".
 
 RabbitMQ answers by what reached the broker. A publish on a channel or connection that was already
 gone sent nothing, and rejects with `BackendUnavailableError` (`503`). A message that was written
@@ -1195,8 +1197,10 @@ health from `isHealthy`, not an internal `reachability`.
 
 ## Health indicator
 
-Registered under the broker's capability token. Since M70c it reports two signals: the broker's
-lifecycle (`isReady()`) and its reachability. A ready-but-unreachable broker is `down` with
+<!-- version:history -->
+
+Registered under the broker's capability token. Since 0.1.0-alpha.9 it reports two signals: the
+broker's lifecycle (`isReady()`) and its reachability. A ready-but-unreachable broker is `down` with
 `data.reachable: false` — the distinction an operator needs to tell "we never started" from "the
 broker restarted under us". An unprobeable broker (e.g. the `custom` arm without `isHealthy`) is
 `up` with `data.reachable: 'unknown'`, honestly reporting "we did not check".
@@ -1208,7 +1212,9 @@ broker restarted under us". An unprobeable broker (e.g. the `custom` arm without
 
 `data` reports `{ broker, reachable }`, where `reachable` is `true`, `false`, or `'unknown'`.
 
-**Since M95b** reachability reads the plane the application actually uses. The Service Bus broker
+<!-- version:history -->
+
+**Since 0.7.0** reachability reads the plane the application actually uses. The Service Bus broker
 records real publish outcomes (including timeouts), receive outages only from source `receive`, and
 delivered application and reply-inbox messages as **data-plane** evidence. `reachability()` consults
 it FIRST: a successful publish or delivery resolves `true` for
@@ -1216,9 +1222,11 @@ it FIRST: a successful publish or delivery resolves `true` for
 outage, resolves `false` until a successful publish, delivery, positive management probe or peek of
 an open subscription contradicts it. Refusal codes take precedence over `retryable`.
 
+<!-- version:history -->
+
 An `AggregateError` stays a refusal only when its last inner error has a refusal code; every other
 aggregate is an outage. See [Service Bus retries](#service-bus-retries) for the full classification.
-Refusals stay unchanged and do not mark the data plane down. **Since M101a** that retained failure
+Refusals stay unchanged and do not mark the data plane down. **Since 0.9.0** that retained failure
 is answered at once: the management probe runs in the background, and a `true` answer (or, when it
 does not, the peek described below) clears the outcome for the NEXT read — before, `reachability()`
 awaited the probe, whose own 2 s bound tied the indicator's, so the indicator's bound fired first
@@ -1267,9 +1275,9 @@ shared across concurrent subscriptions, and closes at shutdown.
 Pub/Sub treats any other numeric gRPC code, including 7 (permission denied) and 16
 (unauthenticated), as reachable: a publisher-only account need not have `pubsub.topics.list`, and an
 authorization response proves the server answered. A failure without a numeric code is `false`.
-Unknown reachability still reports `up`; changing readiness for unknown is outside this milestone.
+Unknown reachability still reports `up`.
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 Inbox parked rows and all six outbox reasons keep the indicator `up` and `/ready` at 200. Alert on
 inbox `data.parked` / `data.reasons` and outbox `data.reasons` (`oldest-pending-age`, `failed-rows`,

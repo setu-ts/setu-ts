@@ -228,7 +228,7 @@ new `ws.room('lobby')` reach the same connections, once each.
 | `scalingNotice`    | `boolean`                                                            | `true`      | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                                                                                                                                                                      |
 | `routes`           | `readonly WebSocketRouteEntry[]`                                     | —           | Declarative exact-path routes. Each entry is a `WebSocketRouteDefinition` (`{ path, handlers, options? }`) or a registry factory resolved at `onInit`.                                                                                                                                                              |
 | `behaviors`        | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —           | Plugin-level chain around raw and named message handlers. Raw frames use the route path and named events use `path#event`.                                                                                                                                                                                          |
-| `diagnostics`      | `RealtimeDiagnosticsOptions`                                         | —           | Opt-in realtime observations (M98l); see [Diagnostics](#diagnostics-m98l).                                                                                                                                                                                                                                          |
+| `diagnostics`      | `RealtimeDiagnosticsOptions`                                         | —           | Opt-in realtime observations; see [Diagnostics](#diagnostics).                                                                                                                                                                                                                                                      |
 
 **Cross-site handshakes are refused.** A browser attaches the user's cookies to a WebSocket
 handshake from any page, and the handshake is a `GET`, so no CSRF middleware sees it. Every
@@ -303,16 +303,19 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
 
 ## Semantics
 
-- **The middleware pipeline runs before the handshake.** Since M70a an upgrade goes through the same
-  chain as a `GET /users`. A handshake does need the _native_ `Request`, which the framework's
-  request mapping pre-reads — so the kernel keeps an undisturbed copy on `IRequest.raw` and consults
-  `IWebSocketService.routeUpgrade` from its terminal handler, after the pipeline has run without
-  short-circuiting and **before** route matching, so an application catch-all such as the SSR one
-  `ReactRouterPlugin` mounts cannot shadow the upgrade. A guard that answers `401` therefore refuses
-  it, metrics apply, and a draining application answers `503`. `setUpgradeRouter` is still the
-  adapter seam, but the adapter no longer consults the router: it only needs to know one was
-  installed, which is what makes Node attach its raw `upgrade` listener. Non-WebSocket traffic is
-  untouched, and a request on an unregistered path falls straight through to your normal routes.
+<!-- version:history -->
+
+- **The middleware pipeline runs before the handshake.** Since 0.1.0-alpha.9 an upgrade goes through
+  the same chain as a `GET /users`. A handshake does need the _native_ `Request`, which the
+  framework's request mapping pre-reads — so the kernel keeps an undisturbed copy on `IRequest.raw`
+  and consults `IWebSocketService.routeUpgrade` from its terminal handler, after the pipeline has
+  run without short-circuiting and **before** route matching, so an application catch-all such as
+  the SSR one `ReactRouterPlugin` mounts cannot shadow the upgrade. A guard that answers `401`
+  therefore refuses it, metrics apply, and a draining application answers `503`. `setUpgradeRouter`
+  is still the adapter seam, but the adapter no longer consults the router: it only needs to know
+  one was installed, which is what makes Node attach its raw `upgrade` listener. Non-WebSocket
+  traffic is untouched, and a request on an unregistered path falls straight through to your normal
+  routes.
 - **An accepted upgrade carries no response headers a middleware wrote.** The adapter answers with
   the runtime's own `101`, so security headers and `Set-Cookie` set on `ctx.response` are not
   carried onto the handshake response. The pipeline still _runs_, which is what lets a guard refuse;
@@ -492,7 +495,7 @@ custom third-party adapter predating the seam. In that state the service still r
 health indicator reports `available: false`, so one codebase deploys everywhere; the failure
 surfaces at registration rather than at a peer's first connect.
 
-## Diagnostics (M98l)
+## Diagnostics
 
 `WebSocketPlugin({ diagnostics: { enabled: true, alias: 'chat' } })` counts, for the local
 diagnostics connector's `GET /v1/realtime` (`@setu-ts/diagnostics-plugin`), how many connections

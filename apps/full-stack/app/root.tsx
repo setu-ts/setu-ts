@@ -79,6 +79,7 @@ export function ErrorBoundary() {
       <main className="p-8">
         <h1 className="text-2xl font-semibold">{error.status}</h1>
         <p>{error.statusText}</p>
+        <a href="/">Back to home</a>
       </main>
     );
   }
@@ -86,6 +87,7 @@ export function ErrorBoundary() {
   return (
     <main className="p-8">
       <h1 className="text-2xl font-semibold">Something went wrong</h1>
+      <a href="/">Back to home</a>
     </main>
   );
 }

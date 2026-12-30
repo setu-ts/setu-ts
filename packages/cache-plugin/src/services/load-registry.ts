@@ -52,6 +52,8 @@ export interface LoadFrame {
 interface SharedLoad {
   readonly settled: Promise<Settled<unknown>>;
   readonly ticket: OpenTicket;
+  /** Whether the store answered its first read. Also `true` when the work reports no read. */
+  storeAnswered: boolean;
   /** How many callers have waited for it. */
   waiters: number;
 }
@@ -67,13 +69,25 @@ type Settled<T> =
   | { readonly ok: false; readonly error: unknown };
 
 /**
+ * The first store read of a load.
+ *
+ * @internal
+ */
+export interface FirstRead {
+  /** Whether to load without the store: the load this one replaces got no answer from it. */
+  readonly skip: boolean;
+  /** Tells that the store answered. */
+  answered(): void;
+}
+
+/**
  * What a caller of {@linkcode shareLoad} gets.
  *
  * @internal
  */
 export type LoadOutcome<T> =
   /** The load ended; `joined` tells whether another caller had started it. */
-  | (Settled<T> & { readonly joined: boolean })
+  | (Settled<T> & { readonly joined: boolean; readonly unavailable?: true })
   /** The caller runs inside the load it asked for, so waiting would never end. */
   | { readonly ok: 'recursive' };
 
@@ -244,7 +258,7 @@ export async function runInsideLoad<T>(
  *
  * A caller waits at most `joinTimeoutMs`. Then the first such caller starts a load of its own, which
  * the others wait for, with a new bound; the overtaken load keeps its own caller and may no longer
- * write.
+ * write. When the overtaken load still had no answer from the store, the new one skips the store.
  *
  * @param store - The store object
  * @param key - The complete key
@@ -252,21 +266,27 @@ export async function runInsideLoad<T>(
  * @param waiting - The bound, the timers and the context
  * @param copying - Called with the value before the caller that loaded it goes on, and only when
  *   others waited; what it returns gives each of them their value. Without it they share the value.
+ * @param reportsRead - Whether the work reports the answer to its first read
  * @returns How the load ended, and whether another caller had started it
  * @internal
  */
 export async function shareLoad<T>(
   store: object,
   key: string,
-  work: (ticket: WriteTicket) => Promise<T>,
+  work: (ticket: WriteTicket, read: FirstRead) => Promise<T>,
   waiting: LoadWaiting,
   copying?: (value: T) => () => T,
+  reportsRead = false,
 ): Promise<LoadOutcome<T>> {
   const { loads } = workOf(store);
+  let skip = false;
   for (;;) {
     const running = loads.get(key);
     if (running === undefined) {
-      return { joined: false, ...(await startLoad(store, key, work, waiting.context, copying)) };
+      return {
+        joined: false,
+        ...(await startLoad(store, key, work, waiting.context, copying, reportsRead, skip)),
+      };
     }
     if (insideLoadOf(store, key, waiting.context)) return { ok: 'recursive' };
     running.waiters++;
@@ -276,7 +296,10 @@ export async function shareLoad<T>(
       const { value, forWaiter } = settled;
       return { ok: true, joined: true, value: forWaiter === undefined ? value : forWaiter() };
     }
-    if (settled !== undefined) return { joined: true, ...settled };
+    if (settled !== undefined) {
+      return { joined: true, ...(running.storeAnswered ? {} : { unavailable: true }), ...settled };
+    }
+    skip ||= !running.storeAnswered;
     if (loads.get(key) === running) {
       running.ticket.current = false;
       loads.delete(key);
@@ -288,9 +311,11 @@ export async function shareLoad<T>(
 function startLoad<T>(
   store: object,
   key: string,
-  work: (ticket: WriteTicket) => Promise<T>,
+  work: (ticket: WriteTicket, read: FirstRead) => Promise<T>,
   context: IAsyncContext<LoadFrame> | undefined,
   copying: ((value: T) => () => T) | undefined,
+  reportsRead: boolean,
+  skip: boolean,
 ): Promise<Settled<T>> {
   const { loads } = workOf(store);
   const ticket = takeTicket(store, key) as OpenTicket;
@@ -301,7 +326,16 @@ function startLoad<T>(
     return settled;
   };
   const settled = Promise.resolve()
-    .then(() => runInsideLoad(store, key, context, () => work(ticket)))
+    .then(() =>
+      runInsideLoad(store, key, context, () =>
+        work(ticket, {
+          skip,
+          answered: () => {
+            load.storeAnswered = true;
+          },
+        }),
+      ),
+    )
     .then(
       (value) =>
         end({
@@ -311,7 +345,7 @@ function startLoad<T>(
         }),
       (error: unknown) => end({ ok: false, error }),
     );
-  const load: SharedLoad = { settled, ticket, waiters: 0 };
+  const load: SharedLoad = { settled, ticket, waiters: 0, storeAnswered: !reportsRead };
   loads.set(key, load);
   return settled;
 }

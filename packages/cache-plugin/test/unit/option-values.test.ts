@@ -71,6 +71,7 @@ cases<CachePluginOptions>('CachePlugin', (options) => CachePlugin(options), {
     controls: ['transaction-scope.orders'],
   },
   joinTimeoutMs: { kind: 'timerMs', controls: [1, 2_147_483_647] },
+  whenUnavailable: { kind: 'oneOf', controls: ['load', 'refuse'] },
   diagnostics: { skip: 'cache-observations.test.ts has its values.' },
 });
 

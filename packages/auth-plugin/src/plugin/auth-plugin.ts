@@ -806,6 +806,27 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         authorizationService: rbacService,
         warn,
       });
+      if (compiledScoped !== null) {
+        const unknown = new Set<string>();
+        for (const source of compiledScoped.sources) {
+          if (source.kind !== 'static') continue;
+          for (const grants of source.bySubject.values()) {
+            for (const { role, scope } of grants) {
+              if (
+                !compiledScoped.roles.has(role) &&
+                (scope === null || compiledScoped.customRoles === undefined)
+              ) {
+                unknown.add(`role '${role}'`);
+              }
+            }
+          }
+        }
+        if (unknown.size > 0) {
+          warn(
+            `auth-plugin: static grants for ${[...unknown].join(', ')} give no access. Define these roles in AuthPlugin({ rbac }) or remove the grants.`,
+          );
+        }
+      }
     });
 
     let authorizationSource: IAuthorizationDiagnosticsSource;

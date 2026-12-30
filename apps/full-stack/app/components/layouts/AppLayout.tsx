@@ -27,7 +27,7 @@ export default function AppLayout() {
         data-shell="header"
         className="sticky top-0 z-40 flex h-14 items-center justify-between border-b bg-background px-6"
       >
-        <span className="font-semibold">Setu-TS</span>
+        <span className="font-semibold">setu-ts-example-full-stack</span>
         <div className="flex items-center gap-3">
           <ThemeToggle />
           {/* A link, not a form: see app/routes/_app/logout.tsx. */}

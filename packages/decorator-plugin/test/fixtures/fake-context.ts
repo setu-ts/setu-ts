@@ -108,25 +108,25 @@ export function createFakeContext(options: FakeContextOptions = {}): {
 
   const router: IRouterApi = {
     get(path, route) {
-      routes.push({ method: 'GET', path, route });
+      routes.push({ method: 'GET', path, route: route as RouteDefinition });
     },
     post(path, route) {
-      routes.push({ method: 'POST', path, route });
+      routes.push({ method: 'POST', path, route: route as RouteDefinition });
     },
     put(path, route) {
-      routes.push({ method: 'PUT', path, route });
+      routes.push({ method: 'PUT', path, route: route as RouteDefinition });
     },
     patch(path, route) {
-      routes.push({ method: 'PATCH', path, route });
+      routes.push({ method: 'PATCH', path, route: route as RouteDefinition });
     },
     delete(path, route) {
-      routes.push({ method: 'DELETE', path, route });
+      routes.push({ method: 'DELETE', path, route: route as RouteDefinition });
     },
     head(path, route) {
-      routes.push({ method: 'HEAD', path, route });
+      routes.push({ method: 'HEAD', path, route: route as RouteDefinition });
     },
     options(path, route) {
-      routes.push({ method: 'OPTIONS', path, route });
+      routes.push({ method: 'OPTIONS', path, route: route as RouteDefinition });
     },
     group(_prefix, configure) {
       configure(router);

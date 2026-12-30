@@ -4,7 +4,7 @@
  *
  * Five of them additionally carry an `HttpStatusHint` from `@setu-ts/common`,
  * so `errorHandler` answers a safe, permanent refusal `501 Not Implemented`
- * with a caller-safe sentence instead of a masked `500` (M89b, X19-1):
+ * with a caller-safe sentence instead of a masked `500`:
  * {@linkcode UnsupportedIsolationLevelError}, {@linkcode UnsupportedFilterOperatorError} and
  * {@linkcode UnsupportedRawQueryError} always, and
  * {@linkcode UnsupportedMigrationError}, and
@@ -26,7 +26,7 @@
  *
  * The pre-existing transaction/concurrency scope errors are deliberately NOT
  * branded: they may legitimately quote backend state, and they keep the
- * masked `500` that stops a driver diagnostic reaching a caller (X12-3).
+ * masked `500` that stops a driver diagnostic reaching a caller.
  *
  * The served `detail` is composed from this package's own fields or a fixed
  * framework sentence, never from the `message`, which is the operator-facing
@@ -131,7 +131,7 @@ export class TransactionRollbackOnlyError extends Error {
  * before the nested work runs.
  *
  * A programmer error like {@linkcode TransactionRollbackOnlyError}, it
- * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500`,
  * never a caller-facing status.
  *
  * @since 0.14.1
@@ -166,7 +166,7 @@ export class NestedTransactionOptionsError extends Error {
  * runs nothing.
  *
  * A programmer error like {@linkcode TransactionRollbackOnlyError}, it
- * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3).
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500`.
  * Both schema names have passed the identifier grammar before they are bound,
  * so the message may name them.
  *
@@ -264,7 +264,7 @@ export class TenantIdRefusedError extends Error {
  * nothing is refused, and the second transaction can still wait on the first.
  *
  * A programmer error like {@linkcode NestedTransactionOptionsError}, it
- * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500`,
  * never a caller-facing status.
  *
  * @since 0.14.1
@@ -308,10 +308,9 @@ export class OuterWriteInTransactionError extends Error {
  *   `501 "Query feature 'mapping' is not supported by the 'bigtable' database
  *   adapter."` — which is a lie twice over, since the deployment is
  *   misconfigured and no query feature is missing.
- * - `'endpoint'` — a malformed endpoint URL, and the refusal of a plaintext
- *   HTTP endpoint to a remote host. Both are raised from the client loader at
- *   `connect()`, so they fail `app.start()` and cannot reach a response at
- *   all; they are listed here so the split reads completely.
+ * - `'endpoint'` — an endpoint that is not a valid URL. It is raised from the
+ *   client loader at `connect()`, so it fails `app.start()` and cannot reach a
+ *   response; it is listed here so the split reads completely.
  * - `'date-encoding'` — an attribute missing from the `dateAttributes`
  *   declaration: configuration, surfaced by a query.
  * - `'transaction'` — a duplicate key or an over-limit batch in the caller's
@@ -889,8 +888,10 @@ export class DatabaseTimeoutError extends Error {
 
   /**
    * The unanswered-call condition. `'unconfirmed'` (since 0.15.0): MongoDB did
-   * not meet the write concern or interrupted the call, or PostgreSQL answered
-   * `08007` (transaction resolution unknown). See docs/problem-types.md.
+   * not meet the write concern or interrupted the call, PostgreSQL answered an
+   * outcome-unknown connection-exception code (`08007` and the rest of class
+   * `08` except `08001`/`08003`/`08004`), or Bigtable lost the acknowledgement
+   * (gRPC `14` without a nothing-sent detail). See docs/problem-types.md.
    * @since 0.14.0
    */
   readonly reason: 'bound' | 'connection-lost' | 'unconfirmed';

@@ -22,7 +22,9 @@ describe('homepage choose and support sections', () => {
 
   it('states the pre-1.0 and single-maintainer limits plainly', async () => {
     const page = await readHomepage();
-    expect(page).toContain('Before 1.0, a minor version can include them.');
+    expect(page).toContain(
+      'You need a frozen API. Before 1.0, a minor version can still include an unavoidable breaking change.',
+    );
     expect(page).toContain('One person maintains Setu-TS.');
     expect(page).toContain('A small router is less to learn.');
   });

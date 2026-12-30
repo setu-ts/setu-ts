@@ -7,6 +7,7 @@
 import type { IRuntimeServices } from '@setu-ts/common';
 import { describeValueKind } from '@setu-ts/common';
 import { toBuffer } from '../utils/buffer.ts';
+import { requireMethods } from '../utils/options.ts';
 
 /**
  * Default PBKDF2-SHA256 work factor: OWASP's 2023 password-storage guidance
@@ -101,7 +102,8 @@ export class PasswordHasher {
   /**
    * @param runtime - Runtime services supplying `subtle` and `randomBytes`
    * @param options - Work factor for new hashes
-   * @throws {TypeError} If `options.iterations` is not an integer from 100,000 to 10,000,000
+   * @throws {TypeError} If `options.iterations` is not an integer from 100,000 to 10,000,000,
+   *   or `runtime` lacks `randomBytes`, `subtle.importKey` or `subtle.deriveBits`
    */
   constructor(runtime: IRuntimeServices, options: PasswordHasherOptions = {}) {
     const iterations = options.iterations ?? DEFAULT_ITERATIONS;
@@ -118,7 +120,8 @@ export class PasswordHasher {
           `${MAX_ITERATIONS}.`,
       );
     }
-    this.runtime = runtime;
+    this.runtime = requireMethods('PasswordHasher', 'runtime', runtime, ['randomBytes']);
+    requireMethods('PasswordHasher', 'runtime.subtle', runtime.subtle, ['importKey', 'deriveBits']);
     this.iterations = iterations;
   }
 

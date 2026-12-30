@@ -71,8 +71,8 @@ const IN: readonly (readonly [string, unknown, number])[] = [
   ...['40001', '40P01', '55P03', 'P2034', 'ER_LOCK_DEADLOCK', 'ER_LOCK_WAIT_TIMEOUT'].map(
     (code) => [code, { code }, 409] as const,
   ),
+  ['08006', { code: '08006' }, 504],
   ...[
-    '08006',
     '57P01',
     '57P03',
     '53300',
@@ -189,10 +189,11 @@ describe('transaction work classification', () => {
     await expect(
       service({ code: 10 }, 'bigtable').transaction(() => Promise.resolve()),
     ).rejects.toBeInstanceOf(SerializationConflictError);
-    const unavailable = { code: 14 };
-    await expect(
-      service(unavailable, 'bigtable').transaction(() => Promise.resolve()),
-    ).rejects.toBe(unavailable);
+    const thrown = await service({ code: 14 }, 'bigtable')
+      .transaction(() => Promise.resolve())
+      .catch((value: unknown) => value);
+    expect(thrown).toMatchObject({ name: 'DatabaseTimeoutError', reason: 'unconfirmed' });
+    expect(httpStatusHintOf(thrown)?.status).toBe(504);
   });
   it('ignores deeper signals and reasons even when the thrown error has its own database name', async () => {
     const error = Object.assign(new Error('driver', { cause: { code: '40001' } }), {
@@ -394,27 +395,29 @@ describe('transaction work classification', () => {
       expect(httpStatusHintOf(thrown)?.status).toBe(status);
     });
   }
-  it('a commit that fails with SQLSTATE 08007 gives the same unconfirmed timeout as a statement', async () => {
-    const error = { code: '08007' };
-    const thrown = await service(error)
-      .transaction(() => Promise.resolve())
-      .catch((value: unknown) => value);
-    expect(thrown).toMatchObject({
-      name: 'DatabaseTimeoutError',
-      reason: 'unconfirmed',
-      message: 'The database did not confirm the call; the outcome is unknown.',
-    });
-    expect(httpStatusHintOf(thrown)).toMatchObject({
-      status: 504,
-      detail: 'The database did not confirm the call.',
-      problem: { type: 'https://setu-ts.dev/errors/database-unconfirmed' },
-    });
-  });
+  it.each(['08006', '08007'])(
+    'a commit that fails with SQLSTATE %s gives the same unconfirmed timeout as a statement',
+    async (code) => {
+      const error = { code };
+      const thrown = await service(error)
+        .transaction(() => Promise.resolve())
+        .catch((value: unknown) => value);
+      expect(thrown).toMatchObject({
+        name: 'DatabaseTimeoutError',
+        reason: 'unconfirmed',
+        message: 'The database did not confirm the call; the outcome is unknown.',
+      });
+      expect(httpStatusHintOf(thrown)).toMatchObject({
+        status: 504,
+        detail: 'The database did not confirm the call.',
+        problem: { type: 'https://setu-ts.dev/errors/database-unconfirmed' },
+      });
+    },
+  );
   for (const error of [
     { code: 'ECONNRESET' },
     { code: 'P1017' },
     { code: '53300' },
-    { code: '08006' },
     { code: '40001', errorLabels: ['UnknownTransactionCommitResult'] },
     { code: '23503', cause: { errorLabels: ['UnknownTransactionCommitResult'] } },
   ]) {

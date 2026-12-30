@@ -35,7 +35,8 @@ import * as nodeFs from 'node:fs/promises';
  * header, the OpenTelemetry preload that resolves its hook from the project and skips worker
  * threads, and the Workers `wrangler` pin, compatibility settings and test secrets; and the
  * check in `test/support/server.ts` that refuses a database the tests do not own, which changes
- * only that file's hash on Node, Deno and Bun:
+ * only that file's hash on Node, Deno and Bun; and the README's setup steps after cloning,
+ * which change only `README.md`:
  *
  *   node packages/cli/test/fixtures/capture-template-baseline.ts
  *

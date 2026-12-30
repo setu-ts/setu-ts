@@ -1,5 +1,6 @@
 /** Feature-module source bodies, shared with the REST showcase. @module */
 import type { DerivedNames } from './registry.ts';
+import { MODULE_TEXT_MAX_LENGTH } from '../constants.ts';
 import type { Field } from '../utils/fields.ts';
 import { routeRegistrarSymbol } from '../seams/http.ts';
 import { renderImport, renderSeamImports } from '../seams/seam-spec.ts';
@@ -27,7 +28,7 @@ function cleanSource(source: string): string {
 function zodField(field: Field): string {
   const base =
     field.type === 'string'
-      ? 'z.string().min(1).max(200)'
+      ? `z.string().min(1).max(${MODULE_TEXT_MAX_LENGTH})`
       : field.type === 'number'
         ? 'z.number()'
         : 'z.boolean()';
@@ -38,7 +39,9 @@ function zodField(field: Field): string {
 export function moduleSchemas(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
   const createFields =
-    fields === undefined ? 'name: z.string().min(1).max(200)' : fields.map(zodField).join(', ');
+    fields === undefined
+      ? `name: z.string().min(1).max(${MODULE_TEXT_MAX_LENGTH})`
+      : fields.map(zodField).join(', ');
   return cleanSource(`import { z } from 'zod';
 
 /** Input for a new ${names.kebab} record. */

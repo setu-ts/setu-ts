@@ -54,6 +54,9 @@ app.register(LoggerPlugin({ level: 'info' }));
 
 Register a GET route handler through the router.
 
+Routes support static segments, `:name` parameters, `*` segments and a final `prefix*`. A final
+`:name?` is allowed unless it directly follows `*`. Use `/files/*` in place of `/files/*/:name?`.
+
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
@@ -151,10 +154,22 @@ await app.stop();
 
 ## Router
 
-Set a unique `name` on a route definition to build its path with `app.router.urlFor`. Set `version`
-separately from the path. The default URI strategy places the version after any route group prefix.
-The header and media-type strategies select a version from the request at the registered path. See
-the
+`ctx.params` is typed from the path you register, group prefixes included, inside the `group`
+callback or a registrar typed `IRouterApi<'/orders/:id'>`. A misspelled parameter does not compile,
+and `:name?` may be `undefined`. Annotate the handler's argument as `IRequestContext` to read any
+key.
+
+```typescript
+app.router.group('/orders/:id', (orders) => {
+  orders.get('/items/:item', (ctx) => ctx.response.json([ctx.params.id, ctx.params.item]));
+});
+```
+
+Set a unique `name` on a route definition to build its path with `app.router.urlFor`. Run
+[`setu types`](./cli-build.md#route-names-setu-types) to have names and parameters checked. Set
+`version` separately from the path. The default URI strategy places the version after any route
+group prefix. The header and media-type strategies select a version from the request at the
+registered path. See the
 [kernel routing guide](../packages/kernel/README.md#named-routes-api-versioning-and-json-responses).
 
 ### Route Handler Context
@@ -168,7 +183,7 @@ Route handlers receive a context object with the following properties:
 //   request: IRequest           (see IRequest below)
 //   response: IResponse         (fluent terminal methods, no ResponseOptions bag)
 //   services: IServiceRegistry  (typed capability resolution)
-//   params: Readonly<Record<string, string>>
+//   params: typed from the route's literal path; otherwise Readonly<Record<string, string>>
 //   state: Map<string, unknown>
 //   signal: AbortSignal         (aborts when the client disconnects)
 ```
@@ -265,6 +280,69 @@ app.middleware.add(myMiddleware, { priority: 25 });
 
 Default priority is 500. Lower numbers run first.
 
+### Hono middleware
+
+Do not pass Hono middleware to a Setu-TS route: it expects Hono's own context, so the request
+answers `500`. Use the Setu-TS equivalent:
+
+| Instead of Hono's               | Use                                                                    |
+| ------------------------------- | ---------------------------------------------------------------------- |
+| `cors`, `csrf`, `secureHeaders` | `HttpSecurityPlugin` from `@setu-ts/http-security-plugin`              |
+| `bodyLimit`                     | `requestSizeMiddleware` from the same package                          |
+| `bearerAuth`, `jwt`             | `AuthPlugin` and `requireAuth` from `@setu-ts/auth-plugin`             |
+| `cache`                         | `cacheMiddleware` from `@setu-ts/cache-plugin`                         |
+| `logger`                        | `LoggerPlugin({ requestLogging: true })` from `@setu-ts/logger-plugin` |
+
+To keep an existing Hono app, run `npm install hono@5` and mount the whole app on a route. Its own
+middleware then works inside it. Coming from Hono 4, read
+[Hono's migration guide](https://github.com/honojs/hono/blob/main/docs/MIGRATION.md) first.
+
+```typescript
+import type { IRequestContext, IRouterApi } from '@setu-ts/common';
+import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+
+const legacy = new Hono().basePath('/legacy');
+legacy.get('/hello', (c) => c.json({ hello: 'world' }));
+// Setu-TS answers every error that is not Hono's own.
+legacy.onError((error) => {
+  if (error instanceof HTTPException) return error.getResponse();
+  throw error;
+});
+
+async function runLegacy(ctx: IRequestContext) {
+  const { method, url, headers } = ctx.request;
+  const init: RequestInit & { duplex?: 'half' } = { method, headers, signal: ctx.signal };
+  if (method !== 'GET' && method !== 'HEAD') {
+    init.body = ctx.request.bodyStream!();
+    init.duplex = 'half';
+  }
+  const response = await legacy.fetch(new Request(url, init));
+  ctx.response.status(response.status);
+  response.headers.forEach((value, name) => ctx.response.appendHeader(name, value));
+  return response.body ? ctx.response.stream(response.body) : ctx.response.send();
+}
+
+export function registerLegacy(router: IRouterApi): void {
+  for (const path of ['/legacy', '/legacy/*']) {
+    router.get(path, runLegacy);
+    router.post(path, runLegacy);
+    router.put(path, runLegacy);
+    router.patch(path, runLegacy);
+    router.delete(path, runLegacy);
+    router.options(path, runLegacy);
+  }
+}
+```
+
+On Cloudflare Workers, an app that reads `c.env` needs the bindings as the second argument:
+`legacy.fetch(new Request(url, init), env)`, with `import { env } from 'cloudflare:workers'`.
+
+Call `registerLegacy(app.router)` before `app.start()`. Setu-TS middleware runs first, and the
+server's body limit applies. Turn CORS on in only one place, Hono or `HttpSecurityPlugin`: with
+both, browsers refuse the response. Test it with `app.fetch()`, because `app.inject()` cannot read a
+streamed response.
+
 ## Lifecycle Hooks
 
 ### `onRegister(handler)`
@@ -358,7 +436,7 @@ interface IRequest {
   readonly ip?: string;
   user?: IPrincipal; // populated by auth middleware
   tenant?: ITenant; // populated by multi-tenancy middleware
-  locale?: string; // populated by the localization middleware (M103); replaceLocale() to override
+  locale?: string; // populated by the localization middleware; replaceLocale() to override
   signal?: AbortSignal; // fires on client disconnect
   readonly raw?: Request; // The undisturbed web-standard Request, preserved for WebSocket upgrade and gRPC dispatch after the middleware pipeline.
   readonly responseTrailers?: boolean; // set by the adapter: true only where the response can carry HTTP trailers (HTTP/2 on Node)
@@ -368,7 +446,7 @@ interface IRequest {
   text(): Promise<string>;
   bytes(): Promise<Uint8Array>;
   bodyStream?(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array>; // optional (0.15.0): bounded stream; an unread body can be taken once
-  formData?(): Promise<FormBody>; // optional (M94b): both form encodings, shared parseFormBody
+  formData?(): Promise<FormBody>; // optional: both form encodings, shared parseFormBody
 }
 ```
 
@@ -385,12 +463,12 @@ reading one body trigger a single parse.
 ### IRequestContext
 
 ```typescript
-interface IRequestContext {
+interface IRequestContext<Params = Readonly<Record<string, string>>> {
   readonly id: string;
   readonly request: IRequest;
   readonly response: IResponse;
   readonly services: IServiceRegistry;
-  readonly params: Readonly<Record<string, string>>;
+  readonly params: Params;
   readonly query: Readonly<Record<string, string>>;
   readonly state: Map<string, unknown>;
   readonly startTime: number;

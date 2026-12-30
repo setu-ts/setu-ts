@@ -43,6 +43,7 @@ describe('project brief rendering', () => {
   });
   it('renders the template guard and sample-store story', () => {
     const text = renderBrief(agentFacts({ installed: new Set(['react-router-plugin']) }));
+    expect(text).toContain('Routes: app/routes/{_app,_auth}/.');
     expect(text).toContain(
       'Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in',
     );
@@ -67,14 +68,17 @@ describe('project brief rendering', () => {
   it('V11-9 renders lint/format glosses and runtime-specific verification instructions', () => {
     for (const runtime of ['node', 'bun', 'deno'] as const) {
       const text = renderBrief(
-        agentFacts({ runtime, commands: ['check', 'lint', 'format', 'format:check', 'test'] }),
+        agentFacts({
+          runtime,
+          commands: ['check', 'lint', 'format', 'format:check', 'test', 'test:e2e'],
+        }),
       );
       expect(text).toContain('check code style');
       expect(text).toContain('check formatting without writing');
       expect(text).toContain(
         runtime === 'deno'
-          ? 'Before reporting done, run check, deno lint, deno fmt --check and test.'
-          : 'Before reporting done, run check, lint, format:check and test.',
+          ? 'Before reporting done, run check, deno lint, deno fmt --check, test and test:e2e.'
+          : 'Before reporting done, run check, lint, format:check, test and test:e2e.',
       );
       if (runtime === 'deno') {
         expect(text).toContain('`deno lint`');

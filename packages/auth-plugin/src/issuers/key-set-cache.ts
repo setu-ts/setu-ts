@@ -253,8 +253,16 @@ export class IssuerKeySet {
     const startedAt = this.#runtime.hrtime();
     const attemptAt = this.#attemptAt(previousAttemptAt, startedAt, this.#usable() !== null);
     this.#lastAttemptAt = attemptAt;
+    let reported = false;
     try {
-      const jwksUri = this.#issuer.jwksUri ?? (await this.#discover());
+      const jwksUri =
+        this.#issuer.jwksUri ??
+        (await this.#discover((reason) => {
+          reported = true;
+          this.#report.failed(this.#issuer.name, reason);
+        }));
+      // Stopped while the discovery read was answering: no further read may start.
+      if (this.#closed) return;
       const readAt = this.#runtime.hrtime();
       const document = await this.#fetchJson(jwksUri);
       const keys = document.keys;
@@ -270,7 +278,12 @@ export class IssuerKeySet {
       if (this.#requestBound) this.#lastAttemptAt = this.#runtime.hrtime();
       this.#everFetched = true;
       this.#failures = 0;
-      this.#report.recovered(this.#issuer.name);
+      // A configured `jwksUri` means discovery played no part in this read;
+      // a key set that recovered while a discovery read is still failing
+      // must not report that discovery recovered.
+      if (this.#issuer.jwksUri !== null || this.#discoveryFailures === 0) {
+        this.#report.recovered(this.#issuer.name);
+      }
       const confirmedAt = this.#ageFrom(readAt);
       if (confirmedAt < this.#confirmedAt) return;
       this.#keys = readable.filter((key) => !isWeakRsaJwk(key));
@@ -291,7 +304,17 @@ export class IssuerKeySet {
       // The wait follows the failure: a provider that hangs until the timeout
       // would otherwise be asked again at once.
       this.#lastAttemptAt = this.#runtime.hrtime();
-      this.#report.failed(this.#issuer.name, reason);
+      // One report per refresh. Two reasons in turn would each read as a new
+      // state, so an outage of the provider would warn on every refresh. For the
+      // same reason an outstanding discovery failure, which the sign-in routes
+      // report too, comes before the key set's own.
+      if (!reported) {
+        const discovery =
+          this.#issuer.jwksUri === null && this.#discoveryFailures > 0
+            ? this.#discoveryFailure
+            : null;
+        this.#report.failed(this.#issuer.name, discovery ?? reason);
+      }
     }
   }
 
@@ -317,7 +340,11 @@ export class IssuerKeySet {
       // Recovery is reported here, not inside the shared fetch: on the key-set
       // path a fresh document followed by a failing JWKS read is still a
       // failure, and resetting the reporter there would re-warn every refresh.
-      this.#report.recovered(this.#issuer.name);
+      // A read that finished beside one that failed is not a recovery while a
+      // discovery failure is outstanding.
+      if (this.#discoveryFailures === 0) {
+        this.#report.recovered(this.#issuer.name);
+      }
     } catch (error) {
       const reason = error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
       // A cooldown is not a new cause and asked nobody: keep the failure that
@@ -354,11 +381,12 @@ export class IssuerKeySet {
     const usable = this.#discoveryUsable(now);
     if (
       this.#discoveryAttemptAt !== null &&
-      now - this.#discoveryAttemptAt < this.#waitMs(this.#discoveryFailures, usable)
+      // An expired document is read again after the shortest wait, also when its
+      // last read succeeded.
+      now - this.#discoveryAttemptAt < this.#waitMs(Math.max(1, this.#discoveryFailures), usable)
     ) {
-      if (this.#discovery === null || (this.#requestBound && !usable)) {
-        throw new RefreshError(DISCOVERY_COOLDOWN);
-      }
+      // Past `maxStaleMs` the held document supplies no key-set URL.
+      if (!usable) throw new RefreshError(DISCOVERY_COOLDOWN);
       return;
     }
     const attemptAt = this.#attemptAt(this.#discoveryAttemptAt, now, usable);
@@ -390,10 +418,8 @@ export class IssuerKeySet {
       }
       this.#discoveryFailures++;
       this.#discoveryAttemptAt = this.#runtime.hrtime();
-      if (this.#requestBound) {
-        this.#discoveryFailure =
-          error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
-      }
+      this.#discoveryFailure =
+        error instanceof RefreshError ? error.message : 'discovery-fetch-failed';
       throw error;
     } finally {
       this.#discoveryInflight = null;
@@ -403,9 +429,21 @@ export class IssuerKeySet {
   /**
    * Reads `jwks_uri` from the discovery document, fetching it when absent or
    * past the key-set TTL. The whole document is kept for later readers.
+   *
+   * @param heldAfter - Told why the read failed when a held document answers instead
    */
-  async #discover(): Promise<string> {
-    await this.#ensureDiscovery();
+  async #discover(heldAfter: (reason: string) => void): Promise<string> {
+    try {
+      await this.#ensureDiscovery();
+    } catch (error) {
+      // A held document answers until `maxStaleMs`: the key set refreshes from
+      // its `jwks_uri` although this discovery read failed. Without a usable
+      // one the error goes to the caller; a cooldown refusal always does,
+      // because it is raised only then. After `close()` no further read may
+      // start.
+      if (this.#closed || !this.#discoveryUsable(this.#runtime.hrtime())) throw error;
+      heldAfter(error instanceof RefreshError ? error.message : 'discovery-fetch-failed');
+    }
     const jwksUri = this.#discovery?.jwks_uri;
     if (typeof jwksUri !== 'string' || !isAcceptableFetchUrl(jwksUri)) {
       throw new RefreshError('discovery-jwks-uri-invalid');

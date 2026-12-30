@@ -15,9 +15,9 @@ export function verificationCommands(facts: ProjectFacts): readonly string[] {
         ...(has('check') ? ['check'] : []),
         'deno lint',
         'deno fmt --check',
-        ...(has('test') ? ['test'] : []),
+        ...['test', 'test:e2e'].filter(has),
       ]
-    : ['check', 'lint', 'format:check', 'test'].filter(has);
+    : ['check', 'lint', 'format:check', 'test', 'test:e2e'].filter(has);
 }
 
 /** A rule's applicability and the packages whose exports its prose uses. */
@@ -44,7 +44,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'generate',
     packages: [],
     applies: () => true,
-    text: 'Use setu generate, then edit; follow printed guidance. Use `setu generate policy <name>` for route or page middleware. Never edit CLI-owned index.ts files. Kernel routes live only in *.controller.ts: src/controllers/ (services: src/services/); after the first setu g module, only src/modules/<name>/ (--module). Moved one? setu sync.',
+    text: 'Use setu generate, then edit; follow its guidance. Route or page middleware: `setu generate policy <name>`. Named route changed: setu types. Never edit CLI-owned index.ts files. Kernel routes live only in *.controller.ts: src/controllers/ (services: src/services/); after the first setu g module, only src/modules/<name>/ (--module). Moved one? setu sync.',
   },
   {
     id: 'services',
@@ -57,7 +57,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     packages: [],
     // Omitted when nothing is listed under Not installed: the rule would point at an empty list.
     applies: (f) => notInstalledAddables(f).length > 0,
-    text: 'Never hand-write what a package under Not installed provides (a cache, queue, event bus, auth): setu add it and use it.',
+    text: 'Never hand-write what a package under Not installed provides (a cache, queue, event bus, auth): setu add it.',
   },
   {
     id: 'functional',
@@ -76,7 +76,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'class-based',
     packages: ['decorator-plugin', 'di-plugin'],
     applies: (f) => f.style === 'class-based',
-    text: 'Use `@Controller` and `@Get` on classes and methods. These are TC39 decorators: no parameter decorators. `@Params(Body(), Param("id"))` names method arguments; class-level `@Inject("token")` names constructor dependencies. `@Injectable({ token })` services are built by `DiPlugin`. Use `@Transactional`, `@Cacheable`, `@CacheEvict` and `@UseMiddleware`. Register `@Respond`, `@Subscribe`, `@SubscribeBatch`, `@Processor` and `@Subscription` classes via `DecoratorPlugin({ ingress })`.',
+    text: 'Use `@Controller`/`@Get` on classes/methods. TC39 decorators: no parameter decorators. `@Params(Body(), Param("id"))` names method arguments; class-level `@Inject("token")` names constructor dependencies. `@Injectable({ token })` services are built by `DiPlugin`. Use `@Transactional`, `@Cacheable`, `@CacheEvict` and `@UseMiddleware`. Register `@Respond`, `@Subscribe`, `@SubscribeBatch`, `@Processor` and `@Subscription` classes via `DecoratorPlugin({ ingress })`.',
   },
   {
     id: 'cross-module-functional',
@@ -150,13 +150,13 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'full-stack',
     packages: ['react-router-plugin'],
     applies: (f) => hasPackage(f, 'react-router-plugin') && f.runtime !== 'cloudflare-workers',
-    text: "Routes: app/routes/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Dev: start:dev (Vite in-process; no build). Production: build then start on Node, Deno, Bun. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
+    text: "Routes: app/routes/{_app,_auth}/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Dev: start:dev (Vite in-process; no build). Production: build then start on Node, Deno, Bun. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
   },
   {
     id: 'full-stack-workers',
     packages: ['react-router-plugin'],
     applies: (f) => hasPackage(f, 'react-router-plugin') && f.runtime === 'cloudflare-workers',
-    text: "Routes: app/routes/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Develop: dev script (wrangler dev builds client and server first; no in-process Vite loop). Ship: deploy script. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs with /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
+    text: "Routes: app/routes/{_app,_auth}/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Develop: dev script (wrangler dev builds first; no in-process Vite loop). Ship: deploy script. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
   },
   {
     id: 'messaging',

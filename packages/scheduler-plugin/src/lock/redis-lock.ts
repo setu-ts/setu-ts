@@ -227,11 +227,23 @@ export class RedisLock implements IDistributedLock {
   /**
    * Connect to the Redis backend.
    *
-   * @throws {Error} When `disconnect()` was called while it was connecting
+   * @throws {Error} When `disconnect()` was called while it was connecting, or
+   *   the given client is factory-made and already closed
    */
   async connect(): Promise<void> {
     if (this.#connected) {
       return;
+    }
+    // This lock never opens a client itself, so a factory-made client a
+    // `disconnect()` ended can never be served again: refuse by name instead
+    // of resolving over it.
+    const given = this.#options.client;
+    if (
+      given !== undefined &&
+      closesGivenRedisClient(given) &&
+      (given as { status?: unknown }).status === 'end'
+    ) {
+      throw new Error('RedisLock cannot connect: the given client is closed');
     }
     const disconnects = this.#disconnects;
     let own: ConnectionWatch | undefined;

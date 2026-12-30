@@ -94,9 +94,12 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   },
   'docs/tutorial.md': { total: 38, ts: 9, compile: 0, external: 0, pseudocode: 0, skipped: 29 },
   'docs/programmatic-api.md': {
-    total: 41,
-    ts: 41,
-    compile: 41,
+    // The Hono middleware section adds one fence: it imports `@setu-ts/common`
+    // beside `hono`, so it compiles as a fragment through the committed `ctx`
+    // prelude rather than being excluded.
+    total: 43,
+    ts: 43,
+    compile: 43,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -131,10 +134,11 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     skipped: 7,
   },
   'docs/cli-build.md': {
-    // Shell fences for build, client, credentials and plugin commands, and the compiling plugin-command example.
-    total: 6,
-    ts: 1,
-    compile: 1,
+    // Shell fences for build, client, credentials and plugin commands, and the compiling route-name and
+    // plugin-command examples.
+    total: 7,
+    ts: 2,
+    compile: 2,
     external: 0,
     pseudocode: 0,
     skipped: 5,
@@ -372,7 +376,8 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // M142: the pages guide; every TypeScript fence compiles.
   // M143l: +2 compiling fences — the `PagePolicy` `intent` example and the
   // invite form that names its intent beside the CSRF token.
-  'docs/pages.md': { total: 10, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 0 },
+  // +1 compiling: storing a page's records in PostgreSQL.
+  'docs/pages.md': { total: 11, ts: 11, compile: 11, external: 0, pseudocode: 0, skipped: 0 },
   'docs/cli-generate.md': { total: 9, ts: 3, compile: 3, external: 0, pseudocode: 0, skipped: 6 },
 };
 
@@ -453,10 +458,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The full-stack sign-in recipe in docs/auth-sign-in.md (+3 compiling).
   // The sign-in exclusion in docs/tutorial.md (+1 skipped).
   // The NATS dead-letter command in docs/messaging-brokers.md (+1 skipped shell fence).
+  // The Hono middleware section in docs/programmatic-api.md (+1 compiling fence,
+  // a fragment through the `ctx` prelude; `hono` resolves through the snippet
+  // tsconfig's paths, the way the other third-party imports do).
+  // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
   // The NATS client install command in the same guide (+1 skipped shell fence).
-  total: 539,
-  ts: 373,
-  compile: 331,
+  total: 543,
+  ts: 377,
+  compile: 335,
   external: 33,
   pseudocode: 0,
   skipped: 166,

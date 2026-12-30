@@ -29,6 +29,7 @@ export interface CacheStoreOptions {
    * Key prefix applied to all cache keys. Default for store `'redis'`: `cache:default:`, or
    * `cache:<name>:` for a named instance; for the others `''`. With store `'redis'` and an explicit
    * `''`, `clear()` rejects, because every key on the server would match.
+   * End a Redis prefix with `:` so `clear()` matches the intended namespace.
    */
   prefix?: string;
   /** Default TTL in seconds when `set` omits it. Without one such an entry has no expiry. */
@@ -48,8 +49,8 @@ export interface CacheStoreOptions {
    * Bound on one Redis command, in milliseconds (store `'redis'` only;
    * ignored by `'memory'` and `'noop'`). Default `15000`; `0` disables it.
    * A paused or partitioned server keeps its socket open, so without a bound
-   * a command waits forever; with it the command REJECTS, the cache call is
-   * counted `failed`, and the caller sees the error. Applied as ioredis
+   * a command waits indefinitely; with it the command rejects and is counted
+   * as `failed`. Applied as ioredis
    * `commandTimeout` to the client the store builds — never to an injected
    * `client`, which keeps its own configuration. A value outside `0`–
    * `2147483647` (including `NaN`) throws `RangeError` at construction.
@@ -105,6 +106,13 @@ export interface CachePluginOptions {
   name?: string;
   /** Store-specific options. */
   options?: CacheStoreOptions;
+  /**
+   * When a cache read cannot reach its store, `'load'` runs the loader or handler and skips the
+   * cache write. Use `'refuse'` to propagate the error; while the store hangs, simultaneous
+   * `getOrSet` calls for one key can then wait one after another. Defaults to `'load'`.
+   * @since 0.15.0
+   */
+  whenUnavailable?: 'load' | 'refuse';
   /**
    * The capability token of the transaction scope this cache defers through:
    * the `onSettled` seam is resolved at CALL time under
@@ -217,7 +225,10 @@ export interface IRedisClient {
  * ```typescript
  * import { cacheMiddleware } from '@setu-ts/cache-plugin';
  *
- * app.router.use('/api/data', cacheMiddleware({ ttlSeconds: 300 }));
+ * app.router.get('/api/data', {
+ *   middleware: [cacheMiddleware({ ttlSeconds: 300 })],
+ *   handler: (ctx) => ctx.response.json({ ready: true }),
+ * });
  * ```
  * @since 0.1.0
  */
@@ -258,6 +269,7 @@ export interface CacheMiddlewareOptions {
   store?: string;
   /**
    * HTTP status codes eligible for caching, whole numbers from 100 to 599. Defaults to `[200]`.
+   * A status applies to responses the handler sends; thrown errors are not cached.
    */
   cacheableStatuses?: readonly number[];
   /**

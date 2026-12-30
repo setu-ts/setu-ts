@@ -1,11 +1,10 @@
 /**
  * `normalizeRendered` — the whole conversion every arm funnels through.
  *
- * Each case asserts the RUNTIME shape (`typeof === 'string'`), not only the
- * text: `toString()` is statically typed `string` but returns a Promise for
- * any tree holding an async component, and the awaited value is a boxed
- * `String` object — so the two awaits and the `String(...)` are each
- * load-bearing and the type-checker hides all three defects (M92 §3.2).
+ * Each case asserts the text and the runtime shape (`typeof === 'string'`).
+ * In `hono@5.0.6`, `toString()` returns a Promise for a tree holding an async
+ * component, and awaiting it yields a boxed `String` object. The renderer
+ * awaits both the component and its rendered text, then calls `String(...)`.
  *
  * @module
  */

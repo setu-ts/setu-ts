@@ -238,9 +238,10 @@ export interface TrustedIssuer {
   /**
    * Key-set cache timings, in milliseconds, each a finite positive number:
    * `ttlMs` (default 10 minutes) before a refetch, `minRefreshIntervalMs`
-   * (default 60 s) between fetch attempts, `fetchTimeoutMs` (default 5 s, at most 2147483647) per
-   * fetch, and `maxStaleMs` (default 24 hours) that the last good set stays
-   * usable after it was last confirmed while fetches fail.
+   * (default 60 s) between fetch attempts, usually less while nothing usable is held,
+   * `fetchTimeoutMs` (default 5 s, at most 2147483647) per fetch, and `maxStaleMs`
+   * (default 24 hours) that the last good set stays usable after it was last
+   * confirmed while fetches fail.
    */
   readonly keySet?: {
     readonly ttlMs?: number;

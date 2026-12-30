@@ -40,6 +40,7 @@ import {
 import { escapeName } from '../utils/names.ts';
 import {
   type AppLoader,
+  type AppLoadPurpose,
   configModuleExists,
   configModulePath,
   denoInstallRefusal,
@@ -75,7 +76,7 @@ export interface PluginCommandDependencies {
   readonly log: (message: string) => void;
   /** Writes a line of error output. */
   readonly error: (message: string) => void;
-  /** Loads the config module; defaults to a real import through `tsx`. */
+  /** Loads the config module; defaults to `importProjectModule`. */
   readonly loadApp?: AppLoader;
   /**
    * The environment record the project's dotenv values are assigned into;
@@ -125,7 +126,7 @@ export async function withStartedApp<T>(
   deps: PluginCommandDependencies,
   dir: string,
   config: string | undefined,
-  purpose: 'plugin commands' | 'client',
+  purpose: AppLoadPurpose,
   use: (app: IApplication) => Promise<T> | T,
 ): Promise<T> {
   throwIfInterrupted(deps.interrupt);

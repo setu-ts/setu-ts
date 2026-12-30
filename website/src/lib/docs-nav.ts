@@ -117,7 +117,7 @@ export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'cli-check':
     'setu check and setu sync: the wiring check, its findings, and the files the CLI owns.',
   'cli-build':
-    'setu build, the typed API client, encrypted credentials and plugin-contributed commands.',
+    'setu build, the typed API client, generated route names, encrypted credentials and plugin-contributed commands.',
   'cli-agents':
     'setu agents: writing and checking the AGENTS.md brief a project gives coding agents.',
   'database-transactions':
@@ -171,7 +171,7 @@ export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
   'migration-fastify': 'Migrating a Fastify project to Setu-TS.',
   upgrading: 'What each release requires changing in your project, version by version.',
   versioning:
-    'What the pre-1.0 version number promises: minors carry breaking changes, patches are always safe.',
+    'What the pre-1.0 version number promises: minors break something only when it is unavoidable, patches are always safe.',
   'runtime-deployment':
     'Running the same application on Node.js, Deno, Bun, and Cloudflare Workers.',
   deployment:

@@ -68,6 +68,36 @@ describe('createPathMatcher', () => {
     expect(isExcluded('/live')).toBe(true);
   });
 
+  // A frozen expression cannot take the `lastIndex` reset, so the matcher must
+  // test its own copy, never the caller's expression itself.
+  it('accepts a frozen expression without flags', () => {
+    const isExcluded = createPathMatcher([Object.freeze(/^\/a/)]);
+    expect(isExcluded('/a/b')).toBe(true);
+    expect(isExcluded('/b')).toBe(false);
+  });
+
+  it('accepts a frozen `g`-flagged expression, on every call', () => {
+    const isExcluded = createPathMatcher([Object.freeze(/\/live/g)]);
+    expect(isExcluded('/live')).toBe(true);
+    expect(isExcluded('/live')).toBe(true);
+    expect(isExcluded('/live')).toBe(true);
+  });
+
+  it('leaves the caller-owned expression untouched, including its lastIndex', () => {
+    const pattern = /\/live/g;
+    pattern.lastIndex = 3;
+    const isExcluded = createPathMatcher([pattern]);
+    expect(isExcluded('/live')).toBe(true);
+    expect(pattern.lastIndex).toBe(3);
+  });
+
+  it('keeps the flags of a frozen expression — `i` still ignores case', () => {
+    const isExcluded = createPathMatcher([Object.freeze(/^\/Live/i)]);
+    expect(isExcluded('/LIVE')).toBe(true);
+    expect(isExcluded('/live')).toBe(true);
+    expect(isExcluded('/orders')).toBe(false);
+  });
+
   it('duplicate literals collapse without changing the answer', () => {
     const isExcluded = createPathMatcher(['/live', '/live']);
     expect(isExcluded('/live')).toBe(true);

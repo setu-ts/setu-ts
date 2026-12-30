@@ -5,6 +5,12 @@
  * Owns the background-refreshed cache, the in-flight coalescing, the balancer, and the
  * ejection filter, so a provider only answers "who is running this service".
  *
+ * Where I/O ends with the request that started it (Cloudflare Workers), a
+ * cold name is read by each request until one answer is stored and a warm
+ * name is served at once while its refresh runs in the background; overlapping
+ * reads are numbered, and one that started before the read whose answer is
+ * stored leaves that answer in place.
+ *
  * @module
  */
 import {
@@ -36,6 +42,9 @@ import { DiscoveryUnavailableError } from '../errors.ts';
 /** Cached names that have only ever answered empty, before the oldest is evicted. */
 const MAX_EMPTY_ONLY_NAMES = 256;
 
+/** Settles a handed-over read without a rejection nobody handles. */
+const readNoop = (): void => {};
+
 /** A reporter that drops every report, for a service built without one. */
 const SILENT_REPORTER: ConnectionErrorReporter = { report() {}, recovered() {} };
 
@@ -47,6 +56,17 @@ interface CacheEntry {
   snapshot: readonly ReturnType<typeof snapshotInstance>[];
   failed: boolean;
   emptySince?: number;
+  /**
+   * The number of the read that last stored this entry, so a read that
+   * started before it cannot overwrite it when the reads finish in another
+   * order. Absent while only watch deliveries have answered.
+   */
+  readNumber?: number;
+  /**
+   * The newest read that had started when a failure was last counted. Reads that overlap and fail
+   * together then space the next refresh as one failure.
+   */
+  failedThrough?: number;
 }
 
 /** A cache acceptance and whether its list changed. */
@@ -90,6 +110,10 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
   >();
   readonly #watchSequences = new Map<string, number>();
   readonly #nameWatches = new Map<string, INameWatch>();
+  /** Whether I/O ends with the request that started it (Cloudflare Workers). */
+  readonly #requestBound: boolean;
+  /** The number of the most recently started read, across all names. */
+  #readNumber = 0;
   /** Cached names that have only ever answered empty, oldest first. */
   readonly #emptyOnly = new Set<string>();
   readonly #emptyTimers = new Map<string, TimerHandle>();
@@ -127,6 +151,7 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
     this.#provider = provider;
     this.#runtime = runtime;
     this.#options = options;
+    this.#requestBound = resolveProbeTiming(runtime).requestBound === true;
     this.#balancer = createLoadBalancer(options.strategy, runtime);
     this.#ejection =
       options.ejection === false ? null : new EjectionTracker(runtime, options.ejection);
@@ -231,6 +256,15 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
   }
 
   #startRead(serviceName: string): Promise<readonly ServiceInstance[]> {
+    if (this.#requestBound) {
+      // Each request reads for itself until one answer is stored, and the
+      // read is kept alive so it can finish after the response. With no
+      // shared in-flight entry, overlapping reads are ordered by their
+      // numbers in `#read`.
+      const read = this.#read(serviceName).finally(() => this.#scheduleEmptyRefresh(serviceName));
+      this.#keepAlive(read);
+      return read;
+    }
     const read = this.#read(serviceName).finally(() => {
       if (this.#inFlight.get(serviceName) === read) this.#inFlight.delete(serviceName);
       this.#scheduleEmptyRefresh(serviceName);
@@ -239,6 +273,15 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
     });
     this.#inFlight.set(serviceName, read);
     return read;
+  }
+
+  /** Lets a request-bound read finish after its request, where the runtime can. */
+  #keepAlive(read: Promise<readonly ServiceInstance[]>): void {
+    try {
+      this.#runtime.waitUntil?.(read.then(readNoop, readNoop));
+    } catch {
+      // Outside a request there is nothing to extend; the read still runs.
+    }
   }
 
   async pick(serviceName: string, options?: PickOptions): Promise<ServiceInstance | null> {
@@ -375,7 +418,9 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
     this.#listenerFailures.delete(name);
     if (this.#nameWatches.get(name) === state) this.#nameWatches.delete(name);
     state.stop?.();
-    if (!this.#inFlight.has(name)) this.#watchSequences.delete(name);
+    // Where reads overlap, a running read is invisible in `#inFlight`, so the
+    // sequence entry stays until `close()` clears it.
+    if (!this.#requestBound && !this.#inFlight.has(name)) this.#watchSequences.delete(name);
     if (!this.#closed) this.#evictEmptyOnly();
   }
 
@@ -535,7 +580,11 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
   }
 
   /** Store every successful read and watch delivery through the same empty rule. */
-  #accept(serviceName: string, instances: readonly ServiceInstance[]): IAcceptedAnswer {
+  #accept(
+    serviceName: string,
+    instances: readonly ServiceInstance[],
+    read?: number,
+  ): IAcceptedAnswer {
     const old = this.#cache.get(serviceName);
     const now = this.#runtime.hrtime();
     const emptySince = old?.emptySince ?? now;
@@ -557,6 +606,9 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
     } else {
       this.#emptyOnly.delete(serviceName);
     }
+    // A watch delivery keeps the read number of the read that stored the
+    // entry; a read stamps its own number over it.
+    const readNumber = read ?? old?.readNumber;
     this.#cache.set(serviceName, {
       instances: accepted,
       stampMs: now,
@@ -564,6 +616,7 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
       snapshot: accepted.map(snapshotInstance),
       failed: false,
       ...(held ? { emptySince } : {}),
+      ...(readNumber === undefined ? {} : { readNumber }),
     });
     this.#readSucceeded(serviceName);
     this.#evictEmptyOnly(serviceName);
@@ -576,6 +629,10 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
 
   async #read(serviceName: string): Promise<readonly ServiceInstance[]> {
     const sequence = this.#watchSequences.get(serviceName) ?? 0;
+    // Reads are numbered by a counter, so a read that started before another
+    // one is recognized when both answer: on a platform where reads overlap,
+    // the older one leaves the newer one's stored answer in place.
+    const read = ++this.#readNumber;
     let instances: readonly ServiceInstance[];
     try {
       const ms = this.#options.resolveTimeoutMs;
@@ -603,10 +660,18 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
           // An evicted watch entry was empty-only, so its newest answer is still [].
           return stale?.instances ?? [];
         }
+        // A newer read answered while this one ran: its stored list is the
+        // fresher one, so this older read reports nothing and changes nothing.
+        if (stale?.readNumber !== undefined && read < stale.readNumber) {
+          return stale.instances;
+        }
         this.#resolveReporterFor(serviceName).report(error);
         if (stale !== undefined) {
           stale.failed = true;
-          this.#backoff.failed(serviceName);
+          if (read > (stale.failedThrough ?? 0)) {
+            stale.failedThrough = this.#readNumber;
+            this.#backoff.failed(serviceName);
+          }
           return stale.instances;
         }
       }
@@ -630,10 +695,17 @@ export class ServiceDiscoveryService implements IServiceDiscovery {
     }
     if (this.#closed) return instances;
     if ((this.#watchSequences.get(serviceName) ?? 0) !== sequence) {
-      this.#readSucceeded(serviceName);
+      // The delivery recorded its own success. A read that started after it may
+      // have failed since, and this older answer must not end that failure.
       return this.#cache.get(serviceName)?.instances ?? [];
     }
-    const accepted = this.#accept(serviceName, instances);
+    const stored = this.#cache.get(serviceName);
+    if (stored?.readNumber !== undefined && read < stored.readNumber) {
+      // A newer read answered while this one ran: this older read returns the
+      // stored list and changes nothing.
+      return stored.instances;
+    }
+    const accepted = this.#accept(serviceName, instances, read);
     if (accepted.changed) this.#broadcast(serviceName, accepted.instances);
     return accepted.instances;
   }

@@ -27,6 +27,45 @@ import { runWithTimeout, validateTimeoutMs } from '../patterns/timeout.ts';
 
 const checks = optionChecks('resilience-plugin');
 
+/** The longest delay every runtime's `setTimeout` accepts, in milliseconds. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** Does nothing: absorbs a handed-over promise's outcome, and is a holding timer's callback. */
+const noop = (): void => {};
+
+/**
+ * Lets one call finish after its request, where the runtime can: the whole
+ * run promise is handed to `waitUntil` with its rejection absorbed, so the
+ * caller keeps their own outcome and no rejection goes unhandled. Outside a
+ * request there is nothing to extend; the call still runs.
+ *
+ * @param runtime - The runtime services carrying `waitUntil`
+ * @param work - The whole call, its queue wait included
+ */
+function keepAliveFor(runtime: IRuntimeServices, work: Promise<unknown>): void {
+  try {
+    runtime.waitUntil?.(work.then(noop, noop));
+  } catch {
+    // The host refuses the hand-over; the call still runs.
+  }
+}
+
+/**
+ * Keeps a waiting call's request open on Cloudflare Workers, which ends a
+ * request that has nothing of its own left to run, even while it waits for a
+ * slot another request frees. One pending timer is enough; it does nothing.
+ *
+ * @param runtime - The runtime services whose timer is used
+ * @returns The hold for the bulkhead, or `undefined` on every other runtime
+ */
+function requestHoldFor(runtime: IRuntimeServices): (() => () => void) | undefined {
+  if (runtime.platform() !== 'cloudflare-workers') return undefined;
+  return () => {
+    const timer = runtime.setTimeout(noop, MAX_TIMER_MS);
+    return () => runtime.clearTimeout(timer);
+  };
+}
+
 /**
  * Copies and validates a retry policy. Each caller field is read once. Only
  * the frozen copy is used by the retry loop, and optional fields are carried
@@ -268,8 +307,14 @@ export class ResilienceService implements IResilienceService {
 
     if (bulkheadPolicy !== undefined) {
       // Created ONCE per chain, not per invocation: every execution of this
-      // chain shares this bulkhead's slots and queue.
-      const bulkhead = new Bulkhead(bulkheadPolicy);
+      // chain shares this bulkhead's slots and queue. Each admitted call's
+      // whole run is handed to `waitUntil`, so a queued call that is admitted
+      // continues after the request that made it has ended.
+      const bulkhead = new Bulkhead(
+        bulkheadPolicy,
+        (work) => keepAliveFor(this.#runtime, work),
+        requestHoldFor(this.#runtime),
+      );
       const inner = call;
       call = (fn, signal) => bulkhead.run((s) => inner(fn, s), signal);
     }

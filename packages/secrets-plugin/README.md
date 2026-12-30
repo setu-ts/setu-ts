@@ -176,7 +176,9 @@ These arms were run against local stand-ins only — LocalStack (Secrets Manager
 Vault) and, for `gcp`, a server that never answers and a closed port; no live AWS, Google or Azure
 account was used.
 
-**Since M101a** a secret name is checked and encoded before it reaches the URL. Each `/`-separated
+<!-- version:history -->
+
+**Since 0.9.0** a secret name is checked and encoded before it reaches the URL. Each `/`-separated
 segment is percent-encoded, so `app db/pass` is read from `app%20db/pass`, and a name with an empty,
 `.` or `..` segment (`../../sys/health`, `a//b`, `a/`) is refused before any request is sent: it
 would otherwise address a Vault endpoint outside the mount with the token attached. A name longer
@@ -285,11 +287,11 @@ the configuration declares, never the committed `.env.test` — a new file creat
 Cloudflare Workers the key is never printed. Elsewhere it is printed only when the project loads no
 dotenv file but `.env.test`, the CLI finds it cannot read `envFilePath`, or a nested `.gitignore`
 brings that file back into Git. Outside Cloudflare Workers, plugin commands (`setu commands` and any
-command a plugin registers) and `setu client` load that dotenv file before booting the application,
-so they read the key from it too; a key already set in the shell wins over the file. To create or
-edit the file, run a script with the helpers that reads the key from your shell; export a printed
-key there, or load the dotenv file that holds it first (`node --env-file=.env script.ts` on Node
-22.18 or newer; add `--experimental-strip-types` on 22.15 to 22.17; `--env-file=.dev.vars` on
+command a plugin registers), `setu client` and `setu types` load that dotenv file before booting the
+application, so they read the key from it too; a key already set in the shell wins over the file. To
+create or edit the file, run a script with the helpers that reads the key from your shell; export a
+printed key there, or load the dotenv file that holds it first (`node --env-file=.env script.ts` on
+Node 22.18 or newer; add `--experimental-strip-types` on 22.15 to 22.17; `--env-file=.dev.vars` on
 Workers); never write the key into the repository:
 
 ```typescript
@@ -364,10 +366,10 @@ export const secrets = SecretsPlugin({
 `EnvProvider` and `CredentialsFileProvider` are read-only: `rotate()` (and provider `set`) rejects
 with `ReadOnlySecretProviderError`, because environment variables cannot be mutated at runtime and
 the credentials file changes only through its editing script. The error is branded
-`501 Not Implemented` (X20-2): nothing is wrong with the caller — the configured provider cannot
-store or rotate secrets, permanently — so an application running `errorHandler` answers the write
-attempt with a `501` in its configured format instead of a masked `500`. Both public write paths
-inherit the refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
+`501 Not Implemented`: nothing is wrong with the caller — the configured provider cannot store or
+rotate secrets, permanently — so an application running `errorHandler` answers the write attempt
+with a `501` in its configured format instead of a masked `500`. Both public write paths inherit the
+refusal from the one `set` throw site, because `SecretsService.rotate()` delegates to
 `provider.set()`.
 
 ### What `set()` means per provider
@@ -376,8 +378,8 @@ inherit the refusal from the one `set` throw site, because `SecretsService.rotat
 but the method means a different thing on every provider. A bootstrap that reads a secret, finds it
 absent, and writes a default works on some providers and fails on others, and the failure names _not
 found_ — which reads as a problem with the secret being written rather than with the API being used.
-The divergence is documented here rather than removed: making `set()` mean one thing is the
-ROADMAP's X20-3, a contract question deliberately ungrouped from this one.
+The divergence is documented here rather than removed: making `set()` mean one thing is a contract
+question deliberately ungrouped from this one.
 
 | Provider        | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                                     |
 | --------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |

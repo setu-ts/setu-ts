@@ -9,7 +9,8 @@ import { run as runProcess } from '../../../../test/node-helpers.ts';
  * diagnostics source counts it `failed`, the route answers (the kernel's
  * `500` — status classification for a cache outage is out of this letter's
  * scope), and `/health` reports the cache indicator `down`. After unpause the
- * same route answers `200` again.
+ * same route answers `200` again. Read-through routes answer while Redis is paused and cache
+ * their next response once Redis recovers.
  *
  * Guarded with `ignore:` on `REDIS_URL` (never an early return, so an unset
  * variable is reported as IGNORED rather than passing). CI sets it and runs
@@ -23,6 +24,7 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type {
   HandlerResult,
   ICacheDiagnosticsSource,
+  ICacheService,
   ICacheStore,
   IRequestContext,
 } from '@setu-ts/common';
@@ -30,7 +32,7 @@ import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { HealthPlugin } from '@setu-ts/health-plugin';
 
-import { CachePlugin } from '../../src/index.ts';
+import { cacheMiddleware, CachePlugin } from '../../src/index.ts';
 import { REDIS_CLIENTS, redisOptions } from '../../../common/test/fixtures/redis-clients.ts';
 
 describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
@@ -102,6 +104,19 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
           return ctx.response.json({ value: await cache.get('k') });
         },
       });
+      let loads = 0;
+      let handlers = 0;
+      app.router.get('/loaded', async (ctx) => {
+        const cache = ctx.services.get(CAPABILITIES.CACHE) as ICacheService;
+        const value = await cache.getOrSet('loaded', () => Promise.resolve(++loads));
+        return ctx.response.json({ value });
+      });
+      app.router.get('/response', {
+        middleware: [cacheMiddleware()],
+        handler: (ctx) => ctx.response.json({ value: ++handlers }),
+      });
+      const request = (path: string) =>
+        app.inject({ method: 'GET', url: `http://localhost${path}` });
       await app.start();
 
       const cache = app.services.get<ICacheStore>(CAPABILITIES.CACHE);
@@ -128,6 +143,13 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
         const get = source.snapshot().records.find((record) => record.operation === 'get');
         expect(get).toMatchObject({ count: 2, succeeded: 1, failed: 1 });
 
+        for (const path of ['/loaded', '/response']) {
+          const fallback = await request(path);
+          expect(fallback.statusCode).toBe(200);
+          expect(fallback.json()).toEqual({ value: 1 });
+          if (path === '/response') expect(fallback.headers.get('x-cache')).toBe('MISS');
+        }
+
         const down = await waitForCache(app, 'down');
         expect(down).toEqual({ statusCode: 503, cache: 'down' });
 
@@ -136,6 +158,12 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
         const recovered = await app.inject({ method: 'GET', url: 'http://localhost/cached' });
         expect(recovered.statusCode).toBe(200);
         expect(recovered.json()).toEqual({ value: 'stored-value' });
+        for (const path of ['/loaded', '/response']) {
+          expect((await request(path)).json()).toEqual({ value: 2 });
+          const hit = await request(path);
+          expect(hit.json()).toEqual({ value: 2 });
+          if (path === '/response') expect(hit.headers.get('x-cache')).toBe('HIT');
+        }
       } finally {
         if (paused) await docker(['unpause', containerId]).catch(() => '');
         await app.stop();

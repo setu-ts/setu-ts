@@ -30,6 +30,7 @@ import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import { DatabaseUnavailableError, TenantIdRefusedError } from '../errors.ts';
 import type { DatabasePluginOptions, IDatabaseService } from '../interfaces/index.ts';
 import type { DataChangeHooks } from '../services/data-change-hooks.ts';
+import { keepAlive } from '../services/keep-alive.ts';
 import { constructDatabaseService, type ConstructionLogger } from '../plugin/database-plugin.ts';
 
 /**
@@ -104,7 +105,9 @@ export interface TenantDatabasesOptions {
    * Most an `acquire` waits at capacity, in ms; an integer from
    * 1 to 2147483647. It bounds the wait for a slot, not the build that
    * follows. Past it the acquire refuses with `DatabaseUnavailableError`
-   * (`reason: 'pool-saturated'`).
+   * (`reason: 'pool-saturated'`). On Cloudflare Workers it also bounds the
+   * wait for another request's build, a wait for a slot included
+   * (`reason: 'unreachable'`).
    */
   readonly acquireTimeoutMs: number;
   /**
@@ -236,7 +239,9 @@ export class TenantDatabases {
    *   `404` hint — the same status the registry answers `Unknown Tenant`
    *   with by default
    * @throws {DatabaseUnavailableError} When no slot came free within
-   *   `acquireTimeoutMs` (`reason: 'pool-saturated'`)
+   *   `acquireTimeoutMs` (`reason: 'pool-saturated'`), or on Cloudflare
+   *   Workers when another request was still opening the database at its end
+   *   (`reason: 'unreachable'`)
    * @throws {Error} When the pool is closed, or when the build failed (the
    *   build error propagates unchanged, and the failed build is removed so
    *   the next call retries)
@@ -266,6 +271,28 @@ export class TenantDatabases {
       timer: undefined,
     };
     const group = this.#join(tenantId, waiter);
+    // A request that waits for a build of another request has nothing of its own left to run, and
+    // Cloudflare Workers would end it. One pending timer keeps it open and ends the wait: the other
+    // request, and with it the build, may be gone.
+    const holding =
+      group.owner !== waiter && this.#runtime.platform() === 'cloudflare-workers'
+        ? this.#runtime.setTimeout(() => this.#endBuildWait(group, waiter), this.#acquireTimeoutMs)
+        : undefined;
+    try {
+      return await this.#wait(group, waiter);
+    } finally {
+      if (holding !== undefined) this.#runtime.clearTimeout(holding);
+    }
+  }
+
+  /**
+   * Waits for a joined group's lease, and starts the build when the slot is this waiter's.
+   *
+   * @param group - The tenant's group, which the waiter has joined
+   * @param waiter - The calling acquire
+   * @returns The lease
+   */
+  async #wait(group: TenantGroup, waiter: Waiter): Promise<TenantDatabaseLease> {
     // A free slot is taken in this same synchronous step, so two acquires can
     // never both see it. Otherwise the wait ends with the slot or the result.
     if (group.owner !== waiter) {
@@ -373,26 +400,49 @@ export class TenantDatabases {
     return group;
   }
 
+  /** Ends one waiter's wait for another request's build; the wait for a slot has its own deadline. */
+  #endBuildWait(group: TenantGroup, waiter: Waiter): void {
+    if (group.owner === waiter) return;
+    if (group.build === undefined) {
+      // The slot deadline is due at this same moment; a build that starts first would cancel it.
+      this.#clearDeadline(waiter);
+      this.#refuseSlotWait(group, waiter);
+      return;
+    }
+    group.waiters.delete(waiter);
+    waiter.result.reject(
+      new DatabaseUnavailableError(
+        `This request waited acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms) for a tenant database that another request is opening, including any wait for a slot.`,
+      ),
+    );
+  }
+
   /** Bounds one waiter's wait for a slot by `acquireTimeoutMs`. */
   #armDeadline(group: TenantGroup, waiter: Waiter): void {
-    waiter.timer = this.#runtime.setTimeout(() => {
-      group.waiters.delete(waiter);
-      waiter.result.reject(
-        new DatabaseUnavailableError(
-          `The per-tenant database pool stayed at its maxOpen bound of ${String(this.#maxOpen)} for longer than acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms); no service slot was freed.`,
-          { reason: 'pool-saturated' },
-        ),
-      );
-      if (group.owner === waiter) {
-        // The slot stays with the tenant while it has another waiter.
-        this.#giveTurn(group);
-      }
-      if (group.waiters.size === 0) {
-        this.#waiting.delete(group.tenantId);
-        this.#building.delete(group.tenantId);
-      }
-      this.#serve();
-    }, this.#acquireTimeoutMs);
+    waiter.timer = this.#runtime.setTimeout(
+      () => this.#refuseSlotWait(group, waiter),
+      this.#acquireTimeoutMs,
+    );
+  }
+
+  /** Refuses one waiter whose wait for a slot ran out. */
+  #refuseSlotWait(group: TenantGroup, waiter: Waiter): void {
+    group.waiters.delete(waiter);
+    waiter.result.reject(
+      new DatabaseUnavailableError(
+        `The per-tenant database pool stayed at its maxOpen bound of ${String(this.#maxOpen)} for longer than acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms); no service slot was freed.`,
+        { reason: 'pool-saturated' },
+      ),
+    );
+    if (group.owner === waiter) {
+      // The slot stays with the tenant while it has another waiter.
+      this.#giveTurn(group);
+    }
+    if (group.waiters.size === 0) {
+      this.#waiting.delete(group.tenantId);
+      this.#building.delete(group.tenantId);
+    }
+    this.#serve();
   }
 
   /** Gives a group's slot to its oldest waiter. */
@@ -406,24 +456,30 @@ export class TenantDatabases {
   #startBuild(group: TenantGroup): void {
     for (const waiter of group.waiters) this.#clearDeadline(waiter);
     group.build = this.#build(group.tenantId);
-    void group.build.then(
-      (entry) => {
-        this.#building.delete(group.tenantId);
-        if (this.#closed) {
-          // `close()` waits for the build and closes its service itself.
-          this.#settle(group, (waiter) => waiter.result.reject(closedError()));
-          return;
-        }
-        // The entry opens already leased to every waiter, in one synchronous
-        // step, so no eviction can come between the build and its leases.
-        this.#settle(group, (waiter) => waiter.result.resolve(this.#lease(entry)));
-        this.#serve();
-      },
-      (error: unknown) => {
-        this.#building.delete(group.tenantId);
-        this.#settle(group, (waiter) => waiter.result.reject(error));
-        this.#serve();
-      },
+    // The build and the step that settles its waiters are handed to
+    // `waitUntil` together, so a build admitted from a queue keeps going
+    // after the request that queued it has ended.
+    keepAlive(
+      this.#runtime,
+      group.build.then(
+        (entry) => {
+          this.#building.delete(group.tenantId);
+          if (this.#closed) {
+            // `close()` waits for the build and closes its service itself.
+            this.#settle(group, (waiter) => waiter.result.reject(closedError()));
+            return;
+          }
+          // The entry opens already leased to every waiter, in one synchronous
+          // step, so no eviction can come between the build and its leases.
+          this.#settle(group, (waiter) => waiter.result.resolve(this.#lease(entry)));
+          this.#serve();
+        },
+        (error: unknown) => {
+          this.#building.delete(group.tenantId);
+          this.#settle(group, (waiter) => waiter.result.reject(error));
+          this.#serve();
+        },
+      ),
     );
   }
 
@@ -496,6 +552,18 @@ export class TenantDatabases {
       }
       throw error;
     }
+  }
+
+  /**
+   * Lets request-bound work finish after its request, where the runtime can.
+   * Internal: the tenant data store's database arm hands its whole
+   * lease-run over through this, so the slot it holds frees once the work
+   * ends even when its request has ended first.
+   *
+   * @param work - Work that must finish even though its request has ended
+   */
+  keepAlive(work: Promise<unknown>): void {
+    keepAlive(this.#runtime, work);
   }
 
   /**
@@ -646,6 +714,8 @@ export class TenantDatabases {
   #closeAndTrack(entry: TenantDatabaseEntry, now: number): void {
     const closing = this.#closeEntry(entry);
     this.#closing.set(closing, now);
+    // A background close outlives the request that triggered the eviction.
+    keepAlive(this.#runtime, closing);
     void closing.then(() => {
       this.#closing.delete(closing);
       this.#closeSettledAt = this.#runtime.hrtime();

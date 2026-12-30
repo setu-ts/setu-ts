@@ -138,6 +138,9 @@ app.router.post('/login', async (ctx) => {
 });
 ```
 
+Pass only the fields the session needs, such as `{ id: user.id }`. `signIn` copies a plain object's
+own enumerable fields, so keep the user row and its password hash out of the session.
+
 This route reads a JSON body. Under `SessionPlugin({ csrf })` an unsafe request without a valid
 token answers `403`, so a JSON client sends the token in the `x-csrf-token` header, and a form posts
 it in the `_csrf` field.
@@ -176,6 +179,9 @@ AuthPlugin({
   },
 });
 ```
+
+Allow 82 characters for a `PasswordHasher` hash. Its only algorithm, PBKDF2-SHA256, needs 80
+characters at the default 600,000 iterations, 81 at seven digits, and 82 at 10,000,000.
 
 The time is the same only when every stored hash was made with the configured `iterations`, so
 replace older hashes as shown after raising the number.
@@ -422,10 +428,9 @@ export function loader({ context }: { context: { get<V>(key: RouterContextKey<V>
 }
 ```
 
-A generated module's `/api` routes guard on `src/shared/require-signed-in.ts`. Test
-`ctx.request.user` — the principal the auth middleware set — and keep the 401 answer exactly as
-rendered. `authenticationFailureInit` gives the `503` or `500` for a request whose sign-in could not
-be checked:
+A generated module's `/api` routes use `src/shared/require-signed-in.ts`. Replace its session check
+with this guard. `authenticationFailureInit` gives the `503` or `500` for a request whose sign-in
+could not be checked:
 
 ```typescript
 import { authenticationFailureInit, respondWithError } from '@setu-ts/common';
@@ -433,15 +438,10 @@ import type { MiddlewareFunction } from '@setu-ts/common';
 import { unauthorized } from '@setu-ts/exceptions';
 
 export const requireSignedIn: MiddlewareFunction = async (ctx, next) => {
-  if (ctx.request.user === undefined) {
-    const failure = authenticationFailureInit(ctx);
-    if (failure !== undefined) {
-      respondWithError(ctx, failure);
-      return;
-    }
-    throw unauthorized('Sign in first.');
-  }
-  await next();
+  if (ctx.request.user !== undefined) return next();
+  const failure = authenticationFailureInit(ctx);
+  if (failure === undefined) throw unauthorized('Sign in first.');
+  respondWithError(ctx, failure);
 };
 ```
 
@@ -817,13 +817,14 @@ nothing changes until you set `signIn.mfa.required`.
 `TotpService` is an app-instantiated service (like `PasswordHasher` and `RefreshTokenService`) — it
 is not an `AuthPlugin` option and registers nothing. It computes RFC 6238 TOTP codes (HMAC-SHA1,
 30-second step, 6 digits, ±1 step window) from a base32 secret, and it verifies them against an
-`ITotpStore`. The shipped `MemoryTotpStore` is single-process; a multi-instance application supplies
-a shared implementation, and must implement `stageSecret`, `confirmSecret`, `claimStep`,
-`reserveAttempt` and `consumeRecoveryCode` as single atomic operations (a compare-and-set or a
-transaction) — each one closes a race that a read followed by a write reopens. Where the contract
-says `true` or `false`, any other answer throws a `TypeError` that names the method: a database
-returns a row count, so answer `count === 1`. The same goes for the record's `confirmed`, and for
-`claimAssertionId`, `updateCounter` and `claimChallenge`.
+`ITotpStore`. Remove spaces from the form value before verification (`code.replace(/ /g, '')`); a
+TOTP code must be six consecutive digits. The shipped `MemoryTotpStore` is single-process; a
+multi-instance application supplies a shared implementation, and must implement `stageSecret`,
+`confirmSecret`, `claimStep`, `reserveAttempt` and `consumeRecoveryCode` as single atomic operations
+(a compare-and-set or a transaction) — each one closes a race that a read followed by a write
+reopens. Where the contract says `true` or `false`, any other answer throws a `TypeError` that names
+the method: a database returns a row count, so answer `count === 1`. The same goes for the record's
+`confirmed`, and for `claimAssertionId`, `updateCounter` and `claimChallenge`.
 
 A shared `ITotpStore` implementation must preserve these operations across replicas:
 
@@ -856,6 +857,7 @@ auth-session capability, the pending state and the logout route.
 import { authenticationFailureInit, CAPABILITIES } from '@setu-ts/common';
 import type { IAuthSessionService, IRequestContext } from '@setu-ts/common';
 import { AuthPlugin, MemoryTotpStore, requireMfa, TotpService } from '@setu-ts/auth-plugin';
+import { errorHandler } from '@setu-ts/exceptions';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
 import { SessionPlugin } from '@setu-ts/session-plugin';
 import { createApplication } from '@setu-ts/kernel';
@@ -881,6 +883,9 @@ const app = createApplication({
     }),
   ],
 });
+
+// Answers a failed store call with its 503 or 504.
+app.middleware.add(errorHandler({ format: 'rfc9457' }), { priority: 0, name: 'error-handler' });
 
 // Your own credential check — whatever your user store provides.
 declare function checkPassword(username: string, password: string): Promise<{ id: string } | null>;

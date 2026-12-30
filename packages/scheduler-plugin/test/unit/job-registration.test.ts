@@ -21,7 +21,7 @@ import type {
   RegistryFactory,
 } from '@setu-ts/common';
 import { SchedulerPlugin } from '../../src/plugin/scheduler-plugin.ts';
-import { SchedulerUnavailableError } from '../../src/errors.ts';
+import { SchedulerOptionRenamedError, SchedulerUnavailableError } from '../../src/errors.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 // Declared against the BARREL, not the interfaces module: dropping the export
 // from `src/index.ts` must fail this file's type-check (the M56 defect class).
@@ -287,6 +287,27 @@ describe('SchedulerPlugin({ jobs }) registration arms', () => {
       jobs: [{ trigger: 'cron', name: 'zoned', expression: '0 3 * * *', handler: (): void => {} }],
     });
     expect(await scheduler.getNextRun('zoned')).toBe(Date.parse('2023-11-15T08:00:00Z'));
+  });
+
+  it.each([false, true])('refuses a declared job with timezone (factory: %s)', async (factory) => {
+    const job = {
+      trigger: 'cron',
+      name: 'zoned',
+      expression: '0 3 * * *',
+      timezone: undefined,
+      handler: (): void => {},
+    } as const;
+    if (factory) {
+      const { harness } = await boot({ jobs: [() => job] });
+      await expect(runInitHooks(harness)).rejects.toMatchObject({
+        cause: expect.any(SchedulerOptionRenamedError),
+      });
+    } else {
+      const plugin = SchedulerPlugin({ jobs: [job] });
+      await expect(plugin.register(createHarness().ctx)).rejects.toMatchObject({
+        cause: expect.any(SchedulerOptionRenamedError),
+      });
+    }
   });
 
   it('names the entry when its timeZone is refused, with the RangeError as cause', async () => {

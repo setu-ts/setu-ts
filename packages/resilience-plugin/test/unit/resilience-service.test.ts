@@ -917,3 +917,94 @@ describe('ResilienceService wrap state isolation', () => {
     expect(secondCalls).toBe(1);
   });
 });
+
+describe('ResilienceService bulkhead keep-alive', () => {
+  it('hands each admitted call to waitUntil, absorbed, and the handed promise resolves only after the call settles', async () => {
+    const handed: Promise<unknown>[] = [];
+    const runtime = Object.assign(new FakeRuntime(), {
+      waitUntil: (promise: Promise<unknown>): void => {
+        handed.push(promise);
+      },
+    });
+    const service = new ResilienceService(runtime);
+    const policy = service.policy({ bulkhead: { maxConcurrent: 1, maxQueue: 1 } });
+    const gate = deferred<string>();
+    const own = new Error('call failed');
+
+    const held = policy.execute(() => gate.promise);
+    const failing = policy.execute(() => Promise.reject(own));
+    for (let n = 0; n < 5; n++) await Promise.resolve();
+    // One hand-over per admitted call: the queued call included, the shed one excluded.
+    expect(handed.length).toBe(2);
+    const outcomes: string[] = [];
+    for (const promise of handed) {
+      void promise.then(
+        () => {
+          outcomes.push('resolved');
+        },
+        () => {
+          outcomes.push('rejected');
+        },
+      );
+    }
+    expect(outcomes).toEqual([]);
+
+    gate.resolve('go');
+    expect(await held).toBe('go');
+    // Each caller keeps their own outcome.
+    await expect(failing).rejects.toBe(own);
+    for (let n = 0; n < 20; n++) await Promise.resolve();
+    // The handed promises carry no rejection: they resolve, the queued one
+    // only once its slot freed and its call settled.
+    expect(outcomes).toEqual(['resolved', 'resolved']);
+  });
+
+  it('a runtime without waitUntil changes nothing', async () => {
+    const service = new ResilienceService(new FakeRuntime());
+    const policy = service.policy({ bulkhead: { maxConcurrent: 1, maxQueue: 1 } });
+    const gate = deferred<string>();
+    const held = policy.execute(() => gate.promise);
+    const queued = policy.execute(() => Promise.resolve('admitted'));
+    gate.resolve('go');
+    expect(await held).toBe('go');
+    expect(await queued).toBe('admitted');
+  });
+});
+
+describe('ResilienceService request hold', () => {
+  it.each([
+    ['cloudflare-workers', 1],
+    ['node', 0],
+    ['deno', 0],
+    ['bun', 0],
+  ] as const)('on %s a queued call holds %i timer of the runtime', async (platform, timers) => {
+    const pending = new Set<unknown>();
+    const runtime = new FakeRuntime();
+    const set = runtime.setTimeout.bind(runtime);
+    const clear = runtime.clearTimeout.bind(runtime);
+    Object.assign(runtime, {
+      platform: () => platform,
+      setTimeout: (callback: () => void, ms: number) => {
+        const handle = set(callback, ms);
+        pending.add(handle);
+        return handle;
+      },
+      clearTimeout: (handle: Parameters<typeof clear>[0]) => {
+        pending.delete(handle);
+        clear(handle);
+      },
+    });
+    const policy = new ResilienceService(runtime).policy({
+      bulkhead: { maxConcurrent: 1, maxQueue: 1 },
+    });
+    const gate = deferred<string>();
+    const running = policy.execute(() => gate.promise);
+    const waiting = policy.execute(() => Promise.resolve('second'));
+    for (let n = 0; n < 5; n++) await Promise.resolve();
+    expect(pending.size).toBe(timers);
+    gate.resolve('first');
+    expect(await running).toBe('first');
+    expect(await waiting).toBe('second');
+    expect(pending.size).toBe(0);
+  });
+});

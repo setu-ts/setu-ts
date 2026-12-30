@@ -106,7 +106,7 @@ await app.start({ port: 3000 });
 | `contextManagerFactory` | `() => Promise<{ enable(): unknown; disable(): unknown }>` | —                                             | Injectable async-local context manager loader: a **factory** returning a promise, not a manager instance. Its return type is structural on purpose, so the factory can resolve to an OTel context manager without importing a type from this package. |
 | `redaction`             | `RedactionPolicy \| IRedactionService`                     | —                                             | Policy applied to retained query parameters and required for baggage attributes when `copyToSpans` is enabled.                                                                                                                                        |
 | `queryParameters`       | `'omit' \| 'redact'`                                       | `'omit'`                                      | How `http.url` query parameters are handled; see [Request URL handling](#request-url-handling). `'redact'` without a `redaction` policy warns and fails closed to omission.                                                                           |
-| `diagnostics`           | `TraceDiagnosticsOptions`                                  | —                                             | Opt-in minimized completed-span observations; see [Trace diagnostics (M98g)](#trace-diagnostics-m98g).                                                                                                                                                |
+| `diagnostics`           | `TraceDiagnosticsOptions`                                  | —                                             | Opt-in minimized completed-span observations; see [Trace diagnostics](#trace-diagnostics).                                                                                                                                                            |
 
 ## Batch limits
 
@@ -267,8 +267,8 @@ Two outcomes count as active, and only one counts as failure:
 
 Pass an explicit `parentContext` where the relationship must hold regardless.
 
-Pass `root: true` (M107) to start a span with NO parent — ignoring both `parentContext` and the
-active span. Work that runs on behalf of something other than the surrounding request needs it: the
+Pass `root: true` to start a span with NO parent — ignoring both `parentContext` and the active
+span. Work that runs on behalf of something other than the surrounding request needs it: the
 messaging outbox relays a row that carries no valid stored `traceparent` under a root span, so a
 sweep dispatched from inside a request does not attribute that row to the request. The plugin
 carries the option to OpenTelemetry's own `SpanOptions.root`; an `ITelemetryService` implementation
@@ -322,7 +322,7 @@ The plugin exports to **one** endpoint. To fan a single trace stream out to seve
 it at an OpenTelemetry Collector — see
 [the telemetry fan-out guide](https://setu-ts.dev/docs/telemetry-collector-fanout/).
 
-## Trace diagnostics (M98g)
+## Trace diagnostics
 
 `TelemetryPlugin({ diagnostics })` opts into minimized completed-span observations for the local
 diagnostics connector. With the built-in OTel provider, an internal span processor is appended AFTER

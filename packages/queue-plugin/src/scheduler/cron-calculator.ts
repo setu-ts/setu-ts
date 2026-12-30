@@ -19,7 +19,7 @@ function parseField(field: string, name: string, min: number, max: number): Set<
   const values = new Set<number>();
   const refusal = () =>
     new Error(
-      `Cron ${name} must be a comma-separated list of *, numbers, ranges, */step or range/step within ${min}–${max}, with ascending ranges and positive steps.`,
+      `Cron ${name} must be a comma-separated list of *, numbers, ranges, */step or range/step within ${min}–${max}, with ascending ranges and steps from 1 to ${max - min + 1}.`,
     );
 
   for (const item of field.split(',')) {
@@ -32,7 +32,7 @@ function parseField(field: string, name: string, min: number, max: number): Set<
     const start = wildcard ? min : parseInt(first, 10);
     const end = wildcard ? max : parseInt(last ?? first, 10);
     const step = stride === undefined ? 1 : parseInt(stride, 10);
-    if (start < min || end > max || start > end || step <= 0 || !Number.isFinite(step)) {
+    if (start < min || end > max || start > end || step <= 0 || step > max - min + 1) {
       throw refusal();
     }
     for (let value = start; value <= end; value += step) values.add(value);

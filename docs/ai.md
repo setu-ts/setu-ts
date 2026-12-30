@@ -328,11 +328,11 @@ are dropped after that first app stops. Only the second app's own Setu spans use
 provider. Shutdown does not unregister the global provider.
 
 Every call in the recipes sets `telemetry: { recordInputs: false, recordOutputs: false }`.
-**Enabling capture records prompt and completion content unredacted.** This milestone adds no
-redacting span processor. Audit exporter access, retention and network egress before enabling it.
-The smoke receives real OTLP/HTTP exports, checks request trace parenting and absence of prompt
-text, then turns capture on as a positive control. These are the SDK's `gen_ai.*` spans, not a
-second Setu GenAI instrumentation layer.
+**Enabling capture records prompt and completion content unredacted.** Setu-TS adds no redacting
+span processor. Audit exporter access, retention and network egress before enabling it. The smoke
+receives real OTLP/HTTP exports, checks request trace parenting and absence of prompt text, then
+turns capture on as a positive control. These are the SDK's `gen_ai.*` spans, not a second Setu
+GenAI instrumentation layer.
 
 **Capture off does not cover provider error text.** When a provider refuses a call, its error
 message reaches the span's `exception.message` and, through the scaffold's `errorHandler`, the

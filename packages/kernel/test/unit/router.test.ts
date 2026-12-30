@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { IRouterApi } from '@setu-ts/common';
+import { RouteRegistrationError } from '@setu-ts/common';
+import type { IRequestContext, IRouterApi } from '@setu-ts/common';
 import { Router } from '../../src/router/router.ts';
 
 describe('Router', () => {
@@ -425,10 +426,9 @@ it.each([
   ['regex-parameter', '/x/:id{[0-9]+}'],
   ['unsupported-pattern', '/files/*.json'],
   ['duplicate', '/x'],
-] as const)('M131b 3.11 names %s route refusals', async (reason, path) => {
-  const { RouteRegistrationError } = await import('@setu-ts/common');
+] as const)('M131b 3.11 names %s route refusals', (reason, path) => {
   const router = new Router();
-  const handler = (ctx: import('@setu-ts/common').IRequestContext) => ctx.response.text('ok');
+  const handler = (ctx: IRequestContext) => ctx.response.text('ok');
   if (reason === 'duplicate') router.get(path, handler);
   try {
     router.get(path, handler);
@@ -437,4 +437,74 @@ it.each([
     expect(error).toBeInstanceOf(RouteRegistrationError);
     expect(error).toMatchObject({ reason, method: 'GET', path });
   }
+});
+
+describe('optional parameter after a wildcard segment', () => {
+  const handler = (ctx: IRequestContext) => ctx.response.text('ok');
+
+  it.each(['get', 'post', 'put', 'patch', 'delete', 'head', 'options'] as const)(
+    'refuses %s with the application pattern and its replacement',
+    (verb) => {
+      expect.assertions(5);
+      const router = new Router();
+      const path = '/files/*/:name?';
+      try {
+        router[verb](path, handler);
+      } catch (error) {
+        expect(error).toBeInstanceOf(RouteRegistrationError);
+        expect(error).toMatchObject({
+          reason: 'unsupported-pattern',
+          method: verb.toUpperCase(),
+          path,
+        });
+        const message = (error as Error).message;
+        expect(message).toContain(path);
+        expect(message).toContain("use '/files/*'");
+        expect(message).not.toContain(':p0');
+      }
+    },
+  );
+
+  it('refuses the pattern formed by a group prefix and names its replacement', () => {
+    const router = new Router();
+    expect(() => router.group('/a/b/*', (group) => group.post('/:c?', handler))).toThrow(
+      expect.objectContaining({
+        reason: 'unsupported-pattern',
+        message: expect.stringMatching(/\/a\/b\/\*\/:c\?.*use '\/a\/b\/\*'/),
+      }),
+    );
+  });
+
+  it('refuses the pattern formed by a URI version and names its replacement', () => {
+    const router = new Router();
+    expect(() => router.get('/:c?', { version: 'v1/files/*', handler })).toThrow(
+      expect.objectContaining({
+        reason: 'unsupported-pattern',
+        message: expect.stringMatching(/\/v1\/files\/\*\/:c\?.*use '\/v1\/files\/\*'/),
+      }),
+    );
+  });
+
+  it('records nothing on refusal and then registers the wildcard route', () => {
+    const router = new Router();
+    const route = { name: 'files', handler };
+    const register = () => router.get('/files/*/:name?', route);
+    try {
+      register();
+    } catch (error) {
+      expect(error).toBeInstanceOf(RouteRegistrationError);
+    }
+    expect(router.listRoutes()).toEqual([]);
+    router.get('/files/*', route);
+    expect(router.listRoutes()).toMatchObject([{ method: 'GET', path: '/files/*' }]);
+  });
+
+  it.each(['/files/*/:name', '/files/*/x/:name?', '/:a/:b?', '/files/*'])(
+    'still registers %s',
+    (path) => {
+      const router = new Router();
+      router.get(path, handler);
+      expect(router.listRoutes()).toMatchObject([{ method: 'GET', path }]);
+    },
+  );
 });

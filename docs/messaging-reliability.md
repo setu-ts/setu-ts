@@ -252,12 +252,12 @@ zone-LESS timestamp is refused: `Date.parse` accepts all three, and the zone-les
 each engine's own local time — measured, `2026-01-01T00:00:00` becomes `2025-12-31T18:30:00.000Z` on
 a `+05:30` host — so one event would mean a different instant on every consumer.
 
-The rejection follows the broker's OWN failure path, and that path differs per arm — it is not a
-retry guarantee. RabbitMQ durable groups now send deterministic rejections directly to `Q.dead` and
-log the failure; private queues, reply inboxes and `consumerRetry: false` retain nack with requeue
-disabled (operator DLX if configured, otherwise discard). NATS naks, which redelivers while the
-stream retains the message, and (since PR #287) also logs it. The in-memory broker reports through
-`onDispatchError` and drops.
+The rejection follows the broker's own failure path. With `consumerRetry` on, the default, the
+message goes to the broker's [dead-letter place](messaging-brokers.md#failing-messages) without
+another attempt. Pub/Sub delivers it again when there is no `deadLetterTopic` or the subscription
+uses `fanOut`. On RabbitMQ, Redis Streams, Kafka and NATS, a `fanOut` subscription logs it and skips
+it, and so does one without a `queue` on RabbitMQ. The in-memory broker reports it through
+`onDispatchError` and drops it.
 
 Because a rejection here is deterministic — the same envelope fails the same way on every delivery —
 redelivery cannot resolve it, so a dead-letter queue rather than a retry is where a refused event is
@@ -909,8 +909,10 @@ export function scheduled(controller: IScheduledController): Promise<void> {
 ```
 
 Cron Triggers fire at most once a minute, so call `outbox.dispatch()` after each transaction for
-latency and keep the cron for reliability. This composition is driven at unit level (the shipped
-`D1Adapter` over real SQLite, `WorkersCron` and `createScheduledHandler`) in
+latency and keep the cron for reliability. A `sweep()` called from a request finishes after the
+response when its promise is handed to the runtime: `waitUntil(outbox.sweep());`. Awaiting it in a
+Cron Trigger stays right. This composition is driven at unit level (the shipped `D1Adapter` over
+real SQLite, `WorkersCron` and `createScheduledHandler`) in
 `test/integration/outbox-workers.test.ts`; it has NOT been driven on real workerd.
 
 ### A custom store
@@ -1063,8 +1065,8 @@ applies:
 | Redis Streams | retried and then dead-lettered by `consumerRetry`                                                          |
 | Service Bus   | retried and then dead-lettered by `consumerRetry` (since 0.14.0), within the platform's max delivery count |
 | Pub/Sub       | retried with the subscription's backoff by `consumerRetry` (since 0.14.0), then its dead-letter policy     |
-| NATS          | redelivered without limit — set `maxAttempts`                                                              |
-| Kafka         | the partition blocks on the message — set `maxAttempts`                                                    |
+| NATS          | retried and then dead-lettered by `consumerRetry` (since 0.15.0)                                           |
+| Kafka         | retried and then dead-lettered by `consumerRetry` (since 0.15.0); its partition waits meanwhile            |
 | in-memory     | reported and dropped                                                                                       |
 
 With `maxAttempts`, each failure is counted on a separate row OUTSIDE the rolled-back transaction,
@@ -1072,11 +1074,14 @@ and at the limit the delivery is PARKED and acknowledged: its marker becomes `pa
 envelope (up to `maxParkedEnvelopeBytes`), so the partition moves on and every redelivery is
 skipped. A parse rejection parks at once — redelivery cannot fix it.
 
-The count is a lower bound (two concurrent failures can record one increment), so parking comes one
-attempt late, never early. On RabbitMQ, Redis Streams, Service Bus and Pub/Sub (with a
-`deadLetterTopic`) `consumerRetry` (default 5 attempts) also applies, and whichever budget runs out
-first wins: set `maxAttempts` at or below `consumerRetry.maxAttempts`, or set
-`consumerRetry: false`, or the broker dead-letters the delivery before it is ever parked.
+The count is a lower bound (failures at the same moment can count as one), so parking can come late,
+never early. On every external broker (Pub/Sub: with a `deadLetterTopic`) `consumerRetry` (default 5
+attempts) also applies, and whichever budget runs out first wins: set `maxAttempts` below
+`consumerRetry.maxAttempts`, to leave room for uncounted failures, or the broker dead-letters the
+delivery before it is ever parked. `consumerRetry: false` works too on Kafka, NATS, Pub/Sub and
+Service Bus, which deliver the message again. Do not set it on RabbitMQ with an inbox `maxAttempts`:
+a failed message is rejected at once, and lost unless the queue has a dead-letter exchange. Redis
+Streams has no `false`.
 
 On Service Bus the subscription's platform `maxDeliveryCount` still applies even with
 `consumerRetry: false`: set it above the inbox `maxAttempts`. With `consumerRetry` on, each

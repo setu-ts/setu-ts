@@ -64,7 +64,8 @@ describe('RedisQueue.disconnect()', () => {
     expect(built[0]!.ended).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(await closed).toBe('Redis did not answer QUIT within 5000 ms');
-    expect(built[0]).toMatchObject({ ended: true, listeners: 0 });
+    // A client the queue built keeps its reporter: one 'error' and one 'ready' listener.
+    expect(built[0]).toMatchObject({ ended: true, listeners: 2 });
   });
 
   it.each([

@@ -138,8 +138,8 @@ hono.all('*', (c) => {
 export const http = handle(hono);
 ```
 
-Install `hono` and `@hono/aws-lambda` as dependencies of the application. Bundle as an ES module so
-the top-level `await` runs in Lambda's init phase, and set the function's handler to `lambda.http`:
+Install `hono@5` and `@hono/aws-lambda` as application dependencies. Bundle as an ES module so the
+top-level `await` runs in Lambda's init phase, and set the handler to `lambda.http`:
 
 ```bash
 npx esbuild lambda.ts --bundle --platform=node --format=esm --target=node24 --outfile=dist/lambda.mjs

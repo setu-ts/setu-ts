@@ -1,6 +1,6 @@
 {
   "rest/node": {
-    "README.md": "c9c0e17c77f70daad079a4ac12ebafd3d23141357810595029002138b8c0cced",
+    "README.md": "5de68c2ad3f64dad848fbb7f449f41a3d8c97d9c9a0ea002225e6dfcadc2a1b6",
     ".gitignore": "554647702a3e33ada01e717ee4fc941d8d51476d7deae365ab5a3c80a03e5fbd",
     "Dockerfile": "062ce7dda96e61191bc8d68580f0ab4a0dc4220d464b53ab7151b86bf8e9dcc8",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -28,7 +28,7 @@
     "src/metrics/index.ts": "19689d1d27c17e83cf3d14455de53aab3f9c6b641820a0ed60d7bddeaf0cbcee"
   },
   "rest/deno": {
-    "README.md": "b2de1fdf7c18f6e174d21a0e1e5830dbab17f077375d6d1f3e2b7659c55b8e3a",
+    "README.md": "58bee1f708a8fe1663d71afd1ea84a0eb344c60d4da156c3207493214d599313",
     ".gitignore": "669081c21144b0ca9b786d22dfa9af8352c404453be40fc0644a7cda2b16fa84",
     "Dockerfile": "2635a31bad2afb324a171edaa8871d5dccbdf1268e047dbfc6e5f3e5d36e176c",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -50,7 +50,7 @@
     "src/metrics/index.ts": "19689d1d27c17e83cf3d14455de53aab3f9c6b641820a0ed60d7bddeaf0cbcee"
   },
   "rest/bun": {
-    "README.md": "7733da5fd8fa43d6c419673ab613c73a6577a28e14a07d84b62a34dca965a50f",
+    "README.md": "0f74dfb0aca963a51332a15881c56038d9f9f33528b9320b9904725e65a377ea",
     ".gitignore": "669081c21144b0ca9b786d22dfa9af8352c404453be40fc0644a7cda2b16fa84",
     "Dockerfile": "904c687a257b0d85c3fc7852afe3c24db33e21d58c936010490264a9a809a916",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -77,7 +77,7 @@
     "src/metrics/index.ts": "19689d1d27c17e83cf3d14455de53aab3f9c6b641820a0ed60d7bddeaf0cbcee"
   },
   "rest/cloudflare-workers": {
-    "README.md": "9a7830c7a4ca7007f49b2f193b55a1a7f8e953100c79ebf87fb54fbd25001fa8",
+    "README.md": "e60408bf8f97f6f1b09c785cc63699b0cdcdca35a105e91561f369428142d839",
     ".gitignore": "be5cc988e433269bf7e830ddc9af7ce45e9a35819884585e90adbd1e76f0e76d",
     "test/support/server.ts": "296c6895cd9ea603c597dd2b649b1fecaba9bd2e215d55ffa9093bc254e77cd5",
     "test/e2e/app.e2e.test.ts": "45b88481e10785078791df2b73b0abf5c5a3a432b7c32cd3a987c795e073c533",
@@ -89,7 +89,7 @@
     ".prettierignore": "c3349774a10b2ca191c3f5c5c69b9e5d906a28263ead4a1b7cb30e098c03491f",
     ".npmrc": "665a290da17a3210eec32eb09ca02c155002d5cd0a63dc6cf9580bd9584bc63c",
     "setu.config.ts": "00a38b89e82b60781db50f326869c9e632daa8273c1b5e44fd5d5b59db0e392e",
-    "src/index.ts": "411e82b58f2e861400385d6aa3bbdab1df418e55d2f3094837303149d4ac0e83",
+    "src/index.ts": "ac67b9a689e3d8327de6a3160a4f7eca129b441167314ff393573fe5701fe149",
     "wrangler.toml": "dc79534d8b1c37447f6875ea916169d89435c3006be161b2b6c40829367b2eb6",
     "src/services/greeting.service.ts": "ac64f52a3aeb3e5e49f1d393ed39299c90061fc723924301fb675d727b349d5b",
     "src/controllers/greeting.controller.ts": "289758c110d03042e8215857112ae0e58fc5408fbc56d6c569ef1d0d33f46831",
@@ -100,7 +100,7 @@
     "src/metrics/index.ts": "19689d1d27c17e83cf3d14455de53aab3f9c6b641820a0ed60d7bddeaf0cbcee"
   },
   "microservice/node": {
-    "README.md": "9ea6060a4a5c39f149bdd3722f904870f220bfdb83b180e879d6ef37d1b1b8de",
+    "README.md": "5782abeb5da7aa48dc76fec02d522321ac31fec500f6eea60ee38f20cc4b9a12",
     ".gitignore": "554647702a3e33ada01e717ee4fc941d8d51476d7deae365ab5a3c80a03e5fbd",
     "Dockerfile": "062ce7dda96e61191bc8d68580f0ab4a0dc4220d464b53ab7151b86bf8e9dcc8",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -130,7 +130,7 @@
     "src/messaging/index.ts": "6f222ed97fcd6be1e32d3486b2095de6d6453477c7f42584dfd7a03706974c62"
   },
   "microservice/deno": {
-    "README.md": "32586d3252685be7fe2bab73096657f48af05d8e2468a76fff68c118d8f726fa",
+    "README.md": "e56e01720c82a20bfe2fcf1ecb2105994f0614ec05804e947eb6de05f7806be2",
     ".gitignore": "669081c21144b0ca9b786d22dfa9af8352c404453be40fc0644a7cda2b16fa84",
     "Dockerfile": "2635a31bad2afb324a171edaa8871d5dccbdf1268e047dbfc6e5f3e5d36e176c",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -154,7 +154,7 @@
     "src/messaging/index.ts": "6f222ed97fcd6be1e32d3486b2095de6d6453477c7f42584dfd7a03706974c62"
   },
   "microservice/bun": {
-    "README.md": "68a83ca41189edfdc4454880baa96d6bbd84fc62d25da45e5c532f60034eb80c",
+    "README.md": "e8bb0878daa153d4e5bcb61efe8aeda4e433884dfa09cebed3f4a8c1c39fd2ac",
     ".gitignore": "669081c21144b0ca9b786d22dfa9af8352c404453be40fc0644a7cda2b16fa84",
     "Dockerfile": "904c687a257b0d85c3fc7852afe3c24db33e21d58c936010490264a9a809a916",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -183,7 +183,7 @@
     "src/messaging/index.ts": "6f222ed97fcd6be1e32d3486b2095de6d6453477c7f42584dfd7a03706974c62"
   },
   "microservice/cloudflare-workers": {
-    "README.md": "12977a911d1a1d6906a794916440611ff4b050f4e1e94259ea74b54c56494943",
+    "README.md": "d57943499860e931323e6fe21c0a088113b1e0bc069dc1b277bc66a48353a954",
     ".gitignore": "be5cc988e433269bf7e830ddc9af7ce45e9a35819884585e90adbd1e76f0e76d",
     "test/support/server.ts": "296c6895cd9ea603c597dd2b649b1fecaba9bd2e215d55ffa9093bc254e77cd5",
     "test/e2e/app.e2e.test.ts": "07fbe686c627f71c326e96113106d514563d47004ec1e963d9b19402c5ad364e",
@@ -195,7 +195,7 @@
     ".prettierignore": "c3349774a10b2ca191c3f5c5c69b9e5d906a28263ead4a1b7cb30e098c03491f",
     ".npmrc": "665a290da17a3210eec32eb09ca02c155002d5cd0a63dc6cf9580bd9584bc63c",
     "setu.config.ts": "a9d1c884113c7598709448b848996c84049eebfdf43661d0809a74f19f0ac404",
-    "src/index.ts": "41d097d0aa5b88ff1fd2213a18c727b11601cc27d4578439411064a830b10545",
+    "src/index.ts": "4314015fdeb692235b52846c30741a96387634dc4e3258fc1c097b2a1c25286c",
     "wrangler.toml": "d53a4bcedb570a2fa3ff7a983dba3f530bcad6ef7a1646d055cd5512603648e0",
     "src/controllers/index.ts": "0fc075c41db51b7cf7d4e72f639d9d8f350f9d8059b1507a88b3fb98f94ccf80",
     "src/middleware/index.ts": "9ccde1ee6928945e87f49fa90c240ae61c1e989cf298c97e46d7a577892602b9",
@@ -208,7 +208,7 @@
     "src/reply-inbox-object.ts": "559d170056610d95c89c5d38ac8b79c1dd62fdaf1f1c2c064ef7a890bf7ef56b"
   },
   "class-based/node": {
-    "README.md": "c8b7534474d84a7b7ce5ad1b6fde7de5b336162bef865813e46b839f690b0f05",
+    "README.md": "9167b9459769cb70d30d2ebf91110608f433bfc87d2686666e2932bf3eddb096",
     ".gitignore": "554647702a3e33ada01e717ee4fc941d8d51476d7deae365ab5a3c80a03e5fbd",
     "Dockerfile": "062ce7dda96e61191bc8d68580f0ab4a0dc4220d464b53ab7151b86bf8e9dcc8",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -238,7 +238,7 @@
     "src/ingress/index.ts": "cf2aca59b22f9d4ceb8886dcbf6c79f77ee8ab2a73080be190a198ec2a54b9f7"
   },
   "class-based/deno": {
-    "README.md": "b2de1fdf7c18f6e174d21a0e1e5830dbab17f077375d6d1f3e2b7659c55b8e3a",
+    "README.md": "58bee1f708a8fe1663d71afd1ea84a0eb344c60d4da156c3207493214d599313",
     ".gitignore": "669081c21144b0ca9b786d22dfa9af8352c404453be40fc0644a7cda2b16fa84",
     "Dockerfile": "2635a31bad2afb324a171edaa8871d5dccbdf1268e047dbfc6e5f3e5d36e176c",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -262,7 +262,7 @@
     "src/ingress/index.ts": "cf2aca59b22f9d4ceb8886dcbf6c79f77ee8ab2a73080be190a198ec2a54b9f7"
   },
   "class-based/bun": {
-    "README.md": "7733da5fd8fa43d6c419673ab613c73a6577a28e14a07d84b62a34dca965a50f",
+    "README.md": "0f74dfb0aca963a51332a15881c56038d9f9f33528b9320b9904725e65a377ea",
     ".gitignore": "669081c21144b0ca9b786d22dfa9af8352c404453be40fc0644a7cda2b16fa84",
     "Dockerfile": "904c687a257b0d85c3fc7852afe3c24db33e21d58c936010490264a9a809a916",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",
@@ -291,7 +291,7 @@
     "src/ingress/index.ts": "cf2aca59b22f9d4ceb8886dcbf6c79f77ee8ab2a73080be190a198ec2a54b9f7"
   },
   "class-based/cloudflare-workers": {
-    "README.md": "9a7830c7a4ca7007f49b2f193b55a1a7f8e953100c79ebf87fb54fbd25001fa8",
+    "README.md": "e60408bf8f97f6f1b09c785cc63699b0cdcdca35a105e91561f369428142d839",
     ".gitignore": "be5cc988e433269bf7e830ddc9af7ce45e9a35819884585e90adbd1e76f0e76d",
     "test/support/server.ts": "296c6895cd9ea603c597dd2b649b1fecaba9bd2e215d55ffa9093bc254e77cd5",
     "test/e2e/app.e2e.test.ts": "45b88481e10785078791df2b73b0abf5c5a3a432b7c32cd3a987c795e073c533",
@@ -303,7 +303,7 @@
     ".prettierignore": "c3349774a10b2ca191c3f5c5c69b9e5d906a28263ead4a1b7cb30e098c03491f",
     ".npmrc": "665a290da17a3210eec32eb09ca02c155002d5cd0a63dc6cf9580bd9584bc63c",
     "setu.config.ts": "fb72991bc2afb9c21a4f7b0e08c3b0759089d26fe47ba05fc1e3a98ae2ad743e",
-    "src/index.ts": "411e82b58f2e861400385d6aa3bbdab1df418e55d2f3094837303149d4ac0e83",
+    "src/index.ts": "ac67b9a689e3d8327de6a3160a4f7eca129b441167314ff393573fe5701fe149",
     "wrangler.toml": "dc79534d8b1c37447f6875ea916169d89435c3006be161b2b6c40829367b2eb6",
     "src/services/greeting.service.ts": "fe6682c41965dbb89314f355b6fbaab1e62895ad0210f3fbb342424a5d9141de",
     "src/controllers/greeting.controller.ts": "e9aeb6e8dbcd9bfc58ae1bb15e2bf831acbcdc5a48b38ac4cad4d797035b9ab7",
@@ -316,7 +316,7 @@
     "src/ingress/index.ts": "cf2aca59b22f9d4ceb8886dcbf6c79f77ee8ab2a73080be190a198ec2a54b9f7"
   },
   "minimal/deno": {
-    "README.md": "04f33f4bc840fc9ebf5b14b1875b848a803a09634265cd42704ec1a824a860f3",
+    "README.md": "3ca23f4189ce68359777ed150263ac89e3782d4a42c9226fef61ffd362f93ebe",
     ".gitignore": "669081c21144b0ca9b786d22dfa9af8352c404453be40fc0644a7cda2b16fa84",
     "Dockerfile": "2635a31bad2afb324a171edaa8871d5dccbdf1268e047dbfc6e5f3e5d36e176c",
     ".dockerignore": "81e73f7c75a3d49c2f28c76645d621f4a803c446ed8eecbf373540bad0d5e9e2",

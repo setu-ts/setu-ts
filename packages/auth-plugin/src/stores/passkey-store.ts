@@ -36,7 +36,7 @@ export interface StoredPasskey {
   readonly backedUp: boolean;
   /** The transports the client reported, or those configured at registration. */
   readonly transports: readonly string[];
-  /** Attestation is never verified in this milestone (plan §3.2). */
+  /** Attestation is never verified. */
   readonly attestation: 'unverified';
   /** When the credential was registered, from `runtime.now()`, in ms. */
   readonly createdAt: number;

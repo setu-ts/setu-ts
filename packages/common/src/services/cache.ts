@@ -76,7 +76,7 @@ export interface ICacheStore {
    * Reports whether a live entry exists.
    *
    * @param key - Cache key
-   * @returns `true` if present and unexpired
+   * @returns `true` if present and unexpired, including a stored `null`
    */
   has(key: string): Promise<boolean>;
   /**
@@ -133,6 +133,8 @@ export interface ICacheService extends ICacheStore {
    * Reads a cached value or produces and stores it once for all concurrent
    * callers of the same key. A stored `null` is a miss, so a method returning
    * `null` runs again on the next call.
+   * The cache plugin runs the loader without storing its result when the cache read cannot reach
+   * its store, unless its `whenUnavailable` option is `'refuse'`.
    *
    * @typeParam T - The value type associated with `key`
    * @param key - Cache key without the service prefix

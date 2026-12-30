@@ -13,6 +13,7 @@ import type {
   RefreshTokenRecord,
   RefreshTokenStore,
 } from './refresh-token-store.ts';
+import { requireMethods } from '../utils/options.ts';
 
 /**
  * The Redis client {@linkcode RedisRefreshTokenStore} uses: an ioredis client,
@@ -143,8 +144,8 @@ export class RedisRefreshTokenStore implements RefreshTokenStore {
 
   /**
    * @param options - Client, key namespace and runtime services
-   * @throws {TypeError} When the client has no `eval`, or the namespace is
-   *   empty or not well-formed
+   * @throws {TypeError} When the client has no `eval`, the namespace is empty
+   *   or not well-formed, or `runtime` is not an object with a `now` method
    */
   constructor(options: RedisRefreshTokenStoreOptions) {
     const client: unknown = options.client;
@@ -165,7 +166,7 @@ export class RedisRefreshTokenStore implements RefreshTokenStore {
     }
     this.#client = options.client;
     this.#namespace = options.namespace;
-    this.#runtime = options.runtime;
+    this.#runtime = requireMethods('RedisRefreshTokenStore', 'runtime', options.runtime, ['now']);
   }
 
   /**

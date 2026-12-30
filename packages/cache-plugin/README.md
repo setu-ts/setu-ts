@@ -59,9 +59,10 @@ if (cache instanceof CacheService) {
 | `store`            | `'memory' \| 'redis' \| 'noop' \| 'custom'` | `'memory'`  | Backend implementation.                                                                                                                                                                                                                                                                                                                                                                       |
 | `name`             | `string`                                    | `'default'` | Instance name for multi-cache setups.                                                                                                                                                                                                                                                                                                                                                         |
 | `options`          | `CacheStoreOptions`                         | —           | Store-specific configuration.                                                                                                                                                                                                                                                                                                                                                                 |
-| `diagnostics`      | `CacheDiagnosticsOptions`                   | —           | Opt-in operation counters (M98i).                                                                                                                                                                                                                                                                                                                                                             |
+| `diagnostics`      | `CacheDiagnosticsOptions`                   | —           | Opt-in operation counters.                                                                                                                                                                                                                                                                                                                                                                    |
 | `transactionScope` | `string`                                    | —           | Capability token of the transaction scope this cache defers through; the bare `CAPABILITIES.TRANSACTION_SCOPE` by default, `transaction-scope.<name>` for a named database instance. When set, the token is also added to the plugin's `dependencies`: startup fails with the kernel's missing-dependency error when no database instance provides it; the default bare token stays optional. |
 | `joinTimeoutMs`    | `number`                                    | `5000`      | How long a caller waits for another caller's load of the same key, in milliseconds.                                                                                                                                                                                                                                                                                                           |
+| `whenUnavailable`  | `'load' \| 'refuse'`                        | `'load'`    | Run the loader or handler when a cache read cannot reach its store, or propagate the read error.                                                                                                                                                                                                                                                                                              |
 
 Fields of `options`:
 
@@ -76,14 +77,17 @@ Fields of `options`:
 | `commandTimeoutMs` | `redis`  | `15000`                              | The bound on one command.                                                           |
 | `store`            | `custom` | —                                    | Your own `ICacheStore`.                                                             |
 
+The application logger warns once at startup about options the selected store ignores.
+
 **Memory limits.** When either limit is reached, expired entries leave first, then the ones unused
 for the longest time. A value larger than `maxBytes` is not stored. Expired entries are also removed
 once a minute.
 
 **Redis keys.** The default cache keeps its entries under `cache:default:`, a named one under
-`cache:<name>:`. `clear()` removes the keys under that prefix only. With `prefix: ''` reads and
-writes work, and `clear()` rejects, because every key on the server would match. Two applications on
-one Redis need different prefixes.
+`cache:<name>:`. End a custom prefix with `:`. For example, `app:` scopes `clear()` to that
+namespace, while `app` also matches `app2:…`. With `prefix: ''` reads and writes work, and `clear()`
+rejects, because every key on the server would match. Two applications on one Redis need different
+prefixes.
 
 **Your own Redis client.** The plugin opens a client that is not connected yet (`lazyConnect`) and
 does not close it: your application does. A client from a factory, `fromNodeRedis(() => client)`,
@@ -100,11 +104,10 @@ client it builds. See
 [Using node-redis](https://github.com/setu-ts/setu-ts/blob/main/packages/common/README.md#using-node-redis-0110).
 
 `options.commandTimeoutMs` (Redis only, default `15000`, `0` disables) bounds each command on the
-client the store builds. A paused or partitioned server keeps its socket open, so without the bound
-a cache call waits forever; with it the call rejects and the diagnostics count it `failed`. (The
-`cache` health indicator reports such a server `down` on its own, independent of this option: its
-`ping()` probe has a fixed 2-second bound.) It is not applied to an injected `client`, and a value
-outside `0`–`2147483647` throws `RangeError` when `CachePlugin(...)` is called.
+client the store builds. A command that exceeds the bound rejects and the diagnostics count it
+`failed`. The `cache` health indicator has its own 2-second probe bound. Configure an injected
+`client` separately. A value outside `0`–`2147483647` throws `RangeError` when `CachePlugin(...)` is
+called.
 
 ### Values that are refused
 
@@ -139,7 +142,10 @@ callers in one process that ask for the same key at the same time share one load
   with every waiting caller loading for itself.
 - A waiting caller gets its own copy of the value.
 - A loader that gives `undefined` is not stored; a loader that gives `null` counts as a miss at the
-  next call.
+  next call. `has()` returns `true` for a stored `null`; `get()` and `getOrSet()` treat it as a
+  miss.
+- If the cache read cannot reach the store, the loader still runs and its result is returned without
+  writing to the cache. Set `whenUnavailable: 'refuse'` to propagate the read error.
 - When the value was loaded but could not be stored, the caller still gets it. The log line is
   `Cache write failed; the caller was answered without it`, once per outage.
 - A loader that asks for its own key gets `RecursiveCacheLoadError`.
@@ -192,6 +198,11 @@ With `@setu-ts/database-plugin`, the cache knows whether the calling code runs i
   written at once. A transaction that a handler opens and does not await may still be open when
   `cacheMiddleware` stores the response.
 - A write after the commit that fails is logged and does not reach the caller.
+- **On Cloudflare Workers** the writes that follow transactions keep their order within one request.
+  When two requests change the same key at almost the same time, the older value can stay until its
+  TTL ends or the key changes again, with or without a transaction. Use a short TTL where that
+  matters. Outside a request, such as in a queue job or a Cron Trigger, the order is kept within one
+  transaction.
 - **`setNow`** writes at once, and a rollback does not undo it. Use it for state that is no copy of
   database rows. A `delete` or `clear` earlier in the same transaction still runs again at its end,
   and then removes the value.
@@ -297,7 +308,7 @@ export function bentoCacheStore(bento: BentoLike): ICacheStore {
 Register it as `CachePlugin({ store: 'custom', options: { store: bentoCacheStore(bento) } })` in
 each application.
 
-## Diagnostics (M98i)
+## Diagnostics
 
 `CachePlugin({ diagnostics: { enabled: true, alias: 'primary' } })` counts every backend call this
 instance's own `CacheService` makes (`get`, `set`, `delete`, `has`, `clear`; `getOrSet` counts as
@@ -329,9 +340,12 @@ method runs the route untouched.
 | `credentialCookies` | every cookie         | The cookies that identify a visitor.                                            |
 | `credentialHeaders` | —                    | Request headers that identify a caller, beside `Authorization` and `X-API-Key`. |
 
-`X-Cache` tells what happened: `MISS` (the handler ran), `HIT` (a stored response) or `COALESCED`
-(the response of an equal request that was running). A stored response also carries `Age`. When the
-request's `If-None-Match` matches its `ETag`, the answer is a `304`.
+`X-Cache` tells what happened: `MISS` (the response needed a handler run), `HIT` (a stored response)
+or `COALESCED` (the response of an equal request that was running). A stored response also carries
+`Age`. When the request's `If-None-Match` matches its `ETag`, the answer is a `304`.
+
+With `cacheableStatuses: [200, 404]`, send a 404 from the handler to cache it. A thrown `notFound()`
+goes to the error handler and is not cached.
 
 **Callbacks.** `key`, `vary` and `bypass` may be asynchronous. `key` returns text that is not blank,
 or `undefined` for the URL. `vary` returns a list of text, numbers, booleans or `undefined`, and `1`
@@ -470,12 +484,26 @@ drifts.
 Every export and option is documented in
 [PUBLIC_API.md](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#cacheplugin-setu-tscache-plugin).
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
-`RedisStore.get/set/delete/has/clear` wrap recognised connection faults in
-`CacheStoreUnavailableError`, preserving the original as `cause`. With the exceptions
-`errorHandler`, this returns 503 and the fixed detail `The cache is temporarily unavailable.` Other
-errors propagate unchanged. Inspect `cause` for driver diagnostics.
+Start the application with Redis reachable. If the plugin cannot open the connection, startup fails.
+Connect an application-managed client before starting the application.
+
+During an outage, `getOrSet`, `@Cacheable` and `cacheMiddleware` run the loader or handler when a
+cache read fails with `CacheStoreUnavailableError`. They skip further cache reads and writes for
+that call. The middleware answers with `X-Cache: MISS` and shares only eligible responses without
+`Vary` names. The first failed read logs one warning per cache service. A successful read allows the
+next outage to log again. Custom stores opt in by throwing `CacheStoreUnavailableError`.
+
+Set `whenUnavailable: 'refuse'` to propagate the read error and return 503 through `errorHandler`.
+The 503 is not always quick: while Redis hangs, simultaneous `getOrSet` calls for one key can wait
+one after another. Direct `get`, `set`, `setNow`, `has`, `delete` and `clear` still propagate store
+errors. Other read errors and errors from the loader or handler propagate. The Redis health check
+still reports the outage.
+
+When Redis accepts connections but does not answer, a request can wait up to
+`options.commandTimeoutMs` (15 seconds by default) before its loader or handler runs. Lower it to
+shorten that wait. Set the command timeout on the client itself if you supply one.
 
 After the application has stopped, `get` and `has` answer as if the key were absent, and `set` and
 `clear` reject with `CacheClosedError`.

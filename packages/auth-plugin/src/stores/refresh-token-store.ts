@@ -6,6 +6,7 @@
 
 import type { IPrincipal, IRuntimeServices } from '@setu-ts/common';
 import { sweepExpired } from './sweep-expired.ts';
+import { requireMethods } from '../utils/options.ts';
 
 /**
  * A refresh token record stored on the server.
@@ -151,8 +152,12 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   #runtime: IRuntimeServices;
   #sweepAt = 1_024;
 
+  /**
+   * @param runtime - Clock used to expire records
+   * @throws {TypeError} If `runtime` is not an object with a `now` method
+   */
   constructor(runtime: IRuntimeServices) {
-    this.#runtime = runtime;
+    this.#runtime = requireMethods('MemoryRefreshTokenStore', 'runtime', runtime, ['now']);
   }
 
   save(record: RefreshTokenRecord): Promise<void> {

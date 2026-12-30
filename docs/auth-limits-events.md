@@ -231,7 +231,7 @@ export function registerLogin(router: IRouterApi, store: RateLimitStore): void {
   limit, keep `max` well above what a person mistypes, and offer another way in, such as a password
   reset or a passkey.
 
-## Weighted quotas (M134)
+## Weighted quotas
 
 <!-- version:history -->
 
@@ -461,7 +461,7 @@ const unsubscribe = events.subscribe(async (event) => {
 A federated sign-in stores its event method (`oauth` / `saml`) with the session record, so the later
 sign-out reports the federation that signed the user in.
 
-## Readiness and dependency outages (M113b)
+## Readiness and dependency outages
 
 `RedisRateLimitStore.increment/reset` wrap recognised connection faults in
 `RateLimitStoreUnavailableError`, preserving `cause`. With `errorHandler`, clients receive 503 and

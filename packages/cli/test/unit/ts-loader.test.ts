@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   importFromProject,
   importProjectModule,
@@ -70,6 +71,35 @@ describe('nearestTsconfig', () => {
     const { asked, exists } = probe(['/proj/tsconfig.json']);
     expect(nearestTsconfig('file:///proj-other/x.ts', '/proj', exists)).toBe(false);
     expect(asked).toEqual(['/proj-other/tsconfig.json']);
+  });
+});
+
+describe('importProjectModule when Deno runs the CLI', () => {
+  it.each([
+    ['deno.json', true],
+    ['deno.jsonc', true],
+    ['package.json', false],
+  ])('with only %s in the project, imports directly: %s', async (manifest, direct) => {
+    await fs.mkdir('.tmp', { recursive: true });
+    const root = resolve(await fs.mkdtemp('.tmp/deno-loader-'));
+    vi.resetModules();
+    vi.doMock('tsx/esm/api', () => {
+      throw new Error('tsx is unavailable');
+    });
+    vi.stubGlobal('Deno', {});
+    try {
+      await fs.writeFile(`${root}/${manifest}`, '{}');
+      await fs.writeFile(`${root}/config.mjs`, 'export const loaded = true;');
+      const { importProjectModule } = await import('../../src/utils/ts-loader.ts');
+      const load = () => importProjectModule(pathToFileURL(`${root}/config.mjs`).href, root);
+      if (direct) await expect(load()).resolves.toMatchObject({ loaded: true });
+      else await expect(load()).rejects.toMatchObject({ dependency: 'tsx' });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.doUnmock('tsx/esm/api');
+      vi.resetModules();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });
 

@@ -25,6 +25,7 @@ import {
   CAPABILITIES,
   createCapabilityToken,
   createConnectionErrorReporter,
+  guardLogger,
   resolveRegistryEntry,
 } from '@setu-ts/common';
 import type {
@@ -259,6 +260,26 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
     priority: 100,
 
     async register(ctx) {
+      const ignoredPrefixes: string[] = [];
+      if (adapterType !== 'rabbitmq' && options?.prefix !== undefined) {
+        ignoredPrefixes.push(
+          `'prefix' is ignored by the ${adapterType} adapter.` +
+            (adapterType === 'redis' ? " Use 'keyPrefix' instead." : ''),
+        );
+      }
+      if (adapterType !== 'redis' && options?.keyPrefix !== undefined) {
+        ignoredPrefixes.push(
+          `'keyPrefix' is ignored by the ${adapterType} adapter.` +
+            (adapterType === 'rabbitmq' ? " Use 'prefix' instead." : ''),
+        );
+      }
+      if (ignoredPrefixes.length > 0) {
+        const logger = ctx.logger;
+        if (logger !== undefined) {
+          guardLogger(logger).warn(`${pluginName}: ${ignoredPrefixes.join(' ')}`);
+        }
+      }
+
       // Build adapter based on type
       let adapter: QueueAdapter;
 

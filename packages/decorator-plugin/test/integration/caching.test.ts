@@ -12,6 +12,7 @@ import type { ICacheStore, IPlugin, IPluginContext } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { CachePlugin, CacheService, RedisStore } from '@setu-ts/cache-plugin';
+import { createFakeIoredis } from '../../../cache-plugin/test/fixtures/fake-ioredis-client.ts';
 
 import {
   Cacheable,
@@ -35,6 +36,53 @@ function providerPlugin(name: string, token: string, service: object): IPlugin {
 }
 
 describe('@Cacheable', () => {
+  it('shares the method result without storing it during a Redis outage', async () => {
+    metadataStore.clear();
+    const run = vi.fn(() => Promise.resolve('report'));
+    const { client } = createFakeIoredis();
+    const read = client.get.bind(client);
+    const get = vi
+      .spyOn(client, 'get')
+      .mockRejectedValue(Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' }));
+    const set = vi.spyOn(client, 'set');
+
+    @Injectable({ token: 'outage-reports' })
+    class Reports {
+      @Cacheable({ key: () => 'report', ttlSeconds: 60 })
+      read(): Promise<string> {
+        return run();
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        CachePlugin({ store: 'redis', options: { client } }),
+        DecoratorPlugin({ services: [Reports] }),
+      ],
+    });
+    await app.start();
+    try {
+      const reports = app.services.get<Reports>('outage-reports');
+      expect(await Promise.all([reports.read(), reports.read(), reports.read()])).toEqual([
+        'report',
+        'report',
+        'report',
+      ]);
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(set).not.toHaveBeenCalled();
+      get.mockImplementation(read);
+      await expect(reports.read()).resolves.toBe('report');
+      await expect(reports.read()).resolves.toBe('report');
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(set).toHaveBeenCalledTimes(1);
+    } finally {
+      await app.stop();
+      metadataStore.clear();
+    }
+  });
+
   it('runs the method on a miss and stores it; a hit does not run it', async () => {
     metadataStore.clear();
 

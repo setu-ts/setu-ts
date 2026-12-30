@@ -190,7 +190,7 @@ importers:
         version: 10.0.1(eslint@10.12.0(jiti@2.7.0)(supports-color@10.2.2))
       '@hono/node-server':
         specifier: ^2.1.13
-        version: 2.1.13(hono@4.13.27)
+        version: 2.1.13(hono@5.0.6)
       '@modelcontextprotocol/client':
         specifier: ^2.4.0
         version: 2.6.0
@@ -225,8 +225,8 @@ importers:
         specifier: ^16.6.0
         version: 16.15.0
       hono:
-        specifier: ^4.12.30
-        version: 4.13.27
+        specifier: ^5.0.6
+        version: 5.0.6
       prettier:
         specifier: 3.9.10
         version: 3.9.10
@@ -2256,6 +2256,9 @@ importers:
         specifier: workspace:^
         version: link:../common
     devDependencies:
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../exceptions
       '@setu-ts/health-plugin':
         specifier: workspace:^
         version: link:../health-plugin
@@ -2350,6 +2353,9 @@ importers:
       '@setu-ts/events-plugin':
         specifier: workspace:^
         version: link:../events-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../exceptions
       '@setu-ts/feature-flags-plugin':
         specifier: workspace:^
         version: link:../feature-flags-plugin
@@ -3120,8 +3126,8 @@ importers:
         specifier: workspace:^
         version: link:../common
       hono:
-        specifier: ^4.12.30
-        version: 4.13.27
+        specifier: ^5.0.6
+        version: 5.0.6
     devDependencies:
       '@setu-ts/exceptions':
         specifier: workspace:^
@@ -3176,8 +3182,8 @@ importers:
         specifier: ^24
         version: 24.19.5
       hono:
-        specifier: ^4.12.30
-        version: 4.13.27
+        specifier: ^5.0.6
+        version: 5.0.6
       typescript:
         specifier: 6.0.3
         version: 6.0.3
@@ -3247,8 +3253,8 @@ importers:
         specifier: ^24
         version: 24.19.5
       hono:
-        specifier: ^4.12.30
-        version: 4.13.27
+        specifier: ^5.0.6
+        version: 5.0.6
       nodemailer:
         specifier: ^10
         version: 10.6.8
@@ -3720,7 +3726,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: ^2.1.13
-        version: 2.1.13(hono@4.13.27)
+        version: 2.1.13(hono@5.0.6)
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../common
@@ -4443,8 +4449,8 @@ importers:
         specifier: workspace:^
         version: link:../common
       hono:
-        specifier: ^4.12.30
-        version: 4.13.27
+        specifier: ^5.0.6
+        version: 5.0.6
     devDependencies:
       '@setu-ts/decorator-plugin':
         specifier: workspace:^
@@ -8841,9 +8847,9 @@ packages:
   hoist-non-react-statics@3.3.2:
     resolution: {integrity: sha512-/gGivxi8JPKWNm/W0jSmzcMPpfpPLc3dY/6GxhX2hQ9iGj3aDfklV4ET7NjKpSinLpJ5vafa9iiGIEZg10SfBw==}
 
-  hono@4.13.27:
-    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
-    engines: {node: '>=16.9.0'}
+  hono@5.0.6:
+    resolution: {integrity: sha512-1mYlei4WmYX7vg/+hN1Ok4MLmC2U6quQBOG4xBfwVIuAzmfWMckdF8N7oNqRNZrsGLF7iuhMvvxt660gf/C5SQ==}
+    engines: {node: '>=22.12.0'}
 
   hookified@1.15.1:
     resolution: {integrity: sha512-MvG/clsADq1GPM2KGo2nyfaWVyn9naPiXrqIe4jYjXNZQt238kWyOGrsyc/DmRAQ+Re6yeo6yX/yoNCG5KAEVg==}
@@ -11732,9 +11738,9 @@ snapshots:
 
   '@hexagon/base64@1.1.28': {}
 
-  '@hono/node-server@2.1.13(hono@4.13.27)':
+  '@hono/node-server@2.1.13(hono@5.0.6)':
     dependencies:
-      hono: 4.13.27
+      hono: 5.0.6
 
   '@humanfs/core@0.19.2':
     dependencies:
@@ -15055,7 +15061,7 @@ snapshots:
     dependencies:
       react-is: 16.13.1
 
-  hono@4.13.27: {}
+  hono@5.0.6: {}
 
   hookified@1.15.1: {}
 

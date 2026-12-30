@@ -429,7 +429,11 @@ export function resolveCsrfConfig(options: CsrfFormOptions = {}): ResolvedCsrfCo
   const checked = checks.required.object('csrf', options);
   const methods =
     checks.textList('csrf.ignoreMethods', checked.ignoreMethods) ?? DEFAULT_IGNORE_METHODS;
-  const exclude = checks.pathPatterns('csrf.exclude', checked.exclude);
+  // Copies: the check resets `lastIndex`, and the application's own expression
+  // may be frozen or in use elsewhere.
+  const exclude = checks
+    .pathPatterns('csrf.exclude', checked.exclude)
+    ?.map((entry) => (typeof entry === 'string' ? entry : new RegExp(entry)));
   const signInPage = checked.signInPage;
   if (signInPage !== undefined && parsePagePath(signInPage) === undefined) {
     throw new TypeError("session-plugin: 'csrf.signInPage' must be a same-origin absolute path.");

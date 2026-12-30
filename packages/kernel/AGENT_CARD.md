@@ -6,9 +6,10 @@ them.
 ## Named routes, API versioning and JSON responses
 
 Set `RouteDefinition.name` and `version` from the @setu-ts/common contract. Use `app.router.urlFor`.
-Configure `createApplication({ versioning })`: strategy uri (default), header (header name) or
-media-type (Accept parameter). The latter two accept defaultVersion. Register `ValidationPlugin`
-from @setu-ts/validation-plugin for JSON response shaping.
+Run `setu types` after adding or renaming a named route. Configure
+`createApplication({ versioning })`: strategy uri (default), header (header name) or media-type
+(Accept parameter). The latter two accept defaultVersion. Register `ValidationPlugin` from
+@setu-ts/validation-plugin for JSON response shaping.
 
 ## Register a module's routes
 

@@ -231,6 +231,7 @@ describe('workspace brief and member walks surface filesystem failures', () => {
     { argv: ['add', 'logger'] },
     { argv: ['generate', 'service', 'sample'] },
     { argv: ['client'] },
+    { argv: ['types'] },
     { argv: ['build'] },
     { argv: ['sync'] },
     { argv: ['devtool', 'enable'] },

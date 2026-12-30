@@ -47,9 +47,10 @@ Without `rbac`, the four authorization guards answer **`501 Not Implemented`** r
 
 With `jwt: {}`, registration resolves JWT_SECRET from the explicit secret option, then the secrets
 manager, then configuration, then the runtime environment. HS256 requires at least 32 UTF-8 bytes
-for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing or short keys throw
-`AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure `jwt`
-explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication strategy.
+for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing, short or wrongly typed keys
+throw `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure
+`jwt` explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication
+strategy.
 
 RS256 keys are read, compared and tried while the application starts. A key that cannot be read, one
 under 2048 bits, or a public key that does not belong to the private one stops the start with
@@ -464,6 +465,10 @@ principal either way. A direct `policies.can(...)` call made while serving a req
 request as the target's `context`, or the tenant comparison is skipped. Every bound
 (`sourceTimeoutMs`, `maxGrantsPerPrincipal`, `maxScopeDepth`, `maxScopeNodes`, `maxCustomRoles`,
 `maxPermissionsPerRole`) refuses an out-of-range value at construction, and exceeding one denies.
+Define static grant roles in `rbac` or through `customRoles` for a specific scope. At startup, the
+application logger warns about static grants that refer to a role outside the catalogue and cannot
+use a custom role.
+
 The decorator form is `@ScopedRoles`/`@ScopedPermissions` in `@setu-ts/decorator-plugin`. Full
 guide:
 [Scoped Roles](https://github.com/setu-ts/setu-ts/blob/main/docs/authorization.md#scoped-roles).
@@ -474,14 +479,12 @@ guide:
 source times out, fails, or exceeds its grant limit, the scoped guards (`requireScopedRole`,
 `requireScopedPermission`) answer `503` `Service Unavailable`
 (`Authorization grants could not be resolved.`) instead of `403`: a client sees `503` where it saw
-`403` during a grant-store outage. `requirePolicy('scoped-rbac', …)` answers `503` only when its
-target includes `context` (the request context the evaluator marks); a target that omits `context`
-still answers `403` on an outage, because the evaluator has no request state to mark. Access is
-never granted on any of them, and the reason is still reported at `error`. Application-code failures
-(`resolver-*`, `custom-roles-*`, `evaluation-failed`) keep answering `403` — they are application
-code, not a backend. An application's own `can()` call still returns `false` (its documented
-boolean); a caller that needs the distinction reads the decision explanation. The way out for an app
-that wants `403` on a source outage is to catch in its grant source and return `[]`.
+`403` during a grant-store outage. Access is never granted on any of them, and the reason is still
+reported at `error`. Application-code failures (`resolver-*`, `custom-roles-*`, `evaluation-failed`)
+keep answering `403` — they are application code, not a backend. An application's own `can()` call
+still returns `false` (its documented boolean); a caller that needs the distinction reads the
+decision explanation. The way out for an app that wants `403` on a source outage is to catch in its
+grant source and return `[]`.
 
 ## Guards
 
@@ -630,8 +633,11 @@ via `runtime.subtle` / `runtime.randomBytes`, comparing with a fixed-time check.
 hash, so a hash made at another count keeps verifying, and `needsRehash(stored)` reports a hash made
 with fewer iterations than configured, so it can be replaced the next time its password is known.
 
-Passwords are normalized to Unicode NFC, so the same password typed on two devices gives one hash.
-`hash` throws `TypeError` for an empty password, and `verify` answers `false` for one.
+Allow 82 characters for a stored hash. PBKDF2-SHA256 is the only algorithm. Its output takes 80
+characters at the default 600,000 iterations, 81 at seven digits, and 82 at 10,000,000.
+
+Passwords are normalized to Unicode NFC, so the same password typed on two devices matches. `hash`
+throws `TypeError` for an empty password, and `verify` answers `false` for one.
 `verify(null, password)` does the full work and answers `false`, so pass `user?.passwordHash`
 without checking for the user first: a login for an unknown user then takes as long as one with a
 wrong password. That needs every stored hash at the configured count, so replace older ones on
@@ -685,7 +691,7 @@ Workers application passes `new PasswordHasher(runtime, { iterations: 100_000 })
 | `strategies`                     | `readonly IAuthStrategy[]`                                      | -                   | Caller-supplied strategies, appended after every built-in in declaration order.                                                                                                                                                                 |
 | `middleware`                     | `false \| AuthMiddlewareOption`                                 | `{ priority: 300 }` | Move, exclude paths from, or disable the global authentication middleware.                                                                                                                                                                      |
 | `issuers`                        | `readonly TrustedIssuer[]`                                      | -                   | Outside identity providers whose access tokens are accepted.                                                                                                                                                                                    |
-| `resourceServer`                 | `ResourceServerOptions`                                         | -                   | M132 RFC 9728 protected-resource metadata and the `resource_metadata` challenge parameter.                                                                                                                                                      |
+| `resourceServer`                 | `ResourceServerOptions`                                         | -                   | RFC 9728 protected-resource metadata and the `resource_metadata` challenge parameter.                                                                                                                                                           |
 | `http`                           | `IAuthHttp`                                                     | `fetch`-based       | Outbound HTTP for issuer key sets, discovery documents, and the sign-in token exchange.                                                                                                                                                         |
 | `signIn`                         | `SignInConfig`                                                  | -                   | Sign-in with outside providers; registers `IAuthSessionService`. Requires `SessionPlugin`.                                                                                                                                                      |
 

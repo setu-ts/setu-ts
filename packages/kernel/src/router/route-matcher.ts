@@ -60,9 +60,8 @@ export function parsePattern(pattern: string): readonly Segment[] {
       if (part.startsWith(':')) {
         return { type: 'param', name: part.slice(1) };
       }
-      // Exactly `*`, never a segment merely CONTAINING one: `/a*` is not a pattern
-      // any first-party plugin registers, and treating it as a wildcard would lower
-      // the specificity of a path that matches literally.
+      // The tie-break counts only whole `*` segments as wildcards. A final
+      // `prefix*` counts as static because it names a literal prefix.
       if (part === '*') {
         return { type: 'wildcard' };
       }
@@ -135,8 +134,7 @@ export function parseUrlPattern(pattern: string): ParsedUrlPattern {
         if (part === '*') {
           return { type: 'wildcard', prefix: '' };
         }
-        // `unsupportedPatternReason` only admits a `*` as a whole segment or at
-        // the end of the final segment, so any other `*` here is a literal.
+        // Registration admits a suffix wildcard only on the final segment.
         if (part.endsWith('*')) {
           return { type: 'wildcard', prefix: part.slice(0, -1) };
         }

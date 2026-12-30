@@ -307,10 +307,12 @@ The two windows are independent:
   not shortened by `timeout` elapsing, so `timeout` may safely be shorter than `resetTimeout`.
 
 After `resetTimeout` elapses, exactly one half-open probe is admitted; concurrent callers get
-`ClientCircuitOpenError`. Only a successful probe closes the circuit, and it clears the window: a
-call admitted before the trip that succeeds afterwards leaves the circuit open. A **failed** probe
-reopens it and restarts `resetTimeout`, so a dead dependency is probed once per cooldown rather than
-on every request.
+`ClientCircuitOpenError` until that probe is older than `resetTimeout` — or, with `resetTimeout: 0`,
+older than the rolling `timeout`. The next call then becomes the new probe, and a replaced probe
+closes a circuit that is still half-open when it succeeds, and changes nothing when it fails. Only a
+successful probe closes the circuit, and it clears the window: a call admitted before the trip that
+succeeds afterwards leaves the circuit open. A **failed** probe reopens it and restarts
+`resetTimeout`, so a dead dependency is probed once per cooldown rather than on every request.
 
 What counts as a failure: a 5xx response, a transport rejection, or an exhausted retry sequence. A
 4xx `HttpClientError` does **not** — a bad request means the caller was wrong, not that the origin
@@ -418,17 +420,17 @@ TypeScript function. Its options are `factoryName`, `apiTypeName` and `sdkImport
 `@setu-ts/sdk`).
 
 The generated factory accepts an `IHttpClient` and returns typed operation methods. Schema mapping
-covers the M21 vocabulary: primitives, arrays, objects with `required`, `$ref`, `enum`, `const`,
-`anyOf`, `allOf`, `additionalProperties`, `null`, and `integer`. A string with `format: 'binary'`
-maps to `globalThis.Blob` — qualified, so a component schema named `Blob` cannot capture it (a
-`File` is assignable). A generated method sends `json` when the request body lists
-`application/json`, otherwise `multipart` when it lists `multipart/form-data`, regardless of map
-order. Optional multipart bodies omit the request key when no body is supplied. A multipart field
-whose `encoding` names a JSON content type is sent as a JSON part — a `Blob` typed with the first
-concrete JSON type in the encoding, or `application/json` when only a `+json` range such as
-`application/*+json` is listed — through a generated `toJsonPart` helper, unless its schema, or an
-array's items, is a binary string (nullable included); a value that is already a `Blob` is sent as
-is, with its own type, and a `FormData` body passes through untouched.
+covers primitives, arrays, objects with `required`, `$ref`, `enum`, `const`, `anyOf`, `allOf`,
+`additionalProperties`, `null`, and `integer`. A string with `format: 'binary'` maps to
+`globalThis.Blob` — qualified, so a component schema named `Blob` cannot capture it (a `File` is
+assignable). A generated method sends `json` when the request body lists `application/json`,
+otherwise `multipart` when it lists `multipart/form-data`, regardless of map order. Optional
+multipart bodies omit the request key when no body is supplied. A multipart field whose `encoding`
+names a JSON content type is sent as a JSON part — a `Blob` typed with the first concrete JSON type
+in the encoding, or `application/json` when only a `+json` range such as `application/*+json` is
+listed — through a generated `toJsonPart` helper, unless its schema, or an array's items, is a
+binary string (nullable included); a value that is already a `Blob` is sent as is, with its own
+type, and a `FormData` body passes through untouched.
 
 A 2xx response's type follows its media types: JSON (`application/json`, any `+json`) renders its
 schema, `*/*` and `application/*` render `unknown`, `text/event-stream` stays `void`, and every
@@ -570,9 +572,11 @@ their callers.
 | A header marked `x-setu-idempotency-key` whose name is not an HTTP token                                                                                                                                  | A key could never be sent under a name that is not a valid HTTP token; the error names the field                                                                                                                                                                                                                                                               |
 | One operation declaring more than one required `x-setu-idempotency-key` header                                                                                                                            | Exactly one key header can be sent; the client cannot choose between two                                                                                                                                                                                                                                                                                       |
 
+<!-- version:history -->
+
 That body refusal reads
 `request body media types … are not supported: the generated method would drop the body`. Before
-M137c, such an operation silently generated a method with no body argument.
+0.13.0, such an operation silently generated a method with no body argument.
 
 ## Outbound HTTP observations (devtool)
 
@@ -637,7 +641,7 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `ClientResponseInterceptor`   | type        | Response interceptor signature           |
 | `IClientTiming`               | interface   | Timing seam (`now()`, `sleep()`)         |
 | `createDefaultClientTiming`   | factory     | Default timing over `performance.now()`  |
-| `createObservedFetch`         | factory     | Devtool outbound-attempt counters (M98n) |
+| `createObservedFetch`         | factory     | Devtool outbound-attempt counters        |
 | `ObservedFetch`               | interface   | `{ fetch, plugin }` returned by it       |
 | `ObservedFetchOptions`        | interface   | `{ alias, fetch?, timing? }`             |
 | `ClientRateLimitPolicy`       | type        | Sliding-window rate limiter config       |

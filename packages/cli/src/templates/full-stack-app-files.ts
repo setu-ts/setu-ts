@@ -14,6 +14,7 @@
  * @module
  */
 
+import { MODULE_TEXT_MAX_LENGTH } from '../constants.ts';
 import { renderTokenCss } from './ui-tokens.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 
@@ -120,6 +121,7 @@ export function ErrorBoundary() {
       <main className='p-8'>
         <h1 className='text-2xl font-semibold'>{error.status}</h1>
         <p>{error.statusText}</p>
+        <a href='/'>Back to home</a>
       </main>
     );
   }
@@ -127,6 +129,7 @@ export function ErrorBoundary() {
   return (
     <main className='p-8'>
       <h1 className='text-2xl font-semibold'>Something went wrong</h1>
+      <a href='/'>Back to home</a>
     </main>
   );
 }
@@ -551,7 +554,7 @@ export default function AppLayout() {
         data-shell='header'
         className='sticky top-0 z-40 flex h-14 items-center justify-between border-b bg-background px-6'
       >
-        <span className='font-semibold'>Setu-TS</span>
+        <span className='font-semibold'>{/* projectName */ 'Setu-TS'}</span>
         <div className='flex items-center gap-3'>
           <ThemeToggle />
           {/* A link, not a form: see app/routes/_app/logout.tsx. */}
@@ -668,7 +671,8 @@ export default function IndexRoute() {
   );
 }
 `;
-const productsRoute = `import { Form, redirect, useActionData, useFormAction, useLoaderData, useNavigation } from 'react-router';
+const productsRoute = `import { useEffect, useRef } from 'react';
+import { Form, redirect, useActionData, useFormAction, useLoaderData, useNavigation } from 'react-router';
 import { getService, pageAction } from '@setu-ts/react-router-plugin';
 
 import { Button } from '~/components/ui/button.tsx';
@@ -741,6 +745,14 @@ export default function ProductsRoute() {
   const formAction = useFormAction();
   // Until the page has loaded again too, so a second click cannot send the form twice.
   const submitting = navigation.formAction === formAction;
+  const formRef = useRef<HTMLFormElement>(null);
+  const wasSubmitting = useRef(false);
+  useEffect(() => {
+    if (submitting) wasSubmitting.current = true;
+    if (navigation.state !== 'idle' || !wasSubmitting.current) return;
+    wasSubmitting.current = false;
+    if (actionData?.error === undefined) formRef.current?.reset();
+  }, [navigation.state, actionData, submitting]);
 
   return (
     <Card>
@@ -754,13 +766,14 @@ export default function ProductsRoute() {
             </li>
           ))}
         </ul>
-        <Form method='post' className='grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end'>
+        <Form ref={formRef} method='post' className='grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end'>
           <input type='hidden' name='_csrf' value={csrfToken} />
           <label className='grid gap-2 text-sm font-medium'>
             Name
             <input
               name='name'
               required
+              maxLength={${MODULE_TEXT_MAX_LENGTH}}
               className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
             />
           </label>
@@ -852,6 +865,8 @@ export default function LogoutRoute() {
 }
 `;
 const loginRoute = `import { Form, redirect, useActionData, useFormAction, useLoaderData, useNavigation } from 'react-router';
+import { CAPABILITIES } from '@setu-ts/common';
+import { getService, servicesContext } from '@setu-ts/react-router-plugin';
 
 import { Button } from '~/components/ui/button.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
@@ -875,6 +890,9 @@ export function loader({ context }: { context: AppLoadContext }) {
   return { csrfToken: getCsrfToken(context) };
 }
 
+// Replace this placeholder sign-in action and its warning when you add a credential check.
+let warnedAboutPlaceholder = false;
+
 /**
  * Handles the sign-in post.
  *
@@ -896,6 +914,19 @@ export async function action({ request, context }: { request: Request; context: 
   // https://setu-ts.dev/docs/auth-sign-in/.
   if (email === '') {
     return { error: 'Email is required.' };
+  }
+
+  if (import.meta.env.PROD && !warnedAboutPlaceholder) {
+    warnedAboutPlaceholder = true;
+    try {
+      if (context.get(servicesContext)?.has(CAPABILITIES.LOGGER)) {
+        getService(context, CAPABILITIES.LOGGER).warn(
+          'Placeholder sign-in accepts any password. Replace the login action with a credential check.',
+        );
+      }
+    } catch {
+      // Logging does not change the sign-in response.
+    }
   }
 
   const session = getSession(context);
@@ -925,6 +956,7 @@ export default function LoginRoute() {
         <input
           type='email'
           name='email'
+          autoComplete='username'
           required
           className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
         />
@@ -934,6 +966,7 @@ export default function LoginRoute() {
         <input
           type='password'
           name='password'
+          autoComplete='current-password'
           required
           className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
         />
@@ -1114,6 +1147,11 @@ cookie signs in like the page does; a header-credential client needs a credentia
 that check finds no user and \`authenticationFailureInit(ctx)\` returns a value, send it with
 \`respondWithError(ctx, value)\` and return, instead of the 401: the check itself failed, which is a
 503 or a 500. Both are in \`@setu-ts/common\`.
+
+## Streaming HTML
+
+The server entry waits for every \`Suspense\` boundary before sending the page. To stream the shell
+first, remove the wait for \`stream.allReady\` in \`app/entry.server.tsx\` for browser requests.
 
 ## Styling and theme
 

@@ -21,8 +21,8 @@ the application did not concatenate by hand.
 [styling server-rendered views](https://github.com/setu-ts/setu-ts/blob/main/docs/mvc.md#styling-server-rendered-views).
 
 ```bash
-npm install @setu-ts/view-plugin hono
-# Deno: deno add npm:@setu-ts/view-plugin npm:hono
+npm install @setu-ts/view-plugin hono@5
+# Deno: deno add npm:@setu-ts/view-plugin npm:hono@5
 ```
 
 **Declare `hono` directly.** The default `'hono-jsx'` arm compiles JSX through

@@ -524,7 +524,9 @@ Give every call your startup makes its own time limit: requests wait while the a
 The entry `setu new --runtime cloudflare-workers` generates goes further: it takes `env` from each
 request rather than from the module, keeps one application per binding set so a deploy that changes
 only bindings is served with the new ones even when Cloudflare reuses the isolate, and stops a
-superseded application only once no request or queue batch still uses it.
+superseded application only once no request or queue batch still uses it. If a visitor disconnected
+while the old application was answering, it can stay until Cloudflare ends that Worker instance;
+deploying new code clears it.
 
 ### wrangler.toml
 

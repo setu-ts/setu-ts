@@ -29,6 +29,13 @@ describe('read-only project facts', () => {
     );
     expect(facts.commands).toEqual(['lint', 'format', 'format:check']);
   });
+  it('includes the full-stack app directory in the project map', async () => {
+    const fs = createFakeFs({
+      '/app/package.json': '{"dependencies":{"@setu-ts/react-router-plugin":"1"}}',
+      '/app/app/routes.ts': '',
+    });
+    expect(renderBrief(await gatherFacts(fs, '/app'))).toContain('- `app/` — Project code');
+  });
   it('includes opt-in client scripts in project commands', async () => {
     const facts = await gatherFacts(
       createFakeFs({

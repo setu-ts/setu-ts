@@ -3,6 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decidingRule, ignoreRulesOf, ruleHidingFolder } from '../../src/utils/git-ignore.ts';
+import { planIgnoreEntries, planSecretEnvFileGuards } from '../../src/utils/env-planning.ts';
+import type { GeneratedFile } from '../../src/utils/file-writer.ts';
+import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { tempDir } from '../../../../test/node-helpers.ts';
 
 const gitRuns = spawnSync('git', ['--version']).status === 0;
@@ -84,6 +87,31 @@ const FILES: readonly string[] = [
   '.env.test\\ \n',
 ];
 
+/** An ignore file, and whether the run must list `.env` in it. */
+const LISTINGS: readonly (readonly [text: string, adds: boolean])[] = [
+  ['.env\n', false],
+  ['/.env\n', false],
+  ['.env', false],
+  ['.env   \n', false],
+  ['.env\r\n', false],
+  ['\uFEFF.env\n', false],
+  [' .env\n', true],
+  ['\t.env\n', true],
+  ['.env\t\n', true],
+  ['.env\t \n', true],
+  ['.env\\ \n', true],
+  ['# .env\n', true],
+  ['.env\n !.env\n', false],
+  ['.env\n\t!.env\n', false],
+  ['.env\n!.env\n', true],
+  ['.env\n!.env  \n', true],
+  ['!.env\n.env\n', false],
+  ['!.env\n .env\n', true],
+  ['.env\n!/.env.test\n', false],
+  // An exception is never evaluated, so one that matches nothing costs a repeated line.
+  ['.env\n!.env\t\n', true],
+];
+
 describe('ignore rules', { skip: !gitRuns }, () => {
   let root = '';
   const git = (...args: readonly string[]) =>
@@ -114,6 +142,42 @@ describe('ignore rules', { skip: !gitRuns }, () => {
     for (const folder of ['apps', 'apps/shop'])
       expect(ruleHidingFolder(rules, folder) !== undefined, folder).toBe(ignored(folder));
   });
+
+  it.each(LISTINGS)('list a dotenv file only where Git reads the line: %j', async (text, adds) => {
+    await writeFile(`${root}/.gitignore`, text);
+    // Without an addition Git must already ignore the file.
+    if (!adds) expect(ignored('.env')).toBe(true);
+
+    const fs = createFakeFs();
+    await fs.writeFile('/app/.gitignore', new TextEncoder().encode(text));
+    const deps = { fs, log: () => {}, error: () => {} };
+    const secret: GeneratedFile[] = [];
+    await planSecretEnvFileGuards(deps, '/app', secret, '.env', 'JWT_SECRET', false);
+    const listed: GeneratedFile[] = [];
+    await planIgnoreEntries(deps, '/app', listed, '.gitignore', ['.env'], 'it is local');
+    for (const edits of [secret, listed]) {
+      expect(edits.map((edit) => edit.path)).toEqual(adds ? ['/app/.gitignore'] : []);
+      if (edits[0] !== undefined) {
+        await writeFile(`${root}/.gitignore`, edits[0].contents);
+        expect(ignored('.env')).toBe(true);
+      }
+    }
+  });
+
+  // Docker trims both ends of a line, so its file keeps its own reading.
+  it.each([' .env\n', '.env\t\n', '\t/.env \n'])(
+    'leave a .dockerignore line Docker reads as listed: %j',
+    async (text) => {
+      const fs = createFakeFs();
+      await fs.writeFile('/app/.gitignore', new TextEncoder().encode('.env\n'));
+      await fs.writeFile('/app/.dockerignore', new TextEncoder().encode(text));
+      const deps = { fs, log: () => {}, error: () => {} };
+      const edits: GeneratedFile[] = [];
+      await planSecretEnvFileGuards(deps, '/app', edits, '.env', 'JWT_SECRET', false);
+      await planIgnoreEntries(deps, '/app', edits, '.dockerignore', ['.env'], 'it is local');
+      expect(edits).toEqual([]);
+    },
+  );
 
   // The file is the project's, so nothing in it may stop the command.
   it.each([

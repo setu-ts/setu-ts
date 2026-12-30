@@ -46,19 +46,29 @@ export interface ResolvedPartitionKey {
  * rejected promise would turn one transient outage into a permanently unusable
  * adapter, which is the defect `MongoAdapter.connect` was fixed for.
  *
+ * Where I/O ends with the request that started it (Cloudflare Workers), the
+ * RESOLVED key is cached instead of a promise, and each call reads for itself
+ * until one answer is stored. The mismatch refusal runs for every target in
+ * both modes.
+ *
  * @internal
  */
 export class PartitionKeyResolver {
   readonly #database: ICosmosDatabase;
+  readonly #requestBound: boolean;
   readonly #cache = new Map<string, Promise<ResolvedPartitionKey>>();
+  /** Resolved keys, kept where I/O ends with its request. */
+  readonly #resolved = new Map<string, ResolvedPartitionKey>();
 
   /**
    * Creates a resolver bound to one database handle.
    *
    * @param database - The database whose containers are resolved
+   * @param requestBound - Whether I/O ends with the request that started it
    */
-  constructor(database: ICosmosDatabase) {
+  constructor(database: ICosmosDatabase, requestBound = false) {
     this.#database = database;
+    this.#requestBound = requestBound;
   }
 
   /**
@@ -71,6 +81,7 @@ export class PartitionKeyResolver {
    *   disagrees with the container's
    */
   resolve(target: CosmosTarget): Promise<ResolvedPartitionKey> {
+    if (this.#requestBound) return this.#resolvePerCall(target);
     const cached = this.#cache.get(target.container);
     if (cached !== undefined) {
       // The cache is keyed by CONTAINER, but the mismatch refusal is a property
@@ -91,6 +102,26 @@ export class PartitionKeyResolver {
     });
     this.#cache.set(target.container, attempt);
     return attempt;
+  }
+
+  /**
+   * Where I/O ends with its request, each call reads for itself until one
+   * answer is stored; the stored key is then checked against every target
+   * that asks for it.
+   *
+   * @param target - The resolved entity target
+   * @returns The container's partition key
+   * @throws {Error} As {@linkcode PartitionKeyResolver.resolve}
+   */
+  async #resolvePerCall(target: CosmosTarget): Promise<ResolvedPartitionKey> {
+    const stored = this.#resolved.get(target.container);
+    if (stored !== undefined) {
+      this.#assertConfigured(target, stored.paths);
+      return stored;
+    }
+    const resolved = await this.#read(target);
+    this.#resolved.set(target.container, resolved);
+    return resolved;
   }
 
   /**
