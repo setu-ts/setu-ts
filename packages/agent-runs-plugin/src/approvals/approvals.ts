@@ -190,25 +190,31 @@ export async function decideApproval(
   const decidedBy = principalIdOf(ctx);
   if (!(await mayDecide(definition, run, context, ctx, answers)))
     throw new AgentRunApprovalError(403);
-  const row = (await store.approvals(run.id)).find((row) => row.id === id);
-  // Read after the policy and the store have answered: either may outlast the deadline.
-  const now = clock();
   if (
-    !row ||
-    row.status !== 'pending' ||
-    row.deadline < now ||
+    !decision ||
+    typeof decision !== 'object' ||
     typeof decision.approved !== 'boolean' ||
     (decision.reason !== undefined &&
       (typeof decision.reason !== 'string' || decision.reason.length > MAX_REASON_LENGTH))
   )
-    throw new AgentRunApprovalError();
+    throw new AgentRunApprovalError(400);
+  const row = (await store.approvals(run.id)).find((row) => row.id === id);
+  // Read after the policy and the store have answered: either may outlast the deadline.
+  const now = clock();
+  if (!row || row.runId !== run.id) throw new AgentRunApprovalError(409, 'unknown');
+  if (row.status !== 'pending') throw new AgentRunApprovalError(409, 'decided');
+  if (row.deadline < now) throw new AgentRunApprovalError(409, 'expired');
   const decided = await store.decide(id, {
     status: decision.approved ? 'approved' : 'denied',
     decidedBy,
     decidedAt: now,
     reason: decision.reason ?? null,
   });
-  if (!decided) throw new AgentRunApprovalError();
+  if (!decided) {
+    const fresh = (await store.approvals(run.id)).find((row) => row.id === id);
+    if (fresh && fresh.status !== 'pending') throw new AgentRunApprovalError(409, 'decided');
+    throw new AgentRunApprovalError();
+  }
   return decided;
 }
 /**

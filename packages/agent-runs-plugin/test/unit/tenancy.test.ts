@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { harness, definition } from '../fixtures/harness.ts';
+import { harness, definition, MESSAGES } from '../fixtures/harness.ts';
 import { AUTHENTICATION_FAILURE_STATE_KEY, httpStatusHintOf } from '@setu-ts/common';
 import { principalIdOf } from '../../src/approvals/approvals.ts';
 import type { IAgentRunStore } from '@setu-ts/common';
@@ -50,7 +50,7 @@ describe('tenant isolation', () => {
     const h = await harness();
     try {
       const { runId } = await h.service.startAs({ tenantId: 't1', principalId: 'u1' }, 'demo', {
-        messages: [],
+        messages: MESSAGES,
       });
       await h.settle();
       expect((await h.service.get(h.ctx('t1', 'u1'), runId)).status).toBe('completed');
@@ -70,7 +70,7 @@ describe('tenant isolation', () => {
   it('returns identical 404s for missing and cross-tenant actions', async () => {
     const h = await harness();
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       for (const id of [runId, 'missing'])
         for (const call of [
@@ -83,7 +83,7 @@ describe('tenant isolation', () => {
             name: 'AgentRunNotFoundError',
             message: 'Agent run not found.',
           });
-      const noTenant = await h.service.start(h.ctx('', ''), 'demo', { messages: [] });
+      const noTenant = await h.service.start(h.ctx('', ''), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.service.get(h.ctx('', ''), noTenant.runId)).status).toBe('completed');
       await expect(h.service.get(h.ctx(), noTenant.runId)).rejects.toThrow();
@@ -94,7 +94,9 @@ describe('tenant isolation', () => {
   it('limits reads, streams and cancels to the starting principal unless canAccess widens it', async () => {
     const h = await harness();
     try {
-      const { runId } = await h.service.start(h.ctx('tenant', 'owner'), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx('tenant', 'owner'), 'demo', {
+        messages: MESSAGES,
+      });
       await h.settle();
       expect((await h.service.get(h.ctx('tenant', 'owner'), runId)).status).toBe('completed');
       for (const call of [
@@ -105,7 +107,7 @@ describe('tenant isolation', () => {
       ])
         await expect(call()).rejects.toMatchObject({ name: 'AgentRunNotFoundError' });
       // A run started without a principal is open to its tenant.
-      const shared = await h.service.start(h.ctx('tenant', ''), 'demo', { messages: [] });
+      const shared = await h.service.start(h.ctx('tenant', ''), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.service.get(h.ctx('tenant', 'anyone'), shared.runId)).status).toBe(
         'completed',
@@ -124,7 +126,7 @@ describe('tenant isolation', () => {
     );
     try {
       const { runId } = await open.service.start(open.ctx('tenant', 'owner'), 'demo', {
-        messages: [],
+        messages: MESSAGES,
       });
       await open.settle();
       expect((await open.service.get(open.ctx('tenant', 'auditor'), runId)).status).toBe(
@@ -150,7 +152,9 @@ describe('a request user without a usable id', () => {
       for (const id of ['', 42, null, undefined]) {
         const ctx = h.ctx();
         Object.defineProperty(ctx.request, 'user', { value: { id } });
-        await expect(h.service.start(ctx, 'demo', { messages: [] })).rejects.toThrow(TypeError);
+        await expect(h.service.start(ctx, 'demo', { messages: MESSAGES })).rejects.toThrow(
+          TypeError,
+        );
         await expect(h.service.decide(ctx, 'open', 'a', { approved: true })).rejects.toThrow(
           TypeError,
         );
@@ -176,7 +180,7 @@ describe('a caller nobody could identify', () => {
       const ctx = h.ctx('tenant', '');
       ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
       for (const call of [
-        () => h.service.start(ctx, 'demo', { messages: [] }),
+        () => h.service.start(ctx, 'demo', { messages: MESSAGES }),
         () => h.service.decide(ctx, 'open', 'a', { approved: true }),
       ])
         expect(httpStatusHintOf(await call().catch((e: unknown) => e))?.status).toBe(503);
@@ -190,7 +194,9 @@ describe('a caller nobody could identify', () => {
   it('gets the same 503 for a run with an owner and for a run that does not exist', async () => {
     const h = await harness();
     try {
-      const { runId } = await h.service.start(h.ctx('tenant', 'owner'), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx('tenant', 'owner'), 'demo', {
+        messages: MESSAGES,
+      });
       await h.settle();
       const ctx = h.ctx('tenant', '');
       ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');
@@ -213,7 +219,7 @@ describe('a caller nobody could identify', () => {
   it('still reads a run that is open to its tenant', async () => {
     const h = await harness();
     try {
-      const { runId } = await h.service.start(h.ctx('tenant', ''), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx('tenant', ''), 'demo', { messages: MESSAGES });
       await h.settle();
       const ctx = h.ctx('tenant', '');
       ctx.state.set(AUTHENTICATION_FAILURE_STATE_KEY, 'unavailable');

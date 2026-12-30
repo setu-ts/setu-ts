@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AgentRunLeaseLostError } from '@setu-ts/common';
 import { jsonSchema } from 'ai';
-import { harness, definition, fakeAi } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, MESSAGES } from '../fixtures/harness.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 import { MockLanguageModelV4 } from 'ai/test';
 import { loadAi } from '../fixtures/harness.ts';
@@ -105,7 +105,7 @@ describe('restart recovery', () => {
     });
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await first.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
       await paused.promise;
       expect(execute).not.toHaveBeenCalled();
       first.close();
@@ -164,7 +164,7 @@ describe('restart recovery', () => {
       const first = new AgentRunService(h.deps);
       const second = new AgentRunService(h.deps);
       try {
-        const { runId } = await first.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
         await Promise.all([...first.work]);
         expect(execute).toHaveBeenCalledTimes(1);
         expect((await h.store.get(runId))?.status).toBe('running');
@@ -243,7 +243,7 @@ describe('restart recovery', () => {
         );
       };
       try {
-        const { runId } = await first.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
         await paused.promise;
         if (crashAfter === 'tool') {
           // Whatever the committed entry produced is already in the stored log.

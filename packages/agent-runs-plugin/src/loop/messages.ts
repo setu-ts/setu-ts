@@ -13,11 +13,12 @@ export function json(value: unknown): AgentRunJson {
 export function inputMessages(input: readonly AgentRunJson[]): readonly AgentRunJson[] {
   const cleaned: AgentRunJson[] = [];
   for (const value of input) {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new AgentRunStateError();
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new AgentRunStateError(400);
     const message = value as Record<string, AgentRunJson>;
     if (message.role === 'tool') continue;
     // The SDK refuses system messages in `messages`; the definition owns the system prompt.
-    if (message.role !== 'user' && message.role !== 'assistant') throw new AgentRunStateError();
+    if (message.role !== 'user' && message.role !== 'assistant') throw new AgentRunStateError(400);
     const content = Array.isArray(message.content)
       ? message.content.filter((part) => {
           if (!part || typeof part !== 'object' || Array.isArray(part)) return true;

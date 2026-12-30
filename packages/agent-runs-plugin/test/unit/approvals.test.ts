@@ -1,13 +1,17 @@
 /* eslint-disable require-await -- Fakes preserve asynchronous provider and tool contracts. */
 import { describe, it, expect, vi } from 'vitest';
-import { callbackAnswers } from '@setu-ts/common';
+import { AgentRunApprovalError, callbackAnswers, httpStatusHintOf } from '@setu-ts/common';
 import { jsonSchema } from 'ai';
 import { z } from 'zod';
-import { harness, definition, fakeAi, row } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, row, MESSAGES } from '../fixtures/harness.ts';
 import type { AgentRunDefinition } from '../../src/index.ts';
 import { toolKey } from '../../src/loop/tool-runner.ts';
 import { changeRun, live, parked } from '../../src/approvals/approvals.ts';
-import { prepareApprovals, decideApproval } from '../../src/approvals/approvals.ts';
+import {
+  MAX_REASON_LENGTH,
+  prepareApprovals,
+  decideApproval,
+} from '../../src/approvals/approvals.ts';
 import { checkInputs } from '../../src/loop/tool-input.ts';
 import { calls } from '../../src/loop/messages.ts';
 import { claim } from '../../src/lease/lease.ts';
@@ -49,7 +53,7 @@ describe('durable approvals', () => {
           }
           return updated;
         });
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await h.settle();
         await decision;
         await h.settle();
@@ -170,7 +174,7 @@ describe('durable approvals', () => {
         fakeAi([reply]),
       );
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await h.settle();
         const view = await h.service.get(h.ctx(), runId);
         expect(view.status).toBe('waiting');
@@ -208,7 +212,7 @@ describe('durable approvals', () => {
       fakeAi([reply]),
     );
     try {
-      const { runId } = await h.service.start(h.ctx('tenant', ''), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx('tenant', ''), 'demo', { messages: MESSAGES });
       await h.settle();
       const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
       // The principal-less run is visible to the tenant, so a non-reviewer
@@ -301,7 +305,7 @@ describe('durable approvals', () => {
           }
           return original(id, where, data);
         });
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await h.settle();
         await cancel;
         await h.settle();
@@ -316,7 +320,7 @@ describe('durable approvals', () => {
 describe('tool needsApproval', () => {
   async function startRun(def: AgentRunDefinition, ai = fakeAi([reply])) {
     const h = await harness(def, ai);
-    const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+    const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
     await h.settle();
     return { h, runId };
   }
@@ -655,7 +659,7 @@ describe('tool needsApproval', () => {
       });
       const h = await harness(def, fakeAi([reply]));
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await vi.waitFor(() => expect(never).toHaveBeenCalledOnce());
         await h.service.cancel(h.ctx(), runId);
         await h.settle();
@@ -717,4 +721,271 @@ describe('tool needsApproval', () => {
       await h.close();
     }
   });
+});
+
+describe('approval refusal reasons', () => {
+  it('names the reason limit in the 400 text', () => {
+    const error = new AgentRunApprovalError(400);
+    expect(error.message).toContain(`at most ${MAX_REASON_LENGTH} characters`);
+    expect(httpStatusHintOf(error)?.detail).toBe(error.message);
+  });
+  async function waiting() {
+    const execute = vi.fn(async () => 'done');
+    const h = await harness(
+      definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute } },
+        approval: { tools: { act: true } },
+        maxSteps: 1,
+      }),
+      fakeAi([reply]),
+    );
+    const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
+    await h.settle();
+    const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
+    return { h, runId, approval, execute };
+  }
+  it('checks a bad decision shape first, without reading approvals', async () => {
+    const { h, runId, approval } = await waiting();
+    try {
+      const approvals = vi.spyOn(h.store, 'approvals');
+      for (const decision of [
+        { approved: 'yes' },
+        { approved: true, reason: 'x'.repeat(MAX_REASON_LENGTH + 1) },
+        { approved: true, reason: { big: 'x' } },
+      ])
+        await expect(
+          h.service.decide(h.ctx(), runId, approval.id, decision as never),
+        ).rejects.toMatchObject({
+          name: 'AgentRunApprovalError',
+          message: expect.stringContaining(`at most ${MAX_REASON_LENGTH} characters`),
+        });
+      expect(approvals).not.toHaveBeenCalled();
+    } finally {
+      await h.close();
+    }
+  });
+  it('answers unknown for a missing approval and for another run', async () => {
+    const first = await waiting();
+    const second = await waiting();
+    try {
+      await expect(
+        first.h.service.decide(first.h.ctx(), first.runId, 'missing', { approved: true }),
+      ).rejects.toMatchObject({
+        name: 'AgentRunApprovalError',
+        message: 'This run has no such approval.',
+      });
+      await expect(
+        second.h.service.decide(second.h.ctx(), second.runId, first.approval.id, {
+          approved: true,
+        }),
+      ).rejects.toMatchObject({
+        name: 'AgentRunApprovalError',
+        message: 'This run has no such approval.',
+      });
+    } finally {
+      await first.h.close();
+      await second.h.close();
+    }
+  });
+
+  it('answers decided for a second decision on a run still waiting on another approval', async () => {
+    const two = {
+      messages: [
+        {
+          role: 'assistant' as const,
+          content: [
+            { type: 'tool-call' as const, toolCallId: 'c1', toolName: 'act', input: {} },
+            { type: 'tool-call' as const, toolCallId: 'c2', toolName: 'act', input: {} },
+          ],
+        },
+      ],
+      finishReason: 'tool-calls',
+      usage: {},
+    };
+    const execute = vi.fn(async () => 'done');
+    const h = await harness(
+      definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute } },
+        approval: { tools: { act: true } },
+        maxSteps: 1,
+      }),
+      fakeAi([two]),
+    );
+    try {
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
+      await h.settle();
+      const approvals = (await h.service.get(h.ctx(), runId)).pendingApprovals;
+      expect(approvals).toHaveLength(2);
+      await h.service.decide(h.ctx(), runId, approvals[0]!.id, { approved: true });
+      const error = await h.service
+        .decide(h.ctx(), runId, approvals[0]!.id, { approved: true })
+        .catch((e: unknown) => e);
+      expect(error).toMatchObject({
+        name: 'AgentRunApprovalError',
+        message: 'The approval was already decided.',
+      });
+      expect(httpStatusHintOf(error)?.status).toBe(409);
+    } finally {
+      await h.close();
+    }
+  });
+  it('gives exactly one decided to two deciders at the same moment', async () => {
+    const { h, runId, approval } = await waiting();
+    try {
+      const results = await Promise.allSettled([
+        h.service.decide(h.ctx(), runId, approval.id, { approved: true }),
+        h.service.decide(h.ctx(), runId, approval.id, { approved: true }),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const rejected = results.find((r) => r.status === 'rejected');
+      expect(rejected).toMatchObject({
+        status: 'rejected',
+        reason: expect.objectContaining({
+          name: 'AgentRunApprovalError',
+          message: 'The approval was already decided.',
+        }),
+      });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+    } finally {
+      await h.close();
+    }
+  });
+  it('answers expired past the deadline', async () => {
+    const h = await harness(
+      definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute: () => null } },
+        approval: { tools: { act: true }, timeoutMs: 10, canDecide: (p) => p?.id === 'reviewer' },
+        maxSteps: 1,
+      }),
+      fakeAi([reply]),
+    );
+    try {
+      const { runId } = await h.service.start(h.ctx('tenant', ''), 'demo', { messages: MESSAGES });
+      await h.settle();
+      const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
+      h.advance(11);
+      await expect(
+        h.service.decide(h.ctx('tenant', 'reviewer'), runId, approval.id, { approved: true }),
+      ).rejects.toMatchObject({
+        name: 'AgentRunApprovalError',
+        message: 'The deadline of the approval has passed.',
+      });
+    } finally {
+      await h.close();
+    }
+  });
+  it('keeps 404 for another tenant and 403 when canDecide is false', async () => {
+    const { h, runId, approval } = await waiting();
+    try {
+      await expect(
+        h.service.decide(h.ctx('other', 'user'), runId, approval.id, { approved: true }),
+      ).rejects.toMatchObject({ name: 'AgentRunNotFoundError' });
+    } finally {
+      await h.close();
+    }
+    const closed = await harness(
+      definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute: () => null } },
+        approval: { tools: { act: true }, canDecide: () => false },
+        maxSteps: 1,
+      }),
+      fakeAi([reply]),
+    );
+    try {
+      const { runId: id } = await closed.service.start(closed.ctx(), 'demo', {
+        messages: MESSAGES,
+      });
+      await closed.settle();
+      const approval = (await closed.service.get(closed.ctx(), id)).pendingApprovals[0]!;
+      const error = await closed.service
+        .decide(closed.ctx(), id, approval.id, { approved: true })
+        .catch((e: unknown) => e);
+      expect(httpStatusHintOf(error)?.status).toBe(403);
+    } finally {
+      await closed.close();
+    }
+  });
+  async function storedResponses(
+    h: Awaited<ReturnType<typeof harness>>,
+    runId: string,
+    approvalId: string,
+  ) {
+    const run = (await h.store.get(runId))!;
+    return (await h.store.chunks(run, 0))
+      .flatMap((batch) => batch.chunks)
+      .filter(
+        (chunk) =>
+          (chunk as { type?: unknown }).type === 'tool-approval-response' &&
+          (chunk as { approvalId?: unknown }).approvalId === approvalId,
+      );
+  }
+  for (const approved of [true, false])
+    it(`writes exactly one approval response for a parked run (approved=${approved})`, async () => {
+      const { h, runId, approval } = await waiting();
+      try {
+        await h.service.decide(h.ctx(), runId, approval.id, { approved });
+        await h.settle();
+        expect(await storedResponses(h, runId, approval.id)).toHaveLength(1);
+        expect((await h.store.get(runId))?.status).toBe('completed');
+      } finally {
+        await h.close();
+      }
+    });
+  for (const approved of [true, false])
+    it(`writes exactly one approval response while another tool keeps the run active (approved=${approved})`, async () => {
+      const two = {
+        messages: [
+          {
+            role: 'assistant' as const,
+            content: [
+              { type: 'tool-call' as const, toolCallId: 'c1', toolName: 'act', input: {} },
+              { type: 'tool-call' as const, toolCallId: 'c2', toolName: 'act', input: {} },
+            ],
+          },
+        ],
+        finishReason: 'tool-calls',
+        usage: {},
+      };
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let started!: () => void;
+      const begun = new Promise<void>((resolve) => (started = resolve));
+      const execute = vi.fn(
+        async (_input: unknown, options: import('ai').ToolExecutionOptions<unknown>) => {
+          if (options.toolCallId === 'c2') {
+            started();
+            await gate;
+          }
+          return 'done';
+        },
+      );
+      const h = await harness(
+        definition({
+          tools: {
+            act: {
+              inputSchema: jsonSchema({}),
+              execute,
+              needsApproval: ((_input: unknown, options: { toolCallId: string }) =>
+                options.toolCallId === 'c1') as never,
+            },
+          },
+          maxSteps: 1,
+        }),
+        fakeAi([two]),
+      );
+      try {
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
+        await begun;
+        const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
+        await h.service.decide(h.ctx(), runId, approval.id, { approved });
+        release();
+        await h.settle();
+        expect((await h.store.get(runId))?.status).toBe('completed');
+        expect(execute).toHaveBeenCalledTimes(approved ? 2 : 1);
+        expect(await storedResponses(h, runId, approval.id)).toHaveLength(1);
+      } finally {
+        await h.close();
+      }
+    });
 });

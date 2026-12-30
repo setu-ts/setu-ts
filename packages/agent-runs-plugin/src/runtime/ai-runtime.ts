@@ -19,6 +19,8 @@ export interface AiRuntime {
    * value, so transforms never reach the stored messages.
    */
   modelSchema(schema: FlexibleSchema<unknown> | undefined): Schema<unknown>;
+  /** Whether a value is a model message, as the SDK's `modelMessageSchema` decides. */
+  isModelMessage(value: unknown): boolean;
   model(options: {
     model: LanguageModel;
     messages: ModelMessage[];
@@ -54,6 +56,7 @@ export async function loadAi(): Promise<AiRuntime> {
           },
         });
       },
+      isModelMessage: (value) => ai.modelMessageSchema.safeParse(value).success,
       model(options) {
         let failure: unknown;
         // The SDK's default onError logs provider text. The UI error below

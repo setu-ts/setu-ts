@@ -1,6 +1,6 @@
 /* eslint-disable require-await -- Fakes preserve asynchronous provider and tool contracts. */
 import { describe, it, expect, vi } from 'vitest';
-import { harness, row } from '../fixtures/harness.ts';
+import { harness, row, MESSAGES } from '../fixtures/harness.ts';
 import { respond } from '../../src/log/respond.ts';
 import { claim } from '../../src/lease/lease.ts';
 import { ChunkLog } from '../../src/log/chunk-log.ts';
@@ -187,7 +187,7 @@ describe('stream replay', () => {
   it('replays exact positions (G4), malformed ids, beyond-log reset, terminal 204 and headers', async () => {
     const h = await harness();
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       const run = (await h.store.get(runId))!;
       const idle = h.ctx();

@@ -233,6 +233,22 @@ export interface IAgentRunService {
   /** Request cancellation, aborting a local holder immediately. */
   cancel(ctx: IRequestContext, runId: string): Promise<void>;
   /**
+   * Request cancellation for an explicit server-owned identity, without a
+   * request. The run's tenant and principal must both match the identity,
+   * else the same 404 as a missing run; no access callback or background
+   * hook runs. A parked run resumes without a request context.
+   * @param identity - Tenant id and non-empty principal id, or null for no principal
+   * @param runId - Run to cancel
+   * @returns Nothing
+   * @throws {AgentRunStateError} For an invalid identity, or when the run is terminal
+   * @throws {AgentRunNotFoundError} For a run whose identity does not match
+   * @since 0.15.0
+   */
+  cancelAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<void>;
+  /**
    * Restart a failed run from its committed entries, keeping finished tools
    * and approvals. Access is the same as `cancel`.
    * @param ctx - Request whose tenant and principal authorize the retry
@@ -261,6 +277,22 @@ export interface IAgentRunService {
   ): Promise<void>;
   /** Read status, messages and pending approvals. */
   get(ctx: IRequestContext, runId: string): Promise<AgentRunView>;
+  /**
+   * Read status, messages and pending approvals for an explicit
+   * server-owned identity, without a request. The run's tenant and
+   * principal must both match the identity, else the same 404 as a
+   * missing run; no access callback runs.
+   * @param identity - Tenant id and non-empty principal id, or null for no principal
+   * @param runId - Run to read
+   * @returns The run view
+   * @throws {AgentRunStateError} For an invalid identity
+   * @throws {AgentRunNotFoundError} For a run whose identity does not match
+   * @since 0.15.0
+   */
+  getAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<AgentRunView>;
   /** Expire approvals, recover abandoned runs and purge retention. */
   sweep(): Promise<AgentRunSweepReport>;
 }

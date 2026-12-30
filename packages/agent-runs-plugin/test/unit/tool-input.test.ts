@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { jsonSchema } from 'ai';
 import { z } from 'zod';
 import { AgentRunLeaseLostError } from '@setu-ts/common';
-import { harness, definition, fakeAi, loadAi } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, loadAi, MESSAGES } from '../fixtures/harness.ts';
 import type { AiRuntime } from '../../src/runtime/ai-runtime.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 import { checkInputs } from '../../src/loop/tool-input.ts';
@@ -103,7 +103,7 @@ describe('checked tool inputs', () => {
         await realFake([toolReply([{ toolCallId: 'c', toolName: 'act', input }]), done]),
       );
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await h.settle();
         expect((await h.store.get(runId))?.status).toBe('completed');
         const seen = viaPolicy ? policySeen : approvalSeen;
@@ -151,7 +151,7 @@ describe('checked tool inputs', () => {
       ai,
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(executed).toEqual([{ amount: 42 }]);
       const run = (await h.store.get(runId))!;
@@ -190,7 +190,7 @@ describe('checked tool inputs', () => {
       ]),
     );
     try {
-      await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(executed).toEqual([{ amount: 7 }]);
     } finally {
@@ -219,7 +219,7 @@ describe('checked tool inputs', () => {
       ]),
     );
     try {
-      await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(executed).toEqual([{ amount: '42' }]);
     } finally {
@@ -250,7 +250,7 @@ describe('checked tool inputs', () => {
       ]),
     );
     try {
-      await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(executed).toEqual([{ amount: 5 }]);
     } finally {
@@ -325,7 +325,7 @@ describe('checked tool inputs', () => {
       ]),
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(executed).toEqual([{ nested: { x: 99 } }]);
       const entries = await h.store.entries((await h.store.get(runId))!);
@@ -370,7 +370,7 @@ describe('resumed checked inputs', () => {
     });
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await first.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
       await Promise.all([...first.work]);
       expect(executed).toHaveLength(0);
       first.close();
@@ -419,7 +419,7 @@ describe('resumed checked inputs', () => {
     });
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await first.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
       await Promise.all([...first.work]);
       first.close();
       h.advance(35_001);
@@ -458,7 +458,7 @@ describe('resumed checked inputs', () => {
       ]),
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('waiting');
       const approvals = await h.store.approvals(runId);
@@ -512,7 +512,7 @@ describe('resumed checked inputs', () => {
     });
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await first.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await first.start(h.ctx(), 'demo', { messages: MESSAGES });
       await Promise.all([...first.work]);
       first.close();
       h.advance(35_001);

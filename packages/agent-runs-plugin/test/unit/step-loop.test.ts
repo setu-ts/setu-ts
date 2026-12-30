@@ -11,6 +11,7 @@ import {
   entry,
   failureLogger,
   loadAi,
+  MESSAGES,
 } from '../fixtures/harness.ts';
 import { calls, messages, schemaOnly, inputMessages } from '../../src/loop/messages.ts';
 describe('step loop', () => {
@@ -47,7 +48,7 @@ describe('step loop', () => {
       const warn = vi.spyOn(logger, 'warn');
       Object.assign(h.deps, { logger });
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await h.settle();
         expect((await h.store.get(runId))?.status).toBe('failed');
         expect(warn).toHaveBeenCalledWith('Agent run failed.', {
@@ -142,7 +143,7 @@ describe('step loop', () => {
                 })
               : new Error('store'),
           );
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await h.settle();
         const r = (await h.store.get(runId))!;
         expect(r.status).toBe(
@@ -209,7 +210,7 @@ describe('step loop', () => {
         expect((await h.store.entries((await h.store.get(id))!))[0]?.kind).toBe('model');
         return 'effect';
       });
-      const { runId: id } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId: id } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(execute).toHaveBeenCalledTimes(1);
       expect(ai.model.mock.calls[0]?.[0].tools.act?.execute).toBeUndefined();
@@ -270,7 +271,7 @@ describe('step loop', () => {
       const ai = fakeAi([{ messages: [], finishReason: 'error', usage: {}, chunks: [chunk] }]);
       const h = await harness(definition({ system: 'system' }), ai);
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await h.settle();
         expect((await h.store.get(runId))?.status).toBe('failed');
       } finally {
@@ -285,7 +286,7 @@ describe('step loop', () => {
     }));
     const h = await harness(definition({ timeouts: { modelMs: 10 } }), ai);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       for (let i = 0; i < 100; i++) await Promise.resolve();
       h.fire(10);
       await h.settle();
@@ -346,7 +347,7 @@ describe('step loop: settled and void tool calls', () => {
     });
     const h = await harness(d, ai);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(executed).toEqual([{ amount: 5 }]);
       const run = (await h.store.get(runId))!;
@@ -391,7 +392,7 @@ describe('step loop: settled and void tool calls', () => {
         logger: { warn } as unknown as import('@setu-ts/common').ILogger,
       });
       try {
-        const { runId } = await service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
         while (service.work.size) await Promise.all([...service.work]);
         expect((await h.store.get(runId))?.status).toBe('failed');
         expect(warn).toHaveBeenCalledWith('Agent run failed.', expected);
@@ -438,7 +439,7 @@ describe('step loop: settled and void tool calls', () => {
       ai,
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(ran).toEqual(['look']);
       const run = (await h.store.get(runId))!;
@@ -505,7 +506,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(h);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('completed');
       expect(failed(warn)).toEqual([
@@ -544,7 +545,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(h);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('completed');
       expect(failed(warn)).toEqual([
@@ -573,7 +574,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(h);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('completed');
       expect(execute).not.toHaveBeenCalled();
@@ -612,7 +613,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(h);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await begun;
       h.fire(10);
       await h.settle();
@@ -651,7 +652,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(h);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('completed');
       expect(failed(warn)).toHaveLength(2);
@@ -667,7 +668,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(ghost);
-      const { runId } = await ghost.service.start(ghost.ctx(), 'demo', { messages: [] });
+      const { runId } = await ghost.service.start(ghost.ctx(), 'demo', { messages: MESSAGES });
       await ghost.settle();
       expect((await ghost.store.get(runId))?.status).toBe('completed');
       expect(failed(warn)).toEqual([
@@ -690,7 +691,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(h);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
       await h.service.decide(h.ctx(), runId, approval.id, { approved: false });
@@ -729,7 +730,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(h);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await begun;
       await h.service.cancel(h.ctx(), runId);
       await h.settle();
@@ -754,7 +755,7 @@ describe('step loop: failed tool log lines', () => {
       const within = vi
         .spyOn(h.deps.idempotency, 'within')
         .mockRejectedValueOnce(new AgentRunLeaseLostError());
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('running');
       expect(execute).not.toHaveBeenCalled();
@@ -779,7 +780,7 @@ describe('step loop: failed tool log lines', () => {
       const within = vi
         .spyOn(h.deps.idempotency, 'within')
         .mockResolvedValueOnce({ value: 'replayed', replayed: true } as never);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('completed');
       expect(execute).not.toHaveBeenCalled();
@@ -812,7 +813,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const within = vi.spyOn(h.deps.idempotency, 'within');
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('completed');
       expect(plain).toHaveBeenCalledTimes(1);
@@ -852,7 +853,7 @@ describe('step loop: failed tool log lines', () => {
     );
     try {
       const warn = logged(h);
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('completed');
       expect(failed(warn)).toEqual([

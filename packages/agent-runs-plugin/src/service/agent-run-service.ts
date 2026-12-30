@@ -94,6 +94,16 @@ export class AgentRunService implements IAgentRunService {
   #refusal(ctx: IRequestContext): Error {
     return unidentifiedCaller(ctx) ?? new AgentRunNotFoundError();
   }
+  async #rowForIdentity(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<AgentRunRow> {
+    if (!this.#validIdentity(identity)) throw new AgentRunStateError();
+    const run = await this.deps.store.get(runId);
+    if (!run || run.tenantId !== identity.tenantId || run.principalId !== identity.principalId)
+      throw new AgentRunNotFoundError();
+    return run;
+  }
   async #mayAccess(ctx: IRequestContext, run: AgentRunRow): Promise<boolean> {
     const definition = this.deps.definitions.get(run.definition);
     if (!definition?.canAccess)
@@ -243,16 +253,30 @@ export class AgentRunService implements IAgentRunService {
     input: { messages: readonly AgentRunJson[] },
     ctx?: IRequestContext,
   ): Promise<{ runId: string }> {
+    if (this.#closed) throw new AgentRunDefinitionError();
     const definition = this.deps.definitions.get(name);
-    if (!definition || this.#closed) throw new AgentRunDefinitionError();
-    const messages: unknown = input?.messages;
-    if (!Array.isArray(messages)) {
-      // Clients see this error, so its text says nothing about the value.
-      throw new AgentRunStateError();
+    if (!definition) {
+      let shown = '';
+      for (const char of String(name).slice(0, 64)) {
+        const code = char.codePointAt(0) ?? 0;
+        shown += code < 0x20 || code === 0x7f ? '?' : char;
+      }
+      throw new AgentRunDefinitionError(`'${shown}' is not a registered agent run.`);
     }
-    const encoded = JSON.stringify(messages);
+    const messages: unknown = input?.messages;
+    if (!Array.isArray(messages)) throw new AgentRunStateError(400);
+    let encoded: string;
+    try {
+      encoded = JSON.stringify(messages);
+    } catch {
+      throw new AgentRunStateError(400);
+    }
     if (new TextEncoder().encode(encoded).length > this.deps.options.maxInputBytes)
       throw new AgentRunStateError(413);
+    const cleaned = inputMessages(messages);
+    if (cleaned.length === 0) throw new AgentRunStateError(400);
+    if (cleaned.some((message) => !this.deps.ai.isModelMessage(message)))
+      throw new AgentRunStateError(400);
     const now = this.deps.runtime.now();
     const run: AgentRunRow = {
       id: this.deps.runtime.uuid(),
@@ -261,7 +285,7 @@ export class AgentRunService implements IAgentRunService {
       definition: definition.name,
       version: definition.version,
       status: 'running',
-      input: inputMessages(messages),
+      input: cleaned,
       leaseOwner: '',
       leaseVersion: 0,
       leaseUntil: 0,
@@ -293,7 +317,15 @@ export class AgentRunService implements IAgentRunService {
     });
   }
   async get(ctx: IRequestContext, runId: string): Promise<AgentRunView> {
-    const row = await this.#row(ctx, runId);
+    return this.#get(await this.#row(ctx, runId));
+  }
+  async getAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<AgentRunView> {
+    return this.#get(await this.#rowForIdentity(identity, runId));
+  }
+  async #get(row: AgentRunRow): Promise<AgentRunView> {
     const entries = await this.deps.store.entries(row);
     const lastModel = entries.filter((entry) => entry.kind === 'model').at(-1);
     const finishReason =
@@ -308,7 +340,7 @@ export class AgentRunService implements IAgentRunService {
       definition: row.definition,
       version: row.version,
       messages: json(messages(row, entries)) as readonly AgentRunJson[],
-      pendingApprovals: (await this.deps.store.approvals(runId)).filter(
+      pendingApprovals: (await this.deps.store.approvals(row.id)).filter(
         (a) => a.status === 'pending',
       ),
       ...(row.error === null ? {} : { error: row.error }),
@@ -427,9 +459,17 @@ export class AgentRunService implements IAgentRunService {
     }
   }
   async cancel(ctx: IRequestContext, runId: string): Promise<void> {
-    const row = await this.#row(ctx, runId);
+    await this.#cancel(await this.#row(ctx, runId), ctx);
+  }
+  async cancelAs(
+    identity: { readonly tenantId: string; readonly principalId: string | null },
+    runId: string,
+  ): Promise<void> {
+    await this.#cancel(await this.#rowForIdentity(identity, runId));
+  }
+  async #cancel(row: AgentRunRow, ctx?: IRequestContext): Promise<void> {
     if (terminal(row)) throw new AgentRunStateError();
-    const local = this.active.get(runId);
+    const local = this.active.get(row.id);
     const flagged = await changeRun(
       this.deps.store,
       row,
@@ -456,11 +496,7 @@ export class AgentRunService implements IAgentRunService {
     identity: { readonly tenantId: string; readonly principalId: string | null },
     runId: string,
   ): Promise<void> {
-    if (!this.#validIdentity(identity)) throw new AgentRunStateError();
-    const run = await this.deps.store.get(runId);
-    if (!run || run.tenantId !== identity.tenantId || run.principalId !== identity.principalId)
-      throw new AgentRunNotFoundError();
-    await this.#retry(run);
+    await this.#retry(await this.#rowForIdentity(identity, runId));
   }
   async #retry(row: AgentRunRow, ctx?: IRequestContext): Promise<void> {
     const now = this.deps.runtime.now();

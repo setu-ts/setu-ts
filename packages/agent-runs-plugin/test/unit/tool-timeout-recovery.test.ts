@@ -3,7 +3,7 @@ import { jsonSchema } from 'ai';
 import { DuplicateKeyError } from '@setu-ts/common';
 import type { ILogger } from '@setu-ts/common';
 import type { IUnitOfWork } from '@setu-ts/database-plugin';
-import { harness, definition, fakeAi } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, MESSAGES } from '../fixtures/harness.ts';
 import { toolKey } from '../../src/loop/tool-runner.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 
@@ -72,7 +72,7 @@ describe('tool timeout sweep recovery', () => {
     const warn = vi.fn();
     const service = new AgentRunService({ ...h.deps, logger: { warn } as unknown as ILogger });
     try {
-      const { runId } = await service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await beforeCommit.promise;
       h.fire(10);
       while (service.work.size) await Promise.all([...service.work]);
@@ -142,7 +142,7 @@ describe('tool timeout sweep recovery', () => {
     );
     const within = vi.spyOn(h.deps.idempotency, 'within');
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       h.fire(10);
       await h.settle();
@@ -190,7 +190,7 @@ describe('tool timeout sweep recovery', () => {
       );
       const within = vi.spyOn(h.deps.idempotency, 'within');
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         const attempts = limit ?? 3;
         let recovery: Promise<unknown> = Promise.resolve();
         for (let n = 1; n <= attempts; n++) {
@@ -252,7 +252,7 @@ describe('tool timeout sweep recovery', () => {
     );
     const within = vi.spyOn(h.deps.idempotency, 'within');
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       h.fire(10);
       await h.settle();
@@ -306,7 +306,7 @@ describe('tool timeout sweep recovery', () => {
       )
       .mockRejectedValue(new DuplicateKeyError('claim held'));
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await beforeCommit.promise;
       h.fire(10);
       await h.settle();
@@ -362,7 +362,7 @@ describe('tool timeout sweep recovery', () => {
       return update(id, where, data);
     });
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await beforeCommit.promise;
       h.fire(10);
       await h.settle();
@@ -417,7 +417,7 @@ describe('tool timeout sweep recovery', () => {
       // unique-claim refusal; real within recover() maps it to hinted 409.
       .mockRejectedValueOnce(new DuplicateKeyError('claim held'));
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await beforeCommit.promise;
       h.fire(10);
       await h.settle();

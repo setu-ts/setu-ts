@@ -2,7 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { jsonSchema, readUIMessageStream } from 'ai';
 import { AUTHENTICATION_FAILURE_STATE_KEY, httpStatusHintOf } from '@setu-ts/common';
-import { harness, definition, fakeAi, row } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, row, MESSAGES } from '../fixtures/harness.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 
 type H = Awaited<ReturnType<typeof harness>>;
@@ -62,7 +62,7 @@ describe('retry after a failed model call', () => {
       ai,
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('failed');
       expect(execute).toHaveBeenCalledTimes(1);
@@ -134,7 +134,7 @@ describe('retry after a tool timeout', () => {
       ai,
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await begun;
       h.fire(10);
       await h.settle();
@@ -379,7 +379,7 @@ describe('finishReason', () => {
       ]);
       const h = await harness(definition(), ai);
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await h.settle();
         expect((await h.service.get(h.ctx(), runId)).finishReason).toBe(finishReason);
         const finish = (await chunksOf(h, runId)).find((chunk) => chunk.type === 'finish');
@@ -400,7 +400,7 @@ describe('finishReason', () => {
       ai,
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.store.get(runId))?.status).toBe('completed');
       expect((await h.service.get(h.ctx(), runId)).finishReason).toBe('max-steps');

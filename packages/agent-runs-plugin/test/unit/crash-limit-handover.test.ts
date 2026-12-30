@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { jsonSchema } from 'ai';
 import { AgentRunLeaseLostError, withHttpStatusHint } from '@setu-ts/common';
-import { harness, definition, fakeAi, row } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, row, MESSAGES } from '../fixtures/harness.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 
 type H = Awaited<ReturnType<typeof harness>>;
@@ -52,7 +52,7 @@ describe('crash limit', () => {
     });
     const h = await harness(definition(), ai);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect(ai.model).toHaveBeenCalledTimes(1);
       expect(await h.store.get(runId)).toMatchObject({ status: 'running', crashes: 0 });
@@ -88,7 +88,7 @@ describe('crash limit', () => {
       options: { ...h.deps.options, maxCrashes: 1 },
     });
     try {
-      const { runId } = await service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
       while (service.work.size) await Promise.all([...service.work]);
       expect(ai.model).toHaveBeenCalledTimes(1);
       await expire(h, runId);
@@ -114,7 +114,7 @@ describe('crash limit', () => {
     });
     const h = await harness(definition(), ai);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       await expire(h, runId);
       await h.service.sweep();
@@ -191,7 +191,7 @@ describe('hand-overs without a crash', () => {
           detail: 'Conflict',
         }),
       );
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       const run = (await h.store.get(runId))!;
       expect(run).toMatchObject({ status: 'running', leaseOwner: '', crashes: 0 });
@@ -226,7 +226,7 @@ describe('drain', () => {
     const h = await harness(definition(), ai);
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       await h.service.drain();
       expect(await h.store.get(runId)).toMatchObject({
@@ -263,7 +263,7 @@ describe('drain', () => {
     });
     const h = await harness(definition(), ai);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       const write = h.store.update.bind(h.store);
       const update = vi.spyOn(h.store, 'update').mockImplementationOnce(async (...args) => {
@@ -304,7 +304,7 @@ describe('drain', () => {
     const h = await harness(definition(), ai);
     const services: AgentRunService[] = [];
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await waitForModelCalls(ai, 1);
       await h.service.drain();
       for (let n = 1; n <= 4; n++) {
@@ -356,7 +356,7 @@ describe('drain', () => {
     );
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       await h.service.drain();
       expect(await h.store.get(runId)).toMatchObject({
@@ -406,7 +406,7 @@ describe('drain', () => {
     );
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       expect(execute).toHaveBeenCalledTimes(1);
       await h.service.drain();
@@ -455,7 +455,7 @@ describe('drain', () => {
       const h = await harness(def, ai);
       const second = new AgentRunService(h.deps);
       try {
-        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+        const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
         await started.promise;
         await h.service.drain();
         expect(await h.store.get(runId)).toMatchObject({
@@ -508,7 +508,7 @@ describe('drain', () => {
     );
     const second = new AgentRunService(h.deps);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await started.promise;
       const heldUntil = (await h.store.get(runId))!.leaseUntil;
       await h.service.drain();
@@ -568,7 +568,7 @@ describe('drain', () => {
     const h = await harness();
     try {
       await expect(h.service.drain()).resolves.toBeUndefined();
-      await expect(h.service.start(h.ctx(), 'demo', { messages: [] })).rejects.toThrow();
+      await expect(h.service.start(h.ctx(), 'demo', { messages: MESSAGES })).rejects.toThrow();
     } finally {
       await h.close();
     }

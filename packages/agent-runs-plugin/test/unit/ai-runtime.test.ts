@@ -9,6 +9,24 @@ describe('guarded AI loader', () => {
       type: 'object',
     });
   });
+  it('accepts model messages and refuses other shapes', async () => {
+    const { loadAi } = await import('../../src/runtime/ai-runtime.ts');
+    const ai = await loadAi();
+    expect(ai.isModelMessage({ role: 'user', content: 'hi' })).toBe(true);
+    expect(
+      ai.isModelMessage({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'hi' },
+          { type: 'file', data: 'data:image/png;base64,AA==', mediaType: 'image/png' },
+        ],
+      }),
+    ).toBe(true);
+    expect(ai.isModelMessage({ role: 'user' })).toBe(false);
+    expect(ai.isModelMessage({ id: 'm', role: 'user', parts: [] })).toBe(false);
+    expect(ai.isModelMessage({ role: 'system', content: 's' })).toBe(false);
+    expect(ai.isModelMessage(null)).toBe(false);
+  });
   it('names the missing peer and loading package and keeps cause', async () => {
     vi.doMock('ai', () => {
       throw new Error('load failed');

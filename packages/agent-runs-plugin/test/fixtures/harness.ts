@@ -1,7 +1,8 @@
 import { vi } from 'vitest';
-import { asSchema, jsonSchema } from 'ai';
+import { asSchema, jsonSchema, modelMessageSchema } from 'ai';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
+  AgentRunJson,
   AgentRunRow,
   IIdempotencyService,
   IRuntimeServices,
@@ -120,6 +121,8 @@ export function entry(
     ...overrides,
   };
 }
+/** One valid user message, for tests that only need a run to start. */
+export const MESSAGES: readonly AgentRunJson[] = [{ role: 'user', content: 'hi' }];
 export const model = 'provider/model';
 export function definition(overrides: Partial<AgentRunDefinition> = {}): AgentRunDefinition {
   return defineAgentRun({
@@ -152,6 +155,7 @@ export function fakeAi(
         },
       });
     },
+    isModelMessage: (value) => modelMessageSchema.safeParse(value).success,
     model: vi.fn(() => {
       const reply = replies[index++] ?? replies.at(-1)!;
       return {

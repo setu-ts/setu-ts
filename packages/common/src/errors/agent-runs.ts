@@ -10,29 +10,50 @@ export class AgentRunNotFoundError extends Error {
     withHttpStatusHint(this, { status: 404, title: 'Not Found', detail: 'Agent run not found.' });
   }
 }
-/** An action conflicts with the current state or input bound. @since 0.12.0 */
+/**
+ * A run refuses an action: 409 for its current state, 413 for input over the
+ * bound, 400 for input that is not a list of model messages. @since 0.12.0
+ */
 export class AgentRunStateError extends Error {
   /** Stable error class name. */
   override readonly name = 'AgentRunStateError';
-  constructor(status: 409 | 413 = 409) {
-    super('The agent run cannot accept this action.');
+  constructor(status: 400 | 409 | 413 = 409) {
+    const text =
+      status === 400
+        ? 'The agent run input is not valid. Send a non-empty array of model messages, such as convertToModelMessages() returns.'
+        : 'The agent run cannot accept this action.';
+    super(text);
     withHttpStatusHint(this, {
       status,
-      title: status === 413 ? 'Content Too Large' : 'Conflict',
-      detail: 'The agent run cannot accept this action.',
+      title: status === 400 ? 'Bad Request' : status === 413 ? 'Content Too Large' : 'Conflict',
+      detail: text,
     });
   }
 }
-/** Approval already decided, expired, or forbidden. @since 0.12.0 */
+/**
+ * A decision is refused: 409 when the approval is decided, past its deadline or
+ * not one of the run's, 403 when the caller may not decide, 400 for a decision
+ * that is not well formed. The text says which. @since 0.12.0
+ */
 export class AgentRunApprovalError extends Error {
   /** Stable error class name. */
   override readonly name = 'AgentRunApprovalError';
-  constructor(status: 409 | 403 = 409) {
-    super('The approval cannot accept this decision.');
+  constructor(status: 400 | 403 | 409 = 409, reason?: 'decided' | 'expired' | 'unknown') {
+    const text =
+      status === 400
+        ? 'A decision needs approved as true or false, and an optional reason as text of at most 1024 characters.'
+        : status === 409 && reason === 'decided'
+          ? 'The approval was already decided.'
+          : status === 409 && reason === 'expired'
+            ? 'The deadline of the approval has passed.'
+            : status === 409 && reason === 'unknown'
+              ? 'This run has no such approval.'
+              : 'The approval cannot accept this decision.';
+    super(text);
     withHttpStatusHint(this, {
       status,
-      title: status === 403 ? 'Forbidden' : 'Conflict',
-      detail: 'The approval cannot accept this decision.',
+      title: status === 400 ? 'Bad Request' : status === 403 ? 'Forbidden' : 'Conflict',
+      detail: text,
     });
   }
 }

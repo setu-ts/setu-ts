@@ -18,9 +18,14 @@ describe('agent run contracts', () => {
     for (const [error, status] of [
       [new AgentRunNotFoundError(), 404],
       [new AgentRunStateError(), 409],
+      [new AgentRunStateError(400), 400],
       [new AgentRunStateError(413), 413],
       [new AgentRunApprovalError(), 409],
+      [new AgentRunApprovalError(400), 400],
       [new AgentRunApprovalError(403), 403],
+      [new AgentRunApprovalError(409, 'decided'), 409],
+      [new AgentRunApprovalError(409, 'expired'), 409],
+      [new AgentRunApprovalError(409, 'unknown'), 409],
       [new AgentRunStoreUnavailableError('secret', { cause: new Error('private') }), 503],
     ] as const) {
       expect(error.name).toBe(error.constructor.name);
@@ -32,6 +37,45 @@ describe('agent run contracts', () => {
       expect(httpStatusHintOf(error)).toBeUndefined();
     }
     expect(new AgentRunDefinitionError('configuration').message).toBe('configuration');
+  });
+  it('states the fixed refusal texts in message and detail', () => {
+    const badInput =
+      'The agent run input is not valid. Send a non-empty array of model messages, such as convertToModelMessages() returns.';
+    const state = new AgentRunStateError(400);
+    expect(state.message).toBe(badInput);
+    expect(httpStatusHintOf(state)).toMatchObject({
+      status: 400,
+      title: 'Bad Request',
+      detail: badInput,
+    });
+    expect(new AgentRunStateError().message).toBe('The agent run cannot accept this action.');
+    expect(new AgentRunStateError(413).message).toBe('The agent run cannot accept this action.');
+    const badDecision =
+      'A decision needs approved as true or false, and an optional reason as text of at most 1024 characters.';
+    const decision = new AgentRunApprovalError(400);
+    expect(decision.message).toBe(badDecision);
+    expect(httpStatusHintOf(decision)).toMatchObject({
+      status: 400,
+      title: 'Bad Request',
+      detail: badDecision,
+    });
+    for (const [reason, text] of [
+      ['decided', 'The approval was already decided.'],
+      ['expired', 'The deadline of the approval has passed.'],
+      ['unknown', 'This run has no such approval.'],
+    ] as const) {
+      const error = new AgentRunApprovalError(409, reason);
+      expect(error.message).toBe(text);
+      expect(httpStatusHintOf(error)).toMatchObject({
+        status: 409,
+        title: 'Conflict',
+        detail: text,
+      });
+    }
+    expect(new AgentRunApprovalError().message).toBe('The approval cannot accept this decision.');
+    expect(new AgentRunApprovalError(403).message).toBe(
+      'The approval cannot accept this decision.',
+    );
   });
   it('builds a row carrying its takeover count', () => {
     const run: AgentRunRow = {
