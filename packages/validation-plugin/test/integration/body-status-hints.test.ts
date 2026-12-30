@@ -40,6 +40,34 @@ it.each(['default', 'rfc9457'] as const)(
   },
 );
 
+it.each([
+  ['its own type', undefined, 'application/json; charset=utf-8'],
+  ['a type the middleware set', 'application/problem+json', 'application/problem+json'],
+])('json() over a refused body sends %s', async (_name, set, expected) => {
+  const app = createApplication({
+    plugins: [RuntimePlugin(), ValidationPlugin({ errorFormat: 'rfc9457' })],
+  });
+  app.router.post('/body', {
+    middleware: [
+      async (ctx, next) => {
+        await next();
+        if (set !== undefined) ctx.response.header('content-type', set);
+        ctx.response.json({ replaced: true });
+      },
+      validateBody(z.object({ name: z.string() })),
+    ],
+    handler: (ctx) => ctx.response.text('unreached'),
+  });
+  await app.start();
+  try {
+    const res = await app.inject({ method: 'POST', url: '/body', body: {} });
+    expect(res.body).toBe('{"replaced":true}');
+    expect(res.headers.get('content-type')).toBe(expected);
+  } finally {
+    await app.stop();
+  }
+});
+
 describe('body validation preserves runtime status hints', () => {
   for (const [encoding, payload, status] of [
     ['application/json', JSON.stringify({ name: 'too large for the limit' }), 413],

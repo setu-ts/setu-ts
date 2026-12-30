@@ -203,6 +203,8 @@ export function createErrorResponder(
       }
       const bytes = new TextEncoder().encode(stringifyMasked(body));
       target.response.header('content-type', contentType).send(bytes);
+      // A later answer that replaces this one brings its own content type.
+      (target.response as { claimContentType?: () => void }).claimContentType?.();
       target.response.status(status);
     },
   };

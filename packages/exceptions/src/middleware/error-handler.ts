@@ -348,6 +348,8 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
       // its own content type — RFC 9457 requires `application/problem+json`.
       const bytes = new TextEncoder().encode(stringifyMasked(body));
       const output = ctx.response.header('content-type', contentType).send(bytes);
+      // A later answer that replaces this one brings its own content type.
+      (ctx.response as { claimContentType?: () => void }).claimContentType?.();
       ctx.response.status(responseError.statusCode);
       return output;
     }

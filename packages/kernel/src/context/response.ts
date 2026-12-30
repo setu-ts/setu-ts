@@ -329,6 +329,19 @@ export class ResponseBuilder implements IResponse {
   }
 
   /**
+   * Counts the current content type as the builder's own, so a later `json()`,
+   * `text()` or `html()` replaces it. The error writers set theirs through
+   * `header()`, which marks a type as the application's, and call this after.
+   * Kernel-internal and duck-typed, like {@linkcode ResponseBuilder.dropBodyHeaders}.
+   *
+   * @since 0.15.0
+   * @internal Called by the error writers only.
+   */
+  claimContentType(): void {
+    this.#builderContentType = this.#presentContentType();
+  }
+
+  /**
    * Hands this buffered answer to a separate builder, so work that is still
    * running cannot change it through `ctx.response`.
    *

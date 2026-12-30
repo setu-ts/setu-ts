@@ -20,6 +20,13 @@ function fail(response: IResponse): void {
   respondWithError({ state: new Map(), response }, { status: 409, title: 'Conflict' });
 }
 
+/** Writes an error answer with its own content type, as the error handlers do. */
+function failAsProblem(response: IResponse): IResponse {
+  response.status(409).header('content-type', 'application/problem+json').send(new Uint8Array(2));
+  (response as { claimContentType?: () => void }).claimContentType?.();
+  return response;
+}
+
 const CASES: readonly Case[] = [
   ['json', (r) => r.json({})],
   ['a type before json', (r) => r.header('Content-Type', 'application/hal+json').json({})],
@@ -36,6 +43,15 @@ const CASES: readonly Case[] = [
   ['redirect 303', (r) => r.redirect('/', 303)],
   ['an error after a type', (r) => fail(r.header('content-type', 'text/csv'))],
   ['an error after a body', (r) => (r.header('etag', '"1"').text('a'), fail(r))],
+  ['a problem answer', (r) => failAsProblem(r)],
+  ['json over a problem answer', (r) => failAsProblem(r).json({})],
+  ['text over a problem answer', (r) => failAsProblem(r).text('a')],
+  ['html over a problem answer', (r) => failAsProblem(r).html('a')],
+  ['bytes over a problem answer', (r) => failAsProblem(r).send(new Uint8Array(1))],
+  [
+    'a type set after a problem answer',
+    (r) => failAsProblem(r).header('content-type', 'application/problem+json').json({}),
+  ],
   ...[
     'content-type',
     'content-length',

@@ -505,6 +505,16 @@ export class MockResponse implements IResponse {
     if (!this.#headers.has('content-type')) this.#ownContentType = undefined;
   }
 
+  /**
+   * Counts the current content type as written by a terminal method, as the
+   * kernel's builder does.
+   *
+   * @internal Called by the error writers only.
+   */
+  claimContentType(): void {
+    this.#ownContentType = this.#headers.get('content-type') ?? undefined;
+  }
+
   /** Writes a content type unless the test set another, as the kernel's builder does. */
   #writeContentType(value: string): void {
     const present = this.#headers.get('content-type');

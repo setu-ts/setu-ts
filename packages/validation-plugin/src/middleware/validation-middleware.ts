@@ -598,6 +598,8 @@ function respond(ctx: IRequestContext, body: FormatValidationErrors, isProblemJs
   }
   const bytes = new TextEncoder().encode(JSON.stringify(body));
   ctx.response.status(400).header('content-type', PROBLEM_JSON).send(bytes);
+  // A later answer that replaces this one brings its own content type.
+  (ctx.response as { claimContentType?: () => void }).claimContentType?.();
 }
 
 // ---------------------------------------------------------------------------
