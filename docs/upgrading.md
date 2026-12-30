@@ -71,6 +71,20 @@ it off with `0`, or check `conn.bufferedAmount` before you send.
 - `close()` ends the streams of the channel's members.
 - `members()` returns the open members as a new array.
 
+### Add `close` and `members` to your own `WebSocketRoom`
+
+**Who:** own `IWebSocketService` classes and test doubles (`common`).
+
+- `close(code, reason)` closes the room's connections.
+- `members()` returns the open members as a new array.
+
+### Move WebSocket path parameters to the query
+
+**Who:** applications that register a path such as `/ws/:id` (`websocket-plugin`).
+
+Such a route never matched `/ws/42`, and `start()` now refuses it. Register `/ws`, connect to
+`/ws?id=42`, and read `query.id` in `onOpen`.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

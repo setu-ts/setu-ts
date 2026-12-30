@@ -6739,9 +6739,13 @@ ws.route(
 <!-- version:history -->
 
 - **Routes match on exact path.** Variable data travels in the query string and reaches `onOpen` via
-  `WebSocketConnectionContext.query`. Pattern parameters (`:id`) are deliberately not supported: the
-  kernel's matcher is internal to `@setu-ts/kernel` and hand-rolling a second one would duplicate
-  logic.
+  `WebSocketConnectionContext.query`. A path with a parameter, such as `/ws/:id`, is refused with a
+  `TypeError` (0.15.0).
+- **`WebSocketRoom.close(code?, reason?)`** closes the room's connections on every server, and
+  **`members()`** returns the open ones on this server. Both are required members since 0.15.0.
+  `add` ignores a connection that is no longer open.
+- **An error reply to a named event** is `{ id, error: { status, title } }`. For a 4xx `HttpError`
+  it also carries `detail` (the message) and `details`. The text of any other error is only logged.
 - **The heartbeat depends on the runtime.** Without `heartbeatPayload`, Node and Bun send a protocol
   ping, Deno pings by itself, and Workers sends the text frame `ping`. With it, every runtime sends
   that text. While the plugin gives Deno no `idleTimeoutMs`, Deno's own limit applies: it closes a
@@ -21182,7 +21186,7 @@ other runtime — and injection is what the platform docs recommend for testabil
 | `messaging.binding`              | `string`                                                      | —            | `WorkersBroker` — the producer binding serving `CAPABILITIES.MESSAGING`; validated at `register()`                                                                                                                                                                                                                            |
 | `messaging.name`                 | `string`                                                      | `'default'`  | Plugin factory — derives `messaging.<name>` when not `'default'`                                                                                                                                                                                                                                                              |
 | `messaging.rpc.binding`          | `string`                                                      | —            | `WorkersBroker` — the Durable Object namespace serving reply inboxes; absent, `request`/`respond` throw                                                                                                                                                                                                                       |
-| `messaging.rpc.defaultTimeoutMs` | `number`                                                      | `5000`       | `RequestCorrelation` — reply budget when `RequestOptions.timeoutMs` is omitted                                                                                                                                                                                                                                                |
+| `messaging.rpc.defaultTimeoutMs` | `number`                                                      | `5000`       | `WorkersBroker.request()` — reply budget when `RequestOptions.timeoutMs` is omitted                                                                                                                                                                                                                                           |
 | `durableObject.binding`          | `string`                                                      | —            | `DurableObjectBackplane` — the namespace serving `CAPABILITIES.REALTIME_BACKPLANE`; validated at `register()`                                                                                                                                                                                                                 |
 | `durableObject.name`             | `string`                                                      | `'default'`  | Plugin factory — derives `realtime-backplane.<name>` when not `'default'`                                                                                                                                                                                                                                                     |
 | `durableObject.topic`            | `string`                                                      | `'realtime'` | `DurableObjectBackplane` — the `idFromName` value every replica shares; two apps sharing a namespace must differ                                                                                                                                                                                                              |
