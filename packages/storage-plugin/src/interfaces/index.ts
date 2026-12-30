@@ -322,9 +322,41 @@ export interface IS3Backend {
   delete(path: string, signal?: AbortSignal): Promise<boolean>;
   /** `signal` aborts the presence check when the provider's bound expires (since 0.14.0). */
   head(path: string, signal?: AbortSignal): Promise<boolean>;
-  getSignedUrl(path: string, expiresIn: number): Promise<string>;
+  /**
+   * `downloadName` (since 0.15.0) is the name a browser saves the object
+   * under; an own backend must honour it or reject rather than sign a URL
+   * that ignores it.
+   */
+  getSignedUrl(path: string, expiresIn: number, downloadName?: string): Promise<string>;
   /** `signal` (since 0.14.0) aborts obtaining the stream when the bound expires. */
   getStream(path: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array> | null>;
+  /**
+   * Reports an object's details, or `null` when absent; metadata names in
+   * lower case. `signal` (since 0.15.0) aborts the call when the bound
+   * expires.
+   */
+  stat?(path: string, signal?: AbortSignal): Promise<StorageObjectDetails | null>;
+  /**
+   * Lists one page in key order. `signal` (since 0.15.0) aborts the call
+   * when the bound expires.
+   */
+  list?(options?: ListObjectsOptions, signal?: AbortSignal): Promise<ListObjectsResult>;
+  /**
+   * Streams the given byte range, or `null` when absent. `signal` (since
+   * 0.15.0) aborts obtaining the stream when the bound expires.
+   */
+  getRange?(
+    path: string,
+    range: ByteRange,
+    signal?: AbortSignal,
+  ): Promise<ReadableStream<Uint8Array> | null>;
+  /**
+   * Copies an object, keeping content type and metadata and replacing the
+   * target; `false` when the source is absent. Copying onto itself returns
+   * whether the object exists and changes nothing. `signal` (since 0.15.0)
+   * aborts the call when the bound expires.
+   */
+  copy?(from: string, to: string, signal?: AbortSignal): Promise<boolean>;
   /** Signs an upload and enforces the requested options. @since 0.14.0 */
   getSignedUploadUrl?(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload>;
   /** Uploads the body incrementally and cleans up on stream failure. @since 0.14.0 */

@@ -10,7 +10,15 @@
  *
  * @module
  */
-import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
+import type {
+  ByteRange,
+  ListObjectsOptions,
+  ListObjectsResult,
+  PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
+  StorageObjectDetails,
+} from '@setu-ts/common';
 import type { IS3Backend, StorageProvider } from '../interfaces/index.ts';
 import type { StorageDeadline, StorageOperation } from './fault.ts';
 import {
@@ -24,12 +32,17 @@ import { createBoundedNodeStream, looksLikeNodeReadable } from './provider-strea
 import { hasMethods } from './shape.ts';
 import {
   describeValueKind,
+  httpStatusHintOf,
+  InvalidCursorError,
   OptionalDependencyUnavailableError,
   optionChecks,
   storageKeyRefusal,
   StorageOperationUnsupportedError,
 } from '@setu-ts/common';
 import { signedUploadKeyRefusal } from '../services/storage-key.ts';
+import { assertDownloadName, contentDispositionHeader } from '../services/download-name.ts';
+import { assertListPrefix, resolveListLimit } from '../services/storage-list.ts';
+import { assertByteRange, rangeNotSatisfiableError } from '../services/storage-range.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
 import {
   assertStorableMetadata,
@@ -51,6 +64,8 @@ export interface AwsSdkModule {
   GetObjectCommand: new (input: Record<string, unknown>) => unknown;
   DeleteObjectCommand: new (input: Record<string, unknown>) => unknown;
   HeadObjectCommand: new (input: Record<string, unknown>) => unknown;
+  ListObjectsV2Command: new (input: Record<string, unknown>) => unknown;
+  CopyObjectCommand: new (input: Record<string, unknown>) => unknown;
   /** Read by `putStream` to remove the parts of a stalled multipart upload. */
   AbortMultipartUploadCommand?: new (input: Record<string, unknown>) => unknown;
 }
@@ -176,6 +191,20 @@ function isS3NotFound(error: unknown): boolean {
   );
 }
 
+/**
+ * The `CopySource` for a copy: the bucket, then each key segment through
+ * `encodeURIComponent`, joined by `/` (measured on MinIO with
+ * `d/ä b+c%&#"'.txt`). Encoding per segment keeps the `/` separators real
+ * and leaves every other reserved character escaped.
+ *
+ * @param bucket - The bucket the source lives in
+ * @param key - The source key
+ * @returns The `CopySource` value
+ */
+function copySource(bucket: string, key: string): string {
+  return `${bucket}/${key.split('/').map(encodeURIComponent).join('/')}`;
+}
+
 // ── Adapt / Load seams ────────────────────────────────────────────────────
 
 /**
@@ -241,6 +270,53 @@ export function adaptAwsS3Module(
   ): Promise<unknown> =>
     bounded(operation, signal, (abortSignal) => client.send(command, { abortSignal }));
 
+  // Turns a `GetObject` response body into a stream, shared by `getStream`
+  // and `getRange`. The node-shaped SDK body is handed over through
+  // {@linkcode createBoundedNodeStream}, so each wait for the next chunk
+  // runs under this provider's bound (the time the consumer takes between
+  // reads does not count). The two web-stream shapes below are what an
+  // INJECTED backend may return — `transformToWebStream()` and a bare web
+  // `ReadableStream` — and they are handed over UNBOUNDED: once the caller
+  // holds a web stream this package did not build, it owns the transfer,
+  // and wrapping it would second-guess a client that chose its own stream
+  // implementation.
+  const bodyToStream = (body: unknown): ReadableStream<Uint8Array> | null => {
+    // Real SDK v3 Body is an SdkStreamMixin with transformToWebStream().
+    if (hasMethods(body, ['transformToWebStream'])) {
+      // When the body is the SDK's node stream (Deno/Node/Bun), wrap it
+      // ourselves: the adapter stream `transformToWebStream()` produces
+      // crashes the PROCESS when a consumer cancels while the origin
+      // connection tears down — a late `'data'` emission lands in the
+      // closed controller (`onData` → enqueue) as an uncaught TypeError
+      // (upstream ext:deno_node adapter defect, live on Deno 2.9.6).
+      // createBoundedNodeStream drives the node stream in paused mode and
+      // destroys it on cancel; under the provider's bound it is
+      // demand-driven, so a stalled consumer reads nothing ahead — the
+      // backpressure property stream-backpressure-real.test.ts pins.
+      // Non-node-shaped bodies (injected fakes) keep the historical path.
+      if (looksLikeNodeReadable(body)) {
+        return createBoundedNodeStream(body, { deadline, provider });
+      }
+      return (
+        body as { transformToWebStream(): ReadableStream<Uint8Array> }
+      ).transformToWebStream();
+    }
+    // Fallback: Body is already a Web ReadableStream (injected fake).
+    if (hasMethods(body, ['getReader'])) {
+      return body as ReadableStream<Uint8Array>;
+    }
+    // Fake path: wrap raw bytes in a one-chunk stream.
+    if (body instanceof Uint8Array) {
+      return new ReadableStream({
+        start(controller) {
+          controller.enqueue(body);
+          controller.close();
+        },
+      });
+    }
+    return null;
+  };
+
   return {
     async put(
       path: string,
@@ -304,13 +380,21 @@ export function adaptAwsS3Module(
         throw error;
       }
     },
-    getSignedUrl(path: string, expiresIn: number): Promise<string> {
+    getSignedUrl(path: string, expiresIn: number, downloadName?: string): Promise<string> {
       // Build a real presigned URL via the presigner (a local signature: the
-      // bound covers the credential resolution it may perform).
+      // bound covers the credential resolution it may perform). A download
+      // name rides as `ResponseContentDisposition`, so the signed URL itself
+      // makes the browser save under that name.
       return runBounded(deadline, provider, 'getSignedUrl', () =>
         presignerMod.getSignedUrl(
           client,
-          new s3Mod.GetObjectCommand({ Bucket: bucket, Key: path }),
+          new s3Mod.GetObjectCommand({
+            Bucket: bucket,
+            Key: path,
+            ...(downloadName === undefined
+              ? {}
+              : { ResponseContentDisposition: contentDispositionHeader(downloadName) }),
+          }),
           { expiresIn },
         ),
       );
@@ -336,43 +420,127 @@ export function adaptAwsS3Module(
           new s3Mod.GetObjectCommand({ Bucket: bucket, Key: path }),
           signal,
         )) as { Body?: unknown };
-        const body = res.Body;
-        // Real SDK v3 Body is an SdkStreamMixin with transformToWebStream().
-        if (hasMethods(body, ['transformToWebStream'])) {
-          // When the body is the SDK's node stream (Deno/Node/Bun), wrap it
-          // ourselves: the adapter stream `transformToWebStream()` produces
-          // crashes the PROCESS when a consumer cancels while the origin
-          // connection tears down — a late `'data'` emission lands in the
-          // closed controller (`onData` → enqueue) as an uncaught TypeError
-          // (upstream ext:deno_node adapter defect, live on Deno 2.9.6).
-          // createBoundedNodeStream drives the node stream in paused mode and
-          // destroys it on cancel; under the provider's bound it is
-          // demand-driven, so a stalled consumer reads nothing ahead — the
-          // backpressure property stream-backpressure-real.test.ts pins.
-          // Non-node-shaped bodies (injected fakes) keep the historical path.
-          if (looksLikeNodeReadable(body)) {
-            return createBoundedNodeStream(body, { deadline, provider });
-          }
-          return (
-            body as { transformToWebStream(): ReadableStream<Uint8Array> }
-          ).transformToWebStream();
-        }
-        // Fallback: Body is already a Web ReadableStream (injected fake).
-        if (hasMethods(body, ['getReader'])) {
-          return body as ReadableStream<Uint8Array>;
-        }
-        // Fake path: wrap raw bytes in a one-chunk stream.
-        if (body instanceof Uint8Array) {
-          return new ReadableStream({
-            start(controller) {
-              controller.enqueue(body);
-              controller.close();
-            },
-          });
-        }
-        return null;
+        return bodyToStream(res.Body);
       } catch (error) {
         if (isS3NotFound(error)) return null;
+        throw error;
+      }
+    },
+    async stat(path: string, signal?: AbortSignal): Promise<StorageObjectDetails | null> {
+      try {
+        const res = (await send(
+          'stat',
+          new s3Mod.HeadObjectCommand({ Bucket: bucket, Key: path }),
+          signal,
+        )) as {
+          ContentLength?: unknown;
+          LastModified?: unknown;
+          ContentType?: unknown;
+          Metadata?: unknown;
+        };
+        const metadata =
+          typeof res.Metadata === 'object' && res.Metadata !== null
+            ? Object.fromEntries(
+                Object.entries(res.Metadata as Record<string, string>).map(([name, value]) => [
+                  name.toLowerCase(),
+                  value,
+                ]),
+              )
+            : {};
+        return {
+          key: path,
+          size: typeof res.ContentLength === 'number' ? res.ContentLength : 0,
+          ...(res.LastModified instanceof Date ? { lastModified: res.LastModified } : {}),
+          ...(typeof res.ContentType === 'string' ? { contentType: res.ContentType } : {}),
+          metadata,
+        };
+      } catch (error) {
+        if (isS3NotFound(error)) return null;
+        throw error;
+      }
+    },
+    async list(options?: ListObjectsOptions, signal?: AbortSignal): Promise<ListObjectsResult> {
+      const res = (await send(
+        'list',
+        new s3Mod.ListObjectsV2Command({
+          Bucket: bucket,
+          ...(options?.prefix === undefined ? {} : { Prefix: options.prefix }),
+          MaxKeys: resolveListLimit(options?.limit),
+          ...(options?.cursor === undefined ? {} : { ContinuationToken: options.cursor }),
+        }),
+        signal,
+      )) as {
+        Contents?: ReadonlyArray<{
+          Key?: unknown;
+          Size?: unknown;
+          LastModified?: unknown;
+        }>;
+        IsTruncated?: unknown;
+        NextContinuationToken?: unknown;
+      };
+      const objects = (res.Contents ?? []).map((entry) => ({
+        key: typeof entry.Key === 'string' ? entry.Key : '',
+        size: typeof entry.Size === 'number' ? entry.Size : 0,
+        ...(entry.LastModified instanceof Date ? { lastModified: entry.LastModified } : {}),
+      }));
+      if (
+        res.IsTruncated === true &&
+        typeof res.NextContinuationToken === 'string' &&
+        res.NextContinuationToken !== ''
+      ) {
+        return { objects, cursor: res.NextContinuationToken };
+      }
+      return { objects };
+    },
+    async getRange(
+      path: string,
+      range: ByteRange,
+      signal?: AbortSignal,
+    ): Promise<ReadableStream<Uint8Array> | null> {
+      try {
+        const res = (await send(
+          'getRange',
+          new s3Mod.GetObjectCommand({
+            Bucket: bucket,
+            Key: path,
+            Range: `bytes=${range.start}-${range.end === undefined ? '' : range.end}`,
+          }),
+          signal,
+        )) as { Body?: unknown };
+        return bodyToStream(res.Body);
+      } catch (error) {
+        if (isS3NotFound(error)) return null;
+        // The server's own 416 (a `start` at or past the size, measured on
+        // MinIO as `InvalidRange`) becomes the shared 416 error.
+        if (answeredStatus(error) === 416) throw rangeNotSatisfiableError();
+        throw error;
+      }
+    },
+    async copy(from: string, to: string, signal?: AbortSignal): Promise<boolean> {
+      // S3 answers 400 to a copy onto itself; checking presence instead
+      // changes nothing and reports whether the object exists.
+      if (from === to) {
+        try {
+          await send('copy', new s3Mod.HeadObjectCommand({ Bucket: bucket, Key: from }), signal);
+          return true;
+        } catch (error) {
+          if (isS3NotFound(error)) return false;
+          throw error;
+        }
+      }
+      try {
+        await send(
+          'copy',
+          new s3Mod.CopyObjectCommand({
+            Bucket: bucket,
+            Key: to,
+            CopySource: copySource(bucket, from),
+          }),
+          signal,
+        );
+        return true;
+      } catch (error) {
+        if (isS3NotFound(error)) return false;
         throw error;
       }
     },
@@ -659,13 +827,19 @@ export class S3Provider implements StorageProvider {
    * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1,
    * or is above 604800 (seven days)
    */
-  async getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+  async getSignedUrl(
+    path: string,
+    options: { expiresIn: number; downloadName?: string },
+  ): Promise<string> {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
+    if (options.downloadName !== undefined) assertDownloadName(options.downloadName);
     const expiresIn = readSignedExpiry(options, MAX_SIGNED_EXPIRY);
 
-    return await this.#call('getSignedUrl', (client) => client.getSignedUrl(path, expiresIn));
+    return await this.#call('getSignedUrl', (client) =>
+      client.getSignedUrl(path, expiresIn, options.downloadName),
+    );
   }
 
   /**
@@ -684,6 +858,158 @@ export class S3Provider implements StorageProvider {
     if (refusal !== undefined) return Promise.reject(refusal);
 
     return this.#call('getStream', (client, signal) => client.getStream(path, signal));
+  }
+
+  /**
+   * Reports an object's details, or `null` when absent. An injected backend
+   * without a `stat` member is refused before any call.
+   *
+   * @param path - Object key
+   * @returns The object's details, or `null`
+   * @since 0.15.0
+   */
+  async stat(path: string): Promise<StorageObjectDetails | null> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    this.#assertConnected();
+    if (typeof this.#client!.stat !== 'function') {
+      throw new StorageOperationUnsupportedError(this.providerType, 'stat');
+    }
+    return await this.#call('stat', (client, signal) => client.stat!(path, signal));
+  }
+
+  /**
+   * Lists one page of objects in key order. An injected backend without a
+   * `list` member is refused before any call.
+   *
+   * @param options - Prefix, page size and the backend's own cursor
+   * @returns One page, with the backend's own cursor when more follow
+   * @since 0.15.0
+   */
+  async list(options?: ListObjectsOptions): Promise<ListObjectsResult> {
+    assertListPrefix(options?.prefix);
+    const limit = resolveListLimit(options?.limit);
+    if (
+      options?.cursor !== undefined &&
+      (typeof options.cursor !== 'string' || options.cursor === '')
+    ) {
+      throw new InvalidCursorError('storage-plugin: the list cursor is not valid for this query');
+    }
+    this.#assertConnected();
+    if (typeof this.#client!.list !== 'function') {
+      throw new StorageOperationUnsupportedError(this.providerType, 'list');
+    }
+    const validated: ListObjectsOptions = {
+      limit,
+      ...(options?.prefix === undefined ? {} : { prefix: options.prefix }),
+      ...(options?.cursor === undefined ? {} : { cursor: options.cursor }),
+    };
+    try {
+      return await this.#call('list', (client, signal) => client.list!(validated, signal));
+    } catch (error) {
+      // `#call` masks the backend's answer, so a 400 to a call carrying a
+      // cursor is read here from the cause: it refuses the cursor, not the
+      // query, and the caller gets the 400 cursor error (the service does
+      // the same for providers that surface the status).
+      if (
+        options?.cursor !== undefined &&
+        (answeredStatus(error) === 400 ||
+          (error instanceof Error && answeredStatus(error.cause) === 400))
+      ) {
+        throw new InvalidCursorError(
+          'storage-plugin: the list cursor is not valid for this query',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Streams only the given byte range, or `null` when absent. The server
+   * cuts an `end` past the object and answers `416` for a `start` at or
+   * past the size; an injected backend without a `getRange` member is
+   * refused before any call.
+   *
+   * @param path - Object key
+   * @param range - Inclusive byte range
+   * @returns A stream of the ranged bytes, or `null`
+   * @since 0.15.0
+   */
+  async getRange(path: string, range: ByteRange): Promise<ReadableStream<Uint8Array> | null> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertByteRange(range);
+    this.#assertConnected();
+    if (typeof this.#client!.getRange !== 'function') {
+      throw new StorageOperationUnsupportedError(this.providerType, 'getRange');
+    }
+    try {
+      return await this.#call('getRange', (client, signal) =>
+        client.getRange!(path, range, signal),
+      );
+    } catch (error) {
+      // `#call` masks the backend's answer, so a `416` the backend raised
+      // (a `start` at or past the size) is unwrapped from the cause: it is
+      // the range that is unsatisfiable, not a backend fault.
+      if (error instanceof Error && httpStatusHintOf(error.cause)?.status === 416) {
+        throw error.cause;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Copies an object, keeping content type and metadata and replacing the
+   * target. Copying onto itself checks that the object exists and changes
+   * nothing. One S3 call copies at most 5 GB and rejects above it. An
+   * injected backend without a `copy` member is refused before any call.
+   *
+   * @param from - Source object key
+   * @param to - Target object key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  async copy(from: string, to: string): Promise<boolean> {
+    const fromRefusal = storageKeyRefusal(from);
+    if (fromRefusal !== undefined) throw fromRefusal;
+    const toRefusal = storageKeyRefusal(to);
+    if (toRefusal !== undefined) throw toRefusal;
+    this.#assertConnected();
+    if (typeof this.#client!.copy !== 'function') {
+      throw new StorageOperationUnsupportedError(this.providerType, 'copy');
+    }
+    if (from === to) return await this.exists(from);
+    return await this.#call('copy', (client, signal) => client.copy!(from, to, signal));
+  }
+
+  /**
+   * Moves an object: copies it, then deletes the source, under one bound.
+   * Moving onto itself checks that the object exists and never deletes it.
+   * One S3 call copies at most 5 GB and rejects above it. If the delete
+   * fails, this rejects with that error and both objects exist. An
+   * injected backend without a `copy` member is refused before any call.
+   *
+   * @param from - Source object key
+   * @param to - Target object key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  async move(from: string, to: string): Promise<boolean> {
+    const fromRefusal = storageKeyRefusal(from);
+    if (fromRefusal !== undefined) throw fromRefusal;
+    const toRefusal = storageKeyRefusal(to);
+    if (toRefusal !== undefined) throw toRefusal;
+    this.#assertConnected();
+    if (typeof this.#client!.copy !== 'function') {
+      throw new StorageOperationUnsupportedError(this.providerType, 'move');
+    }
+    if (from === to) return await this.exists(from);
+    return await this.#call('move', async (client, signal) => {
+      if (!(await client.copy!(from, to, signal))) return false;
+      await client.delete(from, signal);
+      return true;
+    });
   }
 
   /**

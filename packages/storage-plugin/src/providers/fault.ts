@@ -22,7 +22,18 @@ import {
 
 /** The provider calls a storage fault is classified for. */
 export type StorageOperation =
-  'put' | 'get' | 'delete' | 'exists' | 'getSignedUrl' | 'getStream' | 'probe';
+  | 'put'
+  | 'get'
+  | 'delete'
+  | 'exists'
+  | 'getSignedUrl'
+  | 'getStream'
+  | 'probe'
+  | 'stat'
+  | 'list'
+  | 'getRange'
+  | 'copy'
+  | 'move';
 
 /**
  * The bound one provider applies to each backend call.
@@ -39,7 +50,7 @@ export interface StorageDeadline {
 export const DEFAULT_STORAGE_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Calls that change the store: a fault after sending may have been applied. */
-const WRITES: ReadonlySet<StorageOperation> = new Set(['put', 'delete']);
+const WRITES: ReadonlySet<StorageOperation> = new Set(['put', 'delete', 'copy', 'move']);
 
 /** The longest cause message copied into a provider-named error. */
 const MAX_CAUSE_MESSAGE = 300;
