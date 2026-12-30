@@ -157,6 +157,7 @@ cases<SecretsProviderOptions>(
   'Provider options',
   {
     cacheTtl: ttl,
+    staleOnOutage: boolean,
     prefix: { ...text, accept: ['undefined', 'empty text'] },
     configFallback: boolean,
     region: text,
@@ -220,6 +221,9 @@ cases<SecretsServiceOptions>(
   {
     cacheTtlSeconds: ttl,
     clock: { ...func, control: () => 0 },
+    staleOnOutage: boolean,
+    shareReads: boolean,
+    onStale: func,
   },
   (key, value) => new SecretsService(new EnvProvider({}), { [key]: value }),
 );

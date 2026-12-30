@@ -27,6 +27,8 @@ import type {
 } from '../interfaces/index.ts';
 import type { CredentialsFileOptions } from '../interfaces/index.ts';
 import { readCacheTtl, SecretsService } from '../services/secrets-service.ts';
+import type { SecretsServiceOptions } from '../services/secrets-service.ts';
+import { printableSecretName } from '../services/secret-name.ts';
 import { loadSecretsFieldKeyring, validateFieldKeysOption } from '../services/field-keyring.ts';
 import { EnvProvider } from '../providers/env-provider.ts';
 import { AwsKmsProvider } from '../providers/aws-kms.ts';
@@ -166,7 +168,7 @@ export function createProvider(
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
- * @throws {TypeError} If the env provider's `options.configFallback` is not a boolean
+ * @throws {TypeError} If the env provider's `options.configFallback` is not a boolean, or `options.staleOnOutage` is not a boolean
  * @since 0.1.0
  */
 export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
@@ -189,6 +191,7 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
     checks.boolean('options.configFallback', envOptions?.configFallback) !== false;
   const providerOptions = readProviderOptions(providerType, given ?? {});
   const cacheTtl = readCacheTtl('cacheTtl', given?.cacheTtl);
+  const staleOnOutage = checks.boolean('options.staleOnOutage', given?.staleOnOutage);
   const suppliedFieldKeys = checked?.fieldKeys;
   const fieldKeys =
     suppliedFieldKeys === undefined ? undefined : validateFieldKeysOption(suppliedFieldKeys);
@@ -222,7 +225,10 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
         await provider.disconnect();
       });
 
-      const service = new SecretsService(provider, buildServiceOptions(cacheTtl, ctx));
+      const service = new SecretsService(
+        provider,
+        buildServiceOptions(cacheTtl, staleOnOutage, ctx),
+      );
       ctx.services.register<ISecretManager>(CAPABILITIES.SECRETS, service);
       if (fieldKeys !== undefined) {
         ctx.services.register(
@@ -246,19 +252,26 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
       // semantics.
       const probe = buildReachabilityProbe(provider, ctx);
 
-      ctx.health.register(CAPABILITIES.SECRETS, async () => {
-        if (!provider.isReady()) {
-          return { status: 'down', data: { provider: providerType, reachable: false } };
-        }
-        if (probe === undefined) {
-          return { status: 'up', data: { provider: providerType, reachable: 'unknown' } };
-        }
-        const reachable = await probe();
-        return {
-          status: reachable ? 'up' : 'down',
-          data: { provider: providerType, reachable },
-        };
-      });
+      // An outage stays visible in /health without withdrawing every
+      // serving replica: the cached stale values keep traffic flowing.
+      // Applications can explicitly include secrets again.
+      ctx.health.register(
+        CAPABILITIES.SECRETS,
+        async () => {
+          if (!provider.isReady()) {
+            return { status: 'down', data: { provider: providerType, reachable: false } };
+          }
+          if (probe === undefined) {
+            return { status: 'up', data: { provider: providerType, reachable: 'unknown' } };
+          }
+          const reachable = await probe();
+          return {
+            status: reachable ? 'up' : 'down',
+            data: { provider: providerType, reachable },
+          };
+        },
+        { readiness: false },
+      );
     },
   };
 }
@@ -269,12 +282,22 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
  */
 function buildServiceOptions(
   cacheTtlSeconds: number | undefined,
+  staleOnOutage: boolean | undefined,
   ctx: IPluginContext,
-): { cacheTtlSeconds?: number; clock?: () => number } {
+): SecretsServiceOptions {
   const clock = resolveClock(ctx);
   return {
     ...(cacheTtlSeconds === undefined ? {} : { cacheTtlSeconds }),
+    ...(staleOnOutage === undefined ? {} : { staleOnOutage }),
     ...(clock === undefined ? {} : { clock }),
+    // A request-bound runtime must not await a read another request started.
+    ...(resolveProbeTiming(ctx.runtime).requestBound === true ? { shareReads: false } : {}),
+    onStale: (name: string): void => {
+      // In the text: a logger may redact a field that is about a secret.
+      ctx.logger?.warn(
+        `SecretsPlugin: the provider is unreachable; using the last value of '${printableSecretName(name)}'.`,
+      );
+    },
   };
 }
 

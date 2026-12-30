@@ -158,6 +158,13 @@ export type IVaultHttp = (url: string, init?: RequestInit) => Promise<Response>;
 export interface SecretsProviderOptions {
   /** Finite read-cache TTL in seconds, at least zero. `0` disables caching. Default `300`. */
   cacheTtl?: number;
+  /**
+   * Serve an expired cached value when a refresh fails because the provider
+   * is unreachable, instead of failing the read. Default `true`.
+   *
+   * @since 0.15.0
+   */
+  staleOnOutage?: boolean;
   /** (`env`) Prefix prepended to the derived environment key. */
   prefix?: string;
   /**
