@@ -32,6 +32,7 @@ import {
 import { signedUploadKeyRefusal } from '../services/storage-key.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
 import {
+  assertStorableMetadata,
   assertStreamOptions,
   assertUploadSigningOptions,
   readSignedExpiry,
@@ -636,6 +637,14 @@ export class GcsProvider implements StorageProvider {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) return Promise.reject(refusal);
+    // A Promise-typed method rejects rather than throws synchronously, so a
+    // caller using `.catch()` reaches the refusal (the key refusal above does
+    // the same).
+    try {
+      assertStorableMetadata(options?.metadata);
+    } catch (error) {
+      return Promise.reject(error);
+    }
 
     // `save(data, opts, cb)` is the SDK's three-argument overload; the bag is
     // always passed (empty when the caller supplied nothing) so this package
@@ -890,6 +899,7 @@ export class GcsProvider implements StorageProvider {
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
     assertStreamOptions(options);
+    assertStorableMetadata(options?.metadata);
     this.#assertConnected();
     const file = this.#uploadFile(path, 'putStream');
     if (typeof file.createWriteStream !== 'function') {

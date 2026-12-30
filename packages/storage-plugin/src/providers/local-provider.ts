@@ -3,10 +3,15 @@
  *
  * @module
  */
-import type { LocalStorageProviderOptions } from '../interfaces/index.ts';
-import type { IFileSystem, PutObjectOptions } from '@setu-ts/common';
-import type { StorageProvider } from '../interfaces/index.ts';
-import { optionChecks, storageKeyRefusal, StorageOperationUnsupportedError } from '@setu-ts/common';
+import type { IFileSystem, PutObjectOptions, StatResult } from '@setu-ts/common';
+import type { LocalStorageProviderOptions, StorageProvider } from '../interfaces/index.ts';
+import {
+  isMissingFileError,
+  optionChecks,
+  storageKeyRefusal,
+  StorageOperationUnsupportedError,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import { assertStreamOptions } from './upload-options.ts';
 
 const checks = optionChecks('storage-plugin');
@@ -22,6 +27,15 @@ export function readLocalRoot(options?: LocalStorageProviderOptions): string {
  *
  * Paths are contained under `runtime.fs` root — `..` escape is prevented by
  * joining through `runtime.fs.realPath` (when available) or lexical normalization.
+ *
+ * Every key is refused when the shared service rule rejects it, or when it has
+ * an empty path part (`a/`, `/a`, `a//b`): the join would silently drop the
+ * empty part, so the stored location would not be the key the caller wrote.
+ *
+ * Downloads stream through `runtime.fs.readStream` when it exists, and
+ * degrade to one buffered read when it does not. A path that is missing, is a
+ * directory, or runs through a file is no stored file: reads answer `null`,
+ * and `exists`/`delete` answer `false`.
  *
  * `getSignedUrl` throws with a documented message (conflict C3).
  *
@@ -163,6 +177,59 @@ export class LocalStorageProvider implements StorageProvider {
   }
 
   /**
+   * The refusal for a key no local operation may use, or `undefined`. The
+   * shared service rule ({@linkcode storageKeyRefusal}) runs first, so this
+   * provider used directly refuses the same keys the service refuses for
+   * every provider. On top of it, a key with an empty path part is refused:
+   * `/` names the root directory itself, and in `a/` or `a//b` the join would
+   * silently drop the empty part, so the stored location would not be the key
+   * the caller wrote. The message does not quote the key: it is caller input,
+   * and a refusal is logged.
+   *
+   * @param path - The object key
+   * @returns An `Error` with a `400` status hint, or `undefined`
+   */
+  #keyRefusal(path: string): Error | undefined {
+    const shared = storageKeyRefusal(path);
+    if (shared !== undefined) return shared;
+    if (!/^\/|\/$|\/\//.test(path)) return undefined;
+    return withHttpStatusHint(
+      new Error('storage-plugin: a local key names a path with an empty part'),
+      {
+        status: 400,
+        title: 'Bad Request',
+        detail: "A key in local storage may not start or end with '/' or contain '//'.",
+      },
+    );
+  }
+
+  /**
+   * Reports whether a failed read names no stored file: the path is missing,
+   * is a directory, or runs through a file (`doc/none` when `doc` is a file).
+   * {@linkcode isMissingFileError} answers the missing case and the
+   * through-a-file case; a directory's read fails with a different error, so
+   * one `stat` — taken only after the read already failed, so the success
+   * path pays none — tells it. A stat that itself fails with a missing-file
+   * error means the path vanished, or its parent stopped being a directory,
+   * between the two calls. Any other stat failure leaves the caller holding
+   * the READ error, which is the failure to report.
+   *
+   * @param resolved - The resolved path that failed to read
+   * @param error - The read's rejection
+   * @returns `true` when no stored file is there
+   */
+  async #namesNoFile(resolved: string, error: unknown): Promise<boolean> {
+    if (isMissingFileError(error)) return true;
+    try {
+      // Non-null: the caller resolved the path first, and #resolvePath
+      // refuses when fs is null.
+      return (await this.#fs!.stat(resolved)).isDirectory;
+    } catch (statError) {
+      return isMissingFileError(statError);
+    }
+  }
+
+  /**
    * Resolves a key to its file path and refuses one that lands outside the
    * root. The deepest folder that exists decides: a symlinked folder inside
    * the root can point outside it even when the leaf, or the folders below
@@ -236,10 +303,13 @@ export class LocalStorageProvider implements StorageProvider {
    * @param path - Object path/key
    * @param data - Object bytes
    * @param _options - Accepted for interface parity; see above
+   * @throws {Error} When the key is not usable (a `400` status hint)
    * @throws {StorageOperationUnsupportedError} When the file system has no
    *   `rename`
    */
   async put(path: string, data: Uint8Array, _options?: PutObjectOptions): Promise<void> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
     const target = await this.#resolvePath(path);
     const fs = this.#fs!;
     if (!fs.rename) throw new StorageOperationUnsupportedError('local', 'put');
@@ -271,6 +341,15 @@ export class LocalStorageProvider implements StorageProvider {
    * Streams to a sibling temporary file and renames it once the write ends.
    * A failed write leaves the destination unchanged. Attributes are ignored.
    *
+   * A refused key rejects before anything reads the body: the bytes are left
+   * for the caller.
+   *
+   * @param path - Object path/key
+   * @param body - The object bytes
+   * @param options - Accepted; see {@linkcode put}
+   * @throws {Error} When the key is not usable (a `400` status hint)
+   * @throws {StorageOperationUnsupportedError} When the file system has no
+   *   `writeStream` or `rename`
    * @since 0.14.0
    */
   async putStream(
@@ -278,7 +357,7 @@ export class LocalStorageProvider implements StorageProvider {
     body: ReadableStream<Uint8Array>,
     options?: PutObjectOptions,
   ): Promise<void> {
-    const refusal = storageKeyRefusal(path);
+    const refusal = this.#keyRefusal(path);
     if (refusal !== undefined) throw refusal;
     if (path.includes('\\')) throw new Error('Local storage keys must use forward slashes');
     assertStreamOptions(options);
@@ -322,57 +401,125 @@ export class LocalStorageProvider implements StorageProvider {
   }
 
   /**
-   * Retrieves an object from disk; `null` when absent.
+   * Retrieves an object from disk; `null` when no stored file is there — the
+   * path is missing, is a directory, or runs through a file. A permission or
+   * I/O failure still rejects. The success path pays no `stat`: the file
+   * system is asked what the path is only after a read already failed.
    *
    * @param path - Object path/key
    * @returns The object bytes, or `null`
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   read fails for a reason other than "no stored file"
    */
   async get(path: string): Promise<Uint8Array | null> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
     const resolved = await this.#resolvePath(path);
     try {
       return await this.#fs!.readFile(resolved);
     } catch (error) {
-      // Only an absent file is `null` (a 404); a permission or I/O failure
-      // rejects.
-      if (isFsNotFound(error)) return null;
+      if (await this.#namesNoFile(resolved, error)) return null;
       throw error;
     }
   }
 
   /**
-   * Deletes an object from disk.
+   * Deletes an object from disk: `false` when no stored file is there — the
+   * path is missing, is a directory, or runs through a file. The `stat`
+   * comes first, so a key naming a directory never removes the directory
+   * (Deno's `remove` deletes an EMPTY one); `rm` runs for a file only. A
+   * permission or I/O failure still rejects.
    *
    * @param path - Object path/key
    * @returns `true` if an object was deleted
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   removal fails for a reason other than "no stored file"
    */
   async delete(path: string): Promise<boolean> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
     const resolved = await this.#resolvePath(path);
+    const fs = this.#fs!;
     try {
-      await this.#fs!.rm(resolved);
+      const found = await fs.stat(resolved);
+      if (!found.isFile) return false;
+    } catch (error) {
+      if (isMissingFileError(error)) return false;
+      throw error;
+    }
+    try {
+      await fs.rm(resolved);
       return true;
     } catch (error) {
-      // Only an absent file is "not deleted"; a permission or I/O failure
-      // rejects, so a caller never mistakes it for an absent object.
-      if (isFsNotFound(error)) return false;
+      // The file was removed between the stat and the rm: nothing to delete.
+      if (isMissingFileError(error)) return false;
       throw error;
     }
   }
 
   /**
-   * Reports whether an object exists on disk.
+   * Reports whether a stored file exists on disk: `false` when the path is
+   * missing, is a directory, or runs through a file. A permission or I/O
+   * failure still rejects.
    *
    * @param path - Object path/key
-   * @returns `true` if present
+   * @returns `true` if a stored file is present
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   check fails for a reason other than "no stored file"
    */
   async exists(path: string): Promise<boolean> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
     const resolved = await this.#resolvePath(path);
     try {
-      await this.#fs!.stat(resolved);
-      return true;
+      return (await this.#fs!.stat(resolved)).isFile;
     } catch (error) {
-      if (isFsNotFound(error)) return false;
+      if (isMissingFileError(error)) return false;
       throw error;
     }
+  }
+
+  /**
+   * Streams an object from disk; `null` when no stored file is there — the
+   * path is missing, is a directory, or runs through a file. A `stat` answers
+   * that before the stream is opened, so the refusal happens before any body
+   * is handed out; a permission or I/O failure still rejects.
+   *
+   * The bytes stream through `runtime.fs.readStream` when the file system has
+   * it. A file system without it degrades to one read: the whole file is read
+   * and handed over as a single chunk.
+   *
+   * @param path - Object path/key
+   * @returns A `ReadableStream` of the object's bytes, or `null`
+   * @throws {Error} When the key is not usable (a `400` status hint), or the
+   *   read fails for a reason other than "no stored file"
+   * @since 0.15.0
+   */
+  async getStream(path: string): Promise<ReadableStream<Uint8Array> | null> {
+    const refusal = this.#keyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    const resolved = await this.#resolvePath(path);
+    // Non-null: #resolvePath refuses when fs is null.
+    const fs = this.#fs!;
+    let found: StatResult;
+    try {
+      found = await fs.stat(resolved);
+    } catch (error) {
+      if (isMissingFileError(error)) return null;
+      throw error;
+    }
+    if (!found.isFile) return null;
+    if (fs.readStream !== undefined) {
+      return await fs.readStream(resolved);
+    }
+    // No native streaming on this file system: read once, one chunk.
+    const data = await fs.readFile(resolved);
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(data);
+        controller.close();
+      },
+    });
   }
 
   /**
@@ -396,19 +543,4 @@ export class LocalStorageProvider implements StorageProvider {
       'LocalStorageProvider does not support signed URLs; use the s3, gcs, or azure provider',
     );
   }
-
-  // No native getStream — service falls back to buffered wrapping.
-}
-
-/**
- * Reports whether a file-system error means "no such file": Node's `ENOENT`
- * code or Deno's `NotFound` error name.
- *
- * @param error - The rejection from `runtime.fs`
- * @returns `true` for an absent file
- */
-export function isFsNotFound(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const { code, name } = error as { code?: unknown; name?: unknown };
-  return code === 'ENOENT' || name === 'NotFound';
 }

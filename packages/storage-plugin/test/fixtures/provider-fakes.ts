@@ -28,7 +28,11 @@ export function local(): StorageProvider {
   const enoent = (): Error => notFound({ code: 'ENOENT' });
   const fs = {
     stat: (path: string) =>
-      path === '/root' || files.has(path) ? Promise.resolve({ size: 0 }) : Promise.reject(enoent()),
+      path === '/root'
+        ? Promise.resolve({ isFile: false, isDirectory: true, size: 0 })
+        : files.has(path)
+          ? Promise.resolve({ isFile: true, isDirectory: false, size: files.get(path)!.length })
+          : Promise.reject(enoent()),
     readFile: (path: string) => {
       const data = files.get(path);
       return data === undefined ? Promise.reject(enoent()) : Promise.resolve(data);

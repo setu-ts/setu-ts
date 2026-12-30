@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { MemoryProvider } from '../../src/providers/memory-provider.ts';
+import { StorageService } from '../../src/services/storage-service.ts';
 
 describe('MemoryProvider', () => {
   it('connects without error', async () => {
@@ -75,5 +76,63 @@ describe('MemoryProvider', () => {
     const provider = new MemoryProvider();
     await provider.put('k', new Uint8Array([99]));
     expect(await provider.get('k')).toEqual(new Uint8Array([99]));
+  });
+});
+
+describe('MemoryProvider keeps its own copy of the bytes', () => {
+  it('put stores a copy: writing into the caller array afterwards changes nothing', async () => {
+    const provider = new MemoryProvider();
+    const data = new Uint8Array([1, 2, 3]);
+    await provider.put('k', data);
+    data[0] = 99;
+    data.fill(7);
+    expect(await provider.get('k')).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('get returns a copy: writing into the returned array changes nothing', async () => {
+    const provider = new MemoryProvider();
+    await provider.put('k', new Uint8Array([1, 2, 3]));
+    const first = (await provider.get('k'))!;
+    first[0] = 99;
+    first.fill(7);
+    expect(await provider.get('k')).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it('two gets are independent copies', async () => {
+    const provider = new MemoryProvider();
+    await provider.put('k', new Uint8Array([1, 2, 3]));
+    const a = (await provider.get('k'))!;
+    const b = (await provider.get('k'))!;
+    expect(a).not.toBe(b);
+    a[0] = 99;
+    expect(b[0]).toBe(1);
+  });
+
+  it('putStream stores a copy of the collected body', async () => {
+    const provider = new MemoryProvider();
+    const chunk = new Uint8Array([4, 5, 6]);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    await provider.putStream('k', body);
+    chunk.fill(7);
+    expect(await provider.get('k')).toEqual(new Uint8Array([4, 5, 6]));
+  });
+
+  it('the service buffered getStream hands a copy, not the stored array', async () => {
+    // MemoryProvider has no native getStream, so StorageService.getStream wraps
+    // get — the copy must survive that path too.
+    const provider = new MemoryProvider();
+    const service = new StorageService(provider);
+    await service.put('k', new Uint8Array([1, 2, 3]));
+    const stream = await service.getStream('k');
+    const reader = stream.getReader();
+    const { value } = await reader.read();
+    value!.fill(7);
+    await reader.cancel();
+    expect(await service.get('k')).toEqual(new Uint8Array([1, 2, 3]));
   });
 });

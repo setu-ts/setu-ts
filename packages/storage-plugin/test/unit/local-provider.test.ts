@@ -99,15 +99,18 @@ describe('LocalStorageProvider', () => {
           // Directories exist independently of any file stored under them, so
           // `stat('/root')` must succeed once the root has been created. The
           // previous fake reported ENOENT for every directory, which is not
-          // how a file system behaves.
+          // how a file system behaves. `isFile`/`isDirectory` are what a real
+          // stat reports and what exists/delete/getStream read.
           if (dirs.has(path)) {
-            return { size: 0 } as unknown as import('@setu-ts/common').StatResult;
+            return { isFile: false, isDirectory: true, size: 0 };
           }
           if (!store.has(path))
             throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
           return {
+            isFile: true,
+            isDirectory: false,
             size: store.get(path)!.length,
-          } as unknown as import('@setu-ts/common').StatResult;
+          };
         },
         rm(path: string) {
           if (!store.has(path))
@@ -231,13 +234,26 @@ describe('LocalStorageProvider', () => {
     );
   });
 
-  it('path containment blocks .. escape', async () => {
+  it('a key with a .. segment is refused, not joined past it', async () => {
+    // Changed: `..` used to be SKIPPED by the lexical join, so the write
+    // landed inside the root under a shortened key. The provider now refuses
+    // the shared service rule's key first, so the join never sees one.
     const { fs } = makeFakeFs();
     const provider = new LocalStorageProvider(fs, { rootDir: '/root' });
     await provider.connect();
-    await provider.put('../escape', new Uint8Array([99]));
-    const result = await provider.get('../escape');
-    expect(result).toEqual(new Uint8Array([99]));
+    const error = await provider.put('../escape', new Uint8Array([99])).then(
+      () => undefined,
+      (raised: unknown) => raised as Error,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("storage-plugin: a key has a '.' or '..' path segment");
+    // Refused keys are caller input: neither message nor detail repeats one.
+    expect((error as Error).message).not.toContain('escape');
+    // Every key-taking operation refuses the same key, reads included.
+    await expect(provider.get('../escape')).rejects.toThrow("a key has a '.' or '..' path segment");
+    await expect(provider.exists('../escape')).rejects.toThrow(
+      "a key has a '.' or '..' path segment",
+    );
   });
 
   it('put → get with rootDir="./" uses relative path', async () => {
@@ -320,31 +336,29 @@ describe('LocalStorageProvider', () => {
     expect(store.has('/safe-root/joined/path.bin')).toBe(true);
   });
 
-  it('put with path starting ".." skips escape via joinPath', async () => {
+  it('put refuses a key that starts with .., writing nothing', async () => {
+    // Changed with the key refusal: the join used to drop the '..' part and
+    // store under the shortened name; the key is refused before any write.
     const { fs, store } = makeFakeFs();
     const provider = new LocalStorageProvider(fs, { rootDir: '/root' });
     await provider.connect();
-    await provider.put('../escape.bin', new Uint8Array([88]));
-    // With lexical joinPath that skips '..', the '..' part is dropped,
-    // so '../escape.bin' becomes 'escape.bin' under root '/root'.
-    expect(store.has('/root/escape.bin')).toBe(true);
+    await expect(provider.put('../escape.bin', new Uint8Array([88]))).rejects.toThrow(
+      "a key has a '.' or '..' path segment",
+    );
+    expect(store.size).toBe(0);
   });
 
-  it('#joinPath skips all ".." components but keeps valid nested parts', async () => {
+  it('a key with an inner .. segment is refused', async () => {
+    // Changed with the key refusal: 'a/b/../c/d/file.bin' used to collapse to
+    // 'a/b/c/d/file.bin' through the join; every path segment rule is checked
+    // before any operation now.
     const { fs } = makeFakeFs();
     const provider = new LocalStorageProvider(fs, { rootDir: '/root' });
     await provider.connect();
-    // joinPath iterates parts and skips '' and '.'; for '..', it just continues.
-    // So 'a/b/../c/d/file.bin' → parts [a, b, .., c, d, file.bin]
-    // After 'a': /root/a
-    // After 'b': /root/a/b
-    // After '..': skip → /root/a/b
-    // After 'c': /root/a/b/c
-    // After 'd': /root/a/b/c/d
-    // After 'file.bin': /root/a/b/c/d/file.bin
-    await provider.put('a/b/../c/d/file.bin', new Uint8Array([33]));
-    const result = await provider.get('a/b/c/d/file.bin');
-    expect(result).toEqual(new Uint8Array([33]));
+    await expect(provider.put('a/b/../c/d/file.bin', new Uint8Array([33]))).rejects.toThrow(
+      "a key has a '.' or '..' path segment",
+    );
+    expect(await provider.get('a/b/c/d/file.bin')).toBeNull();
   });
 
   it('put throws when resolved path escapes root via realPath check', async () => {

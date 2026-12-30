@@ -21,7 +21,11 @@ import {
 import { signedUploadKeyRefusal } from './storage-key.ts';
 import type { StorageProvider } from '../interfaces/index.ts';
 import type { StorageObservationCollector } from '../diagnostics/storage-observations.ts';
-import { assertStreamOptions, readSignedExpiry } from '../providers/upload-options.ts';
+import {
+  assertStorableMetadata,
+  assertStreamOptions,
+  readSignedExpiry,
+} from '../providers/upload-options.ts';
 
 /**
  * The M98m collector attachment: a module-local WeakMap keyed by the service
@@ -195,6 +199,9 @@ export class StorageService implements IStorage {
    */
   async put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
     assertStorageKey(path);
+    // Refused before anything reaches a provider, so a backend the metadata
+    // would not fit is never sent a write it may half-apply.
+    assertStorableMetadata(options?.metadata);
     const collector = collectors.get(this);
     if (collector === undefined) {
       if (options === undefined) {
@@ -382,6 +389,7 @@ export class StorageService implements IStorage {
   ): Promise<void> {
     assertStorageKey(path);
     assertStreamOptions(options);
+    assertStorableMetadata(options?.metadata);
     const putStream = this.#provider.putStream;
     if (putStream === undefined) {
       throw new StorageOperationUnsupportedError(

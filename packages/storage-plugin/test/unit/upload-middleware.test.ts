@@ -7,7 +7,12 @@
 import { describe, expect, it } from 'vitest';
 import { parseFormBody } from '@setu-ts/common';
 import type { IRequestContext } from '@setu-ts/common';
-import { createUploadMiddleware, getUploadedFile } from '../../src/middleware/upload-middleware.ts';
+import {
+  createUploadMiddleware,
+  getUploadedFile,
+  getUploadedFiles,
+} from '../../src/middleware/upload-middleware.ts';
+import type { UploadMiddlewareOptions } from '../../src/interfaces/index.ts';
 /**
  * Wraps the fake request so it CARRIES the optional `formData` accessor —
  * the shape all three real producers have. Attaching it per-test keeps the
@@ -412,10 +417,11 @@ describe('getUploadedFile', () => {
 
   // --- M94b: the accessor arm, and the file/text discriminator ---
 
-  it('an EMPTY filename still uploads (the empty file input) — accessor arm', async () => {
-    // The trap: a truthiness test on `filename` would drop `filename=""`,
-    // which is what an empty <input type="file"> sends and what the web
-    // standard reports as a (nameless) File.
+  it('an EMPTY filename is NOT an upload, with or without bytes', async () => {
+    // Changed: `filename=""` is what an empty <input type="file"> sends, so
+    // the part is left out of the uploads whatever bytes travelled with it.
+    // The discriminator is still `typeof value === 'string'` — this part DID
+    // declare a filename, so the old filename-truthiness trap stays closed.
     const boundary = '----EmptyName';
     const encoder = new TextEncoder();
     const body = new Uint8Array([
@@ -438,9 +444,8 @@ describe('getUploadedFile', () => {
     expect(nextCalled).toBe(true);
     const uploads = ctx.state.get('storage-plugin:uploads') as
       import('../../src/interfaces/index.ts').UploadedFile[] | undefined;
-    expect(uploads?.length).toBe(1);
-    expect(uploads?.[0].filename).toBe('');
-    expect(uploads?.[0].size).toBe(1);
+    expect(uploads).toEqual([]);
+    expect(getUploadedFile(ctx as unknown as IRequestContext)).toBeUndefined();
   });
 
   it('a part with NO filename under the field name is no longer an upload (§3.8)', async () => {
@@ -548,5 +553,162 @@ describe('createUploadMiddleware — the M95c Content-Disposition name forms', (
       import('../../src/interfaces/index.ts').UploadedFile[] | undefined;
     expect(uploads).toEqual([]);
     expect(getUploadedFile(ctx as unknown as IRequestContext, 'unknown')).toBeUndefined();
+  });
+});
+
+describe('getUploadedFiles and the empty-file-field / %22 rules', () => {
+  /** Builds a real multipart body from the given parts, in order. */
+  function multipartBody(
+    boundary: string,
+    parts: readonly { name: string; filename?: string; type?: string; data: string }[],
+  ): Uint8Array {
+    const encoder = new TextEncoder();
+    const bytes: number[] = [];
+    for (const part of parts) {
+      bytes.push(...encoder.encode(`--${boundary}\r\n`));
+      let disposition = `Content-Disposition: form-data; name="${part.name}"`;
+      if (part.filename !== undefined) disposition += `; filename="${part.filename}"`;
+      bytes.push(...encoder.encode(`${disposition}\r\n`));
+      if (part.type !== undefined) bytes.push(...encoder.encode(`Content-Type: ${part.type}\r\n`));
+      bytes.push(...encoder.encode('\r\n'));
+      bytes.push(...encoder.encode(part.data));
+      bytes.push(...encoder.encode('\r\n'));
+    }
+    bytes.push(...encoder.encode(`--${boundary}--\r\n`));
+    return new Uint8Array(bytes);
+  }
+
+  async function runUpload(
+    body: Uint8Array,
+    boundary: string,
+    options?: UploadMiddlewareOptions,
+  ): Promise<{ ctx: IRequestContext; nextCalled: boolean; status: number }> {
+    const ctx = makeCtx();
+    attachAccessor(ctx, `multipart/form-data; boundary=${boundary}`, body);
+    ctx.request.headers.set('content-type', `multipart/form-data; boundary=${boundary}`);
+    ctx.request.bytes = () => Promise.resolve(body);
+    const mw = createUploadMiddleware(options);
+    let nextCalled = false;
+    await mw(ctx, (): Promise<void> => {
+      nextCalled = true;
+      return Promise.resolve();
+    });
+    return {
+      ctx,
+      nextCalled,
+      status: (ctx.response as unknown as { _lastStatus: number })._lastStatus,
+    };
+  }
+
+  it('returns every file of the field in the order the client sent them', async () => {
+    const boundary = '----Order';
+    const body = multipartBody(boundary, [
+      { name: 'file', filename: 'a.txt', type: 'text/plain', data: 'A' },
+      { name: 'file', filename: 'b.txt', type: 'text/plain', data: 'B' },
+      { name: 'file', filename: 'c.txt', type: 'text/plain', data: 'C' },
+    ]);
+    const { ctx, nextCalled } = await runUpload(body, boundary);
+    expect(nextCalled).toBe(true);
+    const files = getUploadedFiles(ctx);
+    expect(files.map((file) => file.filename)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    // getUploadedFile stays the FIRST of the same lookup.
+    expect(getUploadedFile(ctx)?.filename).toBe('a.txt');
+  });
+
+  it('returns only the requested field, and [] for a field with no upload', async () => {
+    // The middleware parses its configured field only; here that is 'avatar',
+    // so the 'file' part beside it is not an upload this middleware stored.
+    const boundary = '----Fields';
+    const body = multipartBody(boundary, [
+      { name: 'avatar', filename: 'pic1.png', type: 'image/png', data: 'P1' },
+      { name: 'file', filename: 'ignored.txt', type: 'text/plain', data: 'M' },
+      { name: 'avatar', filename: 'pic2.png', type: 'image/png', data: 'P2' },
+    ]);
+    const { ctx } = await runUpload(body, boundary, { fieldname: 'avatar' });
+    expect(getUploadedFiles(ctx, 'avatar').map((file) => file.filename)).toEqual([
+      'pic1.png',
+      'pic2.png',
+    ]);
+    // A field the middleware did not parse, and one that does not exist.
+    expect(getUploadedFiles(ctx, 'file')).toEqual([]);
+    expect(getUploadedFiles(ctx, 'absent')).toEqual([]);
+    // The default field is 'file', which this run did not parse.
+    expect(getUploadedFiles(ctx)).toEqual([]);
+  });
+
+  it('returns [] when the middleware never ran', () => {
+    const ctx = makeCtx();
+    expect(getUploadedFiles(ctx)).toEqual([]);
+    expect(getUploadedFiles(ctx, 'avatar')).toEqual([]);
+  });
+
+  it('turns %22 back into a double quote and decodes nothing else', async () => {
+    const boundary = '----Quote';
+    const body = multipartBody(boundary, [
+      { name: 'file', filename: 'a%22b%0D%0A%41.txt', type: 'text/plain', data: 'Q' },
+    ]);
+    const { ctx } = await runUpload(body, boundary);
+    const file = getUploadedFile(ctx);
+    // Only %22 is decoded; %0D, %0A and %41 stay exactly as sent.
+    expect(file?.filename).toBe('a"b%0D%0A%41.txt');
+  });
+
+  it('an empty file field with ZERO bytes is left out', async () => {
+    const boundary = '----EmptyZero';
+    const body = multipartBody(boundary, [
+      { name: 'file', filename: '', type: 'application/octet-stream', data: '' },
+    ]);
+    const { ctx, nextCalled } = await runUpload(body, boundary);
+    expect(nextCalled).toBe(true);
+    expect(getUploadedFiles(ctx)).toEqual([]);
+    expect(getUploadedFile(ctx)).toBeUndefined();
+  });
+
+  it('an empty file field WITH bytes is left out', async () => {
+    const boundary = '----EmptyBytes';
+    const body = multipartBody(boundary, [
+      { name: 'file', filename: '', type: 'application/octet-stream', data: 'leftover' },
+    ]);
+    const { ctx, nextCalled } = await runUpload(body, boundary);
+    expect(nextCalled).toBe(true);
+    expect(getUploadedFiles(ctx)).toEqual([]);
+  });
+
+  it('an empty field beside a real file does not count against maxFiles: 1', async () => {
+    const boundary = '----EmptyBeside';
+    const body = multipartBody(boundary, [
+      { name: 'file', filename: '', type: 'application/octet-stream', data: '' },
+      { name: 'file', filename: 'real.txt', type: 'text/plain', data: 'R' },
+    ]);
+    const { ctx, nextCalled, status } = await runUpload(body, boundary, { maxFiles: 1 });
+    expect(nextCalled).toBe(true);
+    expect(status).toBe(200);
+    expect(getUploadedFiles(ctx).map((file) => file.filename)).toEqual(['real.txt']);
+  });
+
+  it('an empty field is left out before maxSize is checked', async () => {
+    const boundary = '----EmptyBig';
+    const body = multipartBody(boundary, [
+      { name: 'file', filename: '', type: 'application/octet-stream', data: 'x'.repeat(64) },
+      { name: 'file', filename: 'small.txt', type: 'text/plain', data: 'ok' },
+    ]);
+    const { ctx, nextCalled, status } = await runUpload(body, boundary, { maxSize: 8 });
+    expect(nextCalled).toBe(true);
+    expect(status).toBe(200);
+    expect(getUploadedFiles(ctx).map((file) => file.filename)).toEqual(['small.txt']);
+  });
+
+  it('an empty field is left out before allowedMimeTypes is checked', async () => {
+    const boundary = '----EmptyMime';
+    const body = multipartBody(boundary, [
+      { name: 'file', filename: '', type: 'application/x-empty', data: '' },
+      { name: 'file', filename: 'ok.txt', type: 'text/plain', data: 'ok' },
+    ]);
+    const { ctx, nextCalled, status } = await runUpload(body, boundary, {
+      allowedMimeTypes: ['text/plain'],
+    });
+    expect(nextCalled).toBe(true);
+    expect(status).toBe(200);
+    expect(getUploadedFiles(ctx).map((file) => file.filename)).toEqual(['ok.txt']);
   });
 });

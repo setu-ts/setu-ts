@@ -65,6 +65,11 @@ export class MemoryProvider implements StorageProvider {
   /**
    * Stores an object in memory.
    *
+   * The bytes are COPIED, and `get` hands a copy back, so changing the array
+   * after `put` does not change the stored file, and changing it after `get`
+   * does not change the store: a caller that keeps writing into its buffer
+   * must not rewrite a file it already stored.
+   *
    * Object attributes are ACCEPTED AND NOT PERSISTED: this store holds bytes only and its `getSignedUrl` produces a synthetic URL nothing fetches, so retaining a
    * content type would be a field no code path reads. Documented per provider
    * in the package README rather than silently dropped.
@@ -74,19 +79,22 @@ export class MemoryProvider implements StorageProvider {
    * @param _options - Accepted for interface parity; see above
    */
   put(path: string, data: Uint8Array, _options?: PutObjectOptions): Promise<void> {
-    this.#store.set(path, data);
+    this.#store.set(path, data.slice());
     return Promise.resolve();
   }
 
   /**
    * Retrieves an object from memory; `null` when absent.
    *
+   * The returned array is a COPY: changing it must not change the stored
+   * file, as {@linkcode put} documents.
+   *
    * @param path - Object path/key
    * @returns The object bytes, or `null`
    */
   get(path: string): Promise<Uint8Array | null> {
     const data = this.#store.get(path);
-    return Promise.resolve(data ?? null);
+    return Promise.resolve(data === undefined ? null : data.slice());
   }
 
   /**

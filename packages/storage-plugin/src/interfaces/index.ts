@@ -182,7 +182,9 @@ export interface S3ProviderOptions {
    * producer waits on backpressure the bound must cover sending about
    * 20 MiB. A demanded chunk the producer holds for the bound fails as a
    * source stall (`408`), not a backend fault. An injected backend's
-   * `putStream` is bounded from its last read of the body.
+   * `putStream` is bounded from its last read of the body. For `getStream`,
+   * it bounds each wait for the next chunk; the time the consumer takes
+   * between reads does not count.
    *
    * @default 30000
    * @since 0.14.0
@@ -261,7 +263,9 @@ export interface AzureBlobProviderOptions {
    * Bound on each backend call, in milliseconds: a read that does not settle
    * in time rejects with `BackendUnavailableError` (`503`), a write with
    * `BackendOutcomeUnknownError` (`504`). `0` disables the bound; anything
-   * outside `0`–`2147483647` throws `RangeError` at construction.
+   * outside `0`–`2147483647` throws `RangeError` at construction. For
+   * `getStream`, it bounds each wait for the next chunk; the time the
+   * consumer takes between reads does not count.
    *
    * @default 30000
    * @since 0.14.0
@@ -372,15 +376,17 @@ export interface UploadedFile {
   /** The form field name the file was uploaded under (Content-Disposition `name="…"`). */
   readonly name: string;
   /**
-   * The client-provided original file name (Content-Disposition `filename="…"`).
-   * Always present: since M94b a part carrying NO `filename` under the field
-   * name is a plain form value, not an upload (an empty `filename=""` — an
-   * empty file input — still is one).
+   * The client-provided original file name (Content-Disposition `filename="…"`,
+   * with a `"` the browser sent as `%22` put back). An EMPTY name is not an
+   * upload: a browser sends `filename=""` for a file field left empty, and
+   * the middleware leaves that part out whatever bytes travelled with it, so
+   * no stored upload carries one. `filename` and `mimeType` are what the
+   * client sent and are never checked — treat both as untrusted input.
    */
   readonly filename: string;
   /** File bytes. */
   readonly data: Uint8Array;
-  /** MIME type reported by the client. */
+  /** The MIME type the client reported. Never checked; see {@linkcode filename}. */
   readonly mimeType: string;
   /** File size in bytes. */
   readonly size: number;

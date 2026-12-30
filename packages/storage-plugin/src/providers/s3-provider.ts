@@ -32,6 +32,7 @@ import {
 import { signedUploadKeyRefusal } from '../services/storage-key.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
 import {
+  assertStorableMetadata,
   assertStreamOptions,
   assertUploadSigningOptions,
   MAX_SIGNED_EXPIRY,
@@ -106,7 +107,9 @@ export interface S3ProviderOptions {
    * producer waits on backpressure the bound must cover sending about
    * 20 MiB. A demanded chunk the producer holds for the bound fails as a
    * source stall (`408`), not a backend fault. An injected backend's
-   * `putStream` is bounded from its last read of the body.
+   * `putStream` is bounded from its last read of the body. For `getStream`,
+   * it bounds each wait for the next chunk; the time the consumer takes
+   * between reads does not count.
    *
    * @default 30000
    * @since 0.14.0
@@ -312,6 +315,17 @@ export function adaptAwsS3Module(
         ),
       );
     },
+    /**
+     * Native stream download. The node-shaped SDK body is handed over
+     * through {@linkcode createBoundedNodeStream}, so each wait for the next
+     * chunk runs under this provider's bound (the time the consumer takes
+     * between reads does not count). The two web-stream shapes below are what
+     * an INJECTED backend may return — `transformToWebStream()` and a bare
+     * web `ReadableStream` — and they are handed over UNBOUNDED: once the
+     * caller holds a web stream this package did not build, it owns the
+     * transfer, and wrapping it would second-guess a client that chose its
+     * own stream implementation.
+     */
     async getStream(
       path: string,
       signal?: AbortSignal,
@@ -331,12 +345,13 @@ export function adaptAwsS3Module(
           // connection tears down — a late `'data'` emission lands in the
           // closed controller (`onData` → enqueue) as an uncaught TypeError
           // (upstream ext:deno_node adapter defect, live on Deno 2.9.6).
-          // createBoundedNodeStream drives the node stream in paused mode,
-          // destroys it on cancel, and keeps the measured ~3.2 MiB
-          // read-ahead this suite pins (stream-backpressure-real.test.ts).
+          // createBoundedNodeStream drives the node stream in paused mode and
+          // destroys it on cancel; under the provider's bound it is
+          // demand-driven, so a stalled consumer reads nothing ahead — the
+          // backpressure property stream-backpressure-real.test.ts pins.
           // Non-node-shaped bodies (injected fakes) keep the historical path.
           if (looksLikeNodeReadable(body)) {
-            return createBoundedNodeStream(body);
+            return createBoundedNodeStream(body, { deadline, provider });
           }
           return (
             body as { transformToWebStream(): ReadableStream<Uint8Array> }
@@ -568,6 +583,7 @@ export class S3Provider implements StorageProvider {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
+    assertStorableMetadata(options?.metadata);
 
     await this.#call('put', (client, signal) => client.put(path, data, options, signal));
   }
@@ -653,8 +669,11 @@ export class S3Provider implements StorageProvider {
   }
 
   /**
-   * Native stream download — zero-copy from S3. The bound covers obtaining the
-   * stream, not the transfer after it.
+   * Native stream download — zero-copy from S3. The bound covers obtaining
+   * the stream; for the SDK's node-shaped body it also bounds each wait for
+   * the next chunk after that (the time the consumer takes between reads
+   * does not count). The web-stream shapes an injected backend may return
+   * are handed over unbounded.
    *
    * @param path - Object key
    * @returns A `ReadableStream`, or `null` if absent
@@ -787,6 +806,7 @@ export class S3Provider implements StorageProvider {
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
     assertStreamOptions(options);
+    assertStorableMetadata(options?.metadata);
     this.#assertConnected();
     const injected = this.#options.client;
     if (injected !== undefined) {

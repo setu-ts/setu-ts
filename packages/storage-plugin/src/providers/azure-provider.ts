@@ -26,6 +26,7 @@ import {
   toStorageError,
 } from './fault.ts';
 import {
+  assertStorableMetadata,
   assertStreamOptions,
   assertUploadSigningOptions,
   readSignedExpiry,
@@ -153,7 +154,9 @@ export interface AzureBlobProviderOptions {
    * retries. A read that does not settle in time rejects with
    * `BackendUnavailableError` (`503`), a write with
    * `BackendOutcomeUnknownError` (`504`). `0` disables the bound; anything
-   * outside `0`–`2147483647` throws `RangeError` at construction.
+   * outside `0`–`2147483647` throws `RangeError` at construction. For
+   * `getStream`, it bounds each wait for the next chunk; the time the
+   * consumer takes between reads does not count.
    *
    * @default 30000
    * @since 0.14.0
@@ -567,6 +570,14 @@ export class AzureBlobProvider implements StorageProvider {
     // the SDK resolves a '..' segment before it sends or signs.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) return Promise.reject(refusal);
+    // Azure's own name rule on top of the shared one: a blob's user metadata
+    // is a C# identifier map. A Promise-typed method rejects rather than
+    // throws synchronously, so a caller using `.catch()` reaches the refusal.
+    try {
+      assertStorableMetadata(options?.metadata, true);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const uploadOptions: Record<string, unknown> = {
       ...(options?.contentType === undefined
         ? {}
@@ -730,7 +741,10 @@ export class AzureBlobProvider implements StorageProvider {
   /**
    * Native stream download — adapts Azure `readableStreamBody` (Node Readable)
    * into a web `ReadableStream` via async iteration. The bound covers obtaining
-   * the stream, not the transfer after it.
+   * the stream, and each wait for the next chunk after that: a chunk that does
+   * not arrive within `requestTimeoutMs` destroys the source, releasing its
+   * connection, and errors the stream as a `getStream` backend fault. The
+   * time the consumer takes between reads does not count.
    *
    * Cancellation-safe: the stream's `cancel` hook releases the iterator and
    * destroys the underlying request. Still an EAGER drain by documented
@@ -754,11 +768,17 @@ export class AzureBlobProvider implements StorageProvider {
         if (result.readableStreamBody === undefined || result.readableStreamBody === null)
           throw new Error('AzureBlobProvider: unsupported download result (no readableStreamBody)');
         const readable = result.readableStreamBody as unknown as AsyncIterable<Uint8Array>;
-        // Handed over: a failure from here on reaches the reader, not this call.
-        return createEagerIterableStream(readable, (error) => {
-          const lost = lostConnection(error, abortSignal);
-          return lost === error ? error : toStorageError(lost, 'azure', 'getStream');
-        });
+        // Handed over: a failure from here on reaches the reader, not this
+        // call. The provider's bound goes with it, so each wait for the next
+        // chunk is bounded as `get`'s whole read is.
+        return createEagerIterableStream(
+          readable,
+          (error) => {
+            const lost = lostConnection(error, abortSignal);
+            return lost === error ? error : toStorageError(lost, 'azure', 'getStream');
+          },
+          { deadline: this.#deadline, provider: 'azure' },
+        );
       },
       { value: null },
     );
@@ -830,6 +850,7 @@ export class AzureBlobProvider implements StorageProvider {
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
     assertStreamOptions(options);
+    assertStorableMetadata(options?.metadata, true);
     this.#assertConnected();
     const blob = this.#uploadBlob(path, 'putStream');
     const { stageBlock, commitBlockList } = blob;

@@ -251,7 +251,13 @@ export function StoragePlugin(options?: StoragePluginOptions): IPlugin {
         }
         return { status: 'up', data: { provider: providerType, reachable: true } };
       };
-      ctx.health.register(CAPABILITIES.STORAGE, storageIndicator);
+      // A shared storage outage stays visible in /health without withdrawing
+      // every serving replica: draining replicas cannot bring a disk or a
+      // bucket back, so an outage here would otherwise take the whole
+      // deployment out of rotation at once. An application that wants storage
+      // to gate readiness opts back in through the health plugin's
+      // per-indicator override: HealthPlugin({ readiness: { include: ['storage'] } }).
+      ctx.health.register(CAPABILITIES.STORAGE, storageIndicator, { readiness: false });
 
       ctx.lifecycle.onClose(async () => {
         // Detach first so no late call is observed, then clear, BEFORE the
