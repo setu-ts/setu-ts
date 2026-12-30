@@ -70,7 +70,7 @@ export function grpcClient<TService extends DescService>(
  *
  * @example
  * ```typescript
- * // `@Inject` names string tokens; `createToken()` suits `container.resolve()`.
+ * // A string, or a token from `createToken()`: `@Inject` takes both with DiPlugin.
  * export const BILLING = 'billing.client';
  *
  * @Module({
