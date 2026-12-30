@@ -97,7 +97,24 @@ export interface DenoHost {
     options?: { nameServer?: { ipAddr: string; port: number }; signal?: AbortSignal },
   ): Promise<string[]>;
   /** Opens a file for reading or writing. */
-  open(path: string, options?: Deno.OpenOptions): Promise<Deno.FsFile>;
+  open(
+    path: string,
+    options?: { create?: boolean; truncate?: boolean; write?: boolean },
+  ): Promise<DenoFile>;
+}
+
+/** The members of an open Deno file that this adapter uses. @since 0.15.0 */
+export interface DenoFile {
+  /** Reads the file as a stream. */
+  readonly readable: ReadableStream<Uint8Array>;
+  /** Writes the file as a stream. */
+  readonly writable: WritableStream<Uint8Array>;
+  /** Reads into `buffer`; `null` at the end of the file. */
+  read(buffer: Uint8Array): Promise<number | null>;
+  /** Moves the file position; `whence` is `0` for the start. */
+  seek(offset: number, whence: number): Promise<number>;
+  /** Closes the file. */
+  close(): void;
 }
 
 /** File info returned by DenoHost.stat(). */
@@ -170,7 +187,9 @@ export function createDenoRuntimeServices(
         void body.cancel(error).catch(() => {});
         throw error;
       }
-      using file = opened;
+      // Disposal closes the file unless the finished stream already did; the
+      // symbol stays out of `DenoFile`, whose type must compile with any `lib`.
+      using file = opened as DenoFile & Disposable;
       // Disposal covers failures before pipeTo has acquired the writable.
       await body.pipeTo(file.writable);
     },

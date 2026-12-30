@@ -17,10 +17,15 @@ export function crossUuid(): string {
   return crypto.randomUUID();
 }
 
-/** Generates cryptographically secure random bytes. */
+/** The most bytes one `crypto.getRandomValues` call fills (Web Crypto). */
+const RANDOM_BYTES_PER_CALL = 65_536;
+
+/** Generates cryptographically secure random bytes, of any length. */
 export function crossRandomBytes(length: number): Uint8Array {
   const bytes = new Uint8Array(length);
-  crypto.getRandomValues(bytes);
+  for (let start = 0; start < length; start += RANDOM_BYTES_PER_CALL) {
+    crypto.getRandomValues(bytes.subarray(start, start + RANDOM_BYTES_PER_CALL));
+  }
   return bytes;
 }
 

@@ -777,10 +777,18 @@ function createValidatingLookup(
   settings: IResolvedGuardedFetchOptions,
   origin: string,
 ): IGuardedLookup {
-  const resolveAddresses = (hostname: string): Promise<readonly string[]> =>
-    settings.resolver !== undefined
-      ? settings.resolver.resolveHost(hostname)
-      : lookupAll(deps, hostname);
+  // Async, so a resolver that throws or answers something else than a list of
+  // addresses rejects here and reaches the caller as the request's error.
+  const resolveAddresses = async (hostname: string): Promise<readonly string[]> => {
+    if (settings.resolver === undefined) return lookupAll(deps, hostname);
+    const addresses: unknown = await settings.resolver.resolveHost(hostname);
+    if (!Array.isArray(addresses) || !addresses.every((entry) => typeof entry === 'string')) {
+      throw new TypeError(
+        "createGuardedFetch: the 'resolver' must answer a list of address strings.",
+      );
+    }
+    return addresses;
+  };
 
   return (hostname, options, callback) => {
     resolveAddresses(hostname).then(
