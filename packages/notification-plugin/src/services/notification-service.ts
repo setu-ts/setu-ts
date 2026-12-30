@@ -133,7 +133,9 @@ function withOutageStatus(
  * `NotificationService` implements `INotifier`, fanning out a single
  * `NotificationMessage` across all requested channels in parallel via
  * `Promise.allSettled`. If any channel fails, it throws an `AggregateError`
- * whose members **each name their channel** (X8-12).
+ * whose members **each name their channel** (X8-12). `send` first checks
+ * every requested name against the configured channels and, when any is
+ * unknown, rejects with a plain `Error` before any channel is called.
  *
  * @since 0.1.0
  */
@@ -152,8 +154,13 @@ export class NotificationService implements INotifier {
   /**
    * Dispatches a notification on every requested channel.
    *
+   * Every requested name is checked against the configured channels BEFORE
+   * any channel is called: an unknown name rejects with an `Error` naming
+   * the unknown and configured channels, and nothing is sent.
+   *
    * @param notification - The notification to send
    * @throws {TypeError} When `channels` is not a list of strings
+   * @throws {Error} When a requested channel is not configured
    * @throws {AggregateError} If one or more channels fail — each member names
    *   its channel (`"channel '<name>' failed"`) and carries the original error
    *   on `cause`, so the failure is attributable without rendering `.errors`.
@@ -165,6 +172,12 @@ export class NotificationService implements INotifier {
     const channelNames = checks.required.textList('channels', notification.channels);
     if (channelNames.length === 0) {
       return;
+    }
+    const unknown = [...new Set(channelNames.filter((name) => !this.channels.has(name)))];
+    if (unknown.length > 0) {
+      throw new Error(
+        `Unknown notification channel(s): ${unknown.join(', ')}; configured: ${[...this.channels.keys()].join(', ') || 'none'}`,
+      );
     }
 
     const outcomes = await dispatch(this.channels, notification, channelNames);

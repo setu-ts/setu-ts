@@ -262,6 +262,51 @@ describe('MailService.sendTemplate', () => {
     );
     expect(provider.sent).toHaveLength(0);
   });
+
+  it('uses the template subject, filled in, when the message gives none', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine({
+      welcome: { text: 'Hi {{ user.name }}', subject: 'Welcome, {{ user.name }}!' },
+    });
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    await svc.sendTemplate('welcome', { to: 'u@x.com' }, { user: { name: 'Ada' } });
+    expect(provider.sent[0]?.subject).toBe('Welcome, Ada!');
+    expect(provider.sent[0]?.text).toBe('Hi Ada');
+  });
+
+  it('keeps the message subject verbatim and never fills it in', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine({
+      welcome: { text: 'Hi {{ name }}', subject: 'Template {{ name }}' },
+    });
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    await svc.sendTemplate(
+      'welcome',
+      { to: 'u@x.com', subject: 'Literal {{ name }}' },
+      { name: 'Ada' },
+    );
+    expect(provider.sent[0]?.subject).toBe('Literal {{ name }}');
+  });
+
+  it('refuses when neither the message nor the template gives a subject', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine({ welcome: { text: 'Hi' } });
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    await expect(svc.sendTemplate('welcome', { to: 'u@x.com' }, {})).rejects.toThrow(
+      'Mail subject must be a string; received undefined',
+    );
+    expect(provider.sent).toHaveLength(0);
+  });
+
+  it('still refuses a non-string subject from the message', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine({ welcome: { text: 'Hi', subject: 'Template' } });
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    await expect(
+      svc.sendTemplate('welcome', { to: 'u@x.com', subject: 42 as never }, {}),
+    ).rejects.toThrow('Mail subject must be a string');
+    expect(provider.sent).toHaveLength(0);
+  });
 });
 
 describe('MailService.sendTemplate — component arm (M102)', () => {

@@ -229,8 +229,13 @@ export interface IMailer {
    * them rejects. A send an interceptor cancelled also resolves, with an empty
    * `rejected` and no `messageId` — the `cancelled` event tells it apart.
    *
+   * The `subject` is the one field `sendTemplate` makes optional: when the
+   * message gives none, the template's own `subject` is filled in instead;
+   * the message's own subject wins and is never filled in. `send` still
+   * requires a subject.
+   *
    * @param template - Template name
-   * @param message - Envelope (recipients, subject overrides)
+   * @param message - Envelope (recipients, optional subject)
    * @param data - Template variables
    * @returns What the provider reported about the message, or nothing: no
    *   result means the mailer gives no information about refused recipients,
@@ -239,7 +244,7 @@ export interface IMailer {
    */
   sendTemplate(
     template: string,
-    message: Omit<MailMessage, 'html' | 'text'>,
+    message: Omit<MailMessage, 'html' | 'text' | 'subject'> & { readonly subject?: string },
     data: Readonly<Record<string, unknown>>,
   ): Promise<MailSendResult | void>;
   /**

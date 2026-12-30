@@ -156,6 +156,14 @@ export interface MailStringTemplate {
   html?: string;
   /** Plain-text body template with `{{ variable }}` placeholders (raw). */
   text?: string;
+  /**
+   * Subject template with `{{ variable }}` placeholders (values not escaped:
+   * a subject is plain text), used by `sendTemplate` when the message gives
+   * no subject of its own.
+   *
+   * @since 0.15.0
+   */
+  subject?: string;
   /** Never present on the string arm. */
   view?: never;
 }
@@ -192,6 +200,15 @@ export interface MailComponentTemplate {
    * mail: `Hi ${name}` with `name = 'A & B'` arrives as `Hi A &amp; B`.
    */
   text?: Component<never>;
+  /**
+   * Subject template with `{{ variable }}` placeholders (values not escaped:
+   * a subject is plain text), used by `sendTemplate` when the message gives
+   * no subject of its own. Unlike the bodies, it is interpolated like a
+   * string template, so a missing key refuses the send.
+   *
+   * @since 0.15.0
+   */
+  subject?: string;
   /** Never present on the component arm. */
   html?: never;
 }

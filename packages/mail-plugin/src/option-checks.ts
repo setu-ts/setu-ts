@@ -298,14 +298,15 @@ export function readTemplates(
       throw new TypeError(`mail-plugin: template '${name}' needs 'view', 'html' or 'text'.`);
     }
     // Read by name, so that a template given as a class instance keeps its getters.
-    const { html, text, view } = template as Record<string, unknown>;
-    const fields = { html, text, view };
+    const { html, text, view, subject } = template as Record<string, unknown>;
+    const fields = { html, text, view, subject };
     const hasView = fields.view !== undefined;
     const hasHtml = fields.html !== undefined;
     const hasText = fields.text !== undefined;
     if (!hasView && !hasHtml && !hasText) {
       throw new TypeError(`mail-plugin: template '${name}' needs 'view', 'html' or 'text'.`);
     }
+    if (fields.subject !== undefined) checkTemplateString(`${prefix}.subject`, fields.subject);
     if (hasView) {
       checks.required.func(`${prefix}.view`, fields.view as (...args: never[]) => unknown);
       if (hasHtml) {

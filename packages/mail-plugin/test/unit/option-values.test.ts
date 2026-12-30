@@ -339,6 +339,20 @@ describe('template shape', () => {
     });
     await expect(engine.render('__proto__', {})).resolves.toEqual({ text: 'plain' });
   });
+  it('accepts a string or component subject, and refuses a non-string one', () => {
+    expect(() =>
+      MailPlugin({ templates: { welcome: { text: 'x', subject: 'Hi {{ name }}' } } }),
+    ).not.toThrow();
+    expect(() =>
+      MailPlugin({ templates: { welcome: { view: View, subject: 'Hi' } } }),
+    ).not.toThrow();
+    expect(() =>
+      MailPlugin({ templates: { welcome: { text: 'x', subject: 42 } as never } }),
+    ).toThrow('templates.welcome.subject');
+    expect(() => new TemplateEngine({ welcome: { text: 'x', subject: 42 } as never })).toThrow(
+      'templates.welcome.subject',
+    );
+  });
   it('accepts an empty text template', () => {
     expect(() => MailPlugin({ templates: { welcome: { text: '' } } })).not.toThrow();
     expect(() => new TemplateEngine({ welcome: { text: '' } })).not.toThrow();

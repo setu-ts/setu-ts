@@ -416,18 +416,21 @@ export class MailService implements IMailer {
   }
 
   /**
-   * Renders a named template and sends the result. The `subject` is taken
-   * verbatim from `message`; the template supplies the `html`/`text` bodies —
-   * `{{ variable }}` strings, or view components rendered through
-   * `CAPABILITIES.VIEW` with `data` as their props (M102). The rendered message
-   * then takes the SAME interceptor and event path as {@linkcode MailService.send}.
+   * Renders a named template and sends the result. The template supplies the
+   * `html`/`text` bodies — `{{ variable }}` strings, or view components
+   * rendered through `CAPABILITIES.VIEW` with `data` as their props (M102) —
+   * and, when the message gives no `subject`, the template's own `subject`,
+   * filled in from `data` and never HTML-escaped. The message's own subject
+   * wins and is never filled in. The rendered message then takes the SAME
+   * interceptor and event path as {@linkcode MailService.send}, so a finished
+   * subject passes the same check as any other subject.
    *
    * Like {@linkcode MailService.send}, a message refused for some recipients
    * resolves and lists them in `rejected`, a message refused for all of them
    * rejects, and a cancelled send resolves with an empty `rejected`.
    *
    * @param template - Template name
-   * @param message - Envelope (recipients, subject, optional `from`/`cc`/`bcc`)
+   * @param message - Envelope (recipients, optional `subject`, `from`/`cc`/`bcc`)
    * @param data - Template variables, or the component's props
    * @returns What the provider reported about the message
    * @throws {Error} If the template is unknown, a string-template variable is
@@ -435,10 +438,11 @@ export class MailService implements IMailer {
    *   matching `failed` event with the message envelope — an interceptor
    *   rejects or returns a value that is neither a message nor `false`, no
    *   `from` can be resolved, or the provider rejects the message
+   * @throws {TypeError} If neither the message nor the template gives a subject
    */
   async sendTemplate(
     template: string,
-    message: Omit<MailMessage, 'html' | 'text'>,
+    message: Omit<MailMessage, 'html' | 'text' | 'subject'> & { readonly subject?: string },
     data: Readonly<Record<string, unknown>>,
   ): Promise<MailSendResult> {
     let rendered: RenderedTemplate;
@@ -448,11 +452,21 @@ export class MailService implements IMailer {
       // A render failure is a send that never reached the provider, and the
       // lifecycle is still complete: emit `failed` with the caller's message
       // envelope, then rethrow. The envelope read is defensive, so it cannot
-      // replace this error.
-      await this.#emitFailed(message, error);
+      // replace this error; the cast only drops the subject optionality the
+      // envelope already reads as absent.
+      await this.#emitFailed(message as MailMessage, error);
       throw error;
     }
-    return this.#dispatch({ ...message, ...rendered });
+    // The message's subject wins verbatim; the template's only fills in when
+    // the message gives none. Neither present is the same refusal #resolve
+    // gives a subject that is not a string.
+    const subject = message.subject ?? rendered.subject;
+    if (subject === undefined) {
+      const error = new TypeError('Mail subject must be a string; received undefined');
+      await this.#emitFailed(message as MailMessage, error);
+      throw error;
+    }
+    return this.#dispatch({ ...message, ...rendered, subject });
   }
 
   /**
