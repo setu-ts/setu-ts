@@ -216,7 +216,10 @@ export function assertD1WriteData(
   return fields;
 }
 
-/** The values a D1 statement can bind: text, numbers, booleans, null and byte buffers. */
+/**
+ * The values a D1 statement can bind: text, numbers, booleans, null, byte
+ * buffers, and the array of byte values a `BLOB` column is read back as.
+ */
 function isD1StorableValue(value: unknown): boolean {
   return (
     value === null ||
@@ -224,7 +227,9 @@ function isD1StorableValue(value: unknown): boolean {
     typeof value === 'number' ||
     typeof value === 'boolean' ||
     value instanceof ArrayBuffer ||
-    ArrayBuffer.isView(value)
+    ArrayBuffer.isView(value) ||
+    (Array.isArray(value) &&
+      value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255))
   );
 }
 

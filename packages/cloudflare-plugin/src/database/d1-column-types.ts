@@ -56,6 +56,10 @@ function parseStoredDate(text: string): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+function isBytes(value: object): boolean {
+  return ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
+}
+
 /** Refuses a value a declared column cannot take, naming only the entity. */
 function refuseFieldValue(entity: string): never {
   throw new InvalidFieldValueError(entity);
@@ -80,6 +84,10 @@ function encodeDate(entity: string, value: unknown): string {
           ? parseStoredDate(value)
           : null;
   if (instant === null || Number.isNaN(instant.getTime())) refuseFieldValue(entity);
+  // Text of a year outside 0000 to 9999 has a sign, which neither sorts as a
+  // date nor reads back as one.
+  const year = instant.getUTCFullYear();
+  if (year < 0 || year > 9999) refuseFieldValue(entity);
   return instant.toISOString();
 }
 
@@ -198,6 +206,12 @@ export function wrapD1ColumnTypes(
       Object.entries(record).map(([field, value]) => [field, encodeValue(field, value)]),
     );
 
+  /** Data that is no record of fields goes on unchanged, for the source to refuse. */
+  const encodeData = (data: Partial<Record<string, unknown>>): Partial<Record<string, unknown>> =>
+    typeof data !== 'object' || data === null || Array.isArray(data) || isBytes(data)
+      ? data
+      : encodeRecord(data);
+
   const encodePrecondition = (where: WritePrecondition): WritePrecondition =>
     Object.fromEntries(
       Object.entries(where).map(([field, value]) => {
@@ -258,14 +272,14 @@ export function wrapD1ColumnTypes(
     },
 
     async create(data: Partial<Record<string, unknown>>): Promise<Record<string, unknown>> {
-      return decodeRow(await source.create(encodeRecord(data)));
+      return decodeRow(await source.create(encodeData(data)));
     },
 
     async update(
       id: EntityKey,
       data: Partial<Record<string, unknown>>,
     ): Promise<Record<string, unknown>> {
-      return decodeRow(await source.update(id, encodeRecord(data)));
+      return decodeRow(await source.update(id, encodeData(data)));
     },
 
     delete(id: EntityKey): Promise<boolean> {
@@ -280,7 +294,7 @@ export function wrapD1ColumnTypes(
     ): Promise<Record<string, unknown> | null> {
       // The D1 sources define both conditional members; the port keeps them
       // optional so a source without them still compiles.
-      const row = await source.updateWhere!(id, encodePrecondition(where), encodeRecord(data));
+      const row = await source.updateWhere!(id, encodePrecondition(where), encodeData(data));
       return row === null ? null : decodeRow(row);
     },
 

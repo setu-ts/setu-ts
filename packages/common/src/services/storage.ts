@@ -50,8 +50,8 @@ export interface PutObjectOptions {
   /**
    * The length in bytes of a stream passed to {@linkcode IStorage.putStream}:
    * a whole number from 0. R2 bindings need it for a stream whose length the
-   * platform does not know; other providers ignore it. The upload fails when
-   * the stream gives another number of bytes.
+   * platform does not know, and the upload fails when the stream gives another
+   * number of bytes. Other providers ignore it.
    *
    * @since 0.15.0
    */

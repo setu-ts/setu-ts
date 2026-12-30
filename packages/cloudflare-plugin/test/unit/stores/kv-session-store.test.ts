@@ -270,6 +270,42 @@ describe('KvSessionStore', () => {
       expect(JSON.parse(kv.puts[0]?.value ?? '')?.v).toEqual({ v: 'newer' });
     });
 
+    /** A KV whose first write is refused only once the test says so. */
+    class HeldRefusalKv extends FakeKv {
+      refuse: (() => void) | undefined;
+
+      override put(key: string, value: string, options?: KvPutOptions): Promise<void> {
+        if (this.refuse !== undefined) return super.put(key, value, options);
+        const { promise, reject } = Promise.withResolvers<void>();
+        this.refuse = () => reject(new Error('429 Too Many Requests'));
+        return promise;
+      }
+    }
+
+    it.each([
+      [
+        'a newer write',
+        (s: KvSessionStore) => s.write('abc', { v: 'newer' }, 60_000),
+        { v: 'newer' },
+      ],
+      ['a destroy', (s: KvSessionStore) => s.destroy('abc'), null],
+    ])(
+      '%s during the first attempt cancels its retry',
+      async (_name, then: (s: KvSessionStore) => Promise<unknown>, expected) => {
+        const kv = new HeldRefusalKv();
+        const clock = new ManualTimerClock();
+        const sessions = new KvSessionStore(kv, clock);
+        const older = sessions.write('abc', { v: 'older' }, 60_000);
+        await tick();
+        await then(sessions);
+        kv.refuse?.();
+        await tick();
+        clock.scheduled[0]?.fn();
+        await expect(older).resolves.toBeUndefined();
+        expect(await sessions.read('abc')).toEqual(expected);
+      },
+    );
+
     it('a destroy cancels the waiting retry, and the row stays gone', async () => {
       const { kv, clock, sessions } = rateLimitedStore(1);
 

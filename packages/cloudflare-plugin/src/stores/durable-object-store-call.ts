@@ -153,6 +153,7 @@ export interface DurableObjectStoreParts {
  * @param path - The object route to post to
  * @param payload - The JSON body to send
  * @returns The object's parsed answer
+ * @throws {TypeError} When `payload` cannot be written as JSON
  * @throws {BackendUnavailableError} When the object is unreachable, too slow,
  *   or answers without a JSON body
  * @since 0.15.0
@@ -163,6 +164,8 @@ export async function callDurableObjectStore<T>(
   path: string,
   payload: unknown,
 ): Promise<T> {
+  // Outside the try: data that is no JSON is the caller's fault, not an outage.
+  const body = JSON.stringify(payload);
   let response: Response;
   try {
     const stub = parts.namespace.get(
@@ -173,7 +176,7 @@ export async function callDurableObjectStore<T>(
         stub.fetch(`${parts.origin}${path}`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(payload),
+          body,
           signal,
         }),
       {

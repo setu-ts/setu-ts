@@ -149,4 +149,36 @@ describe('D1 read options', () => {
       }
     }
   });
+
+  it.each([
+    ['the byte list a BLOB column is read back as', [0, 7, 255], true],
+    ['a list with a number that is no byte', [1, 256], false],
+    ['a list with a fraction', [1.5], false],
+    ['a list of text', ['a'], false],
+  ])('checks %s in writes and queries', async (_label, value, accepted) => {
+    const reached = new Error('the statement was built');
+    const database = {
+      prepare: () => {
+        throw reached;
+      },
+    } as unknown as ID1Database;
+    const source = createD1DataSource(database, {
+      entity: 'users',
+      table: 'users',
+      primaryKey: ['id'],
+    });
+    const calls = [
+      () => source.create({ id: 'a', body: value }),
+      () => source.update('a', { body: value }),
+      () => source.findAll({ ...EVERY_ROW, where: { body: value } } as NormalizedQuery),
+    ];
+    for (const call of calls) {
+      const error = await call().then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+      if (accepted) expect(error).toBe(reached);
+      else expect(httpStatusHintOf(error)?.status).toBe(400);
+    }
+  });
 });

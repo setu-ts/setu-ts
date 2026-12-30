@@ -153,6 +153,46 @@ describe('values a declared column refuses', () => {
     );
   });
 
+  it.each([
+    ['a Date after the year 9999', new Date(8.64e15)],
+    ['a number after the year 9999', 253_402_300_800_000],
+    ['a Date before the year 0', new Date(-8.64e15)],
+  ])('refuses %s in a date column', async (_name, moment) => {
+    const adapter = new D1Adapter(new SqliteD1(SCHEMA), {
+      tables: { Note: { table: 'notes', types: { moment: 'date' } } },
+    });
+    await adapter.connect();
+    const notes = adapter.createDataSource('Note');
+    await expect(notes.create({ id: 1, moment })).rejects.toBeInstanceOf(InvalidFieldValueError);
+    const edge = new Date('9999-12-31T23:59:59.999Z');
+    expect((await notes.create({ id: 2, moment: edge })).moment).toEqual(edge);
+  });
+
+  it.each([[null], [[]], [new Uint8Array(0)], ['text']])(
+    'answers data that is no record of fields as an entity without types does: %s',
+    async (data) => {
+      const refusal = async (types?: { readonly flag: 'boolean' }): Promise<unknown[]> => {
+        const adapter = new D1Adapter(new SqliteD1(SCHEMA), {
+          tables: { Note: { table: 'notes', ...(types === undefined ? {} : { types }) } },
+        });
+        await adapter.connect();
+        const notes = adapter.createDataSource('Note');
+        const caught = (run: () => Promise<unknown>): Promise<string> =>
+          run().then(
+            () => 'accepted',
+            (error: Error) => `${error.name}: ${error.message}`,
+          );
+        return [
+          await caught(() => notes.create(data as never)),
+          await caught(() => notes.update(1, data as never)),
+        ];
+      };
+      const typed = await refusal({ flag: 'boolean' });
+      expect(typed).toEqual(await refusal());
+      expect(typed[0]).toContain('must be an object of fields');
+    },
+  );
+
   it('leaves an undefined field out instead of refusing it', async () => {
     const notes = sourceOver(new SqliteD1(SCHEMA));
     await expect(notes.create({ id: 1, meta: undefined, flag: true })).resolves.toMatchObject({

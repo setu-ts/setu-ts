@@ -183,7 +183,7 @@ export class R2Storage implements IStorage {
   ): Promise<void> {
     const key = this.#key(path);
     if (options === null) throw new TypeError('putStream options cannot be null');
-    const sized = withLength(body, options?.contentLength);
+    const sized = await withLength(body, options?.contentLength);
     // The facade covers buffered puts. The Workers binding also accepts a
     // stream and is the only place that can see its internal length.
     const put = this.#bucket.put as IR2Bucket['put'] &
@@ -212,11 +212,19 @@ export class R2Storage implements IStorage {
   }
 }
 
-/** Gives a stream the length the caller names, through the platform's `FixedLengthStream`. */
-function withLength(
+/**
+ * Gives a stream the length the caller names, through the platform's `FixedLengthStream`.
+ *
+ * The stream is read here rather than piped: workerd refuses to pipe one
+ * `FixedLengthStream` into another, and a request body that declares its length
+ * is one already. The bytes that complete the length wait for the end of the
+ * stream, because R2 stores the object as soon as it has them all, and a stream
+ * that is longer must store nothing.
+ */
+async function withLength(
   body: ReadableStream<Uint8Array>,
   length: number | undefined,
-): ReadableStream<Uint8Array> {
+): Promise<ReadableStream<Uint8Array>> {
   if (length === undefined) return body;
   if (!Number.isSafeInteger(length) || length < 0) {
     throw new TypeError(
@@ -226,7 +234,43 @@ function withLength(
   const { FixedLengthStream } = globalThis as {
     readonly FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
   };
-  return FixedLengthStream === undefined ? body : body.pipeThrough(new FixedLengthStream(length));
+  if (FixedLengthStream === undefined) return body;
+  const reader = body.getReader();
+  let received = 0;
+  let last: Uint8Array | undefined;
+  // The next bytes to hand on, or `undefined` at the end of the stream.
+  const next = async (): Promise<Uint8Array | undefined> => {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        const held = last;
+        last = undefined;
+        return held;
+      }
+      if (value.byteLength === 0) continue;
+      received += value.byteLength;
+      if (received > length) {
+        const error = new TypeError(
+          "cloudflare-plugin: the stream holds more bytes than 'contentLength'",
+        );
+        await reader.cancel(error).catch(() => undefined);
+        throw error;
+      }
+      if (received < length) return value;
+      last = value;
+    }
+  };
+  // With a length of 0, R2 has every byte before the stream is read at all.
+  if (length === 0) await next();
+  const source = new ReadableStream<Uint8Array>({
+    async pull(controller): Promise<void> {
+      const bytes = await next();
+      if (bytes === undefined) controller.close();
+      else controller.enqueue(bytes);
+    },
+    cancel: (reason: unknown): Promise<void> => reader.cancel(reason),
+  });
+  return source.pipeThrough(new FixedLengthStream(length));
 }
 
 function r2PutOptions(options: PutObjectOptions | undefined): R2PutOptions {

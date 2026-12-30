@@ -101,11 +101,12 @@ export class KvSessionStore implements ISessionStore {
   readonly #clock: CacheClock;
   readonly #prefix: string;
   /**
-   * Per id, the write now waiting to retry. A newer `write` or a `destroy` of
-   * the id removes the entry, which is what cancels the wait. The value is an
-   * object of its own per write, so a cancelled wait never matches a later one.
+   * Per id, the newest write that has not finished. A newer `write` replaces
+   * the entry and a `destroy` removes it, which is what cancels the older
+   * write's retry. The value is an object of its own per write, so a cancelled
+   * write never matches a later one.
    */
-  readonly #waiting = new Map<string, object>();
+  readonly #unfinished = new Map<string, object>();
 
   /**
    * @param kv - The KV namespace binding
@@ -142,24 +143,26 @@ export class KvSessionStore implements ISessionStore {
   async write(id: string, data: SessionData, ttlMs: number): Promise<void> {
     const key = this.#key(id);
     assertKvKeyBytes(key);
-    // This data is newer than that of a write still waiting to retry.
-    this.#waiting.delete(id);
+    // This data is newer than that of a write still under way.
+    const token = {};
+    this.#unfinished.set(id, token);
     try {
       await this.#put(key, data, ttlMs);
-      return;
     } catch (error: unknown) {
       // Anything else than the one-write-per-second refusal passes unchanged.
       if (!isWriteRateLimited(error)) throw error;
-      await this.#retryOnce(id, key, data, ttlMs, error);
+      await this.#retryOnce(id, token, key, data, ttlMs, error);
+    } finally {
+      if (this.#unfinished.get(id) === token) this.#unfinished.delete(id);
     }
   }
 
   async destroy(id: string): Promise<boolean> {
     const key = this.#key(id);
     assertKvKeyBytes(key);
-    // A write of this id waiting to retry must never resurrect the row a
+    // A write of this id still under way must never resurrect the row a
     // destroy is removing.
-    this.#waiting.delete(id);
+    this.#unfinished.delete(id);
     // One read, one delete: going through `read` would issue a second delete
     // for a row that had already expired.
     const read = await this.#read(key);
@@ -170,35 +173,35 @@ export class KvSessionStore implements ISessionStore {
   /**
    * Waits out KV's one-write-per-second window and tries the write once more.
    *
-   * A newer `write` or a `destroy` of the same id removes this write's entry
-   * in `#waiting` while it waits; the check after the wait is
-   * what cancels it, so the older data never comes back. Each call owns its
+   * A newer `write` or a `destroy` of the same id takes this write's entry out
+   * of `#unfinished`, during its first attempt or during the wait; the check
+   * after each is what cancels it, so the older data never comes back. Each call owns its
    * own wait — no promise is shared between calls, because on Workers one
    * request must never await another request's work.
    *
    * Without a timer on the clock there is nothing to wait with, and the
    * refusal propagates unchanged.
    *
+   * @param token - This write's entry in `#unfinished`
    * @param refused - The refusal that triggered the retry, rethrown as is
    */
   async #retryOnce(
     id: string,
+    token: object,
     key: string,
     data: SessionData,
     ttlMs: number,
     refused: unknown,
   ): Promise<void> {
+    // Superseded: a newer write owns the row, or a destroy removed it. The
+    // older data must not come back either way.
+    if (this.#unfinished.get(id) !== token) return;
     const schedule = retryTimersOf(this.#clock);
     if (schedule === undefined) throw refused;
-    const waiter = {};
-    this.#waiting.set(id, waiter);
     await new Promise<void>((resolve) => {
       schedule(resolve, KV_WRITE_RETRY_MS);
     });
-    // Superseded while waiting: a newer write owns the row, or a destroy
-    // removed it. The older data must not come back either way.
-    if (this.#waiting.get(id) !== waiter) return;
-    this.#waiting.delete(id);
+    if (this.#unfinished.get(id) !== token) return;
     try {
       await this.#put(key, data, ttlMs);
     } catch (error: unknown) {

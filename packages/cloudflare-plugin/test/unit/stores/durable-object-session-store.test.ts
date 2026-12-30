@@ -83,8 +83,8 @@ describe('DurableObjectSessionStore', () => {
     expect(await store.read('abc')).toBeNull();
   });
 
-  it('refuses a ttl that is not a whole number of at least 1 ms', async () => {
-    const cases: readonly number[] = [0, -1, 1.5, Number.NaN];
+  it('refuses a ttl that is not a whole number from 0', async () => {
+    const cases: readonly number[] = [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY];
     for (const ttlMs of cases) {
       const { namespace, store } = build();
       const caught = await store.write('abc', {}, ttlMs).then(
@@ -95,6 +95,19 @@ describe('DurableObjectSessionStore', () => {
       // Refused before any object call.
       expect(namespace.requestedNames, String(ttlMs)).toEqual([]);
     }
+  });
+
+  it('takes a ttl of 0, for a session that ran out during its request', async () => {
+    const { namespace, store } = build();
+    await store.write('abc', { userId: 1 }, 0);
+    namespace.now = () => 1;
+    expect(await store.read('abc')).toBeNull();
+  });
+
+  it('passes data that is no JSON on as the error it is, before any call', async () => {
+    const { namespace, store } = build();
+    await expect(store.write('abc', { amount: 1n }, 60_000)).rejects.toThrow(TypeError);
+    expect(namespace.requestedNames).toEqual([]);
   });
 
   it('refuses invalid options before any call', () => {

@@ -143,12 +143,18 @@ export class DurableObjectSessionStore implements ISessionStore {
     return answer.value;
   }
 
-  /** Writes a session payload, replacing any existing one. */
+  /**
+   * Writes a session payload, replacing any existing one. A `ttlMs` of 0, for a
+   * session that ran out during its request, is kept for 1 ms.
+   */
   async write(id: string, data: SessionData, ttlMs: number): Promise<void> {
-    if (!Number.isInteger(ttlMs) || ttlMs < 1) {
-      throw new RangeError('write(): ttlMs must be a whole number of milliseconds of at least 1');
+    if (!Number.isInteger(ttlMs) || ttlMs < 0) {
+      throw new RangeError('write(): ttlMs must be a whole number of milliseconds from 0');
     }
-    await callDurableObjectStore(this.#parts, id, '/write', { value: data, ttlMs });
+    await callDurableObjectStore(this.#parts, id, '/write', {
+      value: data,
+      ttlMs: Math.max(ttlMs, 1),
+    });
   }
 
   /** Removes a session, saying whether a live one was there. */
