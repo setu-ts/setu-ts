@@ -49,7 +49,7 @@ export function registerCheckoutRoutes(router: IRouterApi): void {
 - Guard `context`: object or per-request function; a failing function closes the route. Disabled
   redirects to `fallback` or returns `statusCode` (404 by default).
 - LaunchDarkly: an edited flag falls back alone until refill; `isEnabledAsync` answers `false` for
-  unknown flags once connected; `stop()` flushes. No `userId` = shared `__anonymous__` key; pass a
+  unknown flags once connected; a stop flushes. No `userId` = shared `__anonymous__` key; pass a
   cookie id as `userId`.
 
 ## Other options

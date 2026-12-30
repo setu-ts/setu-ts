@@ -47,8 +47,8 @@ if (principal === null) {
 - API-key `validate`: null = bad; throw/>5s → 503; `toPrincipal`/stamp throw → guards 503.
 - `sign` default: 15m; login: `hasher.verify(user?.passwordHash, pw)`.
 - jwt.secret: one key or a list (first signs, all verify), each ≥32 bytes. jwt.secretName
-  (JWT_SECRET) resolves option → secrets → config → env; commas split it, code keys never.
-  RS256 skips lookup.
+  (JWT_SECRET) resolves option → secrets → config → env; commas split it, code keys never. RS256
+  skips lookup.
 - `requireAuth({ strategies })` picks by name. `signInPage` redirects navigations with `returnTo`;
   else 401.
 - Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
