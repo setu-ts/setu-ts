@@ -15,6 +15,7 @@ import type {
   GraphqlRuntime,
   GraphqlSchemaLike,
 } from '../interfaces/graphql-runtime.ts';
+import { describeError } from '@setu-ts/common';
 import type { DocumentCache } from './document-cache.ts';
 import { exceedsNesting, variablesExceedNesting } from '../security/nesting-limit.ts';
 
@@ -416,7 +417,7 @@ export function prepareDocument(
  * internal error rather than reaching the client verbatim.
  */
 export function toInternalError(thrown: unknown): GraphqlGraphQLErrorLike {
-  const original = thrown instanceof Error ? thrown : new Error(String(thrown));
+  const original = toError(thrown);
   const message = original.message.length > 0 ? original.message : 'Internal server error';
   return {
     message,
@@ -484,4 +485,14 @@ export async function executeGraphql(
   // The operation ran. Field errors — including one that nulls `data` — are not
   // request errors, so this is a 200 even under strict negotiation.
   return { status: 200, executed: true, result };
+}
+
+/** The thrown value as an `Error`. A value that cannot become text is described. */
+function toError(thrown: unknown): Error {
+  if (thrown instanceof Error) return thrown;
+  try {
+    return new Error(String(thrown));
+  } catch {
+    return new Error(describeError(thrown));
+  }
 }

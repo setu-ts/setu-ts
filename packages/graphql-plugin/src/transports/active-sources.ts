@@ -19,7 +19,8 @@ import type { IRuntimeServices } from '@setu-ts/common';
 export interface ActiveSource {
   /**
    * Ends what the client reads, when the protocol needs a frame: an SSE
-   * stream gets its `complete` frame; a WebSocket subscription needs none.
+   * stream gets its `complete` frame. A WebSocket subscription stops waiting
+   * for its client here.
    * Optional.
    */
   end?(): void;

@@ -141,6 +141,22 @@ describe('WorkersCron.dispatch', () => {
     expect(messages.sort()).toEqual(['first', 'second']);
   });
 
+  it('reports every failure when one cannot become text', async () => {
+    const logger = new RecordingLogger();
+    const cron = new WorkersCron({ logger });
+    cron.on('0 * * * *', () => Promise.reject(Object.create(null)));
+    cron.on('0 * * * *', () => Promise.reject(new Error('second')));
+
+    const failure = await cron.dispatch(firing('0 * * * *')).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).errors).toHaveLength(2);
+    expect(logger.records).toHaveLength(2);
+  });
+
   it('reports a non-Error rejection as a string, then rejects with an Error', async () => {
     const logger = new RecordingLogger();
     const cron = new WorkersCron({ logger });

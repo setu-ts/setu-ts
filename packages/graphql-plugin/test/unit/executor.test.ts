@@ -544,6 +544,12 @@ describe('toInternalError', () => {
     expect(isExposable(err)).toBe(false);
   });
 
+  it('wraps a thrown value that cannot become text', () => {
+    const err = toInternalError(Object.create(null));
+    expect(err.originalError).toBeInstanceOf(Error);
+    expect(isExposable(err)).toBe(false);
+  });
+
   it('falls back to a generic message for an empty-message Error', () => {
     const err = toInternalError(new Error(''));
     expect(err.message).toBe('Internal server error');
