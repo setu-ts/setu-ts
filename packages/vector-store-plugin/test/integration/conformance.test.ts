@@ -392,6 +392,26 @@ describe.each(ARMS.filter((arm) => arm.enabled).map((arm) => [arm.name, arm] as 
       expect(await adapter.isHealthy?.()).toBe(true);
     });
 
+    it('an identical vector is found at minScore 1, whatever its direction', async () => {
+      const scope = `same-${RUN}`;
+      const records: VectorRecord[] = Array.from({ length: 60 }, (_, i) => ({
+        id: `same-${i}`,
+        vector: [1, 2, 3, 4].map((n) => Math.sin(n * 7.1 + i * 1.7)),
+      }));
+      await store.upsert(COLLECTION, scope, records);
+      const lost: string[] = [];
+      for (const { id, vector } of records) {
+        const found = await store.query(COLLECTION, scope, { vector, topK: 5, minScore: 1 });
+        if (!found.some((match) => match.id === id)) lost.push(id);
+      }
+      expect(lost).toEqual([]);
+      await store.delete(
+        COLLECTION,
+        scope,
+        records.map(({ id }) => id),
+      );
+    });
+
     it('delete in one scope leaves the other scope’s same id', async () => {
       await store.delete(COLLECTION, B, ['a1']);
       const a = await read(store, { label: '', expected: [] });

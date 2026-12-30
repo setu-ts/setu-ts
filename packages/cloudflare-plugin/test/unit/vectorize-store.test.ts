@@ -213,6 +213,23 @@ describe('VectorizeVectorStore', () => {
     ).toEqual(['a', 'b']);
   });
 
+  it('keeps an identical vector at minScore 1 when its score is rounded down', async () => {
+    const index = fakeIndex();
+    const { store } = await opened({
+      ...index,
+      async query() {
+        return {
+          matches: [
+            { id: 'a', score: 0.99999994, metadata: { _id: 'a' } },
+            { id: 'b', score: 0.9999, metadata: { _id: 'b' } },
+          ],
+        };
+      },
+    } as typeof index);
+    const found = await store.query(spec, 't', { vector: [1, 0], topK: 5, minScore: 1 });
+    expect(found.map((m) => m.id)).toEqual(['a']);
+  });
+
   it('falls back to the stored id when metadata lacks one', async () => {
     const index = fakeIndex();
     index.vectors.set('raw', { id: 'raw', values: [1, 0], namespace: 't' });

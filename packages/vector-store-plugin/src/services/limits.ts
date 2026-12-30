@@ -31,6 +31,11 @@ export const MAX_CONTENT_BYTES = 8192;
 export const MAX_FLOAT32 = 3.4028234663852886e38;
 /** UTF-8 bytes in a string metadata or filter value (Vectorize indexes only the first 64). */
 export const MAX_STRING_VALUE_BYTES = 64;
+/**
+ * Allowance of a `minScore` comparison: a computed cosine similarity is rounded, so an identical
+ * vector can score a little under 1.
+ */
+export const SCORE_ROUNDING = 1e-6;
 /** Values in one `in` clause. */
 export const MAX_IN_VALUES = 100;
 /** Nesting depth of `and` clauses. */

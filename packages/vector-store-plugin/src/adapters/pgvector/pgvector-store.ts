@@ -26,6 +26,7 @@ import type {
 import {
   addVersionColumnStatement,
   createExtensionStatement,
+  createLockStatement,
   createStatements,
   deleteIdsStatement,
   deleteScopeStatement,
@@ -186,7 +187,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
     this.#sql = await this.#load();
     const version = await this.#versionOf();
     if (version === undefined && this.#ensure === 'create') {
-      await this.#run(() => this.#db.execute(createExtensionStatement(this.#tag())));
+      await this.#create([createExtensionStatement(this.#tag())]);
     }
     const installed = version ?? (await this.#versionOf());
     if (installed === undefined || !atLeast(installed, MIN_VERSION)) {
@@ -205,9 +206,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
     }
     const sql = this.#tag();
     if (this.#ensure === 'create') {
-      for (const statement of createStatements(sql, spec)) {
-        await this.#run(() => this.#db.execute(statement));
-      }
+      await this.#create(createStatements(sql, spec));
     }
     const [row] = await this.#rows<{
       dimensions: number;
@@ -245,7 +244,7 @@ export class PgVectorStore implements IVectorStoreAdapter {
     }
     if (!row.source_version && this.#ensure === 'create') {
       // A table created before versioned replaceSource gains the column once.
-      await this.#run(() => this.#db.execute(addVersionColumnStatement(sql, spec)));
+      await this.#create([addVersionColumnStatement(sql, spec)]);
     } else if (!row.source_version) {
       throw new VectorCollectionMismatchError(
         `pgvector: '${table}' is missing its source_version column; add it with ALTER TABLE ${table} ADD COLUMN source_version bigint.`,
@@ -401,6 +400,16 @@ export class PgVectorStore implements IVectorStoreAdapter {
   /** @inheritdoc */
   async close(): Promise<void> {
     await this.#onClose?.();
+  }
+
+  /** Runs creation statements in one transaction, one instance at a time. */
+  async #create(statements: readonly Statement[]): Promise<void> {
+    await this.#run(() =>
+      this.#db.transaction(async (tx) => {
+        for (const statement of [createLockStatement(this.#tag()), ...statements])
+          await this.#step(() => tx.execute(statement));
+      }),
+    );
   }
 
   async #versionOf(): Promise<string | undefined> {

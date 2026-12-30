@@ -101,6 +101,19 @@ export function createExtensionStatement(sql: SqlTag): Statement {
 }
 
 /**
+ * Holds one lock for the rest of the transaction, so instances that start
+ * together create the extension, tables and indexes one after another:
+ * PostgreSQL's `IF NOT EXISTS` does not cover two sessions creating the same
+ * object at the same moment.
+ *
+ * @param sql - The `sql` tag
+ * @returns The statement
+ */
+export function createLockStatement(sql: SqlTag): Statement {
+  return sql`SELECT pg_advisory_xact_lock(hashtextextended('setu-ts.vector-store.create', 0))`;
+}
+
+/**
  * Describes an existing collection: the embedding column's declared length,
  * whether both indexes have their expected table and key shape and whether
  * the `source_version` column exists. The vector index must be cosine HNSW;

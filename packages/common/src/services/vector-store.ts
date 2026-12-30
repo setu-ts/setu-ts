@@ -130,7 +130,7 @@ export interface VectorQuery {
   readonly topK: number;
   /** Restricts candidates to records whose metadata matches. */
   readonly filter?: VectorFilter;
-  /** Drops matches whose cosine similarity is below this value, in `[-1, 1]`. */
+  /** Drops matches whose cosine similarity is below this value, in `[-1, 1]`; rounding is allowed for. */
   readonly minScore?: number;
 }
 

@@ -30,6 +30,11 @@ import type {
   VectorRecord,
 } from '@setu-ts/common';
 
+/**
+ * Allowance of a `minScore` comparison: scores are computed in 32-bit numbers, so an identical
+ * vector can score a little under 1.
+ */
+const SCORE_ROUNDING = 1e-6;
 /** Vectorize indexes at most this many dimensions. */
 const MAX_DIMENSIONS = 1536;
 /** Vectorize refuses a filter whose compact JSON is 2048 bytes or more. */
@@ -234,7 +239,7 @@ export class VectorizeVectorStore implements IVectorStoreAdapter {
     });
     const results: VectorMatch[] = [];
     for (const match of matches) {
-      if (query.minScore !== undefined && match.score < query.minScore) continue;
+      if (query.minScore !== undefined && match.score < query.minScore - SCORE_ROUNDING) continue;
       const {
         [ID_KEY]: id,
         [SOURCE_KEY]: source,

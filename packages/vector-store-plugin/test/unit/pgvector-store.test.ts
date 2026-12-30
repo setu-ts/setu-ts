@@ -28,6 +28,8 @@ import type { SqlTag } from '../../src/adapters/pgvector/pgvector-sql.ts';
 import { filterCondition } from '../../src/adapters/pgvector/pgvector-sql.ts';
 
 const dialect = new PgDialect();
+const CREATE_LOCK =
+  "SELECT pg_advisory_xact_lock(hashtextextended('setu-ts.vector-store.create', 0))";
 
 it('runs on the Drizzle version the run asks for', async () => {
   const { npmVersion } = await import('drizzle-orm/version');
@@ -358,7 +360,7 @@ describe('PgVectorStore', () => {
 
   it('creates the extension when missing in create mode, then requires 0.8.0', async () => {
     let installed = false;
-    const { statements } = await opened(({ text }) => {
+    const { statements, transactions } = await opened(({ text }) => {
       if (text.includes('CREATE EXTENSION')) {
         installed = true;
         return { rows: [] };
@@ -370,9 +372,12 @@ describe('PgVectorStore', () => {
     });
     expect(statements.map((s) => s.text)).toEqual([
       "SELECT extversion FROM pg_extension WHERE extname = 'vector'",
+      CREATE_LOCK,
       'CREATE EXTENSION IF NOT EXISTS vector',
       "SELECT extversion FROM pg_extension WHERE extname = 'vector'",
     ]);
+    expect(statements.map((s) => s.inTransaction)).toEqual([false, true, true, false]);
+    expect(transactions()).toBe(1);
   });
 
   it.each([
@@ -391,18 +396,20 @@ describe('PgVectorStore', () => {
   });
 
   it('creates the table and indexes, then verifies dimensions and indexes', async () => {
-    const { store, statements } = await opened();
+    const { store, statements, transactions } = await opened();
     statements.length = 0;
     await store.ensureCollection(spec);
-    expect(statements.slice(0, 3).map((s) => s.text)).toEqual([
+    expect(statements.slice(0, 4).map((s) => s.text)).toEqual([
+      CREATE_LOCK,
       'CREATE TABLE IF NOT EXISTS "vs_documents" (scope text NOT NULL, id text NOT NULL, source_id text, content text, metadata jsonb NOT NULL DEFAULT \'{}\'::jsonb, embedding vector(3) NOT NULL, source_version bigint, PRIMARY KEY (scope, id))',
       'CREATE INDEX IF NOT EXISTS "vs_documents_src" ON "vs_documents" (scope, source_id)',
       'CREATE INDEX IF NOT EXISTS "vs_documents_hnsw" ON "vs_documents" USING hnsw (embedding vector_cosine_ops)',
     ]);
-    expect(statements).toHaveLength(4);
-    expect(statements[3]!.text).toContain('FROM pg_index');
-    expect(statements[3]!.text).toContain('AS source_version');
-    expect(statements[3]!.params).toEqual([
+    expect(statements.map((s) => s.inTransaction)).toEqual([true, true, true, true, false]);
+    expect(transactions()).toBe(1);
+    expect(statements[4]!.text).toContain('FROM pg_index');
+    expect(statements[4]!.text).toContain('AS source_version');
+    expect(statements[4]!.params).toEqual([
       'vs_documents_hnsw',
       'vs_documents_src',
       'vs_documents_src',
@@ -464,7 +471,8 @@ describe('PgVectorStore', () => {
     const created = await opened(withoutColumn);
     created.statements.length = 0;
     await created.store.ensureCollection(spec);
-    expect(created.statements.at(-1)!.text).toBe(alter);
+    expect(created.statements.slice(-2).map((s) => s.text)).toEqual([CREATE_LOCK, alter]);
+    expect(created.statements.at(-1)!.inTransaction).toBe(true);
     // With the column present, the ALTER (an ACCESS EXCLUSIVE lock) is not run.
     const present = await opened();
     await present.store.ensureCollection(spec);
