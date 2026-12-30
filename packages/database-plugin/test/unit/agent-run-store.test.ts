@@ -661,6 +661,26 @@ describe('database agent run store list and pendingApprovals', () => {
       await db.close();
     }
   });
+  it('lists the exact tenant also when the database compares text without case', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedList(store, [
+        { id: 'own', createdAt: 1 },
+        { id: 'other', tenantId: 'TENANT', createdAt: 2 },
+      ]);
+      const getRepository = db.getRepository.bind(db);
+      vi.spyOn(db, 'getRepository').mockImplementation(((name: string) => {
+        const repo = getRepository(name);
+        return { findAll: () => repo.findAll() };
+      }) as never);
+      const page = await store.list({ tenantId: 'tenant', limit: 2 });
+      expect(page.runs.map((run) => run.id)).toEqual(['own']);
+      expect(page.next).toBeDefined();
+    } finally {
+      await db.close();
+    }
+  });
   it('filters by status, principal and visibleTo, alone and together', async () => {
     const db = await memoryService();
     const store = new DatabaseAgentRunStore(db);

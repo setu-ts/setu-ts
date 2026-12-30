@@ -390,7 +390,8 @@ export class DatabaseAgentRunStore implements IAgentRunStore {
     const runs: AgentRunRow[] = [];
     for (const row of raw) {
       const decoded = decode<AgentRunRow>(row);
-      if (valid(decoded)) runs.push(decoded);
+      // The tenant again: a database may compare text without case.
+      if (valid(decoded) && decoded.tenantId === query.tenantId) runs.push(decoded);
     }
     const last =
       raw.length > 0 && raw.length === query.limit ? decode<AgentRunRow>(raw.at(-1)!) : undefined;

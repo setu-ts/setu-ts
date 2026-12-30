@@ -392,6 +392,34 @@ describe('transactional tool runner', () => {
       await h.close();
     }
   });
+  it('reports a result JSON cannot hold as an error of the tool, on both paths', async () => {
+    const h = await harness();
+    try {
+      for (const transactionalTools of [[], ['act']]) {
+        const result = await runTool(
+          h.deps,
+          definition({
+            tools: { act: { inputSchema: jsonSchema({}), execute: () => 1n } },
+            transactionalTools,
+          }),
+          {
+            runId: 'run',
+            tenantId: '',
+            principalId: null,
+            services: h.deps.services,
+            signal: new AbortController().signal,
+          },
+          await toolKey(h.runtime, 'run', 0, 'c'),
+          { toolCallId: 'c', toolName: 'act', input: {}, value: {} },
+          [],
+        );
+        expect(result).toMatchObject({ output: 'Agent tool failed.', error: true });
+        expect(result.cause).toBeInstanceOf(TypeError);
+      }
+    } finally {
+      await h.close();
+    }
+  });
   it('throws on call.unitOfWork for a plain tool, and only there', async () => {
     const h = await harness();
     try {

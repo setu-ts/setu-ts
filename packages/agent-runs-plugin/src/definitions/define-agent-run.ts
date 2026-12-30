@@ -27,7 +27,9 @@ export interface AgentRunToolCall {
   /**
    * Transaction scope supplied by the idempotency service, for a tool named
    * in the definition's `transactionalTools`. Reading it for any other tool
-   * throws, because that tool runs without a transaction.
+   * throws, because that tool runs without a transaction. It also throws
+   * while a named tool's own `needsApproval` function is asked: when `toolsContext`
+   * reads it then, that function gets no context.
    */
   readonly unitOfWork: unknown;
 }

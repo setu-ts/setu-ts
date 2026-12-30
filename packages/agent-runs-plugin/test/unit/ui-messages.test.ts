@@ -447,7 +447,7 @@ describe('uiMessages', () => {
 
   it('keeps the results and approvals of a call id that two steps use apart', () => {
     const messages = uiMessages(
-      makeRun([userText]),
+      makeRun([userText], 'waiting'),
       [
         modelEntry(0, [toolCall('c1', 'act', { n: 1 })]),
         toolEntry(1, 'c1', 'act', { type: 'json', value: 'first' }),
@@ -596,7 +596,7 @@ describe('uiMessages', () => {
         toolCallId: 'c1',
         state: 'output-error',
         input: {},
-        errorText: '{"code":1}',
+        errorText: 'Agent tool failed.',
       },
       {
         type: 'tool-act',
@@ -675,6 +675,60 @@ describe('uiMessages', () => {
       { type: 'step-start' },
       { type: 'tool-act', toolCallId: 'c1', state: 'input-available', input: { x: 1 } },
     ]);
+  });
+
+  it('leaves no call open once the run has ended', () => {
+    const call = { type: 'tool-act', toolCallId: 'c1', input: { x: 1 } };
+    const unfinished = {
+      ...call,
+      state: 'output-error',
+      errorText: 'The run ended before this tool finished.',
+    };
+    for (const [approvals, part] of [
+      [[], unfinished],
+      [[approval()], unfinished],
+      [
+        [approval({ status: 'approved', decidedAt: 10 })],
+        { ...unfinished, approval: { id: 'a1', approved: true } },
+      ],
+      [
+        [approval({ status: 'denied', decidedAt: 10 })],
+        { ...call, state: 'output-denied', approval: { id: 'a1', approved: false } },
+      ],
+    ] as const)
+      expect(
+        uiMessages(
+          makeRun([userText], 'cancelled'),
+          [modelEntry(0, [toolCall('c1', 'act', { x: 1 })])],
+          approvals,
+        )[1],
+      ).toMatchObject({ parts: [{ type: 'step-start' }, part] });
+  });
+
+  it('gives a refused input the fixed text of the stream, not the stored one', () => {
+    const messages = uiMessages(
+      makeRun([userText]),
+      [
+        modelEntry(0, [
+          toolCall('c1', 'act', { x: 'secret' }),
+          {
+            role: 'tool',
+            content: [
+              {
+                type: 'tool-result',
+                toolCallId: 'c1',
+                toolName: 'act',
+                output: { type: 'error-text', value: 'Type validation failed: secret' },
+              },
+            ],
+          },
+        ]),
+      ],
+      [],
+    );
+    expect(messages[1]).toMatchObject({
+      parts: [{}, { state: 'output-error', errorText: 'Agent model call failed.' }],
+    });
   });
 });
 
@@ -790,7 +844,14 @@ describe('uiMessages against readUIMessageStream', () => {
   ];
   for (const testCase of cases) {
     it(`matches the streamed parts for ${testCase.name}`, async () => {
-      const messages = uiMessages(makeRun([userText]), testCase.entries, testCase.approvals);
+      const messages = uiMessages(
+        makeRun(
+          [userText],
+          testCase.approvals.some((row) => row.status === 'pending') ? 'waiting' : 'completed',
+        ),
+        testCase.entries,
+        testCase.approvals,
+      );
       const parts = (messages.at(-1) as { parts: unknown }).parts;
       expect(stripUndefined(parts)).toEqual(stripUndefined(await streamedParts(testCase.chunks)));
     });

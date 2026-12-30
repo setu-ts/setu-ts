@@ -65,6 +65,8 @@ export interface ServiceDeps {
   readonly logger?: ILogger;
   readonly hooks?: LoopHooks;
 }
+const DAY_MS = 86_400_000;
+
 /** Durable run coordinator; only public through IAgentRunService. @internal */
 export class AgentRunService implements IAgentRunService {
   readonly deps: ServiceDeps;
@@ -232,6 +234,8 @@ export class AgentRunService implements IAgentRunService {
             }),
         needsApprovalAnswers: this.#approvalAnswers,
         maxCrashes: this.deps.options.maxCrashes,
+        // 30 days is the longest time `within` accepts.
+        toolResultTtlMs: Math.min(this.deps.options.retentionMs + DAY_MS, 30 * DAY_MS),
       })
         .finally(() => {
           if (this.active.get(run.id) === log) this.active.delete(run.id);
@@ -392,13 +396,13 @@ export class AgentRunService implements IAgentRunService {
   async list(ctx: IRequestContext, options?: AgentRunListOptions): Promise<AgentRunList> {
     const caller = principalIdOf(ctx);
     const parsed = parseListOptions(options);
+    const tenantId = ctx.request.tenant?.id ?? '';
     const visibleTo = {
       principalId: caller,
       definitions: [...this.deps.definitions.values()]
         .filter((definition) => definition.canAccess !== undefined)
         .map((definition) => definition.name),
     };
-    const tenantId = ctx.request.tenant?.id ?? '';
     const { items, cursor } = await collectPages(
       parsed.limit,
       parsed.after,
@@ -413,7 +417,8 @@ export class AgentRunService implements IAgentRunService {
         });
         return { rows: page.runs, ...(page.next === undefined ? {} : { next: page.next }) };
       },
-      async (row) => await this.#mayAccess(ctx, row),
+      // The tenant again: a database may compare text without case.
+      async (row) => row.tenantId === tenantId && (await this.#mayAccess(ctx, row)),
       (row) => ({ createdAt: row.createdAt, id: row.id }),
     );
     return {
@@ -459,7 +464,7 @@ export class AgentRunService implements IAgentRunService {
         });
         return { rows: page.approvals, ...(page.next === undefined ? {} : { next: page.next }) };
       },
-      async ({ run }) => await visible(run),
+      async ({ run }) => run.tenantId === tenantId && (await visible(run)),
       ({ approval }) => ({ deadline: approval.deadline, id: approval.id }),
     );
     return {

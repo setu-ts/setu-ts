@@ -157,6 +157,16 @@ describe('AgentRunService.list', () => {
       await h.close();
     }
   });
+  it('leaves out a row of another tenant that the store returned', async () => {
+    const h = await harness();
+    try {
+      const other = row({ id: 'other', tenantId: 'TENANT', principalId: 'user' });
+      vi.spyOn(h.store, 'list').mockResolvedValue({ runs: [other, row({ id: 'own' })] });
+      expect((await h.service.list(h.ctx())).runs.map((run) => run.id)).toEqual(['own']);
+    } finally {
+      await h.close();
+    }
+  });
   it('fails the call when canAccess throws', async () => {
     const h = await harness(
       definition({

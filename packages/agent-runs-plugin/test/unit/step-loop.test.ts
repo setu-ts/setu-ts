@@ -159,6 +159,42 @@ describe('step loop', () => {
       }
     }
   });
+  it('keeps a transactional result longer than the run, at most 30 days', async () => {
+    const day = 86_400_000;
+    for (const [retentionMs, ttlMs] of [
+      [3 * day, 4 * day],
+      [40 * day, 30 * day],
+    ] as const) {
+      const d = definition({
+        maxSteps: 1,
+        tools: { act: { inputSchema: jsonSchema({}), execute: () => 'ok' } },
+        transactionalTools: ['act'],
+      });
+      const call = {
+        messages: [
+          {
+            role: 'assistant' as const,
+            content: [{ type: 'tool-call' as const, toolCallId: 'c', toolName: 'act', input: {} }],
+          },
+        ],
+        finishReason: 'tool-calls',
+        usage: {},
+      };
+      const h = await harness(d, fakeAi([call]));
+      h.deps.options = { ...h.deps.options, retentionMs };
+      const within = vi.spyOn(h.deps.idempotency, 'within');
+      try {
+        await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
+        await h.settle();
+        expect(within).toHaveBeenCalledWith(
+          expect.objectContaining({ ttlMs }),
+          expect.any(Function),
+        );
+      } finally {
+        await h.close();
+      }
+    }
+  });
   it('resets an interrupted model step and keeps an already committed model intact', async () => {
     const h = await harness();
     try {

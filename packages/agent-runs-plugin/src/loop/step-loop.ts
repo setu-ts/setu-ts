@@ -13,7 +13,7 @@ import type { AiRuntime } from '../runtime/ai-runtime.ts';
 import type { Lease } from '../lease/lease.ts';
 import { RunHandOver } from '../lease/lease.ts';
 import type { ChunkLog } from '../log/chunk-log.ts';
-import { prepareApprovals } from '../approvals/approvals.ts';
+import { asApproved, prepareApprovals } from '../approvals/approvals.ts';
 import { calls, childId, json, messages, schemaOnly } from './messages.ts';
 import { runTool, toolKey, ToolConflict } from './tool-runner.ts';
 import { checkInputs } from './tool-input.ts';
@@ -44,6 +44,8 @@ export async function stepLoop(
     hooks?: LoopHooks;
     needsApprovalAnswers: CallbackAnswers;
     maxCrashes: number;
+    /** How long a committed tool result is kept: longer than a failed run can be retried. */
+    toolResultTtlMs: number;
     /** Invoked, not awaited, once per newly stored pending approval. */
     onApprovalPending?: (approval: AgentRunPendingApproval, run: AgentRunContext) => unknown;
   },
@@ -131,8 +133,9 @@ export async function stepLoop(
             messages(lease.row, entries),
             deps.onApprovalPending,
           );
-          for (const call of checked) {
-            const approval = approvals.find((row) => row.toolCallId === call.toolCallId);
+          for (const checkedCall of checked) {
+            const approval = approvals.find((row) => row.toolCallId === checkedCall.toolCallId);
+            const call = approval === undefined ? checkedCall : asApproved(checkedCall, approval);
             if (approval?.status === 'pending') continue;
             await lease.renew();
             if (approval && approval.decidedAt !== null)
@@ -174,6 +177,7 @@ export async function stepLoop(
                 runTool(
                   {
                     ...(deps.idempotency === undefined ? {} : { idempotency: deps.idempotency }),
+                    ttlMs: deps.toolResultTtlMs,
                   },
                   definition,
                   { ...context, signal },

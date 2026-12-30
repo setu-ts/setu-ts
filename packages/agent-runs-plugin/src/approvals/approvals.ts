@@ -27,6 +27,7 @@ import type { ModelMessage } from 'ai';
 import { json } from '../loop/messages.ts';
 import { timed } from '../loop/timed.ts';
 import type { CheckedCall } from '../loop/tool-input.ts';
+import { UnitOfWorkUnavailableError } from '../loop/unit-of-work-unavailable.ts';
 import { buildToolContext, toolKey } from '../loop/tool-runner.ts';
 
 /** What a person who may see or decide an approval gets of its row. @internal */
@@ -40,6 +41,37 @@ export function approvalView(row: AgentRunApprovalRow): AgentRunApprovalView {
     status: row.status,
     deadline: row.deadline,
   };
+}
+/** The input an approval shows: the value the tool's schema produced, as JSON. */
+function inputOf(call: CheckedCall & { readonly ok: true }): AgentRunJson {
+  try {
+    return json(call.value);
+  } catch {
+    return call.input;
+  }
+}
+/** Whether two JSON values are equal; a store may return object keys in another order. */
+function sameJson(a: AgentRunJson, b: AgentRunJson): boolean {
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const left = a as Readonly<Record<string, AgentRunJson>>;
+  const right = b as Readonly<Record<string, AgentRunJson>>;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && sameJson(left[key]!, right[key]!))
+  );
+}
+/** The tool's schema gave another value than the one a person approved. @internal */
+export class ApprovedInputChangedError extends Error {
+  override readonly name = 'ApprovedInputChangedError';
+}
+/** Refuse a call whose value is no longer the one that was approved. @internal */
+export function asApproved(call: CheckedCall, approval: AgentRunApprovalRow): CheckedCall {
+  if (!call.ok || approval.decidedAt === null || sameJson(inputOf(call), approval.input))
+    return call;
+  const { toolCallId, toolName, input } = call;
+  return { toolCallId, toolName, input, ok: false, cause: new ApprovedInputChangedError() };
 }
 /** Persist policy outcomes before executing any call from this entry. @internal */
 export async function prepareApprovals(
@@ -81,6 +113,7 @@ export async function prepareApprovals(
         needsApproval = answers.yesNo(
           await timed(lease, undefined, async (signal) => {
             const run: AgentRunContext = { ...context, signal };
+            let readUnitOfWork = false;
             const approvalCall: AgentRunToolCall = {
               toolCallId: call.toolCallId,
               toolName: call.toolName,
@@ -91,13 +124,22 @@ export async function prepareApprovals(
                 call.toolCallId,
               ),
               get unitOfWork(): unknown {
+                if (!definition.transactionalTools?.includes(call.toolName))
+                  throw new UnitOfWorkUnavailableError(call.toolName, definition.name);
+                readUnitOfWork = true;
                 throw new Error(
                   "agent-runs-plugin: 'call.unitOfWork' is not available while an approval is decided.",
                 );
               },
             };
-            // A function `own` comes only from a tool, so `tool` is present here.
-            const built = await buildToolContext(definition, tool!, run, approvalCall);
+            let built: unknown;
+            try {
+              // A function `own` comes only from a tool, so `tool` is present here.
+              built = await buildToolContext(definition, tool!, run, approvalCall);
+            } catch (error) {
+              // No transaction is open yet, so a context that needs one is not available.
+              if (!readUnitOfWork) throw error;
+            }
             return await own(call.value, {
               toolCallId: call.toolCallId,
               messages: history,
@@ -108,12 +150,6 @@ export async function prepareApprovals(
         );
       }
     }
-    let storedInput: AgentRunJson;
-    try {
-      storedInput = json(call.value);
-    } catch {
-      storedInput = call.input;
-    }
     const row: AgentRunApprovalRow = {
       id: `${entry.id}.${encodeURIComponent(call.toolCallId)}`,
       runId: lease.row.id,
@@ -121,7 +157,7 @@ export async function prepareApprovals(
       seq: entry.seq,
       toolCallId: call.toolCallId,
       toolName: call.toolName,
-      input: storedInput,
+      input: inputOf(call),
       status: needsApproval ? 'pending' : 'approved',
       deadline: lease.runtime.now() + (definition.approval?.timeoutMs ?? 86_400_000),
       decidedBy: null,

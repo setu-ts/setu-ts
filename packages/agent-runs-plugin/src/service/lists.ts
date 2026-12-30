@@ -7,8 +7,8 @@ export const LIST_DEFAULT_LIMIT = 25;
 export const LIST_MAX_LIMIT = 100;
 /** Most store pages one list call reads. @internal */
 export const LIST_MAX_PAGES = 4;
-/** Longest id accepted in a list cursor. @internal */
-export const LIST_MAX_CURSOR_ID_LENGTH = 1024;
+/** Longest id accepted in a list cursor: an approval's id holds the model's tool call id. @internal */
+export const LIST_MAX_CURSOR_ID_LENGTH = 8192;
 
 const STATUSES: readonly AgentRunStatus[] = [
   'running',
@@ -56,7 +56,7 @@ function parseLimit(value: unknown): number {
 
 /**
  * Split a `<number>.<id>` cursor at its first dot: digits only before it,
- * a safe integer, and an id of 1 to 1024 characters. The text holds no
+ * a safe integer, and an id of 1 to 8192 characters. The text holds no
  * permission; it only names a position.
  * @internal
  */

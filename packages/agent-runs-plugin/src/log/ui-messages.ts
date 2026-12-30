@@ -4,6 +4,7 @@ import type {
   AgentRunJson,
   AgentRunRow,
 } from '@setu-ts/common';
+import { live } from '../approvals/approvals.ts';
 
 /** A JSON object being built as one UI message or one of its parts. */
 type JsonRecord = Record<string, AgentRunJson>;
@@ -108,15 +109,16 @@ type ToolResult =
   | { readonly kind: 'denied' };
 
 /** The UI tool result a stored `tool-result` part settles. */
-function resultOf(record: JsonRecord): ToolResult {
+function resultOf(record: JsonRecord, kind: AgentRunEntryRow['kind']): ToolResult {
   const output = record['output'] as JsonRecord;
   const value = output['value'] ?? null;
   switch (output['type']) {
     case 'error-text':
     case 'error-json':
+      // The texts of the stream: an error the model step reports can quote internals.
       return {
         kind: 'error',
-        errorText: typeof value === 'string' ? value : JSON.stringify(value),
+        errorText: kind === 'model' ? 'Agent model call failed.' : 'Agent tool failed.',
       };
     case 'execution-denied':
       return { kind: 'denied' };
@@ -130,6 +132,8 @@ interface Step {
   readonly entry: AgentRunEntryRow;
   readonly approvals: readonly AgentRunApprovalRow[];
   readonly results: Map<string, { readonly result: ToolResult; readonly metadata: JsonRecord }>;
+  /** Whether the run can still settle a call. */
+  readonly live: boolean;
 }
 
 /** Add the tool results in an entry's messages to the step that made the calls. */
@@ -137,7 +141,7 @@ function collectResults(step: Step, entry: AgentRunEntryRow): void {
   for (const part of entry.messages.flatMap(contentOf))
     if (part['type'] === 'tool-result')
       step.results.set(part['toolCallId'] as string, {
-        result: resultOf(part),
+        result: resultOf(part, entry.kind),
         metadata: metadata(part, 'resultProviderMetadata'),
       });
 }
@@ -161,7 +165,9 @@ function toolPart(record: JsonRecord, step: Step): JsonRecord {
   const toolCallId = record['toolCallId'] as string;
   const settled = step.results.get(toolCallId);
   const row = step.approvals.find((approval) => approval.toolCallId === toolCallId);
-  const approval = row === undefined ? undefined : approvalObject(row);
+  const waits = row?.status === 'pending' && step.live;
+  const approval =
+    row === undefined || (row.status === 'pending' && !waits) ? undefined : approvalObject(row);
   const base: JsonRecord = {
     type: `tool-${record['toolName'] as string}`,
     toolCallId,
@@ -172,16 +178,20 @@ function toolPart(record: JsonRecord, step: Step): JsonRecord {
     ...metadata(record, 'callProviderMetadata'),
     ...(approval === undefined ? {} : { approval }),
   };
-  if (settled === undefined)
+  if (settled === undefined && step.live)
     return {
       ...base,
       state:
         approval === undefined
           ? 'input-available'
-          : row?.status === 'pending'
+          : waits
             ? 'approval-requested'
             : 'approval-responded',
     };
+  if (settled === undefined)
+    return approval?.['approved'] === false
+      ? { ...base, state: 'output-denied' }
+      : { ...base, state: 'output-error', errorText: 'The run ended before this tool finished.' };
   if (settled.result.kind === 'denied') return { ...base, state: 'output-denied' };
   return {
     ...base,
@@ -236,6 +246,7 @@ export function uiMessages(
         entry,
         approvals: approvals.filter((row) => row.seq === entry.seq),
         results: new Map(),
+        live: live(run),
       });
     const step = steps.at(-1);
     if (step !== undefined) collectResults(step, entry);

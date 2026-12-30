@@ -409,6 +409,96 @@ describe('tool needsApproval', () => {
         await h.close();
       }
     });
+  it('asks a transactional tool without a context when that context needs the transaction', async () => {
+    const seen: unknown[] = [];
+    const execute = vi.fn(async () => 'done');
+    const { h, runId } = await startRun(
+      definition({
+        maxSteps: 1,
+        tools: {
+          act: {
+            inputSchema: jsonSchema({}),
+            execute,
+            needsApproval: ((_input: unknown, options: { context: unknown }) => {
+              seen.push(options.context);
+              return true;
+            }) as never,
+          },
+        },
+        transactionalTools: ['act'],
+        toolsContext: (_run, call) => ({ act: { db: call.unitOfWork } }),
+      }),
+    );
+    try {
+      expect((await h.store.get(runId))?.status).toBe('waiting');
+      expect(seen).toEqual([undefined]);
+      expect(execute).not.toHaveBeenCalled();
+      await decide(h, runId, true);
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(execute).toHaveBeenCalledWith(
+        {},
+        expect.objectContaining({ context: { db: expect.anything() } }),
+      );
+    } finally {
+      await h.close();
+    }
+  });
+  it('fails the run when toolsContext throws for another reason', async () => {
+    const execute = vi.fn(async () => 'done');
+    const needsApproval = vi.fn(() => true);
+    const { h, runId } = await startRun(
+      definition({
+        maxSteps: 1,
+        tools: { act: { inputSchema: jsonSchema({}), execute, needsApproval } },
+        toolsContext: () => {
+          throw new Error('no context');
+        },
+      }),
+    );
+    try {
+      expect((await h.store.get(runId))?.status).toBe('failed');
+      expect(needsApproval).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      await h.close();
+    }
+  });
+  for (const [label, second, runs] of [
+    ['the same value', { b: 2, a: [1, null] }, true],
+    ['another value', { a: [1, null], b: 3 }, false],
+    ['another list', { a: [1], b: 2 }, false],
+    ['another key', { a: [1, null], c: 2 }, false],
+    ['a list for an object', [1, 2], false],
+  ] as const)
+    it(`${runs ? 'runs' : 'does not run'} an approved call whose schema then gives ${label}`, async () => {
+      const values: unknown[] = [{ a: [1, null], b: 2 }];
+      const execute = vi.fn(async () => 'done');
+      const { h, runId } = await startRun(
+        definition({
+          maxSteps: 1,
+          tools: {
+            act: {
+              inputSchema: jsonSchema(
+                {},
+                { validate: () => ({ success: true, value: values[0] }) },
+              ),
+              needsApproval: true,
+              execute,
+            },
+          },
+        }),
+      );
+      try {
+        values[0] = second;
+        await decide(h, runId, true);
+        expect((await h.store.get(runId))?.status).toBe('completed');
+        expect(execute).toHaveBeenCalledTimes(runs ? 1 : 0);
+        const output = (await h.store.entries((await h.store.get(runId))!)).at(-1)?.messages;
+        expect(JSON.stringify(output)).toContain(runs ? 'done' : 'Agent tool failed.');
+      } finally {
+        await h.close();
+      }
+    });
   it('passes input, call id, messages and schema-checked context to the function', async () => {
     const execute = vi.fn(async () => 'done');
     let captured:

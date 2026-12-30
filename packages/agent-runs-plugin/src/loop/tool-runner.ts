@@ -106,7 +106,7 @@ async function executeTool(
   call: { toolCallId: string; toolName: string; value: unknown },
   history: ModelMessage[],
   toolCall: AgentRunToolCall,
-): Promise<unknown> {
+): Promise<AgentRunJson> {
   const tools = definition.tools;
   const tool: ToolSet[string] | undefined =
     tools && Object.hasOwn(tools, call.toolName) ? tools[call.toolName] : undefined;
@@ -127,7 +127,8 @@ async function executeTool(
     for await (const value of produced as AsyncIterable<unknown>) output = value;
   }
   run.signal.throwIfAborted();
-  return output;
+  // Here, so that a result JSON cannot hold is an error of the tool.
+  return json(output);
 }
 
 /**
@@ -135,7 +136,7 @@ async function executeTool(
  * exceptions become model-visible error results. @internal
  */
 export async function runTool(
-  deps: { readonly idempotency?: IIdempotencyService },
+  deps: { readonly idempotency?: IIdempotencyService; readonly ttlMs?: number },
   definition: AgentRunDefinition,
   run: AgentRunContext,
   key: string,
@@ -145,7 +146,7 @@ export async function runTool(
   const transactional = definition.transactionalTools?.includes(call.toolName) ?? false;
   try {
     if (!transactional) {
-      let output: unknown;
+      let output: AgentRunJson;
       try {
         output = await executeTool(
           definition,
@@ -157,7 +158,7 @@ export async function runTool(
       } catch (cause) {
         throw new ToolFailure(cause);
       }
-      return { output: json(output), error: false };
+      return { output, error: false };
     }
     const idempotency = deps.idempotency;
     if (idempotency === undefined)
@@ -170,6 +171,7 @@ export async function runTool(
         scope: JSON.stringify([run.tenantId, run.principalId ?? '']),
         key,
         fingerprint: { tool: call.toolName, input: call.input },
+        ...(deps.ttlMs === undefined ? {} : { ttlMs: deps.ttlMs }),
       },
       async (unitOfWork: unknown) => {
         try {

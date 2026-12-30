@@ -93,7 +93,7 @@ describe('list option parsing', () => {
     ['cursor with a non-digit number', { cursor: '1a.run' }],
     ['cursor with a negative number', { cursor: '-1.run' }],
     ['cursor beyond a safe integer', { cursor: '9007199254740993.run' }],
-    ['cursor with an id over 1024 characters', { cursor: `1.${'x'.repeat(1025)}` }],
+    ['cursor with an id over 8192 characters', { cursor: `1.${'x'.repeat(8193)}` }],
     ['non-string cursor', { cursor: 12 }],
   ])('refuses %s with the fixed text and no value', (_label, options, sentinel) => {
     refuses(() => parseListOptions(options), sentinel);
@@ -107,10 +107,10 @@ describe('list option parsing', () => {
   ])('refuses approval options: %s', (_label, options, sentinel) => {
     refuses(() => parseApprovalListOptions(options), sentinel);
   });
-  it('accepts a 1024-character cursor id and a safe-integer position', () => {
-    expect(parseCursor(`9007199254740991.${'x'.repeat(1024)}`)).toEqual({
+  it('accepts a 8192-character cursor id and a safe-integer position', () => {
+    expect(parseCursor(`9007199254740991.${'x'.repeat(8192)}`)).toEqual({
       value: 9007199254740991,
-      id: 'x'.repeat(1024),
+      id: 'x'.repeat(8192),
     });
   });
 });
