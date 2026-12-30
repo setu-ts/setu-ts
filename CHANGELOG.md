@@ -788,6 +788,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **common** (PR pending) — Large urlencoded form bodies are read faster on Node.
 - **sdk** (PR pending) — `backoff` in `retry` may be left out and is then `'fixed'`, and
   `Retry-After` is read as an HTTP date as well as in seconds.
 - **sdk** (PR pending) — Reconnect waits of the realtime clients are shortened by a random part of
