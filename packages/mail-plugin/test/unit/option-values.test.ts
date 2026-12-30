@@ -507,3 +507,17 @@ describe('MailService.isHealthy answers', () => {
     expect(await cached.isHealthy()).toBeUndefined();
   });
 });
+
+describe('the SendGrid API key', () => {
+  it('refuses a line break inside it without repeating the key', () => {
+    const build = (apiKey: string): unknown => new SendGridProvider({ apiKey });
+    let message = '';
+    try {
+      build('SG.first\nsecond');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("'apiKey'");
+    expect(message).not.toContain('first');
+  });
+});

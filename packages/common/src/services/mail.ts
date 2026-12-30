@@ -93,8 +93,9 @@ export interface MailSendResult {
   /** The id the provider gave the message, when it gives one. */
   readonly messageId?: string;
   /**
-   * The addresses the server refused while it took the message for the others;
-   * empty when it took all.
+   * The addresses the server refused while it took the message for the others,
+   * without a display name and spelled as the message has them; empty when it
+   * took all.
    */
   readonly rejected: readonly string[];
 }

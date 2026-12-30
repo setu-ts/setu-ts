@@ -565,6 +565,14 @@ export class MailService implements IMailer {
     if (subject !== undefined && typeof subject !== 'string') {
       throw new TypeError(`Mail subject must be a string; received ${describeValueKind(subject)}`);
     }
+    // The bodies likewise: a mail library reads an object body as a source to
+    // load the text from, not as text.
+    for (const field of ['html', 'text'] as const) {
+      const body: unknown = envelope[field];
+      if (body !== undefined && typeof body !== 'string') {
+        throw new TypeError(`Mail ${field} must be a string; received ${describeValueKind(body)}`);
+      }
+    }
     // Only a string or an array can be copied into a snapshot; anything else
     // (a `String` or `Set` object, a plain object) would reach the provider
     // uncopied while every envelope reported it as empty.
@@ -733,7 +741,7 @@ export class MailService implements IMailer {
     await this.#emit({ type: 'sending', envelope });
     try {
       const answer = await this.#provider.send(mail);
-      const result = readSendResult(answer);
+      const result = refusalsAsGiven(mail, readSendResult(answer));
       // Refused recipients are reported once, at warn, through the injected
       // logger, before the `sent` event: the send itself succeeded — the
       // server took the message for everyone else. No address is in the log.
@@ -945,6 +953,45 @@ function resolvedEnvelope(mail: OutgoingMail): MailEnvelope {
     bcc: firstEntries(mail.bcc),
     attachments: resolvedAttachments(mail.attachments),
   });
+}
+
+/** An address with its domain in one spelling, so two forms of it compare equal. */
+function comparable(address: string): string {
+  const at = address.lastIndexOf('@');
+  const domain = address.slice(at + 1);
+  const url = `http://${domain}`;
+  return `${address.slice(0, at)}@${URL.canParse(url) ? new URL(url).hostname : domain}`;
+}
+
+/**
+ * The provider's answer with every refused address spelled as the message
+ * spells it: a mail library rewrites the domain (`EXAMPLE.com`, `bücher.example`).
+ *
+ * @param mail - The message the provider was given
+ * @param result - The provider's answer
+ * @returns The answer in the caller's own spelling
+ * @throws {Error} When every recipient was refused: nobody got the message
+ */
+function refusalsAsGiven(mail: OutgoingMail, result: MailSendResult): MailSendResult {
+  if (result.rejected.length === 0) return result;
+  const given = new Map<string, string>();
+  for (const list of [mail.to, mail.cc ?? [], mail.bcc ?? []]) {
+    for (const value of typeof list === 'string' ? [list] : list) {
+      // Every recipient was parsed by `#resolve` before the provider ran.
+      const { address } = parseMailAddress(value)!;
+      given.set(comparable(address), address);
+    }
+  }
+  const refused = new Set(result.rejected.map(comparable));
+  if ([...given.keys()].every((address) => refused.has(address))) {
+    throw new Error('The mail server refused every recipient');
+  }
+  return {
+    ...result,
+    rejected: Object.freeze(
+      result.rejected.map((address) => given.get(comparable(address)) ?? address),
+    ),
+  };
 }
 
 /**

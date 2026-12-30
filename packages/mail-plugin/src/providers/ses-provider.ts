@@ -140,7 +140,25 @@ export async function loadSesModule(): Promise<SesSdkModule> {
   }
 }
 
-/** Maps an {@linkcode OutgoingMail} to a `SendEmailCommand` input. */
+/**
+ * One extra header as SES takes it: printable ASCII only.
+ *
+ * @throws {Error} When the value holds another character
+ */
+function sesHeader([Name, Value]: [string, string]): { Name: string; Value: string } {
+  if (/[^\x20-\x7E]/.test(Value)) {
+    throw new Error(
+      `SES takes only printable ASCII in a header value, and '${Name}' has another character; encode it, or send the message over SMTP`,
+    );
+  }
+  return { Name, Value };
+}
+
+/**
+ * Maps an {@linkcode OutgoingMail} to a `SendEmailCommand` input.
+ *
+ * @throws {Error} When a header value is not printable ASCII
+ */
 export function toSesInput(message: OutgoingMail): Record<string, unknown> {
   const toAddresses = Array.isArray(message.to) ? [...message.to] : [message.to as string];
   const destination: Record<string, unknown> = { ToAddresses: toAddresses };
@@ -174,7 +192,7 @@ export function toSesInput(message: OutgoingMail): Record<string, unknown> {
         ...(message.headers === undefined
           ? {}
           : {
-              Headers: Object.entries(message.headers).map(([Name, Value]) => ({ Name, Value })),
+              Headers: Object.entries(message.headers).map(sesHeader),
             }),
         ...(message.attachments === undefined
           ? {}

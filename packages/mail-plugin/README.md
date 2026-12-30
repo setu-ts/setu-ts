@@ -57,7 +57,8 @@ A message needs at least one address in `to`, and a subject: its own, or the tem
   `bcc`, `from`, `replyTo` and `defaults.from`.
 - `replyTo` takes one address or a list.
 - `headers` adds headers to the message. The headers the message sets itself, such as `from`,
-  `subject` and every `content-*`, are refused, and so is a value with a line break.
+  `subject` and every `content-*`, are refused, and so is a value with a line break. SES also
+  refuses a value that is not printable ASCII.
 - `parseMailAddress` from `@setu-ts/common` splits a value into its address and name, and returns
   `undefined` for anything else.
 
@@ -83,8 +84,9 @@ await mailer.send({
 `send` and `sendTemplate` resolve with `{ messageId?, rejected }`:
 
 - `messageId` is the id the provider gave the message, when it gives one.
-- `rejected` lists the addresses the server refused while it took the message for the others. A
-  warning is logged too, without the addresses, and the `sent` event carries the list.
+- `rejected` lists the addresses the server refused while it took the message for the others,
+  spelled as you gave them and without a name. A warning is logged too, without the addresses, and
+  the `sent` event carries the list.
 - When the server refuses every recipient, the send rejects.
 
 Only SMTP can report a refused recipient at once. SES and SendGrid report a bad address later,
@@ -243,20 +245,16 @@ MailPlugin({
 });
 ```
 
-## Options | Option | Type | Default | Description |
+## Options
 
-| -------------- | ---------------------------------------- | ------- |
---------------------------------------------------------------------------------------------------------------------------------------------
-
-| | `provider` | `'log' \| 'smtp' \| 'ses' \| 'sendgrid'` | `'log'` | Backend. | | `options` | per
-provider | — | The chosen provider's own options. TypeScript refuses those of another provider.
-`smtp` needs `host` or `transport`, and `sendgrid` needs `apiKey`: without them `MailPlugin(...)`
-throws. | | `defaults` | `{ from?: string }` | — | Applied when a message omits the field. | |
-`templates` | `Record<string, MailTemplate>` | — | Named messages for `sendTemplate`:
-`{{ variable }}` strings, or view components rendered through `CAPABILITIES.VIEW` (see Templates). |
-| `interceptors` | `readonly MailInterceptor[]` | — | App-owned hooks run in order before a send;
-each returns the message or `false` to cancel (see below). | | `events` | `MailEventOptions` | — |
-Limits of the mail event delivery (next table). |
+| Option         | Type                                     | Default | Description                                                                                                                                                                                |
+| -------------- | ---------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `provider`     | `'log' \| 'smtp' \| 'ses' \| 'sendgrid'` | `'log'` | Backend.                                                                                                                                                                                   |
+| `options`      | per provider                             | —       | The chosen provider's own options. TypeScript refuses those of another provider. `smtp` needs `host` or `transport`, and `sendgrid` needs `apiKey`: without them `MailPlugin(...)` throws. |
+| `defaults`     | `{ from?: string }`                      | —       | Applied when a message omits the field.                                                                                                                                                    |
+| `templates`    | `Record<string, MailTemplate>`           | —       | Named messages for `sendTemplate`: `{{ variable }}` strings, or view components rendered through `CAPABILITIES.VIEW` (see Templates).                                                      |
+| `interceptors` | `readonly MailInterceptor[]`             | —       | App-owned hooks run in order before a send; each returns the message or `false` to cancel (see below).                                                                                     |
+| `events`       | `MailEventOptions`                       | —       | Limits of the mail event delivery (next table).                                                                                                                                            |
 
 | `events` field      | Default  | Description                                                                          |
 | ------------------- | -------- | ------------------------------------------------------------------------------------ |

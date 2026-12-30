@@ -126,6 +126,15 @@ describe('TemplateEngine', () => {
     );
   });
 
+  it('refuses a method, an own one or one the class of the value has', async () => {
+    const engine = new TemplateEngine({
+      own: { text: '{{ run }}' },
+      list: { text: '{{ items.map }}' },
+    });
+    await expect(engine.render('own', { run: () => 'x' })).rejects.toThrow('variable "run"');
+    await expect(engine.render('list', { items: [1] })).rejects.toThrow('variable "items.map"');
+  });
+
   it('renders a subject, unescaped, with the same placeholder rules', async () => {
     const engine = new TemplateEngine({
       t: { text: 'Hi {{ user.name }}', subject: 'Hello {{ user.name }} & <friends>' },

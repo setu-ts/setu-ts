@@ -173,6 +173,33 @@ async function smtpServer(
 }
 
 describe('SMTP dnsTtlMs on real nodemailer (V13-119)', () => {
+  it.each(['localhost', 'LocalHost'])('never asks the runtime resolver for %s', async (host) => {
+    const server = await smtpServer('127.0.0.1', 0);
+    let lookups = 0;
+    const provider = new SmtpProvider(
+      { host, port: server.port, dnsTtlMs: 1000 },
+      {
+        dns: {
+          resolveHost: () => {
+            lookups++;
+            return Promise.resolve(['127.0.0.9']);
+          },
+          resolveSrv: () => Promise.resolve([]),
+        },
+        hrtime: () => 0,
+      },
+    );
+    try {
+      await provider.connect();
+      await provider.send(mail);
+      expect(server.received).toHaveLength(1);
+      expect(lookups).toBe(0);
+    } finally {
+      await provider.disconnect();
+      server.server.close();
+    }
+  });
+
   it('re-resolves after the TTL and moves to the new address', async () => {
     const first = await smtpServer('127.0.0.1', 0);
     let second: Awaited<ReturnType<typeof smtpServer>> | undefined;

@@ -250,7 +250,11 @@ export function readSesOptions(options: SesOptionInput): void {
  */
 export function readSendGridOptions(options: SendGridOptionInput): void {
   const checked = checks.required.object('options', options);
-  checks.text('apiKey', checked.apiKey);
+  const apiKey = checks.text('apiKey', checked.apiKey);
+  // The value is never repeated: it is a secret.
+  if (apiKey !== undefined && /[^\x20-\x7E]/.test(apiKey)) {
+    throw new TypeError("mail-plugin: 'apiKey' must be printable ASCII characters on one line.");
+  }
   checks.text('endpoint', checked.endpoint);
   checks.func('http', checked.http as ((...args: never[]) => unknown) | null | undefined);
   checkRequestTimeoutMs(checked.requestTimeoutMs);

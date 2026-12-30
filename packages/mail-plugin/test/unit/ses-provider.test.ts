@@ -56,6 +56,20 @@ describe('validateSesClient', () => {
 });
 
 describe('toSesInput', () => {
+  it('refuses a header value SES does not take, naming the header', () => {
+    expect(() =>
+      toSesInput({ from: 'a@x.test', to: 'b@x.test', subject: 's', headers: { 'X-Note': 'é' } }),
+    ).toThrow(/'X-Note'/);
+    expect(() =>
+      toSesInput({
+        from: 'a@x.test',
+        to: 'b@x.test',
+        subject: 's',
+        headers: { 'X-Note': 'plain ~' },
+      }),
+    ).not.toThrow();
+  });
+
   it('M139c maps SES attachments field by field and omits the field when absent', () => {
     const envelope = { from: 'from@x.com', to: 'to@x.com', subject: 'file' };
     const plain = toSesInput(envelope) as { Content: { Simple: Record<string, unknown> } };

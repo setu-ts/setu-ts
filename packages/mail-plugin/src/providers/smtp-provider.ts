@@ -450,10 +450,18 @@ export class SmtpProvider implements MailProvider {
     this.#installProbe();
   }
 
-  /** `true` when the provider resolves the host itself (`dnsTtlMs` on a name). */
+  /**
+   * `true` when the provider resolves the host itself (`dnsTtlMs` on a name).
+   * Never for `localhost`, which means this machine and not a DNS answer.
+   */
   #usesDnsTtl(): boolean {
     const host = this.#options.host;
-    return this.#options.dnsTtlMs !== undefined && host !== undefined && !isIpLiteral(host);
+    return (
+      this.#options.dnsTtlMs !== undefined &&
+      host !== undefined &&
+      !isIpLiteral(host) &&
+      !isLocalHost(host)
+    );
   }
 
   /**

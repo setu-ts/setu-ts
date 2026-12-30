@@ -117,7 +117,7 @@ export class TemplateEngine {
    * Renders a template's bodies with `data`.
    *
    * A string template substitutes `{{ key }}` placeholders and refuses a key
-   * absent from `data`, or whose value is `undefined` or `null`. A dotted
+   * absent from `data`, or whose value is `undefined`, `null` or a function. A dotted
    * key (`{{ user.name }}`) reads the literal key `user.name` when `data`
    * has it, and otherwise walks the path (`data.user.name`); a missing or
    * `null` step is the same refusal, naming the whole key. Getters of a
@@ -134,7 +134,7 @@ export class TemplateEngine {
    * @returns The rendered `html`/`text` bodies (and `subject`) that the
    *   template defines
    * @throws {Error} If the template is unknown, or (string arm) a placeholder
-   *   key is absent from `data` or its value is `undefined` or `null`; a
+   *   key is absent from `data` or its value is `undefined`, `null` or a function; a
    *   component that throws rejects with the engine's own error unwrapped
    */
   async render(name: string, data: Readonly<Record<string, unknown>>): Promise<RenderedTemplate> {
@@ -207,9 +207,11 @@ export class TemplateEngine {
     const refuse = (): never => {
       throw new Error(`Unknown template variable "${key}" in template "${name}"`);
     };
+    // A method, such as an array's own `map`, is not a value to print.
+    const printable = (value: unknown): unknown =>
+      value === undefined || value === null || typeof value === 'function' ? refuse() : value;
     if (hasMember(data, key)) {
-      const value: unknown = data[key];
-      return value === undefined || value === null ? refuse() : value;
+      return printable(data[key]);
     }
     let current: unknown = data;
     for (const segment of key.split('.')) {
@@ -218,7 +220,7 @@ export class TemplateEngine {
       }
       current = (current as Record<string, unknown>)[segment];
     }
-    return current === undefined || current === null ? refuse() : current;
+    return printable(current);
   }
 
   /** Replaces every `{{ key }}` with its resolved value, escaping for HTML when asked. */

@@ -13,7 +13,7 @@ describe('recorded entries are copies of what each call received', () => {
     message.to = 'b@example.com';
     await mail.send(message);
     const data: Record<string, unknown> = { n: 1 };
-    await mail.sendTemplate('welcome', { to: 'c@example.com', subject: 'W' }, data);
+    await mail.sendTemplate('welcome', { to: 'c@example.com' }, data);
     data['n'] = 2;
     expect(mail.sent.map((entry) => entry.message.to)).toEqual([
       'a@example.com',

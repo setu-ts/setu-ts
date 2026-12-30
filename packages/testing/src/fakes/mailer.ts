@@ -4,13 +4,18 @@ import { assertRecorded } from './assert-recorded.ts';
 /** The one answer a recording mailer can give: nothing was refused. */
 const DELIVERED: MailSendResult = { rejected: [] };
 
+/** What `sendTemplate` takes: a message without bodies, whose subject the template may supply. */
+type TemplateMessage = Omit<MailMessage, 'html' | 'text' | 'subject'> & {
+  readonly subject?: string;
+};
+
 /** One recorded mail: a direct `send` or a `sendTemplate` call (recorded without rendering). */
 export type FakeMailEntry =
   | { readonly kind: 'send'; readonly message: MailMessage }
   | {
       readonly kind: 'template';
       readonly template: string;
-      readonly message: Omit<MailMessage, 'html' | 'text'>;
+      readonly message: TemplateMessage;
       readonly data: Readonly<Record<string, unknown>>;
     };
 
@@ -31,7 +36,7 @@ export interface FakeMailer extends IMailer {
    */
   sendTemplate(
     template: string,
-    message: Omit<MailMessage, 'html' | 'text'>,
+    message: TemplateMessage,
     data: Readonly<Record<string, unknown>>,
   ): Promise<MailSendResult>;
   /** Direct and templated sends in call order. */

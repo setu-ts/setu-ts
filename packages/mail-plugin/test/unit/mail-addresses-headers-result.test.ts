@@ -462,8 +462,56 @@ describe('the send result and the refused-recipients warning', () => {
     expect(result.rejected).toEqual(['b@x.test', 'c@x.test']);
 
     provider.answer = { rejected: ['b@x.test'], messageId: '<m@x.test>' };
-    const templateResult = await svc.sendTemplate('tpl', { to: 'a@x.test', subject: 's' }, {});
+    const templateResult = await svc.sendTemplate(
+      'tpl',
+      { to: ['a@x.test', 'b@x.test'], subject: 's' },
+      {},
+    );
     expect(templateResult).toEqual({ rejected: ['b@x.test'], messageId: '<m@x.test>' });
+  });
+
+  it('names a refused address as the message spells it', async () => {
+    const provider = new RecordingProvider();
+    provider.answer = {
+      rejected: ['Bad@example.com', 'bad2@xn--bcher-kva.example', 'unknown@x.test'],
+    };
+    const { rejected } = await service(provider, { defaultFrom: 'from@x.test' }).send({
+      to: ['Bob <Bad@EXAMPLE.com>', 'good@x.test'],
+      bcc: ['"q" <bad2@bücher.example>'],
+      subject: 's',
+    });
+    expect(rejected).toEqual(['Bad@EXAMPLE.com', 'bad2@bücher.example', 'unknown@x.test']);
+  });
+
+  it.each([
+    ['one recipient', { to: 'B <b@x.test>' }, ['b@x.test']],
+    [
+      'all three fields',
+      { to: ['a@x.test'], cc: ['b@x.test'], bcc: ['c@x.test', 'a@X.test'] },
+      ['a@x.test', 'b@x.test', 'c@x.test'],
+    ],
+  ])('rejects when every recipient was refused: %s', async (_label, recipients, rejected) => {
+    const provider = new RecordingProvider();
+    provider.answer = { rejected };
+    const events: string[] = [];
+    const svc = service(provider, {
+      defaultFrom: 'from@x.test',
+      onEvent: (event) => {
+        events.push(event.type);
+        return Promise.resolve();
+      },
+    });
+    await expect(svc.send({ ...recipients, subject: 's' })).rejects.toThrow('every recipient');
+    expect(events).toEqual(['sending', 'failed']);
+  });
+
+  it.each(['html', 'text'] as const)('refuses a %s body that is not text', async (field) => {
+    const provider = new RecordingProvider();
+    const message = { to: 'a@x.test', subject: 's', [field]: { path: '/some/file' } };
+    await expect(
+      service(provider, { defaultFrom: 'from@x.test' }).send(message as unknown as MailMessage),
+    ).rejects.toThrow(`Mail ${field} must be a string`);
+    expect(provider.sent).toHaveLength(0);
   });
 
   it('keeps a messageId only when it is a non-empty string', async () => {

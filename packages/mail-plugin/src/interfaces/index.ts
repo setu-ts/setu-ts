@@ -79,7 +79,7 @@ export interface ISmtpTransport {
       content: string;
       /** Tells nodemailer to decode the content. @since 0.13.0 */
       encoding: 'base64';
-      /** MIME type without parameters. @since 0.13.0 */
+      /** MIME type, with `charset` or `method` when the attachment gives one. @since 0.13.0 */
       contentType?: string;
       /** Inline content id. @since 0.13.0 */
       cid?: string;
