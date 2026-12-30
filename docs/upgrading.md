@@ -16,8 +16,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 **Who:** applications that register `HttpSecurityPlugin` with `cors` or `ipSecurity`.
 
-- Middleware of your own from 38 to 125 now runs after both and sees the resolved client address.
-  Give it a priority below 35 to keep it before both.
+- Middleware of your own from 39 to 125 now runs after both and sees the resolved client address. At
+  36 to 38 it can run between the two. Give it a priority below 35 to keep it before both.
 - A `cors.origin` function can no longer read the tenant or the locale. Decide from the origin
   itself.
 - An answered preflight no longer appears in the request log.

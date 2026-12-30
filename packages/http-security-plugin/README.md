@@ -157,10 +157,11 @@ error response the error handler (0) builds from a throw after priority 10.
 | `maxAge?`         | `number`                              | —                    | Preflight cache max age (seconds); a whole number of at least `-1`; `-1` switches the preflight cache off |
 
 `origin: true` reflects the request origin. A text or list entry is compared exactly, so write it as
-a browser sends it: scheme and host in lower case, without a default port, path or final slash, such
-as `https://app.example.com`. Another spelling, and an entry that holds `*` or `,`, is refused at
-start. `csrf.trustedOrigins` follows the same rule. A matcher function may be asynchronous: `true`
-reflects the request origin and a non-empty text allows that origin; `false` denies it.
+a browser sends it: a web origin in lower case, without a default port, path or final slash, such as
+`https://app.example.com`. An app or extension origin keeps the letter case the browser sends.
+Another spelling, and an entry that holds `*` or `,`, is refused at start. `csrf.trustedOrigins`
+follows the same rule. A matcher function may be asynchronous: `true` reflects the request origin
+and a non-empty text allows that origin; `false` denies it.
 
 **`allowedHeaders` omitted vs `[]`.** Omitting it echoes the preflight's own
 `Access-Control-Request-Headers` back and adds `Vary: Access-Control-Request-Headers`; an explicit

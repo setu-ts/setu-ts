@@ -41,8 +41,9 @@ export interface CorsOptions {
    * - `string` — single allowed origin, without `*` or `,`
    * - `readonly string[]` — allowlist of origins, each without `*` or `,`
    * - `CorsOriginMatcher` — dynamic matcher
-   * Write each origin as a browser sends it: scheme and host, lower case,
-   * without a default port, path or final slash.
+   * Write each origin as a browser sends it: a web origin in lower case,
+   * without a default port, path or final slash. An app or extension origin
+   * keeps the letter case the browser sends.
    * Default: empty allowlist (deny all cross-origin).
    */
   readonly origin?: boolean | string | readonly string[] | CorsOriginMatcher;

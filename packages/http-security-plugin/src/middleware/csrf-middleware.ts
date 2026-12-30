@@ -28,8 +28,9 @@ export interface CsrfOptions {
    * forwarded candidate alone would let a credentialed CORS origin pass. This
    * comparison grants no proxy trust to other consumers. Default: `[]`.
    *
-   * Write each origin as a browser sends it: scheme and host, lower case,
-   * without a default port, path or final slash.
+   * Write each origin as a browser sends it: a web origin in lower case,
+   * without a default port, path or final slash. An app or extension origin
+   * keeps the letter case the browser sends.
    *
    * An origin allowlist cannot admit an IdP that serves
    * `Referrer-Policy: no-referrer` (Keycloak does): the browser posts the ACS

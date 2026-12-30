@@ -45,23 +45,22 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 - Missing keys yield `undefined`; commit nested changes with `set`.
 - `csrf: {}` checks unsafe methods: use the _csrf form field or send `getCsrfToken(ctx)` in the
   x-csrf-token header.
-- `csrf.signInPage: '/login'` redirects a form whose session ended.
+- `csrf.signInPage: '/login'` redirects a form without a session.
 - `csrf.exemptBearer` defaults true: a strategy-authenticated header credential (Bearer, X-API-Key)
   that restored no session skips CSRF, sets no cookie, even on excluded paths; not beside non-Bearer
   Authorization. Token-to-cookie exchanges need false.
-- `csrf.exclude`: only for a route no browser session reaches (a machine surface, unauthenticated
+- `csrf.exclude`: only for a route no browser session reaches (machine surface, unauthenticated
   webhook), never a form route.
-- Use `secretName` to choose the lookup key (secrets, config, env). Secrets need ≥32 chars. Arrays
+- Use `secretName` to choose the lookup key (secrets, config, env). Secrets: ≥32 chars. Arrays
   rotate with index 0 current.
 
 ## Other options
 
 - `store: 'memory'`, `'cache'` or `ISessionStore` stores server-side. Default
-  `storeCommit: 'changes'` merges keys with current state. Snapshot replaces it.
-- `regenerate` rotates id, keeps data and clears CSRF; refetch after sign-in/MFA; `destroy` logs
-  out.
+  `storeCommit: 'changes'` merges keys with current state. Snapshot replaces.
+- `regenerate` rotates id, keeps data, clears CSRF; refetch after sign-in/MFA; `destroy` logs out.
 - Remember-me: `rememberMaxAge` and `setPersistence`.
-- `rolling` renews expiry; `tenantBinding` defaults true: a session with application data is tied to
-  its tenant; mismatch refuses (403).
-- Per-visitor responses get private, no-store and Vary: Cookie.
+- `rolling` renews expiry; `tenantBinding` (default true) ties a session with data to its tenant;
+  mismatch: 403.
+- Per-visitor responses: private, no-store.
 - `public`-cached pages' forms fail CSRF.
