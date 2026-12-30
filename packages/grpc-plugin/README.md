@@ -251,8 +251,8 @@ const billing = grpcClient(app.services, BillingService, 'billing');
 A workspace member generated with `--depends-on` a gRPC member gets this wiring from the CLI.
 
 With `DiPlugin` and decorators, take the client by injection instead: `grpcClientProvider()` is the
-same client as an `@Module` provider entry, registered under a token a class `@Inject`s (`@Inject`
-names string tokens).
+same client as an `@Module` provider entry, registered under a token a class `@Inject`s (a string,
+or a token from `createToken()`).
 
 ```typescript
 import { Inject, Injectable, Module } from '@setu-ts/decorator-plugin';
