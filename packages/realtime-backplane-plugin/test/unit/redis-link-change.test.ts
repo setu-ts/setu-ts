@@ -215,6 +215,28 @@ describe('RedisBackplane link change', () => {
     await backplane.close();
   });
 
+  it('reports back when SUBSCRIBE is answered after the command bound', async () => {
+    const subscriber = new LifecycleClient();
+    const backplane = new RedisBackplane(
+      { transport: 'redis', client: new LifecycleClient(), subscriber, commandTimeoutMs: 5 },
+      'link-origin',
+      'frames',
+    );
+    const changes: RealtimeLinkChange[] = [];
+    backplane.onLinkChange((change) => changes.push(change));
+    await backplane.connect();
+
+    subscriber.emit('close');
+    const release = subscriber.holdSubscribe();
+    subscriber.emit('ready');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(changes).toEqual([{ connected: false }]);
+    release();
+    await settle();
+    expect(changes).toEqual([{ connected: false }, { connected: true }]);
+    await backplane.close();
+  });
+
   it('stays lost when SUBSCRIBE fails, and waits for the next ready', async () => {
     const { backplane, subscriber } = makePair();
     const changes: RealtimeLinkChange[] = [];

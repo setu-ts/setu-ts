@@ -511,8 +511,9 @@ export class RedisBackplane implements IRealtimeBackplane {
 
   /**
    * After a `ready` on a lost link, subscribes to the topic again and reports
-   * the link back once the server answered. A drop during the wait, a failed
-   * call, the bound or a `close()` leave the link lost for the next `ready`.
+   * the link back once the server answered, however long that takes. A drop
+   * during the wait, a failed call or a `close()` leave the link lost for the
+   * next `ready`.
    *
    * @param subscriber - The subscriber-mode connection that turned ready
    */
@@ -520,25 +521,18 @@ export class RedisBackplane implements IRealtimeBackplane {
     if (!this.#linkLost) return;
     const epoch = this.#linkEpoch;
     const wait = new AbortController();
+    this.#linkWait?.abort();
     this.#linkWait = wait;
     try {
-      const subscribed = await withDeadline(
-        () => settledUnlessCancelled(subscriber.subscribe(this.#topic), wait.signal),
-        {
-          timeoutMs: this.#commandTimeoutMs,
-          onTimeout: () =>
-            new Error(
-              `Redis did not answer SUBSCRIBE within ${this.#commandTimeoutMs} ms; ` +
-                'the link stays reported lost until a SUBSCRIBE is answered',
-            ),
-        },
+      const subscribed = await settledUnlessCancelled(
+        subscriber.subscribe(this.#topic),
+        wait.signal,
       );
       if (!subscribed || epoch !== this.#linkEpoch || !this.#linkLost) return;
       this.#linkLost = false;
       this.#reportLink({ connected: true });
     } catch {
-      // The subscribe failed or the bound passed: stay lost and wait for the
-      // next `ready`.
+      // The subscribe failed: stay lost and wait for the next `ready`.
     } finally {
       if (this.#linkWait === wait) this.#linkWait = undefined;
     }

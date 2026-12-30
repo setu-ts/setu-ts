@@ -151,14 +151,15 @@ default and logs one `warn` at startup.
 
 Frames sent while a server's link to Redis is lost do not reach it later. The plugin logs one `warn`
 when the link is lost and one `info` when it is back. `onLinkChange` tells your code, for example to
-end the streams, so that the clients reconnect and load what they missed:
+end this server's streams, so that the clients reconnect and load what they missed:
 
 ```typescript
 import { CAPABILITIES, type IRealtimeBackplane } from '@setu-ts/common';
 
 const backplane = app.services.get<IRealtimeBackplane>(CAPABILITIES.REALTIME_BACKPLANE);
 const stop = backplane.onLinkChange?.(({ connected }) => {
-  if (connected) sse.peek('deploys')?.close();
+  if (!connected) return;
+  for (const client of sse.peek('deploys')?.members() ?? []) client.close();
 });
 ```
 
