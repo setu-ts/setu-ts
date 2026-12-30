@@ -148,8 +148,8 @@ export function buildErrorFromInit(init: ErrorResponseInit): HttpError {
  * owns it: it builds an `HttpError` from the init (so `buildProblemDetails` sees
  * a real `statusCode` and the validation `errors` extension, and
  * `maskInternalErrors` would never mask a deliberately 4xx), runs the resolved
- * formatter over it, and writes status, `content-type` and the serialized body
- * — the same three-step tail `errorHandler`'s catch path performs.
+ * formatter over it, writes status, `content-type` and the serialized body, and
+ * claims that content type — the same tail `errorHandler`'s catch path performs.
  *
  * @param formatter - The resolved error formatter
  * @param contentType - The resolved response content type

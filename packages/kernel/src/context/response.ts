@@ -134,21 +134,23 @@ const BODY_HEADER_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Whether one header describes the body an error answer replaces. A cache
- * policy (any name ending in `cache-control`) stays when it carries
- * `no-store`, which describes the answer itself rather than its body; a
- * malformed value fails toward removal.
+ * What an error answer keeps of one header set for the body it replaces. A
+ * cache policy (any name ending in `cache-control`) stays when it carries
+ * `no-store`, which describes the answer itself rather than its body. One with
+ * `private` becomes plain `private`: the answer can carry the same visitor's
+ * cookies, and a lifetime was meant for the replaced body. A malformed value
+ * is removed.
  *
  * @param name - The header name as set
  * @param value - The header value
+ * @returns The value the error answer keeps, or `undefined` to remove the header
  */
-function describesReplacedBody(name: string, value: string): boolean {
+function keptOnError(name: string, value: string): string | undefined {
   const lower = name.toLowerCase();
-  if (lower.endsWith('cache-control')) {
-    const directives = cacheControlDirectives(value);
-    return directives === undefined || !directives.includes('no-store');
-  }
-  return BODY_HEADER_NAMES.has(lower);
+  if (!lower.endsWith('cache-control')) return BODY_HEADER_NAMES.has(lower) ? undefined : value;
+  const directives = cacheControlDirectives(value);
+  if (directives?.includes('no-store')) return value;
+  return directives?.includes('private') ? 'private' : undefined;
 }
 
 /**
@@ -158,7 +160,7 @@ function describesReplacedBody(name: string, value: string): boolean {
 export class ResponseBuilder implements IResponse {
   #status = 200;
   #headers: Headers | undefined;
-  /** The content type the builder wrote last, or `undefined` when it wrote none. */
+  /** The framework's own content type, which a later body write replaces; `undefined` for none. */
   #builderContentType: string | undefined;
   #responseInit: TerminalResponseInit | undefined;
   #initHeaderName: string | undefined;
@@ -298,6 +300,7 @@ export class ResponseBuilder implements IResponse {
   /**
    * Removes the headers that describe the body this builder was holding, so an
    * error answer written over an earlier (or attempted) body cannot keep them.
+   * A `private` cache policy is reduced to plain `private`.
    * Kernel-internal: not on `IResponse`; the error writers reach it duck-typed,
    * exactly as they reach {@linkcode ResponseBuilder.writeUnshapedJson}.
    *
@@ -309,9 +312,12 @@ export class ResponseBuilder implements IResponse {
       const held: [string, string][] = [];
       this.#headers.forEach((value, name) => held.push([name, value]));
       for (const [name, value] of held) {
-        if (describesReplacedBody(name, value)) {
+        const kept = keptOnError(name, value);
+        if (kept === undefined) {
           if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
           this.#headers.delete(name);
+        } else if (kept !== value) {
+          this.#headers.set(name, kept);
         }
       }
       return;
@@ -319,7 +325,8 @@ export class ResponseBuilder implements IResponse {
     const init = this.#responseInit;
     if (init === undefined) return;
     for (const [name, value] of Object.entries(init.headers)) {
-      if (describesReplacedBody(name, value)) {
+      // The builder writes only a content type or a location here, never a cache policy.
+      if (keptOnError(name, value) === undefined) {
         if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
         this.#responseInit = undefined;
         this.#initHeaderName = undefined;
@@ -332,6 +339,8 @@ export class ResponseBuilder implements IResponse {
    * Counts the current content type as the builder's own, so a later `json()`,
    * `text()` or `html()` replaces it. The error writers set theirs through
    * `header()`, which marks a type as the application's, and call this after.
+   * To set a type that a later body write must keep, use `header()`: an equal
+   * type set through a snapshot's live headers still counts as the framework's.
    * Kernel-internal and duck-typed, like {@linkcode ResponseBuilder.dropBodyHeaders}.
    *
    * @since 0.15.0
@@ -570,8 +579,8 @@ export class ResponseBuilder implements IResponse {
   }
 
   /**
-   * Writes a content type unless an application set a different one. A present
-   * value equal to the one the builder wrote last is replaced; `force` always
+   * Writes a content type unless an application set one. A present value equal
+   * to the framework's own, written here or claimed, is replaced; `force` always
    * writes. A write records the value as the builder's own.
    */
   #writeContentType(value: string, init: TerminalResponseInit, force = false): void {

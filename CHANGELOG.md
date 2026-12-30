@@ -48,7 +48,8 @@ All notable changes to this project are documented here. The format follows
   hooks and global middleware before its 400, so CORS and security headers are on the answer
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
 - **BREAKING — common, exceptions, kernel** (PR pending) — Error answers no longer carry headers set
-  for another body, such as `content-encoding`, `etag` or a `cache-control` without `no-store`
+  for another body, such as `content-encoding`, `etag` or a `cache-control` without `no-store`; one
+  with `private` is sent as plain `private`
   ([upgrade step](docs/upgrading.md#set-caching-headers-for-errors-in-respond)).
 - **BREAKING — http-security-plugin** (PR pending) — Client address resolution (`ipSecurity`) runs
   at priority 35 and `cors` at 38, before tenant (40) and locale (45) resolution and request logging

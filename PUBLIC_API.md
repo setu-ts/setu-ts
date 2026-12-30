@@ -19381,8 +19381,9 @@ Contract notes:
   `content-type`, `content-length`, `content-encoding`, `content-language`, `content-location`,
   `content-disposition`, `content-range`, `content-digest`, `repr-digest`, `digest`, `content-md5`,
   `accept-ranges`, `etag`, `last-modified`, `expires`, `age`, and every `*cache-control` header
-  without `no-store`. All other headers stay, such as CORS headers, cookies and `vary`. This happens
-  before `respond` runs, so set caching headers for an error there.
+  without `no-store`; one with `private` is sent as plain `private`. All other headers stay, such as
+  CORS headers, cookies and `vary`. This happens before `respond` runs, so set caching headers for
+  an error there.
 - **Application-owned caught-error response**: `ErrorHandlerOptions.respond` runs after a caught
   value has been normalized, status-hinted or masked, and resolved to a serveable status. It
   receives that `HttpError` and the live `IRequestContext`; returning or resolving a `HandlerResult`

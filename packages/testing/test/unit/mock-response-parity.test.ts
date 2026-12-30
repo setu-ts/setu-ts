@@ -75,7 +75,19 @@ const CASES: readonly Case[] = [
     'retry-after',
     'set-cookie',
   ].map((name): Case => [`an error after ${name}`, (r) => fail(r.header(name, 'x=1'))]),
-  ['an error after no-store', (r) => fail(r.header('cache-control', 'private, no-store'))],
+  ...[
+    'private, no-store',
+    'private, max-age=600',
+    'max-age=600, PRIVATE',
+    'private="set-cookie"',
+    'private, x="unclosed',
+    'x="a, private"',
+  ].flatMap((value): Case[] =>
+    ['cache-control', 'cdn-cache-control'].map((name) => [
+      `an error after ${name}: ${value}`,
+      (r) => fail(r.header(name, value)),
+    ]),
+  ),
 ];
 
 describe('MockResponse and the kernel builder', () => {

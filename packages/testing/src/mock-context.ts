@@ -45,10 +45,12 @@ const BODY_HEADER_NAMES: ReadonlySet<string> = new Set([
   'age',
 ]);
 
-/** Whether a header (lowercase name) describes the body an error answer replaces. */
-function describesReplacedBody(name: string, value: string): boolean {
-  if (!name.endsWith('cache-control')) return BODY_HEADER_NAMES.has(name);
-  return cacheControlDirectives(value)?.includes('no-store') !== true;
+/** What an error answer keeps of a header (lowercase name); `undefined` removes it. */
+function keptOnError(name: string, value: string): string | undefined {
+  if (!name.endsWith('cache-control')) return BODY_HEADER_NAMES.has(name) ? undefined : value;
+  const directives = cacheControlDirectives(value);
+  if (directives?.includes('no-store')) return value;
+  return directives?.includes('private') ? 'private' : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +351,7 @@ function assertStatusCode(code: number): void {
 export class MockResponse implements IResponse {
   #status = 200;
   #headers = new Headers();
-  /** The content type a terminal method wrote last; it may be replaced. */
+  /** The content type a terminal method wrote or an error writer claimed; it may be replaced. */
   #ownContentType: string | undefined;
   #body: Uint8Array | string | null = null;
   #streaming = false;
@@ -500,7 +502,9 @@ export class MockResponse implements IResponse {
    */
   dropBodyHeaders(): void {
     for (const [name, value] of [...this.#headers]) {
-      if (describesReplacedBody(name, value)) this.#headers.delete(name);
+      const kept = keptOnError(name, value);
+      if (kept === undefined) this.#headers.delete(name);
+      else if (kept !== value) this.#headers.set(name, kept);
     }
     if (!this.#headers.has('content-type')) this.#ownContentType = undefined;
   }

@@ -664,6 +664,34 @@ describe('ResponseBuilder.dropBodyHeaders', () => {
     }
   });
 
+  it.each([
+    ['cache-control', 'private, max-age=600'],
+    ['Cache-Control', 'max-age=600, PRIVATE'],
+    ['cdn-cache-control', 'private'],
+    ['x-cache-control', 'private="set-cookie", max-age=60'],
+  ])('reduces %s: %s to plain private', (name, value) => {
+    const before = new ResponseBuilder();
+    before.header(name, value);
+    before.json({});
+    const after = new ResponseBuilder();
+    after.json({});
+    after.header(name, value);
+    for (const response of [before, after]) {
+      response.dropBodyHeaders();
+      expect([...response.snapshot().headers]).toEqual([[name.toLowerCase(), 'private']]);
+    }
+  });
+
+  it.each(['private, x="unclosed', 'x="a, private", max-age=60'])(
+    'removes %s, which names no readable private',
+    (value) => {
+      const response = new ResponseBuilder();
+      response.header('cache-control', value);
+      response.dropBodyHeaders();
+      expect(response.snapshot().headers.has('cache-control')).toBe(false);
+    },
+  );
+
   it('removes a malformed cache policy, and keeps the headers an error may carry', () => {
     const response = new ResponseBuilder();
     response

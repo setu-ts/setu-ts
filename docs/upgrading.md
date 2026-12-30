@@ -124,7 +124,7 @@ a plugin's `drainTimeoutMs` or a `selfRegistration.drainDelayMs` above that.
 answered, and want it on the error.
 
 - Set the header in the `respond` hook of `errorHandler`. A `cache-control` with `no-store` stays on
-  the error without a change.
+  the error without a change, and one with `private` becomes plain `private`.
 
 ### Check middleware that runs around `cors` and `ipSecurity`
 
