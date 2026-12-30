@@ -1560,6 +1560,9 @@ app.router.get('/config', (ctx) => {
 The default applies only to an absent key: an empty value, such as `PORT=` in a dotenv file, is
 returned as `''`, so use `config.get(key) || fallback` for a string value where empty means unset.
 Do not use `||` on a validated boolean or number: it would also replace `false` or `0`.
+`{ default: null }` returns `null` when the key is absent. A name such as `toString` is absent
+unless it was set as its own key. Printing the configuration or turning it into JSON shows no
+values: the snapshot keeps values in a private field, so `JSON.stringify(config)` is `{}`.
 
 ### Config Interface
 
@@ -1580,7 +1583,7 @@ interface ConfigPluginOptions {
   readonly envFileOptional?: boolean;
   readonly validationSchema?: StructuralSchema<unknown>;
   readonly sections?: readonly ConfigSection<unknown>[];
-  readonly expandVariables?: boolean;
+  readonly expandVariables?: boolean | 'all';
   readonly instance?: IConfig;
   readonly diagnostics?: ConfigDiagnosticsOptions;
 }
@@ -1606,8 +1609,11 @@ interface ConfigDiagnosticsOptions {
 - **`sections`** — Typed sections validated after `validationSchema` has parsed the whole snapshot.
   Each section reads only its declared prefix-plus-key entries, parses them once at startup, and
   caches the output for `getConfigSection`. Sections validate even when `instance` is supplied.
-- **`expandVariables`** — When `true` (default), expand `${NAME}` references in values using the
-  final merged configuration.
+- **`expandVariables`** — When `true` (default), expand `${NAME}` references only in values whose
+  winning source is a file; a reference may name a real environment variable, and environment values
+  arrive exactly as set. `'all'` also expands references in environment values (without unescaping
+  them); `false` expands none and leaves backslashes unchanged. In a file value, `\$` keeps a dollar
+  sign.
 - **`instance`** — An already-loaded snapshot to register verbatim. Present → **nothing is read**
   from the environment or from disk and `envFilePath`, `envFileOptional`, `validationSchema`, and
   `expandVariables` are ignored; declared `sections` still validate it through named reads. Absent →
@@ -1685,8 +1691,11 @@ schema decides whether they are optional. A section schema is not reusable as `v
 the latter receives the entire flat snapshot and always runs first.
 
 `getConfigSection(config, section)` returns the exact schema output cached during startup. It throws
-when that configuration snapshot did not validate the given definition; it never parses a value at
-read time.
+when that configuration snapshot did not validate the given definition. A configuration object the
+loader never saw — for example a test's own configuration object — is checked on first use, and a
+successful result is kept for that object. With a `validationSchema`, a section sees a loaded value
+the schema dropped from its output; `config.get()` does not. A section failure names the setting and
+a code, never a value.
 
 ### Configuration Precedence
 
@@ -1698,19 +1707,23 @@ Values are merged in the following order (highest precedence first):
 
 `undefined` entries in `runtime.env` are filtered out.
 
-Variable references are expanded only after all sources have been merged, so file values may
-reference `runtime.env`, runtime values may reference files, and references may cross file
-boundaries. Cycles or missing references fail startup unless expansion is disabled.
+Variable references are expanded only after all sources have been merged. By default only
+file-sourced values are expanded, against the final merged configuration, so a file value may
+reference `runtime.env`; environment values arrive exactly as set unless `expandVariables: 'all'` is
+used. Cycles or missing references fail startup, naming the holding setting, unless expansion is
+disabled.
 
 ### Dotenv Parsing
 
 Configured files use strict parsing. Blank lines, comments, optional `export` prefixes, quoted and
 unquoted values, common double-quoted escapes, empty values, and inline comments are supported.
 Malformed entries, invalid keys, and unterminated quotes fail startup with a line number but do not
-include rejected values in the error message.
+include rejected values in the error message. `${X:-default}` is not supported: a reference names
+only `NAME`. A quoted value cannot span several lines — write `\n` in double quotes for a line
+break.
 
-Schema validation failures use a stable, value-free error message so validator diagnostics cannot
-leak configuration secrets.
+Schema validation failures name the setting and a code, never a value: up to ten issues, such as
+`Configuration validation failed: PORT (invalid_type).` Section failures use the same form.
 
 ### Edge Runtimes
 
@@ -12713,11 +12726,11 @@ import { FeatureFlagsPlugin } from '@setu-ts/feature-flags-plugin';
 
 app.register(
   FeatureFlagsPlugin({
-    provider: 'config',
+    provider: 'static',
     options: {
       flags: {
         'new-dashboard': { enabled: true, percentage: 50 },
-        'beta-features': { enabled: false, users: ['user1', 'user2'] },
+        'beta-features': { enabled: true, users: ['user1', 'user2'], percentage: 0 },
         'dark-mode': { enabled: true },
       },
     },
@@ -12756,10 +12769,11 @@ app.router.get('/beta', {
 
 | Option                       | Provider(s)            | Required                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------- | ---------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                   | all                    | yes                     | Discriminant: `'config'`, `'memory'`, `'database'`, `'launchdarkly'`, or `'custom'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `options.flags`              | `'config'`, `'memory'` | config: yes, memory: no | Static `Readonly<Record<string, FlagDefinition>>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `provider`                   | all                    | yes                     | Discriminant: `'static'`, `'memory'`, `'database'`, `'launchdarkly'`, or `'custom'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `options.flags`              | `'static'`, `'memory'` | static: yes, memory: no | Static `Readonly<Record<string, FlagDefinition>>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `options.store`              | `'database'`           | yes                     | Injected `IFlagStore` providing `{ loadFlags(): Promise<...> }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `options.refreshIntervalMs`  | `'database'`           | no                      | Poll cadence; a whole number of milliseconds from 1 to 2147483647; defaults to `30000`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `options.requestTimeoutMs`   | `'database'`           | no                      | Bounds one load of the store; a finite number from 0 to 2147483647, defaults to `5000`; `0` means no limit. A load past the bound is a failed load. Loads never overlap: a poll due while a load runs is skipped. A failed first load stops startup; a later poll failure keeps the last good snapshot                                                                                                                                                                                                                                                |
 | `options.sdkKey`             | `'launchdarkly'`       | unless `client`         | LaunchDarkly SDK key; a missing key with no `client` throws at `register()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `options.client`             | `'launchdarkly'`       | no                      | Prebuilt `ILaunchDarklyClient`; suppresses the lazy SDK import                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `options.module`             | `'launchdarkly'`       | no                      | SDK module to adapt instead of importing — the test seam                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -12769,6 +12783,10 @@ app.router.get('/beta', {
 | `maxCachedContexts`          | `'launchdarkly'`       | no                      | Wrapper option: LRU snapshot cap, default 10,000; positive integer or RangeError at provider construction. Hits refresh recency; evicted contexts return fallback while refilling                                                                                                                                                                                                                                                                                                                                                                     |
 | `options.instance`           | `'custom'`             | yes                     | Pre-built `FlagProvider` instance                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
+An unknown key in the plugin options or in a provider's `options` is refused with a `TypeError` for
+every provider; a key set to `undefined` counts as absent. `provider: 'config'` is refused: the arm
+is now `'static'`.
+
 ### Exports
 
 | Symbol                         | Kind             | Description                                                                                                                                                               |
@@ -12776,7 +12794,7 @@ app.router.get('/beta', {
 | `FeatureFlagsPlugin`           | function         | Plugin factory — registers `IFeatureFlags` under `CAPABILITIES.FEATURE_FLAGS`                                                                                             |
 | `FeatureFlagService`           | class            | Service implementing `IFeatureFlags`                                                                                                                                      |
 | `createProvider`               | function         | Provider factory dispatching on the `provider` discriminant                                                                                                               |
-| `ConfigProvider`               | class            | Immutable config-backed provider                                                                                                                                          |
+| `StaticProvider`               | class            | Immutable static flag provider                                                                                                                                            |
 | `MemoryProvider`               | class            | Mutable in-process provider with `setFlag`/`removeFlag`/`replaceFlags`                                                                                                    |
 | `DatabaseProvider`             | class            | Polled database-backed provider                                                                                                                                           |
 | `LaunchDarklyProvider`         | class            | LaunchDarkly-backed provider bridging its async SDK to the sync contract                                                                                                  |
@@ -12793,11 +12811,11 @@ app.router.get('/beta', {
 | `createFlagGuard`              | function         | Free-function route guard — short-circuits to a redirect or a titled refusal when the flag is off; `statusCode` must be an integer 400–599, else `RangeError` at creation |
 | `FlagProvider`                 | interface        | Port implemented by all providers, and by the `'custom'` arm's instance                                                                                                   |
 | `FlagProviderStatus`           | interface        | Health status shape (`{ healthy, detail? }`)                                                                                                                              |
-| `FlagProviderType`             | type             | `'config' \| 'memory' \| 'database' \| 'launchdarkly' \| 'custom'`                                                                                                        |
-| `FlagDefinition`               | interface        | `{ enabled, percentage?, users?, tenants? }`                                                                                                                              |
+| `FlagProviderType`             | type             | `'static' \| 'memory' \| 'database' \| 'launchdarkly' \| 'custom'`                                                                                                        |
+| `FlagDefinition`               | interface        | `{ enabled, percentage?, users?, tenants? }` — no other field                                                                                                             |
 | `IFlagStore`                   | interface        | Structural facade for `DatabaseProvider`                                                                                                                                  |
-| `FeatureFlagsPluginOptions`    | type             | Discriminated union of the four provider option shapes                                                                                                                    |
-| `ConfigProviderOptions`        | interface        | The `'config'` arm — requires `options.flags`                                                                                                                             |
+| `FeatureFlagsPluginOptions`    | type             | Discriminated union of the five provider option shapes                                                                                                                    |
+| `StaticProviderOptions`        | interface        | The `'static'` arm — requires `options.flags`                                                                                                                             |
 | `MemoryProviderOptions`        | interface        | The `'memory'` arm — `options.flags` optional                                                                                                                             |
 | `DatabaseProviderOptions`      | interface        | The `'database'` arm — requires `options.store`                                                                                                                           |
 | `LaunchDarklyProviderOptions`  | interface        | The `'launchdarkly'` arm                                                                                                                                                  |
@@ -12809,24 +12827,32 @@ app.router.get('/beta', {
 ### Notes
 
 - `IFeatureFlags.isEnabled` is **synchronous**; providers refresh their state out of band.
-- **Tenant restriction.** `FlagDefinition.tenants` is a restriction, not an allowlist: when present
-  and non-empty, the flag is `false` for any context whose `tenantId` is not in the list — including
-  a context with no tenant — and it is evaluated **ahead of every other rule**, so it cannot be
-  overridden by `users` or `enabled: true`. When absent, evaluation is unchanged.
-  `FlagContext.tenantId` is optional, so existing callers and implementors are source-compatible; a
-  context without a `tenantId` only matters against a flag that scopes itself. `createFlagGuard`
-  derives `tenantId` from `ctx.request.tenant?.id` (omitting it when absent) unless
-  `options.context` is supplied.
-- The allowlist (`users`) **overrides** `enabled: false` — `{ enabled: false, users: ['user1'] }`
-  evaluates to `true` for `userId: 'user1'`.
-- `enabled` is `true` or `false`. A definition of another form is refused in the options, and in a
-  database row it is off and logged once per load.
-
-- Percentage rollout uses deterministic FNV-1a 32-bit bucketing over `` `${flag}:${userId}` ``.
+- **Evaluation order.** `enabled: false` is off for everyone, listed users included. Then `tenants`,
+  when present, restricts the flag: the flag is `false` for any context whose `tenantId` is not in
+  the list — including a context with no tenant — so a non-matching tenant cannot be overridden by
+  `users`. Then a listed `users` entry is on. Then `percentage` decides. To open a flag for a few
+  users only, use `{ enabled: true, users: ['user1'], percentage: 0 }`. `FlagContext.tenantId` is
+  optional, so existing callers and implementors are source-compatible; a context without a
+  `tenantId` only matters against a flag that scopes itself. `createFlagGuard` derives `tenantId`
+  from `ctx.request.tenant?.id` (omitting it when absent) unless `options.context` is supplied.
+- A definition may carry only `enabled`, `percentage`, `users` and `tenants`. An unknown field, an
+  empty `users` or `tenants` list, or another malformed member is refused in code. From a store,
+  that flag is off for everyone, the other flags load, and the problem is logged once per flag until
+  the problem text changes or the flag loads cleanly. A store query should return only those four
+  fields and leave out an empty or null list.
+- The guard's `context` is a static object or a function called once per request; the function may
+  return a context, `undefined` (meaning no context, not the derived one), or a promise of either. A
+  throwing or rejecting function propagates and the handler does not run.
+- Percentage rollout uses deterministic MurmurHash3 x86 32-bit bucketing over 10,000 steps: the flag
+  seeds the hash of the `userId`, so two flags pick different users. The threshold is
+  `Math.round(percentage * 100)` steps of 0.01; `100` and above is on for everyone, `0` and below is
+  off, a percentage above 0 that rounds to 0 steps is off, and a partial rollout with no `userId` is
+  off. Without a `userId`, LaunchDarkly evaluates every visitor as the shared `__anonymous__` key,
+  so pass your own key, such as a cookie id, as `userId` to tell visitors apart.
 - `FlagContext.attributes` is accepted but not consumed by the built-in evaluators; the `'custom'`
   arm is its extension point.
 - `IFeatureFlags.isEnabledAsync` is **optional** and additive. Providers with a purely local
-  snapshot (config, memory, database) have nothing to await, so `FeatureFlagService` resolves the
+  snapshot (static, memory, database) have nothing to await, so `FeatureFlagService` resolves the
   synchronous evaluation for them. Both entry points funnel through one provider, so a configured
   option governs them identically.
 - **LaunchDarkly.** Every evaluation method on the Node server SDK is asynchronous, so it cannot
@@ -12841,14 +12867,18 @@ app.router.get('/beta', {
   `fallbackValue` and schedules a background refill; once that refill completes successfully, later
   reads for that context are real LaunchDarkly state (a read before it completes, or after it fails,
   also returns `fallbackValue`); a caller that varies an attribute per request gets one
-  `fallbackValue` per new attribute set on the sync path. `start()` prewarms the anonymous context
-  and an SDK `update` event drops the cache. Use `isEnabledAsync` wherever a wrong answer on a cold
-  context would matter — and wherever the attributes vary per request; it awaits `boolVariation` and
-  carries no such caveat. With a `tenantId`, LaunchDarkly receives a multi-context
-  `{ kind: 'multi', user, tenant }` — target tenants with the context kind `tenant`; the attributes
-  `key`, `kind`, `anonymous` and `_meta` are dropped from `FlagContext.attributes` (one warning per
-  name, naming the attribute never its value), `name` is an ordinary attribute, and an empty
-  `userId`/`tenantId` counts as absent. The provider is Node/Deno/Bun only (the SDK uses
+  `fallbackValue` per new attribute set on the sync path. `start()` prewarms the anonymous context.
+  An SDK `update` naming one flag makes only that flag fall back to `fallbackValue` until its refill
+  lands; other flags keep answering from their snapshot. An update without a flag key drops every
+  snapshot. `stop()` sends pending events with a bounded `flush()` before closing the client. Use
+  `isEnabledAsync` wherever a wrong answer on a cold context would matter — and wherever the
+  attributes vary per request; it awaits `boolVariation` and carries no such caveat. Once the client
+  is connected, `isEnabledAsync` answers `false` for an unknown flag, even when `fallbackValue` is
+  `true`; before connection it returns `fallbackValue`. With a `tenantId`, LaunchDarkly receives a
+  multi-context `{ kind: 'multi', user, tenant }` — target tenants with the context kind `tenant`;
+  the attributes `key`, `kind`, `anonymous` and `_meta` are dropped from `FlagContext.attributes`
+  (one warning per name, naming the attribute never its value), `name` is an ordinary attribute, and
+  an empty `userId`/`tenantId` counts as absent. The provider is Node/Deno/Bun only (the SDK uses
   `node:events` and Node HTTP), and the SDK is never a hard dependency.
 
 ---
