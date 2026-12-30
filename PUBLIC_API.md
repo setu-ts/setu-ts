@@ -18851,8 +18851,10 @@ outside a final `prefix*`, optional parameters that are not last, and optional p
 after a `*` segment. Use `/files/*` in place of `/files/*/:name?`. `router.group()` joins its prefix
 and each path with exactly one `/`. A request may carry one extra trailing slash (`/users/` reaches
 `/users`); a static route registered with a trailing slash answers only that spelling, while a
-parameter route's trailing slash is not significant (`/users/:id/` answers `/users/42`). A pattern
-written without a leading slash is the same route as its slash-prefixed spelling.
+parameter route's trailing slash is not significant (`/users/:id/` answers `/users/42`). Since
+0.15.0 one warning at start lists the routes an earlier route always answers, such as `/users/:name`
+after `/users/:id`. A pattern written without a leading slash is the same route as its
+slash-prefixed spelling.
 
 ### Values (runtime exports)
 

@@ -71,6 +71,7 @@ import { Router } from '../router/router.ts';
 import type { RouteEntry } from '../router/router.ts';
 import { isPathDecodable } from '../router/route-matcher.ts';
 import { resolveVersioning, versionFromAccept, versionFromHeader } from '../router/versioning.ts';
+import { warnUnreachableRoutes } from '../router/unreachable-routes.ts';
 import type { ResolvedVersioning, VersioningStrategy } from '../router/versioning.ts';
 import { prepareRouteResponseSchemas } from './response-schemas.ts';
 import { LifecycleManager } from '../lifecycle/lifecycle-manager.ts';
@@ -1251,6 +1252,7 @@ class Application implements IKernelApplication {
     });
     const routes = this.#router.getAll();
     prepareRouteResponseSchemas(routes, schemaService, responseLogger);
+    warnUnreachableRoutes(routes, responseLogger);
     this.#hasResponseShapers = routes.some((entry) => entry.shapeResponse !== undefined);
     registry.seal();
 

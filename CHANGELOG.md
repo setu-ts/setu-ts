@@ -506,6 +506,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **kernel** (PR pending) — One warning at start lists the routes that an earlier route always
+  answers, such as `/users/:name` after `/users/:id`.
 - **decorator-plugin** (PR pending) — `@Inject` and `Optional` accept tokens from `createToken()`
   when `DiPlugin` is registered.
 - **decorator-plugin** (PR pending) — A class listed in `services` or `policies` that also has

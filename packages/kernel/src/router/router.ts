@@ -74,6 +74,14 @@ export interface RouteEntry {
    * no developer-chosen name is ever a key on Hono's parameter object.
    */
   paramNames: readonly string[];
+  /**
+   * The exact pattern registered on Hono, after parameter renaming and the
+   * trailing-slash rule in {@linkcode honoPattern}. The unreachable-route
+   * check at start compares it too.
+   *
+   * @internal Written at registration; never shown by `listRoutes()`.
+   */
+  matchPattern: string;
   /** Plugin that registered this route, if it was registered by a plugin. */
   owner?: string;
   /**
@@ -627,6 +635,7 @@ export class Router implements IRouterApi {
       statics: staticSegmentCount(segments),
       wildcards: wildcardSegmentCount(segments),
       paramNames: internal.names,
+      matchPattern: honoPattern(internal.pattern),
       ...(owner === undefined ? {} : { owner }),
     };
     // A route registered after start compiles (and may be refused) here, at
@@ -673,7 +682,7 @@ export class Router implements IRouterApi {
     }
     (this.#hono as unknown as HonoOn).on(
       method.toUpperCase(),
-      honoPattern(internal.pattern),
+      entry.matchPattern,
       stubHandler as HonoOnHandler,
     );
   }
@@ -1065,16 +1074,17 @@ function listedDefinition(entry: RouteEntry): RouteDefinition {
 }
 
 /**
- * Names the party that registered a route, for the duplicate-route refusal.
+ * Names the party that registered a route, for the duplicate-route refusal
+ * and the unreachable-route warning.
  *
- * Module-private with one caller by design: the two arms exist so the message
- * never says "registered by undefined", and a second call site would be a second
- * place for that wording to drift.
+ * The two arms exist so the message never says "registered by undefined".
+ * Exported for `unreachable-routes.ts` only; not part of the package barrel.
  *
  * @param entry - The entry already holding the `METHOD path` key
  * @returns `plugin 'name'` for a plugin-registered route, `the application` otherwise
+ * @internal
  */
-function describeRouteOwner(entry: RouteEntry): string {
+export function describeRouteOwner(entry: RouteEntry): string {
   return describeOwner(entry.owner);
 }
 
