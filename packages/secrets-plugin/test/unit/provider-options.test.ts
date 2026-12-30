@@ -196,6 +196,12 @@ describe('one allowed-keys table per provider', () => {
     expect(quoted).toBe('x'.repeat(100));
   });
 
+  it('escapes a control character in a printed key', () => {
+    expect(() => SecretsPlugin({ options: { 'a\nb': 1 } as unknown as EnvSecretsOptions })).toThrow(
+      "unknown option 'a\\u000ab' for provider 'env'",
+    );
+  });
+
   it('refuses unknown keys beside provider, options and fieldKeys, naming the key and provider', () => {
     expect(() =>
       SecretsPlugin({ provider: 'env', bogus: 1 } as unknown as SecretsPluginOptions),

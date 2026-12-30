@@ -157,6 +157,7 @@ const providerTypes: Readonly<Record<string, SecretsProviderType>> = {
   token: 'vault',
   mount: 'vault',
   http: 'vault',
+  requestTimeoutMs: 'vault',
   credentialsFile: 'credentials-file',
   instance: 'custom',
 };
