@@ -58,6 +58,10 @@ middleware guarding it, so a route already carrying `validateBody(...)` does not
 
 ## Installation
 
+```bash
+npm install @setu-ts/openapi-plugin
+```
+
 ```typescript
 import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
 ```

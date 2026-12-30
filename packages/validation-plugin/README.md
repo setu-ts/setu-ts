@@ -11,6 +11,10 @@ applications install their own supported version. The optional `/zod` subpath im
 
 ## Installation
 
+```bash
+npm install @setu-ts/validation-plugin zod
+```
+
 ```typescript
 import { validatedStateKey } from '@setu-ts/common';
 import { validateBody, ValidationPlugin } from '@setu-ts/validation-plugin';

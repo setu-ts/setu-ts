@@ -7,6 +7,10 @@ capability. You wire the middleware into the application pipeline yourself.
 
 ## Installation
 
+```bash
+npm install @setu-ts/exceptions
+```
+
 ```typescript
 import { errorHandler, notFound } from '@setu-ts/exceptions';
 ```
