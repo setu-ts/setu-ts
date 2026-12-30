@@ -211,7 +211,8 @@ describe('DiPlugin integration', () => {
     let stop: Promise<void> | undefined;
     let outcome: unknown;
     try {
-      await app.start();
+      // The container's own limit is what is measured, so the kernel's is off.
+      await app.start({ hookTimeoutMs: 0 });
       const root = app.services.get<IContainer>(CAPABILITIES.DI_CONTAINER);
       root.resolve('first');
       root.resolve('hung-singleton');

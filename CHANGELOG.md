@@ -27,7 +27,7 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — kernel** (PR pending) — `onClose` hooks run newest first, like `onStopping` and
   `onShutdown` ([upgrade step](docs/upgrading.md#check-onstopping-onshutdown-and-onclose-hooks)).
 - **BREAKING — kernel** (PR pending) — A request that no handler or middleware answers gets a logged
-  500 instead of an empty 200
+  500 instead of an empty 200, so a middleware must await or return `next()`
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
 - **BREAKING — kernel** (PR pending) — `ctx.response.status()` and `redirect()` throw a `RangeError`
   at the call for a status that is not a whole number from 200 to 599

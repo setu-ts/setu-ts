@@ -79,7 +79,7 @@ On a validated route, name the schema's type: `Query<number>('page')`.
 - `onClose` hooks run newest first. Close a resource in the plugin that opens it, and list that
   plugin in `dependencies` of the plugins that use it.
 
-### Answer every request and await next
+### Answer every request and await `next()`
 
 **Who:** Apps with a handler or middleware that can finish without calling a response method, or
 that pass a computed status.
