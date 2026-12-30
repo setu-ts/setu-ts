@@ -437,7 +437,7 @@ describe('stream replay', () => {
           { type: 'error', errorText: 'Agent run failed.' },
         ],
       });
-      const ctx = h.ctx();
+      const ctx = h.ctx('tenant', 'user', new Headers({ 'last-event-id': '0.0.0' }));
       await respond(ctx, updated, {
         store: h.store,
         runtime: h.runtime,
@@ -478,7 +478,7 @@ describe('stream replay', () => {
           { type: 'text-start', id: 't' },
         ],
       });
-      const ctx = h.ctx();
+      const ctx = h.ctx('tenant', 'user', new Headers({ 'last-event-id': '0.0.0' }));
       await respond(ctx, updated, {
         store: h.store,
         runtime: h.runtime,

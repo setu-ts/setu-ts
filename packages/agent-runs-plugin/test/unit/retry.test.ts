@@ -48,7 +48,14 @@ describe('retry after a failed model call', () => {
   it('does not run a finished tool again and replays without the error chunk', async () => {
     const execute = vi.fn(() => 'effect');
     const ai = fakeAi([
-      toolReply(),
+      {
+        ...toolReply(),
+        chunks: [
+          { type: 'start-step' },
+          { type: 'tool-input-available', toolCallId: 'c', toolName: 'act', input: {} },
+          { type: 'finish-step' },
+        ],
+      },
       {
         messages: [],
         finishReason: 'error',
@@ -254,6 +261,7 @@ describe('retry access and state', () => {
     const h = await harness();
     try {
       const { retentionMs, maxClockSkewMs } = h.deps.options;
+      h.advance(2 * retentionMs);
       const now = h.runtime.now();
       await h.store.create(
         row({ id: 'old', status: 'failed', updatedAt: now - retentionMs - maxClockSkewMs - 1 }),
