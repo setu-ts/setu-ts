@@ -127,8 +127,6 @@ class FakeLifecycleServices {
   #onCloseHandlers: Array<() => Promise<void>> = [];
   #onStoppingHandlers: Array<() => Promise<void>> = [];
 
-  onBootstrap(): void {}
-  onInit(): void {}
   onClose(handler: () => Promise<void>): void {
     this.#onCloseHandlers.push(handler);
   }

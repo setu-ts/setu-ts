@@ -640,7 +640,7 @@ describe('EventsMessagingBridge', () => {
     };
     await EventsMessagingBridge({ eventTypes: ['a'], ...options }).register({
       services: { has: (key: string) => key in services, get: (key: string) => services[key] },
-      lifecycle: { onBootstrap: (): void => {}, onInit: (): void => {}, onClose: () => {} },
+      lifecycle: { onClose: () => {} },
     } as unknown as IPluginContext);
     await handle!({ id: '1', type: 'a', occurredOn: new Date(0), data: {} });
     await new Promise((resolve) => setTimeout(resolve, 0));

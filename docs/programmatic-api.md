@@ -405,13 +405,16 @@ the remaining shutdown phases finish. Refused requests carry the reserved
 request lifecycle hook, middleware or handler ran. An application setting that header makes the same
 not-processed claim and a client that honours the marker may send that request again.
 
+These hooks also run after a failed or cancelled start, in the same order. Register a hook inside
+`onBootstrap` when it must only run once the start got that far.
+
 ```typescript
 ctx.lifecycle.onStopping(() => {
   // Tell an external load balancer or service registry to stop sending traffic.
 });
 
 ctx.lifecycle.onShutdown(() => {
-  // Flush buffers and close resources after the kernel drains; the server has stopped accepting
+  // Flush buffers and finish work after the kernel drains; the server has stopped accepting
   // connections and its close is in progress.
 });
 

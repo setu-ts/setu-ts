@@ -718,18 +718,7 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
         });
       }
 
-      const waitForHandlers = registerDrain(ctx, broker, drainTimeoutMs);
-      // Drain before resource close hooks on a failed or cancelled start.
-      const registerCloseDrain = (): void =>
-        ctx.lifecycle.onClose(async () => {
-          try {
-            await waitForHandlers();
-          } finally {
-            await outboxDrain?.();
-          }
-        });
-      ctx.lifecycle.onInit(registerCloseDrain);
-      ctx.lifecycle.onBootstrap(registerCloseDrain);
+      registerDrain(ctx, broker, drainTimeoutMs);
 
       // Declared subscription INSTANCES register now, exactly as an
       // imperative `broker.subscribe()` call made before this arm existed

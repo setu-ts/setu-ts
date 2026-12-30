@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { EventHandler, IPlugin, IServiceRegistry, MessageHandler } from '@setu-ts/common';
 import { CachePlugin } from '../packages/cache-plugin/src/index.ts';
 import {
@@ -34,8 +34,10 @@ import { SchedulerPlugin } from '../packages/scheduler-plugin/src/index.ts';
 const STOP = 'stop';
 const INIT = 'failed init';
 const BOOTSTRAP = 'failed bootstrap';
+const EARLY_INIT = 'failed init of an earlier plugin';
+const REGISTER = 'failed registration';
 const failure = new Error('startup did not complete');
-type Exit = typeof STOP | typeof INIT | typeof BOOTSTRAP;
+type Exit = typeof STOP | typeof INIT | typeof BOOTSTRAP | typeof EARLY_INIT | typeof REGISTER;
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -48,23 +50,35 @@ function application(
 ) {
   const trigger = Promise.withResolvers<void>();
   const ready = Promise.withResolvers<void>();
+  const work = async (services: IServiceRegistry): Promise<void> => {
+    await prepare(services);
+    ready.resolve();
+    if (exit === STOP) return;
+    await trigger.promise;
+    throw failure;
+  };
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
+      {
+        name: 'earlier-plugin',
+        version: '1.0.0',
+        priority: PLUGIN_PRIORITY.HIGHEST,
+        register(ctx) {
+          if (exit === EARLY_INIT) ctx.lifecycle.onInit(() => work(ctx.services));
+        },
+      },
       ...plugins,
       {
         name: 'application-work',
         version: '1.0.0',
-        register(ctx) {
-          const run = async (): Promise<void> => {
-            await prepare(ctx.services);
-            ready.resolve();
-            if (exit === STOP) return;
-            await trigger.promise;
-            throw failure;
-          };
-          if (exit === INIT) ctx.lifecycle.onInit(run);
-          else ctx.lifecycle.onBootstrap(run);
+        priority: PLUGIN_PRIORITY.LOWEST,
+        async register(ctx) {
+          if (exit === REGISTER) await work(ctx.services);
+          if (exit === INIT) ctx.lifecycle.onInit(() => work(ctx.services));
+          if (exit === STOP || exit === BOOTSTRAP) {
+            ctx.lifecycle.onBootstrap(() => work(ctx.services));
+          }
         },
       },
     ],
@@ -111,7 +125,7 @@ describe.each(['forward', 'reverse'] as const)('plugins listed %s', (order) => {
   const listed = (plugins: IPlugin[]): IPlugin[] =>
     order === 'forward' ? plugins : plugins.toReversed();
 
-  it.each([STOP, INIT, BOOTSTRAP] as const)(
+  it.each([STOP, INIT, BOOTSTRAP, EARLY_INIT, REGISTER] as const)(
     'disposes DI with its services available after %s',
     async (exit) => {
       const disposed = vi.fn();
@@ -145,6 +159,8 @@ describe.each(['forward', 'reverse'] as const)('plugins listed %s', (order) => {
                 const steps = [
                   () => writeAndRead(services, 'dispose'),
                   async () => {
+                    // It has no store before its init hook ran.
+                    if (exit === EARLY_INIT || exit === REGISTER) return;
                     const result = await services
                       .get(CAPABILITIES.IDEMPOTENCY)
                       .within<string, IUnitOfWork>(
@@ -198,7 +214,7 @@ describe.each(['forward', 'reverse'] as const)('plugins listed %s', (order) => {
     },
   );
 
-  describe.each([STOP, INIT, BOOTSTRAP] as const)('after %s', (exit) => {
+  describe.each([STOP, INIT, BOOTSTRAP, EARLY_INIT, REGISTER] as const)('after %s', (exit) => {
     it.each(['queue', 'scheduler', 'messaging'] as const)(
       'finishes database work started by %s before closing',
       async (kind) => {
@@ -270,79 +286,83 @@ describe.each(['forward', 'reverse'] as const)('plugins listed %s', (order) => {
       },
     );
 
-    it('settles an outbox sweep before disconnecting and handles an inbox delivery during disconnect', async () => {
-      const publishing = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      const inboxCommitted = vi.fn();
-      const publish = InMemoryBroker.prototype.publish;
-      vi.spyOn(InMemoryBroker.prototype, 'publish').mockImplementation(async function (
-        this: InMemoryBroker,
-        ...args: Parameters<InMemoryBroker['publish']>
-      ) {
-        if (args[0] === orderPlaced.topic) {
-          publishing.resolve();
-          await release.promise;
-        }
-        await publish.apply(this, args);
-      });
-      const disconnect = InMemoryBroker.prototype.disconnect;
-      const closed = vi
-        .spyOn(InMemoryBroker.prototype, 'disconnect')
-        .mockImplementation(async function (this: InMemoryBroker) {
-          try {
-            await publish.call(this, hired.topic, envelope('during-close'));
-            await vi.waitFor(() => expect(inbox.rows.size).toBe(1));
-          } finally {
-            await disconnect.call(this);
+    // The outbox and the inbox have no store before their init hooks ran.
+    it.skipIf(exit === EARLY_INIT || exit === REGISTER)(
+      'settles an outbox sweep before disconnecting and handles an inbox delivery during disconnect',
+      async () => {
+        const publishing = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const inboxCommitted = vi.fn();
+        const publish = InMemoryBroker.prototype.publish;
+        vi.spyOn(InMemoryBroker.prototype, 'publish').mockImplementation(async function (
+          this: InMemoryBroker,
+          ...args: Parameters<InMemoryBroker['publish']>
+        ) {
+          if (args[0] === orderPlaced.topic) {
+            publishing.resolve();
+            await release.promise;
           }
+          await publish.apply(this, args);
         });
-      let sweep: Promise<unknown> | undefined;
-      const inbox = new FakeInboxStore();
-      const app = application(
-        listed([
-          DatabasePlugin({ type: 'memory' }),
-          MessagingPlugin({
-            outbox: { store: createDatabaseOutboxStore(), relay: { schedule: false } },
-            inbox: { store: inbox, purge: { schedule: false } },
-            subscriptions: [
-              onIntegrationEvent(
-                hired,
-                (payload) => {
-                  expect(payload.personId).toBe('p-1');
-                  inboxCommitted();
-                },
-                { inbox: { consumer: 'people' } },
-              ),
-            ],
-          }),
-        ]),
-        exit,
-        async (services) => {
-          const db = services.get(CAPABILITIES.DATABASE);
-          const outbox = services.get(CAPABILITIES.OUTBOX);
-          await db.transaction((uow) => outbox.write(uow, orderPlaced, { n: 1 }));
-          sweep = outbox.sweep();
-          await Promise.race([
-            publishing.promise,
-            sweep.then(() => {
-              throw new Error('The sweep finished before publishing entered');
+        const disconnect = InMemoryBroker.prototype.disconnect;
+        const closed = vi
+          .spyOn(InMemoryBroker.prototype, 'disconnect')
+          .mockImplementation(async function (this: InMemoryBroker) {
+            try {
+              await publish.call(this, hired.topic, envelope('during-close'));
+              await vi.waitFor(() => expect(inbox.rows.size).toBe(1));
+            } finally {
+              await disconnect.call(this);
+            }
+          });
+        let sweep: Promise<unknown> | undefined;
+        const inbox = new FakeInboxStore();
+        const app = application(
+          listed([
+            DatabasePlugin({ type: 'memory' }),
+            MessagingPlugin({
+              outbox: { store: createDatabaseOutboxStore(), relay: { schedule: false } },
+              inbox: { store: inbox, purge: { schedule: false } },
+              subscriptions: [
+                onIntegrationEvent(
+                  hired,
+                  (payload) => {
+                    expect(payload.personId).toBe('p-1');
+                    inboxCommitted();
+                  },
+                  { inbox: { consumer: 'people' } },
+                ),
+              ],
             }),
-          ]);
-        },
-      );
-      await app.run(async () => {
-        await setImmediate();
-        try {
-          expect(closed).not.toHaveBeenCalled();
-        } finally {
-          release.resolve();
-        }
-        await expect(sweep).resolves.toMatchObject({ published: 1 });
-      });
-      expect(closed).toHaveBeenCalledOnce();
-      expect(inboxCommitted).toHaveBeenCalledOnce();
-      expect(inbox.rows.size).toBe(1);
-    });
+          ]),
+          exit,
+          async (services) => {
+            const db = services.get(CAPABILITIES.DATABASE);
+            const outbox = services.get(CAPABILITIES.OUTBOX);
+            await db.transaction((uow) => outbox.write(uow, orderPlaced, { n: 1 }));
+            sweep = outbox.sweep();
+            await Promise.race([
+              publishing.promise,
+              sweep.then(() => {
+                throw new Error('The sweep finished before publishing entered');
+              }),
+            ]);
+          },
+        );
+        await app.run(async () => {
+          await setImmediate();
+          try {
+            expect(closed).not.toHaveBeenCalled();
+          } finally {
+            release.resolve();
+          }
+          await expect(sweep).resolves.toMatchObject({ published: 1 });
+        });
+        expect(closed).toHaveBeenCalledOnce();
+        expect(inboxCommitted).toHaveBeenCalledOnce();
+        expect(inbox.rows.size).toBe(1);
+      },
+    );
 
     it('unsubscribes the event bridge and backplane while the broker is connected', async () => {
       let connected = false;

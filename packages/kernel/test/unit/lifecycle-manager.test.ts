@@ -209,7 +209,7 @@ describe('LifecycleManager — onShutdown', () => {
 });
 
 describe('LifecycleManager after a cancelled start', () => {
-  it('runs a late close hook at once and drops every other registration', async () => {
+  it('adds a close hook to the phase until it begins, then runs a late one at once', async () => {
     const lifecycle = new LifecycleManager();
     const late: (() => void | Promise<void>)[] = [];
     lifecycle.cancelRegistrations((hook) => late.push(hook));
@@ -234,10 +234,13 @@ describe('LifecycleManager after a cancelled start', () => {
     expect(lifecycle.getResponseHooks()).toHaveLength(0);
     expect(lifecycle.getErrorHooks()).toHaveLength(0);
     expect(lifecycle.hasStopping()).toBe(false);
-    expect(ran).toEqual([]);
+    expect(ran).toEqual(['close']);
+    expect(late).toHaveLength(0);
+
+    lifecycle.onClose(() => void ran.push('late close'));
     expect(late).toHaveLength(1);
     await late[0]!();
-    expect(ran).toEqual(['close']);
+    expect(ran).toEqual(['close', 'late close']);
   });
 });
 

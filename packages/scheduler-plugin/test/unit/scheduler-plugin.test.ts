@@ -91,8 +91,6 @@ describe('SchedulerPlugin', () => {
       },
       lifecycle: {
         onStopping(_fn: () => void | Promise<void>) {},
-        onBootstrap: (): void => {},
-        onInit: (): void => {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -132,8 +130,6 @@ describe('SchedulerPlugin', () => {
       },
       lifecycle: {
         onStopping(_fn: () => void | Promise<void>) {},
-        onBootstrap: (): void => {},
-        onInit: (): void => {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -171,8 +167,6 @@ describe('SchedulerPlugin', () => {
       },
       lifecycle: {
         onStopping(_fn: () => void | Promise<void>) {},
-        onBootstrap: (): void => {},
-        onInit: (): void => {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -209,8 +203,6 @@ describe('SchedulerPlugin', () => {
       },
       lifecycle: {
         onStopping(_fn: () => void | Promise<void>) {},
-        onBootstrap: (): void => {},
-        onInit: (): void => {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -267,8 +259,6 @@ describe('SchedulerPlugin acquire bound (M101a V8-24)', () => {
       health: { register(_name: string, _fn: HealthIndicatorFn) {} },
       lifecycle: {
         onStopping(_fn: () => void | Promise<void>) {},
-        onBootstrap: (): void => {},
-        onInit: (): void => {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },
@@ -323,8 +313,6 @@ describe('SchedulerPlugin drain timeout option', () => {
         onStopping(fn: () => Promise<void>) {
           stoppingCallbacks.push(fn);
         },
-        onBootstrap: (): void => {},
-        onInit: (): void => {},
         onClose(fn: () => Promise<void>) {
           closeCallbacks.push(fn);
         },

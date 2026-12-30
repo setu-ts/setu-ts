@@ -71,7 +71,6 @@ function createHarness(platform: 'deno' | 'cloudflare-workers' = 'deno'): Harnes
     },
     lifecycle: {
       onStopping: (_hook: () => void | Promise<void>): void => {},
-      onBootstrap: (): void => {},
       onClose: (_hook: () => void | Promise<void>): void => {},
       onInit: (hook: () => void | Promise<void>): void => {
         initHooks.push(hook);
@@ -144,13 +143,14 @@ function everyDefinition(
 }
 
 describe('SchedulerPlugin({ jobs }) registration arms', () => {
-  it('registers an instance entry at register() timing, before any onInit hook runs', async () => {
+  it('registers an instance entry at register() timing, with no onInit hook', async () => {
     const delivered: string[] = [];
-    const { runtime } = await boot({
+    const { harness, runtime } = await boot({
       jobs: [everyDefinition(delivered, 'instance-job')],
     });
 
-    // Instance timing: no init hook has run, and the job already answers.
+    // Instance timing: no init hook exists, and the job already answers.
+    expect(harness.initHooks).toHaveLength(0);
     await runtime.advance(ONE_FIRE_MS);
     expect(delivered).toEqual(['instance-job']);
   });
@@ -224,7 +224,8 @@ describe('SchedulerPlugin({ jobs }) registration arms', () => {
     await runtime.advance(ONE_FIRE_MS);
     expect(delivered).toEqual([]);
 
-    // The hook builds the entry from the registry.
+    // Exactly one hook was registered, and it received the registry.
+    expect(harness.initHooks).toHaveLength(1);
     await runInitHooks(harness);
     expect(received).toBe(harness.ctx.services);
 
@@ -353,7 +354,7 @@ describe('SchedulerPlugin({ behaviors }) registration arms', () => {
     await expect(runInitHooks(harness)).rejects.toThrow('behavior exploded');
   });
 
-  it('hands behavior instances to the chain at register() before any onInit hook runs', async () => {
+  it('hands behavior instances to the chain at register() with no onInit hook', async () => {
     const envelopes: IngressContext[] = [];
     const behavior: IIngressBehavior = {
       handle(ctx: IngressContext, next: () => Promise<void>): void | Promise<void> {
@@ -361,10 +362,12 @@ describe('SchedulerPlugin({ behaviors }) registration arms', () => {
         return next();
       },
     };
-    const { scheduler, runtime } = await boot({ behaviors: [behavior] });
+    const { harness, scheduler, runtime } = await boot({ behaviors: [behavior] });
     await scheduler.every('echo', TICK_MS, () => {});
 
-    // Instances need no resolution, so they work before any init hook runs.
+    // Instances need no resolution, so no lifecycle hook is registered at all.
+    expect(harness.initHooks).toHaveLength(0);
+
     await runtime.advance(ONE_FIRE_MS);
 
     expect(envelopes).toHaveLength(1);

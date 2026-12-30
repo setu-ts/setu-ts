@@ -472,7 +472,7 @@ class Application implements IKernelApplication {
   /** Settles (rejecting) when `stop()` cancels the running start. */
   #startCancelled: Promise<never> | null = null;
   #cancelled = false;
-  /** Set while a start that already failed runs its close hooks. */
+  /** Set while a start that already failed runs its stopping, shutdown and close hooks. */
   #startFailing = false;
   /** Created on first read of `ctx.signal`, so an unread signal costs nothing. */
   #startAbort: AbortController | undefined;
@@ -767,17 +767,14 @@ class Application implements IKernelApplication {
       this.#collector?.markRunning();
     } catch (error) {
       if (!this.#cancelled) this.#startFailing = true;
-      // Plugins may have connected resources and registered their `onClose`
-      // hook before a later registration, environment validation, or `onInit`
-      // step fails. `stop()` deliberately no-ops after a failed start, so this
-      // is the only lifecycle path that can release those partial-start
-      // resources. Preserve the startup failure: it is the actionable error
-      // the caller needs to correct.
-      try {
-        await this.#lifecycle.runClose();
-      } catch {
-        // Report the startup failure after all close hooks have run.
-      }
+      // Plugins may have started work and connected resources before the step
+      // that failed. `stop()` does nothing after a failed start, so the hooks
+      // registered so far run here, in the order of a normal stop: work finishes
+      // before the resources it uses close. The caller gets the startup failure;
+      // a failing hook never replaces it or holds back the next phase.
+      await this.#lifecycle.runStopping().catch(() => {});
+      await this.#lifecycle.runShutdown().catch(() => {});
+      await this.#lifecycle.runClose().catch(() => {});
       this.#unsubscribeFatalErrors();
       this.#started = false;
       // Terminal failure state: retained node/edge/event buffers are cleared
@@ -1270,7 +1267,7 @@ class Application implements IKernelApplication {
     // beside it: the shutdown used to run before a plugin still connecting had
     // registered its close hook, and the start then carried on to `listen`.
     // The returned promise settles once the start has unwound (its own catch
-    // runs the close hooks). A start that finished before the cancellation
+    // runs the stop hooks). A start that finished before the cancellation
     // reached it is stopped normally.
     if (this.#startPromise !== null) {
       // A start that has already failed is unwinding on its own: wait for it,

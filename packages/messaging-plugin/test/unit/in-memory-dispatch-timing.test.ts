@@ -335,7 +335,6 @@ describe('MessagingPlugin supplies the in-memory failure reporter (M89c §3.1b)'
       },
       health: { register: (): void => {} },
       lifecycle: {
-        onBootstrap: (): void => {},
         onClose: (): void => {},
         onStopping: (): void => {},
         onShutdown: (): void => {},

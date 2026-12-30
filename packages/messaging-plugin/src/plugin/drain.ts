@@ -39,23 +39,19 @@ export function resolveDrainTimeoutMs(value: number | undefined): number {
  * @param ctx - The plugin context
  * @param broker - The composed broker
  * @param timeoutMs - The validated bound
- * @returns The final wait, also used when startup ends before shutdown
  */
 export function registerDrain(
   ctx: IPluginContext,
   broker: MessageBrokerAdapter,
   timeoutMs: number,
-): () => Promise<void> {
+): void {
   let spent = 0;
-  let waited = false;
   ctx.lifecycle.onStopping(async () => {
     const started = ctx.runtime.hrtime();
     await broker.drainHandlers('shared', timeoutMs);
     spent = ctx.runtime.hrtime() - started;
   });
-  const waitForHandlers = async (): Promise<void> => {
-    if (waited) return;
-    waited = true;
+  ctx.lifecycle.onShutdown(async () => {
     const remaining = Math.max(0, timeoutMs - spent);
     // Asked again, so that a handler which finished in between is not counted.
     const running = await Promise.all([
@@ -69,7 +65,5 @@ export function registerDrain(
         `Messaging stopped waiting after ${timeoutMs} ms with ${left} message handler(s) still running`,
       ),
     );
-  };
-  ctx.lifecycle.onShutdown(waitForHandlers);
-  return waitForHandlers;
+  });
 }

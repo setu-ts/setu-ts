@@ -457,8 +457,9 @@ export interface ICliApi {
 /**
  * Lifecycle hook registration surface. `onStopping`, `onShutdown` and `onClose`
  * hooks run in reverse registration order (last registered first). Every other
- * phase runs in registration order. In the stopping, shutdown and close
- * phases every hook runs even when an earlier one rejects; the failures are
+ * phase runs in registration order. After a failed or cancelled start, the
+ * stopping, shutdown and close hooks registered so far run in that order. In the
+ * stopping, shutdown and close phases every hook runs even when an earlier one rejects; the failures are
  * reported when `stop()` settles, one failure as itself and several as an
  * `AggregateError`.
  *
@@ -523,12 +524,16 @@ export interface ILifecycleApi {
    * registered this window has zero width and `stop()` behaves exactly as it
    * did before.
    *
+   * Also runs after a failed or cancelled start. Register a hook inside
+   * {@linkcode onBootstrap} when it only makes sense once the start got that far.
+   *
    * @param fn - Hook body
    * @since 0.2.0
    */
   onStopping(fn: () => void | Promise<void>): void;
   /**
-   * Runs when shutdown begins — close connections, flush buffers here.
+   * Runs when shutdown begins — flush buffers and finish work here. Also runs
+   * after a failed or cancelled start.
    *
    * By this point the application is already refusing new requests and the
    * server has stopped accepting connections with its close in progress; use

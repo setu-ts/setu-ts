@@ -10406,9 +10406,8 @@ value out of range, `NaN` or a fraction throws a `RangeError` naming the option,
 - **Shutdown.** A scheduled sweep ends after its current row once the application begins to stop.
   The relay then drains in an `onShutdown` hook, which the kernel runs before ANY close hook — the
   broker's and the database's included: the outbox becomes closing (`dispatch()` is a no-op and a
-  failure writes no attempt), both jobs are removed, and the in-flight sweep is awaited. A failed or
-  cancelled start runs close hooks. Messaging drains the relay before disconnecting the broker on
-  that path too.
+  failure writes no attempt), both jobs are removed, and the in-flight sweep is awaited. The same
+  happens after a failed or cancelled start.
 - **Health.** `down` with `ready: false` before the store is verified and once closing; `down` with
   `reachable: false` when `stats()` does not answer (cached 5 s, bounded 2 s); `up` with
   `data.reasons` from a fixed vocabulary — cluster-wide, from the store: `oldest-pending-age` (past
@@ -18153,7 +18152,8 @@ Contract notes:
   `onShutdown`/`onClose` phases have run: a failing hook must not be able to prevent the application
   from stopping. A failing socket close is observed at the same `stop()` settlement point, reported
   alongside the phase failures the same way. With no hook registered the phase is skipped and
-  `stop()` behaves exactly as before.
+  `stop()` behaves exactly as before. A failed or cancelled start runs the hooks registered so far
+  in the same three phases; `start()` still rejects with its own error, never with a hook's.
 - Schema positions (`RouteSchema`, `IValidationService`, `IOpenApiApi`) are typed `unknown` so
   `common` carries no validator dependency; the validation plugin narrows them (Zod by default).
 - `RouteSchema.operationId?: string` and `RouteSchema.description?: string` (since 0.10.0) declare
@@ -18886,8 +18886,8 @@ Contract notes:
   `Cannot retry start() after plugins have registered … Create a new application instead.`: the
   plugins that ran left their services (in a registry that may already be sealed), lifecycle hooks,
   routes and middleware behind, and possibly resources outside the kernel, none of which can be
-  un-run. The failed attempt's `onClose` hooks have already run. Restart after a successful
-  `start()` + `stop()` is not supported either — `start()` throws
+  un-run. The failed attempt's stopping, shutdown and close hooks have already run. Restart after a
+  successful `start()` + `stop()` is not supported either — `start()` throws
   `Application has already been started.`
 - **`hasPlugin(name: string): boolean`** reports whether a plugin carrying that name is pending. A
   pure read — it resolves and constructs nothing. It exists so a caller applying several exclusions
@@ -19434,14 +19434,14 @@ Contract notes:
   own registry only when it registers a token, and instances of its own registrations are held by
   the scope that resolves them, so request volume never grows anything the root holds.
 - **Disposal**: `ProviderOptions.dispose` runs from `dispose()` — for a request scope when the
-  request finishes, for the root in `DiPlugin`'s `onClose` hook. Each asynchronous dispose is
-  bounded at 5000 ms, on the runtime's timers when a runtime is registered
-  (`ContainerConfig.timing`); one that never settles is reported in the `AggregateError` and the
-  rest still run, so `app.stop()` is never held indefinitely. The bound is per disposal, not a
-  total: k disposals that never settle take about k × 5000 ms, which can exceed the 10 s shutdown
-  drain. A request scope reports each disposal failure itself, through `DiPlugin`'s logger at `warn`
-  (`ContainerConfig.reportDisposeError`), whenever it settles — also after the kernel's 5000 ms
-  cleanup bound has already reported its own timeout.
+  request finishes, for the root before any other plugin's `onClose` hook, so a disposer can still
+  use the database, cache or broker. Each asynchronous dispose is bounded at 5000 ms, on the
+  runtime's timers when a runtime is registered (`ContainerConfig.timing`); one that never settles
+  is reported in the `AggregateError` and the rest still run, so `app.stop()` is never held
+  indefinitely. The bound is per disposal, not a total: k disposals that never settle take about k ×
+  5000 ms, which can exceed the 10 s shutdown drain. A request scope reports each disposal failure
+  itself, through `DiPlugin`'s logger at `warn` (`ContainerConfig.reportDisposeError`), whenever it
+  settles — also after the kernel's 5000 ms cleanup bound has already reported its own timeout.
 - **Auto-registration** (`autoRegister`, default `true` since 0.9.0): a token not in the container
   falls back to the kernel's `ServiceRegistry`, checked with `has()` during validation and resolved
   lazily once, then cached as a singleton; `false` confines resolution to the container's own

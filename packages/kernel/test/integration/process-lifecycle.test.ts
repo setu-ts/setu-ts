@@ -312,7 +312,7 @@ describe('drain start reaches the adapter (V13-23)', () => {
 });
 
 describe('a stop during start cancels the start (V13-43)', () => {
-  it('rejects start, runs the close hooks, and never listens', async () => {
+  it('rejects start, runs the stop hooks in order, and never listens', async () => {
     const fake = createFakeRuntime();
     const calls: LogCall[] = [];
     const hanging = deferred();
@@ -344,7 +344,7 @@ describe('a stop during start cancels the start (V13-43)', () => {
 
     await app.stop();
     await expect(starting).rejects.toBeInstanceOf(StartCancelledError);
-    expect(ran).toEqual(['close']);
+    expect(ran).toEqual(['stopping', 'shutdown', 'close']);
     expect(signal?.aborted).toBe(true);
     expect(withMessage(calls, 'Startup cancelled')[0]?.level).toBe('warn');
 
@@ -355,7 +355,7 @@ describe('a stop during start cancels the start (V13-43)', () => {
       ran.push('late close');
     });
     await flush();
-    expect(ran).toEqual(['close', 'late close']);
+    expect(ran).toEqual(['stopping', 'shutdown', 'close', 'late close']);
     expect(fake.adapter.listening).toBe(false);
     // A second stop returns at once.
     await app.stop();

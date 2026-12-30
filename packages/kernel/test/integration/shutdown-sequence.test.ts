@@ -41,6 +41,49 @@ function deferred(): {
 }
 
 describe('application shutdown sequence', () => {
+  it('runs all three phases after a failed start and keeps the startup error', async () => {
+    const ran: string[] = [];
+    const failure = new Error('init failed');
+    const app = createApplication({
+      plugins: [
+        runtimePlugin(),
+        {
+          name: 'hooks',
+          version: '1.0.0',
+          register(ctx): void {
+            for (const n of [1, 2]) {
+              const run = (phase: string) => (): void => {
+                ran.push(`${phase} ${n}`);
+                throw new Error(`${phase} failed`);
+              };
+              ctx.lifecycle.onClose(run('close'));
+              ctx.lifecycle.onShutdown(run('shutdown'));
+              ctx.lifecycle.onStopping(run('stopping'));
+            }
+            ctx.lifecycle.onInit(() => {
+              ctx.lifecycle.onBootstrap(() => {
+                ctx.lifecycle.onStopping(() => void ran.push('never'));
+              });
+              throw failure;
+            });
+          },
+        },
+      ],
+    });
+
+    await expect(app.start()).rejects.toBe(failure);
+    expect(ran).toEqual([
+      'stopping 2',
+      'stopping 1',
+      'shutdown 2',
+      'shutdown 1',
+      'close 2',
+      'close 1',
+    ]);
+    await app.stop();
+    expect(ran).toHaveLength(6);
+  });
+
   it('runs later shutdown hooks and every close hook after a shutdown failure', async () => {
     const ran: string[] = [];
     const failure = new Error('shutdown failed');

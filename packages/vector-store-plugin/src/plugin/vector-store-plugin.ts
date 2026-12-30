@@ -93,9 +93,9 @@ export function VectorStorePlugin(options: VectorStorePluginOptions): IPlugin {
     async register(ctx: IPluginContext): Promise<void> {
       const adapter = typeof source === 'function' ? await source(ctx.runtime) : source;
       assertAdapter(adapter);
-      // Registered before the backend is touched, and on close rather than
-      // shutdown: a failed start runs only the close hooks, so an adapter that
-      // opened a connection and then failed to ensure a collection is closed.
+      // Registered before the backend is touched: an adapter that opened a
+      // connection and then failed to ensure a collection is closed. On close
+      // rather than shutdown, so work finishing during shutdown can use it.
       let closed = false;
       ctx.lifecycle.onClose(async () => {
         closed = true;

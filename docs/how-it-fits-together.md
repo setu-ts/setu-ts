@@ -126,8 +126,12 @@ single `AggregateError` (`One or more stopping hooks failed.` / `One or more shu
 / `One or more close hooks failed.`), and more than one failed step as an
 `AggregateError('One or more shutdown steps failed.')`.
 
-Release connections (database, broker, Redis) in `onClose`. That way a failed `start()` releases
-them too. Close hooks also run when startup is cancelled.
+A failed or cancelled `start()` runs the same three phases with the hooks registered so far, so work
+that already started finishes before its resources close. `start()` still rejects with its own
+error.
+
+- Release connections (database, broker, Redis) in `onClose`.
+- Register a hook inside `onBootstrap` when it must only run once the start got that far.
 
 ## Where a Service Lives
 

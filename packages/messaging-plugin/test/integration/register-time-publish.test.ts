@@ -58,7 +58,6 @@ function createHarness(): Harness {
       register: (): void => {},
     },
     lifecycle: {
-      onBootstrap: (): void => {},
       onClose: (): void => {},
       onStopping: (): void => {},
       onShutdown: (): void => {},
@@ -112,7 +111,9 @@ describe('a register-time awaited publish no longer deadlocks startup (X16-1)', 
     });
     await messaging.register(harness.ctx);
 
-    // A publish handed off now is held until onInit.
+    // The gate is armed: a publish handed off NOW is held until onInit.
+    expect(harness.initHooks).toHaveLength(1);
+
     // The second plugin resolves the broker in its own register() — the door
     // no deferral inside the messaging plugin can close — and AWAITS a
     // publish there. Pre-M89c this line hung the boot.

@@ -495,11 +495,6 @@ export function QueuePlugin(options?: QueuePluginOptions): IPlugin {
       // drain bound is discarded.
       ctx.lifecycle.onStopping(() => service.drain());
 
-      // Drain before resource close hooks on a failed or cancelled start.
-      const registerCloseDrain = (): void => ctx.lifecycle.onClose(() => service.drain());
-      ctx.lifecycle.onInit(registerCloseDrain);
-      ctx.lifecycle.onBootstrap(registerCloseDrain);
-
       // Factory entries resolve at `onInit` — the first phase at which the
       // registry holds every capability, and still before the application
       // serves. A throwing factory rejects `start()` naming the option and the

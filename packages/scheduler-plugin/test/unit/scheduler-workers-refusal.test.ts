@@ -40,8 +40,6 @@ function contextOn(platform: () => string): {
     },
     lifecycle: {
       onStopping(_fn: () => void | Promise<void>) {},
-      onBootstrap: (): void => {},
-      onInit: (): void => {},
       onClose(_fn: () => Promise<void>) {},
     },
   };

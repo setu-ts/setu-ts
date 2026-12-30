@@ -38,8 +38,6 @@ describe('QueuePlugin Redis namespace', () => {
         },
         health: { register: () => {} },
         lifecycle: {
-          onBootstrap: (): void => {},
-          onInit: (): void => {},
           onClose: (fn: () => void | Promise<void>) => {
             close.push(fn);
           },

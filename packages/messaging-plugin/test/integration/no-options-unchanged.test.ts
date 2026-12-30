@@ -148,7 +148,6 @@ async function boot(options: Record<string, unknown>): Promise<{
       register: (_name: string, _check: () => Promise<HealthCheckResult>): void => {},
     },
     lifecycle: {
-      onBootstrap: (): void => {},
       onClose: (_hook: () => void | Promise<void>): void => {},
       onStopping: (): void => {},
       onShutdown: (): void => {},

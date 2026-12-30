@@ -76,12 +76,7 @@ describe('DuplicateProcessorError', () => {
         },
       },
       health: { register: (): void => {} },
-      lifecycle: {
-        onBootstrap: (): void => {},
-        onClose: (): void => {},
-        onInit: (): void => {},
-        onStopping: (): void => {},
-      },
+      lifecycle: { onClose: (): void => {}, onInit: (): void => {}, onStopping: (): void => {} },
     } as never);
     const app = registered.get('queue') as IQueue;
     const first = vi.fn();

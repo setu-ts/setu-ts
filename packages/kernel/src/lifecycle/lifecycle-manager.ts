@@ -81,8 +81,10 @@ export class LifecycleManager implements ILifecycleApi {
   readonly #shutdown: VoidHook[] = [];
   readonly #close: VoidHook[] = [];
   #observer: LifecycleObserver | undefined;
-  /** Set once a start was cancelled: late close hooks go here, every other registration is dropped. */
+  /** Set once a start was cancelled: late close hooks go here, other registrations are dropped. */
   #lateClose: ((fn: VoidHook) => void) | undefined;
+  /** Set once the close phase began: a later close hook can no longer join it. */
+  #closeStarted = false;
 
   /**
    * Installs the diagnostics observer for hook invocations. Pass `undefined`
@@ -97,10 +99,10 @@ export class LifecycleManager implements ILifecycleApi {
 
   /**
    * Switches the manager into its post-cancellation mode, after `stop()`
-   * cancelled a `start()` whose plugin work may still be running. From now on
-   * a close hook is handed to `runLateClose` at once, so a resource that work
-   * connects late is still released; every other registration is ignored,
-   * because the phase it belongs to will never run.
+   * cancelled a `start()` whose plugin work may still be running. A close hook
+   * registered after the close phase began is handed to `runLateClose` at once,
+   * so a resource that work connects late is still released; an earlier one
+   * joins the phase. Every other registration is ignored.
    *
    * @param runLateClose - Runs one late close hook
    */
@@ -158,7 +160,7 @@ export class LifecycleManager implements ILifecycleApi {
 
   onClose(fn: () => void | Promise<void>): void {
     checks.required.func('onClose', fn);
-    if (this.#lateClose !== undefined) {
+    if (this.#lateClose !== undefined && this.#closeStarted) {
       this.#lateClose(fn);
       return;
     }
@@ -244,6 +246,7 @@ export class LifecycleManager implements ILifecycleApi {
    * @throws {AggregateError} When more than one hook rejected
    */
   async runClose(): Promise<void> {
+    this.#closeStarted = true;
     await this.#runHooks('close', this.#close);
   }
 

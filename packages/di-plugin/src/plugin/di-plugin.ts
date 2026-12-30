@@ -126,9 +126,9 @@ export function DiPlugin(options?: DiPluginOptions): IPlugin {
           }
         });
       });
-      const dispose = (): void | Promise<void> => container.dispose();
-      ctx.lifecycle.onClose(dispose);
-      ctx.lifecycle.onInit(() => ctx.lifecycle.onClose(dispose));
+      // Close hooks run newest first. Registered during shutdown, this one runs
+      // before every other plugin's, so disposers can still use their services.
+      ctx.lifecycle.onShutdown(() => ctx.lifecycle.onClose(() => container.dispose()));
     },
   };
 }

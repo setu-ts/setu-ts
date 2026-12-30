@@ -49,12 +49,7 @@ async function createHarness(options?: SchedulerPluginOptions): Promise<Harness>
       },
     },
     health: { register: (): void => {} },
-    lifecycle: {
-      onStopping: (): void => {},
-      onBootstrap: (): void => {},
-      onClose: (): void => {},
-      onInit: (): void => {},
-    },
+    lifecycle: { onStopping: (): void => {}, onClose: (): void => {}, onInit: (): void => {} },
   } as unknown as IPluginContext;
   const plugin = SchedulerPlugin({ ...(options ?? {}) });
   await plugin.register(ctx);

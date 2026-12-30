@@ -51,12 +51,7 @@ function createCtx(runtime: FakeRuntime): {
       },
     },
     health: { register: (_name: string, _check: () => Promise<HealthCheckResult>): void => {} },
-    lifecycle: {
-      onStopping: (): void => {},
-      onBootstrap: (): void => {},
-      onClose: (): void => {},
-      onInit: (): void => {},
-    },
+    lifecycle: { onStopping: (): void => {}, onClose: (): void => {}, onInit: (): void => {} },
   } as unknown as IPluginContext;
   return { ctx, registered };
 }
