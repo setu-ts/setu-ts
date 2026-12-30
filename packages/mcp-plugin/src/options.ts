@@ -20,6 +20,19 @@ export interface McpToolDeclaration {
   };
   /** Declares a POST/PATCH operation safe to repeat without idempotency middleware. */
   readonly repeatable?: true;
+  /**
+   * Hint for the model that the tool only reads and changes nothing. It
+   * enforces nothing. When omitted, the hint defaults to true for GET tools
+   * whose `destructive` is not true, and to false otherwise.
+   * @since 0.15.0
+   */
+  readonly readOnly?: boolean;
+  /**
+   * Hint for the model that the tool may destroy or irreversibly change data.
+   * It enforces nothing. When omitted, the hint is not advertised.
+   * @since 0.15.0
+   */
+  readonly destructive?: boolean;
 }
 
 /** Options for the stateless MCP endpoint.
@@ -151,6 +164,18 @@ export function resolveOptions(options: McpPluginOptions): ResolvedOptions {
       refuse(
         `MCP repeatable must be true when present; received ${describeValueKind(tool.repeatable)}.`,
       );
+    if (tool.readOnly !== undefined && typeof tool.readOnly !== 'boolean')
+      refuse(
+        'MCP readOnly must be true or false when present; received ' +
+          `${describeValueKind(tool.readOnly)}.`,
+      );
+    if (tool.destructive !== undefined && typeof tool.destructive !== 'boolean')
+      refuse(
+        'MCP destructive must be true or false when present; received ' +
+          `${describeValueKind(tool.destructive)}.`,
+      );
+    if (tool.readOnly === true && tool.destructive === true)
+      refuse('MCP readOnly and destructive cannot both be true.');
     return Object.freeze({ ...tool, route: Object.freeze({ ...tool.route }) });
   });
   const serverInfo =

@@ -5,6 +5,7 @@ import { withValidationMetadata } from '@setu-ts/common';
 import type { IRuntimeServices, MiddlewareFunction } from '@setu-ts/common';
 import { createTestContext } from '@setu-ts/testing';
 import { innerRequest } from '../../src/call/inner-request.ts';
+import { UnusableArgumentError } from '../../src/errors.ts';
 import { tool, declaration } from '../fixtures.ts';
 const runtime = { subtle: webcrypto.subtle } as unknown as IRuntimeServices;
 const validate = (target: 'body' | 'query', schema: unknown) =>
@@ -70,7 +71,9 @@ it('splits URL/query/body, encodes path values and filters the full transport he
 it.each(['', '.', '..'])('refuses path %s', async (id) => {
   await expect(
     innerRequest(tool(), { id }, call, new AbortController().signal, runtime),
-  ).rejects.toThrow();
+  ).rejects.toThrow(
+    'The argument "id" cannot be used: expected text that is not empty, "." or "..".',
+  );
 });
 it.each(['%2e%2e', '%2F', '/', 'a?b', 'a#b'])(
   'keeps path argument %s within one encoded segment',
@@ -79,10 +82,58 @@ it.each(['%2e%2e', '%2F', '/', 'a?b', 'a#b'])(
     expect(new URL(r.url).pathname).toBe('/items/' + encodeURIComponent(id));
   },
 );
-it.each([null, [], { id: 'x', extra: 1 }, {}])('refuses unusable arguments %j', async (args) => {
+it.each([
+  [null, 'The tool received arguments it cannot use: expected an object.'],
+  [[], 'The tool received arguments it cannot use: expected an object.'],
+  [{ id: 'x', extra: 1 }, 'The tool has no argument "extra".'],
+  [{}, 'The argument "id" cannot be used: expected a value; it is required.'],
+] as const)('refuses unusable arguments %j with %s', async (args, message) => {
   await expect(
     innerRequest(tool(), args, call, new AbortController().signal, runtime),
-  ).rejects.toThrow();
+  ).rejects.toThrow(message);
+});
+
+it('names the error forms without a sent value', () => {
+  expect(new UnusableArgumentError().message).toBe(
+    'The tool received arguments it cannot use: expected an object.',
+  );
+  expect(new UnusableArgumentError('id', 'text, a number or a boolean').message).toBe(
+    'The argument "id" cannot be used: expected text, a number or a boolean.',
+  );
+  expect(UnusableArgumentError.unknown('a'.repeat(70)).message).toBe(
+    `The tool has no argument "${'a'.repeat(64)}".`,
+  );
+  expect(UnusableArgumentError.unknown('extra').message).toBe('The tool has no argument "extra".');
+});
+
+it.each([42, 2.5, true, false])('accepts path %j as text', async (id) => {
+  const r = await innerRequest(tool(), { id }, call, new AbortController().signal, runtime);
+  expect(new URL(r.url).pathname).toBe('/items/' + String(id));
+});
+
+it.each([
+  [{ secret: 'LEAKME' }, 'LEAKME'],
+  [[1, 2], ''],
+  [NaN, ''],
+  [Infinity, ''],
+  [null, ''],
+  [undefined, ''],
+] as const)('refuses path value %j without naming its contents', async (id, secret) => {
+  const error = await innerRequest(
+    tool(),
+    { id },
+    call,
+    new AbortController().signal,
+    runtime,
+  ).then(
+    () => null,
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(UnusableArgumentError);
+  expect((error as Error).message).toBe(
+    'The argument "id" cannot be used: expected text, a number or a boolean.',
+  );
+  if (secret !== '') expect((error as Error).message).not.toContain(secret);
 });
 it('uses query scalars, sends DELETE bodies when branded, and derives branded keys', async () => {
   const middleware = [
@@ -137,4 +188,72 @@ it("sends the derived key in the route's own header, replacing a caller-sent val
   const r = await innerRequest(c, { x: 'y' }, outer, new AbortController().signal, runtime);
   expect(r.headers.get('x-request-key')).toMatch(/^mcp-/);
   expect(r.headers.get('idempotency-key')).toBeNull();
+});
+
+const queryTool = () =>
+  tool({
+    middleware: [
+      validate(
+        'query',
+        z.object({ q: z.string(), tags: z.array(z.string()), n: z.number(), flag: z.boolean() }),
+      ),
+    ],
+  });
+
+it('accepts query text, numbers, booleans, null and lists of them', async () => {
+  const r = await innerRequest(
+    queryTool(),
+    { id: 'x', q: null, tags: ['a', 2, true, null], n: 3, flag: false },
+    call,
+    new AbortController().signal,
+    runtime,
+  );
+  expect(r.url).toBe(
+    'https://app.test/items/x?q=null&tags=a&tags=2&tags=true&tags=null&n=3&flag=false',
+  );
+});
+
+it.each([
+  [{ secret: 'LEAKME' }, 'LEAKME'],
+  [undefined, ''],
+  [NaN, ''],
+  [Infinity, ''],
+  [[{ secret: 'LEAKME' }], 'LEAKME'],
+  [[1, {}], ''],
+  [[[1]], ''],
+] as const)('refuses query value %j without naming its contents', async (q, secret) => {
+  const error = await innerRequest(
+    queryTool(),
+    { id: 'x', q },
+    call,
+    new AbortController().signal,
+    runtime,
+  ).then(
+    () => null,
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(UnusableArgumentError);
+  expect((error as Error).message).toBe(
+    'The argument "q" cannot be used: expected text, a number, a boolean or a list of them.',
+  );
+  if (secret !== '') expect((error as Error).message).not.toContain(secret);
+});
+
+it('passes body arguments on unchanged, including objects and lists', async () => {
+  const c = tool(
+    {
+      middleware: [
+        validate('body', z.object({ payload: z.object({}), list: z.array(z.number()) })),
+      ],
+    },
+    { ...declaration, route: { method: 'POST', path: '/items' }, repeatable: true },
+  );
+  const r = await innerRequest(
+    c,
+    { payload: { nested: 'x', count: 2 }, list: [1, 2] },
+    call,
+    new AbortController().signal,
+    runtime,
+  );
+  expect(await r.json()).toEqual({ payload: { nested: 'x', count: 2 }, list: [1, 2] });
 });

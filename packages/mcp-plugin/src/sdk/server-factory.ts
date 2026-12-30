@@ -132,9 +132,7 @@ export async function createServerFactory(
               return (
                 abortedResult ??
                 toolError(
-                  error instanceof UnusableArgumentError
-                    ? 'The tool received an argument it cannot use.'
-                    : 'The tool failed.',
+                  error instanceof UnusableArgumentError ? error.message : 'The tool failed.',
                 )
               );
             }

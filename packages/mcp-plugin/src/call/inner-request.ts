@@ -30,23 +30,32 @@ export async function innerRequest(
   let path = tool.declaration.route.path;
   const body: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   const query = new URLSearchParams();
+  const isScalar = (value: unknown): boolean =>
+    typeof value === 'string' ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    typeof value === 'boolean';
   for (const [name, value] of Object.entries(args)) {
     const source = Object.hasOwn(tool.sources, name) ? tool.sources[name] : undefined;
     if (source === 'path') {
+      if (!isScalar(value)) throw new UnusableArgumentError(name, 'text, a number or a boolean');
       const text = String(value);
-      if (text === '' || text === '.' || text === '..') throw new UnusableArgumentError();
+      if (text === '' || text === '.' || text === '..')
+        throw new UnusableArgumentError(name, 'text that is not empty, "." or ".."');
       // `name` comes from the bootstrap pattern scan (`[A-Za-z0-9_]+`), so the
       // pattern is literal; the optional `?` covers the kernel's final `:name?`.
       path = path.replace(new RegExp(`:${name}\\??(?=/|$)`, 'g'), encodeURIComponent(text));
     } else if (source === 'query') {
-      for (const item of Array.isArray(value) ? value : [value]) query.append(name, String(item));
+      const items = Array.isArray(value) ? value : [value];
+      if (!items.every((item) => isScalar(item) || item === null))
+        throw new UnusableArgumentError(name, 'text, a number, a boolean or a list of them');
+      for (const item of items) query.append(name, String(item));
     } else if (source === 'body') body[name] = value;
-    else throw new UnusableArgumentError();
+    else throw UnusableArgumentError.unknown(name);
   }
   const required = Array.isArray(tool.schema.required) ? tool.schema.required : [];
   for (const [name, source] of Object.entries(tool.sources))
     if (source === 'path' && !Object.hasOwn(args, name) && required.includes(name))
-      throw new UnusableArgumentError();
+      throw new UnusableArgumentError(name, 'a value; it is required');
   // An omitted optional final parameter drops its segment, as the route matches without it.
   path = path.replace(/\/:[A-Za-z0-9_]+\?$/, '') || '/';
   const url = new URL(new URL(call.outer.request.url).origin + path);

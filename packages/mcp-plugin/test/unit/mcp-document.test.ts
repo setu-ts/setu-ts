@@ -79,7 +79,7 @@ describe('MCP route document (M143l §3.14)', () => {
     });
   });
 
-  it('documents 200 with both content arms, 202, 400, 401, 403, 406, 413, 415 and 500 without schemas', () => {
+  it('documents 200 with both content arms, 202, 400, 401, 403, 406, 413, 415, 500 and 503 without schemas', () => {
     const route = registeredRoutes().find((r) => r.method === 'POST' && r.path === '/mcp');
     const response = route?.definition.schema?.response as Readonly<
       Record<
@@ -121,13 +121,19 @@ describe('MCP route document (M143l §3.14)', () => {
     ).toEqual({});
     // Every status the access gate and the SDK path send is documented, with a
     // description and no schema.
-    for (const status of [202, 400, 401, 403, 406, 413, 415, 500]) {
+    for (const status of [202, 400, 401, 403, 406, 413, 415, 500, 503]) {
       expect(response?.[status]?.description, `the ${status} description`).toBeTypeOf('string');
       expect(response?.[status]?.content, `the ${status} has no content`).toBeUndefined();
     }
     // The 403 covers BOTH the refused origin and missing privileges.
     expect(response?.[403]?.description).toMatch(/privileges/);
     expect(response?.[403]?.description).toMatch(/origin/);
+    expect(response?.[401]?.description).toBe(
+      'Unauthorized: the Bearer token is not valid, or the tool requires a signed-in caller',
+    );
+    expect(response?.[503]?.description).toBe(
+      'Service unavailable: the Bearer token could not be checked',
+    );
     // A batch over 100 messages is a 400 (SDK MAX_BATCH_SIZE).
     expect(response?.[400]?.description).toMatch(/batch over 100 messages/);
   });

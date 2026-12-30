@@ -1619,6 +1619,19 @@ export interface RouteMcpToolMetadata {
   readonly title?: string;
   /** Declares the operation safe to repeat without idempotency middleware. */
   readonly repeatable?: true;
+  /**
+   * Hint for the model that the tool only reads and changes nothing. It
+   * enforces nothing. When omitted, the hint defaults to true for GET tools
+   * whose `destructive` is not true, and to false otherwise.
+   * @since 0.15.0
+   */
+  readonly readOnly?: boolean;
+  /**
+   * Hint for the model that the tool may destroy or irreversibly change data.
+   * It enforces nothing. When omitted, the hint is not advertised.
+   * @since 0.15.0
+   */
+  readonly destructive?: boolean;
 }
 
 /** Brands a middleware in place, preserving its behavior and identity.
@@ -1656,7 +1669,9 @@ export function mcpToolMetadataOf(
   return (meta.name === undefined || typeof meta.name === 'string') &&
     (meta.description === undefined || typeof meta.description === 'string') &&
     (meta.title === undefined || typeof meta.title === 'string') &&
-    (meta.repeatable === undefined || meta.repeatable === true)
+    (meta.repeatable === undefined || meta.repeatable === true) &&
+    (meta.readOnly === undefined || typeof meta.readOnly === 'boolean') &&
+    (meta.destructive === undefined || typeof meta.destructive === 'boolean')
     ? (value as RouteMcpToolMetadata)
     : undefined;
 }

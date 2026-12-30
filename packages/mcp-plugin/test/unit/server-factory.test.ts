@@ -121,7 +121,26 @@ it('builds per-request visible servers with private cache hints and consumes the
     innerRequest.mockRejectedValueOnce(new UnusableArgumentError());
     expect((await result(request('tools/call', {}))).result).toEqual({
       isError: true,
-      content: [{ type: 'text', text: 'The tool received an argument it cannot use.' }],
+      content: [
+        { type: 'text', text: 'The tool received arguments it cannot use: expected an object.' },
+      ],
+    });
+    innerRequest.mockRejectedValueOnce(
+      new UnusableArgumentError('id', 'text, a number or a boolean'),
+    );
+    expect((await result(request('tools/call', {}))).result).toEqual({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'The argument "id" cannot be used: expected text, a number or a boolean.',
+        },
+      ],
+    });
+    innerRequest.mockRejectedValueOnce(UnusableArgumentError.unknown('extra'));
+    expect((await result(request('tools/call', {}))).result).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: 'The tool has no argument "extra".' }],
     });
     expect(
       (await result(request('tools/list', undefined, { id: 'one', roles: [] }))).result.tools,

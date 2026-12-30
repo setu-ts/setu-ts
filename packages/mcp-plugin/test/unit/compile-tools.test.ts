@@ -224,7 +224,9 @@ describe('tool compiler', () => {
         },
         { ...decl, repeatable: true },
       ),
-    ).toThrow('cannot supply a body-field or function idempotency key');
+    ).toThrow(
+      'POST /items/:id (read): MCP cannot supply a body-field or function idempotency key.',
+    );
   });
   it.each(['GET', 'PUT', 'DELETE'] as const)('derives annotations for %s', (method) => {
     const c = tool(
@@ -252,7 +254,7 @@ describe('tool compiler', () => {
       if (authenticated !== undefined)
         middleware.push(withSecurityMetadata(() => {}, { authenticated }));
       expect(() => tool({ middleware, schema: { security: [{ bearerAuth: [] }] } })).toThrow(
-        'authenticating security brand',
+        'GET /items/:id (read): MCP idempotency requires an authenticating security brand.',
       );
     },
   );
@@ -296,5 +298,99 @@ describe('tool compiler', () => {
     });
     expect(c.outputSchema?.type).toBe('object');
     expect(c.outputValidator?.safeParse({ ok: true }).success).toBe(true);
+  });
+
+  const bodyMiddleware = [validate('body', z.object({ value: z.string() }))];
+  const withMethod = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', extra = {}) => ({
+    ...declaration,
+    route: { method, path: '/items/:id' },
+    ...extra,
+  });
+
+  it.each([
+    ['GET', {}, { readOnlyHint: true, idempotentHint: true }],
+    [
+      'GET',
+      { destructive: true },
+      { readOnlyHint: false, idempotentHint: true, destructiveHint: true },
+    ],
+    [
+      'GET',
+      { destructive: false },
+      { readOnlyHint: true, idempotentHint: true, destructiveHint: false },
+    ],
+    ['GET', { readOnly: false }, { readOnlyHint: false, idempotentHint: true }],
+    ['GET', { readOnly: true }, { readOnlyHint: true, idempotentHint: true }],
+    [
+      'DELETE',
+      { destructive: true },
+      { readOnlyHint: false, idempotentHint: true, destructiveHint: true },
+    ],
+    ['POST', { repeatable: true }, { readOnlyHint: false, idempotentHint: true }],
+    [
+      'POST',
+      { repeatable: true, destructive: true },
+      { readOnlyHint: false, idempotentHint: true, destructiveHint: true },
+    ],
+    [
+      'POST',
+      { repeatable: true, destructive: false },
+      { readOnlyHint: false, idempotentHint: true, destructiveHint: false },
+    ],
+    ['POST', { repeatable: true, readOnly: true }, { readOnlyHint: true, idempotentHint: true }],
+    ['PUT', { readOnly: true }, { readOnlyHint: true, idempotentHint: true }],
+  ] as const)('derives annotations for %s %j', (method, extra, expected) => {
+    const needsBody = ['POST', 'PUT', 'PATCH'].includes(method);
+    const c = tool(needsBody ? { middleware: bodyMiddleware } : {}, withMethod(method, extra));
+    expect(c.annotations).toEqual(expected);
+    expect('destructiveHint' in c.annotations).toBe('destructiveHint' in expected);
+  });
+
+  it.each(['POST', 'PATCH'] as const)('readOnly satisfies retry safety on %s', (method) => {
+    const c = tool({ middleware: bodyMiddleware }, withMethod(method, { readOnly: true }));
+    expect(c.annotations).toEqual({ readOnlyHint: true, idempotentHint: true });
+    expect(() =>
+      tool({ middleware: bodyMiddleware }, withMethod(method, { readOnly: false })),
+    ).toThrow(`${method} /items/:id (read): MCP retry safety required.`);
+  });
+
+  it('prefixes every compile refusal with method, path and name, keeping the cause', () => {
+    let caught: unknown;
+    try {
+      compileTools([declaration], []);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as Error).message).toBe('GET /items/:id (read): MCP route not registered.');
+    expect((caught as Error).cause).toBeInstanceOf(Error);
+    expect(((caught as Error).cause as Error).message).toBe('MCP route not registered.');
+    expect(() => tool({}, withMethod('POST'))).toThrow(
+      'POST /items/:id (read): MCP body validation required.',
+    );
+    expect(() => tool({ middleware: bodyMiddleware }, withMethod('POST'))).toThrow(
+      'POST /items/:id (read): MCP retry safety required.',
+    );
+    expect(() =>
+      tool(
+        { middleware: [validate('query', z.object({ q: z.object({ x: z.string() }) }))] },
+        withMethod('GET'),
+      ),
+    ).toThrow('GET /items/:id (read): MCP query property must be scalar: q');
+    expect(() =>
+      tool({ middleware: [validate('body', {})] }, withMethod('POST', { repeatable: true })),
+    ).toThrow('POST /items/:id (read): MCP requires a Zod v4 toJSONSchema schema.');
+  });
+
+  it('leaves a non-configuration error from compile unchanged', () => {
+    const route = {
+      method: 'GET',
+      path: declaration.route.path,
+      get definition(): never {
+        throw new TypeError('boom');
+      },
+    } as unknown as Parameters<typeof compileTools>[1][number];
+    expect(() => compileTools([declaration], [route])).toThrow(TypeError);
+    expect(() => compileTools([declaration], [route])).toThrow('boom');
   });
 });

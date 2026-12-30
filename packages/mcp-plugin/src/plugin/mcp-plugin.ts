@@ -12,6 +12,7 @@ import { innerRequest } from '../call/inner-request.ts';
 import { csrfExempt } from '../serve/csrf-exempt.ts';
 import { originAllowed } from '../serve/origin.ts';
 import { accessGate } from '../serve/visibility.ts';
+import { refusesToken } from '../serve/refused-token.ts';
 import { mcpDocumentSchema } from './document.ts';
 import { CALL_CONTEXT, createServerFactory } from '../sdk/server-factory.ts';
 import { VERSION } from '../version.ts';
@@ -77,6 +78,7 @@ export function McpPlugin(options: McpPluginOptions): IPlugin {
             respondWithError(request, { status: 403, title: 'Forbidden' });
             return completedResponse(request);
           }
+          if (await refusesToken(request)) return completedResponse(request);
           const text = await request.request.text();
           let parsedBody: unknown;
           let parsed = false;

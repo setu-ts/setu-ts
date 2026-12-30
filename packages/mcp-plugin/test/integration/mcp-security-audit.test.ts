@@ -94,7 +94,7 @@ it.each([false, true])(
       if (authenticated) await expect(app.start()).resolves.toBeUndefined();
       else
         await expect(app.start()).rejects.toThrow(
-          'MCP idempotency requires an authenticating security brand: POST /write',
+          'POST /write (write): MCP idempotency requires an authenticating security brand.',
         );
     } finally {
       await app.stop();
