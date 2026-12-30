@@ -57,15 +57,15 @@ function isGraphqlError(value: unknown): boolean {
 }
 
 /**
- * The plain `Error` at the bottom of an `originalError` chain — the value a
- * custom scalar's `parseValue`/`parseLiteral` threw. Every link above it is a
- * graphql error; a chain that ends on another graphql error (a schema type's
- * own refusal, for instance) has no such text.
+ * The value at the bottom of an `originalError` chain that a custom scalar's
+ * `parseValue`/`parseLiteral` threw, an `Error` or anything else. Every link
+ * above it is a graphql error; a chain that ends on another graphql error (a
+ * schema type's own refusal, for instance) has no such value.
  *
  * @param error - A reported error
- * @returns The innermost `Error` that is not a graphql error, or `undefined`
+ * @returns The innermost value that is not a graphql error, or `undefined`
  */
-function innermostThrownTextOf(error: unknown): Error | undefined {
+function innermostThrownOf(error: unknown): object | undefined {
   let current: unknown = error;
   const seen = new Set<unknown>();
   for (let depth = 0; depth < MAX_ORIGINAL_ERROR_DEPTH; depth++) {
@@ -75,7 +75,7 @@ function innermostThrownTextOf(error: unknown): Error | undefined {
     if (seen.has(next)) return undefined;
     seen.add(next);
     if (!isGraphqlError(next)) {
-      return next instanceof Error ? next : undefined;
+      return Object(next) as object;
     }
     current = next;
   }
@@ -100,8 +100,8 @@ function withoutTrailingSeparator(head: string): string {
  * its own message. That text is application detail the schema refused, so
  * under masking it is removed — by an exact `endsWith`; when the message does
  * not end with it, the fixed `Invalid value` is answered instead. An error
- * with a `path` is a field error and keeps its message; a chain with no plain
- * `Error` at its bottom (the schema refused on its own, or the scalar threw a
+ * with a `path` is a field error and keeps its message; a chain with no
+ * application value at its bottom (the schema refused on its own, or the scalar threw a
  * `GraphQLError`) keeps its message too. With masking off everything stays
  * whole.
  *
@@ -117,10 +117,11 @@ export function schemaRefusalMessageOf(error: unknown, maskInternalErrors: boole
   const message = typeof err.message === 'string' ? err.message : '';
   if (!maskInternalErrors) return message;
   if (err.path !== undefined) return message;
-  const thrown = innermostThrownTextOf(error);
+  const thrown = innermostThrownOf(error);
   if (thrown === undefined) return message;
-  if (!message.endsWith(thrown.message)) return INVALID_VALUE_MESSAGE;
-  const head = withoutTrailingSeparator(message.slice(0, message.length - thrown.message.length));
+  const text = (thrown as { message?: unknown }).message;
+  if (typeof text !== 'string' || !message.endsWith(text)) return INVALID_VALUE_MESSAGE;
+  const head = withoutTrailingSeparator(message.slice(0, message.length - text.length));
   return head.length > 0 ? head : INVALID_VALUE_MESSAGE;
 }
 
@@ -391,6 +392,13 @@ export function maskErrors(
         // with the text a custom scalar appended to it removed, while masking
         // is on.
         const schemaRefusal = err.path === undefined && isGraphqlError(error);
+        // What a scalar threw is hidden from the client under masking, so it is
+        // logged as any other masked error is.
+        const hidden = maskInternalErrors && schemaRefusal && innermostThrownOf(err) !== undefined;
+        if (hidden) {
+          reported = true;
+          logger?.error('Internal GraphQL error', loggableError(err));
+        }
         const message = schemaRefusal
           ? schemaRefusalMessageOf(err, maskInternalErrors)
           : err.message;
@@ -404,7 +412,11 @@ export function maskErrors(
           formatted.path = err.path;
         }
         if (err.extensions) {
-          formatted.extensions = err.extensions;
+          // graphql copies the `extensions` of a value a scalar threw. Under
+          // masking only their code is shown.
+          const { code } = err.extensions;
+          if (!hidden) formatted.extensions = err.extensions;
+          else if (typeof code === 'string') formatted.extensions = { code };
         }
         // Every refused value carries a code the client can branch on; an
         // error that already has one keeps it.

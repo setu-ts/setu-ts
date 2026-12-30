@@ -241,6 +241,58 @@ describe('a value the schema refuses', () => {
     expect(outcome.result.errors?.[0]?.extensions).toEqual({ code: 'GRAPHQL_VALIDATION_FAILED' });
   });
 
+  it.each([
+    ['an object with a message', { message: 'app text' }],
+    ['an object with an unreadable text', { message: 7, extensions: { sql: 'app text' } }],
+    [
+      'an Error with extensions',
+      Object.assign(new Error('app text'), { extensions: { sql: 'app text' } }),
+    ],
+  ])('shows no part of %s that a scalar threw', async (_name, thrown) => {
+    const built = await refusalSchema();
+    if (!built) return;
+    const scalar = built.schema.getType('D') as {
+      parseValue?: () => unknown;
+      parseLiteral?: () => unknown;
+    };
+    scalar.parseValue = scalar.parseLiteral = () => {
+      throw thrown;
+    };
+    const logged: unknown[][] = [];
+    const service = new GraphqlService(built.runtime, built.schema, {
+      endpoint: '/graphql',
+      documentCacheSize: 10,
+      maxDepth: 0,
+      introspection: true,
+      maskInternalErrors: true,
+      serviceRegistry: registry,
+      logger: { error: (...entry) => void logged.push(entry) },
+    });
+
+    for (const [request, code] of [
+      [{ query: 'query($d:D){d(d:$d)}', variables: { d: 'z' } }, 'BAD_USER_INPUT'],
+      [{ query: '{ d(d: "z") }' }, 'GRAPHQL_VALIDATION_FAILED'],
+    ] as const) {
+      const outcome = await service.execute(request);
+      expect(outcome.status).toBe(400);
+      expect(outcome.result.errors?.[0]?.extensions).toEqual({ code });
+      expect(JSON.stringify(outcome.result)).not.toContain('app text');
+    }
+    // Hidden from the client, so the operator gets it, as for a resolver's error.
+    expect(logged.map(([message]) => message)).toEqual([
+      'Internal GraphQL error',
+      'Internal GraphQL error',
+    ]);
+    for (const [, error] of logged) {
+      const chain: unknown[] = [];
+      for (let link: unknown = error; link !== undefined && chain.length < 5;) {
+        chain.push(link);
+        link = (link as { originalError?: unknown }).originalError;
+      }
+      expect(chain).toContain(thrown);
+    }
+  });
+
   it('keeps a scalar GraphQLError message whole', async () => {
     const built = await refusalSchema();
     if (!built) return;
