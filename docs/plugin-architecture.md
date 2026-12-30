@@ -255,14 +255,14 @@ async function registerLifecycleHooks(ctx: IPluginContext) {
     // Stop new traffic arriving
   });
 
-  // The app now refuses requests and the server's close is in progress: close connections
+  // The app now refuses requests and the server's close is in progress: finish background work
   ctx.lifecycle.onShutdown(() => {
-    // Close connections, flush buffers
+    // Finish running jobs, flush buffers
   });
 
-  // After shutdown completes
+  // After shutdown completes, newest registration first
   ctx.lifecycle.onClose(() => {
-    // Release remaining resources
+    // Close database, broker and Redis connections
   });
 }
 ```
