@@ -118,27 +118,10 @@ export function resolveContentType(
   contentTypes: Readonly<Record<string, string>> | undefined,
 ): string {
   const dotIndex = path.lastIndexOf('.');
-  if (contentTypes !== undefined && dotIndex !== -1 && dotIndex + 1 < path.length) {
-    const ext = path.slice(dotIndex + 1).toLowerCase();
-    if (ext !== '') {
-      // A normalized map (lower-case, dotless keys) hits directly.
-      if (Object.hasOwn(contentTypes, ext)) {
-        const custom: string | undefined = contentTypes[ext];
-        if (custom !== undefined) {
-          return custom;
-        }
-      }
-      // Otherwise match keys written with a dot or in another case. Own keys
-      // only, so a prototype key such as `constructor` is never read.
-      for (const key of Object.keys(contentTypes)) {
-        const normalized = (key.startsWith('.') ? key.slice(1) : key).toLowerCase();
-        if (normalized === ext) {
-          const custom: string | undefined = contentTypes[key];
-          if (custom !== undefined) {
-            return custom;
-          }
-        }
-      }
+  if (contentTypes !== undefined && dotIndex !== -1) {
+    const extension = path.slice(dotIndex + 1).toLowerCase();
+    for (const [key, contentType] of Object.entries(contentTypes)) {
+      if (extension === key.replace(/^\./, '').toLowerCase()) return contentType;
     }
   }
   return contentTypeFor(path);

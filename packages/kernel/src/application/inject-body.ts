@@ -23,6 +23,7 @@ import {
   RequestBodyTooLargeError,
 } from '@setu-ts/common';
 import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
+import { lowerBound } from './body-bound.ts';
 
 import type { InjectRequest } from './application.ts';
 
@@ -175,7 +176,6 @@ export class InjectedRequest implements IRequest {
   // assignment can only lower it.
   #routeLimit: number | undefined;
   #effective: number | undefined;
-  #assigned = false;
 
   /**
    * @param method - The request method
@@ -223,17 +223,7 @@ export class InjectedRequest implements IRequest {
    * what the body may be.
    */
   set routeMaxBodyBytes(value: number | undefined) {
-    const current = this.#effective;
-    // No server bound here, so the incoming bound is the route's alone; an
-    // absent side counts as infinite, and a later assignment only lowers.
-    this.#effective = !this.#assigned
-      ? value
-      : current === undefined
-        ? value
-        : value === undefined
-          ? current
-          : Math.min(current, value);
-    this.#assigned = true;
+    this.#effective = lowerBound(this.#effective, value);
     this.#routeLimit = value;
   }
 

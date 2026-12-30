@@ -275,27 +275,47 @@ describe('a middleware changes the version between the two matches', () => {
     );
   }
 
-  it('lowering the limit refuses a body the first match allowed', async () => {
-    const app = await flipApp(100, 10);
-    try {
-      // First match v1 (100); middleware flips to v2 (10). 50 bytes is over 10.
-      const res = await app.inject({ method: 'POST', url: '/items', body: 'x'.repeat(50) });
-      expect(res.statusCode).toBe(413);
-    } finally {
-      await app.stop();
+  /** Posts `size` bytes to the application by either in-process way. */
+  async function statusOf(
+    app: Awaited<ReturnType<typeof boot>>,
+    via: 'inject' | 'dispatch',
+    size: number,
+  ): Promise<number> {
+    const body = 'x'.repeat(size);
+    if (via === 'inject') {
+      return (await app.inject({ method: 'POST', url: '/items', body })).statusCode;
     }
-  });
+    const request = new Request('http://localhost/items', { method: 'POST', body });
+    return (await app.dispatch!(request)).status;
+  }
 
-  it('raising the limit still cannot widen the first match’s bound', async () => {
-    const app = await flipApp(10, 100);
-    try {
-      // First match v1 (10); middleware flips to v2 (100). The bound stays 10.
-      const res = await app.inject({ method: 'POST', url: '/items', body: 'x'.repeat(50) });
-      expect(res.statusCode).toBe(413);
-    } finally {
-      await app.stop();
-    }
-  });
+  it.each(['inject', 'dispatch'] as const)(
+    'lowering the limit refuses a body the first match allowed (%s)',
+    async (via) => {
+      const app = await flipApp(100, 10);
+      try {
+        // First match v1 (100); middleware flips to v2 (10). 50 bytes is over 10.
+        expect(await statusOf(app, via, 50)).toBe(413);
+        expect(await statusOf(app, via, 10)).toBe(200);
+      } finally {
+        await app.stop();
+      }
+    },
+  );
+
+  it.each(['inject', 'dispatch'] as const)(
+    'raising the limit still cannot widen the first match’s bound (%s)',
+    async (via) => {
+      const app = await flipApp(10, 100);
+      try {
+        // First match v1 (10); middleware flips to v2 (100). The bound stays 10.
+        expect(await statusOf(app, via, 50)).toBe(413);
+        expect(await statusOf(app, via, 10)).toBe(200);
+      } finally {
+        await app.stop();
+      }
+    },
+  );
 });
 
 describe('hooks and global middleware see the route limit', () => {

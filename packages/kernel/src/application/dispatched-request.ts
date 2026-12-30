@@ -5,6 +5,7 @@ import {
   boundedBodyStream,
   isInProcessFormData,
 } from '@setu-ts/common/body-stream';
+import { lowerBound } from './body-bound.ts';
 import type {
   DispatchOptions,
   FormBody,
@@ -34,7 +35,6 @@ export class DispatchedRequest implements IRequest {
   // effective bound is the route's alone and a later assignment only lowers it.
   #routeLimit: number | undefined;
   #effective: number | undefined;
-  #assigned = false;
 
   /** @param request - Native request to adapt
    * @param options - Reported peer and expected route supplied by the caller
@@ -61,15 +61,7 @@ export class DispatchedRequest implements IRequest {
 
   /** Records the route's limit; the first assignment sets it, a later one only lowers. */
   set routeMaxBodyBytes(value: number | undefined) {
-    const current = this.#effective;
-    this.#effective = !this.#assigned
-      ? value
-      : current === undefined
-        ? value
-        : value === undefined
-          ? current
-          : Math.min(current, value);
-    this.#assigned = true;
+    this.#effective = lowerBound(this.#effective, value);
     this.#routeLimit = value;
   }
 
@@ -89,23 +81,7 @@ export class DispatchedRequest implements IRequest {
       maxBytes: bound,
       release: isInProcessFormData(this.raw.headers.get('content-type')),
     });
-    const reader = stream.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      total += value.byteLength;
-    }
-    if (chunks.length === 1) return chunks[0] as Uint8Array;
-    const body = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      body.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return body;
+    return new Uint8Array(await new Response(stream).arrayBuffer());
   }
   /**
    * The body as a stream (see `IRequest.bodyStream`); the route's bound applies
