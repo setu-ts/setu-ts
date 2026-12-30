@@ -47,6 +47,15 @@ export interface PutObjectOptions {
    * on size and on which characters a key may contain.
    */
   readonly metadata?: Readonly<Record<string, string>>;
+  /**
+   * The length in bytes of a stream passed to {@linkcode IStorage.putStream}:
+   * a whole number from 0. R2 bindings need it for a stream whose length the
+   * platform does not know; other providers ignore it. The upload fails when
+   * the stream gives another number of bytes.
+   *
+   * @since 0.15.0
+   */
+  readonly contentLength?: number;
 }
 
 /**

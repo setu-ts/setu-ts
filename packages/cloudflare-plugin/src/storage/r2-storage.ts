@@ -164,10 +164,16 @@ export class R2Storage implements IStorage {
   }
 
   /**
-   * Streams directly into R2. Workers requires a stream whose length it
-   * already knows, such as a fixed-length request body or the readable half
-   * of a `FixedLengthStream`. Its length validation runs before storage I/O.
+   * Streams directly into R2. Workers needs to know the length of the stream:
+   * `ctx.request.bodyStream()` has it when the request declares a
+   * `Content-Length`, and for any other stream `options.contentLength` gives it.
    *
+   * @param path - The object path
+   * @param body - The bytes to store
+   * @param options - Object attributes, and the stream's length when the platform does not know it
+   * @throws {StorageOperationUnsupportedError} When the length is not known; nothing is stored
+   * @throws {TypeError} When `contentLength` is not a whole number from 0, or the stream gives
+   *   another number of bytes
    * @since 0.14.0
    */
   async putStream(
@@ -177,6 +183,7 @@ export class R2Storage implements IStorage {
   ): Promise<void> {
     const key = this.#key(path);
     if (options === null) throw new TypeError('putStream options cannot be null');
+    const sized = withLength(body, options?.contentLength);
     // The facade covers buffered puts. The Workers binding also accepts a
     // stream and is the only place that can see its internal length.
     const put = this.#bucket.put as IR2Bucket['put'] &
@@ -186,7 +193,7 @@ export class R2Storage implements IStorage {
         options: R2PutOptions,
       ) => ReturnType<IR2Bucket['put']>);
     try {
-      await put.call(this.#bucket, key, body, r2PutOptions(options));
+      await put.call(this.#bucket, key, sized, r2PutOptions(options));
     } catch (error) {
       if (
         error instanceof TypeError &&
@@ -203,6 +210,23 @@ export class R2Storage implements IStorage {
     assertStorageKey(path);
     return this.#prefix === undefined ? path : `${this.#prefix}${path}`;
   }
+}
+
+/** Gives a stream the length the caller names, through the platform's `FixedLengthStream`. */
+function withLength(
+  body: ReadableStream<Uint8Array>,
+  length: number | undefined,
+): ReadableStream<Uint8Array> {
+  if (length === undefined) return body;
+  if (!Number.isSafeInteger(length) || length < 0) {
+    throw new TypeError(
+      "cloudflare-plugin: 'contentLength' must be a whole number of bytes from 0",
+    );
+  }
+  const { FixedLengthStream } = globalThis as {
+    readonly FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
+  };
+  return FixedLengthStream === undefined ? body : body.pipeThrough(new FixedLengthStream(length));
 }
 
 function r2PutOptions(options: PutObjectOptions | undefined): R2PutOptions {

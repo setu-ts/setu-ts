@@ -205,6 +205,9 @@ class FrameworkRequest implements IRequest {
    * The body as a stream under a byte bound (see `IRequest.bodyStream`). The
    * bound is `maxBytes`, else this server's `maxBodyBytes`.
    *
+   * On Cloudflare Workers the stream keeps the length the request declares, so
+   * a binding that needs a known length (R2) takes it.
+   *
    * @param options - `maxBytes` replaces the server's bound for this read
    * @returns The bounded stream
    */
@@ -216,7 +219,10 @@ class FrameworkRequest implements IRequest {
           ? {}
           : { maxBytes: this.#maxBodyBytes }
         : { maxBytes: options.maxBytes, limitName: 'maxBytes' };
-    if (this.#body !== undefined) return boundedBodyStream(this.#body, bound);
+    const declared = this.#raw.headers.get('content-length');
+    if (this.#body !== undefined) {
+      return withDeclaredLength(boundedBodyStream(this.#body, bound), declared);
+    }
     const stream = boundedBodyStream(this.#bodyless() ? null : this.#raw.body, {
       ...bound,
       release: releasesOnRefusal(this.ip, this.#raw.headers.get('content-type')),
@@ -225,7 +231,7 @@ class FrameworkRequest implements IRequest {
       },
     });
     this.#streamed = true;
-    return stream;
+    return withDeclaredLength(stream, declared);
   }
 
   /**
@@ -277,6 +283,24 @@ class FrameworkRequest implements IRequest {
       },
     );
   }
+}
+
+/**
+ * Gives a body stream the length its request declares, where the runtime has
+ * `FixedLengthStream` (Cloudflare Workers). Elsewhere, and for a request that
+ * declares none, the stream is returned as it is.
+ */
+function withDeclaredLength(
+  stream: ReadableStream<Uint8Array>,
+  declared: string | null,
+): ReadableStream<Uint8Array> {
+  const { FixedLengthStream } = globalThis as {
+    readonly FixedLengthStream?: new (length: number) => TransformStream<Uint8Array, Uint8Array>;
+  };
+  if (FixedLengthStream === undefined || declared === null || !/^\d+$/.test(declared)) {
+    return stream;
+  }
+  return stream.pipeThrough(new FixedLengthStream(Number(declared)));
 }
 
 /**
