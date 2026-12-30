@@ -2,12 +2,14 @@ import { UnusableArgumentError } from '../../src/errors.ts';
 import { afterEach, it, expect, vi } from 'vitest';
 import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { createFakeRuntime } from '../../../auth-plugin/test/fixtures/fake-runtime.ts';
-import type { IPluginContext, IPrincipal } from '@setu-ts/common';
+import type { ILogger, IPluginContext, IPrincipal } from '@setu-ts/common';
 import { createTestContext } from '@setu-ts/testing';
 import {
   CALL_CONTEXT,
+  createSdkLogger,
   createServerFactory,
   passThroughSchema,
+  SDK_RESPONSE_MODE_JSON_WARNING,
 } from '../../src/sdk/server-factory.ts';
 import { resolveOptions } from '../../src/options.ts';
 import { declaration, tool } from '../fixtures.ts';
@@ -23,6 +25,71 @@ it('carries a pass-through StandardSchemaWithJSON for both IO directions', async
   expect(s.jsonSchema.input({ target: 'draft-2020-12' })).toBe(json);
   expect(s.jsonSchema.output({ target: 'draft-2020-12' })).toBe(json);
 });
+it('creates no SDK logger without an application logger', () => {
+  expect(createSdkLogger(undefined)).toBeUndefined();
+});
+
+it('drops only the responseMode line and forwards other SDK diagnostics', () => {
+  const warnings: string[] = [];
+  const debugs: string[] = [];
+  const logger: ILogger = {
+    level: 'trace',
+    fatal: () => {},
+    error: () => {},
+    warn: (message) => warnings.push(message),
+    info: () => {},
+    debug: (message) => debugs.push(message),
+    trace: () => {},
+    child: () => logger,
+  };
+  const sdkLogger = createSdkLogger(logger);
+  sdkLogger?.warn?.(SDK_RESPONSE_MODE_JSON_WARNING);
+  sdkLogger?.warn?.('another warning');
+  sdkLogger?.debug?.('a debug line');
+  sdkLogger?.warn?.(42 as unknown as string);
+  expect(warnings).toEqual(['another warning']);
+  expect(debugs).toEqual(['a debug line']);
+});
+
+it('warns once per tool for an undeclared success status', async () => {
+  const warnings: string[] = [];
+  const logger: ILogger = {
+    level: 'trace',
+    fatal: () => {},
+    error: () => {},
+    warn: (message) => warnings.push(message),
+    info: () => {},
+    debug: () => {},
+    trace: () => {},
+    child: () => logger,
+  };
+  const compiled = [tool({ schema: { response: { 200: z.object({ ok: z.boolean() }) } } })];
+  const h = await timedCall(
+    () => Promise.resolve(new Response(null, { status: 204 })),
+    compiled,
+    logger,
+  );
+  try {
+    const expected = {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: 'The call succeeded with status 204, but not with the result this tool declares. Do not repeat it.',
+        },
+      ],
+    };
+    expect(await h.invoke()).toEqual(expected);
+    expect(await h.invoke()).toEqual(expected);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('GET /items/:id');
+    expect(warnings[0]).toContain('204');
+    expect(warnings[0]).not.toContain('{"ok"');
+  } finally {
+    await h.close();
+  }
+});
+
 it('builds per-request visible servers with private cache hints and consumes the never-throw callback', async () => {
   const captured: ConstructorParameters<typeof McpServer>[1][] = [];
   const SpyServer = new Proxy(McpServer, {
@@ -166,7 +233,11 @@ afterEach(() => {
 });
 
 /** The real SDK registration surface, invoked directly so only the runtime clock drives calls. */
-async function timedCall(dispatch: (request: Request) => Promise<Response>) {
+async function timedCall(
+  dispatch: (request: Request) => Promise<Response>,
+  compiled: Parameters<typeof createServerFactory>[1] = [tool()],
+  logger?: IPluginContext['logger'],
+) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const runtime = createFakeRuntime(0);
   const clearTimer = runtime.clearTimeout.bind(runtime);
@@ -189,8 +260,12 @@ async function timedCall(dispatch: (request: Request) => Promise<Response>) {
     return Promise.resolve(new Request('http://test/items/id', { signal: args[3] }));
   });
   const handler = await createServerFactory(
-    { app: { dispatch }, runtime } as unknown as IPluginContext,
-    [tool()],
+    {
+      app: { dispatch },
+      runtime,
+      ...(logger === undefined ? {} : { logger }),
+    } as unknown as IPluginContext,
+    compiled,
     resolveOptions({ tools: [declaration], timeoutMs: 25 }),
     { loadSdk: () => Promise.resolve(sdk), innerRequest },
   );

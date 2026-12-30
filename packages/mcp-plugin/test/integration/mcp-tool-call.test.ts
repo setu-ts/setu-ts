@@ -151,8 +151,14 @@ it('re-enters guard, validation, tenant and audit as the same caller, and retrie
     const args = { id: 'x', name: 'Ada' };
     const first = await client.callTool({ name: 'write', arguments: args });
     const second = await client.callTool({ name: 'write', arguments: args });
-    expect(second).toEqual(first);
     expect(h.writes()).toBe(1);
+    expect(second.content).toEqual([
+      ...first.content,
+      {
+        type: 'text',
+        text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+      },
+    ]);
     expect(first.content).toEqual([
       {
         type: 'text',

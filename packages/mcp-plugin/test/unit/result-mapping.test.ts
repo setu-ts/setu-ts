@@ -21,7 +21,9 @@ describe('result mapping table', () => {
       'application/json',
       '{"ok":"wrong"}',
       true,
-      toolError('The tool returned a result that does not match its output schema.'),
+      toolError(
+        'The call succeeded with status 200, but not with the result this tool declares. Do not repeat it.',
+      ),
     ],
     [
       'JSON',
@@ -114,7 +116,9 @@ describe('result mapping table', () => {
       'application/json',
       '[]',
       true,
-      toolError('The tool returned a result that does not match its output schema.'),
+      toolError(
+        'The call succeeded with status 200, but not with the result this tool declares. Do not repeat it.',
+      ),
     ],
   ] as const)('%s', async (_name, status, type, body, hasSchema, expected) => {
     const response = new Response(status === 204 ? null : body, {
@@ -125,6 +129,156 @@ describe('result mapping table', () => {
       await mapResult(response, hasSchema ? output : tool(), 1024, new AbortController().signal),
     ).toEqual(expected);
   });
+  it.each([
+    ['another 2xx', 201, 'application/json', '{"ok":true}', 201],
+    ['empty body at the declared status', 200, 'application/json', '', 200],
+    ['empty 204', 204, '', '', 204],
+    ['text answer at the declared status', 200, 'text/plain', 'done', 200],
+    ['list at the declared status', 200, 'application/json', '[1]', 200],
+    ['result of another shape', 200, 'application/json', '{"ok":"wrong"}', 200],
+  ] as const)(
+    'says that a call with %s succeeded, and reports the status',
+    async (_name, status, type, body, reported) => {
+      const onUndeclared = vi.fn();
+      const response = new Response(status === 204 ? null : body, {
+        status,
+        headers: { 'content-type': type },
+      });
+      expect(
+        await mapResult(response, output, 1024, new AbortController().signal, onUndeclared),
+      ).toEqual(
+        toolError(
+          `The call succeeded with status ${reported}, but not with the result this tool declares. Do not repeat it.`,
+        ),
+      );
+      expect(onUndeclared).toHaveBeenCalledOnce();
+      expect(onUndeclared).toHaveBeenCalledWith(reported);
+    },
+  );
+
+  it('keeps declared, error and no-schema answers unchanged', async () => {
+    const onUndeclared = vi.fn();
+    const declared = new Response('{"ok":true}', {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(
+      await mapResult(declared, output, 1024, new AbortController().signal, onUndeclared),
+    ).toEqual({ ...success('{"ok":true}'), structuredContent: { ok: true } });
+    const refused = new Response('{"title":"Forbidden"}', {
+      status: 403,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(
+      await mapResult(refused, output, 1024, new AbortController().signal, onUndeclared),
+    ).toEqual(toolError('Forbidden'));
+    expect(onUndeclared).not.toHaveBeenCalled();
+    const empty = new Response(null, { status: 204 });
+    expect(await mapResult(empty, tool(), 1024, new AbortController().signal)).toEqual(success(''));
+    const twoStatuses = tool({
+      schema: {
+        response: { 200: z.object({ ok: z.boolean() }), 201: z.object({ ok: z.boolean() }) },
+      },
+    });
+    expect(twoStatuses.outputSchema).toBeUndefined();
+    const created = new Response('{"ok":true}', {
+      status: 201,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(
+      await mapResult(created, twoStatuses, 1024, new AbortController().signal, onUndeclared),
+    ).toEqual(success('{"ok":true}'));
+    expect(onUndeclared).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'structured',
+      200,
+      'application/json',
+      '{"ok":true}',
+      true,
+      true,
+      {
+        content: [
+          { type: 'text', text: '{"ok":true}' },
+          {
+            type: 'text',
+            text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+          },
+        ],
+        structuredContent: { ok: true },
+        _meta: { 'setu-ts.dev/replayed': true },
+      },
+    ],
+    [
+      'text',
+      200,
+      'text/plain',
+      'hello',
+      false,
+      true,
+      {
+        content: [
+          { type: 'text', text: 'hello' },
+          {
+            type: 'text',
+            text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+          },
+        ],
+        _meta: { 'setu-ts.dev/replayed': true },
+      },
+    ],
+    [
+      'empty',
+      204,
+      '',
+      '',
+      false,
+      true,
+      {
+        content: [
+          { type: 'text', text: '' },
+          {
+            type: 'text',
+            text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+          },
+        ],
+        _meta: { 'setu-ts.dev/replayed': true },
+      },
+    ],
+  ] as const)(
+    'marks a replayed %s answer with a note and _meta',
+    async (_name, status, type, body, hasSchema, _replayed, expected) => {
+      const headers: Record<string, string> = { 'Idempotent-Replayed': 'true' };
+      if (type !== '') headers['content-type'] = type;
+      const response = new Response(status === 204 ? null : body, { status, headers });
+      expect(
+        await mapResult(response, hasSchema ? output : tool(), 1024, new AbortController().signal),
+      ).toEqual(expected);
+    },
+  );
+
+  it.each(['True', '1', 'false'])(
+    'does not mark a replay for header value %s, and never marks errors',
+    async (value) => {
+      const plain = new Response('hello', {
+        status: 200,
+        headers: { 'content-type': 'text/plain', 'Idempotent-Replayed': value },
+      });
+      expect(await mapResult(plain, tool(), 1024, new AbortController().signal)).toEqual(
+        success('hello'),
+      );
+      const error = new Response('{"title":"Forbidden"}', {
+        status: 403,
+        headers: { 'content-type': 'application/json', 'Idempotent-Replayed': 'true' },
+      });
+      expect(await mapResult(error, tool(), 1024, new AbortController().signal)).toEqual(
+        toolError('Forbidden'),
+      );
+    },
+  );
+
   it('stops at the byte bound and cancels the stream', async () => {
     const cancel = vi.fn();
     const stream = new ReadableStream({

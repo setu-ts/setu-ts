@@ -40,22 +40,6 @@ const REQUEST_SCHEMA = withJsonSchema({
   anyOf: [REQUEST_MESSAGE, { type: 'array', items: REQUEST_MESSAGE, minItems: 1, maxItems: 100 }],
 });
 
-/** The JSON-RPC 2.0 response object; `result` is any JSON-RPC value. */
-const RESPONSE_MESSAGE = {
-  type: 'object',
-  properties: {
-    jsonrpc: { const: '2.0' },
-    id: { type: ['string', 'number', 'null'] },
-    result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
-  },
-  required: ['jsonrpc'],
-} as const;
-
-/** One response object, or the array a batch request is answered with. */
-const RESPONSE_SCHEMA = withJsonSchema({
-  anyOf: [RESPONSE_MESSAGE, { type: 'array', items: RESPONSE_MESSAGE }],
-});
-
 /**
  * The route schema for the MCP endpoint's `POST` route.
  *
@@ -72,8 +56,8 @@ const RESPONSE_SCHEMA = withJsonSchema({
  * `application/json`) and `500` (an internal server error).
  *
  * @returns The route schema: the branded JSON-RPC request body and the
- *   `200` (both content arms), `202`, `400`, `401`, `403`, `406`, `413`, `415`,
- *   `500` and `503` responses
+ *   `200` (both content arms, described in words), `202`, `400`, `401`,
+ *   `403`, `406`, `413`, `415`, `500` and `503` responses
  * @since 0.14.1
  */
 export function mcpDocumentSchema(): RouteSchema {
@@ -81,8 +65,11 @@ export function mcpDocumentSchema(): RouteSchema {
     body: REQUEST_SCHEMA,
     response: {
       200: {
+        description:
+          'Success: the JSON-RPC 2.0 response object (or the array of response ' +
+          'objects for a batch), as application/json, or as a text/event-stream',
         content: {
-          'application/json': { schema: RESPONSE_SCHEMA },
+          'application/json': {},
           'text/event-stream': {},
         },
       },

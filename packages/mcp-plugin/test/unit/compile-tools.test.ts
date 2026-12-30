@@ -284,6 +284,34 @@ describe('tool compiler', () => {
       tool({ schema: { response: { 200: z.object({ created: z.date() }) } } }).outputSchema,
     ).toBeUndefined();
   });
+  it('advertises outputSchema only for exactly one declared 2xx', () => {
+    const output = z.object({ ok: z.boolean() });
+    const sole = tool({ schema: { response: { 201: output, 400: { description: 'bad' } } } });
+    expect(sole.outputSchema?.type).toBe('object');
+    expect(sole.outputStatus).toBe(201);
+    const two = tool({
+      schema: { response: { 200: output, 201: z.object({ created: z.boolean() }) } },
+    });
+    expect(two.outputSchema).toBeUndefined();
+    expect(two.outputStatus).toBeUndefined();
+    const oneWithoutSchema = tool({
+      schema: { response: { 200: output, 204: { description: 'none' } } },
+    });
+    expect(oneWithoutSchema.outputSchema).toBeUndefined();
+    expect(oneWithoutSchema.outputStatus).toBeUndefined();
+    expect(
+      tool({ schema: { response: { 204: { description: 'none' } } } }).outputSchema,
+    ).toBeUndefined();
+    expect(tool({}).outputSchema).toBeUndefined();
+    const other = withResponseMetadata<RouteDefinition['handler']>(
+      (ctx) => ctx.response.status(201).json({ created: true }),
+      { status: 201 },
+    );
+    expect(
+      tool({ handler: other, schema: { response: { 200: output } } }).outputSchema,
+    ).toBeUndefined();
+  });
+
   it('derives outputSchema from a content application/json schema', () => {
     // A response that names its body through a `content` arm (M143l §3.1)
     // rather than a top-level `schema` still supplies the tool's output.

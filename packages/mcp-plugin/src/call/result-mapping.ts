@@ -8,13 +8,47 @@ export function toolError(text: string): CallToolResult {
   return { isError: true, content: [{ type: 'text', text }] };
 }
 
-/** Maps an inner response without following redirects or exposing server errors. */
+/** Header the idempotency plugin sets on a stored answer replayed to the caller. */
+const REPLAYED_HEADER = 'Idempotent-Replayed';
+/** Text appended to a successful result whose answer was replayed. */
+const REPLAYED_TEXT =
+  'This is the stored answer of an earlier identical call. Nothing ran this time.';
+/** Result `_meta` key marking a replayed answer. */
+const REPLAYED_META_KEY = 'setu-ts.dev/replayed';
+
+/**
+ * Marks a successful result as a replay of a stored answer.
+ *
+ * @param result - The successful result to mark
+ * @param replayed - Whether the inner response carried the replay header
+ * @returns The result with a replay note and `_meta`, or the result unchanged
+ */
+function markReplayed(result: CallToolResult, replayed: boolean): CallToolResult {
+  if (!replayed) return result;
+  return {
+    ...result,
+    content: [...result.content, { type: 'text', text: REPLAYED_TEXT }],
+    _meta: { [REPLAYED_META_KEY]: true },
+  };
+}
+
+/**
+ * Maps an inner response without following redirects or exposing server errors.
+ *
+ * A tool with an output schema must answer with structured content. A call that
+ * succeeded in any other way is answered with an error that says it succeeded, so
+ * the caller does not repeat it.
+ *
+ * @param onOtherSuccess - Called with the status of such a call
+ */
 export async function mapResult(
   response: Response,
   tool: CompiledTool,
   maxResultBytes: number,
   signal: AbortSignal,
+  onOtherSuccess?: (status: number) => void,
 ): Promise<CallToolResult> {
+  const replayed = response.headers.get(REPLAYED_HEADER) === 'true';
   const reader = response.body?.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -89,15 +123,26 @@ export async function mapResult(
     }
     return toolError(`The request was refused (${status}).`);
   }
-  if (text.length === 0) return { content: [{ type: 'text', text: '' }] };
-  if (json) {
-    if (tool.outputSchema !== undefined) {
-      if (!tool.outputValidator!.safeParse(value).success || !isRecord(value))
-        return toolError('The tool returned a result that does not match its output schema.');
-      return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value };
+  if (tool.outputSchema !== undefined) {
+    if (
+      status !== tool.outputStatus ||
+      !isRecord(value) ||
+      !tool.outputValidator!.safeParse(value).success
+    ) {
+      onOtherSuccess?.(status);
+      return toolError(
+        `The call succeeded with status ${status}, but not with the result this tool declares. Do not repeat it.`,
+      );
     }
-    return { content: [{ type: 'text', text: JSON.stringify(value) }] };
+    return markReplayed(
+      { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value },
+      replayed,
+    );
   }
-  if (media.startsWith('text/')) return { content: [{ type: 'text', text }] };
+  if (text.length === 0) return markReplayed({ content: [{ type: 'text', text: '' }] }, replayed);
+  if (json)
+    return markReplayed({ content: [{ type: 'text', text: JSON.stringify(value) }] }, replayed);
+  if (media.startsWith('text/'))
+    return markReplayed({ content: [{ type: 'text', text }] }, replayed);
   return toolError('The tool returned a result type it cannot deliver.');
 }

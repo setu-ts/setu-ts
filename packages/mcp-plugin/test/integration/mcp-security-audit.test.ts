@@ -138,9 +138,10 @@ it('O18 identical arguments replay only within the same principal', async () => 
         expect(result.content).toEqual([
           { type: 'text', text: JSON.stringify({ user, writes: count }) },
         ]);
-        expect(
-          await client.callTool({ name: 'write', arguments: { value: 'same' } }),
-        ).toMatchObject(result);
+        const repeated = await client.callTool({ name: 'write', arguments: { value: 'same' } });
+        expect(repeated.isError).toBeUndefined();
+        expect(repeated.content.slice(0, 1)).toEqual(result.content);
+        expect(repeated._meta).toMatchObject({ 'setu-ts.dev/replayed': true });
       } finally {
         await client.close();
       }

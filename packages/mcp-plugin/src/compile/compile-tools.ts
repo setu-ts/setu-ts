@@ -16,6 +16,8 @@ import type { InputSchema, JsonSchema } from './json-schema.ts';
 export interface CompiledTool extends InputSchema {
   readonly declaration: McpToolDeclaration;
   readonly outputSchema?: JsonSchema;
+  /** The sole declared 2xx status whose schema supplies `outputSchema`. */
+  readonly outputStatus?: number;
   readonly outputValidator?: { safeParse(value: unknown): { readonly success: boolean } };
   readonly idempotent: boolean;
   /** Header the route reads its idempotency key from; set when `idempotent`. */
@@ -94,8 +96,21 @@ export function compileTools(
         )
           throw new McpPluginConfigurationError('MCP retry safety required.');
         const input = mergeInput(route.path, brands);
-        const status = responseMetadataOf(route.definition.handler)?.status ?? 200;
-        const response = route.definition.schema?.response?.[status];
+        const declared = route.definition.schema?.response;
+        const successStatuses =
+          declared === undefined
+            ? []
+            : Object.keys(declared)
+                .map((key) => Number(key))
+                .filter((status) => Number.isInteger(status) && status >= 200 && status < 300);
+        // A handler that names another success status never answers with the declared result.
+        const handlerStatus = responseMetadataOf(route.definition.handler)?.status;
+        const status =
+          successStatuses.length === 1 &&
+          (handlerStatus ?? successStatuses[0]) === successStatuses[0]
+            ? successStatuses[0]
+            : undefined;
+        const response = status === undefined ? undefined : declared?.[status];
         // A response may name its body through a `content` arm (M143l §3.1)
         // rather than a top-level `schema`; the `application/json` arm's schema
         // is the tool's output in that case.
@@ -142,10 +157,11 @@ export function compileTools(
               ? {}
               : { destructiveHint: declaration.destructive }),
           }),
-          ...(outputSchema === undefined
+          ...(outputSchema === undefined || status === undefined
             ? {}
             : {
                 outputSchema,
+                outputStatus: status,
                 outputValidator: output as { safeParse(value: unknown): { success: boolean } },
               }),
         });

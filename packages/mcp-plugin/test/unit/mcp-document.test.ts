@@ -79,7 +79,7 @@ describe('MCP route document (M143l §3.14)', () => {
     });
   });
 
-  it('documents 200 with both content arms, 202, 400, 401, 403, 406, 413, 415, 500 and 503 without schemas', () => {
+  it('documents 200 with both content arms described in words, and the other statuses without schemas', () => {
     const route = registeredRoutes().find((r) => r.method === 'POST' && r.path === '/mcp');
     const response = route?.definition.schema?.response as Readonly<
       Record<
@@ -88,33 +88,13 @@ describe('MCP route document (M143l §3.14)', () => {
       >
     >;
     expect(response, 'the response map is declared').toBeDefined();
-    const jsonArm = response?.[200]?.content?.['application/json'];
-    expect(jsonArm?.schema, 'the 200 application/json arm is branded').toBeDefined();
-    expect(jsonSchemaOf(jsonArm?.schema)).toEqual({
-      anyOf: [
-        {
-          type: 'object',
-          properties: {
-            jsonrpc: { const: '2.0' },
-            id: { type: ['string', 'number', 'null'] },
-            result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
-          },
-          required: ['jsonrpc'],
-        },
-        {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              jsonrpc: { const: '2.0' },
-              id: { type: ['string', 'number', 'null'] },
-              result: { type: ['object', 'array', 'string', 'number', 'boolean', 'null'] },
-            },
-            required: ['jsonrpc'],
-          },
-        },
-      ],
-    });
+    expect(response?.[200]?.description).toBeTypeOf('string');
+    expect(response?.[200]?.description).toMatch(/JSON-RPC 2\.0 response object/);
+    expect(response?.[200]?.description).toMatch(/application\/json/);
+    expect(
+      response?.[200]?.content?.['application/json'],
+      'the 200 application/json arm carries no schema',
+    ).toEqual({});
     expect(
       response?.[200]?.content?.['text/event-stream'],
       'the SSE arm is raw, no schema',

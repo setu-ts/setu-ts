@@ -2,9 +2,10 @@
 import type {
   CallToolResult,
   McpHttpHandler,
+  SdkLogger,
   StandardSchemaWithJSON,
 } from '@modelcontextprotocol/server';
-import type { IPluginContext, IRequestContext, TimerHandle } from '@setu-ts/common';
+import type { ILogger, IPluginContext, IRequestContext, TimerHandle } from '@setu-ts/common';
 import type { CompiledTool } from '../compile/compile-tools.ts';
 import type { JsonSchema } from '../compile/json-schema.ts';
 import type { ResolvedOptions } from '../options.ts';
@@ -19,6 +20,37 @@ export interface CallContext {
 }
 /** Private Request identity is the only key accepted from the SDK factory. */
 export const CALL_CONTEXT: WeakMap<Request, CallContext> = new WeakMap<Request, CallContext>();
+
+/** The SDK's `responseMode: 'json'` start line, dropped by {@linkcode createSdkLogger}. */
+export const SDK_RESPONSE_MODE_JSON_WARNING: string =
+  "responseMode: 'json' drops mid-call notifications. subscriptions/listen and " +
+  'events/stream are always streamed regardless; other notifications emitted ' +
+  'before a result are dropped.';
+
+/**
+ * Adapts the application logger for the SDK handler.
+ *
+ * The `responseMode: 'json'` start line is dropped; every other diagnostic is
+ * forwarded to the application logger. Without one, `undefined` is returned
+ * so the SDK keeps its own default destination.
+ *
+ * @param logger - The application logger, when one is registered
+ * @returns The SDK logger, or `undefined` without an application logger
+ * @since 0.15.0
+ */
+export function createSdkLogger(logger: ILogger | undefined): SdkLogger | undefined {
+  if (logger === undefined) return undefined;
+  const deliver = (level: 'debug' | 'warn', args: readonly unknown[]): void => {
+    const message = args[0];
+    if (typeof message !== 'string') return;
+    if (level === 'warn' && message === SDK_RESPONSE_MODE_JSON_WARNING) return;
+    logger[level](message);
+  };
+  return {
+    debug: (...args: unknown[]): void => deliver('debug', args),
+    warn: (...args: unknown[]): void => deliver('warn', args),
+  };
+}
 
 /** A schema carrier only; route middleware owns input validation. */
 export function passThroughSchema(schema: JsonSchema): StandardSchemaWithJSON {
@@ -51,6 +83,8 @@ export async function createServerFactory(
   deps: FactoryDeps,
 ): Promise<McpHttpHandler> {
   const sdk = await (deps.loadSdk ?? loadSdk)();
+  const sdkLogger = createSdkLogger(ctx.logger);
+  const warnedOther = new Set<string>();
   return sdk.createMcpHandler(
     ({ requestInfo }) => {
       const call = requestInfo === undefined ? undefined : CALL_CONTEXT.get(requestInfo);
@@ -114,6 +148,16 @@ export async function createServerFactory(
                       tool,
                       options.maxResultBytes,
                       controller.signal,
+                      (status) => {
+                        if (warnedOther.has(tool.declaration.name)) return;
+                        warnedOther.add(tool.declaration.name);
+                        ctx.logger?.warn(
+                          `MCP route ${tool.declaration.route.method} ` +
+                            `${tool.declaration.route.path} answered with status ${status}, but ` +
+                            'not with the result its response schema declares. Declare every ' +
+                            'success status of the route.',
+                        );
+                      },
                     );
                     controller.signal.throwIfAborted();
                     return result;
@@ -141,6 +185,10 @@ export async function createServerFactory(
       }
       return server;
     },
-    { legacy: options.legacy, responseMode: 'json' },
+    {
+      legacy: options.legacy,
+      responseMode: 'json',
+      ...(sdkLogger === undefined ? {} : { logger: sdkLogger }),
+    },
   );
 }
