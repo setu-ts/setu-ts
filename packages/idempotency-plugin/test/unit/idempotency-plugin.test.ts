@@ -38,6 +38,7 @@ function fakeContext(options: { failHealth?: boolean } = {}) {
       },
     },
     lifecycle: {
+      onResponse: (): void => {},
       onClose: (fn: () => Promise<void> | void): void => {
         close = fn;
       },

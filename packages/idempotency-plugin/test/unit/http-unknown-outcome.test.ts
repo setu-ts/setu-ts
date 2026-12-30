@@ -15,6 +15,7 @@ import type {
 } from '@setu-ts/common';
 import type { IdempotentRouteOptions } from '@setu-ts/common';
 import { resolveDefaults, resolveRouteOptions } from '../../src/core/options.ts';
+import { keepSentAnswer } from '../../src/core/sent-answer.ts';
 import { createHttpMiddleware } from '../../src/middleware/http-middleware.ts';
 import { createClockRuntime } from '../fixtures/clock-runtime.ts';
 
@@ -127,6 +128,8 @@ describe('createHttpMiddleware — a thrown error settles on the answer it was g
     expect(deferred).toHaveLength(1);
     expect(calls.complete).toHaveLength(0);
     expect(calls.release).toHaveLength(0);
+    // The kernel runs the plugin's `onResponse` hook before any cleanup.
+    keepSentAnswer(ctx);
     await deferred[0]!();
     expect(calls.complete).toHaveLength(1);
     expect(calls.release).toHaveLength(0);
@@ -142,6 +145,8 @@ describe('createHttpMiddleware — a thrown error settles on the answer it was g
     });
     const boom = new Error('handler failed');
     await expect(middleware(store)(ctx, () => Promise.reject(boom))).rejects.toBe(boom);
+    // The kernel runs the plugin's `onResponse` hook before any cleanup.
+    keepSentAnswer(ctx);
     await deferred[0]!();
     expect(calls.release).toHaveLength(1);
     expect(calls.complete).toHaveLength(0);
@@ -163,6 +168,7 @@ describe('createHttpMiddleware — a thrown error settles on the answer it was g
     await expect(
       middleware(store, { redaction }, logger)(ctx, () => Promise.reject(boom)),
     ).rejects.toBe(boom);
+    keepSentAnswer(ctx);
     await expect(deferred[0]!()).resolves.toBeUndefined();
     expect(calls.release).toHaveLength(0);
     expect(calls.complete).toHaveLength(0);

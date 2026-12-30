@@ -112,7 +112,7 @@ export type LocalizationPluginOptions = {
   readonly middleware?: {
     /** Register the global middleware. Default `true`. */
     readonly enabled?: boolean;
-    /** Its priority. Default `45` — after tenant (40), before logging (50). */
+    /** Its priority. Default `45` — after tenant (40), before logging (100). */
     readonly priority?: number;
     /** See {@linkcode LocaleMiddlewareOptions.query}. */
     readonly query?: string | false;

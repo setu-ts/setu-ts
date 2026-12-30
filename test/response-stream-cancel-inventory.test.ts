@@ -117,6 +117,14 @@ const CONSTRUCTIONS: readonly Row[] = [
       'M143c (Services lane): cancel() aborts the handler signal first, then awaits iterator.return() with no bound; a handler that ignores the signal still holds it (documented in the grpc-plugin README)',
   },
   {
+    // An empty stand-in for a streamed body that is not stored; never read or sent.
+    file: 'packages/idempotency-plugin/src/core/sent-answer.ts',
+    count: 1,
+    cancelSettles: 'always',
+    kind: 'push',
+    evidence: /body: new ReadableStream<Uint8Array>\(\)/,
+  },
+  {
     file: 'packages/kernel/src/context/deferred.ts',
     count: 1,
     cancelSettles: 'as-its-source',

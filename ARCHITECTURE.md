@@ -427,10 +427,10 @@ sequenceDiagram
     Kernel->>Pipeline: Create RequestContext
     Pipeline->>Pipeline: Execute middleware chain
 
-    Note over Pipeline: 1. LoggingMiddleware
-    Note over Pipeline: 2. RequestIdMiddleware
-    Note over Pipeline: 3. CorsMiddleware
-    Note over Pipeline: 4. SecurityHeadersMiddleware
+    Note over Pipeline: 1. SecurityHeadersMiddleware
+    Note over Pipeline: 2. CorsMiddleware
+    Note over Pipeline: 3. LoggingMiddleware
+    Note over Pipeline: 4. RequestIdMiddleware
     Note over Pipeline: 5. AuthMiddleware
     Note over Pipeline: 6. ValidationMiddleware
 
@@ -1885,7 +1885,7 @@ last outbound).
 | 38       | CorsMiddleware            | Handle CORS                                                                                                |
 | 40       | TenantMiddleware          | Resolve request tenant                                                                                     |
 | 45       | LocaleMiddleware          | Resolve request locale                                                                                     |
-| 50       | LoggingMiddleware         | Log incoming request                                                                                       |
+| 100      | LoggingMiddleware         | Log incoming request                                                                                       |
 | 100      | RequestIdMiddleware       | Generate request ID                                                                                        |
 | 150      | CorrelationIdMiddleware   | Propagate correlation ID                                                                                   |
 | 260      | SessionMiddleware         | Load/commit the session                                                                                    |

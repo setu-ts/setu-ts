@@ -36,6 +36,7 @@ import {
   replay,
 } from '../core/record.ts';
 import { isRolledBackError } from '../core/rolled-back.ts';
+import { awaitSentAnswer } from '../core/sent-answer.ts';
 import type { ServiceDeps } from '../service/idempotency-service.ts';
 import { describeThrown, safeLog } from '../core/safe-log.ts';
 
@@ -314,6 +315,7 @@ export function createHttpMiddleware(
           safeLog(deps.logger, 'warn', 'idempotency claim took over a lapsed lease', { namespace });
         }
         ctx.state.set(IDEMPOTENCY_DERIVED_KEY_STATE_KEY, key);
+        const answer = awaitSentAnswer(ctx);
         try {
           await next();
         } catch (error) {
@@ -325,15 +327,18 @@ export function createHttpMiddleware(
             await release(key, token, namespace);
             throw error;
           }
-          // The kernel runs this cleanup after the error answer is written and
-          // before a buffered answer is sent. It never throws. A 504 that could
-          // not be recorded keeps the claim until its lease ends, because the
-          // work may have been done.
+          // The kernel runs this cleanup after the error answer is written, and
+          // only once the handler has ended: a time limit can answer before
+          // that, and the handler then writes over `ctx.response`. So the answer
+          // is the one kept when it was sent. No kept 504 means the answer had
+          // another status when the plugin's `onResponse` hook ran, or that the
+          // kernel's own failure path answered before it. The cleanup never
+          // throws. A 504 that could not be recorded keeps the claim until its
+          // lease ends, because the work may have been done.
           ctx.defer(async () => {
             try {
-              const snapshot = ctx.response.snapshot();
-              if (snapshot.status === 504) {
-                await recordSnapshot(key, token, namespace, snapshot);
+              if (answer.timeout !== undefined) {
+                await recordSnapshot(key, token, namespace, answer.timeout);
               } else {
                 await release(key, token, namespace);
               }
@@ -344,6 +349,12 @@ export function createHttpMiddleware(
             }
           });
           throw error;
+        }
+        // A 504 already kept here was sent by a time limit outside this
+        // middleware. The handler's answer is late and may carry that status.
+        if (answer.timeout !== undefined && resolved.onUnknownOutcome !== 'release') {
+          await recordSnapshot(key, token, namespace, answer.timeout);
+          return;
         }
         const snapshot = ctx.response.snapshot();
         const status = snapshot.status;

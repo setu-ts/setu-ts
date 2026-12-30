@@ -30,7 +30,7 @@ import { VERSION } from '../version.ts';
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'localization-plugin';
 
-/** Default middleware priority: after tenant (40), before logging (50). */
+/** Default middleware priority: after tenant (40), before logging (100). */
 const DEFAULT_PRIORITY = 45;
 
 /** Refuses a `timeZone` the runtime's `Intl` cannot use, naming it. */
