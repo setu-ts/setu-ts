@@ -11,6 +11,7 @@ import type { DeadlineOptions } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { IGcpSecretsClient, SecretProvider } from '../interfaces/index.ts';
 import { hasMethods } from './shape.ts';
+import { printableSecretName } from '../services/secret-name.ts';
 import type { SecretsDeadline } from './bounded-call.ts';
 import {
   answered,
@@ -114,6 +115,27 @@ export function isGcpNotFound(error: unknown): boolean {
 }
 
 /**
+ * Decodes a secret's bytes as UTF-8, strictly. Bytes that are not text are
+ * refused with an error naming the secret — never a message carrying the
+ * bytes themselves, and never a `cause` quoting the decoder's output.
+ *
+ * @param bytes - The payload Secret Manager returned
+ * @param name - The secret name, for the refusal
+ * @returns The decoded text
+ * @throws {Error} When the bytes are not valid UTF-8
+ */
+function decodeSecretBytes(bytes: Uint8Array, name: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new Error(
+      `the secret '${printableSecretName(name)}' is not text; ` +
+        'its latest version holds bytes that are not valid UTF-8.',
+    );
+  }
+}
+
+/**
  * Adapts the GCP SDK module to the facade. Pure — unit-tested with a fake
  * module.
  *
@@ -154,7 +176,7 @@ export function adaptGcpModule(
         );
         const data = res?.payload?.data;
         if (typeof data === 'string') return data;
-        if (data instanceof Uint8Array) return new TextDecoder().decode(data);
+        if (data instanceof Uint8Array) return decodeSecretBytes(data, name);
         throw new TypeError('Secret Manager read must return a string or bytes.');
       } catch (error) {
         if (isGcpNotFound(error)) {

@@ -16,6 +16,13 @@
  */
 export { SecretsPlugin } from './plugin/secrets-plugin.ts';
 
+/**
+ * Loads a ready secret manager outside an application, from the same options
+ * `SecretsPlugin` takes.
+ * @since 0.15.0
+ */
+export { loadSecrets } from './services/load-secrets.ts';
+
 // ── Service ─────────────────────────────────────────────────────────────────
 
 /**

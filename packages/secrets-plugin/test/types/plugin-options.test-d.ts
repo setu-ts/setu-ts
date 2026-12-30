@@ -7,6 +7,8 @@
  *
  * @module
  */
+import type { ISecretManager } from '@setu-ts/common';
+import type { loadSecrets } from '../../src/index.ts';
 import type {
   AwsSecretsOptions,
   AzureSecretsOptions,
@@ -18,6 +20,7 @@ import type {
   VaultSecretsOptions,
 } from '../../src/interfaces/index.ts';
 
+declare const manager: ISecretManager;
 const store: SecretProvider = {
   connect: (): Promise<void> => Promise.resolve(),
   disconnect: (): Promise<void> => Promise.resolve(),
@@ -122,6 +125,12 @@ const credentialsFileWithoutFile: SecretsPluginOptions = {
 };
 // @ts-expect-error custom requires options
 const customWithoutOptions: SecretsPluginOptions = { provider: 'custom' };
+// @ts-expect-error an instance replaces the provider
+const instanceWithProvider: SecretsPluginOptions = { instance: manager, provider: 'env' };
+type LoadOptions = NonNullable<Parameters<typeof loadSecrets>[1]>;
+const loadEnv: LoadOptions = { options: { prefix: 'APP_' } };
+// @ts-expect-error loadSecrets takes no instance
+const loadWithInstance: LoadOptions = { instance: manager };
 // @ts-expect-error aws-kms is no longer a provider
 const oldProvider: SecretsPluginOptions = { provider: 'aws-kms' };
 
@@ -151,5 +160,8 @@ export const PLUGIN_OPTION_ASSERTIONS: readonly unknown[] = [
   customWithoutInstance,
   credentialsFileWithoutFile,
   customWithoutOptions,
+  instanceWithProvider,
+  loadEnv,
+  loadWithInstance,
   oldProvider,
 ];

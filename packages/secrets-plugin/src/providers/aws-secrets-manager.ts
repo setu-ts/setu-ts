@@ -11,6 +11,7 @@ import type { DeadlineOptions } from '@setu-ts/common';
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { IAwsSecretsClient, SecretProvider } from '../interfaces/index.ts';
 import { hasMethods } from './shape.ts';
+import { printableSecretName } from '../services/secret-name.ts';
 import type { SecretsDeadline } from './bounded-call.ts';
 import {
   answered,
@@ -28,13 +29,22 @@ const REQUIRED_METHODS = ['getSecretValue', 'putSecretValue'] as const;
 /** AWS error name signalling an absent secret. */
 const NOT_FOUND = 'ResourceNotFoundException';
 
+/** AWS error name for a request the backend refuses. */
+const INVALID_REQUEST = 'InvalidRequestException';
+
+/** The phrase a deletion error carries; matched without case. */
+const MARKED_FOR_DELETION = 'marked for deletion';
+
 /** The subset of the AWS SDK the adapter uses. */
 export interface AwsSdkModule {
   SecretsManagerClient: new (config: Record<string, unknown>) => {
     send(
       command: unknown,
       options?: { abortSignal?: AbortSignal },
-    ): Promise<{ SecretString?: string | undefined }>;
+    ): Promise<{
+      SecretString?: string | undefined;
+      SecretBinary?: Uint8Array | undefined;
+    }>;
   };
   GetSecretValueCommand: new (input: { SecretId: string }) => unknown;
   PutSecretValueCommand: new (input: { SecretId: string; SecretString: string }) => unknown;
@@ -93,6 +103,23 @@ export function validateAwsClient(client: unknown): client is IAwsSecretsClient 
 }
 
 /**
+ * Reports whether a rejection says the secret is being deleted — an
+ * {@linkcode INVALID_REQUEST} error whose message carries the deletion
+ * phrase, matched without case. Such a secret reads as absent, like one that
+ * was never created.
+ *
+ * @param error - The rejection
+ * @returns `true` when the secret is marked for deletion
+ */
+function isMarkedForDeletion(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === INVALID_REQUEST &&
+    error.message.toLowerCase().includes(MARKED_FOR_DELETION)
+  );
+}
+
+/**
  * Adapts the AWS SDK module to the facade. Pure — unit-tested with a fake
  * module; the real module is supplied on the lazy path by {@linkcode loadAwsModule}.
  *
@@ -110,18 +137,33 @@ export function adaptAwsModule(
   );
   // Every SDK call runs under the bound and receives its signal, so an expired
   // bound also aborts the request the SDK holds.
-  const send = (command: unknown): Promise<{ SecretString?: string | undefined }> =>
+  const send = (
+    command: unknown,
+  ): Promise<{
+    SecretString?: string | undefined;
+    SecretBinary?: Uint8Array | undefined;
+  }> =>
     runSecretsCall(deadline, PROVIDER_NAME, (abortSignal) => client.send(command, { abortSignal }));
   return {
     async getSecretValue(secretId: string): Promise<string | null> {
       try {
         const res = await send(new mod.GetSecretValueCommand({ SecretId: secretId }));
         if (typeof res?.SecretString !== 'string') {
+          if (res?.SecretBinary instanceof Uint8Array) {
+            throw new Error(
+              `the secret '${printableSecretName(secretId)}' is ` +
+                'binary; Secrets Manager stores it as SecretBinary, which this provider ' +
+                'cannot return as text.',
+            );
+          }
           throw new TypeError('Secrets Manager read must return a SecretString.');
         }
         return res.SecretString;
       } catch (error) {
         if (error instanceof Error && error.name === NOT_FOUND) {
+          return null;
+        }
+        if (isMarkedForDeletion(error)) {
           return null;
         }
         throw error;

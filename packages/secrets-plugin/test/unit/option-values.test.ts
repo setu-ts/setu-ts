@@ -62,6 +62,13 @@ const boolean = { kind: 'boolean', accept: ['undefined'], control: false } as co
 const record = { kind: 'record', accept: ['undefined'], control: {} } as const;
 const object = { kind: 'object', accept: ['undefined'], control: {} } as const;
 const func = { kind: 'func', accept: ['undefined'], control: () => new Response() } as const;
+
+/** A minimal valid `instance` manager for the control value. */
+const managerForOptionValues = {
+  get: (): Promise<string> => Promise.resolve('from-instance'),
+  has: (): Promise<boolean> => Promise.resolve(true),
+  rotate: (): Promise<void> => Promise.resolve(),
+};
 const client = { skip: 'Injected clients use each provider’s facade check.' } as const;
 const timing = { skip: 'Injected runtime timing surface.' } as const;
 const clock = { skip: 'Injected monotonic clock.' } as const;
@@ -139,6 +146,7 @@ cases<SecretsPluginOptions>(
     provider: { kind: 'oneOf', accept: ['undefined'], control: 'vault' },
     options: object,
     fieldKeys: { ...object, control: { current: 'primary', keys: { primary: 'KEY' } } },
+    instance: { kind: 'object', accept: [], control: managerForOptionValues },
   },
   (key, value) => SecretsPlugin({ [key]: value } as unknown as SecretsPluginOptions),
 );

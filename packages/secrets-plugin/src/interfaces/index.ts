@@ -4,6 +4,7 @@
  *
  * @module
  */
+import type { ISecretManager } from '@setu-ts/common';
 
 /**
  * Supported secret provider backends.
@@ -347,7 +348,9 @@ export interface SecretsFieldKeysOptions {
 /**
  * Options for the {@linkcode SecretsPlugin} factory, discriminated on
  * `provider`: each arm's `options` lists only that provider's fields plus
- * `cacheTtlSeconds` and `staleOnOutage`. No `provider` means `'env'`.
+ * `cacheTtlSeconds` and `staleOnOutage`. No `provider` means `'env'`. An
+ * `instance` takes the place of the whole provider arm: `provider` and
+ * `options` are refused beside it.
  *
  * @example
  * ```typescript
@@ -368,13 +371,34 @@ export type SecretsPluginOptions = {
    */
   fieldKeys?: SecretsFieldKeysOptions | undefined;
 } & (
-  | { provider?: 'env' | undefined; options?: EnvSecretsOptions | undefined }
-  | { provider: 'aws-secrets-manager'; options?: AwsSecretsOptions | undefined }
-  | { provider: 'gcp'; options?: GcpSecretsOptions | undefined }
-  | { provider: 'azure'; options?: AzureSecretsOptions | undefined }
-  | { provider: 'vault'; options?: VaultSecretsOptions | undefined }
-  | { provider: 'credentials-file'; options: CredentialsFileSecretsOptions }
-  | { provider: 'custom'; options: CustomSecretsOptions }
+  | { provider?: 'env' | undefined; options?: EnvSecretsOptions | undefined; instance?: undefined }
+  | {
+      provider: 'aws-secrets-manager';
+      options?: AwsSecretsOptions | undefined;
+      instance?: undefined;
+    }
+  | { provider: 'gcp'; options?: GcpSecretsOptions | undefined; instance?: undefined }
+  | { provider: 'azure'; options?: AzureSecretsOptions | undefined; instance?: undefined }
+  | { provider: 'vault'; options?: VaultSecretsOptions | undefined; instance?: undefined }
+  | {
+      provider: 'credentials-file';
+      options: CredentialsFileSecretsOptions;
+      instance?: undefined;
+    }
+  | { provider: 'custom'; options: CustomSecretsOptions; instance?: undefined }
+  | {
+      /**
+       * An already-built manager — one `loadSecrets` returned — registered as
+       * the plugin's own: `CAPABILITIES.SECRETS` resolves to that object. A
+       * manager `loadSecrets` built keeps its provider's health check and is
+       * disconnected when the application closes; any other manager only has
+       * to expose `get`, `has` and `rotate`.
+       * @since 0.15.0
+       */
+      instance: ISecretManager;
+      provider?: undefined;
+      options?: undefined;
+    }
 );
 
 /**
