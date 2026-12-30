@@ -195,9 +195,11 @@ waiting for events, keeps it, as does a request whose body never ends — as in 
 bounds an open stream), and HTTP/1.1 on the shared port keeps `node:http`'s own `headersTimeout` (60
 s) and `requestTimeout` (300 s), as on the plain listener.
 
-`close(handle, { graceMs })` stops accepting connections at once and lets answers that are still
-being sent finish, for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`.
-Streams such as SSE do not count. With no such answer, or without `graceMs`, there is no extra wait.
+`close(handle, { graceMs })` closes the server and lets answers that are still being sent finish,
+for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`. Bun and Deno refuse
+new connections at once, Node once those answers are sent or `graceMs` is over; until then the
+kernel answers a request on Node with `503`. Streams such as SSE do not count. With no such answer,
+or without `graceMs`, there is no extra wait.
 
 `close()` is bounded on every listener: it then waits up to 1000 ms for the server to close, then
 ends connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket

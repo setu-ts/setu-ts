@@ -18122,10 +18122,11 @@ Contract notes:
   carries `Connection: close` and the client closes. Deno sends no `GOAWAY` (`Deno.serve` has no
   session control) and says so once at `listen` when HTTP/2 is configured; Bun serves HTTP/2 through
   the Node adapter. Workers omits the method.
-- `IHttpAdapter.close(handle, { graceMs }?)` stops accepting requests at once and resolves when the
-  adapter has finished closing: the promise settles when the adapter finished closing, or when its
-  bound is reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on
-  Node, Bun and Deno, answers that are still being sent get that time to finish. A streamed body
+- `IHttpAdapter.close(handle, { graceMs }?)` starts closing the server and resolves when the adapter
+  has finished closing: the promise settles when the adapter finished closing, or when its bound is
+  reached. Since 0.15.0 the kernel passes `graceMs`, what is left of `drainTimeoutMs`: on Node, Bun
+  and Deno, answers that are still being sent get that time to finish. Bun and Deno refuse new
+  connections at once; Node does so once those answers are sent, or that time is up. A streamed body
   does not count (on Deno, one that stays open ends the extra time), Workers ignores the option, and
   so may a custom adapter. After that, on Node and Bun, connections still open after 1 000 ms are
   ended — Node also ends the HTTP/2 sessions and WebSocket clients; Node and Bun both resolve and

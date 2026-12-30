@@ -111,9 +111,9 @@ everything the application registered.
    the moment to deregister from service discovery, so no new traffic arrives.
 2. New requests get `503` from here on, and in-flight requests drain, up to `drainTimeoutMs` (10
    seconds by default).
-3. The server close starts — new connections are refused at once and the close is already in
-   progress while the next hooks run. An answer still being sent gets what is left of
-   `drainTimeoutMs`. On Node and Bun, connections still open 1000 ms after that are ended (Node also
+3. The server close starts and is in progress while the next hooks run. An answer still being sent
+   gets what is left of `drainTimeoutMs`. New connections are refused at once; on Node, once those
+   answers are sent. On Node and Bun, connections still open 1000 ms after that are ended (Node also
    destroys HTTP/2 sessions and terminates WebSocket clients); if the Node or Bun server has still
    not closed 1000 ms after that, `stop()` resolves anyway and a warning is reported. Deno waits up
    to 1000 ms for its server and does not end connections.

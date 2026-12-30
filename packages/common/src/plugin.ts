@@ -510,8 +510,8 @@ export interface ILifecycleApi {
    * normally, which is what makes it the right home for "tell the outside
    * world to stop sending me traffic" work — deregistering from a service
    * registry, for instance. Deregistering in {@linkcode onShutdown} instead
-   * means the server has already stopped accepting connections by the time the registry hears about
-   * it, so callers keep being routed to a dead port for up to one health-check
+   * means the application has already stopped serving by the time the registry hears about
+   * it, so callers keep being routed to it for up to one health-check
    * interval on every rolling deploy.
    *
    * Hooks run LIFO; a hook registered while this phase runs is not run in it.
@@ -532,7 +532,7 @@ export interface ILifecycleApi {
    * after a failed or cancelled start.
    *
    * By this point the application is already refusing new requests and the
-   * server has stopped accepting connections with its close in progress; use
+   * server's close is in progress; use
    * {@linkcode onStopping} for work that must happen while traffic is still
    * being served. Hooks run in reverse registration order (LIFO); a hook
    * registered while this phase runs is not run in it. A rejecting
