@@ -199,6 +199,116 @@ describe('request-bound rooms on Workers', () => {
     expect(h.world.violations).toEqual([]);
   });
 
+  it('closes each room member from its own link across replicas', async () => {
+    const a = await rooms();
+    const b = await rooms({}, a, 'isolate-b');
+    const first = await a.connect('a1');
+    const second = await a.connect('a2');
+    const remote = await b.connect('b1');
+    const outsider = await b.connect('b2');
+    b.service.room('lobby').remove(outsider.conn);
+    const room = a.service.room('lobby');
+    expect(room.members()).toEqual([first.conn, second.conn]);
+    a.service.deliverRemoteFrame({
+      kind: 'ws-room-close',
+      origin: 'isolate-b',
+      name: 'lobby',
+      data: '{}',
+    });
+    a.hub.fanOut({
+      kind: 'ws-room-close',
+      origin: 'isolate-a',
+      name: 'lobby',
+      data: '{"reason":false}',
+    });
+    expect([first, second, remote].map(({ transport }) => transport.closes)).toEqual([[], [], []]);
+
+    a.world.run('a1', () => room.close(4001, 'finished'));
+
+    expect(a.hub.posts).toBe(1);
+    for (const { transport } of [first, second, remote]) {
+      expect(transport.closes).toEqual([{ code: 4001, reason: 'finished' }]);
+    }
+    expect(outsider.transport.closes).toEqual([]);
+    expect(a.world.violations).toEqual([]);
+    a.disconnect('a1');
+    a.disconnect('a2');
+    b.disconnect('b1');
+    b.disconnect('b2');
+    expect(a.service.peek('lobby')).toBeUndefined();
+    expect(b.service.peek('lobby')).toBeUndefined();
+    expect(a.hub.links.size).toBe(0);
+  });
+
+  it('sends a close made in a handler over the link that carried its broadcast', async () => {
+    const h = await rooms({
+      onMessage: (_conn, data) => {
+        const room = h.service.room('lobby');
+        room.broadcast(data);
+        room.close(4001, 'finished');
+      },
+    });
+    const sender = await h.connect('a1');
+    const other = await h.connect('a2');
+
+    h.message('a1', 'last');
+
+    expect(h.hub.posts).toBe(0);
+    for (const { transport } of [sender, other]) {
+      expect(transport.sent).toEqual(['last']);
+      expect(transport.closes).toEqual([{ code: 4001, reason: 'finished' }]);
+    }
+    expect(h.world.violations).toEqual([]);
+  });
+
+  it.each(['hub', 'current link', 'except link'])(
+    'reports recovery when the next publish uses the %s',
+    async (transport) => {
+      const world = new RequestWorld();
+      const hub = new FakeHub(world);
+      const logger = createFakeLogger();
+      let posts = 0;
+      const backplane = {
+        ...hub.backplane('o'),
+        publishViaHub: () =>
+          ++posts <= 2 ? Promise.reject(new Error('hub down')) : Promise.resolve(),
+      };
+      const delivery = new RequestBoundRooms(backplane, logger);
+      const room = new Room('lobby');
+      delivery.broadcast(room, 'one');
+      delivery.closeRoom(room);
+      await Promise.resolve();
+
+      if (transport === 'hub') {
+        delivery.broadcast(room, 'three');
+      } else {
+        const conn = { id: 'member', isOpen: true } as IWebSocketConnection;
+        world.run('member', () => {
+          delivery.open(conn, () => false);
+          if (transport === 'current link') {
+            delivery.dispatching(conn, () => delivery.broadcast(room, 'three'));
+          } else {
+            delivery.broadcast(room, 'three', { except: conn });
+          }
+        });
+      }
+      await Promise.resolve();
+      expect(posts).toBe(transport === 'hub' ? 3 : 2);
+      expect(logger.entries).toEqual([
+        {
+          level: 'warn',
+          message: 'websocket: backplane publish failed',
+          metadata: { room: 'lobby', error: 'Error: hub down' },
+        },
+        {
+          level: 'info',
+          message: 'websocket: backplane publish recovered',
+          metadata: { failures: 2 },
+        },
+      ]);
+    },
+  );
+
   it('publishes a route broadcast through the hub, reaching every member', async () => {
     const h = await rooms();
     const a = await h.connect('a');

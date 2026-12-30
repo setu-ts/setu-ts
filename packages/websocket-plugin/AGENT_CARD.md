@@ -48,13 +48,13 @@ ws.room('lobby').broadcastJson({ event: 'deployment', version: '1.2' });
   @setu-ts/decorator-plugin use `@OnMessage(event)` or bare `@OnMessage` for fallback.
 - A valid frame id requests an ack. From @setu-ts/common, `sendEvent(conn, event, data)` pushes an
   event. Return `NO_ACKNOWLEDGEMENT` after answering manually.
-- Exact paths; pass variables in the query. Factories resolve at `onInit`.
+- Exact paths, no `:id`; use the query. Factories resolve at `onInit`.
 - Without adapter upgrades, `available` is false and `route` throws `WebSocketUnavailableError`.
-- `room` creates; `peek` only looks up. Close leaves rooms.
+- `room` creates; `peek` only looks up. `close()` ends it.
 - `heartbeatMs` and `idleTimeoutMs` default to 0; idle needs heartbeat. `heartbeat: false` opts a
   route out. Excess `maxConnections` upgrades get 503.
 - Messages wait for an async `onOpen`. If it fails, the connection closes 1011.
-- Rooms are local without a backplane. With one, sizes and `except` stay per replica.
+- Rooms are local without a backplane; with one, sizes and `except` stay per replica.
 - Workers rooms need a link-capable backplane, such as a Durable Object. Without one, `room`/`peek`
   throw `WebSocketRoomsUnavailableError`.
 

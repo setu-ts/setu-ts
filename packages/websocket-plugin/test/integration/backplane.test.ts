@@ -9,10 +9,15 @@
  * @module
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IRealtimeBackplane, IWebSocketConnection, RealtimeFrame } from '@setu-ts/common';
 import { resolveOptions, WebSocketService } from '../../src/services/websocket-service.ts';
-import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import {
+  createFakeLogger,
+  createFakeRuntime,
+  createFakeTransport,
+  upgradeRequest,
+} from '../fixtures/fake-runtime.ts';
 
 /**
  * A minimal in-process backplane pair.
@@ -89,6 +94,177 @@ async function serviceOn(backplane: IRealtimeBackplane): Promise<WebSocketServic
 }
 
 describe('WebSocket rooms across replicas', () => {
+  it('closes local members before publishing one close for the other replicas', async () => {
+    const [aPlane, bPlane] = createBackplanePair();
+    const a = await serviceOn(aPlane);
+    const b = await serviceOn(bPlane);
+    const localRoom = a.room('lobby');
+    const remoteRoom = b.room('lobby');
+    for (const [service, room] of [
+      [a, localRoom],
+      [b, remoteRoom],
+    ] as const) {
+      service.route('/ws', { onOpen: (conn) => room.add(conn) });
+    }
+    const local = await a.createUpgradeRouter()(upgradeRequest('http://a/ws'));
+    const remote = await b.createUpgradeRouter()(upgradeRequest('http://b/ws'));
+    if (!local?.accept || !remote?.accept) throw new Error('upgrade refused');
+    const localTransport = createFakeTransport();
+    const remoteTransport = createFakeTransport();
+    local.sink.onOpen(localTransport);
+    remote.sink.onOpen(remoteTransport);
+    expect(localRoom.members()).toHaveLength(1);
+    expect(remoteRoom.members()).toHaveLength(1);
+    expect(localRoom.members()[0]).not.toBe(remoteRoom.members()[0]);
+    const close = { code: 4000, reason: 'room closed' };
+    const deliver = aPlane.publish.bind(aPlane);
+    const remotePublish = vi.spyOn(bPlane, 'publish');
+    const localClosesAtPublish: unknown[] = [];
+    const orderedPublish = vi.spyOn(aPlane, 'publish').mockImplementation((frame) => {
+      localClosesAtPublish.push([...localTransport.closes]);
+      return deliver(frame);
+    });
+
+    localRoom.close(close.code, close.reason);
+
+    expect(orderedPublish.mock.calls).toEqual([
+      [
+        {
+          kind: 'ws-room-close',
+          origin: 'node-a',
+          name: 'lobby',
+          data: JSON.stringify(close),
+        },
+      ],
+    ]);
+    expect(localClosesAtPublish).toEqual([[close]]);
+    expect(remoteTransport.closes).toEqual([close]);
+    expect(remotePublish).not.toHaveBeenCalled();
+    expect(a.peek('lobby')).toBe(localRoom);
+    expect(b.peek('lobby')).toBe(remoteRoom);
+    local.sink.onClose(close);
+    remote.sink.onClose(close);
+    expect(a.peek('lobby')).toBeUndefined();
+    expect(b.peek('lobby')).toBeUndefined();
+
+    const replacement = await b.createUpgradeRouter()(upgradeRequest('http://b/ws'));
+    if (!replacement?.accept) throw new Error('upgrade refused');
+    const replacementTransport = createFakeTransport();
+    replacement.sink.onOpen(replacementTransport);
+    expect(b.peek('lobby')).toBe(remoteRoom);
+    localRoom.close(undefined, 'finished');
+    expect(replacementTransport.closes).toEqual([{ code: undefined, reason: 'finished' }]);
+    replacement.sink.onClose({ code: 1000, reason: 'finished' });
+  });
+
+  it('ignores malformed close payloads and a close from its own origin', async () => {
+    const [aPlane] = createBackplanePair();
+    const service = await serviceOn(aPlane);
+    const member = fakeConnection('member');
+    const close = vi.spyOn(member, 'close');
+    service.room('lobby').add(member);
+    const frame: RealtimeFrame = {
+      kind: 'ws-room-close',
+      origin: 'node-b',
+      name: 'lobby',
+      data: '{}',
+    };
+    for (const data of [
+      '{',
+      'null',
+      '[]',
+      '3',
+      '{"code":"1000"}',
+      '{"code":1.5}',
+      '{"reason":7}',
+    ]) {
+      service.deliverRemoteFrame({ ...frame, data });
+    }
+    service.deliverRemoteFrame({ ...frame, binary: true });
+    service.deliverRemoteFrame({ ...frame, origin: aPlane.origin });
+    service.deliverRemoteFrame({ ...frame, name: '' });
+    expect(close).not.toHaveBeenCalled();
+    service.deliverRemoteFrame(frame);
+    expect(close).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
+  });
+
+  it('warns once per publish outage and reports the lost message count on recovery', async () => {
+    const [backplane] = createBackplanePair();
+    const publish = vi
+      .spyOn(backplane, 'publish')
+      .mockImplementationOnce(() => {
+        throw new Error('link down');
+      })
+      .mockRejectedValueOnce(new Error('still down'))
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('down again'));
+    const logger = createFakeLogger();
+    const service = new WebSocketService(
+      createFakeRuntime(),
+      resolveOptions(undefined),
+      true,
+      logger,
+      backplane,
+    );
+    const member = fakeConnection('local');
+    const room = service.room('updates');
+    room.add(member);
+    for (const text of ['one', 'two', 'three', 'four']) {
+      room.broadcast(text);
+      await Promise.resolve();
+    }
+    expect(publish).toHaveBeenCalledTimes(4);
+    expect(member.sent).toEqual(['one', 'two', 'three', 'four']);
+    expect(logger.entries).toEqual([
+      {
+        level: 'warn',
+        message: 'websocket: backplane publish failed',
+        metadata: { room: 'updates', error: 'Error: link down' },
+      },
+      {
+        level: 'info',
+        message: 'websocket: backplane publish recovered',
+        metadata: { failures: 2 },
+      },
+      {
+        level: 'warn',
+        message: 'websocket: backplane publish failed',
+        metadata: { room: 'updates', error: 'Error: down again' },
+      },
+    ]);
+  });
+
+  it('ends the outage when the recovery log throws', async () => {
+    const [backplane] = createBackplanePair();
+    vi.spyOn(backplane, 'publish').mockRejectedValueOnce('link down').mockResolvedValue(undefined);
+    const logger = createFakeLogger();
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {
+      throw new Error('log failed');
+    });
+    const service = new WebSocketService(
+      createFakeRuntime(),
+      resolveOptions(undefined),
+      true,
+      logger,
+      backplane,
+    );
+    const room = service.room('updates');
+    for (const text of ['one', 'two', 'three']) {
+      room.broadcast(text);
+      await Promise.resolve();
+    }
+    expect(info).toHaveBeenCalledExactlyOnceWith('websocket: backplane publish recovered', {
+      failures: 1,
+    });
+    expect(logger.entries).toEqual([
+      {
+        level: 'warn',
+        message: 'websocket: backplane publish failed',
+        metadata: { room: 'updates', error: 'Error: link down' },
+      },
+    ]);
+  });
+
   it('delivers a broadcast on one replica to members on the other', async () => {
     const [aPlane, bPlane] = createBackplanePair();
     const a = await serviceOn(aPlane);

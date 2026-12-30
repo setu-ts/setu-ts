@@ -214,6 +214,7 @@ export interface IWebSocketConnection {
    * @typeParam T - The payload type
    * @param payload - The value to serialize
    * @throws {Error} If the connection is no longer open
+   * @throws {TypeError} If JSON serialization produces no text
    */
   sendJson<T>(payload: T): void;
   /**
@@ -250,7 +251,7 @@ export interface WebSocketRoom {
   /** Number of currently open members. */
   readonly size: number;
   /**
-   * Adds a connection to this room.
+   * Adds an open connection to this room. Closed connections are ignored.
    *
    * @param conn - The connection to add
    */
@@ -275,8 +276,23 @@ export interface WebSocketRoom {
    * @typeParam T - The payload type
    * @param payload - The value to serialize
    * @param options - Broadcast options
+   * @throws {TypeError} If JSON serialization produces no text
    */
   broadcastJson<T>(payload: T, options?: RoomBroadcastOptions): void;
+  /**
+   * Closes the room's local members and those on replicas connected by the backplane.
+   *
+   * @param code - WebSocket close code
+   * @param reason - WebSocket close reason
+   * @since 0.15.0
+   */
+  close(code?: number, reason?: string): void;
+  /**
+   * Returns a snapshot of the open members on this server.
+   *
+   * @since 0.15.0
+   */
+  members(): readonly IWebSocketConnection[];
 }
 
 /**
@@ -533,6 +549,7 @@ export interface IWebSocketService {
    * @param handlers - The lifecycle callbacks
    * @param options - Per-route configuration
    * @throws {Error} If the HTTP adapter provides no upgrade seam, or if the path is already registered
+   * @throws {TypeError} If the path declares a parameter
    */
   route(path: string, handlers: WebSocketHandlers, options?: WebSocketRouteOptions): void;
   /**

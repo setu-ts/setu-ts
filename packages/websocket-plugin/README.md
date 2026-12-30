@@ -289,9 +289,8 @@ ws.route('/ws/chat', handlers); // matches /ws/chat and /ws/chat?room=general
 // does NOT match /ws/chat/general
 ```
 
-Pattern parameters (`:id`) are deliberately unsupported: the kernel's matcher is internal to
-`@setu-ts/kernel`, and hand-rolling a second one would duplicate logic that must not drift.
-Registering the same path twice throws.
+A path with a parameter, such as `/ws/:id`, is refused with a `TypeError`. Registering the same path
+twice throws.
 
 Subprotocols are opt-in per route and echoed from an allow-list — never blindly reflected back:
 
@@ -376,6 +375,13 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   log. To keep the connection open, catch the error inside `onOpen`.
 - **`close()` always closes.** A code that must not be sent becomes `1000`, and a reason is cut to
   123 bytes. On Workers with the `pedantic_wpt` flag, `1001` to `2999` become `1000` too.
+- **A room can be read and closed.** `room.members()` returns its open connections on this server.
+  `room.close(code, reason)` closes its connections on every server; one that runs a version before
+  0.15.0 ignores it. A connection that is no longer open cannot join a room.
+- **`sendJson` and `broadcastJson` refuse a value JSON cannot write**, such as `undefined`, with a
+  `TypeError`.
+- **A backplane outage logs two lines**: `websocket: backplane publish failed` when it starts and
+  `websocket: backplane publish recovered`, with the number of failed publishes, when it ends.
 - **`room(name)` is get-or-create; `peek(name)` is the read that is not.** Calling
   `room('board:acme').size` for a name nobody has joined CREATES that room, so a presence or
   dashboard endpoint reporting size for caller-supplied names accumulates one empty room per
@@ -546,9 +552,57 @@ Registers a `websocket` health indicator reporting `{ available, connections, ro
 
 Set `WebSocketHandlers.events` to a record of event names and handlers. A named text frame has
 `{ event, data?, id? }`. When present, the id must be 1–64 printable ASCII characters. It requests
-one acknowledgement with the handler's value or a status and title for an error. A behavior that
-short-circuits without entering the handler suppresses the automatic acknowledgement. Use
-`sendEvent` for an unsolicited server push.
+one acknowledgement with the handler's value or an error. A behavior that short-circuits without
+entering the handler suppresses the automatic acknowledgement. Use `sendEvent` for an unsolicited
+server push.
+
+An error reply is `{ id, error: { status, title } }`. When the handler throws a 4xx `HttpError`,
+`error` also has its message as `detail` and its `details`. The text of any other error is only
+logged. Validate the data in the handler, as nothing does it before:
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IValidationService, IWebSocketConnection } from '@setu-ts/common';
+import { DecoratorPlugin, Gateway, OnMessage } from '@setu-ts/decorator-plugin';
+import { HttpError } from '@setu-ts/exceptions';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { ValidationPlugin } from '@setu-ts/validation-plugin';
+import { WebSocketPlugin } from '@setu-ts/websocket-plugin';
+import { z } from 'zod';
+
+const Join = z.object({ room: z.string().min(1) });
+
+function join(_conn: IWebSocketConnection, data: unknown): { joined: string } {
+  const validation = app.services.get<IValidationService>(CAPABILITIES.VALIDATION);
+  const result = validation.validate<z.infer<typeof Join>>(Join, data);
+  if (!result.success) {
+    throw new HttpError(422, 'Check the fields.', { issues: result.error });
+  }
+  return { joined: result.value.room };
+}
+
+@Gateway('/ws/rooms')
+class RoomsGateway {
+  @OnMessage('join')
+  join(conn: IWebSocketConnection, data: unknown): { joined: string } {
+    return join(conn, data);
+  }
+}
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    ValidationPlugin(),
+    // Without decorators, the same handler goes into the `events` table.
+    WebSocketPlugin({ routes: [{ path: '/ws/plain', handlers: { events: { join } } }] }),
+    DecoratorPlugin({ ingress: [RoomsGateway] }),
+  ],
+});
+```
+
+A refused `join` answers
+`{ "id": "1", "error": { "status": 422, "title": "Unprocessable Entity", "detail": "Check the fields.", "details": { "issues": [...] } } }`.
 
 On a route with named event handlers, `onMessage` receives binary and unmatched text frames. A
 malformed request id is dropped before fallback. Without a fallback, binary frames are dropped with

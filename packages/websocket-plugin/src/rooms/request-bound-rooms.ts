@@ -23,6 +23,8 @@ import type {
 import { decodeFrameData, describeError, encodeFrameData } from '@setu-ts/common';
 
 import type { Room } from './room-registry.ts';
+import { closeRoomMember, decodeRoomClose } from './room-close.ts';
+import { PublishOutage } from './publish-outage.ts';
 
 /** Answers whether a connection is a member of a room, without creating it. */
 export type MembershipCheck = (room: string, conn: IWebSocketConnection) => boolean;
@@ -39,6 +41,7 @@ export class RequestBoundRooms {
   readonly #links = new Map<IWebSocketConnection, IRealtimeConnectionLink>();
   #current: IWebSocketConnection | undefined;
   #fallbackLogged = false;
+  readonly #outage: PublishOutage;
 
   /**
    * @param backplane - A backplane that gives each connection its own link
@@ -48,6 +51,7 @@ export class RequestBoundRooms {
   constructor(backplane: IRealtimeLinkBackplane, logger?: ILogger) {
     this.#backplane = backplane;
     this.#logger = logger;
+    this.#outage = new PublishOutage(logger);
   }
 
   /** Number of open links, for diagnostics and tests. */
@@ -172,6 +176,7 @@ export class RequestBoundRooms {
     if (current !== undefined && currentLink !== undefined) {
       attempted = true;
       if (currentLink.publish(frame)) {
+        this.#outage.recovered();
         if (current !== except && room.has(current) && current.isOpen) {
           sendQuietly(current, data);
         }
@@ -196,7 +201,10 @@ export class RequestBoundRooms {
       const exceptLink = this.#links.get(except);
       if (exceptLink !== undefined) {
         attempted = true;
-        if (exceptLink.publish(frame)) return;
+        if (exceptLink.publish(frame)) {
+          this.#outage.recovered();
+          return;
+        }
       }
     }
     if (attempted && !this.#fallbackLogged) {
@@ -207,17 +215,38 @@ export class RequestBoundRooms {
         // A logger that throws must not keep the broadcast from the hub.
       }
     }
-    void this.#backplane.publishViaHub(frame).catch((error: unknown) => {
-      try {
-        this.#logger?.warn('websocket: backplane publish failed', {
-          room: room.name,
-          error: describeError(error),
-        });
-      } catch {
-        // Nothing awaits this; a logger that throws must not become an
-        // unhandled rejection.
-      }
-    });
+    this.#publishViaHub(frame);
+  }
+
+  /**
+   * Closes a room's members, each through its own link. The frame takes the
+   * same way as a broadcast made at the same place, so the members get that
+   * broadcast first. The hub does not send a link's frame back to it, so the
+   * connection that is being dispatched is closed here.
+   *
+   * @param room - The room
+   * @param code - WebSocket close code
+   * @param reason - WebSocket close reason
+   * @since 0.15.0
+   */
+  closeRoom(room: Room, code?: number, reason?: string): void {
+    const frame: RealtimeFrame = {
+      kind: 'ws-room-close',
+      origin: this.#backplane.origin,
+      name: room.name,
+      data: JSON.stringify({ code, reason }),
+    };
+    const current = this.#current;
+    if (current !== undefined && this.#links.get(current)?.publish(frame) === true) {
+      this.#outage.recovered();
+      if (room.has(current)) closeRoomMember(current, code, reason);
+      return;
+    }
+    this.#publishViaHub(frame);
+  }
+
+  #publishViaHub(frame: RealtimeFrame): void {
+    void this.#outage.publish(frame.name, () => this.#backplane.publishViaHub(frame));
   }
 }
 
@@ -227,9 +256,14 @@ function deliver(
   frame: RealtimeFrame,
   isMember: MembershipCheck,
 ): void {
-  if (frame.kind !== 'ws-room') return;
+  if (frame.kind !== 'ws-room' && frame.kind !== 'ws-room-close') return;
   if (frame.exceptId === conn.id || frame.exceptIds?.includes(conn.id) === true) return;
   if (!conn.isOpen || !isMember(frame.name, conn)) return;
+  if (frame.kind === 'ws-room-close') {
+    const args = decodeRoomClose(frame);
+    if (args !== undefined) closeRoomMember(conn, args.code, args.reason);
+    return;
+  }
   let data: string | Uint8Array;
   try {
     data = decodeFrameData(frame);

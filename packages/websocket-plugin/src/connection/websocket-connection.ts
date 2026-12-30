@@ -13,6 +13,7 @@ import type {
   WebSocketReadyState,
 } from '@setu-ts/common';
 import { ConnectionNotOpenError } from '../errors/connection-not-open.ts';
+import { stringifyPayload } from './json-payload.ts';
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
 
 interface IConnectionLifecycle {
@@ -167,7 +168,7 @@ export class WebSocketConnection implements IWebSocketConnection {
   }
 
   sendJson<T>(payload: T): void {
-    this.send(JSON.stringify(payload));
+    this.send(stringifyPayload(payload));
   }
 
   close(code?: number, reason?: string): void {

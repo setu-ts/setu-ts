@@ -58,6 +58,8 @@ import type { HandlerFailure } from '../events/handler-failure.ts';
 import { MASKED_ACK_ERROR, sendAck, sendAckError } from '../events/reply-frames.ts';
 import { requireRoomName, RoomRegistry } from '../rooms/room-registry.ts';
 import { RequestBoundRooms } from '../rooms/request-bound-rooms.ts';
+import { PublishOutage } from '../rooms/publish-outage.ts';
+import { decodeRoomClose } from '../rooms/room-close.ts';
 import type { WsRoute } from '../routing/ws-route-table.ts';
 import { resolveRoute, WsRouteTable } from '../routing/ws-route-table.ts';
 import {
@@ -422,6 +424,7 @@ export class WebSocketService implements IWebSocketService {
         ? new RequestBoundRooms(backplane, logger)
         : undefined;
     this.#requestBound = requestBound;
+    const outage = new PublishOutage(logger);
     this.#rooms = this.#requestBoundMode
       ? new RoomRegistry(
           undefined,
@@ -431,6 +434,9 @@ export class WebSocketService implements IWebSocketService {
             : (room, data, roomOptions): void => {
                 requestBound.broadcast(room, data, roomOptions);
               },
+          requestBound === undefined
+            ? undefined
+            : (room, code, reason): void => requestBound.closeRoom(room, code, reason),
         )
       : new RoomRegistry(
           backplane === undefined
@@ -447,18 +453,24 @@ export class WebSocketService implements IWebSocketService {
                   ...(payload.binary === true ? { binary: true } : {}),
                   ...(exceptId === undefined ? {} : { exceptId }),
                 };
-                // Fire-and-forget: a transport failure must never make a local
-                // broadcast throw for the application that issued it.
-                void backplane.publish(frame).catch((error: unknown) => {
-                  this.#logger?.warn('websocket: backplane publish failed', {
-                    room: name,
-                    error: error instanceof Error ? error.message : String(error),
-                  });
-                });
+                void outage.publish(name, () => backplane.publish(frame));
               },
           // A local member has just joined, so this replica must be able to
           // RECEIVE — and `subscribe()` alone does not open a transport.
           () => this.#openBackplane(),
+          undefined,
+          backplane === undefined
+            ? undefined
+            : (room, code, reason): void => {
+                room.closeLocal(code, reason);
+                const frame: RealtimeFrame = {
+                  kind: 'ws-room-close',
+                  origin: backplane.origin,
+                  name: room.name,
+                  data: JSON.stringify({ code, reason }),
+                };
+                void outage.publish(room.name, () => backplane.publish(frame));
+              },
         );
     this.#heartbeat = new HeartbeatSweeper(
       runtime,
@@ -608,9 +620,13 @@ export class WebSocketService implements IWebSocketService {
    * @since 0.2.0
    */
   deliverRemoteFrame(frame: RealtimeFrame): void {
-    if (frame.kind !== 'ws-room' || frame.origin === this.#backplane?.origin) {
+    if (this.#requestBoundMode || frame.origin === this.#backplane?.origin) return;
+    if (frame.kind === 'ws-room-close') {
+      const args = decodeRoomClose(frame);
+      if (args !== undefined) this.#rooms.closeRemote(frame.name, args.code, args.reason);
       return;
     }
+    if (frame.kind !== 'ws-room') return;
     // A backplane topic is shared infrastructure: a frame can be well-SHAPED
     // (so the transport's guard admits it) while its payload is not valid
     // base64, and `atob` throws on that. Letting it escape would abort the
@@ -1059,7 +1075,7 @@ export class WebSocketService implements IWebSocketService {
             report(target, error, { event: request.event });
             if (target.isOpen) {
               try {
-                sendAckError(target, request.id, MASKED_ACK_ERROR.status, MASKED_ACK_ERROR.title);
+                sendAckError(target, request.id, MASKED_ACK_ERROR);
               } catch (replyError: unknown) {
                 reportUnsentReply(target, replyError);
               }
@@ -1070,7 +1086,7 @@ export class WebSocketService implements IWebSocketService {
           if (request.id !== undefined) {
             const body = acknowledgementErrorFor(error);
             try {
-              sendAckError(target, request.id, body.status, body.title);
+              sendAckError(target, request.id, body);
             } catch (sendError: unknown) {
               // The handler's failure is reported below either way; a reply
               // the socket refused is a second, separate fault.
@@ -1145,7 +1161,7 @@ export class WebSocketService implements IWebSocketService {
                 () => {
                   if (!reachedTerminal) return;
                   try {
-                    sendAckError(target, replyId, 404, 'Not Found');
+                    sendAckError(target, replyId, { status: 404, title: 'Not Found' });
                   } catch (error: unknown) {
                     report(target, error, { event: request.event });
                   }
@@ -1161,7 +1177,7 @@ export class WebSocketService implements IWebSocketService {
                   // terminal wrote nothing, so this is the id's only reply.
                   const body = acknowledgementErrorFor(error);
                   try {
-                    sendAckError(target, replyId, body.status, body.title);
+                    sendAckError(target, replyId, body);
                   } catch (sendError: unknown) {
                     reportUnsentReply(target, sendError);
                   }

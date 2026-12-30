@@ -110,3 +110,24 @@ it('allows another close after the transport throws', () => {
   expect(conn.isOpen).toBe(false);
   expect(transport.closes).toEqual([{ code: 4001, reason: 'bye' }]);
 });
+
+it('refuses a JSON message with no text before sending or pinging', () => {
+  const transport = createFakeTransport();
+  const pings: string[] = [];
+  const conn = new WebSocketConnection(
+    'client',
+    '/ws',
+    {
+      ...transport,
+      ping: () => {
+        pings.push('ping');
+      },
+    },
+    0,
+  );
+  for (const payload of [undefined, () => {}, Symbol('data'), { toJSON: () => undefined }]) {
+    expect(() => conn.sendJson(payload)).toThrow(TypeError);
+  }
+  expect(transport.sent).toEqual([]);
+  expect(pings).toEqual([]);
+});

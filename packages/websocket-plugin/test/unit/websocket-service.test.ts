@@ -214,6 +214,14 @@ describe('buildContext', () => {
 });
 
 describe('WebSocketService', () => {
+  it('refuses parameter routes without registering them', () => {
+    const service = new WebSocketService(createFakeRuntime(), resolveOptions(undefined), true);
+    expect(() => service.route('/ws/:id', {})).toThrow(
+      new TypeError('WebSocket routes match exactly. Pass values in the query string.'),
+    );
+    expect(service.routeCount).toBe(0);
+  });
+
   it('reports availability and starts empty', () => {
     const { service } = build();
 

@@ -10,7 +10,7 @@
  */
 
 import type { RealtimeEvent, WebSocketEventHandler } from '@setu-ts/common';
-import { httpStatusHintOf, parseEventFrame } from '@setu-ts/common';
+import { httpStatusHintOf, maskUrlUserinfo, parseEventFrame } from '@setu-ts/common';
 import { MASKED_ACK_ERROR, type AckErrorBody } from './reply-frames.ts';
 
 /**
@@ -86,25 +86,56 @@ export function routeEventFrame(
 }
 
 /**
- * How one thrown value is answered on an event frame's acknowledgement.
+ * Maps a thrown value to the fields served in an acknowledgement.
  *
- * A value branded with a status hint — a 4xx `HttpError` from
- * `@setu-ts/exceptions` carries one — is answered with its own status and
- * title, exactly as GraphQL masking answers a caller error and `errorHandler`
- * answers a REST one. Everything else is masked as `500 Internal Server Error`:
- * the message and stack of a server fault are written for an operator and may
- * quote anything the process holds.
+ * Only a value with a 4xx status hint shows its text, because that text is
+ * written for the caller. The message of any other error is for an operator
+ * and never served.
  *
  * @param error - The thrown value
- * @returns The status and title to disclose
- * @example
- * ```typescript
- * acknowledgementErrorFor(notFound('no such room')); // { status: 404, title: 'Not Found' }
- * acknowledgementErrorFor(new Error('db down'));     // { status: 500, title: 'Internal Server Error' }
- * ```
- * @since 0.14.1
+ * @returns The fields to serve
  */
 export function acknowledgementErrorFor(error: unknown): AckErrorBody {
   const hint = httpStatusHintOf(error);
-  return hint === undefined ? MASKED_ACK_ERROR : { status: hint.status, title: hint.title };
+  if (hint === undefined) return MASKED_ACK_ERROR;
+  const title = maskUrlUserinfo(hint.title);
+  if (hint.status >= 500) return { status: hint.status, title };
+  const details = serializableDetails(hint.details, error);
+  return {
+    status: hint.status,
+    title,
+    detail: maskUrlUserinfo(hint.detail),
+    ...(details === undefined ? {} : { details }),
+  };
+}
+
+/** Takes a JSON snapshot so error getters and formatters run only before sending. */
+function serializableDetails(details: unknown, error: unknown): unknown {
+  try {
+    const value = details ?? (isNamedHttpError(error) ? error.details : undefined);
+    const text = JSON.stringify(value);
+    return text === undefined ? undefined : JSON.parse(text, maskJson);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Recognizes HttpError and subclasses that set their own error name. */
+function isNamedHttpError(error: unknown): error is Error & { readonly details?: unknown } {
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'HttpError') return true;
+  let prototype: unknown = Object.getPrototypeOf(error);
+  while (typeof prototype === 'object' && prototype !== null) {
+    if (prototype.constructor.name === 'HttpError') return true;
+    prototype = Object.getPrototypeOf(prototype);
+  }
+  return false;
+}
+
+function maskJson(_key: string, value: unknown): unknown {
+  if (typeof value === 'string') return maskUrlUserinfo(value);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]: [string, unknown]) => [maskUrlUserinfo(key), entry]),
+  );
 }
