@@ -357,6 +357,24 @@ describe('MessagingPlugin outbox wiring', () => {
     expect(broker.calls.length).toBe(1);
   });
 
+  it('disconnects the broker when the drain outlasts the hook limit', async () => {
+    const order: string[] = [];
+    const broker = new RecordingBroker(order);
+    const publish = Promise.withResolvers<void>();
+    broker.behaviour = () => publish.promise;
+    const app = buildApp({
+      outbox: { store: createDatabaseOutboxStore(), relay: { intervalMs: 20 } },
+      messaging: { broker: 'custom', instance: broker },
+    });
+    await app.start({ hookTimeoutMs: 200 });
+    await writeOrder(app, 1);
+    await waitFor(() => broker.calls.length === 1, 'the scheduled publish');
+    await expect(app.stop()).rejects.toThrow(/shutdown hook timed out after 200 ms/);
+    expect(order).toEqual(['disconnect']);
+    publish.resolve();
+    await settle(50);
+  });
+
   it.each(['before', 'after'] as const)(
     'a stop ends the scheduled sweep after its current row, with the scheduler listed %s messaging',
     async (position) => {

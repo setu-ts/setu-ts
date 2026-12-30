@@ -622,7 +622,13 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
       let outboxRuntime: OutboxRuntime | undefined;
       const outboxDrain =
         outboxOptions === undefined ? undefined : createOutboxDrain(ctx, () => outboxRuntime);
-      if (outboxDrain !== undefined) ctx.lifecycle.onShutdown(outboxDrain);
+      let drainAttempted = false;
+      if (outboxDrain !== undefined) {
+        ctx.lifecycle.onShutdown(() => {
+          drainAttempted = true;
+          return outboxDrain();
+        });
+      }
 
       // Register before connecting and read the composed broker and inbox at close time.
       let isClosed = false;
@@ -630,7 +636,10 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
       ctx.lifecycle.onClose(async () => {
         isClosed = true;
         const errors: unknown[] = [];
-        for (const close of [outboxDrain, () => broker.disconnect(), closeInbox]) {
+        // The kernel waits for the shutdown hook up to `hookTimeoutMs`. A drain
+        // still running after that must not keep the broker connected.
+        const drain = drainAttempted ? undefined : outboxDrain;
+        for (const close of [drain, () => broker.disconnect(), closeInbox]) {
           if (close === undefined) continue;
           try {
             await close();
