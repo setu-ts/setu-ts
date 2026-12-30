@@ -342,7 +342,12 @@ export class DenoHttpServerHandle {
         }
         const snapshot = frameworkResponse.snapshot();
         const response = snapshot.streaming
-          ? mapSnapshotToWebResponse(snapshot, this.#countStream(snapshot.body, request.method))
+          ? mapSnapshotToWebResponse(
+              snapshot,
+              info === undefined
+                ? markSourceErrors(snapshot.body)
+                : this.#countStream(snapshot.body, request.method),
+            )
           : mapSnapshotToWebResponse(snapshot);
         // Deno sends the header and leaves closing to the client, so a client
         // still sending its body loses nothing.

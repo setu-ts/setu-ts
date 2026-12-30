@@ -111,7 +111,7 @@ export interface NodeOutgoing {
    * HTTP/2 client reads as a clean end of a truncated response.
    * @since 0.14.0
    */
-  readonly stream?: { close?(code?: number): void };
+  readonly stream?: { close?(code?: number): void; readonly destroyed?: boolean };
 }
 
 /** HTTP/2 `INTERNAL_ERROR` (RFC 9113 §7), the reset for a failed response body. */
@@ -1043,8 +1043,10 @@ export class NodeHttpServerHandle {
 
   /** Counts one buffered response as unsent until its exchange closes. */
   #trackBufferedResponse(outgoing: NodeOutgoing | undefined): void {
-    if (outgoing?.once === undefined || outgoing.destroyed === true || this.#server === null)
-      return;
+    if (outgoing?.once === undefined || this.#server === null) return;
+    // A request its client ended before the answer has already fired `close`.
+    // An HTTP/2 response shows that on its stream only.
+    if (outgoing.destroyed === true || outgoing.stream?.destroyed === true) return;
     this.#bufferedResponses.add(outgoing);
     outgoing.once('close', () => {
       this.#bufferedResponses.delete(outgoing);

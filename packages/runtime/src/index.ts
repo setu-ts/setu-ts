@@ -28,7 +28,12 @@ export type {
 
 // Runtime adapters — factories
 export { createDenoRuntimeServices } from './adapters/deno/deno-runtime.ts';
-export type { DenoDirEntry, DenoFileInfo, DenoHost } from './adapters/deno/deno-runtime.ts';
+export type {
+  DenoDirEntry,
+  DenoFile,
+  DenoFileInfo,
+  DenoHost,
+} from './adapters/deno/deno-runtime.ts';
 
 export { buildNodeHost, createNodeRuntimeServices } from './adapters/node/node-runtime.ts';
 export type { NodeFsInfo, NodeHost, NodeModules } from './adapters/node/node-runtime.ts';

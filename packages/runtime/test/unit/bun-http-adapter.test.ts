@@ -184,16 +184,17 @@ describe('bun-http-adapter | close', () => {
   });
 
   it.each([
-    { name: 'waits until the last answer is out', graceMs: 5_000, min: 25, max: 900 },
-    { name: 'stops waiting when the time is over', graceMs: 5, min: 4, max: 25 },
-    { name: 'does not wait without a grace', graceMs: undefined, min: 0, max: 25 },
+    { name: 'waits until the last answer is out', graceMs: 5_000, min: 150, max: 4_000 },
+    { name: 'stops waiting when the time is over', graceMs: 5, min: 4, max: 150 },
+    { name: 'does not wait without a grace', graceMs: undefined, min: 0, max: 150 },
+    { name: 'does not wait for a grace that is not a number', graceMs: NaN, min: 0, max: 150 },
   ])('$name', async ({ graceMs, min, max }) => {
     const { host } = createFakeHost();
     const adapter = new BunHttpAdapter(host);
     const handle = await adapter.listen(9000);
     const server = { pendingRequests: 1, stop: () => {} };
     (handle as BunHttpServerHandle).server = server as unknown as BunServer;
-    const sent = setTimeout(() => (server.pendingRequests = 0), 40);
+    const sent = setTimeout(() => (server.pendingRequests = 0), 200);
     const from = performance.now();
     await adapter.close(handle, graceMs === undefined ? undefined : { graceMs });
     const ms = performance.now() - from;

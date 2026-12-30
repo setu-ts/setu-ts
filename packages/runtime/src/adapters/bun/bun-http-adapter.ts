@@ -257,7 +257,7 @@ export class BunHttpServerHandle {
     const until = performance.now() + graceMs;
     while ((counted.pendingRequests ?? 0) > this.#openStreams) {
       const left = until - performance.now();
-      if (left <= 0) return;
+      if (!(left > 0)) return;
       await new Promise((resolve) => setTimeout(resolve, Math.min(10, left)));
     }
   }

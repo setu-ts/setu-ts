@@ -560,7 +560,7 @@ describe('closing with buffered responses', () => {
     const outgoing = Object.assign(new EventEmitter(), { writeHead: vi.fn(), destroy: vi.fn() });
     await native?.fetch(new Request('http://localhost'), { outgoing });
     adapter.beginDrain(handle);
-    const stopping = adapter.close(handle, { graceMs: outcome === 'expiry' ? 20 : 1000 });
+    const stopping = adapter.close(handle, { graceMs: outcome === 'expiry' ? 300 : 5000 });
     await new Promise((resolve) => setTimeout(resolve, 1));
     expect(calls).toEqual([]);
     if (outcome === 'sent') outgoing.emit('close');

@@ -187,11 +187,16 @@ export function createDenoRuntimeServices(
         void body.cancel(error).catch(() => {});
         throw error;
       }
-      // Disposal closes the file unless the finished stream already did; the
-      // symbol stays out of `DenoFile`, whose type must compile with any `lib`.
-      using file = opened as DenoFile & Disposable;
-      // Disposal covers failures before pipeTo has acquired the writable.
-      await body.pipeTo(file.writable);
+      try {
+        await body.pipeTo(opened.writable);
+      } finally {
+        // Covers a failure before pipeTo has acquired the writable.
+        try {
+          opened.close();
+        } catch {
+          // The finished stream has closed the file already.
+        }
+      }
     },
     ...(host.rename && { rename: host.rename.bind(host) }),
     stat: (path: string) =>

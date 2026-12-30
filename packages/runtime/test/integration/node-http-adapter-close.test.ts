@@ -171,6 +171,74 @@ describe('NodeHttpAdapter.close with real sockets', () => {
     }
   });
 
+  it.each(['stream', 'session'] as const)(
+    'does not wait for an HTTP/2 request whose %s ended before the answer',
+    async (ended) => {
+      const adapter = new NodeHttpAdapter(undefined, undefined, { http2: true });
+      const entered = Promise.withResolvers<void>();
+      const gone = Promise.withResolvers<void>();
+      const answered = Promise.withResolvers<void>();
+      adapter.setHandler(async (request) => {
+        request.signal?.addEventListener('abort', () => gone.resolve());
+        entered.resolve();
+        await gone.promise;
+        // The response's own `close` has fired by the next turn.
+        await sleep(20);
+        setImmediate(answered.resolve);
+        return response('late');
+      });
+      const handle = await adapter.listen(0, '127.0.0.1');
+      const session = connectHttp2(`http://127.0.0.1:${portOf(handle)}`);
+      session.on('error', () => {});
+      const stream = session.request({ ':path': '/' });
+      stream.on('error', () => {});
+      try {
+        await entered.promise;
+        if (ended === 'stream') stream.close(8);
+        else session.destroy();
+        await answered.promise;
+        const startedAt = performance.now();
+        await adapter.close(handle, { graceMs: 5000 });
+        expect(performance.now() - startedAt).toBeLessThan(2500);
+      } finally {
+        session.destroy();
+        await adapter.close(handle);
+      }
+    },
+  );
+
+  it('closes an idle HTTP/1.1 connection of the TLS listener as the drain starts', async () => {
+    const [key, cert] = await Promise.all([
+      readFile(new URL('../fixtures/tls/localhost-key.pem', import.meta.url), 'utf8'),
+      readFile(new URL('../fixtures/tls/localhost-cert.pem', import.meta.url), 'utf8'),
+    ]);
+    const adapter = new NodeHttpAdapter(undefined, undefined, { http2: { key, cert } });
+    adapter.setHandler(() => response('ok'));
+    const handle = await adapter.listen(0, '127.0.0.1');
+    const socket = connectTls({
+      port: portOf(handle),
+      host: '127.0.0.1',
+      rejectUnauthorized: false,
+      ALPNProtocols: ['http/1.1'],
+    });
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.once('secureConnect', resolve);
+        socket.once('error', reject);
+      });
+      socket.write('GET / HTTP/1.1\r\nHost: localhost\r\n\r\n');
+      await new Promise<void>((resolve) => socket.once('data', () => resolve()));
+      socket.resume();
+      await sleep(50);
+      adapter.beginDrain(handle);
+      expect(await closesWithin(closed, 1500)).toBe(true);
+    } finally {
+      socket.destroy();
+      await adapter.close(handle);
+    }
+  });
+
   it('terminates a held WebSocket client', async () => {
     const adapter = new NodeHttpAdapter();
     const sink: WebSocketEventSink = {

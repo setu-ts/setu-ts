@@ -38,6 +38,9 @@ function runtimeGlobals(path: string, text: string): string[] {
     if (ts.isQualifiedName(node) && ts.isIdentifier(node.left)) {
       if (['Deno', 'Bun'].includes(node.left.text)) found.push(node.getText());
     }
+    if (ts.isTypeQueryNode(node) && ts.isIdentifier(node.exprName)) {
+      if (['Deno', 'Bun'].includes(node.exprName.text)) found.push(node.getText());
+    }
     ts.forEachChild(node, visit);
   };
   visit(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true));
@@ -48,6 +51,9 @@ describe('the published types of @setu-ts/runtime', () => {
   it('finds a runtime global when there is one', () => {
     expect(runtimeGlobals('a.d.ts', 'export declare const f: Deno.FsFile;')).toEqual([
       'Deno.FsFile',
+    ]);
+    expect(runtimeGlobals('a.d.ts', 'export declare const d: typeof Deno;')).toEqual([
+      'typeof Deno',
     ]);
   });
 

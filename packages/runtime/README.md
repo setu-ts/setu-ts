@@ -45,7 +45,7 @@ for the refusal families and trust limits.
 | --------------- | -------------------------------------------------------------------------------------- |
 | Plugin          | `RuntimePlugin`, `RuntimeOptions`, `HttpAdapterOptions`, `RequestBodyTooLargeError`    |
 | Detection       | `detectRuntime`, `GlobalScope`                                                         |
-| Deno adapter    | `createDenoRuntimeServices`, `DenoHost`, `DenoFileInfo`, `DenoDirEntry`                |
+| Deno adapter    | `createDenoRuntimeServices`, `DenoHost`, `DenoFile`, `DenoFileInfo`, `DenoDirEntry`    |
 | Node adapter    | `createNodeRuntimeServices`, `NodeHost`, `NodeFsInfo`                                  |
 | Bun adapter     | `createBunRuntimeServices`, `BunHost`, `BunFileInfo`                                   |
 | Workers adapter | `createCloudflareRuntimeServices`, `CloudflareRuntimeOptions`                          |
@@ -199,7 +199,8 @@ s) and `requestTimeout` (300 s), as on the plain listener.
 for at most `graceMs`; the kernel passes what is left of its `drainTimeoutMs`. Bun and Deno refuse
 new connections at once, Node once those answers are sent or `graceMs` is over; until then the
 kernel answers a request on Node with `503`. Streams such as SSE do not count. With no such answer,
-or without `graceMs`, there is no extra wait.
+or without `graceMs`, there is no extra wait. On Deno the time comes after the 1000 ms below, and
+none is given while a stream is open.
 
 `close()` is bounded on every listener: it then waits up to 1000 ms for the server to close, then
 ends connections still open (Node also force-closes HTTP/2 sessions and terminates WebSocket
@@ -566,6 +567,7 @@ returning null for absent read/stat/resolve operations yield an `ENOENT` error.
 | `CreateRuntimeServicesOptions`         | interface |
 | `DenoDirEntry`                         | interface |
 | `DenoDnsHost`                          | interface |
+| `DenoFile`                             | interface |
 | `DenoFileInfo`                         | interface |
 | `DenoHost`                             | interface |
 | `DenoServeHost`                        | interface |
