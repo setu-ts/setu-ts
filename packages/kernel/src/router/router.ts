@@ -25,6 +25,7 @@ import type {
 } from '@setu-ts/common';
 
 import {
+  encodePatternText,
   parsePattern,
   staticSegmentCount,
   wildcardSegmentCount,
@@ -592,7 +593,11 @@ export class Router implements IRouterApi {
           `Use letters, digits, '.', '_' and '-'.`,
       );
     }
-    const existing = this.#entryMap.get(key);
+    // The encoded spelling is the one matched, so `/café` and `/caf%C3%A9` are
+    // one route. Messages and listings keep the pattern as written.
+    const encodedPath = encodePatternText(registeredPath);
+    const encodedKey = this.#entryKey(method, encodedPath, version);
+    const existing = this.#entryMap.get(encodedKey);
     if (existing !== undefined) {
       // Name the FIRST claimant. The message used to give the pattern and the
       // second claimant, which is the half the stack trace already carries; the
@@ -622,8 +627,8 @@ export class Router implements IRouterApi {
     }
     // Ranked on the slash-normalized spelling, as Hono registers it: parsed raw,
     // `:id` lost its colon and counted as a static segment (PR #518 review).
-    const segments = parsePattern(registeredPath);
-    const internal = internalParameters(registeredPath);
+    const segments = parsePattern(encodedPath);
+    const internal = internalParameters(encodedPath);
     // Hoist per-request work to registration time (AI_GUIDELINES §14): parse
     // the pattern once here and keep only the static count the tie-break reads.
     const entry: RouteEntry = {
@@ -643,7 +648,7 @@ export class Router implements IRouterApi {
     // everything registered so far, so no route is compiled twice.
     this.#responseSchemaInstaller?.(entry);
     this.#routes.push(entry);
-    this.#entryMap.set(key, entry);
+    this.#entryMap.set(encodedKey, entry);
     if (definition.name !== undefined) {
       this.#routesByName.set(definition.name, entry);
     }
@@ -792,15 +797,23 @@ export class Router implements IRouterApi {
    * @since 0.1.0
    */
   match(method: HttpMethod, path: string, version?: string): RouteMatchResult | null {
+    // Hono matches the encoded spelling stored at registration, so escapes are
+    // compared in upper case (`%c3%a9` reaches `/caf%C3%A9`). `^` is the one
+    // character a runtime may leave as sent: Deno's URL parser does. Other
+    // paths take no regex work, and the caller's path is untouched.
+    const matchPath =
+      path.includes('%') || path.includes('^')
+        ? path.replace(/%[0-9A-F]{2}|\^/gi, (text) => (text === '^' ? '%5E' : text.toUpperCase()))
+        : path;
     // Delegate to Hono's router for matching.
     // TrieRouter returns the array of candidates at index 0.
-    let candidatesRaw = this.#candidates(method, path);
+    let candidatesRaw = this.#candidates(method, matchPath);
     // Every `GET` route answers `HEAD` too (RFC 9110 §9.1): its candidates join
     // the `HEAD` set and are ranked together, so a specific `GET /assets/*`
     // beats a catch-all `HEAD /*`; at equal rank an explicit `HEAD` route wins
     // (the sort below). Only a `HEAD` request pays for the second lookup.
     if (method === 'HEAD') {
-      const gets = this.#candidates('GET', path);
+      const gets = this.#candidates('GET', matchPath);
       if (gets.length > 0) {
         candidatesRaw = candidatesRaw.length === 0 ? gets : [...candidatesRaw, ...gets];
       }

@@ -41,6 +41,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — kernel, testing** (PR pending) — `json()`, `text()` and `html()` keep a
   `content-type` that the application set before
   ([upgrade step](docs/upgrading.md#set-the-content-type-you-want-before-json)).
+- **BREAKING — kernel** (PR pending) — Route patterns with spaces or non-ASCII text match, so
+  `/café` and `/caf%C3%A9` are one route and `urlFor()` returns the encoded path
+  ([upgrade step](docs/upgrading.md#expect-encoded-paths-from-urlfor)).
 - **BREAKING — kernel** (PR pending) — A path with a malformed percent-escape passes the request
   hooks and global middleware before its 400, so CORS and security headers are on the answer
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).

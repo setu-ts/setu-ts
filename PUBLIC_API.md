@@ -18854,7 +18854,9 @@ and each path with exactly one `/`. A request may carry one extra trailing slash
 parameter route's trailing slash is not significant (`/users/:id/` answers `/users/42`). Since
 0.15.0 one warning at start lists the routes an earlier route always answers, such as `/users/:name`
 after `/users/:id`. A pattern written without a leading slash is the same route as its
-slash-prefixed spelling.
+slash-prefixed spelling. Since 0.15.0 a pattern may hold spaces and non-ASCII text: `/café` and
+`/caf%C3%A9` are the same route, `ctx.route` and `listRoutes()` show it as written, and `urlFor()`
+returns the encoded path.
 
 ### Values (runtime exports)
 

@@ -98,6 +98,13 @@ that pass a computed status.
   without a schema is enough, but then the body is sent as it is.
 - Call `status(201)` before `json()`; the body is checked at the status that is set at that moment.
 
+### Expect encoded paths from `urlFor()`
+
+**Who:** Apps whose route patterns hold spaces or non-ASCII text, such as `/café`.
+
+- Use the path `urlFor()` returns as it is; don't encode it again.
+- Remove the encoded copy, `/caf%C3%A9`, if you registered both.
+
 ### Set the content type you want before `json()`
 
 **Who:** Apps that set a `content-type` before `json()`, `text()` or `html()`.
