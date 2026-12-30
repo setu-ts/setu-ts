@@ -48,6 +48,7 @@ describe('session tenant cross-write (X4-3) — real kernel app', () => {
       // The session is reachable in the handler; under a mismatch it never
       // gets here, which is the point.
       const session = getSession(ctx);
+      session.set('userId', `user-${tenant}`);
       return ctx.response.json({ ok: true, tenant, sessionId: session.id });
     });
 

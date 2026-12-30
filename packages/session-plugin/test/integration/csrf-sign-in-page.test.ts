@@ -93,7 +93,15 @@ describe('csrf.signInPage', () => {
   });
 
   it('keeps the 403 for a wrong token in a live session, and accepts the right one', async () => {
-    const target = await start({ signInPage: '/login' });
+    const target = await start({ signInPage: '/login' }, (kernel) =>
+      kernel.middleware.add(
+        (ctx, next) => {
+          getSession(ctx).set('userId', 'u1');
+          return next();
+        },
+        { priority: 300 },
+      ),
+    );
     const page = await target.fetch(new Request('http://localhost/form'));
     const token = await page.text();
     const headers = { ...NAVIGATE, cookie: page.headers.getSetCookie()[0]!.split(';')[0]! };
@@ -155,6 +163,95 @@ describe('csrf.signInPage', () => {
     );
     expect((await send(target, NAVIGATE)).status).toBe(303);
     expect(warned).toBe(true);
+  });
+
+  it('sends a browser with an anonymous restored session to the page without warning', async () => {
+    const warnings: string[] = [];
+    const target = await start(
+      { signInPage: '/form' },
+      withWarn((message) => void warnings.push(message)),
+    );
+    const earlier = await target.fetch(new Request('http://localhost/form'));
+    const oldToken = await earlier.text();
+    const current = await target.fetch(new Request('http://localhost/form'));
+    await current.text();
+    const cookie = current.headers.getSetCookie()[0]!.split(';')[0]!;
+
+    const response = await send(
+      target,
+      { ...NAVIGATE, cookie },
+      'POST',
+      new URLSearchParams({ _csrf: oldToken }).toString(),
+    );
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get('location')).toBe('/form');
+    expect(await response.text()).not.toBe('saved');
+    expect(warnings).toEqual([]);
+  });
+
+  it('keeps the 403 for a stale form token when the restored session holds application data', async () => {
+    const target = await start({ signInPage: '/form' }, (kernel) =>
+      kernel.router.get('/signin', (ctx) => {
+        getSession(ctx).set('userId', 'u1');
+        return ctx.response.text('signed-in');
+      }),
+    );
+    const earlier = await target.fetch(new Request('http://localhost/form'));
+    const oldToken = await earlier.text();
+    const signIn = await target.fetch(new Request('http://localhost/signin'));
+    const signedInCookie = signIn.headers.getSetCookie()[0]!.split(';')[0]!;
+    const current = await target.fetch(
+      new Request('http://localhost/form', { headers: { cookie: signedInCookie } }),
+    );
+    await current.text();
+    const cookie = current.headers.getSetCookie()[0]?.split(';')[0] ?? signedInCookie;
+
+    const response = await send(
+      target,
+      { ...NAVIGATE, cookie },
+      'POST',
+      new URLSearchParams({ _csrf: oldToken }).toString(),
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toBe('saved');
+  });
+
+  it('keeps the 403 for an anonymous restored session from a non-browser client', async () => {
+    const target = await start({ signInPage: '/form' });
+    const earlier = await target.fetch(new Request('http://localhost/form'));
+    const oldToken = await earlier.text();
+    const current = await target.fetch(new Request('http://localhost/form'));
+    await current.text();
+    const cookie = current.headers.getSetCookie()[0]!.split(';')[0]!;
+
+    const response = await send(
+      target,
+      { accept: '*/*', cookie },
+      'POST',
+      new URLSearchParams({ _csrf: oldToken }).toString(),
+    );
+
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toBe('saved');
+  });
+
+  it('runs the handler for a matching token in an anonymous restored session', async () => {
+    const target = await start({ signInPage: '/form' });
+    const page = await target.fetch(new Request('http://localhost/form'));
+    const token = await page.text();
+    const cookie = page.headers.getSetCookie()[0]!.split(';')[0]!;
+
+    const accepted = await send(
+      target,
+      { ...NAVIGATE, cookie },
+      'POST',
+      new URLSearchParams({ _csrf: token }).toString(),
+    );
+
+    expect(accepted.status).toBe(200);
+    expect(await accepted.text()).toBe('saved');
   });
 
   it('answers 403 without the option', async () => {

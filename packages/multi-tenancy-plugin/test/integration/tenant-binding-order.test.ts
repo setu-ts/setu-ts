@@ -28,7 +28,7 @@ import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { SessionPlugin } from '@setu-ts/session-plugin';
+import { getSession, SessionPlugin } from '@setu-ts/session-plugin';
 import type { ITenantResolver, MiddlewareFunction } from '@setu-ts/common';
 import { none, some } from '@setu-ts/common';
 import { MultiTenancyPlugin } from '../../src/index.ts';
@@ -107,6 +107,7 @@ async function bootApp(
   app.middleware.add(principalMiddleware(), { priority: 300, name: 'fake-auth' });
   app.router.get('/data', (ctx) => {
     handlerRan = true;
+    getSession(ctx).set('userId', `user-${ctx.request.tenant?.id ?? 'none'}`);
     return ctx.response.json({ ok: true, tenant: ctx.request.tenant?.id ?? null });
   });
   await app.start();

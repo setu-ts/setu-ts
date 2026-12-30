@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { optionChecks, parsePagePath } from '@setu-ts/common';
+import { optionChecks, parsePagePath, serializeCookie } from '@setu-ts/common';
 import type { ISessionStore } from '@setu-ts/common';
 
 import type { SessionMode } from './codec/crypto.ts';
@@ -129,14 +129,17 @@ export interface CsrfFormOptions {
    * after its session ended: a same-origin absolute path such as `'/login'`.
    * Omitted (default), that form is answered `403` like every other refusal.
    *
-   * It applies when the request restored no session, or authentication ended it
-   * in this request, and a browser sent the form: a form body with the
-   * `Sec-Fetch-Mode` or `Accept` header of a page load, or React Router's
-   * client. What was typed is lost. A wrong token in a live session, a `fetch`
-   * call and an API client's JSON request keep the `403`. The first form sent to
-   * the sign-in page's own address without a session logs one `warn`. The redirect shows that the session was
-   * missing, which the `403` hides. {@linkcode verifyCsrfToken} ignores this
-   * option and throws.
+   * It applies when the request restored no session, the restored session
+   * holds no application data (for example only a form token), or
+   * authentication ended it in this request, and a browser sent the form: a
+   * form body with the `Sec-Fetch-Mode` or `Accept` header of a page load, or a
+   * client page-data request. What was typed is lost. A wrong token in a live
+   * session, a `fetch` call and an API client's JSON request keep the `403`.
+   * The first form sent to the sign-in page's own address without a session,
+   * or after authentication ended it in the request, logs one `warn`; a
+   * restored anonymous session does not. The redirect shows that the session
+   * was missing, which the `403` hides. {@linkcode verifyCsrfToken} ignores
+   * this option and throws.
    *
    * @since 0.15.0
    */
@@ -222,12 +225,15 @@ export interface SessionPluginOptions {
   readonly csrf?: CsrfFormOptions;
   /**
    * Bind a session to the tenant it was minted under. Default `true`: when a
-   * tenant is resolved for the request, the tenant id is sealed into the
-   * session on commit, and a later request presenting that session under a
-   * different tenant is refused with `403` before the handler runs. When
-   * either the session or the request carries no tenant, nothing is compared,
-   * so an application without tenancy is inert. `false` restores the previous
-   * behaviour (no seal, no compare).
+   * tenant is resolved for the request and the session holds application data,
+   * the tenant id is sealed into the session on commit, and a later request
+   * presenting that session under a different tenant is refused with `403`
+   * before the handler runs. An empty session, or one holding only a form
+   * token, is not tied to a tenant; a value stored by any plugin (for example
+   * a pending sign-in) counts as application data. A bound session is never
+   * rebound. When either the session or the request carries no tenant, nothing
+   * is compared, so an application without tenancy is inert. `false` restores
+   * the previous behaviour (no seal, no compare).
    */
   readonly tenantBinding?: boolean;
   /**
@@ -254,6 +260,81 @@ export interface SessionPluginOptions {
    * @since 0.14.0
    */
   readonly restoreRevocationCheck?: boolean;
+}
+
+/** Characters allowed in an HTTP header name (RFC 9110 token). */
+const HEADER_NAME_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/** Names a cookie field for validation messages. */
+interface CookieFieldNames {
+  readonly name: string;
+  readonly path: string;
+  readonly domain: string;
+}
+
+/** Cookie values checked before a session can start. */
+interface CookieValidation {
+  readonly name: string;
+  readonly path: string;
+  readonly domain: string | undefined;
+  readonly secure: boolean | 'auto';
+  readonly sameSite: 'strict' | 'lax' | 'none';
+  readonly fields: CookieFieldNames;
+  readonly lifetimes: readonly (readonly [string, number])[];
+}
+
+/** Runs one serializeCookie check and reports its refusal under the plugin's field name. */
+function checkSerializedCookie(field: string, rule: string, serialize: () => void): void {
+  try {
+    serialize();
+  } catch {
+    throw new TypeError(`session-plugin: '${field}' must be ${rule}.`);
+  }
+}
+
+/**
+ * Checks cookie attributes that serializeCookie refuses, prefix requirements,
+ * and lifetime bounds. Shared by option resolution and direct service
+ * configuration so both report their own field names.
+ */
+function checkCookieOptions(config: CookieValidation): void {
+  const { name, path, domain, secure, sameSite, fields, lifetimes } = config;
+  checkSerializedCookie(
+    fields.name,
+    'a valid cookie name (a token without whitespace, control characters or delimiters)',
+    () => void serializeCookie(name, ''),
+  );
+  if (domain !== undefined) {
+    checkSerializedCookie(
+      fields.domain,
+      'a valid cookie domain (text without delimiters or control characters)',
+      () => void serializeCookie('session', '', { domain }),
+    );
+  }
+  checkSerializedCookie(
+    fields.path,
+    'a valid cookie path (a path without control characters or semicolons)',
+    () => void serializeCookie('session', '', { path }),
+  );
+  const lowerName = name.toLowerCase();
+  const secureCookie = secure !== false || sameSite === 'none';
+  if (lowerName.startsWith('__host-') && (path !== '/' || domain !== undefined || !secureCookie)) {
+    throw new TypeError(
+      `session-plugin: '${fields.name}' with the __Host- prefix requires path '/', no domain, and a secure cookie.`,
+    );
+  }
+  if (lowerName.startsWith('__secure-') && !secureCookie) {
+    throw new TypeError(
+      `session-plugin: '${fields.name}' with the __Secure- prefix requires a secure cookie.`,
+    );
+  }
+  for (const [field, milliseconds] of lifetimes) {
+    if (milliseconds > Number.MAX_SAFE_INTEGER) {
+      throw new TypeError(
+        `session-plugin: '${field}' must not exceed Number.MAX_SAFE_INTEGER milliseconds.`,
+      );
+    }
+  }
 }
 
 /** Fully-defaulted configuration the service and middleware read. */
@@ -284,9 +365,10 @@ export interface ResolvedSessionConfig {
  *
  * @param options - The caller's options
  * @returns The resolved configuration
- * @throws {TypeError} If a numeric option is not positive, `cookie.secure` is invalid,
- *   `cookie.secure: 'auto'` conflicts with `cookie.sameSite: 'none'`, or `storeCommit` or
- *   `restoreRevocationCheck` is invalid or set without `store`
+ * @throws {TypeError} If a numeric option is not positive or too large, a cookie attribute is
+ *   invalid or violates its prefix rule, `cookie.secure` is invalid, `cookie.secure: 'auto'`
+ *   conflicts with `cookie.sameSite: 'none'`, or `storeCommit` or `restoreRevocationCheck` is
+ *   invalid or set without `store`
  * @since 0.2.0
  */
 export function resolveSessionConfig(options: SessionPluginOptions = {}): ResolvedSessionConfig {
@@ -329,11 +411,24 @@ export function resolveSessionConfig(options: SessionPluginOptions = {}): Resolv
   if (storeCommit !== undefined) requireStore(options, 'storeCommit');
   if (restoreRevocationCheck !== undefined) requireStore(options, 'restoreRevocationCheck');
   const cookieDomain = checks.text('cookie.domain', cookie.domain);
+  const cookieName = checks.text('cookie.name', cookie.name) ?? DEFAULT_COOKIE_NAME;
+  const cookiePath = checks.path('cookie.path', cookie.path) ?? '/';
+  const lifetimes: [string, number][] = [['maxAge', maxAge * 1000]];
+  if (rememberMaxAge !== undefined) lifetimes.push(['rememberMaxAge', rememberMaxAge * 1000]);
+  checkCookieOptions({
+    name: cookieName,
+    path: cookiePath,
+    domain: cookieDomain,
+    secure: cookieSecure,
+    sameSite: cookieSameSite,
+    fields: { name: 'cookie.name', path: 'cookie.path', domain: 'cookie.domain' },
+    lifetimes,
+  });
 
   return {
     mode: checks.oneOf('mode', options.mode, ['encrypt', 'sign']) ?? 'encrypt',
-    cookieName: checks.text('cookie.name', cookie.name) ?? DEFAULT_COOKIE_NAME,
-    cookiePath: checks.path('cookie.path', cookie.path) ?? '/',
+    cookieName,
+    cookiePath,
     cookieSameSite,
     cookieSecure,
     cookieHttpOnly: checks.boolean('cookie.httpOnly', cookie.httpOnly) ?? true,
@@ -374,16 +469,36 @@ export function checkResolvedSessionConfig(config: ResolvedSessionConfig): Resol
     min: Number.MIN_VALUE,
   });
   const positive = { min: Number.MIN_VALUE };
+  const cookieName = read.text('cookieName', checked.cookieName);
+  const cookiePath = read.path('cookiePath', checked.cookiePath);
+  const maxAgeSeconds = read.number('maxAgeSeconds', checked.maxAgeSeconds, positive);
+  const maxAgeMs = read.number('maxAgeMs', checked.maxAgeMs, positive);
+  const longestLifetimeMs = read.number('longestLifetimeMs', checked.longestLifetimeMs, positive);
+  const lifetimes: [string, number][] = [
+    ['maxAgeSeconds', maxAgeSeconds * 1000],
+    ['maxAgeMs', maxAgeMs],
+    ['longestLifetimeMs', longestLifetimeMs],
+  ];
+  if (rememberMaxAgeMs !== undefined) lifetimes.push(['rememberMaxAgeMs', rememberMaxAgeMs]);
+  checkCookieOptions({
+    name: cookieName,
+    path: cookiePath,
+    domain: cookieDomain,
+    secure: cookieSecure,
+    sameSite: cookieSameSite,
+    fields: { name: 'cookieName', path: 'cookiePath', domain: 'cookieDomain' },
+    lifetimes,
+  });
   return {
     mode: read.oneOf('mode', checked.mode, ['encrypt', 'sign']),
-    cookieName: read.text('cookieName', checked.cookieName),
-    cookiePath: read.path('cookiePath', checked.cookiePath),
+    cookieName,
+    cookiePath,
     cookieSameSite,
     cookieSecure,
     cookieHttpOnly: read.boolean('cookieHttpOnly', checked.cookieHttpOnly),
-    maxAgeSeconds: read.number('maxAgeSeconds', checked.maxAgeSeconds, positive),
-    maxAgeMs: read.number('maxAgeMs', checked.maxAgeMs, positive),
-    longestLifetimeMs: read.number('longestLifetimeMs', checked.longestLifetimeMs, positive),
+    maxAgeSeconds,
+    maxAgeMs,
+    longestLifetimeMs,
     rolling: read.boolean('rolling', checked.rolling),
     maxCookieBytes: read.number('maxCookieBytes', checked.maxCookieBytes, {
       min: 1,
@@ -421,8 +536,8 @@ export interface ResolvedCsrfConfig {
  *
  * @param options - The caller's CSRF options
  * @returns The resolved configuration, with methods upper-cased for comparison
- * @throws {TypeError} If an option has the wrong shape, or `signInPage` is not a
- *   same-origin absolute path
+ * @throws {TypeError} If an option has the wrong shape, `signInPage` is not a
+ *   same-origin absolute path, or `headerName` is not a usable HTTP header name
  * @since 0.2.0
  */
 export function resolveCsrfConfig(options: CsrfFormOptions = {}): ResolvedCsrfConfig {
@@ -438,9 +553,15 @@ export function resolveCsrfConfig(options: CsrfFormOptions = {}): ResolvedCsrfCo
   if (signInPage !== undefined && parsePagePath(signInPage) === undefined) {
     throw new TypeError("session-plugin: 'csrf.signInPage' must be a same-origin absolute path.");
   }
+  const headerName = checks.text('csrf.headerName', checked.headerName) ?? DEFAULT_CSRF_HEADER;
+  if (!HEADER_NAME_TOKEN.test(headerName)) {
+    throw new TypeError(
+      "session-plugin: 'csrf.headerName' must be an HTTP header name (token characters only).",
+    );
+  }
   return {
     fieldName: checks.text('csrf.fieldName', checked.fieldName) ?? DEFAULT_CSRF_FIELD,
-    headerName: checks.text('csrf.headerName', checked.headerName) ?? DEFAULT_CSRF_HEADER,
+    headerName,
     ignoreMethods: new Set(methods.map((m) => m.toUpperCase())),
     exemptBearer: csrfExemptBearer.boolean('csrf.exemptBearer', checked.exemptBearer) ?? true,
     ...(exclude === undefined ? {} : { exclude }),

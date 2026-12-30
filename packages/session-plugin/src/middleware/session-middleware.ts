@@ -41,22 +41,25 @@ import { readTenantBinding, sealTenantBinding } from '../services/session-tenant
  * about to replace the response, and persisting a half-applied mutation from a
  * failed request is worse than dropping it.
  *
- * Tenant binding (default on): when a tenant is resolved for the request, the
- * session is sealed with that tenant id before it commits, and a later request
- * that presents a session bound to a different tenant is refused with `403`
- * before the handler runs. When either the session or the request carries no
+ * Tenant binding (default on): when a tenant is resolved for the request and
+ * the session holds application data, the session is sealed with that tenant
+ * id before it commits, and a later request that presents a session bound to a
+ * different tenant is refused with `403` before the handler runs. An empty
+ * session, or one holding only a form token or the binding, is not tied to a
+ * tenant; a value stored by any plugin (for example a pending sign-in) counts
+ * as application data. When either the session or the request carries no
  * tenant, nothing is compared, so an application without tenancy is inert.
  *
- * The compare runs on whichever side sees the tenant second (M101c, V8-7):
- * this middleware compares at load time, which covers every tenant resolved
- * before it (the shipped resolvers at the default priority 40); the
- * multi-tenancy middleware runs the SAME compare (`tenantBindingMismatch` in
- * `common`) right after it stamps a tenant, which covers a tenant resolved
- * after this middleware. Middleware priority therefore does not matter. The
- * seal runs only for a session that carries NO binding: a bound session is
- * never rebound, so a refusal (or a tenant written by application code inside
- * a handler) cannot re-seal the session to the tenant it was just refused
- * under.
+ * The compare runs on whichever side sees the tenant second: this middleware
+ * compares at load time, which covers every tenant resolved before it (the
+ * shipped resolvers at the default priority 40); the multi-tenancy middleware
+ * runs the same compare (`tenantBindingMismatch` in `common`) right after it
+ * stamps a tenant, which covers a tenant resolved after this middleware.
+ * Middleware priority therefore does not matter. The seal runs only for a
+ * session that carries NO binding and holds application data: a bound session
+ * is never rebound, so a refusal (or a tenant written by application code
+ * inside a handler) cannot re-seal the session to the tenant it was just
+ * refused under.
  *
  * @param service - The session service to load and commit through
  * @param tenantBinding - Whether to bind the session to its tenant (default `true`)
@@ -75,12 +78,10 @@ export function sessionMiddleware(
     const session = await service.load(ctx);
 
     // Compare on load: a session bound to tenant A presented under tenant B is
-    // the cross-tenant write this binding exists to stop. The short-circuit
-    // answers through the request-scoped error responder, so it carries the
-    // application's configured error format — the same convergence as the
-    // tenant rejection in the multi-tenancy middleware (M70f). The shared
-    // helper (M101c, V8-7) is the one implementation the tenant middleware's
-    // second compare site calls.
+    // refused before the handler runs. The short-circuit answers through the
+    // request-scoped error responder, so it carries the application's
+    // configured error format. The shared helper is the one implementation the
+    // tenant middleware's second compare site calls.
     if (bindTenant && tenantBindingMismatch(session, ctx.request.tenant?.id)) {
       respondWithError(ctx, {
         status: 403,
@@ -143,15 +144,20 @@ export function sessionMiddleware(
     }
 
     // Bind on commit: seal the resolved tenant so the next request can compare.
-    // Only seal a session that carries NO binding — a bound session is never
-    // rebound, so a refusal or a tenant written by application code inside a
-    // handler cannot re-seal the session to the tenant it was just refused
-    // under (M101c, V8-7). `set` marks the session dirty, which is correct — a
-    // first request under a tenant must persist the binding even if it changed
-    // nothing else.
+    // Only seal a session that holds application data and carries NO binding:
+    // an empty session or one holding only a form token is not tied to a
+    // tenant, and a bound session is never rebound, so a refusal or a tenant
+    // written by application code inside a handler cannot re-seal the session
+    // to the tenant it was just refused under. `set` marks the session dirty,
+    // which is correct — a request that stored application data must persist
+    // the binding with that data.
     if (bindTenant) {
       const current = ctx.request.tenant?.id;
-      if (current !== undefined && readTenantBinding(session) === undefined) {
+      if (
+        current !== undefined &&
+        session.holdsApplicationData &&
+        readTenantBinding(session) === undefined
+      ) {
         sealTenantBinding(session, current);
       }
     }

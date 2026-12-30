@@ -1,18 +1,20 @@
 /**
- * Unit tests for tenant binding — seal on commit, compare on load (X4-3).
+ * Unit tests for tenant binding — seal on commit, compare on load.
  *
  * Drives `sessionMiddleware` with a resolved tenant and verifies the reserved
- * `__setu_tenant` key is sealed on commit, a matching tenant passes, a
- * mismatched tenant short-circuits with `403` before the handler runs, and
- * `tenantBinding: false` restores the previous (inert) behaviour.
+ * `__setu_tenant` key is sealed on commit for a session holding application
+ * data, a matching tenant passes, a mismatched tenant short-circuits with `403`
+ * before the handler runs, and `tenantBinding: false` restores the previous
+ * (inert) behaviour.
  *
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import type { ISession, ITenant } from '@setu-ts/common';
+import type { ISession, ISessionStore, ITenant, SessionData } from '@setu-ts/common';
 import { SESSION_TENANT_BINDING_KEY as COMMON_TENANT_BINDING_KEY } from '@setu-ts/common';
 
 import { deriveKeyRing } from '../../src/codec/crypto.ts';
+import { CSRF_SESSION_KEY } from '../../src/csrf/token.ts';
 import { sessionMiddleware } from '../../src/middleware/session-middleware.ts';
 import { resolveSessionConfig } from '../../src/options.ts';
 import type { SessionPluginOptions } from '../../src/options.ts';
@@ -30,7 +32,10 @@ interface BuiltMiddleware {
   cookie: (headers: Headers) => string | null;
 }
 
-async function makeMiddleware(options: SessionPluginOptions = {}): Promise<BuiltMiddleware> {
+async function makeMiddleware(
+  options: SessionPluginOptions = {},
+  store?: ISessionStore,
+): Promise<BuiltMiddleware> {
   const clock = makeClock();
   const service = new SessionService(
     resolveSessionConfig(options),
@@ -41,6 +46,7 @@ async function makeMiddleware(options: SessionPluginOptions = {}): Promise<Built
       now: clock.now,
       uuid: clock.uuid,
     },
+    store,
   );
   const middleware = sessionMiddleware(service, options.tenantBinding ?? true);
   return {
@@ -52,6 +58,31 @@ async function makeMiddleware(options: SessionPluginOptions = {}): Promise<Built
 /** Sets the resolved tenant on a context's request (the tenancy middleware's job). */
 function withTenant(ctx: ReturnType<typeof makeContext>['ctx'], id: string): void {
   ctx.request.tenant = { id } satisfies ITenant;
+}
+
+/** A minimal map-backed session store for the store-strategy cases. */
+function memoryStore(): ISessionStore {
+  const rows = new Map<string, SessionData>();
+  return {
+    read: (id) => Promise.resolve(rows.get(id) ?? null),
+    write: (id, data) => {
+      rows.set(id, { ...data });
+      return Promise.resolve();
+    },
+    destroy: (id) => Promise.resolve(rows.delete(id)),
+  };
+}
+
+/** The two session strategies, iterated as data for the tenant-binding cases. */
+const STRATEGIES = [
+  ['cookie', () => undefined],
+  ['store', () => memoryStore()],
+] as const;
+
+/** Splits a response cookie header into the name=value pair a browser sends back. */
+function cookiePair(header: string | undefined): string {
+  expect(header).toBeDefined();
+  return header!.split(';')[0]!;
 }
 
 describe('session tenant binding (X4-3)', () => {
@@ -67,10 +98,12 @@ describe('session tenant binding (X4-3)', () => {
     const { ctx, response } = makeContext();
     withTenant(ctx, 'acme');
 
-    await middleware(ctx, () => Promise.resolve());
+    await middleware(ctx, () => {
+      (ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+      return Promise.resolve();
+    });
 
-    // The seal marks the session dirty, so a cookie is emitted even on a
-    // read-only request.
+    // The seal marks the session dirty together with the application write.
     const cookie = response.setCookies()[0];
     expect(cookie).toBeDefined();
 
@@ -106,7 +139,10 @@ describe('session tenant binding (X4-3)', () => {
 
     const first = makeContext();
     withTenant(first.ctx, 'acme');
-    await middleware(first.ctx, () => Promise.resolve());
+    await middleware(first.ctx, () => {
+      (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+      return Promise.resolve();
+    });
     const cookie = first.response.setCookies()[0];
 
     const replay = makeContext({ headers: { cookie } });
@@ -126,7 +162,10 @@ describe('session tenant binding (X4-3)', () => {
 
     const first = makeContext();
     withTenant(first.ctx, 'acme');
-    await middleware(first.ctx, () => Promise.resolve());
+    await middleware(first.ctx, () => {
+      (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+      return Promise.resolve();
+    });
     const cookie = first.response.setCookies()[0];
 
     // Replay the acme cookie under globex.
@@ -149,7 +188,10 @@ describe('session tenant binding (X4-3)', () => {
 
     const first = makeContext();
     withTenant(first.ctx, 'acme');
-    await middleware(first.ctx, () => Promise.resolve());
+    await middleware(first.ctx, () => {
+      (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+      return Promise.resolve();
+    });
     const cookie = first.response.setCookies()[0];
 
     // Replay under NO tenant — nothing is compared, the handler runs.
@@ -167,11 +209,14 @@ describe('session tenant binding (X4-3)', () => {
 
     const first = makeContext();
     withTenant(first.ctx, 'acme');
-    await middleware(first.ctx, () => Promise.resolve());
+    await middleware(first.ctx, () => {
+      (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+      return Promise.resolve();
+    });
     const cookie = first.response.setCookies()[0];
 
-    // No seal happened, so replaying under a different tenant is not a
-    // mismatch — the handler runs.
+    // Application data was stored but no seal happened, so replaying under a
+    // different tenant is not a mismatch — the handler runs.
     const replay = makeContext({ headers: { cookie } });
     withTenant(replay.ctx, 'globex');
     let handlerRan = false;
@@ -188,22 +233,27 @@ describe('session tenant binding (X4-3)', () => {
 
     const first = makeContext();
     withTenant(first.ctx, 'acme');
-    await middleware(first.ctx, () => Promise.resolve());
+    await middleware(first.ctx, () => {
+      (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+      return Promise.resolve();
+    });
     const cookie = first.response.setCookies()[0];
 
     // Replay and clear the session — the reserved key is dropped.
     const replay = makeContext({ headers: { cookie } });
     withTenant(replay.ctx, 'acme');
     await middleware(replay.ctx, () => {
-      (replay.ctx.state.get(SESSION_STATE_KEY) as ISession).clear();
+      const session = replay.ctx.state.get(SESSION_STATE_KEY) as ISession;
+      session.clear();
+      session.set('userId', 'u1');
       return Promise.resolve();
     });
     const recookie = replay.response.setCookies()[0];
     expect(recookie).toBeDefined();
 
-    // The cleared session is re-bound to the current tenant on commit, so a
-    // following request under acme still matches.
-    const after = makeContext({ headers: { recookie } });
+    // With application data, the cleared session is bound to the current tenant
+    // on commit, so a following request under acme still matches.
+    const after = makeContext({ headers: { cookie: recookie } });
     withTenant(after.ctx, 'acme');
     let seen: ISession | undefined;
     await middleware(after.ctx, () => {
@@ -213,16 +263,19 @@ describe('session tenant binding (X4-3)', () => {
     expect(readTenantBinding(seen!)).toBe('acme');
   });
 
-  it('keeps the binding after regenerate() (a new session adopts the current tenant)', async () => {
+  it('keeps the binding after regenerate()', async () => {
     const { middleware } = await makeMiddleware();
 
     const first = makeContext();
     withTenant(first.ctx, 'acme');
-    await middleware(first.ctx, () => Promise.resolve());
+    await middleware(first.ctx, () => {
+      (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+      return Promise.resolve();
+    });
     const cookie = first.response.setCookies()[0];
 
-    // Replay under the same tenant and regenerate — the regenerated session is
-    // a new session and re-binds to the current tenant on commit.
+    // Replay under the same tenant and regenerate — the binding is part of the
+    // session data, so it survives the id rotation.
     const replay = makeContext({ headers: { cookie } });
     withTenant(replay.ctx, 'acme');
     await middleware(replay.ctx, () => {
@@ -232,7 +285,7 @@ describe('session tenant binding (X4-3)', () => {
     const recookie = replay.response.setCookies()[0];
     expect(recookie).toBeDefined();
 
-    const after = makeContext({ headers: { recookie } });
+    const after = makeContext({ headers: { cookie: recookie } });
     withTenant(after.ctx, 'acme');
     let seen: ISession | undefined;
     await middleware(after.ctx, () => {
@@ -241,4 +294,217 @@ describe('session tenant binding (X4-3)', () => {
     });
     expect(readTenantBinding(seen!)).toBe('acme');
   });
+});
+
+describe('tenant binding — only sessions holding application data are tied', () => {
+  it.each(STRATEGIES)(
+    '%s: an empty read-only request emits no cookie, keeps Cache-Control, and carries no binding',
+    async (_name, makeStore) => {
+      const { middleware } = await makeMiddleware({}, makeStore());
+      const { ctx, response } = makeContext();
+      withTenant(ctx, 'acme');
+
+      await middleware(ctx, () => {
+        ctx.response.header('cache-control', 'public, max-age=60');
+        return Promise.resolve();
+      });
+
+      expect(response.setCookies()).toEqual([]);
+      expect(response.headers.get('cache-control')).toBe('public, max-age=60');
+      expect(readTenantBinding(ctx.state.get(SESSION_STATE_KEY) as ISession)).toBeUndefined();
+    },
+  );
+
+  it.each(STRATEGIES)(
+    '%s: a form token alone is not tied, and the token remains usable at another tenant',
+    async (_name, makeStore) => {
+      const { middleware } = await makeMiddleware({}, makeStore());
+      const first = makeContext();
+      withTenant(first.ctx, 'acme');
+      await middleware(first.ctx, () => {
+        (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set(CSRF_SESSION_KEY, 'form-token');
+        return Promise.resolve();
+      });
+      const cookie = cookiePair(first.response.setCookies()[0]);
+      expect(readTenantBinding(first.ctx.state.get(SESSION_STATE_KEY) as ISession)).toBeUndefined();
+
+      const replay = makeContext({ headers: { cookie } });
+      withTenant(replay.ctx, 'globex');
+      let token: unknown;
+      let handlerRan = false;
+      await middleware(replay.ctx, () => {
+        handlerRan = true;
+        token = (replay.ctx.state.get(SESSION_STATE_KEY) as ISession).get(CSRF_SESSION_KEY);
+        return Promise.resolve();
+      });
+
+      expect(replay.response.statusCode).toBe(200);
+      expect(handlerRan).toBe(true);
+      expect(token).toBe('form-token');
+    },
+  );
+
+  it.each(STRATEGIES)(
+    '%s: application data seals the session and is refused at another tenant',
+    async (_name, makeStore) => {
+      const { middleware } = await makeMiddleware({}, makeStore());
+      const first = makeContext();
+      withTenant(first.ctx, 'acme');
+      await middleware(first.ctx, () => {
+        (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+        return Promise.resolve();
+      });
+      const cookie = cookiePair(first.response.setCookies()[0]);
+
+      const replay = makeContext({ headers: { cookie } });
+      withTenant(replay.ctx, 'globex');
+      let handlerRan = false;
+      await middleware(replay.ctx, () => {
+        handlerRan = true;
+        return Promise.resolve();
+      });
+
+      expect(handlerRan).toBe(false);
+      expect(replay.response.statusCode).toBe(403);
+    },
+  );
+
+  it.each(STRATEGIES)(
+    '%s: form token at A then application data at B ties the session to B',
+    async (_name, makeStore) => {
+      const { middleware } = await makeMiddleware({}, makeStore());
+      const first = makeContext();
+      withTenant(first.ctx, 'acme');
+      await middleware(first.ctx, () => {
+        (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set(CSRF_SESSION_KEY, 'form-token');
+        return Promise.resolve();
+      });
+      const tokenCookie = cookiePair(first.response.setCookies()[0]);
+
+      const second = makeContext({ headers: { cookie: tokenCookie } });
+      withTenant(second.ctx, 'globex');
+      await middleware(second.ctx, () => {
+        (second.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+        return Promise.resolve();
+      });
+      const boundCookie = cookiePair(second.response.setCookies()[0]);
+      expect(readTenantBinding(second.ctx.state.get(SESSION_STATE_KEY) as ISession)).toBe('globex');
+
+      const atA = makeContext({ headers: { cookie: boundCookie } });
+      withTenant(atA.ctx, 'acme');
+      let handlerRan = false;
+      await middleware(atA.ctx, () => {
+        handlerRan = true;
+        return Promise.resolve();
+      });
+      expect(handlerRan).toBe(false);
+      expect(atA.response.statusCode).toBe(403);
+    },
+  );
+
+  it.each(STRATEGIES)(
+    '%s: deleting the last application key leaves the bound session refused at another tenant',
+    async (_name, makeStore) => {
+      const { middleware } = await makeMiddleware({}, makeStore());
+      const first = makeContext();
+      withTenant(first.ctx, 'acme');
+      await middleware(first.ctx, () => {
+        (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+        return Promise.resolve();
+      });
+      const cookie = cookiePair(first.response.setCookies()[0]);
+
+      const deleting = makeContext({ headers: { cookie } });
+      withTenant(deleting.ctx, 'acme');
+      await middleware(deleting.ctx, () => {
+        (deleting.ctx.state.get(SESSION_STATE_KEY) as ISession).delete('userId');
+        return Promise.resolve();
+      });
+      const session = deleting.ctx.state.get(SESSION_STATE_KEY) as ISession;
+      expect(session.toJSON()).toEqual({ [TENANT_BINDING_KEY]: 'acme' });
+      expect(readTenantBinding(session)).toBe('acme');
+      const recookie = cookiePair(deleting.response.setCookies()[0]);
+
+      const replay = makeContext({ headers: { cookie: recookie } });
+      withTenant(replay.ctx, 'globex');
+      let handlerRan = false;
+      await middleware(replay.ctx, () => {
+        handlerRan = true;
+        return Promise.resolve();
+      });
+      expect(handlerRan).toBe(false);
+      expect(replay.response.statusCode).toBe(403);
+    },
+  );
+
+  it.each(STRATEGIES)(
+    '%s: clear() then a form token is usable at another tenant',
+    async (_name, makeStore) => {
+      const { middleware } = await makeMiddleware({}, makeStore());
+      const first = makeContext();
+      withTenant(first.ctx, 'acme');
+      await middleware(first.ctx, () => {
+        (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+        return Promise.resolve();
+      });
+      const cookie = cookiePair(first.response.setCookies()[0]);
+
+      const cleared = makeContext({ headers: { cookie } });
+      withTenant(cleared.ctx, 'acme');
+      await middleware(cleared.ctx, () => {
+        const session = cleared.ctx.state.get(SESSION_STATE_KEY) as ISession;
+        session.clear();
+        session.set(CSRF_SESSION_KEY, 'fresh-token');
+        return Promise.resolve();
+      });
+      const clearedSession = cleared.ctx.state.get(SESSION_STATE_KEY) as ISession;
+      expect(readTenantBinding(clearedSession)).toBeUndefined();
+      const recookie = cookiePair(cleared.response.setCookies()[0]);
+
+      const replay = makeContext({ headers: { cookie: recookie } });
+      withTenant(replay.ctx, 'globex');
+      let token: unknown;
+      let handlerRan = false;
+      await middleware(replay.ctx, () => {
+        handlerRan = true;
+        token = (replay.ctx.state.get(SESSION_STATE_KEY) as ISession).get(CSRF_SESSION_KEY);
+        return Promise.resolve();
+      });
+      expect(replay.response.statusCode).toBe(200);
+      expect(handlerRan).toBe(true);
+      expect(token).toBe('fresh-token');
+    },
+  );
+
+  it.each(STRATEGIES)(
+    '%s: destroy() then a new visit at another tenant succeeds',
+    async (_name, makeStore) => {
+      const { middleware } = await makeMiddleware({}, makeStore());
+      const first = makeContext();
+      withTenant(first.ctx, 'acme');
+      await middleware(first.ctx, () => {
+        (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+        return Promise.resolve();
+      });
+      const cookie = cookiePair(first.response.setCookies()[0]);
+
+      const ending = makeContext({ headers: { cookie } });
+      withTenant(ending.ctx, 'acme');
+      await middleware(ending.ctx, () => {
+        (ending.ctx.state.get(SESSION_STATE_KEY) as ISession).destroy();
+        return Promise.resolve();
+      });
+      expect(ending.response.statusCode).toBe(200);
+
+      const newVisit = makeContext();
+      withTenant(newVisit.ctx, 'globex');
+      let handlerRan = false;
+      await middleware(newVisit.ctx, () => {
+        handlerRan = true;
+        return Promise.resolve();
+      });
+      expect(newVisit.response.statusCode).toBe(200);
+      expect(handlerRan).toBe(true);
+    },
+  );
 });
