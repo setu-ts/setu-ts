@@ -18,7 +18,8 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 - Make the column that stores the hash at least 100 characters wide; a scrypt hash takes 83.
 - On Cloudflare Workers, set the `nodejs_compat` flag.
-- To keep writing PBKDF2 hashes, pass `algorithm: 'pbkdf2'`. `iterations` is refused without it.
+- To keep writing PBKDF2 hashes, pass `algorithm: 'pbkdf2'`, on Workers with `iterations: 100_000`.
+  `iterations` is refused without `algorithm`.
 - To replace older hashes at sign-in, check `hasher.needsRehash(stored)` after `verify`.
 
 ### Set `graphiql` and `introspection` where production needs them
@@ -52,9 +53,13 @@ The heartbeat is a protocol ping now, which browsers answer by themselves. Set
 - waits for that text to know that the server is alive, or
 - sends the text `ping` by itself, which otherwise reaches `onMessage`.
 
+On Deno, the first upgrade now prints Deno's `request.signal` notice. To silence it, start Deno with
+`--unstable-no-legacy-abort`. Projects made by the CLI already do.
+
 ### Set `maxBufferedBytes` for clients that fall far behind
 
-**Who:** applications that send large or fast data to slow clients (`websocket-plugin`).
+**Who:** applications that send more than 16 MiB in one message or at once, or that send to slow
+clients (`websocket-plugin`).
 
 A connection with more than 16 MiB of unsent data closes with `1013`. Raise `maxBufferedBytes`, turn
 it off with `0`, or check `conn.bufferedAmount` before you send.
@@ -5043,7 +5048,8 @@ if ((await hasher.verify(user.passwordHash, password)) && hasher.needsRehash(use
 ```
 
 On Cloudflare Workers, which are reported to refuse PBKDF2 counts above 100,000, construct the
-hasher with `new PasswordHasher(runtime, { iterations: 100_000 })`.
+hasher with `new PasswordHasher(runtime, { iterations: 100_000 })`. Since 0.15.0, add
+`algorithm: 'pbkdf2'`.
 
 ### `OutboxRowStateError` gains `'invalid-id'`
 

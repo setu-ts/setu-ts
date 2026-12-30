@@ -632,7 +632,8 @@ fixed-time check.
 - **New hashes use scrypt** with `N` 16,384, `r` 8 and `p` 5, one of the settings OWASP recommends.
   It needs `node:crypto`, which a Cloudflare Worker has with the `nodejs_compat` flag.
 - **`algorithm: 'pbkdf2'`** writes PBKDF2-SHA256 hashes instead, at `iterations` (100,000 to
-  10,000,000, default 600,000). `iterations` is refused without it.
+  10,000,000, default 600,000). `iterations` is refused without it. A deployed Worker is reported to
+  refuse counts above 100,000: pass `iterations: 100_000` there.
 - **`verify` reads the algorithm and its numbers from each stored hash**, so older hashes keep
   working. `needsRehash(stored)` reports a hash of the other algorithm or of a lower cost, so it can
   be replaced the next time its password is known.

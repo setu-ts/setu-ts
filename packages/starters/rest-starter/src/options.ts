@@ -34,7 +34,7 @@ import type { ServiceDiscoveryPluginOptions } from '@setu-ts/service-discovery-p
  * const app = createRestApp({
  *   realtime: {
  *     websocket: { routes: [] },
- *     backplane: { transport: 'redis', url: 'redis://localhost:6379' },
+ *     backplane: { transport: 'redis', url: 'redis://localhost:6379', topic: 'shop.realtime' },
  *   },
  * });
  * ```

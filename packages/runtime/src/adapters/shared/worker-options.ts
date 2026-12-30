@@ -31,7 +31,8 @@ export function readPlatform(value: RuntimePlatform | undefined): RuntimePlatfor
 
 /**
  * Reads the Workers `env` record: the object the platform hands over,
- * whose keys are the binding names. Only its string entries reach `IRuntimeServices.env`.
+ * whose keys are the binding names. Its variables reach `IRuntimeServices.env` as
+ * text; its bindings do not.
  *
  * @param value - The record as given
  * @returns The checked record, or `undefined` when left out

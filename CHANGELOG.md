@@ -704,7 +704,8 @@ All notable changes to this project are documented here. The format follows
   variables as text, and objects and lists as JSON.
 - **graphql-plugin** (PR pending) — Syntax, validation and refused-value errors carry
   `GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED` and `BAD_USER_INPUT`, and a refused value says
-  why.
+  why. What a custom scalar threw is logged at `error`, and with `maskInternalErrors` hidden from
+  the client.
 - **graphql-plugin** (PR pending) — With `heartbeatMs` set, a WebSocket client that stays silent for
   a whole interval after a `ping` is closed with `1001`.
 - **cloudflare-plugin** (PR pending) — A KV key above 512 bytes or a queue message above 128 KB is

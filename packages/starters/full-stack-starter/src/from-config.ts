@@ -68,8 +68,9 @@ export interface FromConfigOptions {
    * Omit it on Node, Deno, and Bun: those expose the environment
    * process-wide, and the detected runtime already reads it.
    *
-   * Non-string values are ignored, so a Workers `env` carrying KV, D1, or R2
-   * bindings alongside its string variables can be passed verbatim.
+   * Bindings are ignored, so a Workers `env` carrying KV, D1, or R2 bindings
+   * alongside its variables can be passed verbatim. Numbers, booleans and JSON
+   * variables arrive as text.
    *
    * Explicitly `| undefined` under `exactOptionalPropertyTypes`: callers
    * forward an optional binding straight through (`{ env }` where `env` may be

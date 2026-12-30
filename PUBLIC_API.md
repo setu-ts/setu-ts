@@ -2797,27 +2797,28 @@ same call may have run:
 
 - `where` takes plain values: `null`, text, finite numbers, bigints, booleans and class instances
   such as `Date`. SQLite has no date type, so on D1 pass a time as the text or number it is stored
-  as. `undefined`, an array, a plain object, a `Map`, a `Set`, a promise, `NaN`, an infinite number
-  and an invalid `Date` are refused. Write a comparison as a `filter`; there is no portable equality
-  on a whole array or JSON object, so filter on a field inside it or use a native query. A
-  record-key member that is one of these, but `undefined`, is refused the same way. The key itself
-  is text, a finite number or a record of key columns; a boolean, a bigint, `null`, `undefined`, an
-  array, a `Date`, bytes, a `Map`, a `Set` and a promise are refused. To find a `NaN` or an infinite
-  number a PostgreSQL column stores, write the value in a native query, as in `score = 'NaN'`;
-  Prisma finds no row when it is a number parameter. `null` matches the rows whose field is null on
-  every backend (Drizzle emits `IS NULL`); a Prisma field that is required, or of type `Json?`,
-  refuses it with `InvalidFieldValueError` (400). An instance with a field that begins with `$` is
-  refused too, and Prisma takes only a `Date`, bytes, a decimal and an instance whose `toJSON()`
-  returns text, a finite number or a boolean, and refuses text that is not well-formed Unicode. In a
-  `filter`, Prisma also takes a `prisma.<model>.fields` reference with `gt`, `gte`, `lt` and `lte`,
-  and `Prisma.DbNull`, `Prisma.JsonNull` and `Prisma.AnyNull` with `eq` and `in` on a path inside a
-  JSON field. DynamoDB takes as instances only a `Date` with a declared encoding and a `Uint8Array`.
-  DynamoDB, D1, Cosmos DB and Bigtable take no bigint. A Prisma `Int` field refuses a number that is
-  not whole with `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition;
-  in the data of a write, Prisma drops the fraction. A Prisma `Decimal` field takes at most 1,000
-  digits on either side of the point, in a condition, a key and the data of a write; more is refused
-  with `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of
-  a write, `NaN` and an infinite number. On a Prisma JSON field or a path inside one, `gt`, `gte`,
+  as, unless the table's `types` declares the column `'date'`. `undefined`, an array, a plain
+  object, a `Map`, a `Set`, a promise, `NaN`, an infinite number and an invalid `Date` are refused.
+  Write a comparison as a `filter`; there is no portable equality on a whole array or JSON object,
+  so filter on a field inside it or use a native query. A record-key member that is one of these,
+  but `undefined`, is refused the same way. The key itself is text, a finite number or a record of
+  key columns; a boolean, a bigint, `null`, `undefined`, an array, a `Date`, bytes, a `Map`, a `Set`
+  and a promise are refused. To find a `NaN` or an infinite number a PostgreSQL column stores, write
+  the value in a native query, as in `score = 'NaN'`; Prisma finds no row when it is a number
+  parameter. `null` matches the rows whose field is null on every backend (Drizzle emits `IS NULL`);
+  a Prisma field that is required, or of type `Json?`, refuses it with `InvalidFieldValueError`
+  (400). An instance with a field that begins with `$` is refused too, and Prisma takes only a
+  `Date`, bytes, a decimal and an instance whose `toJSON()` returns text, a finite number or a
+  boolean, and refuses text that is not well-formed Unicode. In a `filter`, Prisma also takes a
+  `prisma.<model>.fields` reference with `gt`, `gte`, `lt` and `lte`, and `Prisma.DbNull`,
+  `Prisma.JsonNull` and `Prisma.AnyNull` with `eq` and `in` on a path inside a JSON field. DynamoDB
+  takes as instances only a `Date` with a declared encoding and a `Uint8Array`. DynamoDB, D1, Cosmos
+  DB and Bigtable take no bigint. A Prisma `Int` field refuses a number that is not whole with
+  `InvalidFieldValueError` (400) in `where`, a `filter`, a key and a write condition; in the data of
+  a write, Prisma drops the fraction. A Prisma `Decimal` field takes at most 1,000 digits on either
+  side of the point, in a condition, a key and the data of a write; more is refused with
+  `InvalidFieldValueError` (400), and so are text with `_` after the point and, in the data of a
+  write, `NaN` and an infinite number. On a Prisma JSON field or a path inside one, `gt`, `gte`,
   `lt` and `lte` take text or a number; `null` and a boolean are refused with
   `InvalidFieldValueError` (400). One field in the data of a Prisma write nests at most 1,000
   objects and lists; more is refused with `InvalidFieldValueError` (400), and so are an object with
@@ -3494,7 +3495,8 @@ than a millisecond is refused with `UnsupportedQueryFeatureError`. The table of 
 
 `ORDER BY` on a `Date` column requires the `Date` arm of the ordered comparison, which is why that
 widening ships alongside. Cloudflare D1 refuses a `Date` by name: SQLite has no date type, so the
-adapter cannot know whether the column stores an ISO string or an epoch integer.
+adapter cannot know whether the column stores an ISO string or an epoch integer, unless the table's
+`types` declares it `'date'` (0.15.0).
 
 ### MongoDB backend (`'mongodb'` arm)
 
@@ -5611,7 +5613,8 @@ if (ok && hasher.needsRehash(stored)) {
 `new PasswordHasher(runtime, options?: PasswordHasherOptions)`: `options.algorithm` (since 0.15.0)
 is `'scrypt'` (default; `N` 16,384, `r` 8, `p` 5) or `'pbkdf2'` for NEW hashes. `options.iterations`
 sets the PBKDF2 count — an integer from 100,000 to 10,000,000, default **600,000** — and is refused
-without `algorithm: 'pbkdf2'`. Anything else (including `NaN` and fractions) throws `TypeError` at
+without `algorithm: 'pbkdf2'`. A deployed Worker is reported to refuse counts above 100,000: pass
+`iterations: 100_000` there. Anything else (including `NaN` and fractions) throws `TypeError` at
 construction naming the bounds, not the value. Since 0.15.0 a `runtime` without `randomBytes`,
 `subtle.importKey` or `subtle.deriveBits` throws `TypeError` too. `verify` reads the algorithm and
 its numbers from each stored hash (`scrypt$<N>$<r>$<p>$<salt>$<hash>` or
@@ -6651,7 +6654,7 @@ app.register(
 | `maxConnections`   | `number`                                                             | `0`          | Simultaneous open connections across all routes: a whole number from 0 to 2147483647; `0` is unlimited. At the limit, upgrades get HTTP 503.                                                                                                                                                                                                                                                                 |
 | `heartbeatMs`      | `number`                                                             | `0`          | Heartbeat interval, from `0` to 2147483647; `0` disables it and creates no timer. Anything else throws.                                                                                                                                                                                                                                                                                                      |
 | `heartbeatPayload` | `string`                                                             | none         | The text frame each tick sends in place of a protocol ping; on Workers, which has no protocol ping, the default is `'ping'`. An inbound text frame exactly equal to it, on a route that takes part in the heartbeat, counts as activity and is not passed to `onMessage` or ingress behaviours. An empty payload turns that match off.                                                                       |
-| `idleTimeoutMs`    | `number`                                                             | `0`          | Inbound silence after which a connection is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws. A fractional value is accepted. Requires `heartbeatMs > 0` — otherwise `WebSocketPlugin()` throws, so the option can never be silently inert.                                                                                                                                      |
+| `idleTimeoutMs`    | `number`                                                             | `0`          | Inbound silence after which a connection is closed with `1001`; `0` disables. A negative, infinite or `NaN` value throws. A fractional value is accepted. Requires `heartbeatMs > 0` — otherwise `WebSocketPlugin()` throws, so the option is not silently inert. An own transport without `ping` also needs a `heartbeatPayload`.                                                                           |
 | `maxMessageBytes`  | `number`                                                             | `1_048_576`  | Largest inbound message: a whole number of bytes from 0 to 2147483647; `0` is unlimited. An oversized message closes the connection with `1009`. Node and Bun refuse it while reading, and `onClose` then gets `1006`; Deno checks after buffering, and `onClose` gets `1009`.                                                                                                                               |
 | `maxBufferedBytes` | `number`                                                             | `16_777_216` | Bytes a connection may have accepted by `send` and not yet written: a whole number from 0 to 2147483647; `0` is unlimited. A connection above it after a `send` is closed with `1013` and logged once at `warn`.                                                                                                                                                                                             |
 | `scalingNotice`    | `boolean`                                                            | `true`       | Logs one `info` line at registration when no realtime backplane is registered, stating that rooms broadcast in-process only. `false` silences the message; room delivery is unaffected.                                                                                                                                                                                                                      |
@@ -6739,9 +6742,10 @@ ws.route(
   `WebSocketConnectionContext.query`. Pattern parameters (`:id`) are deliberately not supported: the
   kernel's matcher is internal to `@setu-ts/kernel` and hand-rolling a second one would duplicate
   logic.
-- **The heartbeat is an application-level frame, not an RFC 6455 ping.** The web `WebSocket` API on
-  Deno and Cloudflare Workers exposes no `ping()`, so a protocol ping would silently no-op on half
-  the supported runtimes.
+- **The heartbeat depends on the runtime.** Without `heartbeatPayload`, Node and Bun send a protocol
+  ping, Deno pings by itself, and Workers sends the text frame `ping`. With it, every runtime sends
+  that text. While the plugin gives Deno no `idleTimeoutMs`, Deno's own limit applies: it closes a
+  client that has answered no ping for 30 seconds.
 - **Node requires `ws`.** It is an optional dependency, loaded lazily on the first accepted upgrade
   (AI_GUIDELINES §12.2) — a plain HTTP application never loads it. `loadWsModule` throws with the
   install command when it is absent. The other three runtimes need no dependency.
@@ -6824,7 +6828,11 @@ import { RealtimeBackplanePlugin } from '@setu-ts/realtime-backplane-plugin';
 const app = createApplication({
   plugins: [
     RuntimePlugin(),
-    RealtimeBackplanePlugin({ transport: 'redis', url: 'redis://localhost:6379' }),
+    RealtimeBackplanePlugin({
+      transport: 'redis',
+      url: 'redis://localhost:6379',
+      topic: 'shop.realtime',
+    }),
     WebSocketPlugin(),
     SsePlugin(),
   ],
@@ -16172,9 +16180,10 @@ exported `FullStackConfigUnavailableError` when the application was built by ano
 handler, never process-wide, so runtime services built before a request report an EMPTY environment
 there — the composition would see no configuration at all, and a resolver calling `getOrThrow` would
 fail on the first request and every request after it, because the boot promise is memoised. Pass the
-handler's `env` straight through; non-string values (KV, D1, R2 bindings) are ignored. Omit it on
-Node, Deno, and Bun, where the detected runtime reads the environment itself.
-`setu new --template full-stack` wires this for you on all four targets.
+handler's `env` straight through: text, numbers and booleans reach the configuration as text, and
+plain objects and lists as JSON; bindings (KV, D1, R2) do not. Omit it on Node, Deno, and Bun, where
+the detected runtime reads the environment itself. `setu new --template full-stack` wires this for
+you on all four targets.
 
 This is why **no plugin option carries a config-key shorthand** (`urlFromConfig`,
 `endpointFromConfig`): such a field would need its value at the same impossible moment.
@@ -21810,7 +21819,7 @@ GraphqlPlugin({ schema });
 | `maxTokens`          | `number`                                          | `15000`    | Maximum lexical tokens in a document, checked by the parser before validation; over the limit is answered like a parse error (status 400 under `application/graphql-response+json`, 200 with `errors` under `application/json`, an error message over WebSocket and SSE); a value that is not a non-negative integer is refused at registration. `0` disables. Needs graphql 16.6 or newer |
 | `maxNestingDepth`    | `number`                                          | `200`      | Maximum nesting of `{` and `[` in a document, and of objects and arrays in `variables` (the variables object itself is level 1), checked before parsing; a deeper request is answered like a parse error; a value that is not a non-negative integer is refused at registration. `0` disables                                                                                              |
 | `validationRules`    | `unknown[]`                                       | omitted    | Extra rules, appended after the built-ins, assembled once at registration                                                                                                                                                                                                                                                                                                                  |
-| `maskInternalErrors` | `boolean`                                         | `true`     | Mask internal server errors                                                                                                                                                                                                                                                                                                                                                                |
+| `maskInternalErrors` | `boolean`                                         | `true`     | Mask internal server errors, and what a custom scalar threw; each masked error is logged at `error`                                                                                                                                                                                                                                                                                        |
 | `formatError`        | `(error: unknown) => unknown \| Promise<unknown>` | omitted    | Custom error formatter applied after masking; may be asynchronous. When it fails, the client gets `Internal server error` and the failure is logged.                                                                                                                                                                                                                                       |     |
 | `documentCacheSize`  | `number`                                          | `1000`     | Max cached documents (0 to disable)                                                                                                                                                                                                                                                                                                                                                        |
 | `buildContext`       | `(input: GraphqlContextInput) => unknown`         | omitted    | Custom context builder; receives `services`, plus `requestContext` and its `request` over HTTP and SSE, or `connection` over WebSocket                                                                                                                                                                                                                                                     |
@@ -21971,14 +21980,15 @@ GraphqlPlugin({ schema });
 - **Document caching.** Parse and validation results are cached together, keyed on the raw query
   string, and the operation guard reads the cached AST — so a repeated query is neither re-parsed
   nor re-validated. `documentCacheSize: 0` disables the cache.
-- **GraphiQL UI.** Enabled by default, served on `GET /graphql` when the request has no `query`
-  parameter and accepts `text/html`.
+- **GraphiQL UI.** On by default except when `NODE_ENV` is `production`, served on `GET /graphql`
+  when the request has no `query` parameter and accepts `text/html`.
 - **Platform notes.** The `graphql` package reads `process.env.NODE_ENV` at import time. Deno
   requires `--allow-env`; Cloudflare Workers requires `nodejs_compat`.
 - **Subscriptions are opt-in and never ride the HTTP endpoint.** Supply `subscriptions` to register
-  the transports; omit it and no transport route exists. `POST`/`GET /graphql` continues to refuse a
-  subscription operation with `400 SUBSCRIPTIONS_NOT_SUPPORTED_OVER_HTTP`, unchanged — a
-  subscription is served only on `` `${path}/ws` `` and `` `${path}/stream` ``.
+  the transports; omit it and no transport route exists. `POST`/`GET /graphql` refuses a
+  subscription operation with `SUBSCRIPTIONS_NOT_SUPPORTED_OVER_HTTP`: status `200` with
+  `application/json`, `400` with `application/graphql-response+json`. A subscription is served only
+  on `` `${path}/ws` `` and `` `${path}/stream` ``.
 - **Declaring a subscription (schema-first).** A `Subscription` field's resolver entry is a
   `SubscriptionResolver` — `{ subscribe, resolve? }` — not a bare function. `subscribe` returns the
   async iterable the field streams from and is attached to the schema field's own `subscribe` slot;

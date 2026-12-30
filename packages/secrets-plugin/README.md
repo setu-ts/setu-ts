@@ -106,10 +106,10 @@ bun run main.ts
 
 Keep `.env` and local secret files out of version control.
 
-Workers have no ambient process environment: only string entries of the `env` record passed to
-`RuntimePlugin({ env })` reach `runtime.env`; without it the map is empty. Pass the platform's
-bindings record so deployed secrets and local development bindings reach `EnvProvider`. Provisioning
-a secret alone does not pass that record to the runtime:
+Workers have no ambient process environment: `runtime.env` holds the text, number, boolean and JSON
+variables of the `env` record passed to `RuntimePlugin({ env })`, as text; without it the map is
+empty. Pass the platform's bindings record so deployed secrets and local development bindings reach
+`EnvProvider`. Provisioning a secret alone does not pass that record to the runtime:
 
 ```typescript
 import { env, waitUntil } from 'cloudflare:workers';
