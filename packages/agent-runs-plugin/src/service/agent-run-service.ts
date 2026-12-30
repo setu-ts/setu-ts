@@ -12,6 +12,11 @@ import type {
   AgentRunJson,
   AgentRunView,
   AgentRunSweepReport,
+  AgentRunList,
+  AgentRunListOptions,
+  AgentRunPendingApproval,
+  AgentRunApprovalList,
+  AgentRunApprovalListOptions,
   HandlerResult,
   IAgentRunStore,
   IAgentRunService,
@@ -41,6 +46,7 @@ import {
   unidentifiedCaller,
 } from '../approvals/approvals.ts';
 import { sweep } from '../sweep/sweep.ts';
+import { collectPages, formatCursor, parseApprovalListOptions, parseListOptions } from './lists.ts';
 
 /** Internal dependencies; hooks exist solely for deterministic crash tests. @internal */
 export interface ServiceDeps {
@@ -53,6 +59,7 @@ export interface ServiceDeps {
   readonly definitions: ReadonlyMap<string, AgentRunDefinition>;
   readonly options: ResolvedOptions;
   readonly background?: (ctx: IRequestContext, work: Promise<void>) => void;
+  readonly onApprovalPending?: (approval: AgentRunPendingApproval, run: AgentRunContext) => unknown;
   readonly logger?: ILogger;
   readonly hooks?: LoopHooks;
 }
@@ -69,6 +76,7 @@ export class AgentRunService implements IAgentRunService {
   #closed = false;
   #sweeping = false;
   readonly #claims: Set<Promise<void>> = new Set();
+  readonly #approvalPending: Set<Promise<void>> = new Set();
   constructor(deps: ServiceDeps) {
     this.deps = deps;
     this.owner = deps.runtime.uuid();
@@ -110,6 +118,44 @@ export class AgentRunService implements IAgentRunService {
       return run.principalId === null || ctx.request.user?.id === run.principalId;
     const answer: unknown = await definition.canAccess(ctx.request.user, this.#context(run));
     return this.#accessAnswers.yesNo(answer, false);
+  }
+  /**
+   * Whether the caller may read the run, or may decide its approvals: the
+   * access rule and the decision rule, asked once each at most. Used by
+   * `decide` and by `listApprovals`.
+   */
+  async #mayAccessOrDecide(ctx: IRequestContext, run: AgentRunRow): Promise<boolean> {
+    if (await this.#mayAccess(ctx, run)) return true;
+    const definition = this.deps.definitions.get(run.definition);
+    return (
+      definition !== undefined &&
+      (await mayDecide(definition, run, this.#context(run), ctx, this.#decideAnswers))
+    );
+  }
+  /** Warn once, with no value, when an approval-pending callback fails. */
+  #warnApprovalCallback(approval: AgentRunPendingApproval, error: unknown): void {
+    this.deps.logger?.warn('Agent run approval callback failed.', {
+      definition: approval.definition,
+      tool: approval.toolName,
+      error: errorLabel(error),
+    });
+  }
+  /**
+   * Call `onApprovalPending` without holding the run: a throw or a rejection
+   * is one warn, and the returned promise never rejects. `drain` waits for it.
+   */
+  #notifyApprovalPending(approval: AgentRunPendingApproval, run: AgentRunContext): Promise<void> {
+    const settled = (async () => {
+      try {
+        await this.deps.onApprovalPending?.(approval, run);
+      } catch (error) {
+        this.#warnApprovalCallback(approval, error);
+      }
+    })().finally(() => {
+      this.#approvalPending.delete(settled);
+    });
+    this.#approvalPending.add(settled);
+    return settled;
   }
   #context(run: AgentRunRow): AgentRunContext {
     return {
@@ -167,8 +213,21 @@ export class AgentRunService implements IAgentRunService {
       }
       const log = new ChunkLog(lease, this.deps.options);
       this.active.set(run.id, log);
-      const work = stepLoop(lease, log, this.deps.definitions.get(run.definition), {
+      // The run is released while its callbacks still work, so a slow one
+      // cannot delay the decision; only the promise of `work` includes them.
+      const callbacks: Promise<void>[] = [];
+      const work: Promise<void> = stepLoop(lease, log, this.deps.definitions.get(run.definition), {
         ...this.deps,
+        ...(this.deps.onApprovalPending === undefined
+          ? {}
+          : {
+              onApprovalPending: (
+                approval: AgentRunPendingApproval,
+                run: AgentRunContext,
+              ): void => {
+                callbacks.push(this.#notifyApprovalPending(approval, run));
+              },
+            }),
         needsApprovalAnswers: this.#approvalAnswers,
         maxCrashes: this.deps.options.maxCrashes,
       })
@@ -185,6 +244,9 @@ export class AgentRunService implements IAgentRunService {
         .catch(() => {
           // Leave a failed store operation for the sweep; no unfenced repair.
           lease.stop(true);
+        })
+        .then(async () => {
+          await Promise.all(callbacks);
         });
       this.work.add(work);
       this.#running.set(run.id, work);
@@ -325,6 +387,94 @@ export class AgentRunService implements IAgentRunService {
   ): Promise<AgentRunView> {
     return this.#get(await this.#rowForIdentity(identity, runId));
   }
+  async list(ctx: IRequestContext, options?: AgentRunListOptions): Promise<AgentRunList> {
+    const caller = principalIdOf(ctx);
+    const parsed = parseListOptions(options);
+    const visibleTo = {
+      principalId: caller,
+      definitions: [...this.deps.definitions.values()]
+        .filter((definition) => definition.canAccess !== undefined)
+        .map((definition) => definition.name),
+    };
+    const tenantId = ctx.request.tenant?.id ?? '';
+    const { items, cursor } = await collectPages(
+      parsed.limit,
+      parsed.after,
+      async (after) => {
+        const page = await this.deps.store.list({
+          tenantId,
+          ...(parsed.status === undefined ? {} : { status: parsed.status }),
+          ...(parsed.principalId === undefined ? {} : { principalId: parsed.principalId }),
+          visibleTo,
+          ...(after === undefined ? {} : { after }),
+          limit: parsed.limit,
+        });
+        return { rows: page.runs, ...(page.next === undefined ? {} : { next: page.next }) };
+      },
+      async (row) => await this.#mayAccess(ctx, row),
+      (row) => ({ createdAt: row.createdAt, id: row.id }),
+    );
+    return {
+      runs: items.map((row) => ({
+        id: row.id,
+        definition: row.definition,
+        version: row.version,
+        status: row.status,
+        principalId: row.principalId,
+        ...(row.error === null ? {} : { error: row.error }),
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      })),
+      ...(cursor === undefined ? {} : { cursor: formatCursor(cursor.createdAt, cursor.id) }),
+    };
+  }
+  async listApprovals(
+    ctx: IRequestContext,
+    options?: AgentRunApprovalListOptions,
+  ): Promise<AgentRunApprovalList> {
+    principalIdOf(ctx);
+    const parsed = parseApprovalListOptions(options);
+    const decisions = new Map<string, Promise<boolean>>();
+    const visible = (run: AgentRunRow): Promise<boolean> => {
+      let decision = decisions.get(run.id);
+      if (decision === undefined) {
+        decision = this.#mayAccessOrDecide(ctx, run);
+        decisions.set(run.id, decision);
+      }
+      return decision;
+    };
+    const tenantId = ctx.request.tenant?.id ?? '';
+    const now = this.deps.runtime.now();
+    const { items, cursor } = await collectPages(
+      parsed.limit,
+      parsed.after,
+      async (after) => {
+        const page = await this.deps.store.pendingApprovals({
+          tenantId,
+          now,
+          ...(after === undefined ? {} : { after }),
+          limit: parsed.limit,
+        });
+        return { rows: page.approvals, ...(page.next === undefined ? {} : { next: page.next }) };
+      },
+      async ({ run }) => await visible(run),
+      ({ approval }) => ({ deadline: approval.deadline, id: approval.id }),
+    );
+    return {
+      approvals: items.map(({ approval, run }) => ({
+        id: approval.id,
+        runId: approval.runId,
+        toolCallId: approval.toolCallId,
+        toolName: approval.toolName,
+        input: approval.input,
+        status: approval.status,
+        deadline: approval.deadline,
+        definition: run.definition,
+        principalId: run.principalId,
+      })),
+      ...(cursor === undefined ? {} : { cursor: formatCursor(cursor.deadline, cursor.id) }),
+    };
+  }
   async #get(row: AgentRunRow): Promise<AgentRunView> {
     const entries = await this.deps.store.entries(row);
     const lastModel = entries.filter((entry) => entry.kind === 'model').at(-1);
@@ -356,15 +506,8 @@ export class AgentRunService implements IAgentRunService {
     // A decider passes canAccess or canDecide; anyone else sees the same 404
     // as a missing run, before any state- or permission-specific answer.
     const row = await this.#row(ctx, runId, false);
+    if (!(await this.#mayAccessOrDecide(ctx, row))) throw this.#refusal(ctx);
     const definition = this.deps.definitions.get(row.definition);
-    if (
-      !(await this.#mayAccess(ctx, row)) &&
-      !(
-        definition &&
-        (await mayDecide(definition, row, this.#context(row), ctx, this.#decideAnswers))
-      )
-    )
-      throw this.#refusal(ctx);
     if (terminal(row)) throw new AgentRunStateError();
     if (!definition) throw new AgentRunDefinitionError();
     const approval = await decideApproval(
@@ -556,8 +699,8 @@ export class AgentRunService implements IAgentRunService {
     this.#closed = true;
     for (const log of this.active.values())
       log.lease.controller.abort(new RunHandOver('Agent run handed over for shutdown.'));
-    while (this.work.size > 0 || this.#claims.size > 0)
-      await Promise.allSettled([...this.work, ...this.#claims]);
+    while (this.work.size > 0 || this.#claims.size > 0 || this.#approvalPending.size > 0)
+      await Promise.allSettled([...this.work, ...this.#claims, ...this.#approvalPending]);
   }
   close(): void {
     this.#closed = true;

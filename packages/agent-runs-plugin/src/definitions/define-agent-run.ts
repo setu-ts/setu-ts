@@ -91,7 +91,7 @@ export interface AgentRunDefinition {
   /** Durable approval configuration. */
   readonly approval?: AgentRunApprovalOptions;
   /**
-   * Who may read, stream or cancel a run. Defaults to the principal that
+   * Who may read, list, stream, cancel or retry a run. Defaults to the principal that
    * started it; a run started without a principal is open to its tenant.
    * A refusal is the same 404 as a missing run.
    */

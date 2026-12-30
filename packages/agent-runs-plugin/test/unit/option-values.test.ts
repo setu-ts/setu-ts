@@ -106,6 +106,7 @@ cases<AgentRunsPluginOptions>(
       extraRefused: [1.5, '5'],
     },
     background: { kind: 'func', accept: ['undefined'], control: () => {} },
+    onApprovalPending: { kind: 'func', accept: ['undefined'], control: () => {} },
   },
   (key, value) =>
     AgentRunsPlugin({

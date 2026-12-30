@@ -10,6 +10,7 @@ import type {
   AgentRunApprovalRow,
   AgentRunEntryRow,
   AgentRunJson,
+  AgentRunPendingApproval,
   AgentRunRow,
   IAgentRunStore,
   IRequestContext,
@@ -37,6 +38,7 @@ export async function prepareApprovals(
   checked: readonly CheckedCall[],
   answers: CallbackAnswers,
   history: ModelMessage[],
+  onApprovalPending?: (approval: AgentRunPendingApproval, run: AgentRunContext) => unknown,
 ): Promise<readonly AgentRunApprovalRow[]> {
   let rows = await lease.store.approvals(lease.row.id);
   for (const call of checked) {
@@ -117,12 +119,38 @@ export async function prepareApprovals(
       lease.row = await lease.store.createApproval(lease.row, row);
     });
     rows = [...rows, row];
-    if (needsApproval)
+    if (needsApproval) {
       await log.emit({
         type: 'tool-approval-request',
         approvalId: row.id,
         toolCallId: call.toolCallId,
       });
+      if (onApprovalPending !== undefined) {
+        // Stored and emitted: report the pending approval without holding
+        // the loop. The run handed to the callback gets a signal that is
+        // never aborted, unlike the holder's own signal.
+        void onApprovalPending(
+          {
+            id: row.id,
+            runId: row.runId,
+            toolCallId: row.toolCallId,
+            toolName: row.toolName,
+            input: row.input,
+            status: row.status,
+            deadline: row.deadline,
+            definition: definition.name,
+            principalId: lease.row.principalId,
+          },
+          {
+            runId: context.runId,
+            tenantId: context.tenantId,
+            principalId: context.principalId,
+            services: context.services,
+            signal: new AbortController().signal,
+          },
+        );
+      }
+    }
   }
   return rows.filter((row) => row.seq === entry.seq);
 }

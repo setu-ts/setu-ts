@@ -150,6 +150,78 @@ export interface AgentRunView {
    */
   readonly finishReason?: string;
 }
+/** One run as shown by `list`: identity, state and times, and nothing else. @since 0.15.0 */
+export interface AgentRunSummary {
+  /** Stable persisted row identifier. */
+  readonly id: string;
+  /** Registered definition name. */
+  readonly definition: string;
+  /** Definition version stamped at creation. */
+  readonly version: string;
+  /** Persisted lifecycle state. */
+  readonly status: AgentRunStatus;
+  /** Original authenticated subject, or null when absent. */
+  readonly principalId: string | null;
+  /** Value-free terminal failure code; left out when there is none. */
+  readonly error?: string;
+  /** Wall-clock creation time in milliseconds. */
+  readonly createdAt: number;
+  /** Wall-clock last transition time in milliseconds. */
+  readonly updatedAt: number;
+}
+/** Options for `list`; the tenant always comes from the request. @since 0.15.0 */
+export interface AgentRunListOptions {
+  /** When given, only runs in this status. */
+  readonly status?: AgentRunStatus;
+  /** When given, only runs with this principal; `null` finds runs without one. */
+  readonly principalId?: string | null;
+  /** Maximum runs to return, an integer from 1 to 100; defaults to 25. */
+  readonly limit?: number;
+  /** `cursor` of the previous `list` result. Its text is opaque and gives no permission. */
+  readonly cursor?: string;
+}
+/** One page of `list` results, newest first. @since 0.15.0 */
+export interface AgentRunList {
+  /** The visible runs, newest first. */
+  readonly runs: readonly AgentRunSummary[];
+  /** Opaque position to pass as `cursor` for the next page, when more may follow. */
+  readonly cursor?: string;
+}
+/** One pending approval as shown by `listApprovals`, with its run's identity. @since 0.15.0 */
+export interface AgentRunPendingApproval {
+  /** Stable persisted approval row identifier. */
+  readonly id: string;
+  /** Parent run id. */
+  readonly runId: string;
+  /** SDK tool-call id. */
+  readonly toolCallId: string;
+  /** Application tool name. */
+  readonly toolName: string;
+  /** Original JSON model input. */
+  readonly input: AgentRunJson;
+  /** Persisted lifecycle state. */
+  readonly status: AgentRunApprovalRow['status'];
+  /** Wall-clock approval deadline in milliseconds. */
+  readonly deadline: number;
+  /** Registered definition name of the run. */
+  readonly definition: string;
+  /** Original authenticated subject of the run, or null when absent. */
+  readonly principalId: string | null;
+}
+/** Options for `listApprovals`; the tenant always comes from the request. @since 0.15.0 */
+export interface AgentRunApprovalListOptions {
+  /** Maximum approvals to return, an integer from 1 to 100; defaults to 25. */
+  readonly limit?: number;
+  /** `cursor` of the previous `listApprovals` result. Its text is opaque and gives no permission. */
+  readonly cursor?: string;
+}
+/** One page of `listApprovals` results, soonest deadline first. @since 0.15.0 */
+export interface AgentRunApprovalList {
+  /** The visible pending approvals, soonest deadline first. */
+  readonly approvals: readonly AgentRunPendingApproval[];
+  /** Opaque position to pass as `cursor` for the next page, when more may follow. */
+  readonly cursor?: string;
+}
 /** Counts of conditional changes made by one bounded sweep. @since 0.12.0 */
 export interface AgentRunSweepReport {
   /** Number of approvals expired in this sweep. */
@@ -365,6 +437,33 @@ export interface IAgentRunService {
     identity: { readonly tenantId: string; readonly principalId: string | null },
     runId: string,
   ): Promise<AgentRunView>;
+  /**
+   * List the runs of the request's tenant that the caller may access,
+   * newest first. Every returned row passes the same access check as `get`;
+   * the tenant comes from the request, never from the options.
+   * @param ctx - Request whose tenant and principal authorize the list
+   * @param options - Status, principal, limit and opaque cursor filters
+   * @returns One page of run summaries, with a cursor when more may follow
+   * @throws {AgentRunStateError} With status `400` for invalid options or cursor
+   * @throws {Error} With a `503` or `500` hint when nobody could tell who the caller is
+   * @since 0.15.0
+   */
+  list(ctx: IRequestContext, options?: AgentRunListOptions): Promise<AgentRunList>;
+  /**
+   * List the tenant's pending approvals the caller may access or decide,
+   * soonest deadline first. Every returned approval passes the same check as
+   * `decide`; the tenant comes from the request, never from the options.
+   * @param ctx - Request whose tenant and principal authorize the list
+   * @param options - Limit and opaque cursor
+   * @returns One page of pending approvals, with a cursor when more may follow
+   * @throws {AgentRunStateError} With status `400` for invalid options or cursor
+   * @throws {Error} With a `503` or `500` hint when nobody could tell who the caller is
+   * @since 0.15.0
+   */
+  listApprovals(
+    ctx: IRequestContext,
+    options?: AgentRunApprovalListOptions,
+  ): Promise<AgentRunApprovalList>;
   /** Expire approvals, recover abandoned runs and purge retention. */
   sweep(): Promise<AgentRunSweepReport>;
 }

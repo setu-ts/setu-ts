@@ -11,7 +11,7 @@ export const definitionChecks: ReturnType<typeof optionChecks> = optionChecks('a
 
 /** Resolved numeric options, shared by one service and every execution. @internal */
 export type ResolvedOptions = Required<
-  Omit<AgentRunsPluginOptions, 'store' | 'definitions' | 'background'>
+  Omit<AgentRunsPluginOptions, 'store' | 'definitions' | 'background' | 'onApprovalPending'>
 >;
 
 const MAX_COUNT = 2_147_483_647;

@@ -16,6 +16,12 @@ import type {
   AgentRunListPage,
   AgentRunPendingQuery,
   AgentRunPendingPage,
+  AgentRunList,
+  AgentRunListOptions,
+  AgentRunApprovalList,
+  AgentRunApprovalListOptions,
+  AgentRunPendingApproval,
+  AgentRunSummary,
 } from '../../src/index.ts';
 
 describe('agent run contracts', () => {
@@ -56,6 +62,15 @@ describe('agent run contracts', () => {
     });
     expect(new AgentRunStateError().message).toBe('The agent run cannot accept this action.');
     expect(new AgentRunStateError(413).message).toBe('The agent run cannot accept this action.');
+    const listOptions =
+      'The list options are not valid: status, principalId, limit (1 to 100) or cursor.';
+    const listError = new AgentRunStateError(400, 'list');
+    expect(listError.message).toBe(listOptions);
+    expect(httpStatusHintOf(listError)).toMatchObject({
+      status: 400,
+      title: 'Bad Request',
+      detail: listOptions,
+    });
     const badDecision =
       'A decision needs approved as true or false, and an optional reason as text of at most 1024 characters.';
     const decision = new AgentRunApprovalError(400);
@@ -131,5 +146,62 @@ describe('agent run contracts', () => {
     expect(pending.after).toEqual({ deadline: 4, id: 'approval' });
     expect(pendingPage.approvals).toEqual([]);
     expect('next' in pendingPage).toBe(false);
+  });
+  it('states list and approval-list results with only the named fields', () => {
+    const options: AgentRunListOptions = {
+      status: 'waiting',
+      principalId: null,
+      limit: 10,
+      cursor: '12.run',
+    };
+    const summary: AgentRunSummary = {
+      id: 'run',
+      definition: 'demo',
+      version: '1',
+      status: 'waiting',
+      principalId: 'user',
+      error: 'execution-failed',
+      createdAt: 12,
+      updatedAt: 13,
+    };
+    const list: AgentRunList = { runs: [summary], cursor: '12.run' };
+    expect(options.principalId).toBeNull();
+    expect(Object.keys(summary).sort()).toEqual([
+      'createdAt',
+      'definition',
+      'error',
+      'id',
+      'principalId',
+      'status',
+      'updatedAt',
+      'version',
+    ]);
+    expect(list.runs).toEqual([summary]);
+    const approvalOptions: AgentRunApprovalListOptions = { limit: 5, cursor: '99.a' };
+    const pending: AgentRunPendingApproval = {
+      id: 'a',
+      runId: 'run',
+      toolCallId: 'c',
+      toolName: 'act',
+      input: {},
+      status: 'pending',
+      deadline: 99,
+      definition: 'demo',
+      principalId: 'user',
+    };
+    const approvals: AgentRunApprovalList = { approvals: [pending] };
+    expect(approvalOptions.limit).toBe(5);
+    expect(Object.keys(pending).sort()).toEqual([
+      'deadline',
+      'definition',
+      'id',
+      'input',
+      'principalId',
+      'runId',
+      'status',
+      'toolCallId',
+      'toolName',
+    ]);
+    expect('cursor' in approvals).toBe(false);
   });
 });

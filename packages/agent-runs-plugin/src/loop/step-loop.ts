@@ -1,5 +1,6 @@
 import type {
   AgentRunEntryRow,
+  AgentRunPendingApproval,
   CallbackAnswers,
   IIdempotencyService,
   ILogger,
@@ -43,6 +44,8 @@ export async function stepLoop(
     hooks?: LoopHooks;
     needsApprovalAnswers: CallbackAnswers;
     maxCrashes: number;
+    /** Invoked, not awaited, once per newly stored pending approval. */
+    onApprovalPending?: (approval: AgentRunPendingApproval, run: AgentRunContext) => unknown;
   },
 ): Promise<void> {
   const context: AgentRunContext = {
@@ -126,6 +129,7 @@ export async function stepLoop(
             checked,
             deps.needsApprovalAnswers,
             messages(lease.row, entries),
+            deps.onApprovalPending,
           );
           for (const call of checked) {
             const approval = approvals.find((row) => row.toolCallId === call.toolCallId);

@@ -1112,6 +1112,12 @@ export type {
   AgentRunListPage,
   AgentRunPendingQuery,
   AgentRunPendingPage,
+  AgentRunSummary,
+  AgentRunListOptions,
+  AgentRunList,
+  AgentRunPendingApproval,
+  AgentRunApprovalListOptions,
+  AgentRunApprovalList,
 } from './services/agent-runs.ts';
 /** Durable run errors and their value-free HTTP hints. */
 export {

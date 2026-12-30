@@ -12,16 +12,19 @@ export class AgentRunNotFoundError extends Error {
 }
 /**
  * A run refuses an action: 409 for its current state, 413 for input over the
- * bound, 400 for input that is not a list of model messages. @since 0.12.0
+ * bound, 400 for input that is not a list of model messages, and 400 with
+ * `'list'` for list options that are not valid. @since 0.12.0
  */
 export class AgentRunStateError extends Error {
   /** Stable error class name. */
   override readonly name = 'AgentRunStateError';
-  constructor(status: 400 | 409 | 413 = 409) {
+  constructor(status: 400 | 409 | 413 = 409, kind?: 'list') {
     const text =
-      status === 400
-        ? 'The agent run input is not valid. Send a non-empty array of model messages, such as convertToModelMessages() returns.'
-        : 'The agent run cannot accept this action.';
+      kind === 'list'
+        ? 'The list options are not valid: status, principalId, limit (1 to 100) or cursor.'
+        : status === 400
+          ? 'The agent run input is not valid. Send a non-empty array of model messages, such as convertToModelMessages() returns.'
+          : 'The agent run cannot accept this action.';
     super(text);
     withHttpStatusHint(this, {
       status,

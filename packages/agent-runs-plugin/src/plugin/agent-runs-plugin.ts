@@ -1,5 +1,6 @@
 import { AgentRunDefinitionError, CAPABILITIES, guardLogger } from '@setu-ts/common';
 import type {
+  AgentRunPendingApproval,
   IAgentRunStore,
   IIdempotencyService,
   ILogger,
@@ -9,6 +10,7 @@ import type {
   RegistryFactory,
   TimerHandle,
 } from '@setu-ts/common';
+import type { AgentRunContext } from '../definitions/define-agent-run.ts';
 import { defineAgentRun } from '../definitions/define-agent-run.ts';
 import type { AgentRunDefinition } from '../definitions/define-agent-run.ts';
 import { loadAi } from '../runtime/ai-runtime.ts';
@@ -47,6 +49,14 @@ export interface AgentRunsPluginOptions {
   readonly maxCrashes?: number;
   /** Optional host callback receiving detached execution promises. */
   readonly background?: (ctx: IRequestContext, work: Promise<void>) => void;
+  /**
+   * Optional host callback for a pending approval, called once by the
+   * instance that stored it, after the approval is stored and its request
+   * chunk is emitted. The callback is not awaited by the loop, and a throw
+   * or rejection is logged once. `run.signal` is never aborted.
+   * @since 0.15.0
+   */
+  readonly onApprovalPending?: (approval: AgentRunPendingApproval, run: AgentRunContext) => unknown;
 }
 /**
  * Register durable agent runs. The SDK loads once; storage is verified at startup.
@@ -67,6 +77,7 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
       "agent-runs-plugin: 'definitions' must be a nonempty list of run definitions.",
     );
   const background = checks.func('background', supplied.background);
+  const onApprovalPending = checks.func('onApprovalPending', supplied.onApprovalPending);
   const bounds = resolveOptions(supplied);
   const definitions = new Map<string, AgentRunDefinition>();
   for (const [index, entry] of supplied.definitions.entries()) {
@@ -136,6 +147,7 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
         definitions,
         options: bounds,
         ...(background === undefined ? {} : { background }),
+        ...(onApprovalPending === undefined ? {} : { onApprovalPending }),
         ...(logger === undefined ? {} : { logger }),
       });
       const registered = service;
