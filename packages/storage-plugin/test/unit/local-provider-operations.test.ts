@@ -527,6 +527,65 @@ describe('local copy and move with a link in the root', () => {
     });
   });
 
+  it('moving a link onto itself through a linked folder keeps the object', async () => {
+    await withRealRoot(async (provider, root) => {
+      await provider.put('data', one);
+      await symlink(`${root}/data`, `${root}/alias`);
+      await symlink('.', `${root}/here`);
+      expect(await provider.move('alias', 'here/alias')).toBe(true);
+      expect(await provider.get('alias')).toEqual(one);
+      expect(await provider.get('data')).toEqual(one);
+    });
+  });
+
+  it('moving a file between spellings of its name keeps it where case is ignored', async () => {
+    const files = new Map<string, Uint8Array>([['/root/report.txt', one]]);
+    const onDisk = (path: string): string | undefined =>
+      [...files.keys()].find((name) => name.toLowerCase() === path.toLowerCase());
+    const found = (path: string): string => {
+      const name = onDisk(path);
+      if (name === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return name;
+    };
+    const attempt = <T>(run: () => T): Promise<T> => new Promise((resolve) => resolve(run()));
+    const fs = {
+      realPath: (path: string) => attempt(() => (path === '/root' ? path : found(path))),
+      stat: (path: string) =>
+        attempt(() => ({ isFile: found(path) !== '', isDirectory: false, size: 1 })),
+      readFile: (path: string) => attempt(() => files.get(found(path))!),
+      writeFile: (path: string, data: Uint8Array) => attempt(() => void files.set(path, data)),
+      rm: (path: string) => attempt(() => void files.delete(found(path))),
+      rename: (from: string, to: string) =>
+        attempt(() => {
+          const data = files.get(found(from))!;
+          files.delete(found(from));
+          const name = onDisk(to) ?? to;
+          files.set(name, data);
+        }),
+      mkdir: () => Promise.resolve(),
+    } as unknown as IFileSystem;
+    const provider = new LocalStorageProvider(fs, { rootDir: '/root' });
+    await provider.connect();
+    expect(await provider.move('REPORT.TXT', 'Report.txt')).toBe(true);
+    expect([...files.values()]).toEqual([one]);
+  });
+
+  it.each(['put', 'copy', 'move'] as const)(
+    '%s onto a linked folder is refused and keeps what the folder holds',
+    async (method) => {
+      await withRealRoot(async (provider, root) => {
+        await provider.put('folder/file', one);
+        await provider.put('source', two);
+        await symlink(`${root}/folder`, `${root}/shared`);
+        const write =
+          method === 'put' ? provider.put('shared', two) : provider[method]('source', 'shared');
+        await expect(write).rejects.toThrow();
+        expect(await provider.get('shared/file')).toEqual(one);
+        expect(await provider.get('source')).toEqual(two);
+      });
+    },
+  );
+
   it('moving a link onto the file it names changes nothing', async () => {
     await withRealRoot(async (provider, root) => {
       await provider.put('data', one);

@@ -290,6 +290,17 @@ export class LocalStorageProvider implements StorageProvider {
     return real + rest;
   }
 
+  /** Whether two paths lead to one file; a path that leads nowhere counts as such. */
+  async #sameFile(left: string, right: string): Promise<boolean> {
+    const fs = this.#fs!;
+    try {
+      return (await fs.realPath!(left)) === (await fs.realPath!(right));
+    } catch (error) {
+      if (isMissingFileError(error)) return true;
+      throw error;
+    }
+  }
+
   /** Whether a file that was there a moment ago has been removed since. */
   async #isGone(resolved: string): Promise<boolean> {
     try {
@@ -303,10 +314,17 @@ export class LocalStorageProvider implements StorageProvider {
   /**
    * The path a stored object is renamed onto: its folder resolved, its own name
    * as it is, so a link already there is replaced and what it names is kept.
-   * The key itself is resolved first, which refuses a link out of the root.
+   * The key itself is resolved first, which refuses a link out of the root. A
+   * folder, linked or not, stays what the key resolves to, so the rename is
+   * refused as it is for any folder.
    */
   async #resolveTarget(path: string): Promise<string> {
-    await this.#resolvePath(path);
+    const resolved = await this.#resolvePath(path);
+    try {
+      if ((await this.#fs!.stat(resolved)).isDirectory) return resolved;
+    } catch {
+      // Nothing there yet, or unreadable: the write reports what is wrong.
+    }
     const joined = this.#joinPath('', path);
     const slash = joined.lastIndexOf('/');
     return `${await this.#resolvePath(joined.slice(1, slash))}${joined.slice(slash)}`;
@@ -608,8 +626,8 @@ export class LocalStorageProvider implements StorageProvider {
    * not objects and are never listed. A link that resolves outside the
    * root or to itself is skipped, and so is a link back to a folder the walk
    * is inside of, so the walk cannot loop. Entries that vanish between the folder
-   * listing and the `stat` are ignored. A folder the process may not read
-   * rejects the call with the system's error, never a shorter list.
+   * listing and the `stat` are ignored. A folder the walk reaches but
+   * the process may not read rejects the call with the system's error.
    *
    * The provider's own cursor names the last key of the previous page,
    * encoded with a `local:` marker; a malformed one rejects with a `400`
@@ -653,8 +671,8 @@ export class LocalStorageProvider implements StorageProvider {
   /**
    * Walks one folder in key order, yielding the files whose key starts with the
    * prefix and comes after the cursor. The caller stops reading once its page is
-   * full, so a page looks only at the files it returns and the folders above
-   * them. `dirKey` is the folder's key prefix (`''` for the root, `'a/'` below
+   * full, so a page looks only at the files it returns, the folders above
+   * them and one object past them. `dirKey` is the folder's key prefix (`''` for the root, `'a/'` below
    * it).
    *
    * A name is a file until its `stat` says otherwise: it waits at its own key,
@@ -864,7 +882,8 @@ export class LocalStorageProvider implements StorageProvider {
    * Returns `false` when the source is no stored file — a folder is not
    * an object. Moving onto itself returns whether it exists and never
    * deletes it. A source that is a link keeps the file it names: the bytes are
-   * copied and the link is removed. A file system without `rename` is refused with
+   * copied and the link is removed. Moving a link onto the file it names changes
+   * nothing. A file system without `rename` is refused with
    * `StorageOperationUnsupportedError` before anything is touched.
    *
    * @param from - Source object path/key
@@ -904,7 +923,9 @@ export class LocalStorageProvider implements StorageProvider {
     const link = await this.#resolveTarget(from);
     if (link !== source) {
       if (!(await this.copy(from, to))) return false;
-      await fs.rm(link);
+      // Two spellings of one path (letter case, a linked folder) name the file
+      // just written: only a name that still leads elsewhere is removed.
+      if (!(await this.#sameFile(link, resolvedTarget))) await fs.rm(link);
       return true;
     }
     try {
