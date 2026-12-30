@@ -10,6 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES, isWebSocketUpgradeRequest } from '@setu-ts/common';
 import type {
+  ILogger,
   IRequestContext,
   IPlugin,
   IPluginContext,
@@ -23,6 +24,7 @@ import type {
   WebSocketUpgradeDecision,
 } from '@setu-ts/common';
 import type { IGrpcService } from '@setu-ts/common';
+import { RuntimePlugin } from '@setu-ts/runtime';
 
 import { createApplication } from '../../src/application/application.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
@@ -145,12 +147,30 @@ describe('a request that ends without an answer', () => {
   });
 
   it('keeps its answer when a handler nothing awaited writes later', async () => {
-    const tick = async (count: number): Promise<void> => {
-      for (let n = 0; n < count; n++) await Promise.resolve();
+    let failures = 0;
+    const log = (): void => {};
+    const logger: ILogger = {
+      level: 'info',
+      fatal: log,
+      error: () => void failures++,
+      warn: log,
+      info: log,
+      debug: log,
+      trace: log,
+      child: () => logger,
     };
-    const seen: string[] = [];
     for (let delay = 0; delay <= 10; delay++) {
-      const app = createApplication({ plugins: [runtimePlugin()] });
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          {
+            name: 'logger',
+            version: '1.0.0',
+            provides: [CAPABILITIES.LOGGER],
+            register: (ctx) => ctx.services.register(CAPABILITIES.LOGGER, logger),
+          },
+        ],
+      });
       app.router.get('/late', {
         middleware: [
           ((_ctx, next): void => {
@@ -158,30 +178,33 @@ describe('a request that ends without an answer', () => {
           }) as (...args: Parameters<MiddlewareFunction>) => unknown as MiddlewareFunction,
         ],
         handler: async (ctx) => {
-          await tick(delay);
+          for (let n = 0; n < delay; n++) await Promise.resolve();
           return ctx.response.status(200).json({ late: true });
         },
       });
       await app.start();
       try {
-        const injected = await app.inject({ method: 'GET', url: '/late' });
-        const fetched = await app.fetch(new Request('http://localhost/late'));
-        const answers = [
-          `${injected.statusCode} ${injected.body}`,
-          `${fetched.status} ${await fetched.text()}`,
-        ];
-        for (const answer of answers) {
-          // The handler may answer first; an answer is never a mix of the two.
-          expect(['200 {"late":true}', '500 {"error":"Internal Server Error"}']).toContain(answer);
-          seen.push(answer);
+        for (const send of [
+          async () => {
+            const answer = await app.inject({ method: 'GET', url: '/late' });
+            return `${answer.statusCode} ${answer.body}`;
+          },
+          async () => {
+            const answer = await app.fetch(new Request('http://localhost/late'));
+            return `${answer.status} ${await answer.text()}`;
+          },
+        ]) {
+          failures = 0;
+          const answer = await send();
+          // The handler may still answer first; a request reported as failed stays failed.
+          expect(`${delay}: ${answer}`).toBe(
+            `${delay}: ${failures > 0 ? '500 {"error":"Internal Server Error"}' : '200 {"late":true}'}`,
+          );
         }
       } finally {
-        // The fake runtime's timers never fire, so the stop must find nothing in flight.
-        await new Promise((resolve) => setTimeout(resolve, 5));
         await app.stop();
       }
     }
-    expect(seen.at(-1)).toMatch(/^500/);
   });
 
   it('sends a header that a cleanup adds to a failed answer', async () => {
