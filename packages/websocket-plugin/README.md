@@ -365,23 +365,28 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
 
   Deno prints its `request.signal` notice on the first upgrade. Start Deno with
   `--unstable-no-legacy-abort`, or set `"unstable": ["no-legacy-abort"]` in the root `deno.json`, to
-  silence it. Projects made by the CLI set it.
+  silence it. A project made by a recent CLI already has it.
 
 - **Messages wait for an asynchronous `onOpen`.** They are handled in order once it finishes, so a
   handler can rely on what `onOpen` stored. Together they may hold `maxMessageBytes` and number
-  10,000; above that the connection closes with `1009`. After `conn.close()` no message is handled.
-  What a client sent before it closed itself is still handled, then after `onClose`.
+  10,000; above that the connection closes with `1009`. `maxMessageBytes: 0` turns both limits off.
+  After `conn.close()` no message is handled. What a client sent before it closed itself is still
+  handled, then after `onClose`. While `onOpen` runs, such messages stay in memory and
+  `maxConnections` does not limit them: give a slow `onOpen` a time limit, or lower
+  `maxMessageBytes`.
 - **A failed `onOpen` closes the connection** with `1011`, after the error reached `onError` or the
   log. To keep the connection open, catch the error inside `onOpen`.
 - **`close()` always closes.** A code that must not be sent becomes `1000`, and a reason is cut to
   123 bytes. On Workers with the `pedantic_wpt` flag, `1001` to `2999` become `1000` too.
 - **A room can be read and closed.** `room.members()` returns its open connections on this server.
-  `room.close(code, reason)` closes its connections on every server; one that runs a version before
-  0.15.0 ignores it. A connection that is no longer open cannot join a room.
+  `room.close(code, reason)` closes its connections on this server and, through the backplane, on
+  the others; a server that runs a version before 0.15.0 ignores it. A connection that is no longer
+  open cannot join a room.
 - **`sendJson` and `broadcastJson` refuse a value JSON cannot write**, such as `undefined`, with a
   `TypeError`.
 - **A backplane outage logs two lines**: `websocket: backplane publish failed` when it starts and
-  `websocket: backplane publish recovered`, with the number of failed publishes, when it ends.
+  `websocket: backplane publish recovered`, with the number of failed publishes, when it ends. The
+  Durable Object backplane logs `cloudflare: backplane publish failed` instead.
 - **`room(name)` is get-or-create; `peek(name)` is the read that is not.** Calling
   `room('board:acme').size` for a name nobody has joined CREATES that room, so a presence or
   dashboard endpoint reporting size for caller-supplied names accumulates one empty room per

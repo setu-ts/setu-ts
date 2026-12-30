@@ -50,7 +50,7 @@ ws.room('lobby').broadcastJson({ event: 'deployment', version: '1.2' });
   event. Return `NO_ACKNOWLEDGEMENT` after answering manually.
 - Exact paths, no `:id`; use the query. Factories resolve at `onInit`.
 - Without adapter upgrades, `available` is false and `route` throws `WebSocketUnavailableError`.
-- `room` creates; `peek` only looks up. `close()` ends it.
+- `room` creates; `peek` only looks up. Rooms can be closed.
 - `heartbeatMs` and `idleTimeoutMs` default to 0; idle needs heartbeat. `heartbeat: false` opts a
   route out. Excess `maxConnections` upgrades get 503.
 - Messages wait for an async `onOpen`. If it fails, the connection closes 1011.

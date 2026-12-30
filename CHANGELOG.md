@@ -32,7 +32,10 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#add-close-and-members-to-your-own-websocketroom)).
 - **BREAKING — websocket-plugin** (PR pending) — A route path with a parameter, such as `/ws/:id`,
   is refused; it never matched
-  ([upgrade step](docs/upgrading.md#move-websocket-path-parameters-to-the-query)).
+  ([upgrade step](docs/upgrading.md#move-path-parameters-such-as-wsid-to-the-query)).
+- **BREAKING — websocket-plugin** (PR pending) — When an event handler throws a 4xx `HttpError`, the
+  reply also carries its message and `details`
+  ([upgrade step](docs/upgrading.md#check-the-text-of-a-4xx-httperror-in-event-handlers)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -496,8 +499,9 @@ All notable changes to this project are documented here. The format follows
   not yet written, and `maxBufferedBytes` limits it.
 - **sse-plugin, common** (PR pending) — `SseChannel.close()` ends a channel's streams on every
   server, and `members()` lists the open connections of this one.
-- **websocket-plugin, common** (PR pending) — `WebSocketRoom.close()` closes a room's connections on
-  every server, and `members()` lists the open ones of this server.
+- **websocket-plugin, common** (PR pending) — `WebSocketRoom.close()` closes a room's connections
+  here and, through the backplane, on the other servers, and `members()` lists the open ones of this
+  server.
 - **realtime-backplane-plugin, common** (PR pending) — `onLinkChange` (`RealtimeLinkChange`) reports
   when the Redis link is lost and back, and the plugin logs both. Leaving out `topic` on a shared
   server logs one warning.
@@ -711,15 +715,13 @@ All notable changes to this project are documented here. The format follows
   variables as text, and objects and lists as JSON.
 - **graphql-plugin** (PR pending) — Syntax, validation and refused-value errors carry
   `GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED` and `BAD_USER_INPUT`, and a refused value says
-  why. What a custom scalar threw is logged at `error`, and with `maskInternalErrors` hidden from
-  the client.
+  why. With `maskInternalErrors` on, the default, what a custom scalar threw is logged at `error`
+  and hidden from the client.
 - **graphql-plugin** (PR pending) — With `heartbeatMs` set, a WebSocket client that stays silent for
   a whole interval after a `ping` is closed with `1001`.
 - **cloudflare-plugin** (PR pending) — A KV key above 512 bytes or a queue message above 128 KB is
   refused with `CloudflareUnsupportedError`.
 - **kernel** (PR pending) — `app.fetch()` before `app.start()` names the missing start.
-- **websocket-plugin** (PR pending) — When an event handler throws a 4xx `HttpError`, the reply also
-  carries its message and details.
 - **websocket-plugin** (PR pending) — `sendJson` and `broadcastJson` throw a `TypeError` for a value
   JSON cannot write, such as `undefined`.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
@@ -854,8 +856,8 @@ All notable changes to this project are documented here. The format follows
   and invalid `variables`, `extensions` or `operationName` are refused on every transport.
 - **websocket-plugin** (PR pending) — Messages wait until an asynchronous `onOpen` has finished, and
   none is handled after `conn.close()`.
-- **websocket-plugin** (PR pending) — A closed connection no longer joins a room, and a backplane
-  outage logs one line when it starts and one when it ends.
+- **websocket-plugin** (PR pending) — A closed connection no longer joins a room, and an outage of a
+  Redis or messaging backplane logs one line when it starts and one when it ends.
 - **websocket-plugin, runtime** (PR pending) — A handshake that fails after it was accepted gives
   its `maxConnections` place back.
 - **websocket-plugin, runtime** (PR pending) — `close()` closes the connection for every code and

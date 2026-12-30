@@ -54,7 +54,8 @@ The heartbeat is a protocol ping now, which browsers answer by themselves. Set
 - sends the text `ping` by itself, which otherwise reaches `onMessage`.
 
 On Deno, the first upgrade now prints Deno's `request.signal` notice. To silence it, start Deno with
-`--unstable-no-legacy-abort`. Projects made by the CLI already do.
+`--unstable-no-legacy-abort`. A project made by a recent CLI has the setting in its root
+`deno.json`: `"unstable": ["no-legacy-abort"]`.
 
 ### Set `maxBufferedBytes` for clients that fall far behind
 
@@ -78,12 +79,19 @@ it off with `0`, or check `conn.bufferedAmount` before you send.
 - `close(code, reason)` closes the room's connections.
 - `members()` returns the open members as a new array.
 
-### Move WebSocket path parameters to the query
+### Move path parameters such as `/ws/:id` to the query
 
 **Who:** applications that register a path such as `/ws/:id` (`websocket-plugin`).
 
-Such a route never matched `/ws/42`, and `start()` now refuses it. Register `/ws`, connect to
-`/ws?id=42`, and read `query.id` in `onOpen`.
+Such a route never matched `/ws/42`, and registering it now throws a `TypeError`. Register `/ws`,
+connect to `/ws?id=42`, and read `query.id` in `onOpen`.
+
+### Check the text of a 4xx `HttpError` in event handlers
+
+**Who:** applications with named WebSocket events (`websocket-plugin`).
+
+The reply to an event now carries the message and `details` of a 4xx `HttpError`, as an HTTP
+response does. Keep internal text out of both.
 
 ### Choose `whenUnavailable` for cache reads
 

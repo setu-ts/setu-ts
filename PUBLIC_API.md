@@ -5613,9 +5613,9 @@ if (ok && hasher.needsRehash(stored)) {
 `new PasswordHasher(runtime, options?: PasswordHasherOptions)`: `options.algorithm` (since 0.15.0)
 is `'scrypt'` (default; `N` 16,384, `r` 8, `p` 5) or `'pbkdf2'` for NEW hashes. `options.iterations`
 sets the PBKDF2 count — an integer from 100,000 to 10,000,000, default **600,000** — and is refused
-without `algorithm: 'pbkdf2'`. A deployed Worker is reported to refuse counts above 100,000: pass
-`iterations: 100_000` there. Anything else (including `NaN` and fractions) throws `TypeError` at
-construction naming the bounds, not the value. Since 0.15.0 a `runtime` without `randomBytes`,
+without `algorithm: 'pbkdf2'`. Anything else (including `NaN` and fractions) throws `TypeError` at
+construction naming the bounds, not the value. A deployed Worker is reported to refuse counts above
+100,000: pass `iterations: 100_000` there. Since 0.15.0 a `runtime` without `randomBytes`,
 `subtle.importKey` or `subtle.deriveBits` throws `TypeError` too. `verify` reads the algorithm and
 its numbers from each stored hash (`scrypt$<N>$<r>$<p>$<salt>$<hash>` or
 `pbkdf2$<iterations>$<salt>$<hash>`), so every existing hash keeps verifying.
@@ -6741,9 +6741,9 @@ ws.route(
 - **Routes match on exact path.** Variable data travels in the query string and reaches `onOpen` via
   `WebSocketConnectionContext.query`. A path with a parameter, such as `/ws/:id`, is refused with a
   `TypeError` (0.15.0).
-- **`WebSocketRoom.close(code?, reason?)`** closes the room's connections on every server, and
-  **`members()`** returns the open ones on this server. Both are required members since 0.15.0.
-  `add` ignores a connection that is no longer open.
+- **`WebSocketRoom.close(code?, reason?)`** closes the room's connections on this server and,
+  through the backplane, on the others, and **`members()`** returns the open ones on this server.
+  Both are required members since 0.15.0. `add` ignores a connection that is no longer open.
 - **An error reply to a named event** is `{ id, error: { status, title } }`. For a 4xx `HttpError`
   it also carries `detail` (the message) and `details`. The text of any other error is only logged.
 - **The heartbeat depends on the runtime.** Without `heartbeatPayload`, Node and Bun send a protocol
@@ -6959,8 +6959,8 @@ The memory, messaging, and Redis transports retain the most recent 100 subscribe
   default); a subscriber drops frames carrying its own. An arriving frame is delivered through the
   consumer's local-only path and never re-published, so a broadcast is delivered exactly once per
   replica.
-- **One topic carries both kinds.** `RealtimeFrame.kind` is `'ws-room'` or `'sse-channel'`, and each
-  consumer ignores the other — a room and a channel may legitimately share a name.
+- **One topic carries rooms and channels.** `RealtimeFrame.kind` tells them apart, and each consumer
+  ignores the other's kinds — a room and a channel may legitimately share a name.
 - **Redis needs two connections.** A Redis connection in subscriber mode refuses every command other
   than (un)subscribe, so one connection cannot both publish and subscribe. That is a property of the
   protocol, not of `ioredis`. Injecting a `client` without a `subscriber` throws at construction
@@ -20211,10 +20211,10 @@ console.log(stream.text); // → "hello world"
 `request(event, data?, options?)` sends on an open client and resolves with the response data;
 called before the client is `'open'`, it rejects with `RealtimeDisconnectedError`.
 `RealtimeRequestOptions.timeoutMs` defaults to 10,000 ms. A timeout rejects with
-`RealtimeAckTimeoutError`, a server error acknowledgement with `RealtimeAckError` (status and
-title), and a disconnect with `RealtimeDisconnectedError`. Pending requests are dropped on
-disconnect and are never replayed. `on(event, handler)` subscribes to pushes and returns an
-unsubscribe function.
+`RealtimeAckTimeoutError`, a server error acknowledgement with `RealtimeAckError` (status and title,
+not the reply's `detail` or `details`), and a disconnect with `RealtimeDisconnectedError`. Pending
+requests are dropped on disconnect and are never replayed. `on(event, handler)` subscribes to pushes
+and returns an unsubscribe function.
 
 `ClientRetryPolicy` shares the capped and jittered backoff, with HTTP method and status eligibility
 controlled by the SDK. `maxRetryAfterMs` explicitly bounds delta-seconds retries.

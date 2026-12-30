@@ -469,8 +469,9 @@ new D1Adapter(env.DB as ID1Database, {
 
 - `boolean` stores `1` and `0`, and reads them as `true` and `false`.
 - `date` takes a `Date`, ISO date text or milliseconds, stores ISO text in UTC, and reads a `Date`.
-  Existing text in SQLite's `YYYY-MM-DD HH:MM:SS` form is read as UTC. Text of the two forms does
-  not sort together, so rewrite existing rows before you order or filter by such a column.
+  A year outside 0000 to 9999 is refused with a `400`. Existing text in SQLite's
+  `YYYY-MM-DD HH:MM:SS` form is read as UTC. Text of the two forms does not sort together, so
+  rewrite existing rows before you order or filter by such a column.
 - `json` stores the value as JSON and reads it back.
 
 Conditions convert too, inside and outside a transaction; `contains` searches the stored text. A key

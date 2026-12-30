@@ -10,7 +10,7 @@ import type { HealthCheckResult, HealthIndicatorFn, RuntimePlatform } from '@set
 export interface CloudflareHealthInput {
   /** The binding names the Worker carries. */
   readonly bindings: readonly string[];
-  /** How many string variables the Worker carries. */
+  /** How many variables the Worker carries, JSON ones included. */
   readonly varCount: number;
   /** Whether `CAPABILITIES.CACHE` is served from KV. */
   readonly cache: boolean;

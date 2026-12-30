@@ -156,7 +156,8 @@ export class RealtimeDisconnectedError extends Error {
 
 /**
  * Rejected by `IRealtimeClient.request()` when the server answered with an
- * error reply: the status and title the server disclosed, and nothing else.
+ * error reply. It carries the reply's status and title, not its `detail` or
+ * `details`.
  *
  * @since 0.14.0
  */

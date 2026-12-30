@@ -680,10 +680,11 @@ Call `client.emit(event, data)` once the socket is open for a fire-and-forget ev
 `'open'` before sending. `client.on(event, handler)` subscribes to server pushes and returns an
 unsubscribe function.
 
-An error acknowledgement rejects with `RealtimeAckError`, a deadline with `RealtimeAckTimeoutError`
-and a closed connection with `RealtimeDisconnectedError`. Requests expire after 10 seconds by
-default and are never replayed on reconnect. A late acknowledgement is discarded. A server push with
-no event listener goes to `onMessage`.
+An error acknowledgement rejects with `RealtimeAckError`, which carries the reply's status and
+title, not its `detail` or `details`, a deadline with `RealtimeAckTimeoutError` and a closed
+connection with `RealtimeDisconnectedError`. Requests expire after 10 seconds by default and are
+never replayed on reconnect. A late acknowledgement is discarded. A server push with no event
+listener goes to `onMessage`.
 
 Exponential HTTP retry defaults to full jitter. Use `jitter: 'none'` for deterministic waits and
 `maxDelay` to cap the calculated schedule. The default delta-seconds `Retry-After` limit follows the
