@@ -4,7 +4,6 @@ import type {
   IIdempotencyService,
   ILogger,
   IServiceRegistry,
-  TimerHandle,
 } from '@setu-ts/common';
 import { AgentRunLeaseLostError, httpStatusHintOf } from '@setu-ts/common';
 import type { AgentRunContext, AgentRunDefinition } from '../definitions/define-agent-run.ts';
@@ -14,45 +13,13 @@ import type { ChunkLog } from '../log/chunk-log.ts';
 import { prepareApprovals } from '../approvals/approvals.ts';
 import { calls, childId, json, messages, schemaOnly } from './messages.ts';
 import { runTool, toolKey, ToolConflict } from './tool-runner.ts';
+import { CallTimeout, timed } from './timed.ts';
 import { errorLabel } from '../log/error-label.ts';
-
-/** Private deadline marker; model timeouts still follow the ordinary failure path. */
-class CallTimeout extends Error {}
 
 /** Internal crash seam; never exported from the package barrel. @internal */
 export interface LoopHooks {
   readonly afterModelEntry?: (entry: AgentRunEntryRow) => Promise<void>;
   readonly afterToolEntry?: (entry: AgentRunEntryRow) => Promise<void>;
-}
-/** Bound a call with runtime timers, linked to holder cancellation. @internal */
-async function timed<T>(
-  lease: Lease,
-  ms: number | undefined,
-  work: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const controller = new AbortController();
-  const abort = (): void => controller.abort(lease.controller.signal.reason);
-  lease.controller.signal.addEventListener('abort', abort, { once: true });
-  if (lease.controller.signal.aborted) abort();
-  let timer: TimerHandle | undefined;
-  if (ms !== undefined)
-    timer = lease.runtime.setTimeout(
-      () => controller.abort(new CallTimeout('Agent call timed out.')),
-      ms,
-    );
-  try {
-    controller.signal.throwIfAborted();
-    // Race ensures a tool ignoring its signal cannot keep the holder alive forever.
-    const aborted = new Promise<never>((_, reject) =>
-      controller.signal.addEventListener('abort', () => reject(controller.signal.reason), {
-        once: true,
-      }),
-    );
-    return await Promise.race([work(controller.signal), aborted]);
-  } finally {
-    if (timer !== undefined) lease.runtime.clearTimeout(timer);
-    lease.controller.signal.removeEventListener('abort', abort);
-  }
 }
 /** Drive SDK model calls and fenced, idempotent tools one persisted entry at a time. @internal */
 export async function stepLoop(
@@ -127,6 +94,7 @@ export async function stepLoop(
             context,
             modelEntry,
             deps.needsApprovalAnswers,
+            messages(lease.row, entries),
           );
           for (const call of pendingCalls) {
             const approval = approvals.find((row) => row.toolCallId === call.toolCallId);

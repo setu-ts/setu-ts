@@ -5,9 +5,56 @@ import type { IUnitOfWork } from '@setu-ts/database-plugin';
 import { z } from 'zod';
 import { z as z3 } from 'zod/v3';
 import { harness, definition } from '../fixtures/harness.ts';
-import { runTool, toolKey, ToolConflict } from '../../src/loop/tool-runner.ts';
+import { buildToolContext, runTool, toolKey, ToolConflict } from '../../src/loop/tool-runner.ts';
 import { IdempotencyWithinError } from '@setu-ts/idempotency-plugin';
 describe('transactional tool runner', () => {
+  it('builds and validates context through buildToolContext', async () => {
+    const h = await harness();
+    try {
+      const context = {
+        runId: 'run',
+        tenantId: 'tenant',
+        principalId: 'user',
+        services: h.deps.services,
+        signal: new AbortController().signal,
+      };
+      const d = definition({
+        tools: {
+          act: {
+            inputSchema: jsonSchema({}),
+            contextSchema: z.object({ key: z.string() }),
+            execute: () => null,
+          },
+        },
+        toolsContext: (_run, call) => {
+          expect(call.unitOfWork).toBe('scope');
+          return { act: { key: call.idempotencyKey } };
+        },
+      });
+      const key = await toolKey(h.runtime, 'run', 0, 'c');
+      expect(
+        await buildToolContext(d, d.tools!.act!, context, {
+          toolCallId: 'c',
+          toolName: 'act',
+          idempotencyKey: key,
+          unitOfWork: 'scope',
+        }),
+      ).toEqual({ key });
+      const plain = definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute: () => null } },
+      });
+      expect(
+        await buildToolContext(plain, plain.tools!.act!, context, {
+          toolCallId: 'c',
+          toolName: 'act',
+          idempotencyKey: key,
+          unitOfWork: undefined,
+        }),
+      ).toBeUndefined();
+    } finally {
+      await h.close();
+    }
+  });
   it('derives a stable key, supplies only its context and replays once', async () => {
     const h = await harness();
     try {

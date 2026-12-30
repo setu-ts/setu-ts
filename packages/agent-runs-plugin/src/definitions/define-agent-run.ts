@@ -29,7 +29,11 @@ export interface AgentRunToolCall {
 }
 /** Durable server-side approval policy. @since 0.12.0 */
 export interface AgentRunApprovalOptions {
-  /** Approval policy per tool name: always, or a predicate over the call input. */
+  /**
+   * Approval policy per tool name: always, or a predicate over the call input.
+   * A tool's own `needsApproval` makes the call wait, unless an entry here
+   * decides instead of it.
+   */
   readonly tools: Readonly<
     Record<string, true | ((input: unknown, run: AgentRunContext) => boolean | Promise<boolean>)>
   >;
@@ -53,7 +57,10 @@ export interface AgentRunDefinition {
   readonly model: (run: AgentRunContext) => LanguageModel | Promise<LanguageModel>;
   /** Optional system prompt supplied on each model call. */
   readonly system?: string;
-  /** SDK tool definitions, each with an `execute`. */
+  /**
+   * SDK tool definitions, each with an `execute`. A tool's own `needsApproval`
+   * makes the call wait, unless an entry in `approval.tools` decides instead.
+   */
   readonly tools?: ToolSet;
   /** Builds context keyed by tool name from server identity and transaction scope. */
   readonly toolsContext?: (
@@ -151,7 +158,15 @@ function readTools(value: ToolSet | undefined): ToolSet | undefined {
       );
     const execute = definitionChecks.required.func(`tools.${name}.execute`, tool.execute);
     // Read by name: a class may declare them as getters, which a spread leaves out.
-    const { description, contextSchema } = tool;
+    const { description, contextSchema, needsApproval } = tool;
+    if (
+      needsApproval !== undefined &&
+      typeof needsApproval !== 'boolean' &&
+      typeof needsApproval !== 'function'
+    )
+      throw new AgentRunDefinitionError(
+        `agent-runs-plugin: 'tools.${name}.needsApproval' must be a boolean or a function; received ${describeValueKind(needsApproval)}.`,
+      );
     return [
       name,
       Object.freeze({
@@ -160,6 +175,12 @@ function readTools(value: ToolSet | undefined): ToolSet | undefined {
         execute: execute.bind(tool),
         ...(description === undefined ? {} : { description }),
         ...(contextSchema === undefined ? {} : { contextSchema }),
+        ...(needsApproval === undefined
+          ? {}
+          : {
+              needsApproval:
+                typeof needsApproval === 'function' ? needsApproval.bind(tool) : needsApproval,
+            }),
       }),
     ];
   });

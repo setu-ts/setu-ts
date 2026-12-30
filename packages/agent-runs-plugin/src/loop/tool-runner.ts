@@ -1,7 +1,11 @@
 import { httpStatusHintOf } from '@setu-ts/common';
 import type { AgentRunJson, IIdempotencyService, IRuntimeServices } from '@setu-ts/common';
 import type { ModelMessage, ToolExecutionOptions, ToolSet } from 'ai';
-import type { AgentRunContext, AgentRunDefinition } from '../definitions/define-agent-run.ts';
+import type {
+  AgentRunContext,
+  AgentRunDefinition,
+  AgentRunToolCall,
+} from '../definitions/define-agent-run.ts';
 import { json } from './messages.ts';
 
 /** Private marker preserves rollback and distinguishes application failures. @internal */
@@ -57,6 +61,24 @@ async function contextFor(schema: unknown, value: unknown): Promise<unknown> {
   if ('jsonSchema' in actual) return value;
   throw new TypeError('Tool context schema has no validator.');
 }
+/**
+ * Build and validate the context for one tool call.
+ * @param definition - Definition supplying `toolsContext`
+ * @param tool - Tool whose `contextSchema` validates the built context
+ * @param run - Server-owned run identity
+ * @param call - Stable call identity, including its transaction scope
+ * @returns The validated context for the tool, or `undefined` without one
+ * @internal
+ */
+export async function buildToolContext(
+  definition: AgentRunDefinition,
+  tool: ToolSet[string],
+  run: AgentRunContext,
+  call: AgentRunToolCall,
+): Promise<unknown> {
+  const built = definition.toolsContext ? await definition.toolsContext(run, call) : undefined;
+  return contextFor(tool.contextSchema, built?.[call.toolName]);
+}
 /** Execute inside within; only tool exceptions become model-visible error results. @internal */
 export async function runTool(
   deps: { idempotency: IIdempotencyService },
@@ -80,20 +102,17 @@ export async function runTool(
           const tool: ToolSet[string] | undefined =
             tools && Object.hasOwn(tools, call.toolName) ? tools[call.toolName] : undefined;
           if (!tool?.execute) throw new Error('Tool unavailable.');
-          const built = definition.toolsContext
-            ? await definition.toolsContext(run, {
-                toolCallId: call.toolCallId,
-                toolName: call.toolName,
-                idempotencyKey: key,
-                unitOfWork,
-              })
-            : undefined;
-          const context = built?.[call.toolName];
+          const context = await buildToolContext(definition, tool, run, {
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            idempotencyKey: key,
+            unitOfWork,
+          });
           const options: ToolExecutionOptions<unknown> = {
             toolCallId: call.toolCallId,
             messages: history,
             abortSignal: run.signal,
-            context: await contextFor(tool.contextSchema, context),
+            context,
           };
           // The deadline may have passed while the context was being built.
           run.signal.throwIfAborted();

@@ -13,10 +13,17 @@ import type {
   IAgentRunStore,
   IRequestContext,
 } from '@setu-ts/common';
-import type { AgentRunContext, AgentRunDefinition } from '../definitions/define-agent-run.ts';
+import type {
+  AgentRunContext,
+  AgentRunDefinition,
+  AgentRunToolCall,
+} from '../definitions/define-agent-run.ts';
 import type { Lease } from '../lease/lease.ts';
 import type { ChunkLog } from '../log/chunk-log.ts';
+import type { ModelMessage } from 'ai';
 import { calls } from '../loop/messages.ts';
+import { timed } from '../loop/timed.ts';
+import { buildToolContext, toolKey } from '../loop/tool-runner.ts';
 
 /** Persist policy outcomes before executing any call from this entry. @internal */
 export async function prepareApprovals(
@@ -26,17 +33,62 @@ export async function prepareApprovals(
   context: AgentRunContext,
   entry: AgentRunEntryRow,
   answers: CallbackAnswers,
+  history: ModelMessage[],
 ): Promise<readonly AgentRunApprovalRow[]> {
   let rows = await lease.store.approvals(lease.row.id);
   for (const call of calls(entry)) {
     if (rows.some((row) => row.toolCallId === call.toolCallId && row.seq === entry.seq)) continue;
     // Own properties only: a model-chosen name like `constructor` is no policy.
     const policies = definition.approval?.tools;
-    const policy =
-      policies && Object.hasOwn(policies, call.toolName) ? policies[call.toolName] : undefined;
-    const needsApproval =
-      policy === true ||
-      (typeof policy === 'function' && answers.yesNo(await policy(call.input, context), true));
+    let needsApproval: boolean;
+    if (policies && Object.hasOwn(policies, call.toolName)) {
+      const policy = policies[call.toolName]!;
+      needsApproval =
+        policy === true ||
+        (typeof policy === 'function' &&
+          answers.yesNo(
+            await timed(lease, undefined, (signal) =>
+              Promise.resolve(policy(call.input, { ...context, signal })),
+            ),
+            true,
+          ));
+    } else {
+      const tools = definition.tools;
+      const tool = tools && Object.hasOwn(tools, call.toolName) ? tools[call.toolName] : undefined;
+      const own = tool?.needsApproval;
+      if (own === undefined || typeof own === 'boolean') {
+        needsApproval = own ?? false;
+      } else {
+        needsApproval = answers.yesNo(
+          await timed(lease, undefined, async (signal) => {
+            const run: AgentRunContext = { ...context, signal };
+            const approvalCall: AgentRunToolCall = {
+              toolCallId: call.toolCallId,
+              toolName: call.toolName,
+              idempotencyKey: await toolKey(
+                lease.runtime,
+                context.runId,
+                entry.seq,
+                call.toolCallId,
+              ),
+              get unitOfWork(): unknown {
+                throw new Error(
+                  "agent-runs-plugin: 'call.unitOfWork' is not available while an approval is decided.",
+                );
+              },
+            };
+            // A function `own` comes only from a tool, so `tool` is present here.
+            const built = await buildToolContext(definition, tool!, run, approvalCall);
+            return await own(call.input, {
+              toolCallId: call.toolCallId,
+              messages: history,
+              context: built,
+            });
+          }),
+          true,
+        );
+      }
+    }
     const row: AgentRunApprovalRow = {
       id: `${entry.id}.${encodeURIComponent(call.toolCallId)}`,
       runId: lease.row.id,

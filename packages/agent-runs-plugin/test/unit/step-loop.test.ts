@@ -233,6 +233,19 @@ describe('step loop', () => {
         a: { description: 'description', inputSchema: jsonSchema({}), execute: () => 1 },
       }).a?.description,
     ).toBe('description');
+    expect(
+      Object.hasOwn(
+        schemaOnly({
+          a: {
+            description: 'description',
+            inputSchema: jsonSchema({}),
+            needsApproval: true,
+            execute: () => 1,
+          },
+        }).a ?? {},
+        'needsApproval',
+      ),
+    ).toBe(false);
   });
   it('fails a model error and applies a configured model deadline', async () => {
     for (const chunk of [{ type: 'error', errorText: 'secret' }, { type: 'abort' }] as const) {

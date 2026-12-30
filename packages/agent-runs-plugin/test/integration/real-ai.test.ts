@@ -1,7 +1,7 @@
 /* eslint-disable require-await -- Fakes preserve asynchronous provider and tool contracts. */
 import { describe, it, expect, vi } from 'vitest';
 import { MockLanguageModelV4 } from 'ai/test';
-import { readUIMessageStream } from 'ai';
+import { jsonSchema, readUIMessageStream, tool } from 'ai';
 import type { UIMessageChunk } from 'ai';
 import { harness, definition, loadAi, failureLogger } from '../fixtures/harness.ts';
 import { createApplication } from '@setu-ts/kernel';
@@ -70,6 +70,54 @@ describe('real AI SDK', () => {
       expect(JSON.stringify(await h.store.chunks((await h.store.get(runId))!, 0))).not.toContain(
         'provider secret',
       );
+    } finally {
+      await h.close();
+    }
+  });
+  it('waits for approval when the SDK tool declares needsApproval: true', async () => {
+    const model = new MockLanguageModelV4({
+      doStream: () =>
+        Promise.resolve({
+          stream: new ReadableStream({
+            start(c) {
+              c.enqueue({ type: 'stream-start', warnings: [] });
+              c.enqueue({ type: 'tool-call', toolCallId: 'c', toolName: 'act', input: '{}' });
+              c.enqueue({
+                type: 'finish',
+                finishReason: { unified: 'tool-calls', raw: 'tool-calls' },
+                usage: {
+                  inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+                  outputTokens: { total: 1, text: 1, reasoning: 0 },
+                },
+              });
+              c.close();
+            },
+          }),
+        }),
+    });
+    const execute = vi.fn(() => 'effect');
+    const h = await harness(
+      definition({
+        model: () => model,
+        maxSteps: 1,
+        tools: {
+          act: tool({ inputSchema: jsonSchema({}), needsApproval: true, execute }),
+        },
+      }),
+      await loadAi(),
+    );
+    try {
+      const { runId } = await h.service.start(h.ctx(), 'demo', {
+        messages: [{ role: 'user', content: 'Hi' }],
+      });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('waiting');
+      expect(execute).not.toHaveBeenCalled();
+      const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
+      await h.service.decide(h.ctx(), runId, approval.id, { approved: true });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(execute).toHaveBeenCalledTimes(1);
     } finally {
       await h.close();
     }
