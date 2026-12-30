@@ -124,12 +124,38 @@ describe("errorSchema: 'rfc9457'", () => {
     expect(op.responses['200']?.content).toBeUndefined();
   });
 
-  it('leaves a declared response without a body schema untouched', () => {
+  it('gives a declared error response that names no body the Problem Details body', () => {
+    const doc = generate([
+      route('/a', [requireAuth()], {
+        200: z.object({}),
+        204: { description: 'Nothing' },
+        302: { description: 'Elsewhere' },
+        401: { description: 'Mine' },
+        404: { description: 'Missing', headers: { 'X-Reason': { schema: z.string() } } },
+        410: { description: 'Gone', content: {} },
+      }),
+    ]);
+    const { responses } = post(doc, '/a');
+    const content = {
+      'application/problem+json': { schema: { $ref: '#/components/schemas/ProblemDetails' } },
+    };
+    expect(responses['401']).toEqual({ description: 'Mine', content });
+    expect(responses['404']).toMatchObject({ description: 'Missing', content });
+    expect(Object.keys(responses['404']?.headers ?? {})).toEqual(['X-Reason']);
+    expect(responses['204']).not.toHaveProperty('content');
+    expect(responses['302']).not.toHaveProperty('content');
+    expect(responses['410']?.content ?? {}).toEqual({});
+    expect(doc.components?.schemas).toHaveProperty('ProblemDetails');
+  });
+
+  it('documents no body for a declared error response without the option', () => {
     const op = post(
-      generate([route('/a', [requireAuth()], { 200: z.object({}), 401: { description: 'Mine' } })]),
+      generate([route('/a', [], { 404: { description: 'Missing' } })], {
+        errorSchema: undefined,
+      } as never),
       '/a',
     );
-    expect(op.responses['401']).toEqual({ description: 'Mine' });
+    expect(op.responses['404']).toEqual({ description: 'Missing' });
   });
 
   it('documents a declared bare-schema error response under both media types', () => {

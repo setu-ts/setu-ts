@@ -784,8 +784,10 @@ export interface OpenApiGeneratorOptions {
    * the generator cannot read. A DECLARED response that names only a bare
    * schema at a status from 400 to 599 documents the same body under BOTH
    * `application/problem+json` — the thrown-error answer — and
-   * `application/json` — the handler's own `json()` answer; a response that
-   * declares its own `content`, and every 2xx/3xx, are untouched. Omitted,
+   * `application/json` — the handler's own `json()` answer; one that names
+   * neither a schema nor `content` documents the Problem Details body. A
+   * response that declares its own `content` (`{}` for no body), and every
+   * 2xx/3xx, are untouched. Omitted,
    * error responses carry no body schema and a declared one stays
    * `application/json` only.
    * @since 0.13.0
@@ -1715,8 +1717,10 @@ export class OpenApiGenerator {
    * `application/json` arm — to every DECLARED response that named only a bare
    * schema at a status from 400 to 599, under both media types with the same
    * schema (a thrown error is answered as `application/problem+json`, the
-   * handler's own `json()` answer as `application/json`). A response that
-   * declares `content` itself, and every 2xx/3xx, are untouched.
+   * handler's own `json()` answer as `application/json`). A declared error
+   * response naming neither a schema nor `content` gets the Problem Details
+   * body. A response that declares `content` itself, and every 2xx/3xx, are
+   * untouched.
    *
    * A status already in `responses` — declared by the route, or the derived
    * validation `400` — is never replaced. Derived success-response headers
@@ -1765,30 +1769,30 @@ export class OpenApiGenerator {
       }
     }
     if (this.#options.errorSchema === 'rfc9457') {
-      for (const key of generated) {
-        const response = responses[key];
-        if (response === undefined) continue;
-        this.#problemUsed = true;
-        responses[key] = {
-          ...response,
-          content: {
-            'application/problem+json': { schema: this.#problemRef as OpenApiSchemaObject },
-          },
-        };
-      }
-      // A DECLARED response that named only a bare schema documents the same
-      // body under both media types: a thrown error is answered as
-      // `application/problem+json`, the handler's own `json()` answer as
-      // `application/json`. One media type object is shared, so both keys
-      // carry the same schema.
       for (const [key, response] of Object.entries(responses)) {
-        if (!bareStatuses.has(key) || !/^[45]\d\d$/.test(key)) continue;
+        const isError = /^[45]\d\d$/.test(key);
+        // A DECLARED response that named only a bare schema documents the same
+        // body under both media types: a thrown error is answered as
+        // `application/problem+json`, the handler's own `json()` answer as
+        // `application/json`. One media type object is shared, so both keys
+        // carry the same schema.
         const media = response.content?.['application/json'];
-        if (media === undefined) continue;
-        responses[key] = {
-          ...response,
-          content: { 'application/problem+json': media, 'application/json': media },
-        };
+        if (isError && bareStatuses.has(key) && media !== undefined) {
+          responses[key] = {
+            ...response,
+            content: { 'application/problem+json': media, 'application/json': media },
+          };
+        } else if (generated.has(key) || (isError && response.content === undefined)) {
+          // Added by the generator, or declared without naming a body: the
+          // error handler's Problem Details body.
+          this.#problemUsed = true;
+          responses[key] = {
+            ...response,
+            content: {
+              'application/problem+json': { schema: this.#problemRef as OpenApiSchemaObject },
+            },
+          };
+        }
       }
     }
   }
