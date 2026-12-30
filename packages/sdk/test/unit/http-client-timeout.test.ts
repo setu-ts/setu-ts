@@ -241,8 +241,8 @@ describe('ClientRequest.timeoutMs', () => {
       },
     });
     const pending = client.request({ method: 'GET', path: 'x', signal: controller.signal });
-    setTimeout(() => controller.abort(new Error('caller gave up')), 5);
-    await expect(pending).rejects.toThrow('caller gave up');
+    setTimeout(() => controller.abort(), 5);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     // The caller's own abort is no failure of the server.
     expect((await client.request({ method: 'GET', path: 'x' })).status).toBe(200);
   });

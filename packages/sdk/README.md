@@ -573,7 +573,8 @@ publish or format it has nowhere to go.
 - An operation without a documented answer body returns `data` typed `unknown`; one that answers
   only `204` or `205`, a `HEAD` and an event stream return `void`.
 - An error body is read from every JSON media type, `application/problem+json` included.
-- These are refused with an `OpenApiCodegenError` whose `path` and `method` name the operation:
+- These are refused with an `OpenApiCodegenError` whose `path`, and `method` where there is one,
+  name the operation:
   - a `$ref` as a whole path item;
   - a parameter that is an object, a list of objects, or described by `content`;
   - a list in a path or a header, and a path parameter that may be `null`;

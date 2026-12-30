@@ -339,7 +339,10 @@ function renderAdditional(
   depth: number,
 ): string {
   if (typeof ap === 'boolean') return ap ? 'Record<string, unknown>' : EMPTY_OBJECT_TYPE;
-  return `{ [key: string]: ${renderSchema(ap, context, depth)} }`;
+  // A one-line value does not depend on the depth; a longer one starts a line of its own.
+  const value = renderSchema(ap, context, depth + 1);
+  if (!value.includes('\n')) return `{ [key: string]: ${value} }`;
+  return `{\n${INDENT.repeat(depth + 1)}[key: string]: ${value};\n${INDENT.repeat(depth)}}`;
 }
 
 interface SchemaContext {
@@ -960,7 +963,7 @@ function renderParameterType(
   parameter: SdkOpenApiParameter,
   context: SchemaContext,
   schemas: NonNullable<SdkOpenApiDocument['components']>['schemas'],
-): { type: string; list: boolean } {
+): { type: string; list: boolean; nullable: boolean } {
   const { in: location, schema, content, style } = parameter;
   const refuse = (reason: string): never => {
     throw schemaError(context, reason);
@@ -972,8 +975,9 @@ function renderParameterType(
   if (location !== 'query' && style !== undefined && style !== 'simple') {
     refuse(`Unsupported ${location} style '${style}'`);
   }
-  if (schema === undefined) return { type: 'string', list: false };
+  if (schema === undefined) return { type: 'string', list: false, nullable: false };
 
+  let nullable = false;
   const parameterTypes = new Map<SdkOpenApiSchema, string>();
   const inlinedRefs = new Map<SdkOpenApiSchema, SdkOpenApiSchema>();
   const inspect = (
@@ -985,8 +989,12 @@ function renderParameterType(
     const seen = new Set(ancestors).add(node);
     let changed = false;
     let list = false;
-    const nullable = location !== 'path' && !item;
-    const accepts = (type: string) => WIRE_SCALARS.has(type) || (nullable && type === 'null');
+    const accepts = (type: string) => {
+      if (type !== 'null') return WIRE_SCALARS.has(type);
+      if (location === 'path' || item) return false;
+      nullable = true;
+      return true;
+    };
 
     if (node.$ref !== undefined) {
       const key = componentKey(node.$ref, 'schemas');
@@ -1080,7 +1088,7 @@ function renderParameterType(
     parameterTypes,
     inlinedRefs,
   });
-  return { type, list };
+  return { type, list, nullable };
 }
 
 /** A parameter reduced to the two facts the emitter needs. */
@@ -1408,7 +1416,11 @@ function buildOpShape(
 
   const render = (p: SdkOpenApiParameter, forcedRequired?: boolean): RenderedParam => {
     const location = `parameter '${p.name}'`;
-    const { type, list } = renderParameterType(p, { types, path, method, location }, schemas);
+    const { type, list, nullable } = renderParameterType(
+      p,
+      { types, path, method, location },
+      schemas,
+    );
     return {
       name:
         p.in === 'path'
@@ -1424,7 +1436,7 @@ function buildOpShape(
       ),
       required: forcedRequired ?? p.required === true,
       joined: list && p.explode === false,
-      nullable: /\bnull\b/.test(type),
+      nullable,
       wildcard: p['x-setu-wildcard'] === true,
     };
   };

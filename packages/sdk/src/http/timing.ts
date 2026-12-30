@@ -83,7 +83,8 @@ export interface AttemptTimeout {
 
   /**
    * Rejects with a `DOMException` named `'TimeoutError'` when the deadline
-   * elapses before {@linkcode AttemptTimeout.arrived}; pending until then.
+   * elapses before {@linkcode AttemptTimeout.arrived}, and with the caller's
+   * reason when the caller's signal aborts, at any time; pending otherwise.
    * The race against it is what rejects an attempt whose `fetch` ignores its
    * signal.
    */

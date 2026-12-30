@@ -483,20 +483,20 @@ export class HttpClient implements IHttpClient {
       const attemptSignal: AbortSignal | undefined = timeout ? timeout.signal : req.signal;
       const init: RequestInit =
         attemptSignal === undefined ? fetchInit : { ...fetchInit, signal: attemptSignal };
-      let timedOut = false;
+      let ended = false;
       try {
         let pending: Promise<Response> = apiKeyProtected
           ? this.#followRedirects(url.toString(), init, attemptSignal)
           : this.#fetch(url.toString(), init);
         if (timeout !== undefined) {
           void timeout.deadline.catch(() => {
-            timedOut = true;
+            ended = true;
           });
-          // When the deadline wins the race, a response that still arrives
+          // When the deadline or the caller wins the race, a response that still arrives
           // later has its body cancelled, and a late rejection stays handled.
           void pending.then(
             (late) => {
-              if (timedOut) void late.body?.cancel().catch(() => {});
+              if (ended) void late.body?.cancel().catch(() => {});
             },
             () => {},
           );

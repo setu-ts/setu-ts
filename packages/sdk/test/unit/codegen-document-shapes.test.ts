@@ -726,6 +726,22 @@ describe('generated code for uncommon documents', () => {
     expect(compile(generateOpenApiClient(spec), caller)).toEqual([]);
   });
 
+  it('writes a map of objects the way a formatter leaves it', () => {
+    const Labels = {
+      type: 'object',
+      additionalProperties: {
+        type: 'object',
+        required: ['text'],
+        properties: { text: { type: 'string' } },
+      },
+    } satisfies SdkOpenApiSchema;
+    const source = generateOpenApiClient(document({}, { schemas: { Labels } }));
+    expect(source).toContain(
+      "export type Labels = {\n  [key: string]: {\n    'text': string;\n  };\n};",
+    );
+    expect(compile(source)).toEqual([]);
+  });
+
   it('takes any JSON value for a body documented without a schema', () => {
     const source = generateOpenApiClient(
       document({ requestBody: { required: true, content: { 'application/json': {} } } }),
@@ -737,12 +753,15 @@ describe('generated code for uncommon documents', () => {
 
   it('gives a header no date type and leaves a null header out', async () => {
     const source = generateOpenApiClient(
-      document({
-        parameters: [
-          { name: 'x-any', in: 'header', schema: {} },
-          { name: 'x-null', in: 'header', schema: { type: ['string', 'null'] } },
-        ],
-      }),
+      document(
+        {
+          parameters: [
+            { name: 'x-any', in: 'header', schema: {} },
+            { name: 'x-null', in: 'header', schema: ref('Nullable') },
+          ],
+        },
+        { schemas: { Nullable: { type: ['string', 'null'] } } },
+      ),
     );
     const caller = `
       import type { Api } ${callerImport}
