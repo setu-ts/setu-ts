@@ -50,6 +50,20 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     action: 'Send one of the versions listed in the versions member.',
   },
   {
+    slug: 'idempotency-key-in-use',
+    title: 'Idempotency Key In Use',
+    status: 409,
+    meaning: 'A request with the same idempotency key is still being worked on.',
+    action: 'Wait a moment, then send the same request with the same key again.',
+  },
+  {
+    slug: 'idempotency-key-reused',
+    title: 'Idempotency Key Reused',
+    status: 422,
+    meaning: 'The idempotency key was already used with a different request.',
+    action: 'Check what the first request saved, then use a new key for the changed request.',
+  },
+  {
     slug: 'write-conflict',
     title: 'Write Conflict',
     status: 409,

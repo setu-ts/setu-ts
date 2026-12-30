@@ -12,7 +12,7 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
-### Check middleware between priority 35 and 125
+### Check middleware that runs around `cors` and `ipSecurity`
 
 **Who:** applications that register `HttpSecurityPlugin` with `cors` or `ipSecurity`.
 
@@ -46,6 +46,52 @@ const origin = ['https://app.example.com'];
 
 `/acme%20west` now names the tenant `acme west`, not `acme%20west`. If you stored the encoded form
 as the tenant id, store the decoded one.
+
+### Correct `tenants` ids and header names that cannot work
+
+**Who:** applications with one schema per tenant and a fixed `tenants` list, or with their own
+`header.name` or `jwt.headerName`.
+
+- With one schema per tenant, use ids that can name a schema: `big_corp`, not `big-corp`.
+- Use header names without spaces or `:`.
+
+### Send `Origin` with cross-site requests that `csrf` checks
+
+**Who:** applications called by a client that sends `Sec-Fetch-Site: cross-site` itself.
+
+Browsers send `Origin` here and need no change. Another client must send an `Origin` listed in
+`csrf.trustedOrigins`, or leave `Sec-Fetch-Site` out.
+
+### Choose `onUnknownOutcome` for `idempotent()` routes
+
+**Who:** applications whose `idempotent()` routes call a database, a broker, a mail server or
+another service.
+
+When the handler throws an error that is answered with `504`, such as a call that timed out, a
+repeat of the key now gets the same `504` and the handler does not run again. A read that timed out
+counts too.
+
+- In the client, check whether the work was saved. If not, send the request with a new key.
+- For a handler that only reads or is safe to run twice, keep the former behaviour:
+
+```typescript
+idempotent({ onUnknownOutcome: 'release' });
+```
+
+### Pass `idempotent()` a `redaction` policy with `fields`
+
+**Who:** applications that pass `redaction` to `idempotent()`.
+
+Pass a policy with `fields`, or a redaction service. `{}` and `[]` now throw when `idempotent()` is
+called.
+
+### Correct `SessionPlugin` cookie settings that cannot work
+
+**Who:** applications that set `cookie`, `maxAge` or `csrf.headerName` on `SessionPlugin`.
+
+- Use a cookie name without spaces, `;`, `=` or accents, and a plain domain and path.
+- Give a `__Host-` name `secure`, the path `/` and no domain. Give a `__Secure-` name `secure`.
+- Use a header name without spaces or `:` for `csrf.headerName`.
 
 ### Keep `keySet.minRefreshIntervalMs` within `maxStaleMs`
 

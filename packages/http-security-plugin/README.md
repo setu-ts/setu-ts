@@ -197,10 +197,12 @@ resolution, cookies or public URLs.
 before 0.11.0 every such form answered 403 unless `referrerPolicy` was changed. The browser also
 sends `Sec-Fetch-Site: same-origin`, which page script cannot set, so that pair is accepted — the
 Fetch Metadata rule Go's `CrossOriginProtection` and Hono's `secFetchSite` use. A `null` origin with
-any other `Sec-Fetch-Site` value, or without the header (older browsers), is still refused: a
-sandboxed frame, a `data:` or `file:` page and a cross-site redirect all report `cross-site`.
-`trustedOrigins: ['null']` is never implied. To refuse every `null` origin as before 0.11.0, set
-`csrf: { acceptNullOriginSameOrigin: false }` (and send a real origin with
+any other `Sec-Fetch-Site` value, or without the header, is still refused: a sandboxed frame, a
+`data:` or `file:` page and a cross-site redirect all report `cross-site`. The header is missing in
+older browsers, and in every browser on a plain-HTTP address other than `localhost`, such as
+`http://192.168.1.20:3000`. To test on such an address, use HTTPS, or send a real origin with the
+`referrerPolicy` below. `trustedOrigins: ['null']` is never implied. To refuse every `null` origin
+as before 0.11.0, set `csrf: { acceptNullOriginSameOrigin: false }` (and send a real origin with
 `headers: { referrerPolicy: 'same-origin' }`).
 
 <!-- version:history -->

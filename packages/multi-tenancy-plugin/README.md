@@ -146,9 +146,11 @@ Bind each credential to it:
 supports conditional writes (the shipped memory store and `createDatabaseTenantDataStore()` both do,
 since 0.12.0). Those combine your `where` with the tenant into one precondition, so
 `updateVersioned(tenantRepository, id, version, data)` from `@setu-ts/database-plugin` gives
-optimistic locking on the tenant path; a `where` naming the tenant column is refused. It has no
-paging, ordering or expression-filter options. For those, use `IDatabaseService` repositories and
-scope every operation to the verified tenant yourself:
+optimistic locking on the tenant path; a `where` naming the tenant column is refused. `find` on a
+`createDatabaseTenantDataStore()` store takes field names and plain values to compare; an operator
+or an object answers `400`, as on a plain repository. It has no paging, ordering or
+expression-filter options. For those, use `IDatabaseService` repositories and scope every operation
+to the verified tenant yourself:
 
 - **Reads:** filter on the tenant column (`findOne({ where: { id, tenantId } })`), never
   `findById(id)` with a client-supplied id.
@@ -627,6 +629,13 @@ is non-empty and does not start with a digit.
 
 The middleware publishes the active prefix under `TENANT_CACHE_PREFIX_STATE_KEY`, readable with
 `getTenantCachePrefix(ctx)`.
+
+The response cache adds the tenant itself. Two things are left to your code:
+
+- **Your own cache keys.** Build every key you pass to the cache service with `prefixCacheKey` or
+  `getTenantCachePrefix(ctx)`.
+- **Stored files.** `storage-plugin` knows no tenants. Put the tenant's id in every object key, and
+  check it before you serve or sign one.
 
 ## Exports
 

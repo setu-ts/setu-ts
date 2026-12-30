@@ -61,6 +61,7 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 - `regenerate` rotates id, keeps data and clears CSRF; refetch after sign-in/MFA; `destroy` logs
   out.
 - Remember-me: `rememberMaxAge` and `setPersistence`.
-- `rolling` renews expiry; `tenantBinding` defaults true; mismatch refuses (403).
+- `rolling` renews expiry; `tenantBinding` defaults true: a session with application data is tied to
+  its tenant; mismatch refuses (403).
 - Per-visitor responses get private, no-store and Vary: Cookie.
 - `public`-cached pages' forms fail CSRF.

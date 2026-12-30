@@ -324,9 +324,12 @@ can run — a bare `POST /login` is refused `403` before it can mint a session. 
 When the application is multi-tenant, a session should stay bound to the tenant it was minted under.
 `tenantBinding` (default `true`) does that:
 
-- **Seal.** When a tenant is resolved for the request and the session carries no binding yet, the
-  tenant id is written into the session on commit. A session is sealed exactly once — a session
-  already bound to a tenant is never re-bound, even if a later request resolves a different one.
+- **Seal.** When a tenant is resolved for the request, the session holds application data and it
+  carries no binding yet, the tenant id is written into the session on commit. A sign-in and any
+  value you or a plugin store count as application data. An empty session, or one holding only the
+  form-CSRF token, is not tied to a tenant, so a visitor can open several tenants' public pages. A
+  session is sealed exactly once: a bound session is never re-bound, even if a later request
+  resolves a different tenant or its last value is deleted.
 - **Compare.** On a later request, the session's tenant is compared with the tenant resolved for
   that request. A mismatch is refused with `403` (`Tenant Mismatch`) before the handler runs.
 
@@ -441,13 +444,14 @@ export const sessions = SessionPlugin({ secret, csrf: { signInPage: '/login' } }
 ```
 
 It applies when a browser sent the form, with or without React Router's client, and its session
-expired or was ended, for example by a password reset. What the visitor typed is lost. A wrong token
-in a live session, a `fetch` call and an API client's JSON request keep the `403`. If the sign-in
-page only reloads when you submit it, the browser keeps no session cookie: it blocks cookies, or the
-site is on plain HTTP while `cookie.secure` is `true`. When the form posts to the sign-in page's own
-address, the plugin logs one `warn` that says so. The value is a same-origin absolute path of at
-most 256 characters; anything else is refused when the plugin is built. The redirect shows that the
-session was missing, which the `403` hides.
+expired or was ended, for example by a password reset. A visitor who has opened another page since,
+and so has a new anonymous session, is sent there too. What the visitor typed is lost. A wrong token
+in a session that holds application data, a `fetch` call and an API client's JSON request keep the
+`403`. If the sign-in page only reloads when you submit it, the browser keeps no session cookie: it
+blocks cookies, or the site is on plain HTTP while `cookie.secure` is `true`. When the form posts to
+the sign-in page's own address, the plugin logs one `warn` that says so. The value is a same-origin
+absolute path of at most 256 characters; anything else is refused when the plugin is built. The
+redirect shows that the session was missing, which the `403` hides.
 
 <!-- version:history -->
 
@@ -605,8 +609,8 @@ directive can make a session cookie safe to share:
 - a commit that writes application data, regenerates or destroys turns a shared-cacheable directive
   into `private, no-store`;
 - on a shared-cacheable response, a commit that would only refresh the expiry (`rolling`,
-  `idleTimeoutMs`) or store a new session's reserved keys (a CSRF mint, a tenant binding) is
-  skipped, so a public asset stays public;
+  `idleTimeoutMs`) or store a new session's reserved keys (a CSRF mint) is skipped, so a public
+  asset stays public;
 - a public asset fetched by a signed-in visitor keeps the directive its handler sets and gets no
   `Vary: Cookie`. A directive set by an outer middleware (below priority 260) before `next()` is a
   default for every visitor and is replaced by `private, no-store` for a signed-in one before the
@@ -680,6 +684,11 @@ must run at a priority **above** 260, or `getSession` throws `SessionMiddlewareM
 | `storeCommit`            | `'changes'`      | Store strategy only: `'changes'` writes this request's changes onto the current row; `'snapshot'` writes its whole payload. A `TypeError` without `store`                                                                                                                                  |
 | `restoreRevocationCheck` | `false`          | Store strategy only: read the revocation markers on every store-held restore, closing the one-round-trip window. A `TypeError` without `store`                                                                                                                                             |
 
+Cookie settings that cannot work are refused at start: a name, domain or path a cookie cannot carry,
+a `__Host-` name without `Secure`, with a domain or with a path other than `/`, and a `__Secure-`
+name without `Secure`. So are a `csrf.headerName` that is not an HTTP header name and a `maxAge` too
+large to count in milliseconds.
+
 ## Health
 
 The `session` indicator reports `{ strategy, mode, keys, store }` and goes `down` when a configured
@@ -741,3 +750,22 @@ A cache-backed session inherits `CacheStoreUnavailableError` from Redis cache op
 `errorHandler`, an outage answers 503 with value-free cache detail; the original driver failure
 stays in `cause`. A connection failure in your own `ISessionStore` answers `503` when it was refused
 and `504` when the call may have been applied. Cookie-only sessions are unchanged.
+
+A Redis that stops answering holds every request with a session cookie, public pages included, until
+the cache's `commandTimeoutMs` ends the call: 15 seconds by default. Lower it on the `CachePlugin`
+that holds the sessions, for example to 2 seconds:
+
+```typescript
+CachePlugin({ store: 'redis', options: { url: redisUrl, commandTimeoutMs: 2_000 } });
+```
+
+The `503` has no `Retry-After` of its own. To send one, set it in the error handler:
+
+```typescript
+errorHandler({
+  respond(error, ctx) {
+    if (error.statusCode === 503) ctx.response.header('Retry-After', '5');
+    return undefined; // the configured format writes the body
+  },
+});
+```

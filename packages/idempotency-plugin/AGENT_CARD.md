@@ -26,7 +26,10 @@ export function registerPaymentRoutes(router: IRouterApi): void {
 - The default key comes from the Idempotency-Key header. Missing required keys answer 400 after the
   principal check; missing principals answer 401 by default, or 503/500 when authentication itself
   failed.
-- A key with a different fingerprint answers 422; an active claim answers 409.
+- A key with a different fingerprint answers 422; an active claim answers 409 with `Retry-After: 1`.
+- A thrown error answered with 504 is recorded: a repeat gets the same 504 and the handler does not
+  run. `onUnknownOutcome: 'release'` frees the key instead.
+- A repeat whose body was not stored carries `Idempotent-Body-Omitted: true`.
 - `leaseMs` and `ttlMs` are milliseconds, defaulting to 60000 and 86400000 for HTTP.
 - The default memory store is process-local; it cannot coordinate replicas. A completed record
   suppresses repeat processing only within the store's retention and claim limits.
