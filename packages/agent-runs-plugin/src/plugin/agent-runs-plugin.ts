@@ -79,14 +79,21 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
     name: 'agent-runs-plugin',
     version: VERSION,
     provides: [CAPABILITIES.AGENT_RUNS],
-    dependencies: [CAPABILITIES.RUNTIME, CAPABILITIES.IDEMPOTENCY],
-    optionalDependencies: [CAPABILITIES.LOGGER],
+    dependencies: [CAPABILITIES.RUNTIME],
+    optionalDependencies: [CAPABILITIES.LOGGER, CAPABILITIES.IDEMPOTENCY],
     async register(ctx: IPluginContext): Promise<void> {
-      const idempotency = ctx.services.get<IIdempotencyService>(CAPABILITIES.IDEMPOTENCY);
-      if (idempotency.transactional !== true)
-        throw new TypeError(
-          'Agent runs: register IdempotencyPlugin with a transactional store (transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }, or register a scheduler) before this plugin.',
-        );
+      const named = [...definitions.values()].find(
+        (definition) => (definition.transactionalTools?.length ?? 0) > 0,
+      );
+      let idempotency: IIdempotencyService | undefined;
+      if (named !== undefined) {
+        // `find` only matches a definition with at least one named tool.
+        const tool = named.transactionalTools![0]!;
+        const refusal = `Agent runs: definition '${named.name}' names '${tool}' in 'transactionalTools'. Register IdempotencyPlugin with a transactional store (transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }, or register a scheduler) before this plugin.`;
+        if (!ctx.services.has(CAPABILITIES.IDEMPOTENCY)) throw new TypeError(refusal);
+        idempotency = ctx.services.get<IIdempotencyService>(CAPABILITIES.IDEMPOTENCY);
+        if (idempotency.transactional !== true) throw new TypeError(refusal);
+      }
       let timer: TimerHandle | undefined;
       // eslint-disable-next-line prefer-const -- Failed startup closes before service construction.
       let service: AgentRunService | undefined;
@@ -118,7 +125,7 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
         store: resolvedStore,
         runtime: ctx.runtime,
         services: ctx.services,
-        idempotency,
+        ...(idempotency === undefined ? {} : { idempotency }),
         ai,
         definitions,
         options: bounds,

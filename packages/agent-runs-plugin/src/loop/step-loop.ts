@@ -34,7 +34,7 @@ export async function stepLoop(
   definition: AgentRunDefinition | undefined,
   deps: {
     ai: AiRuntime;
-    idempotency: IIdempotencyService;
+    idempotency?: IIdempotencyService;
     services: IServiceRegistry;
     logger?: ILogger;
     hooks?: LoopHooks;
@@ -132,7 +132,9 @@ export async function stepLoop(
               activeToolName = call.toolName;
               const result = await timed(lease, definition.timeouts?.toolMs, (signal) =>
                 runTool(
-                  { idempotency: deps.idempotency },
+                  {
+                    ...(deps.idempotency === undefined ? {} : { idempotency: deps.idempotency }),
+                  },
                   definition,
                   { ...context, signal },
                   key,

@@ -7,6 +7,7 @@ import type {
   AgentRunToolCall,
 } from '../definitions/define-agent-run.ts';
 import { json } from './messages.ts';
+import { UnitOfWorkUnavailableError } from './unit-of-work-unavailable.ts';
 
 /** Private marker preserves rollback and distinguishes application failures. @internal */
 class ToolFailure extends Error {
@@ -79,17 +80,91 @@ export async function buildToolContext(
   const built = definition.toolsContext ? await definition.toolsContext(run, call) : undefined;
   return contextFor(tool.contextSchema, built?.[call.toolName]);
 }
-/** Execute inside within; only tool exceptions become model-visible error results. @internal */
+/**
+ * The `call` handed to `toolsContext` for a tool without a transaction:
+ * every member reads normally, but `unitOfWork` throws.
+ */
+function directCall(
+  definition: AgentRunDefinition,
+  key: string,
+  call: { toolCallId: string; toolName: string },
+): AgentRunToolCall {
+  return {
+    toolCallId: call.toolCallId,
+    toolName: call.toolName,
+    idempotencyKey: key,
+    get unitOfWork(): unknown {
+      throw new UnitOfWorkUnavailableError(call.toolName, definition.name);
+    },
+  };
+}
+
+/** Execute one tool once; the caller decides whether a transaction wraps it. */
+async function executeTool(
+  definition: AgentRunDefinition,
+  run: AgentRunContext,
+  call: { toolCallId: string; toolName: string; input: AgentRunJson },
+  history: ModelMessage[],
+  toolCall: AgentRunToolCall,
+): Promise<unknown> {
+  const tools = definition.tools;
+  const tool: ToolSet[string] | undefined =
+    tools && Object.hasOwn(tools, call.toolName) ? tools[call.toolName] : undefined;
+  if (!tool?.execute) throw new Error('Tool unavailable.');
+  const context = await buildToolContext(definition, tool, run, toolCall);
+  const options: ToolExecutionOptions<unknown> = {
+    toolCallId: call.toolCallId,
+    messages: history,
+    abortSignal: run.signal,
+    context,
+  };
+  // The deadline may have passed while the context was being built.
+  run.signal.throwIfAborted();
+  const produced: unknown = await tool.execute(call.input, options);
+  let output: unknown = produced;
+  if (produced !== null && typeof produced === 'object' && Symbol.asyncIterator in produced) {
+    output = null;
+    for await (const value of produced as AsyncIterable<unknown>) output = value;
+  }
+  run.signal.throwIfAborted();
+  return output;
+}
+
+/**
+ * Run a tool: named tools inside `within`, all others directly. Only tool
+ * exceptions become model-visible error results. @internal
+ */
 export async function runTool(
-  deps: { idempotency: IIdempotencyService },
+  deps: { readonly idempotency?: IIdempotencyService },
   definition: AgentRunDefinition,
   run: AgentRunContext,
   key: string,
   call: { toolCallId: string; toolName: string; input: AgentRunJson },
   history: ModelMessage[],
 ): Promise<{ output: AgentRunJson; error: boolean; cause?: unknown }> {
+  const transactional = definition.transactionalTools?.includes(call.toolName) ?? false;
   try {
-    const result = await deps.idempotency.within(
+    if (!transactional) {
+      let output: unknown;
+      try {
+        output = await executeTool(
+          definition,
+          run,
+          call,
+          history,
+          directCall(definition, key, call),
+        );
+      } catch (cause) {
+        throw new ToolFailure(cause);
+      }
+      return { output: json(output), error: false };
+    }
+    const idempotency = deps.idempotency;
+    if (idempotency === undefined)
+      throw new Error(
+        `agent-runs-plugin: definition '${definition.name}' names '${call.toolName}' in 'transactionalTools' but no idempotency service is available.`,
+      );
+    const result = await idempotency.within(
       {
         namespace: 'setu.agent-runs.tool',
         scope: JSON.stringify([run.tenantId, run.principalId ?? '']),
@@ -98,36 +173,12 @@ export async function runTool(
       },
       async (unitOfWork: unknown) => {
         try {
-          const tools = definition.tools;
-          const tool: ToolSet[string] | undefined =
-            tools && Object.hasOwn(tools, call.toolName) ? tools[call.toolName] : undefined;
-          if (!tool?.execute) throw new Error('Tool unavailable.');
-          const context = await buildToolContext(definition, tool, run, {
+          return await executeTool(definition, run, call, history, {
             toolCallId: call.toolCallId,
             toolName: call.toolName,
             idempotencyKey: key,
             unitOfWork,
           });
-          const options: ToolExecutionOptions<unknown> = {
-            toolCallId: call.toolCallId,
-            messages: history,
-            abortSignal: run.signal,
-            context,
-          };
-          // The deadline may have passed while the context was being built.
-          run.signal.throwIfAborted();
-          const produced: unknown = await tool.execute(call.input, options);
-          let output: unknown = produced;
-          if (
-            produced !== null &&
-            typeof produced === 'object' &&
-            Symbol.asyncIterator in produced
-          ) {
-            output = null;
-            for await (const value of produced as AsyncIterable<unknown>) output = value;
-          }
-          run.signal.throwIfAborted();
-          return output;
         } catch (cause) {
           throw new ToolFailure(cause);
         }

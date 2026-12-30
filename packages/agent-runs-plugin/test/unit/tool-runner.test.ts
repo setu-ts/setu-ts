@@ -83,6 +83,7 @@ describe('transactional tool runner', () => {
             execute,
           },
         },
+        transactionalTools: ['act'],
         toolsContext: (run, info) => {
           expect(run.tenantId).toBe('tenant');
           expect(run.principalId).toBe('user');
@@ -163,6 +164,7 @@ describe('transactional tool runner', () => {
             },
           },
         },
+        transactionalTools: ['act'],
         toolsContext: (_run, call) => ({ act: call.unitOfWork }),
       });
       const failed = await runTool(
@@ -213,7 +215,10 @@ describe('transactional tool runner', () => {
       await expect(
         runTool(
           h.deps,
-          definition(),
+          definition({
+            tools: { act: { inputSchema: jsonSchema({}), execute: () => 'ok' } },
+            transactionalTools: ['act'],
+          }),
           context,
           await toolKey(h.runtime, context.runId, 0, call.toolCallId),
           call,
@@ -223,7 +228,10 @@ describe('transactional tool runner', () => {
       await expect(
         runTool(
           h.deps,
-          definition(),
+          definition({
+            tools: { act: { inputSchema: jsonSchema({}), execute: () => 'ok' } },
+            transactionalTools: ['act'],
+          }),
           context,
           await toolKey(h.runtime, context.runId, 0, call.toolCallId),
           call,
@@ -233,7 +241,10 @@ describe('transactional tool runner', () => {
       await expect(
         runTool(
           h.deps,
-          definition(),
+          definition({
+            tools: { act: { inputSchema: jsonSchema({}), execute: () => 'ok' } },
+            transactionalTools: ['act'],
+          }),
           context,
           await toolKey(h.runtime, context.runId, 0, call.toolCallId),
           call,
@@ -261,6 +272,7 @@ describe('transactional tool runner', () => {
               execute: (_input, options) => options.context ?? null,
             },
           },
+          transactionalTools: ['act'],
         });
         const result = await runTool(
           h.deps,
@@ -325,6 +337,132 @@ describe('transactional tool runner', () => {
         error: true,
         cause: timedOut,
       });
+    } finally {
+      await h.close();
+    }
+  });
+  it('gives both paths the same JSON value for a Date, an undefined property and undefined', async () => {
+    const h = await harness();
+    try {
+      const context = {
+        runId: 'run',
+        tenantId: '',
+        principalId: null,
+        services: h.deps.services,
+        signal: new AbortController().signal,
+      };
+      const values: unknown[] = [
+        new Date('2026-01-02T03:04:05.000Z'),
+        { kept: 1, dropped: undefined },
+        undefined,
+      ];
+      for (const [index, value] of values.entries()) {
+        const plain = definition({
+          tools: { act: { inputSchema: jsonSchema({}), execute: () => value } },
+        });
+        const named = definition({
+          tools: { act: { inputSchema: jsonSchema({}), execute: () => value } },
+          transactionalTools: ['act'],
+        });
+        const direct = await runTool(
+          h.deps,
+          plain,
+          context,
+          await toolKey(h.runtime, 'run', index, 'plain'),
+          { toolCallId: 'plain', toolName: 'act', input: {} },
+          [],
+        );
+        const transactional = await runTool(
+          h.deps,
+          named,
+          context,
+          await toolKey(h.runtime, 'run', index, 'named'),
+          { toolCallId: 'named', toolName: 'act', input: {} },
+          [],
+        );
+        expect(direct).toEqual(transactional);
+        expect(direct.error).toBe(false);
+      }
+    } finally {
+      await h.close();
+    }
+  });
+  it('throws on call.unitOfWork for a plain tool, and only there', async () => {
+    const h = await harness();
+    try {
+      let captured:
+        import('../../src/definitions/define-agent-run.ts').AgentRunToolCall | undefined;
+      const d = definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute: () => 'ok' } },
+        toolsContext: (_run, call) => {
+          captured = call;
+          return {};
+        },
+      });
+      const result = await runTool(
+        h.deps,
+        d,
+        {
+          runId: 'run',
+          tenantId: '',
+          principalId: null,
+          services: h.deps.services,
+          signal: new AbortController().signal,
+        },
+        await toolKey(h.runtime, 'run', 0, 'c'),
+        { toolCallId: 'c', toolName: 'act', input: {} },
+        [],
+      );
+      expect(result).toEqual({ output: 'ok', error: false });
+      expect(captured?.toolCallId).toBe('c');
+      expect(captured?.toolName).toBe('act');
+      expect(captured?.idempotencyKey).toBe(await toolKey(h.runtime, 'run', 0, 'c'));
+      expect(Object.keys(captured ?? {}).sort()).toContain('unitOfWork');
+      expect(() => captured?.unitOfWork).toThrowError(
+        `agent-runs-plugin: tool 'act' has no transaction. Add 'act' to 'transactionalTools' of definition 'demo' to use 'call.unitOfWork'.`,
+      );
+      expect(() => captured?.unitOfWork).toThrowError(
+        expect.objectContaining({ name: 'UnitOfWorkUnavailableError' }),
+      );
+    } finally {
+      await h.close();
+    }
+  });
+  it('takes the direct path for an unknown tool and throws for a named tool without an idempotency service', async () => {
+    const h = await harness();
+    try {
+      const context = {
+        runId: 'run',
+        tenantId: '',
+        principalId: null,
+        services: h.deps.services,
+        signal: new AbortController().signal,
+      };
+      const unknown = await runTool(
+        {},
+        definition(),
+        context,
+        await toolKey(h.runtime, 'run', 0, 'ghost'),
+        { toolCallId: 'ghost', toolName: 'ghost', input: {} },
+        [],
+      );
+      expect(unknown.error).toBe(true);
+      expect(unknown.cause).toBeInstanceOf(Error);
+      await expect(
+        runTool(
+          {},
+          definition({
+            tools: { act: { inputSchema: jsonSchema({}), execute: () => 'ok' } },
+            transactionalTools: ['act'],
+          }),
+          context,
+          await toolKey(h.runtime, 'run', 0, 'c'),
+          { toolCallId: 'c', toolName: 'act', input: {} },
+          [],
+        ),
+      ).rejects.toThrow(
+        `agent-runs-plugin: definition 'demo' names 'act' in 'transactionalTools' but no idempotency service is available.`,
+      );
     } finally {
       await h.close();
     }

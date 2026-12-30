@@ -51,6 +51,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         toolsContext: (_run, call) => ({ act: call.unitOfWork }),
         timeouts: { toolMs: 10 },
         maxSteps: 1,
@@ -131,6 +132,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         toolsContext: (_run, call) => ({ act: call.unitOfWork }),
         timeouts: { toolMs: 10 },
         maxSteps: 1,
@@ -179,6 +181,7 @@ describe('tool timeout sweep recovery', () => {
       const h = await harness(
         definition({
           tools: { act: { inputSchema: jsonSchema({}), execute } },
+          transactionalTools: ['act'],
           timeouts: { toolMs: 10, ...(limit === undefined ? {} : { toolAttempts: limit }) },
           maxSteps: 1,
         }),
@@ -239,6 +242,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 10, toolAttempts: 2 },
         maxSteps: 1,
       }),
@@ -281,6 +285,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 10, toolAttempts: 2 },
         maxSteps: 1,
       }),
@@ -327,6 +332,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 10, toolAttempts: 2 },
         maxSteps: 1,
       }),
@@ -388,6 +394,7 @@ describe('tool timeout sweep recovery', () => {
     const h = await harness(
       definition({
         tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 10 },
         maxSteps: 1,
       }),

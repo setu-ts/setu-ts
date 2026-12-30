@@ -128,6 +128,12 @@ cases<AgentRunDefinition>(
       ],
     },
     toolsContext: { kind: 'func', accept: ['undefined'], control: () => ({}) },
+    transactionalTools: {
+      kind: 'textList',
+      accept: ['undefined'],
+      control: [],
+      extraRefused: [['act'], ['act', 'act'], [42], ['']],
+    },
     maxSteps: { kind: 'number', accept: ['undefined', 'one'], control: 20, above: 1001 },
     maxOutputTokens: { kind: 'number', accept: [], control: 100 },
     approval: {

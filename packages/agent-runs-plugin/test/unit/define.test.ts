@@ -79,6 +79,32 @@ describe('defineAgentRun', () => {
         true,
       );
   });
+  it('keeps a frozen copy of transactionalTools and treats an empty list as none', () => {
+    const tools = { act: { inputSchema: jsonSchema({}), execute: () => null } };
+    const d = definition({ tools, transactionalTools: ['act'] });
+    expect(d.transactionalTools).toEqual(['act']);
+    expect(Object.isFrozen(d.transactionalTools)).toBe(true);
+    expect(definition({ tools, transactionalTools: [] }).transactionalTools).toBeUndefined();
+  });
+  it('refuses transactionalTools that are not own, unique tool names', () => {
+    const tools = { act: { inputSchema: jsonSchema({}), execute: () => null } };
+    expect(() => definition({ tools, transactionalTools: ['missing'] })).toThrow(
+      `agent-runs-plugin: 'transactionalTools' names tool 'missing' that 'tools' does not define.`,
+    );
+    expect(() => definition({ transactionalTools: ['act'] })).toThrow("'transactionalTools'");
+    expect(() => definition({ tools, transactionalTools: ['act', 'act'] })).toThrow(
+      `agent-runs-plugin: 'transactionalTools' lists 'act' more than once.`,
+    );
+    expect(() => definition({ tools, transactionalTools: [42] as never })).toThrow(
+      "'transactionalTools[0]' must be a non-empty string",
+    );
+    expect(() => definition({ tools, transactionalTools: [''] })).toThrow(
+      "'transactionalTools[0]' must be a non-empty string",
+    );
+    expect(() => definition({ tools, transactionalTools: 'act' as never })).toThrow(
+      "'transactionalTools'",
+    );
+  });
   it('omits an undefined needsApproval from the frozen copy', () => {
     const d = definition({
       tools: { act: { inputSchema: jsonSchema({}), execute: () => null } },

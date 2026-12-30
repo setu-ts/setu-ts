@@ -47,7 +47,8 @@ export interface ServiceDeps {
   readonly store: IAgentRunStore;
   readonly runtime: IRuntimeServices;
   readonly services: IServiceRegistry;
-  readonly idempotency: IIdempotencyService;
+  /** Present only when a definition names a tool in `transactionalTools`. */
+  readonly idempotency?: IIdempotencyService;
   readonly ai: AiRuntime;
   readonly definitions: ReadonlyMap<string, AgentRunDefinition>;
   readonly options: ResolvedOptions;

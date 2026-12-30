@@ -119,6 +119,7 @@ describe('step loop', () => {
             },
           },
         },
+        transactionalTools: ['act'],
         timeouts: { toolMs: 50 },
       });
       const h = await harness(d, ai);
@@ -700,7 +701,10 @@ describe('step loop: failed tool log lines', () => {
     );
     const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
     const h = await harness(
-      definition({ tools: { act: { inputSchema: jsonSchema({}), execute } } }),
+      definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
+      }),
       ai,
     );
     try {
@@ -719,7 +723,10 @@ describe('step loop: failed tool log lines', () => {
     const execute = vi.fn(() => 'effect');
     const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
     const h = await harness(
-      definition({ tools: { act: { inputSchema: jsonSchema({}), execute } } }),
+      definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
+      }),
       ai,
     );
     try {
@@ -741,7 +748,10 @@ describe('step loop: failed tool log lines', () => {
     const execute = vi.fn(() => 'effect');
     const ai = fakeAi([toolReply([{ toolCallId: 'c', toolName: 'act' }]), done]);
     const h = await harness(
-      definition({ tools: { act: { inputSchema: jsonSchema({}), execute } } }),
+      definition({
+        tools: { act: { inputSchema: jsonSchema({}), execute } },
+        transactionalTools: ['act'],
+      }),
       ai,
     );
     try {
@@ -756,6 +766,88 @@ describe('step loop: failed tool log lines', () => {
       expect(JSON.stringify(ai.model.mock.calls[1]?.[0].messages)).toContain('replayed');
       expect(failed(warn)).toEqual([]);
       within.mockRestore();
+    } finally {
+      await h.close();
+    }
+  });
+  it('calls within once for a named tool and not at all for a plain tool in one run', async () => {
+    const plain = vi.fn(() => 'plain-result');
+    const named = vi.fn(() => 'named-result');
+    const ai = fakeAi([
+      toolReply([
+        { toolCallId: 'p', toolName: 'plain' },
+        { toolCallId: 'n', toolName: 'named' },
+      ]),
+      done,
+    ]);
+    const h = await harness(
+      definition({
+        tools: {
+          plain: { inputSchema: jsonSchema({}), execute: plain },
+          named: { inputSchema: jsonSchema({}), execute: named },
+        },
+        transactionalTools: ['named'],
+      }),
+      ai,
+    );
+    try {
+      const within = vi.spyOn(h.deps.idempotency, 'within');
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(plain).toHaveBeenCalledTimes(1);
+      expect(named).toHaveBeenCalledTimes(1);
+      expect(within).toHaveBeenCalledTimes(1);
+      expect(within.mock.calls[0]?.[0]).toMatchObject({ key: expect.any(String) });
+      within.mockRestore();
+    } finally {
+      await h.close();
+    }
+  });
+  it('logs the transactionalTools reason for a plain tool reading unitOfWork, and no reason otherwise', async () => {
+    const ai = fakeAi([
+      toolReply([
+        { toolCallId: 'c1', toolName: 'plain' },
+        { toolCallId: 'c2', toolName: 'boom' },
+      ]),
+      done,
+    ]);
+    const h = await harness(
+      definition({
+        tools: {
+          plain: { inputSchema: jsonSchema({}), execute: () => 'unreached' },
+          boom: {
+            inputSchema: jsonSchema({}),
+            execute: () => {
+              throw new Error('MARKER-BOOM');
+            },
+          },
+        },
+        toolsContext: (_run, call) => {
+          if (call.toolName === 'plain') void call.unitOfWork;
+          return {};
+        },
+      }),
+      ai,
+    );
+    try {
+      const warn = logged(h);
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      await h.settle();
+      expect((await h.store.get(runId))?.status).toBe('completed');
+      expect(failed(warn)).toEqual([
+        [
+          'Agent tool failed.',
+          {
+            definition: 'demo',
+            tool: 'plain',
+            error: 'UnitOfWorkUnavailableError',
+            reason: `agent-runs-plugin: tool 'plain' has no transaction. Add 'plain' to 'transactionalTools' of definition 'demo' to use 'call.unitOfWork'.`,
+          },
+        ],
+        ['Agent tool failed.', { definition: 'demo', tool: 'boom', error: 'Error' }],
+      ]);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('MARKER');
     } finally {
       await h.close();
     }

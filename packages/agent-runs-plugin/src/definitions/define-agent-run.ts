@@ -24,7 +24,11 @@ export interface AgentRunToolCall {
   readonly toolName: string;
   /** Stable SHA-256 key for this run, model entry and tool call. */
   readonly idempotencyKey: string;
-  /** Transaction scope supplied by the idempotency service. */
+  /**
+   * Transaction scope supplied by the idempotency service, for a tool named
+   * in the definition's `transactionalTools`. Reading it for any other tool
+   * throws, because that tool runs without a transaction.
+   */
   readonly unitOfWork: unknown;
 }
 /** Durable server-side approval policy. @since 0.12.0 */
@@ -62,6 +66,19 @@ export interface AgentRunDefinition {
    * makes the call wait, unless an entry in `approval.tools` decides instead.
    */
   readonly tools?: ToolSet;
+  /**
+   * Tools that run in a database transaction. Such a tool gets
+   * `call.unitOfWork`, and its writes commit together with its result, so a
+   * resumed run never repeats it. The transaction holds a database connection
+   * for as long as the tool runs, and needs IdempotencyPlugin with a
+   * transactional store.
+   *
+   * Any other tool runs without a transaction and can run again, with the same
+   * `call.idempotencyKey`, when the process stops before its result is stored.
+   * An empty list is the same as none.
+   * @since 0.15.0
+   */
+  readonly transactionalTools?: readonly string[];
   /** Builds context keyed by tool name from server identity and transaction scope. */
   readonly toolsContext?: (
     run: AgentRunContext,
@@ -120,6 +137,7 @@ export function defineAgentRun(definition: AgentRunDefinition): AgentRunDefiniti
   const toolsContext = definitionChecks.func('toolsContext', input.toolsContext);
   const canAccess = definitionChecks.func('canAccess', input.canAccess);
   const tools = readTools(input.tools);
+  const transactionalTools = readTransactionalTools(input.transactionalTools, tools);
   const timeouts = readTimeouts(input.timeouts);
   const approval = readApproval(input.approval, tools);
 
@@ -140,6 +158,7 @@ export function defineAgentRun(definition: AgentRunDefinition): AgentRunDefiniti
     ...(toolsContext === undefined ? {} : { toolsContext: toolsContext.bind(input) }),
     ...(canAccess === undefined ? {} : { canAccess: canAccess.bind(input) }),
     ...(compatibleVersions === undefined ? {} : { compatibleVersions }),
+    ...(transactionalTools === undefined ? {} : { transactionalTools }),
     ...(tools === undefined ? {} : { tools }),
     ...(timeouts === undefined ? {} : { timeouts }),
     ...(approval === undefined ? {} : { approval }),
@@ -185,6 +204,27 @@ function readTools(value: ToolSet | undefined): ToolSet | undefined {
     ];
   });
   return Object.freeze(Object.fromEntries(copy)) as ToolSet;
+}
+
+function readTransactionalTools(
+  value: readonly string[] | undefined,
+  tools: ToolSet | undefined,
+): readonly string[] | undefined {
+  const names = definitionChecks.textList('transactionalTools', value);
+  if (names === undefined || names.length === 0) return undefined;
+  const seen = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name))
+      throw new AgentRunDefinitionError(
+        `agent-runs-plugin: 'transactionalTools' lists '${name}' more than once.`,
+      );
+    seen.add(name);
+    if (!tools || !Object.hasOwn(tools, name))
+      throw new AgentRunDefinitionError(
+        `agent-runs-plugin: 'transactionalTools' names tool '${name}' that 'tools' does not define.`,
+      );
+  }
+  return names;
 }
 
 function readTimeouts(value: AgentRunDefinition['timeouts']): AgentRunDefinition['timeouts'] {
