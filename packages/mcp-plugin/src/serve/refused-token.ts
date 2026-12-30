@@ -8,10 +8,17 @@
  *
  * @module
  */
-import type { IAuthService, IPrincipal, IRequest, IRequestContext } from '@setu-ts/common';
+import type {
+  IAuthService,
+  IPrincipal,
+  IRequest,
+  IRequestContext,
+  MiddlewareFunction,
+} from '@setu-ts/common';
 import {
   CAPABILITIES,
   authenticationFailureInit,
+  httpStatusHintOf,
   respondWithAuthorizationFailure,
   respondWithError,
 } from '@setu-ts/common';
@@ -34,6 +41,45 @@ type AuthServiceWithSource = IAuthService & {
   } | null>;
 };
 
+/** An `Authorization` header with a Bearer credential. */
+const BEARER = /^bearer /i;
+
+/** Asks the authentication service about the request's credentials. */
+async function acceptsToken(ctx: IRequestContext): Promise<boolean> {
+  const service = ctx.services.get(CAPABILITIES.AUTH);
+  try {
+    if (typeof (service as Partial<AuthServiceWithSource>).authenticateWithSource === 'function')
+      return (
+        (await (service as AuthServiceWithSource).authenticateWithSource(ctx.request, ctx)) !== null
+      );
+    return (await service.authenticate(ctx.request)) !== null;
+  } catch (error) {
+    // An own strategy may throw to refuse. An outage carries its own status.
+    if (httpStatusHintOf(error) !== undefined) throw error;
+    return false;
+  }
+}
+
+/**
+ * Adds the Bearer challenge to a `401` for a presented token when nothing else
+ * wrote one. The auth plugin writes it only when it knows a token issuer, and a
+ * client needs it to get a new token.
+ *
+ * @param path - The path of the MCP endpoint
+ * @returns The middleware
+ * @internal
+ */
+export function refusedTokenChallenge(path: string): MiddlewareFunction {
+  return async (ctx, next) => {
+    await next();
+    if (ctx.request.method !== 'POST' || ctx.request.path !== path) return;
+    const { status, headers } = ctx.response.snapshot();
+    if (status !== 401 || headers.has('www-authenticate')) return;
+    if (BEARER.test(ctx.request.headers.get('authorization') ?? ''))
+      ctx.response.header('WWW-Authenticate', 'Bearer error="invalid_token"');
+  };
+}
+
 /**
  * Refuses a request carrying a Bearer token that does not authenticate.
  *
@@ -42,35 +88,25 @@ type AuthServiceWithSource = IAuthService & {
  * authentication service accepts the token, returns `false` without setting
  * the principal. Otherwise writes the refusal and returns `true`: `401`
  * when the token is not accepted, or `503`/`500` when the token could not
- * be checked.
+ * be checked. A check that throws refuses the token, as it does for a guarded route.
  *
  * @param ctx - The request context
  * @returns Whether a refusal was written
- * @throws Whatever the authentication service throws, unchanged
+ * @throws An error of the authentication service that carries its own HTTP status
  * @internal
  * @since 0.15.0
  */
 export async function refusesToken(ctx: IRequestContext): Promise<boolean> {
   if (ctx.request.user !== undefined && ctx.request.user !== null) return false;
   const header = ctx.request.headers.get('authorization');
-  if (header === null || !header.toLowerCase().startsWith('bearer ')) return false;
+  if (header === null || !BEARER.test(header)) return false;
   if (!ctx.services.has(CAPABILITIES.AUTH)) return false;
   const failure = authenticationFailureInit(ctx);
   if (failure !== undefined) {
     respondWithError(ctx, failure);
     return true;
   }
-  const service = ctx.services.get(CAPABILITIES.AUTH);
-  const withSource =
-    typeof (service as { authenticateWithSource?: unknown }).authenticateWithSource === 'function';
-  if (withSource) {
-    if (
-      (await (service as AuthServiceWithSource).authenticateWithSource(ctx.request, ctx)) !== null
-    )
-      return false;
-  } else if ((await service.authenticate(ctx.request)) !== null) {
-    return false;
-  }
+  if (await acceptsToken(ctx)) return false;
   respondWithAuthorizationFailure(ctx, 'authentication-required');
   return true;
 }

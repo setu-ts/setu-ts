@@ -42,7 +42,9 @@ describe('result mapping table', () => {
       'image/png',
       'binary',
       false,
-      toolError('The tool returned a result type it cannot deliver.'),
+      toolError(
+        'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+      ),
     ],
     [
       'redirect',
@@ -108,7 +110,9 @@ describe('result mapping table', () => {
       'application/json',
       'invalid',
       false,
-      toolError('The tool failed.'),
+      toolError(
+        'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+      ),
     ],
     [
       'array output',
@@ -279,6 +283,50 @@ describe('result mapping table', () => {
     },
   );
 
+  it.each([
+    ['a refusal', 404, '{"title":"Not found"}', 'Not found'],
+    ['a refusal without a title', 404, '{}', 'The request was refused (404).'],
+    ['a refusal with broken JSON', 404, '{', 'The request was refused (404).'],
+    [
+      'a success whose result was not kept',
+      200,
+      '',
+      'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+    ],
+    [
+      'an undeliverable success',
+      200,
+      '{',
+      'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+    ],
+  ])('says that %s was replayed', async (_name, status, body, text) => {
+    const onOther = vi.fn();
+    const response = new Response(body, {
+      status,
+      headers: { 'content-type': 'application/json', 'Idempotent-Replayed': 'true' },
+    });
+    const result = await mapResult(response, output, 1024, new AbortController().signal, onOther);
+    expect(result).toEqual({
+      isError: true,
+      content: [
+        { type: 'text', text },
+        {
+          type: 'text',
+          text: 'This is the stored answer of an earlier identical call. Nothing ran this time.',
+        },
+      ],
+      _meta: { 'setu-ts.dev/replayed': true },
+    });
+    expect(onOther).not.toHaveBeenCalled();
+  });
+
+  it('says that a refusal over the byte bound is too large', async () => {
+    const refused = new Response('0123456789', { status: 400 });
+    expect(await mapResult(refused, tool(), 9, new AbortController().signal)).toEqual(
+      toolError('The tool result is too large.'),
+    );
+  });
+
   it('stops at the byte bound and cancels the stream', async () => {
     const cancel = vi.fn();
     const stream = new ReadableStream({
@@ -288,14 +336,20 @@ describe('result mapping table', () => {
       cancel,
     });
     expect(await mapResult(new Response(stream), tool(), 9, new AbortController().signal)).toEqual(
-      toolError('The tool result is too large.'),
+      toolError(
+        'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+      ),
     );
     expect(cancel).toHaveBeenCalledOnce();
   });
   it('accepts the exact bound and a body with no media type is undeliverable', async () => {
     expect(
       await mapResult(new Response(new Uint8Array([65])), tool(), 1, new AbortController().signal),
-    ).toEqual(toolError('The tool returned a result type it cannot deliver.'));
+    ).toEqual(
+      toolError(
+        'The call succeeded with status 200, but its result cannot be delivered. Do not repeat it.',
+      ),
+    );
   });
 });
 

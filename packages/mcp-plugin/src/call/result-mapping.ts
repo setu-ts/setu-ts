@@ -17,9 +17,9 @@ const REPLAYED_TEXT =
 const REPLAYED_META_KEY = 'setu-ts.dev/replayed';
 
 /**
- * Marks a successful result as a replay of a stored answer.
+ * Marks a result as a replay of a stored answer.
  *
- * @param result - The successful result to mark
+ * @param result - The result to mark
  * @param replayed - Whether the inner response carried the replay header
  * @returns The result with a replay note and `_meta`, or the result unchanged
  */
@@ -30,6 +30,16 @@ function markReplayed(result: CallToolResult, replayed: boolean): CallToolResult
     content: [...result.content, { type: 'text', text: REPLAYED_TEXT }],
     _meta: { [REPLAYED_META_KEY]: true },
   };
+}
+
+/** The answer for a call that succeeded with a result this plugin cannot pass on. */
+function undeliverable(status: number, replayed: boolean): CallToolResult {
+  return markReplayed(
+    toolError(
+      `The call succeeded with status ${status}, but its result cannot be delivered. Do not repeat it.`,
+    ),
+    replayed,
+  );
 }
 
 /**
@@ -68,7 +78,9 @@ export async function mapResult(
         size += chunk.value.byteLength;
         if (size > maxResultBytes) {
           await reader.cancel();
-          return toolError('The tool result is too large.');
+          return response.ok
+            ? undeliverable(response.status, replayed)
+            : toolError('The tool result is too large.');
         }
         chunks.push(chunk.value);
       }
@@ -96,7 +108,8 @@ export async function mapResult(
     try {
       value = JSON.parse(text);
     } catch {
-      return toolError(status >= 400 ? `The request was refused (${status}).` : 'The tool failed.');
+      if (status < 400) return undeliverable(status, replayed);
+      return markReplayed(toolError(`The request was refused (${status}).`), replayed);
     }
   }
   if (status >= 400) {
@@ -118,10 +131,10 @@ export async function mapResult(
             )
               message += `\n${error.field}: ${error.message}`;
           }
-        return toolError(message);
+        return markReplayed(toolError(message), replayed);
       }
     }
-    return toolError(`The request was refused (${status}).`);
+    return markReplayed(toolError(`The request was refused (${status}).`), replayed);
   }
   if (tool.outputSchema !== undefined) {
     if (
@@ -129,9 +142,14 @@ export async function mapResult(
       !isRecord(value) ||
       !tool.outputValidator!.safeParse(value).success
     ) {
+      // The store may keep only the status of an answer, so the route is not at fault here.
+      if (replayed && text.length === 0) return undeliverable(status, replayed);
       onOtherSuccess?.(status);
-      return toolError(
-        `The call succeeded with status ${status}, but not with the result this tool declares. Do not repeat it.`,
+      return markReplayed(
+        toolError(
+          `The call succeeded with status ${status}, but not with the result this tool declares. Do not repeat it.`,
+        ),
+        replayed,
       );
     }
     return markReplayed(
@@ -144,5 +162,5 @@ export async function mapResult(
     return markReplayed({ content: [{ type: 'text', text: JSON.stringify(value) }] }, replayed);
   if (media.startsWith('text/'))
     return markReplayed({ content: [{ type: 'text', text }] }, replayed);
-  return toolError('The tool returned a result type it cannot deliver.');
+  return undeliverable(status, replayed);
 }

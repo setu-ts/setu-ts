@@ -220,7 +220,9 @@ Tool output is untrusted model input; prompt-injection defence belongs to the ag
 
 A request without a token sees the public tools. A request with a Bearer token that is expired or
 invalid is answered `401`, also for a list, so the client knows to get a new token. When the token
-cannot be checked because its store is down, the answer is `503`.
+cannot be checked because its store is down, the answer is `503`. A request that another credential,
+such as a session cookie, signs in keeps that user. Keep the endpoint inside `AuthPlugin`'s global
+check: with `middleware: false`, or with the endpoint in `exclude`, guarded tools stay unavailable.
 
 Lists vary only by authentication and required OAuth scopes and have explicit private, zero-TTL
 cache hints. That filtering reads the route's branded guards (`requireAuth()`, `requireScopes()` and

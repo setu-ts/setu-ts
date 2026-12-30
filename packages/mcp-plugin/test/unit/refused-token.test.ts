@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IAuthService, IPrincipal, IRequest, IRequestContext } from '@setu-ts/common';
-import { AUTHENTICATION_FAILURE_STATE_KEY, CAPABILITIES } from '@setu-ts/common';
+import { AUTHENTICATION_FAILURE_STATE_KEY, CAPABILITIES, HTTP_STATUS_HINT } from '@setu-ts/common';
 import { createTestContext, MockServiceRegistry } from '@setu-ts/testing';
-import { refusesToken } from '../../src/serve/refused-token.ts';
+import { refusedTokenChallenge, refusesToken } from '../../src/serve/refused-token.ts';
 
 type SourceResult = {
   principal: IPrincipal;
@@ -191,27 +191,64 @@ describe('refusesToken', () => {
     expect(ctx.response.snapshot().status).toBe(503);
   });
 
-  it('lets an authenticate error out unchanged', async () => {
-    const failure = new Error('service down');
-    const authenticate = vi.fn((_request: IRequest): Promise<IPrincipal | null> =>
-      Promise.reject(failure),
-    );
-    const ctx = contextWith({
-      headers: { authorization: 'Bearer bad' },
-      service: { authenticate, verifyCredentials: () => Promise.resolve(null) },
-    });
-    await expect(refusesToken(ctx)).rejects.toBe(failure);
+  const throwing = (error: Error, withSource: boolean): IAuthService => ({
+    authenticate: () => Promise.reject(error),
+    verifyCredentials: () => Promise.resolve(null),
+    ...(withSource ? { authenticateWithSource: () => Promise.reject(error) } : {}),
   });
 
-  it('lets an authenticateWithSource error out unchanged', async () => {
-    const failure = new Error('service down');
-    const authenticateWithSource = vi.fn((): Promise<SourceResult> => Promise.reject(failure));
-    const service: WithSourceService = {
-      authenticate: vi.fn((): Promise<IPrincipal | null> => Promise.resolve(null)),
-      authenticateWithSource,
-      verifyCredentials: () => Promise.resolve(null),
-    };
+  it.each([true, false])('refuses a token whose check throws (own service: %s)', async (own) => {
+    const service = throwing(new Error('jwt expired'), own);
     const ctx = contextWith({ headers: { authorization: 'Bearer bad' }, service });
-    await expect(refusesToken(ctx)).rejects.toBe(failure);
+    await expect(refusesToken(ctx)).resolves.toBe(true);
+    expect(ctx.response.snapshot().status).toBe(401);
+  });
+
+  it.each([true, false])('lets an outage out unchanged (own service: %s)', async (own) => {
+    const outage = Object.assign(new Error('down'), { [HTTP_STATUS_HINT]: { status: 503 } });
+    const ctx = contextWith({
+      headers: { authorization: 'Bearer good' },
+      service: throwing(outage, own),
+    });
+    await expect(refusesToken(ctx)).rejects.toBe(outage);
+  });
+});
+
+describe('refusedTokenChallenge', () => {
+  const run = async (options: {
+    readonly path?: string;
+    readonly method?: 'POST' | 'GET';
+    readonly authorization?: string;
+    readonly status?: number;
+    readonly challenge?: string;
+  }): Promise<string | null> => {
+    const ctx = createTestContext({
+      request: {
+        method: options.method ?? 'POST',
+        path: options.path ?? '/mcp',
+        headers: new Headers({ authorization: options.authorization ?? 'Bearer bad' }),
+      },
+    });
+    await refusedTokenChallenge('/mcp')(ctx, () => {
+      ctx.response.status(options.status ?? 401);
+      if (options.challenge !== undefined)
+        ctx.response.header('WWW-Authenticate', options.challenge);
+      return Promise.resolve();
+    });
+    return ctx.response.snapshot().headers.get('www-authenticate');
+  };
+
+  it('adds the challenge to a refused token', async () => {
+    expect(await run({})).toBe('Bearer error="invalid_token"');
+  });
+
+  it.each([
+    ['another path', { path: '/other' }, null],
+    ['another method', { method: 'GET' }, null],
+    ['another status', { status: 200 }, null],
+    ['no Bearer token', { authorization: 'Basic x' }, null],
+    ['a challenge that is there', { challenge: 'Bearer realm="x"' }, 'Bearer realm="x"'],
+  ] as const)('leaves %s alone', async (_name, options, expected) => {
+    expect(await run(options)).toBe(expected);
   });
 });

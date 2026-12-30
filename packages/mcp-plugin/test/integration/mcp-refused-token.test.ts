@@ -221,3 +221,20 @@ it('re-checks on an excluded path: expired 401, valid 200', async () => {
     await app.stop();
   }
 });
+
+it('gives a refused token a challenge when only an own strategy exists, also when it throws', async () => {
+  for (const authenticate of [
+    () => Promise.resolve(null),
+    () => Promise.reject(new Error('jwt expired')),
+  ]) {
+    const started = await startApp({ strategies: [{ name: 'own', authenticate }] });
+    try {
+      const list = { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} };
+      const response = await rpc(started.app, list, { authorization: 'Bearer old' });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+    } finally {
+      await started.app.stop();
+    }
+  }
+});
