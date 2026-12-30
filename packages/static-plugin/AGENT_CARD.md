@@ -41,7 +41,7 @@ export const frontend = StaticPlugin({
   catch-all; mount assets at their own prefix.
 - A folder without its closing slash redirects to the slash; a failed `If-Match` or
   `If-Unmodified-Since` answers 412.
-- `contentTypes` maps extensions to types ahead of the built-in table.
+- `contentTypes` maps extensions to types, before the built-ins.
 - `fallback` is used only for a missing path whose Accept header explicitly names `text/html` with
   positive quality.
 - A `cacheControl` callback gets the full request path, `urlPrefix` included; it may be async.
@@ -57,6 +57,6 @@ export const frontend = StaticPlugin({
 
 ## Other options
 
-- Without `cacheControl`, every file is revalidated, whatever its name. Set a long lifetime only for
-  a folder whose names change with their content.
+- Without `cacheControl`, every file is revalidated. Set a long lifetime only for a folder whose
+  names change with their content.
 - `createStaticHandler` builds a handler; `StaticFilesService` is the service.
