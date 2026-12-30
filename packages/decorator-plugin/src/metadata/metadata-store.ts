@@ -32,7 +32,7 @@ import type {
   WebSocketRouteOptions,
 } from '@setu-ts/common';
 
-import { carrierOwner, takePending } from './pending.ts';
+import { CLASS_POSITION_KEY, constructorChain, takePending } from './pending.ts';
 import type { HttpMethod, RetryPolicy } from '@setu-ts/common';
 // Type-only back-import (the `pending.ts` pattern): the decorators import the
 // store's bridge, so the store must not import them at runtime.
@@ -613,8 +613,168 @@ function emptyMethod(handler: string): MethodMeta {
   };
 }
 
+/** Appends pipeline entries and replaces fields declared by the nearer class. */
+function mergeControllerRecords(
+  base: ControllerMetadata,
+  own: Partial<ControllerMetadata>,
+): ControllerMetadata {
+  const { middlewareAfterIdempotency: ownAfterIdempotency, ...fields } = own;
+  const middlewareAfterIdempotency = [
+    ...(base.middlewareAfterIdempotency ?? []),
+    ...(ownAfterIdempotency ?? []),
+  ];
+  return {
+    ...base,
+    ...fields,
+    path: own.path ?? base.path,
+    middleware: [...base.middleware, ...(own.middleware ?? [])],
+    guards: [...base.guards, ...(own.guards ?? [])],
+    interceptors: [...base.interceptors, ...(own.interceptors ?? [])],
+    filters: [...base.filters, ...(own.filters ?? [])],
+    tags: [...base.tags, ...(own.tags ?? [])],
+    ...(middlewareAfterIdempotency.length > 0 ? { middlewareAfterIdempotency } : {}),
+  };
+}
+
+/** Merges fields declared by two classes for the same method. */
+function mergeMethodRecords(base: MethodMeta, own: MethodMeta): MethodMeta {
+  const ownHeaders = new Set(own.responseHeaders?.map(({ name }) => name.toLowerCase()));
+  const headers = [
+    ...(base.responseHeaders ?? []).filter(({ name }) => !ownHeaders.has(name.toLowerCase())),
+    ...(own.responseHeaders ?? []),
+  ];
+  // Keep same-class duplicate headers for registration to validate.
+  return {
+    ...base,
+    ...own,
+    bindings: own.bindings.length > 0 ? own.bindings : base.bindings,
+    params: own.params.length > 0 ? own.params : base.params,
+    guards: [...base.guards, ...own.guards],
+    middleware: [...base.middleware, ...own.middleware],
+    middlewareAfterIdempotency: [
+      ...base.middlewareAfterIdempotency,
+      ...own.middlewareAfterIdempotency,
+    ],
+    interceptors: [...base.interceptors, ...own.interceptors],
+    filters: [...base.filters, ...own.filters],
+    ...(base.schema !== undefined || own.schema !== undefined
+      ? { schema: { ...base.schema, ...own.schema } }
+      : {}),
+    ...(base.openapi !== undefined || own.openapi !== undefined
+      ? { openapi: { ...base.openapi, ...own.openapi } }
+      : {}),
+    ...(base.responseHeaders !== undefined || own.responseHeaders !== undefined
+      ? { responseHeaders: headers }
+      : {}),
+    ...(base.policies !== undefined || own.policies !== undefined
+      ? { policies: [...(base.policies ?? []), ...(own.policies ?? [])] }
+      : {}),
+  };
+}
+
+/** The effective method record leaves interception with the declaring class. */
+function inheritedMethod(own: MethodMeta): MethodMeta {
+  const inherited = { ...own };
+  delete inherited.transactional;
+  delete inherited.cacheable;
+  delete inherited.cacheEvict;
+  delete inherited.retryable;
+  return inherited;
+}
+
+type GatewayEntry = Extract<IngressMetadata, { kind: 'gateway' }>;
+
+/** Reports which inherited entries an own primary declaration replaces. */
+function isPrimary(
+  entry: IngressMetadata,
+): entry is Exclude<
+  IngressMetadata,
+  { kind: 'gateway' | 'grpc-service' | 'ingress-behaviors' | 'pipeline-behaviors' }
+> {
+  return (
+    'handler' in entry &&
+    entry.kind !== 'ingress-behaviors' &&
+    entry.kind !== 'pipeline-behaviors' &&
+    entry.handler !== CLASS_POSITION_KEY &&
+    (entry.kind !== 'job-event' || entry.method)
+  );
+}
+
+/** Keeps overridden gateway options local, while retaining base handshake guards. */
+function mergeGatewayGuards(
+  entry: GatewayEntry,
+  baseGuards: NonNullable<WebSocketRouteOptions['guards']>,
+): GatewayEntry {
+  if (baseGuards.length === 0) return entry;
+  return {
+    ...entry,
+    options: { ...entry.options, guards: [...baseGuards, ...(entry.options?.guards ?? [])] },
+  };
+}
+
+/** Merges one class's ingress declarations, keeping repeats on that class. */
+function mergeIngress(
+  base: readonly IngressMetadata[],
+  own: readonly IngressMetadata[],
+): IngressMetadata[] {
+  const primaries = new Set(own.filter(isPrimary).map((entry) => entry.handler));
+  const gateway = own.some((entry) => entry.kind === 'gateway');
+  const grpc = own.some((entry) => entry.kind === 'grpc-service');
+  const baseGuards = gateway
+    ? base.flatMap((entry) => (entry.kind === 'gateway' ? (entry.options?.guards ?? []) : []))
+    : [];
+  return [
+    ...base.filter((entry) => {
+      if (entry.kind === 'gateway') return !gateway;
+      if (entry.kind === 'grpc-service') return !grpc;
+      return !isPrimary(entry) || !primaries.has(entry.handler);
+    }),
+    ...own.map((entry) =>
+      entry.kind === 'gateway' ? mergeGatewayGuards(entry, baseGuards) : entry,
+    ),
+  ];
+}
+
 /** Shared empty result for classes that marked no parameter `@Optional`. */
 const EMPTY_INDICES: ReadonlySet<number> = new Set<number>();
+
+interface IOwnMetadata {
+  readonly controllers: Map<Constructor, ControllerMetadata>;
+  readonly declaredPaths: Set<Constructor>;
+  readonly methods: Map<Constructor, Map<string, MethodMeta>>;
+}
+
+const ownMetadata = new WeakMap<MetadataStore, IOwnMetadata>();
+
+/** Reports whether discovery should treat this class as a controller. */
+export function declaresController(store: MetadataStore, target: Constructor): boolean {
+  return ownMetadata.get(store)?.declaredPaths.has(target) === true;
+}
+
+/** Returns the controller record declared on this class. */
+export function getOwnController(
+  store: MetadataStore,
+  target: Constructor,
+): ControllerMetadata | undefined {
+  drainOwn(store, target);
+  return ownMetadata.get(store)?.controllers.get(target);
+}
+
+/** Returns the method records declared on this class. */
+export function getOwnMethods(
+  store: MetadataStore,
+  target: Constructor,
+): ReadonlyMap<string, MethodMeta> {
+  drainOwn(store, target);
+  return ownMetadata.get(store)?.methods.get(target) ?? new Map();
+}
+
+/** Applies the writes deferred by this class's member decorators. */
+function drainOwn(store: MetadataStore, target: Constructor): void {
+  for (const write of takePending(target)) {
+    write(store, target);
+  }
+}
 
 /**
  * Concrete {@linkcode IMetadataStore}. Decorators call the `merge*`/`add*`
@@ -628,6 +788,7 @@ const EMPTY_INDICES: ReadonlySet<number> = new Set<number>();
  * @since 0.1.0
  */
 export class MetadataStore implements IMetadataStore {
+  private readonly _controllerPaths = new Set<Constructor>();
   private readonly _controllers = new Map<Constructor, ControllerMetadata>();
   private readonly _services = new Map<Constructor, ServiceMetadata>();
   private readonly _methods = new Map<Constructor, Map<string, MethodMeta>>();
@@ -640,20 +801,27 @@ export class MetadataStore implements IMetadataStore {
     { name?: string; readonly abilities: Map<string, boolean> }
   >();
 
-  /** Controllers keyed by class. */
+  constructor() {
+    ownMetadata.set(this, {
+      controllers: this._controllers,
+      declaredPaths: this._controllerPaths,
+      methods: this._methods,
+    });
+  }
+
+  /** Controller metadata keyed by the class that declared it. */
   get controllers(): Map<Constructor, Readonly<Record<string, unknown>>> {
     return this._controllers as unknown as Map<Constructor, Readonly<Record<string, unknown>>>;
   }
 
-  /** Services keyed by class. */
+  /** Service metadata keyed by the class that declared it. */
   get services(): Map<Constructor, Readonly<Record<string, unknown>>> {
     return this._services as unknown as Map<Constructor, Readonly<Record<string, unknown>>>;
   }
 
   /**
    * Materialized route metadata, one entry per (controller, HTTP verb).
-   * Derived from the internal per-method accumulators so the result is
-   * independent of decorator application order.
+   * Each class lists only its own route declarations.
    */
   get routes(): Map<Constructor, ReadonlyArray<Readonly<Record<string, unknown>>>> {
     const out = new Map<Constructor, ReadonlyArray<Readonly<Record<string, unknown>>>>();
@@ -677,100 +845,35 @@ export class MetadataStore implements IMetadataStore {
    * @param partial - Fields to merge
    */
   mergeController(target: Constructor, partial: Partial<ControllerMetadata>): void {
-    const existing = this._controllers.get(target) ?? emptyController(partial.path ?? '');
-    const middlewareAfterIdempotency = [
-      ...(existing.middlewareAfterIdempotency ?? []),
-      ...(partial.middlewareAfterIdempotency ?? []),
-    ];
-    const merged: ControllerMetadata = {
-      path: partial.path ?? existing.path,
-      middleware: [...existing.middleware, ...(partial.middleware ?? [])],
-      guards: [...existing.guards, ...(partial.guards ?? [])],
-      interceptors: [...existing.interceptors, ...(partial.interceptors ?? [])],
-      filters: [...existing.filters, ...(partial.filters ?? [])],
-      tags: [...existing.tags, ...(partial.tags ?? [])],
-      ...(middlewareAfterIdempotency.length > 0 ? { middlewareAfterIdempotency } : {}),
-      ...(partial.version !== undefined
-        ? { version: partial.version }
-        : existing.version !== undefined
-          ? { version: existing.version }
-          : {}),
-      ...(partial.roles !== undefined
-        ? { roles: partial.roles }
-        : existing.roles !== undefined
-          ? { roles: existing.roles }
-          : {}),
-      ...(partial.permissions !== undefined
-        ? { permissions: partial.permissions }
-        : existing.permissions !== undefined
-          ? { permissions: existing.permissions }
-          : {}),
-      ...(partial.scopedRoles !== undefined
-        ? { scopedRoles: partial.scopedRoles }
-        : existing.scopedRoles !== undefined
-          ? { scopedRoles: existing.scopedRoles }
-          : {}),
-      ...(partial.scopedPermissions !== undefined
-        ? { scopedPermissions: partial.scopedPermissions }
-        : existing.scopedPermissions !== undefined
-          ? { scopedPermissions: existing.scopedPermissions }
-          : {}),
-    };
-    this._controllers.set(target, merged);
+    if (partial.path !== undefined) this._controllerPaths.add(target);
+    const existing = this._controllers.get(target) ?? emptyController('');
+    this._controllers.set(target, mergeControllerRecords(existing, partial));
   }
 
-  /**
-   * Applies any writes this class's member decorators deferred.
-   *
-   * A standard member decorator never receives the constructor, so it records
-   * its write on the class's `Symbol.metadata` object instead; this replays
-   * those writes the first time the class is read. Draining on read rather than
-   * from a class decorator is what records a class carrying member decorators
-   * but no class decorator at all; only the target-less reads below cannot do
-   * it, for the reason `context-bridge.ts` states.
-   *
-   * Cheap and idempotent: the pending list is spliced empty as it is applied, so
-   * every later read finds nothing to do.
-   *
-   * @param target - The class being read
-   */
-  #drain(target: Constructor): void {
-    // An undecorated subclass reads its base's carrier through the chain; the
-    // writes belong to the base, whichever class is read first.
-    // The method-level reads (`getMethods`, `getIngress`, `getRoutesFor`)
-    // then look the records up under that same owner, so such a subclass
-    // still sees the methods it inherits — and with them a base's `@Gateway`,
-    // which is recorded as ingress. The class-level reads stay keyed by the
-    // class (a class decorator files its records under the class it decorates
-    // when it runs); a caller that pairs a subclass's inherited ingress with
-    // its class-level declarations reads those under `carrierOwner` itself,
-    // as the ingress refusals do.
-    const owner = carrierOwner(target);
-    for (const write of takePending(owner)) {
-      write(this, owner);
-    }
-  }
-
-  /**
-   * Returns a class's controller metadata, or `undefined`.
-   *
-   * @param target - The class to look up
-   * @returns The metadata, if any
-   */
+  /** Returns the effective controller metadata for a class. */
   getController(target: Constructor): ControllerMetadata | undefined {
-    this.#drain(target);
-    return this._controllers.get(target);
+    let result: ControllerMetadata | undefined;
+    for (const owner of constructorChain(target).reverse()) {
+      const own = getOwnController(this, owner);
+      if (own === undefined) continue;
+      if (result === undefined) {
+        result = own;
+      } else {
+        result = mergeControllerRecords(result, {
+          ...own,
+          path: this._controllerPaths.has(owner) ? own.path : result.path,
+        });
+      }
+    }
+    if (result !== undefined && result !== this._controllers.get(target)) {
+      return { ...result, tags: [...new Set(result.tags)] };
+    }
+    return result;
   }
 
-  /**
-   * Reports whether a class has controller metadata.
-   *
-   * @param target - The class to look up
-   * @returns `true` if decorated with `@Controller`
-   */
+  /** Reports whether a class has effective controller metadata. */
   hasController(target: Constructor): boolean {
-    this.#drain(target);
-    return this._controllers.has(target);
+    return this.getController(target) !== undefined;
   }
 
   /**
@@ -812,14 +915,16 @@ export class MetadataStore implements IMetadataStore {
   }
 
   /**
-   * Returns the constructor-argument indices a class marked `@Optional`.
+   * Returns the optional indices paired with the effective injection list.
    *
    * @param target - The class to look up
-   * @returns The optional argument indices; empty when the class marked none
+   * @returns The optional argument indices; empty when none were declared
    */
   ctorOptional(target: Constructor): ReadonlySet<number> {
-    this.#drain(target);
-    return this._ctorOptional.get(target) ?? EMPTY_INDICES;
+    const chain = constructorChain(target);
+    for (const owner of chain) drainOwn(this, owner);
+    const owner = this.#injectionOwner(chain) ?? target;
+    return this._ctorOptional.get(owner) ?? EMPTY_INDICES;
   }
 
   /**
@@ -846,24 +951,38 @@ export class MetadataStore implements IMetadataStore {
   }
 
   /**
-   * Returns a class's service metadata, or `undefined`.
+   * Returns the effective service metadata, keeping the token class-local.
    *
    * @param target - The class to look up
    * @returns The metadata, if any
    */
   getService(target: Constructor): ServiceMetadata | undefined {
-    this.#drain(target);
-    return this._services.get(target);
+    const chain = constructorChain(target);
+    for (const owner of chain) drainOwn(this, owner);
+    const nearest = chain.map((owner) => this._services.get(owner));
+    if (nearest.every((entry) => entry === undefined)) return undefined;
+    const scope = nearest.find((entry) => entry?.scope !== undefined)?.scope;
+    const token = this._services.get(target)?.token;
+    const injectionOwner = this.#injectionOwner(chain);
+    const inject =
+      injectionOwner === undefined ? undefined : this._services.get(injectionOwner)?.inject;
+    return {
+      ...(scope === undefined ? {} : { scope }),
+      ...(token === undefined ? {} : { token }),
+      ...(inject === undefined ? {} : { inject }),
+    };
   }
 
-  /**
-   * Reports whether a class has service metadata.
-   *
-   * @param target - The class to look up
-   * @returns `true` if decorated with `@Injectable`
-   */
+  /** Selects the class that contributes the token list and optional indices. */
+  #injectionOwner(chain: readonly Constructor[]): Constructor | undefined {
+    const target = chain[0];
+    const candidates = target.length === 0 ? chain : [target];
+    return candidates.find((owner) => this._services.get(owner)?.inject !== undefined);
+  }
+
+  /** Reports whether a class has effective service metadata. */
   hasService(target: Constructor): boolean {
-    return this._services.has(target);
+    return this.getService(target) !== undefined;
   }
 
   /**
@@ -891,7 +1010,7 @@ export class MetadataStore implements IMetadataStore {
    * @returns Module metadata, or `undefined` for a class without `@Module`
    */
   getModule(target: Constructor): ModuleMetadata | undefined {
-    this.#drain(target);
+    drainOwn(this, target);
     return this._modules.get(target);
   }
 
@@ -907,13 +1026,18 @@ export class MetadataStore implements IMetadataStore {
   }
 
   /**
-   * Returns the non-HTTP ingress declarations recorded for a class.
+   * Returns the effective non-HTTP ingress declarations for a class.
    *
    * @internal
    */
   getIngress(target: Constructor): readonly IngressMetadata[] {
-    this.#drain(target);
-    return this._ingress.get(carrierOwner(target)) ?? [];
+    let result: readonly IngressMetadata[] = [];
+    for (const owner of constructorChain(target).reverse()) {
+      drainOwn(this, owner);
+      const own = this._ingress.get(owner);
+      if (own !== undefined) result = mergeIngress(result, own);
+    }
+    return result;
   }
 
   /**
@@ -940,15 +1064,25 @@ export class MetadataStore implements IMetadataStore {
   }
 
   /**
-   * Returns what `@Policy`/`@Ability` recorded for a class.
+   * Returns the effective policy name and abilities for a class.
    *
    * @param target - The class to inspect
    * @returns The policy metadata, or `undefined` when neither decorator ran
    * @internal
    */
   getPolicyClass(target: Constructor): PolicyClassMetadata | undefined {
-    this.#drain(target);
-    return this._policyClasses.get(target);
+    let result: PolicyClassMetadata | undefined;
+    for (const owner of constructorChain(target).reverse()) {
+      drainOwn(this, owner);
+      const own = this._policyClasses.get(owner);
+      if (own === undefined) continue;
+      result = {
+        ...result,
+        ...own,
+        abilities: new Map([...(result?.abilities ?? []), ...own.abilities]),
+      };
+    }
+    return result;
   }
 
   /** Returns the mutable policy-class record, creating it if absent. */
@@ -1023,14 +1157,22 @@ export class MetadataStore implements IMetadataStore {
   }
 
   /**
-   * Returns the method accumulators for a controller.
+   * Returns the effective method records for a class.
    *
    * @param target - The controller class
    * @returns Method name → accumulator
    */
   getMethods(target: Constructor): ReadonlyMap<string, MethodMeta> {
-    this.#drain(target);
-    return this._methods.get(carrierOwner(target)) ?? new Map();
+    const result = new Map<string, MethodMeta>();
+    for (const owner of constructorChain(target).reverse()) {
+      for (const [name, declared] of getOwnMethods(this, owner)) {
+        if (name === CLASS_POSITION_KEY && owner !== target) continue;
+        const own = owner === target ? declared : inheritedMethod(declared);
+        const base = result.get(name);
+        result.set(name, base === undefined ? own : mergeMethodRecords(base, own));
+      }
+    }
+    return result;
   }
 
   /**
@@ -1044,11 +1186,7 @@ export class MetadataStore implements IMetadataStore {
    * @returns Materialized route metadata (empty when none)
    */
   getRoutesFor(target: Constructor): RouteMetadata[] {
-    this.#drain(target);
-    const methods = this._methods.get(carrierOwner(target));
-    if (methods === undefined) {
-      return [];
-    }
+    const methods = this.getMethods(target);
     const list: RouteMetadata[] = [];
     for (const meta of methods.values()) {
       for (const binding of meta.bindings) {
@@ -1082,6 +1220,7 @@ export class MetadataStore implements IMetadataStore {
    * decorated fixtures should not clear between tests using those fixtures.
    */
   clear(): void {
+    this._controllerPaths.clear();
     this._controllers.clear();
     this._services.clear();
     this._methods.clear();

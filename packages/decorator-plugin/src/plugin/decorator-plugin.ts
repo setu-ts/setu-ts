@@ -64,7 +64,7 @@ import {
 import { validateResponseShaping } from '../decorators/response-status.ts';
 import type { ResponseShaping } from '../decorators/response-status.ts';
 
-import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
+import { CLASS_POSITION_KEY } from '../metadata/pending.ts';
 import {
   bindByRuntimeConstructor,
   bindIfDecoratedInstance,
@@ -2163,16 +2163,8 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       if (!needsCheckHook) boundWalk.started = true;
 
       if (ingress.length > 0) {
-        // `refuseHttpGuards` accepts a class-level declaration on a class
-        // LISTED in the merged `controllers` list — options, `@Module`s,
-        // discovery — with HTTP routes whose ingress is queue, scheduler,
-        // event, messaging or CQRS; a gateway class and a gRPC class are
-        // refused. For an inherited declaration, the declaring class is the
-        // one that must be listed with HTTP routes. Listing and routes are
-        // both required: an ingress-only class with @Get methods has route
-        // metadata but registers no routes, and a listed class with no route
-        // methods registers none either, so either way its class-level
-        // declaration enforces nothing.
+        // Inherited class-level HTTP declarations can apply through the
+        // listed ingress class's routes or through the declaring class's routes.
         const inControllers = new Set<Constructor>(controllers);
         ctx.lifecycle.onInit(async () => {
           // Ingress classes register here, after the hook above, so their

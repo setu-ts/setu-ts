@@ -13,7 +13,7 @@ import type {
   MiddlewareFunction,
 } from '@setu-ts/common';
 
-import { CLASS_POSITION_KEY } from './metadata/context-bridge.ts';
+import { CLASS_POSITION_KEY } from './metadata/pending.ts';
 
 /**
  * A middleware value accepted by pipeline decorators: a bare

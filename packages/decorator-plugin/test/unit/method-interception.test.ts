@@ -2249,7 +2249,7 @@ describe('lazy factories, deferred overrides and inherited decorated methods', (
 });
 
 describe('subclasses, overrides and classes first bound after start', () => {
-  it('gives an undecorated subclass its base class method records, but not its class records', () => {
+  it('reads inherited ingress and controller metadata under either class', () => {
     metadataStore.clear();
 
     class Retention {
@@ -2266,9 +2266,9 @@ describe('subclasses, overrides and classes first bound after start', () => {
     // must still see them.
     expect(metadataStore.getIngress(NightlyRetention)).toHaveLength(1);
     expect(metadataStore.getIngress(Retention)).toHaveLength(1);
-    // A class decorator's records stay with the class it decorated.
-    expect(metadataStore.getController(SubController)).toBeUndefined();
-    expect(metadataStore.getController(BaseController)).toBeDefined();
+    expect(metadataStore.getController(SubController)?.path).toBe('/base');
+    expect(metadataStore.getController(BaseController)?.path).toBe('/base');
+    expect(metadataStore.controllers.has(SubController)).toBe(false);
     metadataStore.clear();
   });
 

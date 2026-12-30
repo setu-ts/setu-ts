@@ -24,6 +24,21 @@ The `DecoratorPlugin` reads the metadata and translates it into framework capabi
   (or registered programmatically via `app.middleware.add`). Prose below explains the differences;
   the copyable Setu-TS blocks never import those names.
 
+## Inheritance
+
+List a subclass to use its base decorators. Base guards run before subclass guards, and a refusal
+stops the chain. Middleware, interceptors, filters and ingress behaviors also run base first.
+
+The nearest controller path, version, role and permission declarations win field by field. Tags are
+combined without duplicates. On a method, a new HTTP verb declaration replaces the inherited
+bindings. An undecorated override keeps the route and runs the subclass method. A new primary
+ingress declaration replaces the inherited primary bindings for that method. Schema fields, OpenAPI
+fields and response headers can be overridden individually.
+
+Service scope and policy abilities are inherited. A subclass with no constructor parameters can
+inherit its base's injection list and optional indices. Service tokens and `@Module` declarations
+stay with the declaring class. Discovery requires `@Controller` on the class itself.
+
 ## Setup
 
 ### Install Dependencies
@@ -150,16 +165,17 @@ class UpdatesGateway {
 
 `@Gateway('/ws', { guards: [guard] })` is what authorizes a WebSocket handshake. `@Roles`,
 `@Permissions`, `@RequirePolicy`, the scoped variants and `@Public` on a gateway's WebSocket handler
-methods always fail startup. On a gateway class, class-level HTTP authorization is accepted only
-when the class is listed in `controllers`, has HTTP routes and handshake guards; a gRPC class is
-refused. Class-level `@UseGuards` and `@UseMiddleware` are refused on a gateway class — the
-declaration would guard the HTTP routes only, never the handshake, so put the same decorator on each
-HTTP route method instead and guard the upgrade with `@Gateway(path, { guards })` — and on a gRPC
-class. On a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler, event,
-messaging or CQRS they are accepted. A listed class with no HTTP routes is refused too: the
-declaration would guard nothing. For an inherited declaration, the declaring class is the one that
-must be listed with HTTP routes. An accepted class-level declaration guards the HTTP routes only;
-the handshake is guarded by `@Gateway(path, { guards })`.
+methods always fail startup. For class-level HTTP authorization on a gateway, list either the
+gateway class or the declaring class in `controllers` with HTTP routes and configure handshake
+guards on the gateway. A gRPC class refuses HTTP authorization decorators. Class-level `@UseGuards`
+and `@UseMiddleware` are refused on a gateway class — the declaration would guard the HTTP routes
+only, never the handshake, so put the same decorator on each HTTP route method instead and guard the
+upgrade with `@Gateway(path, { guards })` — and on a gRPC class. On a class listed in `controllers`
+with HTTP routes whose ingress is queue, scheduler, event, messaging or CQRS they are accepted. A
+listed class with no HTTP routes is refused too: the declaration would guard nothing. For an
+inherited declaration, list either the ingress class or the declaring class in `controllers` with
+HTTP routes. An accepted class-level declaration guards the HTTP routes only; the handshake is
+guarded by `@Gateway(path, { guards })`.
 
 Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin:
@@ -975,8 +991,8 @@ for (const [target, routes] of metadataStore.routes) {
 
 ## Discovery
 
-Discover all controllers automatically with `discoverControllers`, which scans a directory and
-imports files, attributing newly-appeared decorated classes to each file:
+Discover controllers that declare `@Controller` with `discoverControllers`, which scans a directory
+and imports its files:
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';

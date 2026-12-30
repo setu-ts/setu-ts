@@ -11,7 +11,7 @@
  */
 import type { Constructor, IFileSystem, IRuntimeServices } from '@setu-ts/common';
 
-import { metadataStore } from '../metadata/metadata-store.ts';
+import { declaresController, metadataStore } from '../metadata/metadata-store.ts';
 import type { MetadataStore } from '../metadata/metadata-store.ts';
 
 /**
@@ -204,7 +204,7 @@ export async function discoverControllers(
     try {
       await importer(toFileUrl(file));
       for (const key of store.controllers.keys()) {
-        if (!beforeControllers.has(key)) {
+        if (!beforeControllers.has(key) && declaresController(store, key)) {
           controllers.add(key);
         }
       }

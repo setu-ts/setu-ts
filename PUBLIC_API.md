@@ -19472,17 +19472,17 @@ bindings.
 
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
-`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
-`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
-`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always. A
-class-level declaration is accepted on a class listed in `controllers` with HTTP routes whose
-ingress is queue, scheduler, event, messaging or CQRS; a gateway class is refused — the declaration
-would guard the HTTP routes only, never the handshake, so put `@UseGuards` on each HTTP route method
-instead — and a gRPC class is refused. A listed class with no HTTP routes is refused too: the
-declaration would guard nothing. For an inherited declaration, the declaring class is the one that
-must be listed with HTTP routes. Class-level HTTP authorization on a gateway is accepted only when
-the class is listed in `controllers`, has HTTP routes and handshake guards; it guards the HTTP
-routes only, never the handshake. The WebSocket handler methods are always checked.
+`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and `@Public` on
+WebSocket handler methods fail registration. `@UseGuards` and `@UseMiddleware` (both bands) are
+refused on non-HTTP ingress: a method-level declaration always. A class-level declaration is
+accepted on a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler,
+event, messaging or CQRS; a gateway class is refused — the declaration would guard the HTTP routes
+only, never the handshake, so put `@UseGuards` on each HTTP route method instead — and a gRPC class
+is refused. A listed class with no HTTP routes is refused too: the declaration would guard nothing.
+For an inherited declaration, list either the ingress class or the declaring class in `controllers`
+with HTTP routes. For class-level HTTP authorization on a gateway, list either the gateway class or
+the declaring class in `controllers` with HTTP routes and configure handshake guards on the gateway.
+The declaration applies only to HTTP routes. The WebSocket handler methods are always checked.
 
 <!-- version:history -->
 
