@@ -181,7 +181,8 @@ function timing(name: string, key: keyof KeySetTimings, value: number | undefine
  * @returns The compiled entries, in configuration order
  * @throws {AuthPluginConfigurationError} On a duplicate name or issuer, an
  *   empty audience, an unsupported algorithm, an out-of-range clock tolerance
- *   or timing, a `ttlMs` above `maxStaleMs`, or a URL that is neither `https` nor loopback `http`
+ *   or timing, a `ttlMs` or `minRefreshIntervalMs` above `maxStaleMs`, or a URL that is neither
+ *   `https` nor loopback `http`
  */
 export function compileIssuers(issuers: readonly TrustedIssuer[]): readonly CompiledIssuer[] {
   const names = new Set<string>();
@@ -276,6 +277,11 @@ export function compileIssuers(issuers: readonly TrustedIssuer[]): readonly Comp
     // cap drops it while no refresh is due and a valid token is refused.
     if (timings.ttlMs > timings.maxStaleMs) {
       refuse(name, 'keySet.ttlMs must not exceed keySet.maxStaleMs');
+    }
+    // The next fetch must be allowed before the cap drops the set, or no key is
+    // usable until the interval ends.
+    if (timings.minRefreshIntervalMs > timings.maxStaleMs) {
+      refuse(name, 'keySet.minRefreshIntervalMs must not exceed keySet.maxStaleMs');
     }
     return {
       name,

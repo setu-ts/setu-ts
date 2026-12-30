@@ -239,10 +239,13 @@ describe('sessionMiddleware', () => {
       const { ctx, response } = makeContext();
       withTenant(ctx, 'acme');
 
-      await middleware(ctx, () => Promise.resolve());
+      await middleware(ctx, () => {
+        (ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+        return Promise.resolve();
+      });
 
-      // The seal marks the session dirty, so a cookie is emitted even on a
-      // read-only request, and the binding round-trips.
+      // The seal marks the session dirty together with the application write,
+      // so a cookie is emitted and the binding round-trips.
       expect(response.setCookies().length).toBe(1);
       expect(readTenantBinding(ctx.state.get(SESSION_STATE_KEY) as ISession)).toBe('acme');
     });
@@ -250,10 +253,13 @@ describe('sessionMiddleware', () => {
     it('does NOT rebind a session already bound to a different tenant', async () => {
       const { middleware } = await makeMiddleware();
 
-      // 1. Mint a session bound to `acme`.
+      // 1. Mint a session carrying application data and bound to `acme`.
       const first = makeContext();
       withTenant(first.ctx, 'acme');
-      await middleware(first.ctx, () => Promise.resolve());
+      await middleware(first.ctx, () => {
+        (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+        return Promise.resolve();
+      });
       const cookie = first.response.setCookies()[0].split(';')[0];
 
       // 2. Replay under `acme` (the load compare passes), but a downstream
@@ -420,7 +426,10 @@ describe('sessionMiddleware cache marking', () => {
     const { middleware } = await makeMiddleware();
     const first = makeContext();
     first.ctx.request.tenant = { id: 'acme' } satisfies ITenant;
-    await middleware(first.ctx, () => Promise.resolve());
+    await middleware(first.ctx, () => {
+      (first.ctx.state.get(SESSION_STATE_KEY) as ISession).set('userId', 'u1');
+      return Promise.resolve();
+    });
     const cookie = first.response.setCookies()[0]!.split(';')[0]!;
     const replay = makeContext({ headers: { cookie } });
     replay.ctx.request.tenant = { id: 'globex' } satisfies ITenant;

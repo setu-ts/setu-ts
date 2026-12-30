@@ -17,15 +17,23 @@ import type {
 import {
   appendVary,
   createPathMatcher,
+  guardLogger,
   replaceTenant,
+  REQUEST_ORIGIN_STATE_KEY,
+  requestOriginOf,
   respondWithError,
   SESSION_STATE_KEY,
   SESSION_TENANT_BINDING_STATE_KEY,
   TENANT_HEADERS_STATE_KEY,
   tenantBindingMismatch,
 } from '@setu-ts/common';
-import { REGISTRY_UNAVAILABLE_DETAIL, REGISTRY_UNAVAILABLE_TITLE } from '../errors.ts';
+import {
+  REGISTRY_UNAVAILABLE_DETAIL,
+  REGISTRY_UNAVAILABLE_TITLE,
+  RESOLVER_UNAVAILABLE_TITLE,
+} from '../errors.ts';
 import { checks, readCacheOptions, readStatus } from '../option-values.ts';
+import { setPublicHost } from '../resolvers/public-host.ts';
 
 /**
  * The tenant check the middleware consults for every resolved id — the
@@ -136,8 +144,11 @@ function varyNamesByChainLength(
  * When `required: false` and no tenant resolves: proceeds with
  * `ctx.request.tenant === undefined`.
  *
- * A throwing resolver is caught, warned (when logger is present), treated as
- * `none()`, and the chain continues to the next resolver.
+ * A resolver that throws or rejects is warned about (when a logger is
+ * present), stops the chain before any later resolver is consulted, and
+ * answers `503` (`Tenant Resolver Unavailable`) for both `required` values.
+ * The warning goes through the guarded logger, so a logger fault does not
+ * replace the answer, and the body never carries the thrown text.
  *
  * Every resolver the chain consulted read its headers to answer, found or
  * not, so before the middleware answers or calls `next()` it names in `Vary`
@@ -198,9 +209,16 @@ export function tenantMiddleware({
       return;
     }
 
+    // Publish the trusted public host for the subdomain resolver when the
+    // request-origin step recorded one.
+    if (ctx.state.has(REQUEST_ORIGIN_STATE_KEY)) {
+      setPublicHost(ctx.request, requestOriginOf(ctx).host);
+    }
+
     // Resolve tenant by chaining resolvers; first `Some` wins.
     let resolved: ITenant | undefined;
     let consulted = 0;
+    let resolverFailed = false;
 
     for (let i = 0; i < resolvers.length; i++) {
       consulted = i + 1;
@@ -212,12 +230,15 @@ export function tenantMiddleware({
           break;
         }
       } catch (err) {
-        // Throwing resolver → warn + treat as none → continue chain.
+        // A throwing resolver stops the chain: later resolvers must not turn a
+        // fault into a tenant, and the middleware answers 503 instead.
+        resolverFailed = true;
         if (logger) {
-          logger.warn(`Tenant resolver at index ${i} threw, treating as none`, {
+          guardLogger(logger).warn(`Tenant resolver at index ${i} failed`, {
             error: String(err),
           });
         }
+        break;
       }
     }
 
@@ -236,6 +257,15 @@ export function tenantMiddleware({
       ) {
         ctx.state.set(TENANT_HEADERS_STATE_KEY, [source.toLowerCase()]);
       }
+    }
+
+    if (resolverFailed) {
+      respondWithError(ctx, {
+        status: 503,
+        title: RESOLVER_UNAVAILABLE_TITLE,
+        detail: REGISTRY_UNAVAILABLE_DETAIL,
+      });
+      return;
     }
 
     if (resolved && check !== undefined) {

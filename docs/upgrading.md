@@ -126,6 +126,94 @@ answered, and want it on the error.
 - Set the header in the `respond` hook of `errorHandler`. A `cache-control` with `no-store` stays on
   the error without a change.
 
+### Check middleware that runs around `cors` and `ipSecurity`
+
+**Who:** applications that register `HttpSecurityPlugin` with `cors` or `ipSecurity`.
+
+- Middleware of your own from 39 to 125 now runs after both and sees the resolved client address. At
+  36 to 38 it can run between the two. Give it a priority below 35 to keep it before both.
+- A `cors.origin` function can no longer read the tenant or the locale. Decide from the origin
+  itself.
+- An answered preflight no longer appears in the request log.
+
+### Write `cors.origin` and `csrf.trustedOrigins` as a browser sends them
+
+**Who:** applications that list origins for `HttpSecurityPlugin`.
+
+```typescript
+// Before
+const before = ['https://App.example.com:443/'];
+// After: lower case, no default port, no final slash
+const after = ['https://app.example.com'];
+```
+
+### Return `none()` from a tenant resolver instead of throwing
+
+**Who:** applications with their own `ITenantResolver` or `jwt.decode` for `MultiTenancyPlugin`.
+
+- Return `none()` when the request names no tenant. A throw now answers `503`.
+- Return `null` from `jwt.decode` for a token it cannot read.
+
+### Expect decoded ids from the `path` tenant resolver
+
+**Who:** applications that use `resolver: 'path'` with ids that hold encoded characters.
+
+`/acme%20west` now names the tenant `acme west`, not `acme%20west`. If you stored the encoded form
+as the tenant id, store the decoded one.
+
+### Correct `tenants` ids and header names that cannot work
+
+**Who:** applications with one schema per tenant and a fixed `tenants` list, or with their own
+`header.name` or `jwt.headerName`.
+
+- With one schema per tenant, use ids that can name a schema: `big_corp`, not `big-corp`.
+- Use header names without spaces or `:`.
+
+### Send `Origin` with cross-site requests that `csrf` checks
+
+**Who:** applications called by a client that sends `Sec-Fetch-Site: cross-site` itself.
+
+Browsers send `Origin` here and need no change. Another client must send an `Origin` listed in
+`csrf.trustedOrigins`, or leave `Sec-Fetch-Site` out.
+
+### Choose `onUnknownOutcome` for `idempotent()` routes
+
+**Who:** applications whose `idempotent()` routes call a database, a broker, a mail server or
+another service.
+
+When the handler throws an error that is answered with `504`, such as a call that timed out, a
+repeat of the key now gets the same `504` and the handler does not run again. A read that timed out
+counts too.
+
+- In the client, check whether the work was saved. If not, send the request with a new key.
+- For a handler that only reads or is safe to run twice, keep the former behaviour:
+
+```typescript
+idempotent({ onUnknownOutcome: 'release' });
+```
+
+### Pass `idempotent()` a `redaction` policy with `fields`
+
+**Who:** applications that pass `redaction` to `idempotent()`.
+
+Pass a policy with `fields`, or a redaction service. `{}` and `[]` now throw when `idempotent()` is
+called.
+
+### Correct `SessionPlugin` cookie settings that cannot work
+
+**Who:** applications that set `cookie`, `maxAge` or `csrf.headerName` on `SessionPlugin`.
+
+- Use a cookie name without spaces, `;`, `=` or accents, and a plain domain and path.
+- Give a `__Host-` name `secure`, the path `/` and no domain. Give a `__Secure-` name `secure`.
+- Use a header name without spaces or `:` for `csrf.headerName`.
+
+### Keep `keySet.minRefreshIntervalMs` within `maxStaleMs`
+
+**Who:** applications that set `keySet` on an `AuthPlugin` issuer.
+
+Set `minRefreshIntervalMs` to at most `maxStaleMs`. Its default is 60 seconds, so set it too when
+`maxStaleMs` is shorter than that.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

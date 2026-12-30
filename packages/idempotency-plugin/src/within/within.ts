@@ -36,6 +36,7 @@ import {
 import { errorKind } from '../core/error-kind.ts';
 import { canonicalJson } from '../core/fingerprint.ts';
 import { deriveHash } from '../core/hash.ts';
+import { markRolledBack } from '../core/rolled-back.ts';
 import { safeLog } from '../core/safe-log.ts';
 import { IdempotencyWithinError } from '../errors.ts';
 import { decodeResult, encodeResult } from './result-codec.ts';
@@ -220,7 +221,10 @@ export async function runWithin<R, S>(
     return { value, replayed: false };
   } catch (error) {
     // `fn`'s own error belongs to the application and stays unchanged.
-    if (error instanceof WithinFnError) throw error.thrown;
+    if (error instanceof WithinFnError) {
+      markRolledBack(error.thrown);
+      throw error.thrown;
+    }
     // A refusal from step 4 (an oversized or unserialisable result): unchanged.
     if (error instanceof IdempotencyWithinError) throw error;
     return await recover<R>(deps, id, fingerprint, error);

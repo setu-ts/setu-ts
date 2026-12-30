@@ -17,6 +17,7 @@ import type {
 import { decodeFrameData, encodeFrameData } from '@setu-ts/common';
 import type { EncodedPayload } from '@setu-ts/common';
 import {
+  IDEMPOTENT_BODY_OMITTED_HEADER,
   IDEMPOTENT_REPLAYED_HEADER,
   RECORDABLE_STATUS_MAX,
   RECORDABLE_STATUS_MIN,
@@ -42,12 +43,14 @@ export interface EncodedHttpRecord {
 
 /** A validated record, ready to replay. */
 export interface DecodedHttpRecord {
-  /** The recorded status (200–499). */
+  /** The recorded status (200–499, or 504). */
   readonly status: number;
   /** The recorded `[name, value]` headers. */
   readonly headers: readonly (readonly [string, string])[];
   /** The recorded body bytes, a text body as a string, or `null`. */
   readonly body: Uint8Array | string | null;
+  /** Whether the original response had a body that was left out. */
+  readonly bodyOmitted: boolean;
 }
 
 /**
@@ -68,8 +71,20 @@ export class IdempotencyRecordError extends Error {
 }
 
 /** The status-only record for a given status. */
-function statusOnly(status: number): string {
-  return JSON.stringify({ v: 1, s: status, h: [], b: null });
+function statusOnly(status: number, bodyOmitted: boolean): string {
+  return JSON.stringify(
+    bodyOmitted
+      ? { v: 1, s: status, h: [], b: null, o: true }
+      : { v: 1, s: status, h: [], b: null },
+  );
+}
+
+/** Whether the snapshot carried a body: a stream counts, an empty or null body does not. */
+function hadBody(snapshot: ResponseSnapshot): boolean {
+  if (snapshot.streaming) return true;
+  const body = snapshot.body as Uint8Array | string | null;
+  if (body === null) return false;
+  return typeof body === 'string' ? body.length > 0 : body.byteLength > 0;
 }
 
 /** UTF-8 byte length of a string. */
@@ -100,6 +115,7 @@ export function encodeHttpRecord(
   resolved: ResolvedRouteOptions,
   maxRecordBytes: number | undefined,
 ): EncodedHttpRecord {
+  const bodyOmitted = hadBody(snapshot);
   let reason: RecordOmissionReason | undefined;
   if (resolved.response === 'status') {
     reason = 'response-mode';
@@ -107,14 +123,14 @@ export function encodeHttpRecord(
     reason = 'stream';
   }
   if (reason !== undefined) {
-    return { record: statusOnly(snapshot.status), omitted: reason };
+    return { record: statusOnly(snapshot.status, bodyOmitted), omitted: reason };
   }
 
   const raw = snapshot.body as Uint8Array | string | null;
   let bytes: Uint8Array | null =
     raw === null ? null : typeof raw === 'string' ? encoder.encode(raw) : raw;
   if ((bytes?.byteLength ?? 0) > resolved.maxResponseBytes) {
-    return { record: statusOnly(snapshot.status), omitted: 'size' };
+    return { record: statusOnly(snapshot.status, bodyOmitted), omitted: 'size' };
   }
   if (resolved.redaction !== undefined) {
     const redacted = redactJsonBody(
@@ -123,7 +139,7 @@ export function encodeHttpRecord(
       resolved.redaction,
     );
     if (redacted === undefined) {
-      return { record: statusOnly(snapshot.status), omitted: 'redaction' };
+      return { record: statusOnly(snapshot.status, bodyOmitted), omitted: 'redaction' };
     }
     bytes = redacted;
   }
@@ -138,7 +154,7 @@ export function encodeHttpRecord(
   const payload: EncodedPayload | null = bytes === null ? null : encodeFrameData(bytes);
   const record = JSON.stringify({ v: 1, s: snapshot.status, h: headers, b: payload });
   if (maxRecordBytes !== undefined && utf8Length(record) > maxRecordBytes) {
-    return { record: statusOnly(snapshot.status), omitted: 'store-limit' };
+    return { record: statusOnly(snapshot.status, bodyOmitted), omitted: 'store-limit' };
   }
   return { record, omitted: undefined };
 }
@@ -189,10 +205,14 @@ export function decodeHttpRecord(
   if (
     typeof status !== 'number' ||
     !Number.isInteger(status) ||
-    status < RECORDABLE_STATUS_MIN ||
-    status > RECORDABLE_STATUS_MAX
+    !((status >= RECORDABLE_STATUS_MIN && status <= RECORDABLE_STATUS_MAX) || status === 504)
   ) {
-    return new IdempotencyRecordError('stored status is not an integer in 200-499');
+    return new IdempotencyRecordError('stored status is not an integer in 200-499 or 504');
+  }
+
+  const rawOmitted = value.o;
+  if (rawOmitted !== undefined && rawOmitted !== true) {
+    return new IdempotencyRecordError('stored body-omitted flag is not true');
   }
 
   const allowed = allowedHeaders(resolved);
@@ -230,7 +250,10 @@ export function decodeHttpRecord(
 
   const rawBody = value.b;
   if (rawBody === null) {
-    return { status, headers, body: null };
+    return { status, headers, body: null, bodyOmitted: rawOmitted === true };
+  }
+  if (rawOmitted === true) {
+    return new IdempotencyRecordError('stored body-omitted flag is set with a body');
   }
   if (typeof rawBody !== 'object' || Array.isArray(rawBody)) {
     return new IdempotencyRecordError('stored body is not null or an object');
@@ -258,7 +281,7 @@ export function decodeHttpRecord(
   if (byteLength > resolved.maxResponseBytes) {
     return new IdempotencyRecordError('stored body exceeds the route maxResponseBytes');
   }
-  return { status, headers, body: decoded };
+  return { status, headers, body: decoded, bodyOmitted: false };
 }
 
 /**
@@ -274,6 +297,7 @@ export function replay(ctx: IRequestContext, decoded: DecodedHttpRecord): Handle
     ctx.response.header(name, value);
   }
   ctx.response.header(IDEMPOTENT_REPLAYED_HEADER, 'true');
+  if (decoded.bodyOmitted) ctx.response.header(IDEMPOTENT_BODY_OMITTED_HEADER, 'true');
   if (decoded.body === null) return ctx.response.send();
   if (typeof decoded.body === 'string') return ctx.response.send(encoder.encode(decoded.body));
   return ctx.response.send(decoded.body);

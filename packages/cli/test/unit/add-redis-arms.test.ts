@@ -44,8 +44,8 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
     expect(spec.cacheArgs!(read)).toBe(
       `{ store: 'redis', options: { client: nodeRedisClient(${read}) } }`,
     );
-    expect(spec.idempotencyArgs!(read)).toBe(
-      `{ store: { type: 'redis', namespace: 'setu', client: nodeRedisClient(${read}) } }`,
+    expect(spec.idempotencyArgs!(read, undefined, 'svc')).toBe(
+      `{ store: { type: 'redis', namespace: 'svc', client: nodeRedisClient(${read}) } }`,
     );
     expect(spec.schedulerArgs!(read, undefined, 'svc')).toBe(
       `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'svc:', client: nodeRedisClient(${read}) } }`,
@@ -63,8 +63,8 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
     const spec = getBroker('redis', 'ioredis')!;
     const read = 'process.env.REDIS_URL || "redis://127.0.0.1:6379"';
     expect(spec.cacheArgs!(read)).toBe(`{ store: 'redis', options: { url: ${read} } }`);
-    expect(spec.idempotencyArgs!(read)).toBe(
-      `{ store: { type: 'redis', namespace: 'setu', url: ${read} } }`,
+    expect(spec.idempotencyArgs!(read, undefined, 'svc')).toBe(
+      `{ store: { type: 'redis', namespace: 'svc', url: ${read} } }`,
     );
     expect(spec.schedulerArgs!(read, undefined, 'svc')).toBe(
       `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'svc:', url: ${read} } }`,
@@ -131,7 +131,7 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
       plugin: 'idempotency',
       flag: '--store',
       nodeRedis: /client: nodeRedisClient\(/,
-      ioredis: /type: 'redis',\s+namespace: 'setu',\s+url: /,
+      ioredis: /type: 'redis',\s+namespace: 'svc',\s+url: /,
     },
     {
       plugin: 'scheduler',
@@ -739,6 +739,31 @@ describe('scheduler Redis key prefix', () => {
     expect(output).toContain('k8s/secrets/svc/.env');
     expect(h.fs.read('/work/ws/apps/svc/docker/compose.yaml')).toContain('redis:');
     expect(h.fs.read('/work/ws/docker/compose.yaml')).not.toContain('redis');
+  });
+
+  it.each([
+    ['shop', /^shop$/],
+    ['shop_api', /^shop_api$/],
+    ['ws:svc', /^ws\.svc$/],
+    ['@acme/shop', /^acme-shop-[0-9a-f]{8}$/],
+    ['Shop', /^shop-[0-9a-f]{8}$/],
+    ['日本', /^[0-9a-f]{8}$/],
+    ['a'.repeat(64), /^a{64}$/],
+    ['a'.repeat(65), /^a{55}-[0-9a-f]{8}$/],
+  ])('gives the idempotency store a namespace it accepts for %s', (name, expected) => {
+    const args = getBroker('redis')!.idempotencyArgs!('endpoint', undefined, name);
+    const namespace = /namespace: '([^']*)'/.exec(args)![1]!;
+    expect(namespace).toMatch(expected);
+    // The rule of the store itself.
+    expect(namespace).toMatch(/^[a-z0-9][a-z0-9._-]{0,63}$/);
+  });
+
+  it('keeps two changed names apart, and needs a name', () => {
+    const spec = getBroker('redis')!;
+    const of = (name: string) => spec.idempotencyArgs!('endpoint', undefined, name);
+    expect(of(`${'a'.repeat(70)}1`)).not.toBe(of(`${'a'.repeat(70)}2`));
+    expect(of('Shop')).not.toBe(of('shop'));
+    expect(() => spec.idempotencyArgs!('endpoint')).toThrow('needs a project name');
   });
 
   it('escapes the name as a single-quoted string literal', () => {

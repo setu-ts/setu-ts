@@ -4,7 +4,8 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import type { IngressContext, IRequest, IRequestContext } from '@setu-ts/common';
+import type { FormBody, IngressContext, IRequest, IRequestContext } from '@setu-ts/common';
+import { CSRF_TOKEN_ACCESS_STATE_KEY, parseFormBody } from '@setu-ts/common';
 import {
   canonicalJson,
   CanonicalJsonError,
@@ -12,6 +13,7 @@ import {
   queryOf,
   requestFingerprint,
 } from '../../src/core/fingerprint.ts';
+import { lengthPrefixed, sha256Hex } from '../../src/core/hash.ts';
 
 /** A minimal request context for fingerprinting. */
 function context(request: {
@@ -20,6 +22,9 @@ function context(request: {
   url?: string;
   contentType?: string | null;
   body?: Uint8Array;
+  state?: Map<string, unknown>;
+  formData?: () => Promise<FormBody>;
+  withSlot?: boolean;
 }): IRequestContext {
   const headers = new Headers();
   if (request.contentType !== null && request.contentType !== undefined) {
@@ -31,9 +36,52 @@ function context(request: {
     url: request.url ?? 'https://example.test/orders',
     headers,
     bytes: () => Promise.resolve(request.body ?? new Uint8Array()),
+    ...(request.formData === undefined ? {} : { formData: request.formData }),
   } as unknown as IRequest;
-  return { request: fake } as unknown as IRequestContext;
+  const state = request.state ?? new Map<string, unknown>();
+  if (request.withSlot === true) {
+    const slots = new Map<object, unknown>();
+    const slot = <T>(key: object, create: () => T): T => {
+      if (!slots.has(key)) slots.set(key, create());
+      return slots.get(key) as T;
+    };
+    return { request: fake, state, slot } as unknown as IRequestContext;
+  }
+  return { request: fake, state } as unknown as IRequestContext;
 }
+
+/** Builds a multipart/form-data request body. */
+function multipart(
+  boundary: string,
+  parts: readonly (
+    | { readonly kind: 'text'; readonly name: string; readonly value: string }
+    | {
+        readonly kind: 'file';
+        readonly name: string;
+        readonly filename: string;
+        readonly mimeType: string;
+        readonly data: string;
+      }
+  )[],
+): { contentType: string; body: Uint8Array } {
+  let text = '';
+  for (const part of parts) {
+    text += `--${boundary}\r\n`;
+    text += `Content-Disposition: form-data; name="${part.name}"`;
+    if (part.kind === 'file') text += `; filename="${part.filename}"`;
+    text += '\r\n';
+    if (part.kind === 'file') text += `Content-Type: ${part.mimeType}\r\n`;
+    text += `\r\n${part.kind === 'text' ? part.value : part.data}\r\n`;
+  }
+  text += `--${boundary}--\r\n`;
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: new TextEncoder().encode(text),
+  };
+}
+
+const fieldState = (fieldName: string): Map<string, unknown> =>
+  new Map([[CSRF_TOKEN_ACCESS_STATE_KEY, { fieldName }]]);
 
 describe('requestFingerprint (M109a §3.6)', () => {
   it('differs by method', async () => {
@@ -90,6 +138,239 @@ describe('requestFingerprint (M109a §3.6)', () => {
   it('reads the raw query including the question mark', () => {
     expect(queryOf('https://x/y?a=1')).toBe('?a=1');
     expect(queryOf('https://x/y')).toBe('');
+  });
+
+  it('keeps the literal urlencoded and JSON hashes when no field is left out', async () => {
+    const urlencoded = await requestFingerprint(
+      crypto.subtle,
+      context({
+        url: 'https://example.test/orders?x=1',
+        contentType: 'application/x-www-form-urlencoded; charset=utf-8',
+        body: new TextEncoder().encode('a=1&b=two'),
+      }),
+      'request',
+    );
+    expect(urlencoded).toBe('2293f62ffe417e97a4c56dad82e96d4637521f94d644e84ca52be021129c5ff9');
+    const json = await requestFingerprint(
+      crypto.subtle,
+      context({
+        contentType: 'application/json',
+        body: new TextEncoder().encode('{"a":1}'),
+      }),
+      'request',
+    );
+    expect(json).toBe('d14b420ebeed6f7c3efacba5ed89d9ffa44f0c96a361d6f2b953a6b21f91a03e');
+  });
+
+  it('leaves out a published urlencoded form field by decoded name', async () => {
+    const base = {
+      url: 'https://example.test/orders?x=1',
+      contentType: 'application/x-www-form-urlencoded; charset=utf-8',
+      state: fieldState('_csrf'),
+    };
+    const first = await requestFingerprint(
+      crypto.subtle,
+      context({ ...base, body: new TextEncoder().encode('a=1&_csrf=one&b=two') }),
+      'request',
+    );
+    const second = await requestFingerprint(
+      crypto.subtle,
+      context({ ...base, body: new TextEncoder().encode('a=1&%5Fcsrf=two&b=two') }),
+      'request',
+    );
+    const withoutField = await requestFingerprint(
+      crypto.subtle,
+      context({ ...base, body: new TextEncoder().encode('a=1&b=two') }),
+      'request',
+    );
+    expect(first).toBe(withoutField);
+    expect(second).toBe(withoutField);
+    expect(withoutField).toBe('2293f62ffe417e97a4c56dad82e96d4637521f94d644e84ca52be021129c5ff9');
+    const changed = await requestFingerprint(
+      crypto.subtle,
+      context({
+        ...base,
+        body: new TextEncoder().encode('_csrf=one&a=1'),
+      }),
+      'request',
+    );
+    const changedAgain = await requestFingerprint(
+      crypto.subtle,
+      context({
+        ...base,
+        body: new TextEncoder().encode('_csrf=two&a=1'),
+      }),
+      'request',
+    );
+    expect(changed).toBe(changedAgain);
+  });
+
+  it.each([
+    ['?_csrf', '%3F_csrf'],
+    ['?_csrf, unescaped', '?_csrf'],
+    ['a byte order mark before _csrf', '\uFEFF_csrf'],
+  ])('keeps a changed field named %s', async (_name, field) => {
+    const hash = (value: string): Promise<string> =>
+      requestFingerprint(
+        crypto.subtle,
+        context({
+          body: new TextEncoder().encode(`a=1&${field}=${value}`),
+          contentType: 'application/x-www-form-urlencoded',
+          state: fieldState('_csrf'),
+        }),
+        'request',
+      );
+    expect(await hash('one')).not.toBe(await hash('two'));
+  });
+
+  it('keeps a changed _csrf when no field name is published', async () => {
+    const one = await requestFingerprint(
+      crypto.subtle,
+      context({
+        body: new TextEncoder().encode('_csrf=one'),
+        contentType: 'application/x-www-form-urlencoded',
+      }),
+      'request',
+    );
+    const two = await requestFingerprint(
+      crypto.subtle,
+      context({
+        body: new TextEncoder().encode('_csrf=two'),
+        contentType: 'application/x-www-form-urlencoded',
+      }),
+      'request',
+    );
+    expect(one).not.toBe(two);
+  });
+
+  it('compares multipart forms by ordered entries, not boundary', async () => {
+    const parts = [
+      { kind: 'text', name: 'title', value: 'hello' },
+      { kind: 'file', name: 'upload', filename: 'a.txt', mimeType: 'text/plain', data: 'file-a' },
+    ] as const;
+    const one = multipart('boundary-one', parts);
+    const two = multipart('boundary-two', parts);
+    const digest = (
+      content: { contentType: string; body: Uint8Array },
+      state?: Map<string, unknown>,
+    ) =>
+      requestFingerprint(
+        crypto.subtle,
+        context({
+          contentType: content.contentType,
+          body: content.body,
+          ...(state ? { state } : {}),
+        }),
+        'request',
+      );
+    const first = await digest(one);
+    expect(await digest(two)).toBe(first);
+
+    const variants = [
+      multipart('b', [{ kind: 'text', name: 'title', value: 'changed' }, parts[1]]),
+      multipart('b', [
+        parts[0],
+        { kind: 'file', name: 'upload', filename: 'a.txt', mimeType: 'text/plain', data: 'file-b' },
+      ]),
+      multipart('b', [
+        parts[0],
+        { kind: 'file', name: 'upload', filename: 'b.txt', mimeType: 'text/plain', data: 'file-a' },
+      ]),
+      multipart('b', [
+        parts[0],
+        { kind: 'file', name: 'upload', filename: 'a.txt', mimeType: 'image/png', data: 'file-a' },
+      ]),
+      multipart('b', [parts[1], parts[0]]),
+      multipart('b', [
+        { kind: 'text', name: 'title', value: 'hel' },
+        { kind: 'text', name: 'title', value: 'lo' },
+      ]),
+    ];
+    for (const variant of variants) {
+      expect(await digest(variant)).not.toBe(first);
+    }
+    expect(await digest(multipart('b', [{ kind: 'text', name: 'a', value: 'b' }]))).not.toBe(
+      await digest(
+        multipart('b', [
+          { kind: 'file', name: 'a', filename: 'b', mimeType: 'text/plain', data: 'b' },
+        ]),
+      ),
+    );
+  });
+
+  it('leaves out a published multipart text field but keeps a file with that name', async () => {
+    const state = fieldState('_csrf');
+    const withToken = multipart('b', [
+      { kind: 'text', name: '_csrf', value: 'one' },
+      { kind: 'text', name: 'title', value: 'hello' },
+    ]);
+    const withOtherToken = multipart('b', [
+      { kind: 'text', name: '_csrf', value: 'two' },
+      { kind: 'text', name: 'title', value: 'hello' },
+    ]);
+    const withoutToken = multipart('b', [{ kind: 'text', name: 'title', value: 'hello' }]);
+    const asFile = multipart('b', [
+      { kind: 'text', name: 'title', value: 'hello' },
+      { kind: 'file', name: '_csrf', filename: 'token.txt', mimeType: 'text/plain', data: 'one' },
+    ]);
+    const digest = (content: { contentType: string; body: Uint8Array }) =>
+      requestFingerprint(
+        crypto.subtle,
+        context({ contentType: content.contentType, body: content.body, state }),
+        'request',
+      );
+    const expected = await digest(withoutToken);
+    expect(await digest(withToken)).toBe(expected);
+    expect(await digest(withOtherToken)).toBe(expected);
+    expect(await digest(asFile)).not.toBe(expected);
+  });
+
+  it('reads multipart through request.formData and memoizes it in a slot', async () => {
+    const state = fieldState('_csrf');
+    const content = multipart('b', [
+      { kind: 'text', name: '_csrf', value: 'one' },
+      { kind: 'text', name: 'title', value: 'hello' },
+    ]);
+    let calls = 0;
+    const parsed = parseFormBody(content.body, content.contentType);
+    const ctx = context({
+      contentType: content.contentType,
+      body: content.body,
+      state,
+      withSlot: true,
+      formData: () => {
+        calls++;
+        return Promise.resolve(parsed);
+      },
+    });
+    const first = await requestFingerprint(crypto.subtle, ctx, 'request');
+    const again = await requestFingerprint(crypto.subtle, ctx, 'request');
+    expect(again).toBe(first);
+    expect(calls).toBe(1);
+  });
+
+  it('compares an unparseable multipart body by raw bytes', async () => {
+    const body = new TextEncoder().encode('not a multipart body');
+    const contentType = 'multipart/form-data; boundary=xyz';
+    const ctx = context({ contentType, body, state: fieldState('_csrf') });
+    const digest = await requestFingerprint(crypto.subtle, ctx, 'request');
+    expect(digest).toBe(
+      await sha256Hex(
+        crypto.subtle,
+        lengthPrefixed(['POST', '/orders', '', contentType.toLowerCase()]),
+        body,
+      ),
+    );
+    const changed = await requestFingerprint(
+      crypto.subtle,
+      context({
+        contentType: 'multipart/form-data; boundary=other',
+        body,
+        state: fieldState('_csrf'),
+      }),
+      'request',
+    );
+    expect(changed).not.toBe(digest);
   });
 });
 

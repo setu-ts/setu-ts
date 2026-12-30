@@ -79,8 +79,8 @@ moves those entries after the idempotency middleware — and on a route without 
 same point (after validation, before the handler) — so a middleware that must not run on a REPLAYED
 request (a per-key quota, say) sits behind the replay check. A refusal the band answers is recorded
 and replayed for that idempotency key — unless it answers below 200, 408, 425, 429 or 5xx, or
-throws, all of which release the key so a later attempt with the same key runs afresh; a quota
-middleware should answer 429.
+throws, all of which release the key so a later attempt with the same key runs afresh. A thrown
+error answered with 504 is recorded instead. A quota middleware should answer 429.
 
 ```typescript
 import type { MiddlewareFunction } from '@setu-ts/common';

@@ -76,7 +76,7 @@ export const REST_MIDDLEWARE: readonly MiddlewareWiring[] = [
   // `priority: 0` is load-bearing, not cosmetic: `errorHandler`'s contract
   // requires it be the OUTERMOST middleware. At the pipeline default of 500 it
   // sits inside every middleware these templates register — security-headers
-  // (10), metrics (20), ip-security (120), CORS (125), request-size (180),
+  // (10), metrics (20), ip-security (35), CORS (38), request-size (180),
   // csrf (270), plus telemetry (30) in the microservice set — so a throw from any
   // of them escapes to the adapter backstop: a bare 500 with no error body and
   // no error log. Nothing first-party registers at or below 0, so this slot is

@@ -73,8 +73,8 @@ AuthPlugin({
   `keySet.maxStaleMs`, 48 h by default. While no usable set is held, a failed fetch is tried again
   after 1 s, then 2 s, 4 s and so on, up to `keySet.minRefreshIntervalMs`. Each fetch is bounded by
   `keySet.fetchTimeoutMs` (default 5 s), 64 KiB and 64 keys, and does not follow redirects. `ttlMs`
-  may not exceed `maxStaleMs`. Fetches in flight are aborted when the application begins stopping,
-  except on Workers, where each ends at its own timeout at the latest.
+  and `minRefreshIntervalMs` may not exceed `maxStaleMs`. Fetches in flight are aborted when the
+  application begins stopping, except on Workers, where each ends at its own timeout at the latest.
 - **Health.** The `auth` indicator stays `up`; `data.current` is true only when every issuer's key
   set is current. `data.issuers` carries `stale`, `expired` and `unfetched` states. Shared issuer
   faults do not withdraw this replica from `/ready`. It reads cached state and performs no I/O, so

@@ -84,6 +84,15 @@ export class StaticTenantRegistry implements ITenantRegistry {
     this.#tenants = tenants;
   }
 
+  /**
+   * The listed tenant ids, in entry order.
+   *
+   * @returns A fresh list of the ids the registry holds
+   */
+  ids(): readonly string[] {
+    return [...this.#tenants.keys()];
+  }
+
   /** Answers the listed tenant, or `none()`. Never throws. */
   lookup(id: string): Promise<Option<ITenant>> {
     const tenant = this.#tenants.get(id);

@@ -32,6 +32,7 @@ function resolved(over: Partial<ResolvedRouteOptions> = {}): ResolvedRouteOption
     maxResponseBytes: 262_144,
     replayHeaders: [],
     redaction: undefined,
+    onUnknownOutcome: 'record',
     ...over,
   };
 }
@@ -145,11 +146,35 @@ describe('decodeHttpRecord (M109a §3.10)', () => {
     );
   });
 
-  it('rejects a status outside 200-499 and a non-integer status', () => {
-    for (const status of [199, 500, 201.5]) {
+  it('accepts 504 and rejects other statuses outside 200-499 and non-integers', () => {
+    const accepted = decodeHttpRecord(record({ v: 1, s: 504, h: [], b: null }), resolved());
+    expect(accepted).not.toBeInstanceOf(IdempotencyRecordError);
+    if (!(accepted instanceof IdempotencyRecordError)) {
+      expect(accepted.status).toBe(504);
+      expect(accepted.bodyOmitted).toBe(false);
+    }
+    for (const status of [199, 500, 502, 503, 505, 201.5]) {
       expect(
         decodeHttpRecord(record({ v: 1, s: status, h: [], b: null }), resolved()),
       ).toBeInstanceOf(IdempotencyRecordError);
+    }
+  });
+
+  it('validates the body-omitted flag', () => {
+    for (const flag of [false, 'yes', 1, null]) {
+      expect(
+        decodeHttpRecord(record({ v: 1, s: 200, h: [], b: null, o: flag }), resolved()),
+      ).toBeInstanceOf(IdempotencyRecordError);
+    }
+    const withBody = encodeHttpRecord(buffered({ body: 'hi' }), resolved(), undefined);
+    const parsed = JSON.parse(withBody.record) as Record<string, unknown>;
+    expect(decodeHttpRecord(record({ ...parsed, o: true }), resolved())).toBeInstanceOf(
+      IdempotencyRecordError,
+    );
+    const flagged = decodeHttpRecord(record({ v: 1, s: 504, h: [], b: null, o: true }), resolved());
+    expect(flagged).not.toBeInstanceOf(IdempotencyRecordError);
+    if (!(flagged instanceof IdempotencyRecordError)) {
+      expect(flagged.bodyOmitted).toBe(true);
     }
   });
 
@@ -212,38 +237,40 @@ describe('decodeHttpRecord (M109a §3.10)', () => {
   });
 });
 
-describe('replay (M109a §3.10)', () => {
-  function recorder() {
-    const state = {
-      status: 0,
-      headers: [] as [string, string][],
-      sent: undefined as Uint8Array | undefined,
-    };
-    const ctx = {
-      response: {
-        status: (code: number) => {
-          state.status = code;
-          return ctx.response;
-        },
-        header: (name: string, value: string) => {
-          state.headers.push([name, value]);
-          return ctx.response;
-        },
-        send: (body?: Uint8Array): HandlerResult => {
-          state.sent = body;
-          return undefined as unknown as HandlerResult;
-        },
+/** A context that records what `replay` wrote. */
+function recorder() {
+  const state = {
+    status: 0,
+    headers: [] as [string, string][],
+    sent: undefined as Uint8Array | undefined,
+  };
+  const ctx = {
+    response: {
+      status: (code: number) => {
+        state.status = code;
+        return ctx.response;
       },
-    } as unknown as IRequestContext;
-    return { ctx, state };
-  }
+      header: (name: string, value: string) => {
+        state.headers.push([name, value]);
+        return ctx.response;
+      },
+      send: (body?: Uint8Array): HandlerResult => {
+        state.sent = body;
+        return undefined as unknown as HandlerResult;
+      },
+    },
+  } as unknown as IRequestContext;
+  return { ctx, state };
+}
 
+describe('replay (M109a §3.10)', () => {
   it('writes the status, headers and replay sentinel and sends the body', () => {
     const { ctx, state } = recorder();
     replay(ctx, {
       status: 201,
       headers: [['content-type', 'text/plain']],
       body: new Uint8Array([1, 2]),
+      bodyOmitted: false,
     });
     expect(state.status).toBe(201);
     expect(state.headers).toEqual([
@@ -253,9 +280,112 @@ describe('replay (M109a §3.10)', () => {
     expect(state.sent).toEqual(new Uint8Array([1, 2]));
   });
 
-  it('sends no body for a status-only record', () => {
+  it('sends no body for a status-only record and marks an omitted body', () => {
     const { ctx, state } = recorder();
-    replay(ctx, { status: 204, headers: [], body: null });
+    replay(ctx, { status: 504, headers: [], body: null, bodyOmitted: true });
+    expect(state.status).toBe(504);
+    expect(state.headers).toEqual([
+      ['Idempotent-Replayed', 'true'],
+      ['Idempotent-Body-Omitted', 'true'],
+    ]);
     expect(state.sent).toBeUndefined();
+  });
+
+  it('has no omitted header for an empty record', () => {
+    const { ctx, state } = recorder();
+    replay(ctx, { status: 204, headers: [], body: null, bodyOmitted: false });
+    expect(state.headers).toEqual([['Idempotent-Replayed', 'true']]);
+    expect(state.sent).toBeUndefined();
+  });
+});
+
+describe('omitted-body records', () => {
+  const redactor: IRedactionService = {
+    redactValue: (_p, value) => value,
+    redactRecord: (record) => record,
+  };
+  const streamSnapshot = (): ResponseSnapshot =>
+    ({
+      streaming: true,
+      status: 200,
+      headers: new Headers(),
+      body: new ReadableStream<Uint8Array>(),
+    }) as ResponseSnapshot;
+
+  const cases: readonly {
+    reason: 'response-mode' | 'stream' | 'size' | 'store-limit' | 'redaction';
+    snapshot: () => ResponseSnapshot;
+    resolved: () => ResolvedRouteOptions;
+    maxRecordBytes?: number;
+  }[] = [
+    {
+      reason: 'response-mode',
+      snapshot: () => buffered({ status: 504, body: 'body' }),
+      resolved: () => resolved({ response: 'status' }),
+    },
+    {
+      reason: 'stream',
+      snapshot: streamSnapshot,
+      resolved: () => resolved(),
+    },
+    {
+      reason: 'size',
+      snapshot: () => buffered({ body: 'body' }),
+      resolved: () => resolved({ maxResponseBytes: 1 }),
+    },
+    {
+      reason: 'store-limit',
+      snapshot: () => buffered({ body: 'body' }),
+      resolved: () => resolved(),
+      maxRecordBytes: 10,
+    },
+    {
+      reason: 'redaction',
+      snapshot: () =>
+        buffered({ headers: new Headers({ 'content-type': 'text/plain' }), body: 'x' }),
+      resolved: () => resolved({ redaction: redactor }),
+    },
+  ];
+
+  it.each(cases)('carries o: true and replays the omitted header for $reason', (row) => {
+    const options = row.resolved();
+    const encoded = encodeHttpRecord(row.snapshot(), options, row.maxRecordBytes);
+    expect(encoded.omitted).toBe(row.reason);
+    const parsed = JSON.parse(encoded.record) as Record<string, unknown>;
+    expect(parsed.o).toBe(true);
+    expect(parsed.b).toBeNull();
+    const decoded = decodeHttpRecord(encoded.record, options);
+    if (decoded instanceof IdempotencyRecordError) throw decoded;
+    expect(decoded.bodyOmitted).toBe(true);
+    const { ctx, state } = recorder();
+    replay(ctx, decoded);
+    expect(state.headers).toContainEqual(['Idempotent-Body-Omitted', 'true']);
+    expect(state.headers).toContainEqual(['Idempotent-Replayed', 'true']);
+  });
+
+  it.each([
+    ['a full record', () => buffered({ body: 'ok' }), () => resolved(), undefined],
+    ['an empty 204', () => buffered({ status: 204, body: null }), () => resolved(), undefined],
+    [
+      'an empty string dropped in status mode',
+      () => buffered({ body: '' }),
+      () => resolved({ response: 'status' }),
+      undefined,
+    ],
+    [
+      'empty bytes dropped in status mode',
+      () => buffered({ body: new Uint8Array() }),
+      () => resolved({ response: 'status' }),
+      undefined,
+    ],
+  ] as const)('does not mark %s', (_name, snapshot, options, limit) => {
+    const encoded = encodeHttpRecord(snapshot(), options(), limit);
+    const decoded = decodeHttpRecord(encoded.record, options());
+    if (decoded instanceof IdempotencyRecordError) throw decoded;
+    expect(decoded.bodyOmitted).toBe(false);
+    const { ctx, state } = recorder();
+    replay(ctx, decoded);
+    expect(state.headers).toContainEqual(['Idempotent-Replayed', 'true']);
+    expect(state.headers).not.toContainEqual(['Idempotent-Body-Omitted', 'true']);
   });
 });

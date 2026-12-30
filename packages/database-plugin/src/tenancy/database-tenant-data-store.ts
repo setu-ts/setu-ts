@@ -64,8 +64,8 @@
  * before returning it, including Bigtable's separate read-back.
  *
  * **`find` filters are equality only.** A filter key starting with `$` or a
- * non-scalar value is refused, because some backends (MongoDB) read those as
- * query operators rather than as values.
+ * non-scalar value is refused with {@linkcode InvalidQueryError} (`400`), because
+ * some backends (MongoDB) read those as query operators rather than as values.
  *
  * **Lookup by key goes through the repository's own `findById`.** The bridge
  * never names the key field itself: an entity whose primary key is not `id`
@@ -91,6 +91,7 @@ import { TENANT_WRITE_CHECK, type WriteDataCheck } from '../query/field-names.ts
 import { checkConfiguredColumns } from '../query/configured-columns.ts';
 import { ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/field-for-column.ts';
 import {
+  InvalidQueryError,
   TenantColumnUnresolvedError,
   TenantIdRefusedError,
   TenantSchemaConflictError,
@@ -264,7 +265,7 @@ async function bindTenantSchema(unitOfWork: object, schema: string): Promise<voi
 function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
   for (const [key, value] of Object.entries(filter)) {
     if (key.startsWith('$')) {
-      throw new TypeError(
+      throw new InvalidQueryError(
         "DatabaseTenantDataStore.find: a filter key may not start with '$' (equality only)",
       );
     }
@@ -273,7 +274,7 @@ function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
       value instanceof Date ||
       ['string', 'number', 'boolean', 'bigint'].includes(typeof value);
     if (!scalar) {
-      throw new TypeError(
+      throw new InvalidQueryError(
         `DatabaseTenantDataStore.find: filter values must be scalars (equality only); received ${describeValueKind(value)}`,
       );
     }

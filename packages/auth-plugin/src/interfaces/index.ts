@@ -241,7 +241,8 @@ export interface TrustedIssuer {
    * (default 60 s) between fetch attempts, usually less while nothing usable is held,
    * `fetchTimeoutMs` (default 5 s, at most 2147483647) per fetch, and `maxStaleMs`
    * (default 24 hours) that the last good set stays usable after it was last
-   * confirmed while fetches fail.
+   * confirmed while fetches fail. `ttlMs` and `minRefreshIntervalMs` may not
+   * exceed `maxStaleMs`.
    */
   readonly keySet?: {
     readonly ttlMs?: number;

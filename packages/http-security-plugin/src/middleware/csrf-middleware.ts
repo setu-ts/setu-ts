@@ -28,6 +28,10 @@ export interface CsrfOptions {
    * forwarded candidate alone would let a credentialed CORS origin pass. This
    * comparison grants no proxy trust to other consumers. Default: `[]`.
    *
+   * Write each origin as a browser sends it: a web origin in lower case,
+   * without a default port, path or final slash. An app or extension origin
+   * keeps the letter case the browser sends.
+   *
    * An origin allowlist cannot admit an IdP that serves
    * `Referrer-Policy: no-referrer` (Keycloak does): the browser posts the ACS
    * with `Origin: null`, and `trustedOrigins: ['null']` admits every
@@ -81,11 +85,14 @@ export interface CsrfOptions {
  * Accepts the exact Origin sentinel `null` when Fetch Metadata reports
  * `same-origin`, including navigation POSTs under the default no-referrer
  * policy, unless {@linkcode CsrfOptions.acceptNullOriginSameOrigin} is `false`.
+ * Refuses an unsafe request that carries neither a usable Origin nor a Referer
+ * when Fetch Metadata reports `cross-site`.
  *
  * @param options - CSRF configuration
  * @returns A middleware function implementing CSRF protection
- * @throws {TypeError} When `acceptNullOriginSameOrigin` is not a boolean, or
- *   another option is not of its documented form
+ * @throws {TypeError} When `acceptNullOriginSameOrigin` is not a boolean, a
+ *   `trustedOrigins` entry is not an origin as a browser sends it, or another
+ *   option is not of its documented form
  */
 export function csrfMiddleware(options: CsrfOptions = {}): MiddlewareFunction {
   const settings = readCsrfOptions(options);
@@ -132,9 +139,20 @@ export function csrfMiddleware(options: CsrfOptions = {}): MiddlewareFunction {
 
     // Origin/Referer validation
     const sourceOrigin = extractOrigin(ctx.request);
+    // A browser that reports the request as anything but same-origin cannot
+    // legitimately carry the target's public origin, so neither forwarded
+    // candidate is consulted: a trusted proxy passing a client's
+    // `X-Forwarded-Host` through would otherwise let a credentialed CORS
+    // origin publish, and then match, its own host.
+    const fetchSite = ctx.request.headers.get('Sec-Fetch-Site')?.trim().toLowerCase();
 
-    // If both Origin and Referer are absent, pass through (non-browser clients)
+    // If both Origin and Referer are absent, pass through non-browser clients,
+    // but a browser-declared cross-site request is refused.
     if (!sourceOrigin) {
+      if (fetchSite === 'cross-site') {
+        refuseDisallowedOrigin(ctx);
+        return;
+      }
       await next();
       return;
     }
@@ -142,12 +160,6 @@ export function csrfMiddleware(options: CsrfOptions = {}): MiddlewareFunction {
     // Check if the source origin is trusted
     const requestOrigin = getRequestOrigin(ctx.request.url);
 
-    // A browser that reports the request as anything but same-origin cannot
-    // legitimately carry the target's public origin, so neither forwarded
-    // candidate is consulted: a trusted proxy passing a client's
-    // `X-Forwarded-Host` through would otherwise let a credentialed CORS
-    // origin publish, and then match, its own host (M113n audit N1).
-    const fetchSite = ctx.request.headers.get('Sec-Fetch-Site')?.trim().toLowerCase();
     // A no-referrer same-origin navigation can carry an opaque Origin.
     // Fetch Metadata is browser-owned; only this exact origin sentinel is admitted.
     if (acceptNull && sourceOrigin === 'null' && fetchSite === 'same-origin') {
@@ -176,12 +188,17 @@ export function csrfMiddleware(options: CsrfOptions = {}): MiddlewareFunction {
     }
 
     // Disallowed origin — reject with 403
-    respondWithError(ctx, {
-      status: 403,
-      title: 'Forbidden',
-      detail: 'Cross-origin request not allowed',
-    });
+    refuseDisallowedOrigin(ctx);
   };
+}
+
+/** Answers the shared disallowed-origin refusal. */
+function refuseDisallowedOrigin(ctx: IRequestContext): void {
+  respondWithError(ctx, {
+    status: 403,
+    title: 'Forbidden',
+    detail: 'Cross-origin request not allowed',
+  });
 }
 
 /**

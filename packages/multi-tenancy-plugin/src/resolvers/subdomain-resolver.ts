@@ -7,6 +7,7 @@ import type { IRequest, ITenant, ITenantResolver } from '@setu-ts/common';
 import { none, type Option, some } from '@setu-ts/common';
 import type { SubdomainResolverOptions } from '../interfaces/index.ts';
 import { readSubdomainOptions } from '../option-values.ts';
+import { publicHostOf } from './public-host.ts';
 
 /**
  * Extracts the tenant label from a host, honouring an optional base domain.
@@ -69,17 +70,23 @@ export class SubdomainResolver implements ITenantResolver {
   }
 
   /**
-   * Resolve the tenant id from the request's subdomain.
+   * Resolve the tenant id from the request's subdomain. The published public
+   * host is used when one exists; otherwise the host is read from `request.url`.
    *
    * @param request - The incoming request
    * @returns `Some` with the tenant, or `None` when the host carries no tenant
    */
   resolve(request: IRequest): Promise<Option<ITenant>> {
+    const published = publicHostOf(request);
     let host: string;
-    try {
-      host = new URL(request.url).host;
-    } catch {
-      return Promise.resolve(none());
+    if (published !== undefined) {
+      host = published;
+    } else {
+      try {
+        host = new URL(request.url).host;
+      } catch {
+        return Promise.resolve(none());
+      }
     }
 
     const label = extractSubdomainTenant(host, this.baseDomain);

@@ -7,6 +7,7 @@
  */
 import type { HttpStatusHint, IngressKind } from '@setu-ts/common';
 import { withHttpStatusHint } from '@setu-ts/common';
+import { IDEMPOTENCY_KEY_IN_USE_PROBLEM, IDEMPOTENCY_KEY_REUSED_PROBLEM } from './constants.ts';
 
 /**
  * Why an ingress work item was refused.
@@ -127,11 +128,13 @@ const WITHIN_STATUS_HINT: Readonly<
     status: 422,
     title: 'Unprocessable Entity',
     detail: 'The idempotency key was already used with a different fingerprint.',
+    problem: IDEMPOTENCY_KEY_REUSED_PROBLEM,
   },
   conflict: {
     status: 409,
     title: 'Conflict',
     detail: 'Another call holds this idempotency key; retry.',
+    problem: IDEMPOTENCY_KEY_IN_USE_PROBLEM,
   },
   'store-failed': {
     status: 503,

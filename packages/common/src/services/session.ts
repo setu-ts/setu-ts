@@ -20,8 +20,9 @@ import type { IRequestContext } from '../http.ts';
  * `multi-tenancy-plugin`'s tenant middleware reads it for the tenant-binding
  * compare that runs on whichever side sees the tenant second (M101c, V8-7).
  *
- * Application code must not read or write this key. `clear()` drops it and
- * the next commit re-binds it. `regenerate()` preserves the tenant binding.
+ * Application code must not read or write this key. `clear()` drops it, and
+ * the next commit binds the session again only when it holds application data and the request has a
+ * tenant. `regenerate()` preserves the tenant binding.
  *
  * @since 0.9.0
  */
@@ -160,6 +161,10 @@ export interface ISession {
    *
    * With a session store, a request that sets no key of its own after this ends the stored session,
    * as a sign-out. Use {@linkcode ISession.destroy} to end a session with any strategy.
+   *
+   * When you set new values after it, call {@linkcode ISession.regenerate} too: the session keeps
+   * its id, so requests that are already running can still save to it. With a session store, a save
+   * to the old id is refused after that.
    */
   clear(): void;
   /**

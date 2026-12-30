@@ -50,6 +50,38 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — common, exceptions, kernel** (PR pending) — Error answers no longer carry headers set
   for another body, such as `content-encoding`, `etag` or a `cache-control` without `no-store`
   ([upgrade step](docs/upgrading.md#set-caching-headers-for-errors-in-respond)).
+- **BREAKING — http-security-plugin** (PR pending) — Client address resolution (`ipSecurity`) runs
+  at priority 35 and `cors` at 38, before tenant (40) and locale (45) resolution and request logging
+  (100); they ran at 120 and 125
+  ([upgrade step](docs/upgrading.md#check-middleware-that-runs-around-cors-and-ipsecurity)).
+- **BREAKING — http-security-plugin** (PR pending) — A `cors.origin` or `csrf.trustedOrigins` entry
+  that is not spelled as a browser sends it is refused at start
+  ([upgrade step](docs/upgrading.md#write-corsorigin-and-csrftrustedorigins-as-a-browser-sends-them)).
+- **BREAKING — multi-tenancy-plugin** (PR pending) — A tenant resolver that throws answers `503` and
+  stops the chain, instead of counting as no tenant. Return `none()` for no tenant
+  ([upgrade step](docs/upgrading.md#return-none-from-a-tenant-resolver-instead-of-throwing)).
+- **BREAKING — multi-tenancy-plugin** (PR pending) — The path resolver decodes its segment, so an id
+  with an encoded character changes
+  ([upgrade step](docs/upgrading.md#expect-decoded-ids-from-the-path-tenant-resolver)).
+- **BREAKING — multi-tenancy-plugin** (PR pending) — `header.name` and `jwt.headerName` must be HTTP
+  header names, and a static `tenants` list whose ids cannot name schemas is refused at start
+  ([upgrade step](docs/upgrading.md#correct-tenants-ids-and-header-names-that-cannot-work)).
+- **BREAKING — http-security-plugin** (PR pending) — `csrf` refuses an unsafe request with
+  `Sec-Fetch-Site: cross-site` that has neither `Origin` nor `Referer`
+  ([upgrade step](docs/upgrading.md#send-origin-with-cross-site-requests-that-csrf-checks)).
+- **BREAKING — idempotency-plugin** (PR pending) — A route behind `idempotent()` records the `504`
+  that answers a thrown error, and a repeat gets that `504` instead of running the handler.
+  `onUnknownOutcome: 'release'` frees the key
+  ([upgrade step](docs/upgrading.md#choose-onunknownoutcome-for-idempotent-routes)).
+- **BREAKING — idempotency-plugin** (PR pending) — `idempotent()` throws at once for a `redaction`
+  it cannot use; requests failed before
+  ([upgrade step](docs/upgrading.md#pass-idempotent-a-redaction-policy-with-fields)).
+- **BREAKING — session-plugin** (PR pending) — `SessionPlugin` refuses cookie names, domains, paths
+  and lifetimes and a `csrf.headerName` that cannot work
+  ([upgrade step](docs/upgrading.md#correct-sessionplugin-cookie-settings-that-cannot-work)).
+- **BREAKING — auth-plugin** (PR pending) — A `keySet.minRefreshIntervalMs` above `maxStaleMs` is
+  refused at start
+  ([upgrade step](docs/upgrading.md#keep-keysetminrefreshintervalms-within-maxstalems)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -836,6 +868,22 @@ All notable changes to this project are documented here. The format follows
   with a clear error, and the published types compile without `skipLibCheck`.
 - **decorator-plugin** (PR pending) — Without `DiPlugin`, a service listed before the one it needs
   is refused with the order that works, and a circle of services is named.
+- **session-plugin** (PR pending) — A session is tied to its tenant only when it holds application
+  data, and `csrf.signInPage` also answers for a new anonymous session.
+- **idempotency-plugin** (PR pending) — A repeat whose body was not stored says so with
+  `Idempotent-Body-Omitted: true`. Multipart forms are compared by fields and files, form tokens are
+  left out, and `key: { bodyField }` reads forms.
+- **idempotency-plugin** (PR pending) — The in-progress `409` and the reused-key `422` have problem
+  types of their own, `idempotency-key-in-use` and `idempotency-key-reused`, and the `409` carries
+  `Retry-After`.
+- **multi-tenancy-plugin, http-security-plugin** (PR pending) — The subdomain resolver reads the
+  public host when `trustForwardedHost` is on.
+- **database-plugin** (PR pending) — A tenant repository's `find` answers a filter that is not a
+  plain equality map with `400`.
+- **cli** (PR pending) — `setu add idempotency --store redis` takes the namespace from the project
+  name.
+- **cli** (PR pending) — `setu add session` and `setu add multi-tenancy` print the first options to
+  consider.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`
@@ -1013,6 +1061,9 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#keep-the-last-log-lines-on-node-with-flushoutput)).
 - **cli** (#671) — The README of a full-stack workspace member explains `DEV_HOST` and
   `server.allowedHosts`, as a standalone project's does.
+- **session-plugin** (PR pending) — A stored session keeps its tenant when overlapping requests for
+  different tenants save it; the later request's changes are not saved. A request without a tenant
+  saves its changes and keeps the stored tenant.
 - **session-plugin** (#669) — A sign-out whose cookie names an id already replaced also ends the
   session it was replaced with, up to 16 `regenerate()` calls later, when the request commits its
   session, or throws after `clear()` and `regenerate()`.

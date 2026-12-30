@@ -8,6 +8,7 @@ import {
   SubdomainResolver,
 } from '../../src/resolvers/subdomain-resolver.ts';
 import { createFakeRequest } from '../fixtures/fake-request.ts';
+import { setPublicHost } from '../../src/resolvers/public-host.ts';
 
 describe('subdomain resolver', () => {
   describe('without a configured baseDomain', () => {
@@ -51,6 +52,15 @@ describe('subdomain resolver', () => {
         createFakeRequest({ url: 'not-a-valid-url-without-protocol' }),
       );
       expect(result.present).toBe(false);
+    });
+
+    it('uses the published public host when one was recorded for the request', async () => {
+      const request = createFakeRequest({ url: 'not-a-valid-url-without-protocol' });
+      setPublicHost(request, 'acme.example.com:8443');
+      const resolver = new SubdomainResolver({ baseDomain: 'example.com' });
+      const result = await resolver.resolve(request);
+      assertSome(result);
+      expect(result.value.id).toEqual('acme');
     });
   });
 

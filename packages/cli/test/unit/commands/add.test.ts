@@ -671,7 +671,7 @@ describe('M139d add request and backend contracts', () => {
       const at = wired.indexOf('app.register(\n    IdempotencyPlugin({');
       expect(at).toBeGreaterThan(wired.indexOf('const app = await createFullStackAppFromConfig('));
       expect(oneLine(wired.slice(at))).toContain(
-        `store: { type: 'redis', namespace: 'setu', ${value}, }, }), );`,
+        `store: { type: 'redis', namespace: 'shop', ${value}, }, }), );`,
       );
       expect(wired.slice(at)).not.toContain('config.get');
       expect(wired).toContain("import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';");
@@ -699,7 +699,7 @@ describe('M139d add request and backend contracts', () => {
     expect(await h.run(['idempotency', '--store', 'redis', '--dir', '/app/shop'])).toBe(0);
     expect(h.read(path).split('IdempotencyPlugin(')).toHaveLength(2);
     expect(oneLine(h.read(path))).toContain("IdempotencyPlugin({ store: { type: 'redis'");
-    const configured = h.read(path).replace("namespace: 'setu'", "namespace: 'mine'");
+    const configured = h.read(path).replace("namespace: 'shop'", "namespace: 'mine'");
     await h.fs.writeFile(path, new TextEncoder().encode(configured));
     h.out.length = 0;
     expect(await h.run(['idempotency', '--store', 'redis', '--dir', '/app/shop'])).toBe(0);
@@ -732,7 +732,7 @@ describe('M139d add request and backend contracts', () => {
     const path = '/app/ws/apps/portal/setu.config.ts';
     expect(await h.run(['idempotency', '--dir', '/app/ws/apps/portal'])).toBe(0);
     expect(oneLine(h.read(path))).toMatch(
-      /app\.register\( IdempotencyPlugin\(\{ store: \{ type: 'redis', namespace: 'setu', url: process\.env/,
+      /app\.register\( IdempotencyPlugin\(\{ store: \{ type: 'redis', namespace: 'ws\.portal', url: process\.env/,
     );
   });
   // Each add that wires a plugin extends the member's import of its transport
@@ -3771,6 +3771,32 @@ describe('runAddCommand', () => {
     expect(worker.out.join('\n')).toContain('docs/upgrading.md');
   });
 
+  it.each([
+    ['session', "pass store: 'cache'", 'pass csrf: {}'],
+    ['multi-tenancy', 'check that the signed-in user belongs to it', 'If HttpSecurityPlugin'],
+  ])('names the first options of %s once, not on a run that finds it', async (pkg, ...notes) => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run([pkg]), h.err.join('\n')).toBe(0);
+    for (const note of notes) expect(h.out.join('\n').split(note)).toHaveLength(2);
+
+    const [symbol, call] =
+      pkg === 'session'
+        ? ['SessionPlugin', 'SessionPlugin()']
+        : ['MultiTenancyPlugin', "MultiTenancyPlugin({ resolver: 'header' })"];
+    const registered = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts':
+        `import { ${symbol} } from '@setu-ts/${pkg}-plugin';\n` +
+        FUNCTIONAL_CONFIG.replace('...(devtool', `${call},\n      ...(devtool`),
+    });
+    expect(registered.read('/app/setu.config.ts')).toContain(call);
+    expect(await registered.run([pkg]), registered.err.join('\n')).toBe(0);
+    for (const note of notes) expect(registered.out.join('\n')).not.toContain(note);
+  });
+
   it('prints only registrations that type-check against their plugin option types', async () => {
     // The fixture is reached by `deno check packages`, so each line it carries
     // compiles against the real option type; this test pins that every printed
@@ -6140,7 +6166,7 @@ describe('the complete registrations are written', () => {
     // One call carries both keys: the transport's store, then the transactional
     // store AgentRunsPlugin needs to boot.
     expect(config.split('IdempotencyPlugin(').length - 1).toBe(1);
-    expect(config).toContain(flat("store: { type: 'redis', namespace: 'setu', url:"));
+    expect(config).toContain(flat("store: { type: 'redis', namespace: 'app', url:"));
     expect(config).toContain(
       flat(
         'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }',

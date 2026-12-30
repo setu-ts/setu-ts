@@ -119,7 +119,7 @@ describe('TrustedIssuer validation at construction', () => {
     const [compiled] = compileIssuers([
       {
         ...base,
-        keySet: { fetchTimeoutMs: 2_147_483_647, ttlMs: 1000, maxStaleMs: 1000 },
+        keySet: { fetchTimeoutMs: 2_147_483_647 },
       },
     ]);
     expect(compiled.timings.fetchTimeoutMs).toBe(2_147_483_647);
@@ -130,8 +130,24 @@ describe('TrustedIssuer validation at construction', () => {
       'keySet.ttlMs must not exceed keySet.maxStaleMs',
     );
     expect(refusal([{ ...base, keySet: { ttlMs: 48 * 3_600_000 } }])).toContain('must not exceed');
-    const [compiled] = compileIssuers([{ ...base, keySet: { ttlMs: 1000, maxStaleMs: 1000 } }]);
+    const [compiled] = compileIssuers([
+      { ...base, keySet: { ttlMs: 1000, minRefreshIntervalMs: 1000, maxStaleMs: 1000 } },
+    ]);
     expect(compiled.timings.ttlMs).toBe(1000);
+  });
+
+  it('refuses a minRefreshIntervalMs above maxStaleMs, accepting them equal', () => {
+    const keySet = { ttlMs: 30_000, maxStaleMs: 30_000 };
+    const rule = 'keySet.minRefreshIntervalMs must not exceed keySet.maxStaleMs';
+    // The default interval is 60 s.
+    expect(refusal([{ ...base, keySet }])).toContain(rule);
+    expect(refusal([{ ...base, keySet: { ...keySet, minRefreshIntervalMs: 30_001 } }])).toContain(
+      rule,
+    );
+    const [compiled] = compileIssuers([
+      { ...base, keySet: { ...keySet, minRefreshIntervalMs: 30_000 } },
+    ]);
+    expect(compiled.timings.minRefreshIntervalMs).toBe(30_000);
   });
 
   it('refuses http without issuers, since nothing would read it', () => {

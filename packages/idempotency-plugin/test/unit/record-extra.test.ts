@@ -27,6 +27,7 @@ function resolved(over: Partial<ResolvedRouteOptions> = {}): ResolvedRouteOption
     maxResponseBytes: 262_144,
     replayHeaders: [],
     redaction: undefined,
+    onUnknownOutcome: 'record',
     ...over,
   };
 }

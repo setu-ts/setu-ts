@@ -4,6 +4,8 @@
  *
  * @module
  */
+import type { ProblemTypeInit } from '@setu-ts/common';
+import { ERROR_TYPE_BASE } from '@setu-ts/common';
 import { SINGLE_RESPONSE_HEADERS } from '@setu-ts/common/response-cache';
 
 /** The request header the default HTTP key source reads. */
@@ -11,6 +13,21 @@ export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
 
 /** The response header written when a stored record is replayed. */
 export const IDEMPOTENT_REPLAYED_HEADER = 'Idempotent-Replayed';
+
+/** The response header written when a replayed record left out its body. */
+export const IDEMPOTENT_BODY_OMITTED_HEADER = 'Idempotent-Body-Omitted';
+
+/** Problem type for a request whose key is already being processed. */
+export const IDEMPOTENCY_KEY_IN_USE_PROBLEM: ProblemTypeInit = Object.freeze({
+  type: `${ERROR_TYPE_BASE}/idempotency-key-in-use`,
+  title: 'Idempotency Key In Use',
+});
+
+/** Problem type for a key reused with a different request. */
+export const IDEMPOTENCY_KEY_REUSED_PROBLEM: ProblemTypeInit = Object.freeze({
+  type: `${ERROR_TYPE_BASE}/idempotency-key-reused`,
+  title: 'Idempotency Key Reused',
+});
 
 /**
  * The request-state key under which the middleware records the derived store
@@ -129,7 +146,7 @@ export const MAX_CANONICAL_DEPTH = 64;
 /** Lowest status a completed record may carry and `decodeHttpRecord` accepts. */
 export const RECORDABLE_STATUS_MIN = 200;
 
-/** Highest recordable status — a stored 5xx can only be tampering. */
+/** Highest status accepted in 200-499; 504 is also recordable. */
 export const RECORDABLE_STATUS_MAX = 499;
 
 /** Response statuses treated as transient and released rather than recorded (§3.8). */

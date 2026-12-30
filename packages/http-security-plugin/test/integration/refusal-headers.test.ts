@@ -1,6 +1,6 @@
 /**
  * The request-size refusals carry the same security and CORS headers as every other response:
- * security headers run at priority 10 and CORS at 125, both before request size (180).
+ * security headers run at priority 10 and CORS at 38, both before request size (180).
  */
 import { describe, expect, it } from 'vitest';
 import { CLIENT_IP_STATE_KEY } from '@setu-ts/common';

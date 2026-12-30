@@ -65,7 +65,8 @@ export class JwtResolver implements ITenantResolver {
    * @param options - The claim, the header name and the decode function;
    *   `decode` is awaited and called on this object
    * @param logger - Receives one `warn` per kind of malformed claim (since 0.15.0)
-   * @throws {TypeError} When the claim or header name is not clean text, or `decode` is not a function
+   * @throws {TypeError} When the claim is not clean text, the header name is not an HTTP
+   *   header name, or `decode` is not a function
    */
   constructor(options: JwtResolverOptions & { readonly decode: JwtDecode }, logger?: ILogger) {
     const checked = readJwtOptions(options);

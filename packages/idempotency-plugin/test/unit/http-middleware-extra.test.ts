@@ -47,6 +47,7 @@ function makeCtx(options: {
   snapshot?: ResponseSnapshot;
   user?: { id: string };
   path?: string;
+  body?: Uint8Array;
 }) {
   const captured = { status: 0, json: undefined as unknown };
   const request = {
@@ -56,7 +57,7 @@ function makeCtx(options: {
     headers: options.headers ?? new Headers({ 'Idempotency-Key': 'k' }),
     user: options.user ?? { id: 'u1' },
     json: options.json ?? (() => Promise.resolve({})),
-    bytes: () => Promise.resolve(new Uint8Array()),
+    bytes: () => Promise.resolve(options.body ?? new Uint8Array()),
   };
   const response = {
     status: (code: number) => {
@@ -109,7 +110,10 @@ function middleware(store: IIdempotencyStore, options: IdempotentRouteOptions, l
 describe('createHttpMiddleware — bodyField key source (M109a §3.6 step 2)', () => {
   it('uses a string field', async () => {
     const { store, calls } = recordingStore({ outcome: 'claimed', takeover: false });
-    const { ctx } = makeCtx({ json: () => Promise.resolve({ id: 'k1' }) });
+    const { ctx } = makeCtx({
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: () => Promise.resolve({ id: 'k1' }),
+    });
     await middleware(store, { key: { bodyField: 'id' } })(ctx, () => Promise.resolve());
     expect(calls.claim).toHaveLength(1);
   });
@@ -122,7 +126,77 @@ describe('createHttpMiddleware — bodyField key source (M109a §3.6 step 2)', (
     ];
     for (const json of cases) {
       const { store, calls } = recordingStore({ outcome: 'claimed', takeover: false });
-      const { ctx, captured } = makeCtx({ json });
+      const { ctx, captured } = makeCtx({
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json,
+      });
+      await middleware(store, { key: { bodyField: 'id' } })(ctx, () => Promise.resolve());
+      expect(captured.status).toBe(400);
+      expect(calls.claim).toHaveLength(0);
+    }
+  });
+
+  it('reads the key from a urlencoded and a multipart form', async () => {
+    const encoder = new TextEncoder();
+    const urlencoded = makeCtx({
+      headers: new Headers({ 'content-type': 'application/x-www-form-urlencoded' }),
+      body: encoder.encode('id=key-1&x=1'),
+    });
+    const { store: urlStore, calls: urlCalls } = recordingStore({
+      outcome: 'claimed',
+      takeover: false,
+    });
+    await middleware(urlStore, { key: { bodyField: 'id' } })(urlencoded.ctx, () =>
+      Promise.resolve(),
+    );
+    expect(urlencoded.captured.status).toBe(0);
+    expect(urlCalls.claim).toHaveLength(1);
+
+    const boundary = 'test-boundary';
+    const body = encoder.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="id"\r\n\r\nkey-1\r\n--${boundary}--\r\n`,
+    );
+    const multipart = makeCtx({
+      headers: new Headers({ 'content-type': `multipart/form-data; boundary=${boundary}` }),
+      body,
+    });
+    const { store: multiStore, calls: multiCalls } = recordingStore({
+      outcome: 'claimed',
+      takeover: false,
+    });
+    await middleware(multiStore, { key: { bodyField: 'id' } })(multipart.ctx, () =>
+      Promise.resolve(),
+    );
+    expect(multipart.captured.status).toBe(0);
+    expect(multiCalls.claim).toHaveLength(1);
+  });
+
+  it('answers 400 for a missing form field, a file part and blank text', async () => {
+    const encoder = new TextEncoder();
+    const boundary = 'test-boundary';
+    const cases: { headers: Headers; body: Uint8Array }[] = [
+      {
+        headers: new Headers({ 'content-type': 'application/x-www-form-urlencoded' }),
+        body: encoder.encode('x=1'),
+      },
+      {
+        headers: new Headers({ 'content-type': 'application/x-www-form-urlencoded' }),
+        body: encoder.encode('id='),
+      },
+      {
+        headers: new Headers({ 'content-type': `multipart/form-data; boundary=${boundary}` }),
+        body: encoder.encode(`--${boundary}--\r\n`),
+      },
+      {
+        headers: new Headers({ 'content-type': `multipart/form-data; boundary=${boundary}` }),
+        body: encoder.encode(
+          `--${boundary}\r\nContent-Disposition: form-data; name="id"; filename="id.txt"\r\nContent-Type: text/plain\r\n\r\nkey-1\r\n--${boundary}--\r\n`,
+        ),
+      },
+    ];
+    for (const input of cases) {
+      const { store, calls } = recordingStore({ outcome: 'claimed', takeover: false });
+      const { ctx, captured } = makeCtx(input);
       await middleware(store, { key: { bodyField: 'id' } })(ctx, () => Promise.resolve());
       expect(captured.status).toBe(400);
       expect(calls.claim).toHaveLength(0);

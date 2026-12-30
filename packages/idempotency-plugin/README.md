@@ -85,8 +85,9 @@ The middleware runs these steps in this order:
 
 1. **Safe method** — `GET`, `HEAD`, `OPTIONS` pass through with no store call.
 2. **Key extraction** — from the configured header (default `Idempotency-Key`), a body field, or a
-   function, which may be asynchronous. A function returns `undefined` for a missing key; any other
-   value that is not usable text is an invalid key.
+   function, which may be asynchronous. `bodyField` reads JSON, URL-encoded and multipart bodies; a
+   file is an invalid key. A function returns `undefined` for a missing key; any other value that is
+   not usable text is an invalid key.
 3. **Missing key with `required: false`** passes through, before any principal check.
 4. **Principal** — `principal: 'required'` (the default) answers `401` when no principal is present.
    When nobody could tell who the caller is, because authentication itself failed, both modes answer
@@ -97,8 +98,11 @@ The middleware runs these steps in this order:
    `response: 'status'` unless the response is safe to show any anonymous caller.
 5. **Missing key with `required: true`** answers `400`; an invalid key answers `400`.
 6. **Fingerprint** — by default a SHA-256 over the method, path, raw query, content-type and body
-   bytes. A `fingerprint` function, which may be asynchronous, returns text instead (empty text
-   counts); any other answer throws `TypeError` before a key is claimed.
+   bytes. A multipart form is compared by its fields and files in order (name, value, file name,
+   type and content), as `ctx.request.formData()` returns them, so the boundary does not matter. The
+   form token of session-plugin's form CSRF is left out of both form encodings. A `fingerprint`
+   function, which may be asynchronous, returns text instead (empty text counts); any other answer
+   throws `TypeError` before a key is claimed.
 7. **Scope and key derivation**, then **claim**.
 8. **Outcome** — replay, or an error status.
 
@@ -110,8 +114,13 @@ The middleware runs these steps in this order:
 | key invalid                    | `400`        |
 | fingerprint mismatch           | `422`        |
 | claim in progress              | `409`        |
+| recorded timeout               | `504`        |
 | capacity exceeded              | `429`        |
 | claim failed / bad record      | `503`        |
+
+With `errorHandler({ format: 'rfc9457' })`, the `409` has the type
+`https://setu-ts.dev/errors/idempotency-key-in-use` and the `422`
+`https://setu-ts.dev/errors/idempotency-key-reused`. The `409` carries `Retry-After: 1`.
 
 <!-- version:history -->
 
@@ -119,13 +128,17 @@ The middleware runs these steps in this order:
 middleware (`deriveErrorResponses`, on by default): `400`, `409`, `422`, `429`, and `401` unless the
 route sets `principal: 'optional'`, plus `Idempotent-Replayed` on its success responses. The brand
 records the principal rule as `principalRequired` (since 0.13.0). `503` (a store fault, or
-authentication that failed) is not documented.
+authentication that failed), a recorded `504`, `Idempotent-Body-Omitted` and the `409`'s
+`Retry-After` are not documented.
 
 ## Failure classification
 
 After a claim, the middleware runs the handler and then:
 
-- a **thrown** error — including a thrown 4xx — releases the claim and rethrows the original error;
+- a **thrown** error the client is answered with `504` for is recorded: see
+  [below](#when-the-outcome-of-a-write-is-unknown);
+- any other **thrown** error — including a thrown 4xx — releases the claim and rethrows the original
+  error;
 - a **returned** `2xx`/`4xx` (except `408`, `425`, `429`) is recorded;
 - a returned `5xx`, `408`, `425`, `429`, or any status below `200` is released, not recorded. This
   is a deliberate departure from providers that replay `500`s.
@@ -134,14 +147,43 @@ The caller sees the response the handler produced, even if `complete` or `releas
 failed `complete` the record stays in-progress: a retry inside the lease gets `409`, a retry after
 it re-executes.
 
+**Set `leaseMs` above the longest run of the handler.** The claim is held for `leaseMs` (default
+60,000 ms for HTTP). When the handler takes longer, a repeat can claim the key and run it a second
+time: `idempotent({ leaseMs: 180_000 })`.
+
+### When the outcome of a write is unknown
+
+A call that times out or loses its connection may still have done its work. Running the handler
+again could then do it twice, so the key keeps the `504`: a repeat gets the same `504` with
+`Idempotent-Replayed: true`, and the handler does not run. The record lives for `ttlMs`.
+
+This holds for every error the handler throws that is answered with `504`: a database, mail or
+broker call, a time limit of `resilience-plugin`, or the application's own. It needs
+`errorHandler()`: without it such an error is answered with `500`, and the key is freed. A `504` the
+handler returns itself frees the key too.
+
+- **What the client does:** check whether the work was saved. If it was not, send the request with a
+  new key.
+- **A lost read counts too**, because the error does not say which call was lost. For a handler that
+  only reads, or that is safe to run twice, set `idempotent({ onUnknownOutcome: 'release' })`: the
+  key is freed and a repeat runs the handler.
+- **An error inside `within`'s callback** releases the key: its transaction was rolled back.
+- Queue jobs and broker messages behind `idempotentIngress` run again after any thrown error.
+
 ## Replay rules
 
 A replay writes the stored status and headers, adds `Idempotent-Replayed: true`, and sends the
 stored body. Only an ALLOW list of headers is stored and replayed; a fixed DENY list (`Set-Cookie`,
 `Content-Language`, `RateLimit-*`, `Retry-After`, `X-Request-Id`, `traceparent`, `Date`,
 `Content-Length`, …) is never stored and is refused in `replayHeaders`. The stored record is
-re-validated on every replay (status `200`–`499`, current allow/deny lists, body size), so a
-tampered record answers `503` instead of being replayed.
+re-validated on every replay (status `200`–`499` or `504`, current allow/deny lists, body size), so
+a tampered record answers `503` instead of being replayed.
+
+**A response whose body was not stored** is replayed with its status and
+`Idempotent-Body-Omitted: true`. That is every body with `response: 'status'`, a stream, and a body
+larger than `maxResponseBytes` (default 262,144 bytes). It is also a body that is not a JSON object
+on a route with `redaction`, and a record larger than the store allows. When the client sees the
+header, it can read the resource again.
 
 **Query order matters.** The default fingerprint hashes the raw query exactly as received, so
 `?a=1&b=2` and `?b=2&a=1` fingerprint differently.
@@ -150,9 +192,10 @@ tampered record answers `503` instead of being replayed.
 
 A keyed request carries a non-safelisted header, so a cross-origin browser call is preflighted. The
 `corsMiddleware` from `@setu-ts/http-security-plugin` must allow it and expose the replay header:
-`allowedHeaders` must include `idempotency-key`, and `exposedHeaders: ['idempotent-replayed']` is
-needed for the page to read the `Idempotent-Replayed` header. The CORS middleware must run before
-`idempotent()`: a replay only adds headers, so the exposed list survives it.
+`allowedHeaders` must include `idempotency-key`, and
+`exposedHeaders: ['idempotent-replayed', 'idempotent-body-omitted', 'retry-after']` is needed for
+the page to read those headers. The CORS middleware must run before `idempotent()`: a replay only
+adds headers, so the exposed list survives it.
 
 Send the key per call through the generated operation's trailing `request` parameter
 (`request?: OperationRequestOptions`): `api.createOrder({ body }, { idempotencyKey })`.

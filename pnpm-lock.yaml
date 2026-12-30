@@ -3083,6 +3083,9 @@ importers:
       '@setu-ts/sdk':
         specifier: workspace:^
         version: link:../sdk
+      '@setu-ts/session-plugin':
+        specifier: workspace:^
+        version: link:../session-plugin
       '@setu-ts/testing':
         specifier: workspace:^
         version: link:../testing
@@ -3460,6 +3463,9 @@ importers:
       '@setu-ts/health-plugin':
         specifier: workspace:^
         version: link:../health-plugin
+      '@setu-ts/http-security-plugin':
+        specifier: workspace:^
+        version: link:../http-security-plugin
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel

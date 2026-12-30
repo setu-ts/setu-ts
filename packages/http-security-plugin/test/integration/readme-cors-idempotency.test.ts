@@ -12,7 +12,7 @@ const corsOptions = {
   // Omit `allowedHeaders` and an allowed origin's preflight echoes whatever
   // the browser asked for. List them here to allow only those.
   allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-csrf-token'],
-  exposedHeaders: ['idempotent-replayed'],
+  exposedHeaders: ['idempotent-replayed', 'idempotent-body-omitted', 'retry-after'],
   maxAge: 86400,
 };
 
