@@ -306,6 +306,7 @@ export interface IResponse {
   setHeaders(headers: Readonly<Record<string, string>>): IResponse;
   /**
    * Sends a JSON response.
+   * Sets `content-type` to `application/json; charset=utf-8` unless you set one.
    *
    * @typeParam T - The body type
    * @param body - Value serialized to JSON
@@ -314,6 +315,7 @@ export interface IResponse {
   json<T>(body: T): HandlerResult;
   /**
    * Sends a plain-text response.
+   * Sets `content-type` to `text/plain; charset=utf-8` unless you set one.
    *
    * @param body - The response text
    * @returns The handler result
@@ -321,7 +323,7 @@ export interface IResponse {
   text(body: string): HandlerResult;
   /**
    * Sends an HTML response.
-   *
+   * Sets `content-type` to `text/html; charset=utf-8` unless you set one.
    * The `text/html; charset=utf-8` media type is set explicitly — a bare
    * `text/html` lets a browser sniff the encoding.
    *

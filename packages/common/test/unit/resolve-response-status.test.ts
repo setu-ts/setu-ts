@@ -2,9 +2,8 @@
  * Tests for the serveable-status guard on the error responder seam.
  *
  * The web `Response` constructor throws `RangeError` outside `[200, 599]` and
- * for a non-integer, so an application-authored status — `FlagGuardOptions
- * .statusCode`, the multi-tenancy `rejectionStatus`, a `WebSocketGuardDecision
- * .status` — could make the error path itself the fault. `4004` is the case
+ * for a non-integer, so a status the application writes, such as a
+ * `WebSocketGuardDecision.status`, could make the error path itself the fault. `4004` is the case
  * that matters: a plausible typo for `404`.
  *
  * @module
