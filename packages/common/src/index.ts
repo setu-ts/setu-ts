@@ -634,11 +634,16 @@ export type {
 export { breakerPolicyRangeError, createBreakerWindow } from './services/breaker-window.ts';
 export type { IBreakerWindow } from './services/breaker-window.ts';
 export type {
+  ByteRange,
   IStorage,
+  ListObjectsOptions,
+  ListObjectsResult,
   PutObjectOptions,
   SignedUpload,
   SignedUploadUrlOptions,
   SignedUrlOptions,
+  StorageObjectDetails,
+  StorageObjectSummary,
 } from './services/storage.ts';
 export type {
   IMailer,

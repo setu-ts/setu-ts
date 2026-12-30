@@ -6,18 +6,27 @@
  * @module
  */
 import type {
+  ByteRange,
   IStorage,
+  ListObjectsOptions,
+  ListObjectsResult,
   PutObjectOptions,
   SignedUpload,
   SignedUploadUrlOptions,
   SignedUrlOptions,
   StorageDiagnosticsOperation,
+  StorageObjectDetails,
 } from '@setu-ts/common';
 import {
   assertStorageKey,
+  InvalidCursorError,
   StorageObjectNotFoundError,
   StorageOperationUnsupportedError,
 } from '@setu-ts/common';
+import { assertDownloadName } from './download-name.ts';
+import { assertByteRange } from './storage-range.ts';
+import { validateListOptions, wrapStorageCursor } from './storage-list.ts';
+import { answeredStatus } from '../providers/fault.ts';
 import { signedUploadKeyRefusal } from './storage-key.ts';
 import type { StorageProvider } from '../interfaces/index.ts';
 import type { StorageObservationCollector } from '../diagnostics/storage-observations.ts';
@@ -168,8 +177,8 @@ function observeStorageCall<T>(
  * never see it. `async` turns it into a rejection.
  *
  * When its StoragePlugin was opted into diagnostics (M98m), the existing
- * operations are counted under one approved alias. Signed uploads and
- * streamed writes are excluded. The
+ * operations are counted under one approved alias. Signed uploads, streamed
+ * writes and the `stat`/`list`/`getRange`/`copy`/`move` operations are excluded. The
  * `getStream` buffered fallback shares the private unobserved buffered read
  * with `get`, so one fallback is exactly ONE `getStream` observation — the
  * internal read is never counted as a second public `get`, and a concurrent
@@ -287,7 +296,11 @@ export class StorageService implements IStorage {
    */
   async getSignedUrl(path: string, options: SignedUrlOptions): Promise<string> {
     assertStorageKey(path);
-    const signingOptions = { expiresIn: readSignedExpiry(options) };
+    if (options?.downloadName !== undefined) assertDownloadName(options.downloadName);
+    const signingOptions: { expiresIn: number; downloadName?: string } = {
+      expiresIn: readSignedExpiry(options),
+      ...(options.downloadName === undefined ? {} : { downloadName: options.downloadName }),
+    };
     const collector = collectors.get(this);
     if (collector === undefined) {
       return this.#provider.getSignedUrl(path, signingOptions);
@@ -402,6 +415,144 @@ export class StorageService implements IStorage {
       return;
     }
     await putStream.call(this.#provider, path, body, options);
+  }
+
+  /**
+   * Reports an object's details. This operation intentionally bypasses
+   * storage diagnostics, like {@linkcode putStream}.
+   *
+   * @since 0.15.0
+   */
+  async stat(path: string): Promise<StorageObjectDetails> {
+    assertStorageKey(path);
+    const stat = this.#provider.stat;
+    if (stat === undefined) {
+      throw new StorageOperationUnsupportedError(this.#provider.providerType ?? 'unknown', 'stat');
+    }
+    const details = await stat.call(this.#provider, path);
+    if (details === null) throw new StorageObjectNotFoundError(path);
+    const metadata = Object.fromEntries(
+      Object.entries(details.metadata ?? {}).map(([name, value]) => [name.toLowerCase(), value]),
+    );
+    return {
+      key: details.key,
+      size: details.size,
+      ...(details.lastModified === undefined ? {} : { lastModified: details.lastModified }),
+      ...(details.contentType === undefined ? {} : { contentType: details.contentType }),
+      metadata,
+    };
+  }
+
+  /**
+   * Lists one page of objects. The caller's cursor is unwrapped here and
+   * the provider's own cursor is wrapped with the asked `prefix` before
+   * it is handed back, so a cursor made for another prefix is refused
+   * before any provider call. This operation intentionally bypasses
+   * storage diagnostics, like {@linkcode putStream}.
+   *
+   * @since 0.15.0
+   */
+  async list(options?: ListObjectsOptions): Promise<ListObjectsResult> {
+    const validated = validateListOptions(options);
+    const list = this.#provider.list;
+    if (list === undefined) {
+      throw new StorageOperationUnsupportedError(this.#provider.providerType ?? 'unknown', 'list');
+    }
+    let result: ListObjectsResult;
+    try {
+      result = await list.call(this.#provider, validated);
+    } catch (error) {
+      // The prefix and the limit are already checked, so a backend that
+      // answers 400 to a call with a cursor refuses the cursor. Any other
+      // answer (no access, too many calls) keeps its own meaning.
+      if (options?.cursor !== undefined && answeredStatus(error) === 400) {
+        throw new InvalidCursorError(
+          'storage-plugin: the list cursor is not valid for this query',
+          {
+            cause: error,
+          },
+        );
+      }
+      throw error;
+    }
+    if (result.cursor === undefined || result.cursor === '') {
+      return { objects: result.objects };
+    }
+    return { objects: result.objects, cursor: wrapStorageCursor(validated.prefix, result.cursor) };
+  }
+
+  /**
+   * Streams only the given byte range of an object. This operation
+   * intentionally bypasses storage diagnostics, like {@linkcode putStream}.
+   *
+   * @since 0.15.0
+   */
+  async getRange(path: string, range: ByteRange): Promise<ReadableStream<Uint8Array>> {
+    assertStorageKey(path);
+    const checked = assertByteRange(range);
+    const getRange = this.#provider.getRange;
+    if (getRange === undefined) {
+      throw new StorageOperationUnsupportedError(
+        this.#provider.providerType ?? 'unknown',
+        'getRange',
+      );
+    }
+    const stream = await getRange.call(this.#provider, path, checked);
+    if (stream === null) throw new StorageObjectNotFoundError(path);
+    return stream;
+  }
+
+  /**
+   * Copies an object, keeping its attributes. Copying onto itself checks
+   * that the object exists and changes nothing. This operation
+   * intentionally bypasses storage diagnostics, like {@linkcode putStream}.
+   *
+   * @since 0.15.0
+   */
+  async copy(from: string, to: string): Promise<void> {
+    assertStorageKey(from);
+    assertStorageKey(to);
+    const copy = this.#provider.copy;
+    if (copy === undefined) {
+      throw new StorageOperationUnsupportedError(this.#provider.providerType ?? 'unknown', 'copy');
+    }
+    if (from === to) {
+      if (!(await this.#provider.exists(from))) throw new StorageObjectNotFoundError(from);
+      return;
+    }
+    if (!(await copy.call(this.#provider, from, to))) {
+      throw new StorageObjectNotFoundError(from);
+    }
+  }
+
+  /**
+   * Moves an object. Uses the provider's own `move` when it has one,
+   * otherwise copies then deletes the source; a failed delete rejects
+   * with that error and both objects exist. Moving onto itself checks
+   * that the object exists and never deletes it. This operation
+   * intentionally bypasses storage diagnostics, like {@linkcode putStream}.
+   *
+   * @since 0.15.0
+   */
+  async move(from: string, to: string): Promise<void> {
+    assertStorageKey(from);
+    assertStorageKey(to);
+    const { move, copy } = this.#provider;
+    const relocate = move ?? copy;
+    if (relocate === undefined) {
+      throw new StorageOperationUnsupportedError(this.#provider.providerType ?? 'unknown', 'move');
+    }
+    if (from === to) {
+      if (!(await this.#provider.exists(from))) throw new StorageObjectNotFoundError(from);
+      return;
+    }
+    if (!(await relocate.call(this.#provider, from, to))) {
+      throw new StorageObjectNotFoundError(from);
+    }
+    // No native move: the copy exists now, so remove the source. A delete
+    // that throws propagates with both objects present.
+    if (move !== undefined) return;
+    await this.#provider.delete(from);
   }
 
   /**

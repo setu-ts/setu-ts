@@ -14,7 +14,15 @@
  * @module
  */
 
-import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
+import type {
+  ByteRange,
+  ListObjectsOptions,
+  ListObjectsResult,
+  PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
+  StorageObjectDetails,
+} from '@setu-ts/common';
 
 // ── Provider type discriminant ────────────────────────────────────────────
 
@@ -489,7 +497,10 @@ export interface StorageProvider {
    * @param options - URL validity
    * @returns The signed URL
    */
-  getSignedUrl(path: string, options: { expiresIn: number }): Promise<string>;
+  getSignedUrl(
+    path: string,
+    options: { expiresIn: number; downloadName?: string },
+  ): Promise<string>;
   /**
    * Omit this member for the service's buffered fallback over {@linkcode get}.
    * An implemented member returns `null` only for a missing object;
@@ -508,6 +519,57 @@ export interface StorageProvider {
     body: ReadableStream<Uint8Array>,
     options?: PutObjectOptions,
   ): Promise<void>;
+  /**
+   * Reports an object's details, or `null` when absent. Metadata names
+   * are in lower case; `metadata` is `{}` when the object has none.
+   *
+   * @param path - Object path/key
+   * @returns The object's details, or `null`
+   * @since 0.15.0
+   */
+  stat?(path: string): Promise<StorageObjectDetails | null>;
+  /**
+   * Lists one page of objects in UTF-8 byte order of key. The `cursor`
+   * in both directions is the provider's own opaque cursor; `StorageService`
+   * wraps it with the asked prefix.
+   *
+   * @param options - Prefix, page size and the provider's own cursor
+   * @returns One page, with the provider's own cursor when more follow
+   * @since 0.15.0
+   */
+  list?(options?: ListObjectsOptions): Promise<ListObjectsResult>;
+  /**
+   * Streams the given byte range, or `null` when absent. A `start` at
+   * or past the object's size rejects with a `416`-hinted error.
+   *
+   * @param path - Object path/key
+   * @param range - Inclusive byte range
+   * @returns A stream of the ranged bytes, or `null`
+   * @since 0.15.0
+   */
+  getRange?(path: string, range: ByteRange): Promise<ReadableStream<Uint8Array> | null>;
+  /**
+   * Copies an object, keeping content type and metadata and replacing
+   * the target. Returns `false` when the source is absent; copying an
+   * object onto itself returns whether it exists and changes nothing.
+   *
+   * @param from - Source object path/key
+   * @param to - Target object path/key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  copy?(from: string, to: string): Promise<boolean>;
+  /**
+   * Moves an object, removing the source. Returns `false` when the
+   * source is absent; moving an object onto itself returns whether it
+   * exists and never deletes it.
+   *
+   * @param from - Source object path/key
+   * @param to - Target object path/key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  move?(from: string, to: string): Promise<boolean>;
   /**
    * M70c: reports whether the provider's backend is reachable right now, for
    * the plugin's health indicator.

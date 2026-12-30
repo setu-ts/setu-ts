@@ -16,6 +16,15 @@ export interface SignedUrlOptions {
    * most 604800 (seven days); anything else rejects with a `RangeError`.
    */
   readonly expiresIn: number;
+  /**
+   * Name a browser saves the file under when it follows the URL. Non-empty
+   * and free of control characters; anything else rejects with an `Error`
+   * carrying a `400` status hint. Honoured by the signing providers; the
+   * memory provider adds it to its synthetic URL.
+   *
+   * @since 0.15.0
+   */
+  readonly downloadName?: string;
 }
 
 /**
@@ -26,11 +35,11 @@ export interface SignedUrlOptions {
  * defeating the purpose of the feature that produces the URL.
  *
  * Providers differ in what they can persist, and that difference is a fact
- * about the backend rather than a gap: S3, GCS and Azure carry both fields to
- * the stored object, while the memory and local-filesystem providers accept and
- * do not persist them — neither backend has a reader for an object attribute
- * ({@linkcode IStorage.get} returns bytes, the local provider's
- * `getSignedUrl` rejects, and the memory provider's URL is synthetic).
+ * about the backend rather than a gap: S3, GCS, Azure and the memory provider
+ * carry both fields to the stored object, while the local-filesystem provider
+ * accepts and does not persist them — it has no reader for an object
+ * attribute ({@linkcode IStorage.get} returns bytes and the local provider's
+ * `getSignedUrl` rejects).
  *
  * @since 0.3.0
  */
@@ -89,6 +98,90 @@ export interface SignedUpload {
   readonly headers: Readonly<Record<string, string>>;
   /** Form fields for a `POST` upload; absent on `PUT`. */
   readonly fields?: Readonly<Record<string, string>>;
+}
+
+/**
+ * One object as a listing names it.
+ *
+ * @since 0.15.0
+ */
+export interface StorageObjectSummary {
+  /** The object key. */
+  readonly key: string;
+  /** The object size in bytes. */
+  readonly size: number;
+  /** When the object was last modified, when the backend reports it. */
+  readonly lastModified?: Date;
+}
+
+/**
+ * One object with the attributes {@linkcode IStorage.stat} can report.
+ *
+ * @since 0.15.0
+ */
+export interface StorageObjectDetails extends StorageObjectSummary {
+  /** The content type recorded on the object, when the backend reports it. */
+  readonly contentType?: string;
+  /**
+   * The metadata recorded on the object, names in lower case. An empty
+   * object when the backend stores no metadata for the object.
+   */
+  readonly metadata: Readonly<Record<string, string>>;
+}
+
+/**
+ * Options accepted by {@linkcode IStorage.list}.
+ *
+ * @since 0.15.0
+ */
+export interface ListObjectsOptions {
+  /**
+   * Plain-text prefix every returned key starts with, not a folder: `'a'`
+   * matches `'a1'` and `'a/b'`. May end with `'/'` and may contain any text
+   * except a `'.'` or `'..'` path segment; a non-string, such a segment, or
+   * (on local storage) a leading `'/'` rejects with an `Error` carrying a
+   * `400` status hint. The empty-part rule of storage keys does not apply
+   * to a prefix.
+   */
+  readonly prefix?: string;
+  /**
+   * Maximum objects in one page: a whole number from 1 to 1000.
+   * @default 1000
+   */
+  readonly limit?: number;
+  /**
+   * Opaque cursor from a previous {@linkcode ListObjectsResult.cursor}.
+   * An empty string is refused, and a cursor made for another `prefix` is
+   * refused with an `Error` carrying a `400` status hint.
+   */
+  readonly cursor?: string;
+}
+
+/**
+ * One page of {@linkcode IStorage.list}.
+ *
+ * @since 0.15.0
+ */
+export interface ListObjectsResult {
+  /** The page's objects, ordered by key in UTF-8 byte order. */
+  readonly objects: readonly StorageObjectSummary[];
+  /**
+   * Cursor for the next page. Absent means the listing is finished; a page
+   * may hold fewer than the requested `limit` and still carry one.
+   */
+  readonly cursor?: string;
+}
+
+/**
+ * A byte range, both bounds inclusive.
+ *
+ * @since 0.15.0
+ */
+export interface ByteRange {
+  /** First byte to return: a whole number of at least 0. */
+  readonly start: number;
+  /** Last byte to return, a whole number of at least `start`; omitted reads to the end of the object. */
+  readonly end?: number;
 }
 
 /**
@@ -198,4 +291,87 @@ export interface IStorage {
     body: ReadableStream<Uint8Array>,
     options?: PutObjectOptions,
   ): Promise<void>;
+  /**
+   * Reports an object's size, modification time, content type and metadata.
+   *
+   * Optional on the contract: `StorageService` always implements it and
+   * rejects with `StorageOperationUnsupportedError` on a provider that
+   * cannot answer it. Metadata names are in lower case, and `metadata` is
+   * `{}` when the object has none. These operations are not counted by
+   * diagnostics, like {@linkcode putStream}.
+   *
+   * @param path - Object path/key
+   * @returns The object's details
+   * @throws {StorageObjectNotFoundError} If the object does not exist (`404`)
+   * @throws {StorageOperationUnsupportedError} When the provider cannot answer
+   * @since 0.15.0
+   */
+  stat?(path: string): Promise<StorageObjectDetails>;
+  /**
+   * Lists objects in UTF-8 byte order of key, one page at a time.
+   *
+   * Optional on the contract: `StorageService` always implements it and
+   * rejects with `StorageOperationUnsupportedError` on a provider that
+   * cannot list. These operations are not counted by diagnostics, like
+   * {@linkcode putStream}.
+   *
+   * @param options - Prefix, page size and cursor
+   * @returns One page, with a cursor when more pages follow
+   * @throws {StorageOperationUnsupportedError} When the provider cannot list
+   * @since 0.15.0
+   */
+  list?(options?: ListObjectsOptions): Promise<ListObjectsResult>;
+  /**
+   * Streams only the given byte range of an object.
+   *
+   * Optional on the contract: `StorageService` always implements it and
+   * rejects with `StorageOperationUnsupportedError` on a provider that
+   * cannot answer it. A malformed range rejects with a `RangeError`; an
+   * `end` past the object is cut to the last byte; a `start` at or past
+   * the size rejects with an `Error` carrying a `416` status hint, so an
+   * empty object always answers `416`. These operations are not counted by
+   * diagnostics, like {@linkcode putStream}.
+   *
+   * @param path - Object path/key
+   * @param range - Inclusive byte range
+   * @returns A stream of the ranged bytes
+   * @throws {StorageObjectNotFoundError} If the object does not exist (`404`)
+   * @throws {StorageOperationUnsupportedError} When the provider cannot answer
+   * @since 0.15.0
+   */
+  getRange?(path: string, range: ByteRange): Promise<ReadableStream<Uint8Array>>;
+  /**
+   * Copies an object, keeping its content type and metadata, replacing
+   * the target. Copying an object onto itself checks that it exists and
+   * changes nothing.
+   *
+   * Optional on the contract: `StorageService` always implements it and
+   * rejects with `StorageOperationUnsupportedError` on a provider that
+   * cannot copy. These operations are not counted by diagnostics, like
+   * {@linkcode putStream}.
+   *
+   * @param from - Source object path/key
+   * @param to - Target object path/key
+   * @throws {StorageObjectNotFoundError} If the source does not exist (`404`)
+   * @throws {StorageOperationUnsupportedError} When the provider cannot copy
+   * @since 0.15.0
+   */
+  copy?(from: string, to: string): Promise<void>;
+  /**
+   * Moves an object, removing the source. Moving an object onto itself
+   * checks that it exists and never deletes it. When the copy succeeds
+   * but removing the source fails, the call rejects with that error and
+   * both objects exist.
+   *
+   * Optional on the contract: `StorageService` always implements it and
+   * rejects with `StorageOperationUnsupportedError` on a provider that
+   * can neither move nor copy.
+   *
+   * @param from - Source object path/key
+   * @param to - Target object path/key
+   * @throws {StorageObjectNotFoundError} If the source does not exist (`404`)
+   * @throws {StorageOperationUnsupportedError} When the provider cannot move
+   * @since 0.15.0
+   */
+  move?(from: string, to: string): Promise<void>;
 }
