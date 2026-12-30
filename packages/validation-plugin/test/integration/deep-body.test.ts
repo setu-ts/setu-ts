@@ -15,6 +15,7 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 import { validatedStateKey } from '@setu-ts/common';
 
 import { ValidationPlugin, validateBody } from '../../src/index.ts';
+import { formJson } from '../../src/zod/index.ts';
 import { defaultFormatter } from '../../src/formatters/default-formatter.ts';
 import { ValidationService } from '../../src/services/validation-service.ts';
 import { createValidationMiddleware } from '../../src/middleware/validation-middleware.ts';
@@ -97,6 +98,59 @@ describe('a body nested too deeply for the schema', () => {
       expect(body.errors).toEqual([
         { field: '', message: 'The request body is nested too deeply.', location: 'body' },
       ]);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it.each(['text', 'file'])(
+    'answers 400 for a deeply nested JSON form part sent as %s',
+    async (as) => {
+      const app = createApplication({ plugins: [RuntimePlugin(), ValidationPlugin()] });
+      await app.start();
+      app.router.post('/tree', {
+        middleware: [validateBody(z.object({ tree: formJson(nodeSchema) }), { forms: true })],
+        handler: (ctx) => ctx.response.json({ ok: true }),
+      });
+      const send = (levels: number): Promise<Response> => {
+        const text = deepBodyText(levels);
+        const body = new FormData();
+        if (as === 'text') body.set('tree', text);
+        else body.set('tree', new File([text], 'tree.json', { type: 'application/json' }));
+        return app.fetch(new Request('http://localhost/tree', { method: 'POST', body }));
+      };
+      try {
+        expect((await send(3)).status).toBe(200);
+        const response = await send(5_000);
+        expect(response.status).toBe(400);
+        expect(((await response.json()) as { errors: unknown[] }).errors).toEqual([
+          { field: '', message: 'The request body is nested too deeply.', location: 'body' },
+        ]);
+      } finally {
+        await app.stop();
+      }
+    },
+  );
+
+  it('rethrows a RangeError of the application for a form without a deep JSON part', async () => {
+    const app = createApplication({ plugins: [RuntimePlugin(), ValidationPlugin()] });
+    await app.start();
+    const refuse = {
+      safeParse(): never {
+        throw new RangeError('the application refused this shape');
+      },
+    };
+    app.router.post('/tree', {
+      middleware: [validateBody(refuse, { forms: true })],
+      handler: () => ctxTextOk(),
+    });
+    try {
+      const body = new URLSearchParams([
+        ['tree', '{"a":1}'],
+        ['name', 'not JSON'],
+      ]);
+      const request = new Request('http://localhost/tree', { method: 'POST', body });
+      expect((await app.fetch(request)).status).toBe(500);
     } finally {
       await app.stop();
     }

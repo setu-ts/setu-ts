@@ -60,6 +60,14 @@ const WRAPPER_TYPES: ReadonlySet<string> = new Set([
   'catch',
 ]);
 
+/** The option types that say nothing about the shape a present value has. */
+const EMPTY_TYPES: ReadonlySet<string> = new Set(['null', 'undefined']);
+
+/** The options of a union definition. */
+function optionsOf(def: Record<string, unknown>): readonly unknown[] {
+  return Array.isArray(def['options']) ? def['options'] : [];
+}
+
 /** Unwraps one transparent wrapper, or `undefined` when the node is not one. */
 function unwrapOne(schema: unknown): unknown {
   const def = defOf(schema);
@@ -86,11 +94,12 @@ function lazyInner(def: Record<string, unknown>): unknown {
 // ---------------------------------------------------------------------------
 
 /**
- * Lists the top-level fields of a schema: each name with its own schema.
+ * Lists the top-level fields of a schema: each name with the schemas it has.
  *
  * The object is found through the transparent wrappers (optional, nullable,
- * default, prefault, readonly, catch, nonoptional, lazy, a pipe's `in`, and
- * each side of an intersection). A schema that is not a recognised Zod object
+ * default, prefault, readonly, catch, nonoptional, lazy, a pipe's `in`, each
+ * side of an intersection, and each option of a union, where one name may have
+ * several schemas). A schema that is not a recognised Zod object
  * is read through `jsonSchemaOf` when it carries a JSON Schema brand with
  * `properties`; any other schema has no fields this reader can name.
  *
@@ -98,22 +107,29 @@ function lazyInner(def: Record<string, unknown>): unknown {
  * @returns The field names and their schemas; empty for an unknown schema
  * @since 0.15.0
  */
-export function topLevelFields(schema: unknown): ReadonlyMap<string, unknown> {
-  const fields = new Map<string, unknown>();
+export function topLevelFields(schema: unknown): ReadonlyMap<string, readonly unknown[]> {
+  const fields = new Map<string, unknown[]>();
   collectFields(schema, new Set<unknown>(), fields);
   return fields;
 }
 
+/** Adds every named schema of one object to `fields`. */
+function addFields(shape: Record<string, unknown>, fields: Map<string, unknown[]>): void {
+  for (const [name, field] of Object.entries(shape)) {
+    const known = fields.get(name);
+    if (known === undefined) fields.set(name, [field]);
+    else known.push(field);
+  }
+}
+
 /** Walks one schema branch, following wrappers, into `fields`. */
-function collectFields(schema: unknown, seen: Set<unknown>, fields: Map<string, unknown>): void {
+function collectFields(schema: unknown, seen: Set<unknown>, fields: Map<string, unknown[]>): void {
   let current = schema;
   while (current !== null && typeof current === 'object' && !seen.has(current)) {
     seen.add(current);
     const def = defOf(current);
     if (def?.['type'] === 'object') {
-      for (const [name, field] of Object.entries(record(def['shape']) ?? {})) {
-        fields.set(name, field);
-      }
+      addFields(record(def['shape']) ?? {}, fields);
       return;
     }
     if (def?.['type'] === 'intersection') {
@@ -121,14 +137,15 @@ function collectFields(schema: unknown, seen: Set<unknown>, fields: Map<string, 
       collectFields(def['right'], new Set(seen), fields);
       return;
     }
+    if (def?.['type'] === 'union') {
+      for (const option of optionsOf(def)) collectFields(option, new Set(seen), fields);
+      return;
+    }
     const inner = unwrapOne(current);
     if (inner === null || typeof inner !== 'object') {
       const branded = record(jsonSchemaOf(current));
       const properties = record(branded?.['properties']);
-      if (properties === undefined) return;
-      for (const [name, field] of Object.entries(properties)) {
-        fields.set(name, field);
-      }
+      if (properties !== undefined) addFields(properties, fields);
       return;
     }
     current = inner;
@@ -145,7 +162,9 @@ function collectFields(schema: unknown, seen: Set<unknown>, fields: Map<string, 
  * A field is `'list'` when it is an array or tuple, or a union (including a
  * discriminated or `xor` union, which Zod stores as `union`) of only those,
  * or a JSON Schema property whose type is `array` (possibly with `null`) or
- * whose `anyOf`/`oneOf` members are all arrays. It is `'maybe'` when a union
+ * whose `anyOf`/`oneOf` members are all arrays. An option that is only `null`
+ * or `undefined` does not count, and a field that several options of a
+ * top-level union declare is read from all of them. It is `'maybe'` when a union
  * has both a list and something else, when a JSON Schema `type` carries
  * `array` among other types, or when an `anyOf`/`oneOf` has some arrays. A
  * pipe whose `in` is a transform (Zod's `z.preprocess`) is neither, because
@@ -158,8 +177,8 @@ function collectFields(schema: unknown, seen: Set<unknown>, fields: Map<string, 
  */
 export function listFieldsOf(schema: unknown): ReadonlyMap<string, FieldKind> {
   const kinds = new Map<string, FieldKind>();
-  for (const [name, field] of topLevelFields(schema)) {
-    const kind = classifyField(field, new Map());
+  for (const [name, declared] of topLevelFields(schema)) {
+    const kind = combineKinds(declared.map((field) => classifyField(field, new Map())));
     if (kind !== undefined) kinds.set(name, kind);
   }
   return kinds;
@@ -214,7 +233,11 @@ function computeFieldKind(
       case 'tuple':
         return finish(cache, current, 'list');
       case 'union': {
-        const options = Array.isArray(def['options']) ? def['options'] : [];
+        // `null` and `undefined` never arrive as a wire value of their own, so
+        // an option that is only one of them does not decide the kind.
+        const options = optionsOf(def).filter(
+          (option) => !EMPTY_TYPES.has(String(defOf(option)?.['type'])),
+        );
         return finish(
           cache,
           current,
@@ -286,7 +309,8 @@ function classifyJsonSchema(json: object | undefined): FieldKind | undefined {
   for (const key of ['anyOf', 'oneOf'] as const) {
     const options = schema[key];
     if (Array.isArray(options)) {
-      const combined = combineKinds(options.map((option) => classifyJsonSchema(record(option))));
+      const present = options.map(record).filter((option) => option?.['type'] !== 'null');
+      const combined = combineKinds(present.map((option) => classifyJsonSchema(option)));
       if (combined !== undefined) return combined;
     }
   }

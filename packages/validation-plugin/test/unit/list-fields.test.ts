@@ -48,6 +48,37 @@ describe('listFieldsOf — list fields of a Zod object', () => {
     expect(kinds).toEqual({ values: 'maybe' });
   });
 
+  it('ignores a union option that is only null or undefined', () => {
+    const list = z.array(z.string());
+    expect(
+      kindsOf(
+        z.object({
+          a: z.union([list, z.null()]),
+          b: z.union([z.undefined(), list]),
+          c: z.union([list, z.string(), z.null()]),
+          d: z.union([z.null(), z.undefined()]),
+        }),
+      ),
+    ).toEqual({ a: 'list', b: 'list', c: 'maybe' });
+    const properties = {
+      a: { anyOf: [{ type: 'array' }, { type: 'null' }] },
+      b: { oneOf: [{ type: 'null' }] },
+    };
+    expect(kindsOf(withJsonSchema({ type: 'object', properties }))).toEqual({ a: 'list' });
+  });
+
+  it('reads the fields of every option of a top-level union', () => {
+    const list = z.array(z.string());
+    expect(
+      kindsOf(
+        z.discriminatedUnion('kind', [
+          z.object({ kind: z.literal('a'), only: list, same: list, mixed: list }),
+          z.object({ kind: z.literal('b'), same: list, mixed: z.string() }),
+        ]),
+      ),
+    ).toEqual({ only: 'list', same: 'list', mixed: 'maybe' });
+  });
+
   it('reads a union with no list member as nothing', () => {
     const kinds = kindsOf(z.object({ values: z.union([z.string(), z.number()]) }));
     expect(kinds).toEqual({});

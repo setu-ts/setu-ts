@@ -51,6 +51,20 @@ describe('validateHeaders — schema keys written with capitals', () => {
     expect(Object.hasOwn(value, 'x-trace-id')).toBe(false);
   });
 
+  it('gives the lowercase key its value too when the schema also has a capitalised one', async () => {
+    const value = await validatedHeaders(
+      z.object({ 'x-id': z.string(), 'X-Id': z.string().optional() }),
+      { 'x-id': '7' },
+    );
+    expect(value).toEqual({ 'x-id': '7', 'X-Id': '7' });
+  });
+
+  it('matches the keys of every option of a union', async () => {
+    const schema = z.union([z.object({ 'X-Id': z.string() }), z.object({ 'X-Key': z.string() })]);
+    expect(await validatedHeaders(schema, { 'x-id': '7' })).toEqual({ 'X-Id': '7' });
+    expect(await validatedHeaders(schema, { 'x-key': 'k' })).toEqual({ 'X-Key': 'k' });
+  });
+
   it('keeps the lowercase entry of a header no schema key matches', async () => {
     // A passthrough schema keeps what the record carries, so the assertion
     // reads the record the schema was given, not Zod's stripped output.

@@ -39,6 +39,7 @@ import { exposesSafeParseAsync, validateSchemaAsync } from '../services/schema-p
 import type { FieldKind } from './list-fields.ts';
 import { acceptsUndefinedBody, listFieldsOf, topLevelFields } from './list-fields.ts';
 import { formRecord } from './form-record.ts';
+import { parseJsonPart } from '../zod/form-part.ts';
 import type { ValidatedOutput, ValidatorMiddleware } from './validator-reader.ts';
 import { bindValidatorReader, recordValidated, serviceMiddleware } from './validator-reader.ts';
 
@@ -109,8 +110,8 @@ interface SchemaReading {
    */
   readonly listFields: ReadonlyMap<string, FieldKind>;
   /**
-   * Each lowercase header name mapped to the schema keys written with
-   * capitals that match it, read once at build time. Empty for other targets.
+   * Each lowercase header name that the schema also spells with capitals,
+   * mapped to every schema key that matches it, read once at build time. Empty for other targets.
    */
   readonly headerSpellings: ReadonlyMap<string, readonly string[]>;
   /** Whether a request with no body validates `undefined`, decided once. */
@@ -132,10 +133,11 @@ function readSchema(schema: unknown, target: ValidationTarget, forms: boolean): 
 /**
  * Maps the schema's field names to the header spellings to restore: every key
  * that is not all lower case lands under the lowercase header name it
- * matches, and two keys that differ only in case both receive the value.
+ * matches, and keys that differ only in case, the lowercase one included, all
+ * receive the value.
  */
 function headerSpellingsOf(
-  fields: ReadonlyMap<string, unknown>,
+  fields: ReadonlyMap<string, readonly unknown[]>,
 ): ReadonlyMap<string, readonly string[]> {
   const spellings = new Map<string, string[]>();
   for (const name of fields.keys()) {
@@ -143,7 +145,7 @@ function headerSpellingsOf(
     if (lowercase === name) continue;
     const known = spellings.get(lowercase);
     if (known !== undefined) known.push(name);
-    else spellings.set(lowercase, [name]);
+    else spellings.set(lowercase, fields.has(lowercase) ? [lowercase, name] : [name]);
   }
   return spellings;
 }
@@ -253,6 +255,20 @@ function bodyNestedTooDeeply(value: unknown): boolean {
   return false;
 }
 
+/** Whether a form field holds JSON nested beyond the depth limit. */
+function partNestedTooDeeply(form: unknown): boolean {
+  if (form === null || typeof form !== 'object') return false;
+  return Object.values(form)
+    .flat()
+    .some((part) => {
+      try {
+        return bodyNestedTooDeeply(parseJsonPart(part));
+      } catch {
+        return false;
+      }
+    });
+}
+
 /**
  * Extract raw data from the request based on the target.
  *
@@ -325,7 +341,7 @@ async function extractTarget(
       for (const [key, value] of ctx.request.headers.entries()) {
         // `Headers` entries carry lowercase names. A schema key written with
         // capitals receives its header's value under the key as written,
-        // instead of the lowercase name; keys that differ only in case both
+        // instead of the lowercase name; keys that differ only in case all
         // receive it.
         const spelled = reading.headerSpellings.get(key);
         if (spelled === undefined) {
@@ -477,7 +493,11 @@ export function buildValidationMiddleware<S>(
           // A schema so deep it overflows the stack is the request's fault
           // when the raw body really is deeper than the depth limit, and the
           // application's own rule otherwise, so that error is rethrown.
-          if (target === 'body' && error instanceof RangeError && bodyNestedTooDeeply(rawData)) {
+          if (
+            target === 'body' &&
+            error instanceof RangeError &&
+            (bodyNestedTooDeeply(rawData) || (forms && partNestedTooDeeply(rawData)))
+          ) {
             respond(
               ctx,
               await parseFailure(ctx, formatter, NESTED_TOO_DEEP, target),
@@ -587,7 +607,8 @@ function respond(ctx: IRequestContext, body: FormatValidationErrors, isProblemJs
  *
  * The first-party service requires a JSON media type (`application/json` or
  * `application/*+json`), or a form media type when `options.forms` is `true`.
- * Unsupported or absent types answer 415 before the body is read. A replacement
+ * Any other type, or none, answers 415, unless the schema accepts `undefined`
+ * and the request has neither a type nor a body. A replacement
  * service owns its own media-type handling. Cookie-authenticated routes still
  * need `csrfMiddleware` or `csrfFormMiddleware`, including opted-in form routes.
  *

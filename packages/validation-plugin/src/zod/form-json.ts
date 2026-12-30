@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { withFormJsonMetadata } from '@setu-ts/common';
-import { isFormFileShape, PART_ESSENCE, UNSAFE_PART_TYPE } from './form-part.ts';
+import { isFormFileShape, parseJsonPart, PART_ESSENCE, UNSAFE_PART_TYPE } from './form-part.ts';
 
 // The single issue every refused part reports — the same text whichever
 // failure it hit, so neither a raw `JSON.parse` `SyntaxError` nor a decoder
@@ -58,7 +58,7 @@ export function formJson<T extends z.ZodType<unknown, unknown>>(
   const result = z.preprocess((value: unknown, ctx) => {
     if (typeof value === 'string') {
       try {
-        return JSON.parse(value);
+        return parseJsonPart(value);
       } catch {
         // A single `custom` issue, so a bad-JSON string is not a raw
         // `JSON.parse` `SyntaxError` and does not also run the inner schema.
@@ -69,7 +69,7 @@ export function formJson<T extends z.ZodType<unknown, unknown>>(
     if (isFormFileShape(value)) {
       if (isJsonMime(value.mimeType)) {
         try {
-          return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(value.data));
+          return parseJsonPart(value);
         } catch {
           // Invalid UTF-8 or invalid JSON: the same single `custom` issue.
           ctx.addIssue({ code: 'custom', message: JSON_PART_ISSUE, path: [] });
