@@ -475,6 +475,10 @@ Two routes whose paths differ only in parameter names, such as `GET /users/:id` 
 `POST /users/:userId`, share one path in the document, under the names of the route registered
 first. `onWarning` names both. When both have the same method, the first is documented.
 
+A wildcard route and a named one, such as `/files/*` and `/files/:id`, keep a path each. A strict
+OpenAPI validator can refuse two paths that differ only in the parameter name, so `onWarning` names
+both routes; set `excludeFromDocument` on one of them to avoid it.
+
 An intersection is merged. A field is required when any part requires it, and must satisfy every
 part that defines it. Unknown fields are refused only when every part refuses them. What cannot be
 merged, such as a union or a record whose keys follow a pattern, is left out, and `onWarning` names

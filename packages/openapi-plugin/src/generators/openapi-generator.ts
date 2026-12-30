@@ -1284,6 +1284,9 @@ export class OpenApiGenerator {
           readonly parameters: readonly PathParameterSpec[];
         }
       >();
+      // The first route of each documented path, by the path without its
+      // parameter names: OpenAPI forbids two paths that differ only in those.
+      const pathOwners = new Map<string, { readonly path: string; readonly registered: string }>();
       for (const route of routes) {
         // Excluded paths are dropped for every method registered on them. The
         // plugin's own `/docs` and `/openapi.json` arrive here pre-excluded, so
@@ -1302,6 +1305,18 @@ export class OpenApiGenerator {
               template: openApiPath,
               parameters: this.#pathParameters(route.path),
             });
+            const nameless = openApiPath.replace(/\{[^{}]*\}/g, '{}');
+            const twin = pathOwners.get(nameless);
+            if (twin === undefined) {
+              pathOwners.set(nameless, { path: openApiPath, registered: route.path });
+            } else if (twin.path !== openApiPath) {
+              this.#warn(
+                `The routes ${JSON.stringify(twin.registered)} and ${JSON.stringify(route.path)} are ` +
+                  `documented as ${JSON.stringify(twin.path)} and ${JSON.stringify(openApiPath)}, ` +
+                  `which differ only in the parameter name. A strict OpenAPI validator can refuse ` +
+                  `the document. Set schema: { excludeFromDocument: true } on one of them to avoid it.`,
+              );
+            }
           }
           const item = (paths[openApiPath] ??= {}) as Record<string, OpenApiOperation>;
           // Another pattern can already be documented here: one that joined this

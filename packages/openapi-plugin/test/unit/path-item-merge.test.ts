@@ -134,14 +134,17 @@ describe('two templates differing only in parameter names share one path item', 
   });
 
   it('keeps templates that differ in anything else separate', () => {
-    const doc = generate([
+    const warnings: string[] = [];
+    const routes = [
       route('GET', '/users/:id/posts'),
       route('GET', '/users/:userId'),
       route('GET', '/users/:id/comments'),
       // A wildcard is its own shape: it never merges with a named parameter.
       route('GET', '/files/*'),
       route('GET', '/files/:id'),
-    ]);
+      route('POST', '/files/:id'),
+    ];
+    const doc = generate(routes, { onWarning: (message) => warnings.push(message) });
     expect(pathsOf(doc).sort()).toEqual([
       '/files/{id}',
       '/files/{wildcard}',
@@ -149,6 +152,10 @@ describe('two templates differing only in parameter names share one path item', 
       '/users/{id}/posts',
       '/users/{userId}',
     ]);
+    // The two `/files` paths differ only in the parameter name.
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('"/files/*" and "/files/:id"');
+    expect(warnings[0]).toContain('excludeFromDocument');
   });
 });
 
