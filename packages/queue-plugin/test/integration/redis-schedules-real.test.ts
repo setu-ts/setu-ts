@@ -14,6 +14,9 @@ import { active, everyMinute, row } from '../fixtures/recurring.ts';
 
 const url = process.env['REDIS_URL'];
 
+/** Falls due half a year from now, so no real occurrence arrives while a test runs. */
+const farAway = `0 0 1 ${((new Date().getMonth() + 6) % 12) + 1} *`;
+
 async function withRedis(
   variant: RedisClientCase,
   test: (harness: {
@@ -107,7 +110,7 @@ describe.each(REDIS_CLIENTS)('recurring schedules on %s', (variant) => {
             await Promise.all(
               services.map(async (service) => {
                 await service.connect();
-                await service.addRecurring('beat', { count: 1 }, { cron: everyMinute });
+                await service.addRecurring('beat', { count: 1 }, { cron: farAway });
               }),
             );
             await expect(services[0].listRecurring()).resolves.toMatchObject([{ id: 'beat' }]);
