@@ -3,6 +3,7 @@
  */
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
+import { optionChecks } from '@setu-ts/common';
 import type { IPlugin, RuntimePlatform } from '@setu-ts/common';
 import { errorHandler } from '@setu-ts/exceptions';
 import { detectRuntime } from '@setu-ts/runtime';
@@ -26,6 +27,8 @@ import { StaticPlugin } from '@setu-ts/static-plugin';
 import { LocalizationPlugin } from '@setu-ts/localization-plugin';
 import { RequestLocalizerPlugin } from './request-localizer-plugin.ts';
 
+const checks = optionChecks('full-stack-starter');
+
 /**
  * OpenApiPlugin's own default `excludeOwners`. Restated here because the
  * starter must ADD to the defaults, and supplying any list replaces them; the
@@ -48,11 +51,12 @@ const FULL_STACK_EXCLUDED_PATHS: readonly string[] = ['/__vite/*'];
  *
  * @internal
  * @param openapi - The application's OpenAPI options, if any.
- * @returns The options handed to the REST tier's OpenApiPlugin.
+ * @returns The options handed to the REST tier's OpenApiPlugin, or `false` as given.
  */
 export function fullStackOpenApiOptions(
   openapi: FullStackStarterOptions['openapi'],
 ): NonNullable<FullStackStarterOptions['openapi']> {
+  if (openapi === false) return false;
   const owners = new Set([
     ...(openapi?.excludeOwners ?? OPENAPI_DEFAULT_EXCLUDED_OWNERS),
     ...FULL_STACK_EXCLUDED_OWNERS,
@@ -96,9 +100,10 @@ export function buildFullStackPlugins(
   composition: StarterComposition = {},
 ): IPlugin[] {
   // An explicit `runtime.platform` wins, as it does for RuntimePlugin itself.
+  const checked = checks.object('options', options) ?? {};
   return composeFullStackPlugins(
-    options,
-    options.runtime?.platform ?? detectRuntime(),
+    checked,
+    checked.runtime?.platform ?? detectRuntime(),
     composition,
   );
 }
@@ -124,39 +129,55 @@ export function composeFullStackPlugins(
   platform: RuntimePlatform,
   composition: StarterComposition = {},
 ): IPlugin[] {
-  const scheduler =
-    platform === 'cloudflare-workers' && options.scheduler === undefined
-      ? []
-      : [SchedulerPlugin(options.scheduler)];
   const httpSecurity = fullStackHttpSecurityOptions(options);
+  // The lower tiers refuse a name they do not know, so they get only their own.
+  const {
+    cache,
+    events,
+    cqrs,
+    scheduler: schedulerOptions,
+    audit,
+    secrets,
+    storage,
+    mail,
+    featureFlags,
+    notifications,
+    multiTenancy,
+    reactRouter,
+    static: staticFiles,
+    localization,
+    ...rest
+  } = options;
+  const scheduler =
+    platform === 'cloudflare-workers' && schedulerOptions === undefined
+      ? []
+      : [SchedulerPlugin(schedulerOptions)];
   // Start with the microservice base set
   const plugins: IPlugin[] = [
     ...buildMicroservicePlugins(
       {
-        ...options,
+        ...rest,
         ...(httpSecurity === undefined ? {} : { httpSecurity }),
         openapi: fullStackOpenApiOptions(options.openapi),
       },
       composition,
     ),
     // Full-stack always-on additions (all have sensible defaults)
-    CachePlugin(options.cache),
-    EventsPlugin(options.events),
-    CqrsPlugin(options.cqrs),
+    CachePlugin(cache),
+    EventsPlugin(events),
+    CqrsPlugin(cqrs),
     ...scheduler,
-    AuditPlugin(options.audit),
-    SecretsPlugin(options.secrets),
-    StoragePlugin(options.storage),
-    MailPlugin(options.mail),
+    AuditPlugin(audit),
+    SecretsPlugin(secrets),
+    StoragePlugin(storage),
+    MailPlugin(mail),
     // Gated arms — only registered when explicitly provided
-    ...(options.featureFlags ? [FeatureFlagsPlugin(options.featureFlags)] : []),
-    ...(options.notifications ? [NotificationPlugin(options.notifications)] : []),
-    ...(options.multiTenancy ? [MultiTenancyPlugin(options.multiTenancy)] : []),
-    ...(options.reactRouter ? [ReactRouterPlugin(options.reactRouter)] : []),
-    ...(options.static ? [StaticPlugin(options.static)] : []),
-    ...(options.localization
-      ? [LocalizationPlugin(options.localization), RequestLocalizerPlugin()]
-      : []),
+    ...(featureFlags ? [FeatureFlagsPlugin(featureFlags)] : []),
+    ...(notifications ? [NotificationPlugin(notifications)] : []),
+    ...(multiTenancy ? [MultiTenancyPlugin(multiTenancy)] : []),
+    ...(reactRouter ? [ReactRouterPlugin(reactRouter)] : []),
+    ...(staticFiles ? [StaticPlugin(staticFiles)] : []),
+    ...(localization ? [LocalizationPlugin(localization), RequestLocalizerPlugin()] : []),
   ];
 
   return plugins;

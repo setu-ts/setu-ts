@@ -83,7 +83,7 @@ export interface StarterComposition {
 /**
  * Options for {@linkcode createRestApp}. Per-plugin optional arms are threaded
  * straight through to each plugin factory. Omitted plugins use their default
- * configuration (no arguments required).
+ * configuration (no arguments required). A name that is not an option is refused.
  *
  * @see {@linkcode RestStarterOptions}
  */
@@ -120,20 +120,23 @@ export interface RestStarterOptions {
    */
   httpSecurity?: HttpSecurityPluginOptions;
   /**
-   * Options for {@linkcode HealthPlugin}. Omitted → defaults.
+   * Options for {@linkcode HealthPlugin}. Omitted → defaults; `false` → the
+   * plugin is not registered, so the application has no health routes.
    */
-  health?: HealthPluginOptions;
+  health?: HealthPluginOptions | false;
   /**
-   * Options for {@linkcode MetricsPlugin}. Omitted → defaults.
+   * Options for {@linkcode MetricsPlugin}. Omitted → defaults; `false` → the
+   * plugin is not registered, so the application has no metrics route.
    */
-  metrics?: MetricsPluginOptions;
+  metrics?: MetricsPluginOptions | false;
   /**
    * Options for {@linkcode OpenApiPlugin}. When a JWT bearer token is the only
    * sign-in in `auth`, the starter also sets the `bearerAuth` scheme and
    * `deriveSecurity`, unless these options or a named document set a security
-   * option.
+   * option. `false` → the plugin is not registered, so the application serves
+   * no document and no Swagger UI.
    */
-  openapi?: OpenApiPluginOptions;
+  openapi?: OpenApiPluginOptions | false;
   /**
    * Options for {@linkcode DecoratorPlugin}. Omitted → defaults.
    */

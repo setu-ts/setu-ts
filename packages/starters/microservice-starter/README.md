@@ -99,6 +99,9 @@ Unlike the REST tier's gated arms, these four plugins are always registered; the
 configure them. That is what makes `createMicroserviceApp()` with no arguments a working service
 rather than an inert one.
 
+`false` for `health`, `metrics` or `openapi` leaves that plugin and its routes out. A name that is
+not an option is refused at the start.
+
 ## Included Plugins
 
 | Category         | Plugin             | Description               |
