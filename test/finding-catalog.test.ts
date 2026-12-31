@@ -67,7 +67,7 @@ describe('collectFindingIds', () => {
   it('flattens the committed table to 34 ids, the unwired outcomes included', () => {
     expect(ALL_IDS).toHaveLength(34);
     expect(ALL_IDS.filter((id) => id.startsWith('setu.E'))).toHaveLength(22);
-    expect(ALL_IDS.filter((id) => id.startsWith('setu.W'))).toHaveLength(10);
+    expect(ALL_IDS.filter((id) => id.startsWith('setu.W'))).toHaveLength(12);
     expect(ALL_IDS).toContain('setu.E006');
     expect(ALL_IDS).toContain('setu.W001');
   });

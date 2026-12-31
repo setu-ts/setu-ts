@@ -61,6 +61,17 @@ describe('a CLI on another release line than the project', () => {
     ).toBeUndefined();
   });
 
+  it('uses npx when the runtime cannot be told', async () => {
+    const fs = createFakeFs({ '/w/p/package.json': manifest('^0.1.0') });
+    const denied = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    const lines = await newerCliRefusal(
+      { ...fs, stat: () => Promise.reject(denied) },
+      ['/w/p'],
+      'add',
+    );
+    expect(lines?.[1]).toContain('npx @setu-ts/cli@0.1 add');
+  });
+
   it('stops every command that adds packages, a dry run included, and writes nothing', async () => {
     const { fs, run, edit } = await createWorkspace(['--broker', 'redis']);
     const path = '/w/ws/apps/orders/package.json';

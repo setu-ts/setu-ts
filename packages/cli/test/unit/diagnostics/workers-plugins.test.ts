@@ -10,7 +10,6 @@ const config = (pkg: string, call: string): string =>
 import { ${call.slice(0, call.indexOf('('))} } from '@setu-ts/${pkg}';
 const options = { store: 'redis' };
 export function createApp(env: Record<string, unknown>, waitUntil?: unknown) {
-  void waitUntil;
   return createApplication({ plugins: [${call}] });
 }
 `;

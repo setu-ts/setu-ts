@@ -460,7 +460,7 @@ describe('setu add choice prompts', () => {
     expect(prompt.asked.map(({ question }) => question)).toEqual([
       'Choose the provider for mail-plugin',
     ]);
-    expect(run.out.join('\n')).toContain('--provider local, s3, b2, gcs or azure');
+    expect(run.out.join('\n')).toContain("StoragePlugin({ provider: 'memory' })");
   });
 
   it.each([

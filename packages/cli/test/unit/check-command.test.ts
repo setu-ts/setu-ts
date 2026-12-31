@@ -327,7 +327,7 @@ it('X91-3 2b detects a deleted module registrar call through check', async () =>
   const path = '/app/src/modules/inventory/index.ts';
   await h.fs.writeFile(
     path,
-    new TextEncoder().encode(h.fs.read(path).replace('  registerInventoryRoutes,\n', '')),
+    new TextEncoder().encode(h.fs.read(path).replace('[registerInventoryRoutes]', '[]')),
   );
   expect(await h.run(['check'])).toBe(1);
   expect(h.err.text()).toContain('setu.E003');
