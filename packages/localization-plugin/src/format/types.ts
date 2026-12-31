@@ -14,7 +14,8 @@
 /**
  * Placeholder values for a message.
  *
- * A `number` (or `bigint`) is rendered with `Intl.NumberFormat`, a `Date`
+ * A `number` (or `bigint`) is rendered with `Intl.NumberFormat` (`{name:plain}`
+ * leaves out the grouping), a `Date`
  * with `Intl.DateTimeFormat`, a string verbatim, `null`/`undefined` as the
  * empty string, and anything else with `String()`. A plural message reads its
  * form from `count`, which must be a finite number.

@@ -10,6 +10,7 @@
  */
 import type { LocalizationMessage, MessageCatalogue, PluralForms } from '@setu-ts/common';
 
+import { PLACEHOLDER } from '../format/format.ts';
 import { MAX_RANGE_LENGTH } from '../format/negotiate.ts';
 
 /** Prefix on every refusal, so the plugin is named in a startup failure. */
@@ -25,8 +26,8 @@ const PLURAL_CATEGORIES: ReadonlySet<string> = new Set([
   'other',
 ]);
 
-/** How many missing keys a refusal names. */
-const MISSING_KEYS_NAMED = 10;
+/** How many keys a refusal or a warning names. */
+const KEYS_NAMED = 10;
 
 /** Validated catalogues: one message map per supported (canonical) tag. */
 export interface CatalogueStore {
@@ -131,18 +132,89 @@ function validateMessage(tag: string, key: string, value: unknown): Localization
   );
 }
 
+/** The first keys of a list, and how many more there are. */
+function named(keys: readonly string[]): string {
+  const more = keys.length > KEYS_NAMED ? ` and ${keys.length - KEYS_NAMED} more` : '';
+  return `${keys.slice(0, KEYS_NAMED).join(', ')}${more}`;
+}
+
+/** The placeholder names of a message, over all its plural forms. */
+function placeholdersOf(message: LocalizationMessage): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const text of typeof message === 'string' ? [message] : Object.values(message)) {
+    for (const [, name] of text.matchAll(PLACEHOLDER)) {
+      names.add(name);
+    }
+  }
+  return names;
+}
+
+/** The plural forms a locale uses for whole numbers up to 200. */
+function countForms(tag: string): readonly string[] {
+  const rules = new Intl.PluralRules(tag);
+  return [...new Set(Array.from({ length: 201 }, (_, count) => rules.select(count)))];
+}
+
+/**
+ * Warns about a translation that would show a visitor wrong text: a placeholder
+ * the default locale's message does not have, or a plural form the language
+ * needs and the message lacks.
+ */
+function warnAboutMessages(
+  tag: string,
+  messages: ReadonlyMap<string, LocalizationMessage>,
+  defaults: ReadonlyMap<string, LocalizationMessage>,
+  warn: (message: string) => void,
+): void {
+  const forms = countForms(tag);
+  const unknown: string[] = [];
+  const incomplete: string[] = [];
+  for (const [key, message] of messages) {
+    const original = defaults.get(key);
+    if (original !== undefined && original !== message) {
+      const known = placeholdersOf(original);
+      const plural = typeof original !== 'string' || typeof message !== 'string';
+      const extra = [...placeholdersOf(message)].filter(
+        (name) => !known.has(name) && !(plural && name === 'count'),
+      );
+      if (extra.length > 0) {
+        unknown.push(`${key} (${extra.map((name) => `{${name}}`).join(' ')})`);
+      }
+    }
+    if (typeof message !== 'string') {
+      const missing = forms.filter((form) => !Object.hasOwn(message, form));
+      if (missing.length > 0) {
+        incomplete.push(`${key} (${missing.join(' ')})`);
+      }
+    }
+  }
+  if (unknown.length > 0) {
+    warn(
+      `${PREFIX} locale ${tag} uses placeholders the default locale's messages do not have, ` +
+        `so a visitor may see them as written: ${named(unknown)}.`,
+    );
+  }
+  if (incomplete.length > 0) {
+    warn(
+      `${PREFIX} locale ${tag} lacks plural forms its language uses, so "other" is shown ` +
+        `for them: ${named(incomplete)}.`,
+    );
+  }
+}
+
 /**
  * Validates every catalogue against the supported set.
  *
  * Refuses: a catalogue for an unsupported tag; a default locale with no
  * catalogue; a malformed message; and — unless `allowPartial` — a supported
  * locale missing keys the default locale defines. With `allowPartial` each
- * incomplete locale is warned once instead.
+ * incomplete locale is warned once instead. A placeholder the default locale's
+ * message lacks, and a missing plural form, are warned about, never refused.
  *
  * @param supported - The canonical supported tags, default first
  * @param raw - The catalogues, keyed by tag
  * @param allowPartial - Accept incomplete non-default catalogues
- * @param warn - Receives one warning per incomplete locale
+ * @param warn - Receives at most one warning per locale and kind of gap
  * @returns The validated store
  */
 export function validateCatalogues(
@@ -190,12 +262,9 @@ export function validateCatalogues(
     if (missing.length === 0) {
       continue;
     }
-    const named = missing.slice(0, MISSING_KEYS_NAMED).join(', ');
-    const more =
-      missing.length > MISSING_KEYS_NAMED ? ` and ${missing.length - MISSING_KEYS_NAMED} more` : '';
     const description =
       `locale ${tag} lacks ${missing.length} key(s) the default locale ` +
-      `${defaultTag} defines: ${named}${more}`;
+      `${defaultTag} defines: ${named(missing)}`;
     if (!allowPartial) {
       throw new RangeError(
         `${PREFIX} ${description}. Add them, or set allowPartialCatalogues: true to serve ` +
@@ -206,6 +275,9 @@ export function validateCatalogues(
     if (own === undefined) {
       messages.set(tag, new Map());
     }
+  }
+  for (const [tag, own] of messages) {
+    warnAboutMessages(tag, own, defaults, warn);
   }
   return { supported, messages };
 }
