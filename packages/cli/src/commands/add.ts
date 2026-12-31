@@ -1,3 +1,4 @@
+import { newerCliRefusal } from '../utils/project-version.ts';
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { startTaskAccess, withReadGrant } from '../utils/deno-read-grant.ts';
@@ -4556,6 +4557,11 @@ export async function runAddCommand(
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   return await runWithProjectLock(deps, dir, args.flags['dry-run'] !== true, 'add', async () => {
+    const newer = await newerCliRefusal(deps.fs, [dir], 'add');
+    if (newer !== undefined) {
+      for (const line of newer) deps.error(line);
+      return EXIT_ERROR;
+    }
     // Read before any question, so the question lists the project's own tool
     // first, and applied before anything reads the type.
     const ownType =

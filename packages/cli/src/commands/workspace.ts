@@ -1,5 +1,6 @@
 /** Workspace maintenance commands. */
 
+import { newerCliRefusal } from '../utils/project-version.ts';
 import { failureText } from '../utils/filesystem-errors.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
@@ -337,6 +338,15 @@ export async function applyTransportChange(
   const reconciliation = await reconcileMembers(deps.fs, dir, manifest.manifest);
   if (!reconciliation.ok) {
     deps.error(describeReconcileFailure(reconciliation));
+    return EXIT_ERROR;
+  }
+  const newer = await newerCliRefusal(
+    deps.fs,
+    manifest.manifest.members.map((member) => joinPath(dir, MEMBERS_DIR, member.name)),
+    `workspace ${change.kind}`,
+  );
+  if (newer !== undefined) {
+    for (const line of newer) deps.error(line);
     return EXIT_ERROR;
   }
   const already =

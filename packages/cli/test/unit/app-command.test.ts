@@ -1,3 +1,4 @@
+import { VERSION } from '../../src/version.ts';
 import { runCli } from '../../src/cli.ts';
 import { describe, expect, it, vi } from 'vitest';
 import * as templates from '../../src/templates/registry.ts';
@@ -984,6 +985,7 @@ describe('runAppCommand', () => {
         // Carried through unchanged: the name and runtime are the workspace's, and
         // adding a member must never rewrite them.
         name: 'ws',
+        cliVersion: VERSION,
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',

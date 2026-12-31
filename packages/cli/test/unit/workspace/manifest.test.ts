@@ -1,3 +1,4 @@
+import { VERSION } from '../../../src/version.ts';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 import {
@@ -302,7 +303,7 @@ describe('readWorkspaceManifest', () => {
             ? `"transport":"${broker}","transportUrl":"redis://x:1"`
             : `"broker":"${broker}","brokerUrl":"redis://x:1"`;
         const result = await read(`{"version":${version},"basePort":3000,${fields},"members":[]}`);
-        expect(result).toEqual({ ok: false, problem: { kind: 'malformed' } });
+        expect(result).toMatchObject({ ok: false, problem: { kind: 'malformed' } });
       });
     }
   }
@@ -314,7 +315,7 @@ describe('readWorkspaceManifest', () => {
       const result = await read(
         `{"version":${WORKSPACE_VERSION},"basePort":3000,"broker":"redis",${field},"members":[]}`,
       );
-      expect(result).toEqual({ ok: false, problem: { kind: 'malformed' } });
+      expect(result).toMatchObject({ ok: false, problem: { kind: 'malformed' } });
     });
   }
 
@@ -337,7 +338,7 @@ describe('readWorkspaceManifest', () => {
     const result = await read(
       `{"version":${WORKSPACE_VERSION},"name":7,"basePort":3000,"members":[]}`,
     );
-    expect(result).toEqual({ ok: false, problem: { kind: 'malformed' } });
+    expect(result).toMatchObject({ ok: false, problem: { kind: 'malformed' } });
   });
 
   describe('a member name', () => {
@@ -432,7 +433,7 @@ describe('readWorkspaceManifest', () => {
         const result = await read(
           `{"version":${WORKSPACE_VERSION},"basePort":3000,"members":[{"name":"a","port":3000,"rpc":${value}}]}`,
         );
-        expect(result).toEqual({ ok: false, problem: { kind: 'malformed' } });
+        expect(result).toMatchObject({ ok: false, problem: { kind: 'malformed' } });
       });
     }
   });
@@ -473,7 +474,7 @@ describe('readWorkspaceManifest', () => {
         const result = await read(
           `{"version":1,"basePort":3000,"transport":"${transport}","transportUrl":"redis://x","members":[]}`,
         );
-        expect(result).toEqual({ ok: false, problem: { kind: 'malformed' } });
+        expect(result).toMatchObject({ ok: false, problem: { kind: 'malformed' } });
       });
     }
 
@@ -495,7 +496,7 @@ describe('readWorkspaceManifest', () => {
     for (const field of ['"broker":"redis"', '"brokerUrl":"redis://x"', '"transportUrl":42']) {
       it(`refuses a version-1 manifest carrying ${field}`, async () => {
         const result = await read(`{"version":1,"basePort":3000,${field},"members":[]}`);
-        expect(result).toEqual({ ok: false, problem: { kind: 'malformed' } });
+        expect(result).toMatchObject({ ok: false, problem: { kind: 'malformed' } });
       });
     }
 
@@ -1615,6 +1616,7 @@ describe('renderWorkspaceManifest', () => {
     expect(rendered).toBe(`{
   "version": 2,
   "name": "ws",
+  "cliVersion": "${VERSION}",
   "runtime": "deno",
   "basePort": 3000,
   "broker": "memory",
@@ -1779,5 +1781,58 @@ describe('allocatePort', () => {
         members: [{ name: 'a', port: MAX_PORT - 1 }],
       }),
     ).toBe(MAX_PORT);
+  });
+});
+
+describe('a manifest this CLI cannot use', () => {
+  const base = { version: 2, name: 'ws', runtime: 'node', basePort: 3000, members: [] };
+  const member = { name: 'a', port: 3000 };
+  it.each([
+    [[], 'It must hold a JSON object.'],
+    [{ ...base, version: '2' }, '`version` must be a number.'],
+    [{ ...base, name: 7 }, '`name` must be a string.'],
+    [{ ...base, basePort: '3000' }, '`basePort` must be a number.'],
+    [{ ...base, devBasePort: '1' }, '`devBasePort` must be a number.'],
+    [{ ...base, devtoolBasePort: '1' }, '`devtoolBasePort` must be a number.'],
+    [{ ...base, members: {} }, '`members` must be an array.'],
+    [{ ...base, broker: 'redis', brokerUrl: 7 }, '`brokerUrl` must be a string.'],
+    [{ ...base, brokerUrl: 'x' }, '`brokerUrl` cannot be set for the memory broker.'],
+    [{ ...base, members: [member, 7] }, 'In `members[1]`, the entry must be an object.'],
+    [{ ...base, members: [{ port: 1 }] }, 'In `members[0]`, `name` must be a member name.'],
+    [{ ...base, members: [{ name: 'a', port: '1' }] }, 'In `members[0]`, `port` must be a number.'],
+    [
+      { ...base, members: [{ ...member, dependsOn: 'b' }] },
+      'In `members[0]`, `dependsOn` must be an array of member names.',
+    ],
+    [
+      { ...base, members: [{ ...member, dependsOn: ['b'] }] },
+      '`members.a.dependsOn` must name other members, each once.',
+    ],
+    [
+      { ...base, members: [{ ...member, rpc: 'x' }] },
+      'In `members[0]`, `rpc` must be "http" or "grpc".',
+    ],
+  ])('says what is wrong in %j', async (value, detail) => {
+    const read = await readWorkspaceManifest(workspace(JSON.stringify(value)), '/ws');
+    expect(read).toEqual({ ok: false, problem: { kind: 'malformed', detail } });
+    expect(manifestProblemDetail({ kind: 'malformed', detail })).toBe(detail);
+  });
+
+  it('says which newer version wrote it, and to upgrade', async () => {
+    const read = await readWorkspaceManifest(
+      workspace(JSON.stringify({ ...base, version: 3, cliVersion: '9.1.0' })),
+      '/ws',
+    );
+    expect(read).toEqual({
+      ok: false,
+      problem: { kind: 'unsupported-version', version: 3, cliVersion: '9.1.0' },
+    });
+    expect(
+      manifestProblemDetail({ kind: 'unsupported-version', version: 3, cliVersion: '9.1.0' }),
+    ).toBe('A newer setu 9.1.0 wrote it (version 3). Upgrade the CLI, then run this again.');
+    expect(manifestProblemDetail({ kind: 'unsupported-version', version: 3 })).toContain(
+      'A newer setu wrote it',
+    );
+    expect(manifestProblemDetail({ kind: 'unsupported-version', version: 0 })).toBeUndefined();
   });
 });

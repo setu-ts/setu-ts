@@ -12,6 +12,7 @@
  * @module
  */
 
+import { newerCliRefusal } from '../utils/project-version.ts';
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { posix } from 'node:path';
@@ -273,7 +274,10 @@ function reportNoWorkspace(
         String(problem.version),
       )}, ` + `and this CLI understands version ${WORKSPACE_VERSION}.`,
     );
-    error('Upgrade the CLI, or check the file into version control and roll it back.');
+    error(
+      manifestProblemDetail(problem) ??
+        'Upgrade the CLI, or check the file into version control and roll it back.',
+    );
     return EXIT_ERROR;
   }
   if (problem.kind === 'invalid-port') {
@@ -618,6 +622,16 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   const reconciliation = await reconcileMembers(deps.fs, deps.dir, read.manifest);
   if (!reconciliation.ok) {
     deps.error(describeReconcileFailure(reconciliation));
+    return EXIT_ERROR;
+  }
+
+  const newer = await newerCliRefusal(
+    deps.fs,
+    read.manifest.members.map((member) => joinPath(deps.dir, MEMBERS_DIR, member.name)),
+    `generate ${APP_VERB}`,
+  );
+  if (newer !== undefined) {
+    for (const line of newer) deps.error(line);
     return EXIT_ERROR;
   }
 

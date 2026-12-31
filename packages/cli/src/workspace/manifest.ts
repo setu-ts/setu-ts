@@ -14,7 +14,8 @@
 import type { IFileSystem } from '@setu-ts/common';
 import { deriveNames, escapeName, isIdentifierSafe } from '../utils/names.ts';
 
-import { isTargetRuntime, type TargetRuntime } from '../constants.ts';
+import { isTargetRuntime, PROGRAM_NAME, type TargetRuntime } from '../constants.ts';
+import { VERSION } from '../version.ts';
 
 import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
@@ -371,9 +372,18 @@ export type WorkspaceManifestProblem =
       };
     }
   /** Readable text that contains invalid JSON or has the wrong manifest shape. */
-  | { readonly kind: 'malformed' }
+  | {
+      readonly kind: 'malformed';
+      /** The field that is wrong and what it must be; absent when the text is not JSON at all. */
+      readonly detail?: string;
+    }
   /** Present and well-formed, but written by a CLI this one does not understand. */
-  | { readonly kind: 'unsupported-version'; readonly version: number }
+  | {
+      readonly kind: 'unsupported-version';
+      readonly version: number;
+      /** The CLI version the file says wrote it, when it says one. */
+      readonly cliVersion?: string;
+    }
   /**
    * Well-formed, but a port in it is one no member could bind.
    *
@@ -568,6 +578,12 @@ export function manifestProblemDetail(problem: WorkspaceManifestProblem): string
       'generated secret in the manifest.'
     );
   }
+  if (problem.kind === 'malformed') return problem.detail;
+  if (problem.kind === 'unsupported-version') {
+    if (problem.version < WORKSPACE_VERSION) return undefined;
+    const by = problem.cliVersion === undefined ? '' : ` ${escapeName(problem.cliVersion)}`;
+    return `A newer ${PROGRAM_NAME}${by} wrote it (version ${problem.version}). Upgrade the CLI, then run this again.`;
+  }
   if (problem.kind !== 'invalid-member-name') return undefined;
   const kebab = deriveNames(problem.name).kebab;
   const rename = isMemberName(kebab) ? ` (for example to "${escapeName(kebab)}")` : '';
@@ -627,17 +643,17 @@ export function reportUnusableWorkspace(
  * as an unreadable manifest.
  *
  * @param value - The parsed entry
- * @returns The member, or undefined when the entry is not one
+ * @returns The member, or what is wrong with the entry
  */
-function toMember(value: unknown): WorkspaceMember | undefined {
-  if (typeof value !== 'object' || value === null) return undefined;
+function toMember(value: unknown): WorkspaceMember | string {
+  if (typeof value !== 'object' || value === null) return 'the entry must be an object';
   const record = value as Record<string, unknown>;
   const name = record['name'];
   const port = record['port'];
   const dependsOn = record['dependsOn'];
   const generatedSecrets = record['generatedSecrets'];
   const envFilePaths = record['envFilePaths'];
-  if (typeof name !== 'string' || !isMemberName(name)) return undefined;
+  if (typeof name !== 'string' || !isMemberName(name)) return '`name` must be a member name';
   // The path is rendered into the managed .dockerignore, so it is held to the
   // same grammar `--dotenv` is: relative segments of [A-Za-z0-9._-] only.
   if (
@@ -649,8 +665,8 @@ function toMember(value: unknown): WorkspaceMember | undefined {
         return parsed.ok && parsed.path === entry;
       }))
   )
-    return undefined;
-  if (typeof port !== 'number') return undefined;
+    return '`envFilePaths` must be an array of relative paths';
+  if (typeof port !== 'number') return '`port` must be a number';
   if (
     generatedSecrets !== undefined &&
     (!Array.isArray(generatedSecrets) ||
@@ -658,13 +674,13 @@ function toMember(value: unknown): WorkspaceMember | undefined {
         (entry) => typeof entry === 'string' && /^[A-Z][A-Z0-9_]*$/.test(entry),
       ))
   )
-    return undefined;
+    return '`generatedSecrets` must be an array of environment variable names';
   if (
     dependsOn !== undefined &&
     (!Array.isArray(dependsOn) ||
       !dependsOn.every((entry) => typeof entry === 'string' && entry !== ''))
   )
-    return undefined;
+    return '`dependsOn` must be an array of member names';
   // A DEFINED but wrong-shaped devtool port invalidates the manifest rather
   // than being dropped, which is the caller's own rule one level down: a
   // silently omitted `devtoolPort` is an address `ports --reallocate` then
@@ -676,18 +692,18 @@ function toMember(value: unknown): WorkspaceMember | undefined {
   // can carry a malformed `devtoolPort` yet, so this refuses nothing that
   // already exists.
   const devtoolPort = record['devtoolPort'];
-  if (devtoolPort !== undefined && typeof devtoolPort !== 'number') return undefined;
+  if (devtoolPort !== undefined && typeof devtoolPort !== 'number') return '`devtoolPort` must be a number';
   const inspectPort = record['inspectPort'];
   const vitePort = record['vitePort'];
   if (
     (inspectPort !== undefined && typeof inspectPort !== 'number') ||
     (vitePort !== undefined && typeof vitePort !== 'number')
   )
-    return undefined;
+    return '`inspectPort` and `vitePort` must be numbers';
   // `'http'` is the default spelled out, so it is accepted and dropped; any other
   // value is a style this CLI does not know, and guessing would serve the wrong one.
   const rpc = record['rpc'];
-  if (rpc !== undefined && rpc !== 'http' && rpc !== 'grpc') return undefined;
+  if (rpc !== undefined && rpc !== 'http' && rpc !== 'grpc') return '`rpc` must be "http" or "grpc"';
   const healthProbes = record['healthProbes'];
   const metricsEndpoint = record['metricsEndpoint'];
   return {
@@ -1117,6 +1133,20 @@ function addressable(broker: string): boolean {
   return getBroker(broker)?.connection?.urlOverridable === true;
 }
 
+/**
+ * The refusal of a manifest whose field has the wrong type or value.
+ *
+ * @param field - The field, as a path in the file
+ * @param requirement - What it must be
+ * @returns The refused result
+ */
+function malformed(
+  field: string,
+  requirement: string,
+): { readonly ok: false; readonly problem: WorkspaceManifestProblem } {
+  return { ok: false, problem: { kind: 'malformed', detail: `\`${field}\` ${requirement}.` } };
+}
+
 /** The bus a manifest records, read from either manifest version. */
 type BusRead =
   | {
@@ -1143,9 +1173,9 @@ type BusRead =
  * @returns The bus, or why the manifest cannot be used
  */
 function readBus(record: Record<string, unknown>, version: number): BusRead {
-  const malformed: BusRead = { ok: false, problem: { kind: 'malformed' } };
   if (version === LEGACY_TRANSPORT_VERSION) {
-    if (record['broker'] !== undefined || record['brokerUrl'] !== undefined) return malformed;
+    if (record['broker'] !== undefined || record['brokerUrl'] !== undefined)
+      return malformed('version', 'must be 2 in a file with `broker` or `brokerUrl`');
     // Only an ABSENT field takes the default: an explicit `null` is a value this
     // CLI does not know, refused like any other, never read as the default.
     const transport = record['transport'] === undefined ? 'http' : record['transport'];
@@ -1153,15 +1183,18 @@ function readBus(record: Record<string, unknown>, version: number): BusRead {
     if (typeof transport !== 'string') {
       return { ok: false, problem: { kind: 'unknown-broker', broker: String(transport) } };
     }
-    if (url !== undefined && typeof url !== 'string') return malformed;
+    if (url !== undefined && typeof url !== 'string')
+      return malformed('transportUrl', 'must be a string');
     if (transport === 'http' || transport === 'grpc') {
-      if (url !== undefined) return malformed;
+      if (url !== undefined)
+        return malformed('transportUrl', `has nothing to address on ${transport}`);
       return { ok: true, broker: DEFAULT_BROKER, everyMemberGrpc: transport === 'grpc' };
     }
     if (getBroker(transport) === undefined) {
       return { ok: false, problem: { kind: 'unknown-broker', broker: transport } };
     }
-    if (url !== undefined && !addressable(transport)) return malformed;
+    if (url !== undefined && !addressable(transport))
+      return malformed('transportUrl', `cannot be set for ${transport}`);
     return {
       ok: true,
       broker: transport as BrokerName,
@@ -1169,13 +1202,17 @@ function readBus(record: Record<string, unknown>, version: number): BusRead {
       everyMemberGrpc: false,
     };
   }
-  if (record['transport'] !== undefined || record['transportUrl'] !== undefined) return malformed;
+  if (record['transport'] !== undefined || record['transportUrl'] !== undefined)
+    return malformed('transport', 'belongs to version 1; use `broker` and `brokerUrl`');
   const broker = record['broker'] === undefined ? DEFAULT_BROKER : record['broker'];
   if (typeof broker !== 'string' || getBroker(broker) === undefined) {
     return { ok: false, problem: { kind: 'unknown-broker', broker: String(broker) } };
   }
   const url = record['brokerUrl'];
-  if (url !== undefined && (typeof url !== 'string' || !addressable(broker))) return malformed;
+  if (url !== undefined && typeof url !== 'string')
+    return malformed('brokerUrl', 'must be a string');
+  if (url !== undefined && !addressable(broker))
+    return malformed('brokerUrl', `cannot be set for the ${broker} broker`);
   return {
     ok: true,
     broker: broker as BrokerName,
@@ -1245,15 +1282,23 @@ export async function readWorkspaceManifest(
     return { ok: false, problem: { kind: 'malformed' } };
   }
 
-  if (typeof parsed !== 'object' || parsed === null) {
-    return { ok: false, problem: { kind: 'malformed' } };
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, problem: { kind: 'malformed', detail: 'It must hold a JSON object.' } };
   }
   const record = parsed as Record<string, unknown>;
 
   const version = record['version'];
-  if (typeof version !== 'number') return { ok: false, problem: { kind: 'malformed' } };
+  if (typeof version !== 'number') return malformed('version', 'must be a number');
   if (version !== WORKSPACE_VERSION && version !== LEGACY_TRANSPORT_VERSION) {
-    return { ok: false, problem: { kind: 'unsupported-version', version } };
+    const cliVersion = record['cliVersion'];
+    return {
+      ok: false,
+      problem: {
+        kind: 'unsupported-version',
+        version,
+        ...(typeof cliVersion === 'string' ? { cliVersion } : {}),
+      },
+    };
   }
 
   // A manifest made by 0.13.0 has no name. It reads as the root basename's slug — derived
@@ -1263,14 +1308,14 @@ export async function readWorkspaceManifest(
   // silently would move every image the developer's node already holds.
   const rawName = record['name'];
   const name = rawName === undefined ? workspaceProjectSlugOf(dir) : rawName;
-  if (typeof name !== 'string') return { ok: false, problem: { kind: 'malformed' } };
+  if (typeof name !== 'string') return malformed('name', 'must be a string');
   if (!PROJECT_NAME_PATTERN.test(name)) {
     return { ok: false, problem: { kind: 'invalid-name', name } };
   }
 
   const devtoolBasePort = record['devtoolBasePort'];
   if (devtoolBasePort !== undefined && typeof devtoolBasePort !== 'number') {
-    return { ok: false, problem: { kind: 'malformed' } };
+    return malformed('devtoolBasePort', 'must be a number');
   }
   if (devtoolBasePort !== undefined && !isUsablePort(devtoolBasePort)) {
     return {
@@ -1280,14 +1325,14 @@ export async function readWorkspaceManifest(
   }
   const devBasePort = record['devBasePort'];
   if (devBasePort !== undefined && typeof devBasePort !== 'number')
-    return { ok: false, problem: { kind: 'malformed' } };
+    return malformed('devBasePort', 'must be a number');
   if (devBasePort !== undefined && !isUsablePort(devBasePort))
     return {
       ok: false,
       problem: { kind: 'invalid-port', port: devBasePort, field: 'devBasePort' },
     };
   const basePort = record['basePort'];
-  if (typeof basePort !== 'number') return { ok: false, problem: { kind: 'malformed' } };
+  if (typeof basePort !== 'number') return malformed('basePort', 'must be a number');
   if (!isUsablePort(basePort)) {
     return { ok: false, problem: { kind: 'invalid-port', port: basePort, field: 'basePort' } };
   }
@@ -1318,7 +1363,7 @@ export async function readWorkspaceManifest(
   }
 
   const rawMembers = record['members'];
-  if (!Array.isArray(rawMembers)) return { ok: false, problem: { kind: 'malformed' } };
+  if (!Array.isArray(rawMembers)) return malformed('members', 'must be an array');
 
   const members: WorkspaceMember[] = [];
   const warnings: string[] = [];
@@ -1331,16 +1376,22 @@ export async function readWorkspaceManifest(
       return { ok: false, problem: { kind: 'invalid-member-name', name: rawName } };
     }
     const parsedMember = toMember(entry);
+    if (typeof parsedMember === 'string') {
+      return {
+        ok: false,
+        problem: { kind: 'malformed', detail: `In \`members[${index}]\`, ${parsedMember}.` },
+      };
+    }
     // A version-1 `grpc` transport meant every member co-served gRPC; version 2
     // records that on each member, so the mapping happens here, once.
     const member =
-      parsedMember !== undefined && bus.everyMemberGrpc
+      bus.everyMemberGrpc
         ? { ...parsedMember, rpc: 'grpc' as const }
         : parsedMember;
     // One bad entry invalidates the manifest rather than being dropped: a
     // silently omitted member is a member every sibling's map stops naming, and
     // the CLI would then reallocate its port to someone else.
-    if (member === undefined) return { ok: false, problem: { kind: 'malformed' } };
+
     // A deploy block the renderers cannot honour refuses the whole manifest: a
     // silently omitted setting is a setting the developer recorded and believes
     // is applied. Unknown keys are not refused, only warned about (see the read
@@ -1419,7 +1470,10 @@ export async function readWorkspaceManifest(
       new Set(dependencies).size !== dependencies.length ||
       dependencies.some((dependency) => !names.has(dependency))
     )
-      return { ok: false, problem: { kind: 'malformed' } };
+      return malformed(
+        `members.${member.name}.dependsOn`,
+        'must name other members, each once',
+      );
   }
 
   return {
@@ -1461,6 +1515,8 @@ export function renderWorkspaceManifest(manifest: WorkspaceManifest): string {
       // Right after version, where the reader finds it first: every render of a read
       // manifest re-records the name the reader derived, so a 0.13.0 file gains it.
       name,
+      // Which CLI wrote the file, so a later one can say what the workspace was made with.
+      cliVersion: VERSION,
       ...rest,
       ...(devtoolBasePort === undefined ? {} : { devtoolBasePort }),
       ...(devBasePort === undefined ? {} : { devBasePort }),
