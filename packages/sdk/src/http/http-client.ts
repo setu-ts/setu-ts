@@ -25,8 +25,7 @@ import type { CircuitBreakerPolicy } from '@setu-ts/common';
 import { HttpClientError } from '../errors.ts';
 import { encodeMultipart } from './multipart.ts';
 import { createCircuitBreaker } from '../circuit-breaker/circuit-breaker.ts';
-import { classifyBreakerOutcome } from '../circuit-breaker/classify.ts';
-import { breakerPolicyRangeError } from '@setu-ts/common/breaker-window';
+import { breakerOutcomeOf, breakerPolicyRangeError } from '@setu-ts/common/breaker-window';
 import { markExecuted, runWithRetry, validateRetryPolicy } from '../retry/retry-strategy.ts';
 import { requestCarriesApiKey } from '../auth/auth-interceptor.ts';
 import type { ResolvedClientIdempotencyOptions } from './idempotency-key.ts';
@@ -156,6 +155,13 @@ function snapshotBreakerPolicy(policy: CircuitBreakerPolicy): CircuitBreakerPoli
     const value = policy[field];
     if (value !== undefined) read[field] = value;
   }
+  const isFailure: unknown = policy.isFailure;
+  if (isFailure !== undefined) {
+    if (typeof isFailure !== 'function') {
+      throw new TypeError("sdk: 'circuitBreaker.isFailure' must be a function.");
+    }
+    read['isFailure'] = isFailure.bind(policy);
+  }
   const copy = Object.freeze(read) as unknown as CircuitBreakerPolicy;
   const refused = breakerPolicyRangeError(copy);
   if (refused !== null) throw refused;
@@ -171,7 +177,7 @@ function snapshotBreakerPolicy(policy: CircuitBreakerPolicy): CircuitBreakerPoli
 // rejection meaningful — but no test can demonstrate cross-origin isolation
 // through the public surface, so do not read one as proving it.
 interface OriginBreaker {
-  execute: <T>(fn: () => Promise<T>) => Promise<T>;
+  execute: <T>(fn: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
 }
 
 interface OriginLimiter {
@@ -438,7 +444,11 @@ export class HttpClient implements IHttpClient {
     // Get or create origin breaker.
     let breaker = this.#breakers.get(origin);
     if (this.#circuitBreaker && !breaker) {
-      breaker = createCircuitBreaker(this.#circuitBreaker, this.#timing, classifyBreakerOutcome);
+      const { isFailure } = this.#circuitBreaker;
+      const answers = callbackAnswers('sdk', 'circuitBreaker.isFailure');
+      breaker = createCircuitBreaker(this.#circuitBreaker, this.#timing, (error, signal) =>
+        breakerOutcomeOf(error, { signal, isFailure, answers }),
+      );
       this.#breakers.set(origin, breaker);
     }
 
@@ -619,7 +629,7 @@ export class HttpClient implements IHttpClient {
     if (breaker) {
       const b = breaker;
       const withRetry = inner;
-      inner = () => b.execute(withRetry);
+      inner = () => b.execute(withRetry, req.signal);
     }
 
     return inner();

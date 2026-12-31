@@ -39,10 +39,9 @@
  */
 
 import type { IClientTiming } from '../http/contracts.ts';
-import type { CircuitBreakerPolicy } from '@setu-ts/common';
+import type { BreakerOutcome, CircuitBreakerPolicy } from '@setu-ts/common';
 import { createBreakerWindow } from '@setu-ts/common/breaker-window';
 import { ClientCircuitOpenError } from '../errors.ts';
-import type { BreakerOutcome } from './classify.ts';
 
 /**
  * Create a circuit breaker instance backed by monotonic time from `timing`.
@@ -52,8 +51,8 @@ import type { BreakerOutcome } from './classify.ts';
 export function createCircuitBreaker(
   policy: CircuitBreakerPolicy,
   timing: IClientTiming,
-  classify: (error: unknown) => BreakerOutcome,
-): { execute: <T>(fn: () => Promise<T>) => Promise<T> } {
+  classify: (error: unknown, signal: AbortSignal | undefined) => BreakerOutcome,
+): { execute: <T>(fn: () => Promise<T>, signal?: AbortSignal) => Promise<T> } {
   const window = createBreakerWindow(policy, () => timing.now());
   /** When the circuit last tripped, or `null` while closed. */
   let openedAt: number | null = null;
@@ -74,7 +73,7 @@ export function createCircuitBreaker(
   /** When that probe was admitted. */
   let probeStartedAt = 0;
 
-  const execute = async <T>(fn: () => Promise<T>): Promise<T> => {
+  const execute = async <T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
     const now = timing.now();
 
     // `probing` is captured per call rather than read back off shared state in
@@ -120,7 +119,7 @@ export function createCircuitBreaker(
     } catch (error) {
       if (probing && admittedProbe === probe) halfOpenInFlight = false;
 
-      const outcome = classify(error);
+      const outcome = classify(error, signal);
       if (outcome === 'failure') {
         // Timestamp the failure when it actually happened, not when the call
         // started — a slow request must not have its failure age prematurely.

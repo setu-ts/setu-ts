@@ -310,7 +310,8 @@ two arms:
 
 A success never clears recorded failures. `now` is a monotonic millisecond clock. An invalid policy,
 or one mixing both arms, is refused by `breakerPolicyRangeError` (thrown by `createBreakerWindow`).
-The module imports nothing at run time and is also served alone as `@setu-ts/common/breaker-window`.
+`breakerOutcomeOf(error)` decides whether a rejection counts as a failure at all. The module imports
+nothing at run time and is also served alone as `@setu-ts/common/breaker-window`.
 
 ## Option and callback checks
 
@@ -459,6 +460,7 @@ allowlist for baggage before forwarding it.
 | `authenticationFailureInit`           | function  |
 | `authorizationFailureInit`            | function  |
 | `brandErrorResponder`                 | function  |
+| `breakerOutcomeOf`                    | function  |
 | `breakerPolicyRangeError`             | function  |
 | `cacheControlDirectives`              | function  |
 | `callbackAnswers`                     | function  |
@@ -764,6 +766,7 @@ allowlist for baggage before forwarding it.
 | `BatchMessage`                        | interface |
 | `BatchSubscribeOptions`               | interface |
 | `BehaviorLike`                        | interface |
+| `BreakerOutcomeContext`               | interface |
 | `BulkheadPolicy`                      | interface |
 | `CacheControlDirective`               | interface |
 | `CacheDiagnosticsRecord`              | interface |
@@ -1166,6 +1169,7 @@ allowlist for baggage before forwarding it.
 | `BackendFault`                        | type      |
 | `BackoffStrategy`                     | type      |
 | `BatchMessageHandler`                 | type      |
+| `BreakerOutcome`                      | type      |
 | `CacheDiagnosticsOperation`           | type      |
 | `CapabilityKey`                       | type      |
 | `CapabilityToken`                     | type      |
@@ -1361,9 +1365,12 @@ allowlist for baggage before forwarding it.
 
 | Export                    | Kind      |
 | ------------------------- | --------- |
+| `breakerOutcomeOf`        | function  |
 | `breakerPolicyRangeError` | function  |
 | `createBreakerWindow`     | function  |
+| `BreakerOutcomeContext`   | interface |
 | `IBreakerWindow`          | interface |
+| `BreakerOutcome`          | type      |
 
 ### `@setu-ts/common/checks`
 

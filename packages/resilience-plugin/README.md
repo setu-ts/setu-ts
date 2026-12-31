@@ -92,6 +92,12 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
 ## Semantics
 
 - The circuit breaker uses a monotonic rolling failure window with an open → half-open cooldown.
+- An error with a 4xx status, or the matching gRPC code such as `NotFound`, doesn't count as a
+  failure of the service. Neither does a call whose caller left. Every other rejection counts, also
+  one that ran into a time limit. To decide yourself, set `isFailure` on the breaker policy;
+  `() => true` counts every rejection. The SDK client's breaker follows the same rule.
+- An operation that ends itself with an `AbortError` looks like a caller that left. Use
+  `AbortSignal.timeout()` for its time limit, or count it with `isFailure`.
 - A count policy `{ threshold, timeout, resetTimeout }` trips at `threshold` failures within
   `timeout` ms. A rate policy `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` trips
   on a failure when at least `minimumCalls` calls are in the window and at least

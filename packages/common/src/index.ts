@@ -631,8 +631,16 @@ export type {
   WrapOptions,
 } from './services/resilience.ts';
 // Circuit-breaker trip rule (the SDK client's breaker runs on it)
-export { breakerPolicyRangeError, createBreakerWindow } from './services/breaker-window.ts';
-export type { IBreakerWindow } from './services/breaker-window.ts';
+export {
+  breakerOutcomeOf,
+  breakerPolicyRangeError,
+  createBreakerWindow,
+} from './services/breaker-window.ts';
+export type {
+  BreakerOutcome,
+  BreakerOutcomeContext,
+  IBreakerWindow,
+} from './services/breaker-window.ts';
 export type {
   IStorage,
   PutObjectOptions,
