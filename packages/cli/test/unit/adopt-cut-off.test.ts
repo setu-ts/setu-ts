@@ -101,6 +101,50 @@ describe('setu adopt after a run that was killed', () => {
     120_000,
   );
 
+  it('keeps what was edited after Git brought the project back', async () => {
+    const seed = await project();
+    const fs = createFakeFs(seed);
+    const cut = killedAfter(fs, 40);
+    void run(cut.fs, ['adopt']);
+    await cut.killed;
+    await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+    const encode = (text: string) => new TextEncoder().encode(text);
+    for (const [path, text] of Object.entries(seed)) await fs.writeFile(path, encode(text));
+    await fs.writeFile(`${ROOT}/README.md`, encode('# mine\n'));
+    const before = await tree(fs);
+    const refused = await run(fs, ['adopt']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain(`delete ${ADOPT_RECORD}`);
+    expect(await tree(fs)).toEqual(before);
+  });
+
+  it('keeps an edit of a file that had not moved yet', async () => {
+    const seed = await project();
+    const fs = createFakeFs({
+      ...seed,
+      [`${ROOT}/${ADOPT_RECORD}`]: JSON.stringify({
+        moves: [{ from: 'main.ts', to: 'apps/shop/main.ts' }],
+        creates: [],
+        originals: { 'main.ts': 'old text' },
+      }),
+    });
+    const refused = await run(fs, ['adopt']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('main.ts changed after that');
+    expect(fs.read(`${ROOT}/main.ts`)).toBe(seed[`${ROOT}/main.ts`]);
+  });
+
+  it.each([['sync'], ['adopt']])(
+    'drops the record of a finished conversion in %s',
+    async (command) => {
+      const fs = createFakeFs(await project());
+      await run(fs, ['adopt']);
+      await fs.writeFile(`${ROOT}/${ADOPT_RECORD}`, new TextEncoder().encode('{}'));
+      await run(fs, [command]);
+      expect((await tree(fs))[`${ROOT}/${ADOPT_RECORD}`]).toBeUndefined();
+    },
+  );
+
   it('says what a dry run cannot do, and changes nothing', async () => {
     const fs = createFakeFs(await project());
     const cut = killedAfter(fs, 12);
@@ -197,5 +241,23 @@ describe('the package.json fields only a workspace root may say', () => {
       trustedDependencies: ['esbuild'],
     });
     expect(splitRootOnlyFields(manifest, 'deno').fields).toEqual({});
+  });
+});
+
+describe('what setu adopt carries to the member', () => {
+  it('ignores the folders a build and a test run write there', async () => {
+    const fs = createFakeFs(await project());
+    expect((await run(fs, ['adopt'])).code).toBe(0);
+    const rules = fs.read(`${ROOT}/apps/shop/.gitignore`).split('\n');
+    expect(rules).toEqual(expect.arrayContaining(['/dist/', '/coverage/']));
+  });
+
+  it.each([
+    ['the address setu add writes', 'postgresql://postgres:postgres@127.0.0.1:5432/app', true],
+    ['another address', 'postgresql://me@db.example.com/shop', false],
+  ])('gives the member a PostgreSQL service for %s', async (_label, url, expected) => {
+    const fs = createFakeFs({ ...(await project()), [`${ROOT}/.env`]: `DATABASE_URL=${url}\n` });
+    expect((await run(fs, ['adopt'])).code).toBe(0);
+    expect(fs.read(`${ROOT}/docker/compose.yaml`).includes('shop-postgres')).toBe(expected);
   });
 });

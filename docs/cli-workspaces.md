@@ -180,7 +180,8 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
   stops `generate app`, `workspace broker`, `workspace rpc` and `add`, and prints the command that
   runs the matching version.
 - `postgres: true` on a member gives it a `<member>-postgres` service in the root Compose file.
-  `setu add database` sets it when the member uses the local PostgreSQL address the CLI wrote.
+  `setu add database` and `setu adopt` set it when the member uses the local PostgreSQL address the
+  CLI wrote.
 - Two members with one port are allowed, but `check`, `sync` and `generate app` warn about them.
 - `WorkspaceManifest.name` records the Compose project name. A legacy manifest without it derives
   the name from the root directory's basename, and the next write records it. Slugging lower-cases
@@ -303,6 +304,7 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
 
 - A run that is killed is undone by the next `setu adopt`, which then converts the project. After
   Ctrl+C at the very end the exit code is `130`, but the conversion is complete: run `setu check`.
+  If you restored or edited files after the kill, `adopt` stops and says what to delete first.
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
   `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`

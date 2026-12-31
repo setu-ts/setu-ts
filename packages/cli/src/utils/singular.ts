@@ -11,10 +11,16 @@ import { deriveNames, type DerivedNames } from './names.ts';
 
 /** Plurals no ending rule reads correctly. */
 const IRREGULAR: Readonly<Record<string, string>> = {
+  aliases: 'alias',
+  atlases: 'atlas',
+  biases: 'bias',
   caches: 'cache',
+  canvases: 'canvas',
   children: 'child',
   cookies: 'cookie',
   feet: 'foot',
+  gases: 'gas',
+  lenses: 'lens',
   men: 'man',
   mice: 'mouse',
   movies: 'movie',
@@ -26,10 +32,18 @@ const IRREGULAR: Readonly<Record<string, string>> = {
 
 /** Words that end in `s` and are already singular, or have no singular. */
 const UNCHANGED: ReadonlySet<string> = new Set([
+  'alias',
+  'atlas',
   'aws',
+  'bias',
+  'canvas',
+  'chaos',
+  'cosmos',
   'dns',
+  'gas',
   'gps',
   'https',
+  'lens',
   'news',
   'series',
   'sms',

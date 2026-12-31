@@ -151,6 +151,7 @@ describe('a command the project refuses, whatever its wording', () => {
     [['build', '--nosuch']],
     [['workspace', 'nosuch']],
     [['generate', 'app', 'stock', '--port', 'x']],
+    [['generate', 'app', 'stock', '--runtime', 'nosuch']],
   ])('%j is wrong in every project and exits 2', async (args) => {
     const { run } = await createWorkspace([]);
     expect((await run(args)).code).toBe(2);

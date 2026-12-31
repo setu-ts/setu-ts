@@ -38,13 +38,15 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
     try {
       entries = await fs.readdir(joinPath(dir, directory));
     } catch {
+      // A name with a dot is a file here unless it can be listed.
+      if (depth > 0 && !/\.[^/]*$/.test(directory.slice(directory.lastIndexOf('/'))))
+        complete = false;
       return;
     }
     for (const entry of [...entries].sort()) {
       const path = `${directory}/${entry}`;
       if (entry.startsWith('.') || entry === 'node_modules') continue;
       if (!/\.tsx?$/.test(entry)) {
-        if (entry.includes('.')) continue;
         if (depth === MAX_DEPTH) complete = false;
         else await walk(path, depth + 1);
         continue;
@@ -75,18 +77,20 @@ export function registeredInAnotherFile(finding: Finding, sources: ProjectSource
   // A call whose result is thrown away in the configuration is wrong wherever else it is called.
   if (finding.kind !== 'plugin-unregistered' || finding.line !== undefined) return false;
   const imported = new RegExp(`from\\s*['"]@setu-ts/${finding.pkg}['"]`);
-  const called = new RegExp(`(?<![\\w$.])${finding.symbol}\\s*\\(`);
-  return [...sources.files.values()].some(
-    (source) =>
-      source.includes(finding.symbol) &&
-      imported.test(source) &&
-      called.test(referenceMask(source) ?? ''),
-  );
+  return [...sources.files.values()].some((source) => {
+    if (!source.includes(finding.symbol) || !imported.test(source)) return false;
+    const code = referenceMask(source) ?? '';
+    const alias = new RegExp(`\\b${finding.symbol}\\s+as\\s+([\\w$]+)`).exec(code)?.[1];
+    const name = (alias ?? finding.symbol).replaceAll('$', '\\$');
+    return new RegExp(`(?<![\\w$.])${name}\\s*\\(`).test(code);
+  });
 }
 
 /** The gateway classes a file declares at its top level, exported or not. */
 function gatewayClasses(program: AstNode): readonly { name: string; line: number }[] {
   return nodeList(program.body).flatMap((statement) => {
+    // Another file imports a default export under any name.
+    if (statement.type === 'ExportDefaultDeclaration') return [];
     const declaration = isNode(statement.declaration) ? statement.declaration : statement;
     if (declaration.type !== 'ClassDeclaration') return [];
     const decorated = [...nodeList(declaration.decorators), ...nodeList(statement.decorators)].some(
@@ -100,6 +104,14 @@ function gatewayClasses(program: AstNode): readonly { name: string; line: number
     const loc = declaration.loc as { readonly start?: { readonly line?: number } } | undefined;
     return [{ name, line: loc?.start?.line ?? 1 }];
   });
+}
+
+/** `import * as x from './a.ts'` and `import('./a.ts')`: they reach a class without its name. */
+const WHOLE_FILE = /(?:\*\s*as\s+[\w$]+\s+from\s*|\bimport\s*\(\s*)['"](\.[^'"]+)['"]/g;
+
+/** The last part of a path, without its extension. */
+function stem(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1).replace(/\.[cm]?[jt]sx?$/, '');
 }
 
 /**
@@ -122,6 +134,13 @@ export async function unlistedGateways(
     ([, source]) => source.includes('@Gateway') && source.includes('@setu-ts/decorator-plugin'),
   );
   if (candidates.length === 0) return [];
+  // A file of the project's own outside `src/` is not read, and may list the class.
+  if (/\bfrom\s*['"]\.\.?\/(?!src\/)/.test(config)) return [];
+  const whole = new Set(
+    [config, ...sources.files.values()].flatMap((source) =>
+      [...source.matchAll(WHOLE_FILE)].map((match) => stem(match[1]!)),
+    ),
+  );
   const parser = await loadConfigParser();
   const code = new Map(
     [['setu.config.ts', config] as const, ...sources.files].map(([path, source]) => [
@@ -131,6 +150,8 @@ export async function unlistedGateways(
   );
   const findings: Finding[] = [];
   for (const [path, source] of candidates) {
+    // An `index` file taken whole may pass on every file beside it.
+    if (whole.has(stem(path)) || whole.has('index')) continue;
     if (!reserveConfigParseBytes(budget, source)) continue;
     const parsed = parseFile(parser, source, path.endsWith('x'), path);
     if (parsed === undefined) continue;

@@ -21,6 +21,9 @@ const RECORDS: Readonly<Record<string, string>> = {
   children: 'child',
   caches: 'cache',
   shoes: 'shoe',
+  lenses: 'lens',
+  canvases: 'canvas',
+  aliases: 'alias',
   // Already one record, or without a singular.
   order: 'order',
   status: 'status',
@@ -30,6 +33,9 @@ const RECORDS: Readonly<Record<string, string>> = {
   news: 'news',
   series: 'series',
   bus: 'bus',
+  alias: 'alias',
+  canvas: 'canvas',
+  chaos: 'chaos',
   constructor: 'constructor',
 };
 

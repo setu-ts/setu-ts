@@ -664,7 +664,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         : `Create a separate workspace for it: ` +
             `\`${cliInvocation(read.manifest.runtime)} new <name> --workspace --runtime ${suggested}\`.`,
     );
-    return EXIT_ERROR;
+    return isTargetRuntime(runtimeFlag) ? EXIT_ERROR : EXIT_USAGE;
   }
 
   const name = names.kebab;

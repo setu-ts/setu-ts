@@ -10,6 +10,7 @@
  * @module
  */
 
+import { LOCAL_POSTGRES_URL } from './add-database.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { rewriteLegacyPins } from '../workspace/legacy-pins.ts';
@@ -119,6 +120,8 @@ import { planInspectorRewrite } from '../workspace/development-ports.ts';
 import {
   ADOPT_RECORD,
   type AdoptRecord,
+  changedSinceCutOff,
+  dropAdoptRecord,
   readAdoptRecord,
   undoCutOffAdoption,
   writeAdoptRecord,
@@ -558,6 +561,7 @@ async function adoptProject(
     return EXIT_ERROR;
   }
   if (existing.ok) {
+    if (args.flags['dry-run'] !== true) await dropAdoptRecord(deps.fs, project);
     deps.error(
       `${escapeName(joinPath(project, WORKSPACE_MANIFEST))} already exists: this IS a workspace.`,
     );
@@ -576,6 +580,14 @@ async function adoptProject(
         deps.error(
           `An earlier setu adopt was stopped before it finished (${ADOPT_RECORD}). ` +
             'Run it without --dry-run: it puts the project back, then converts it.',
+        );
+        return EXIT_ERROR;
+      }
+      const changed = await changedSinceCutOff(deps.fs, project, cutOff);
+      if (changed !== undefined) {
+        deps.error(
+          `An earlier setu adopt was stopped, and ${escapeName(changed)} changed after that, so nothing was put back. ` +
+            `If the project's files are at the root again, delete ${ADOPT_RECORD} and the copy under ${MEMBERS_DIR}/, then run setu adopt again.`,
         );
         return EXIT_ERROR;
       }
@@ -678,7 +690,9 @@ async function adoptProject(
   let devEntry: string | undefined;
   let projectCompose: string | undefined;
   let workspaceName: string;
+  let dotenv: string | undefined;
   try {
+    dotenv = await readExistingText(deps.fs, joinPath(project, plan.envFilePath ?? '.env'));
     devEntry = moves.some((file) => file.from === DEVTOOL_ENTRY_MODULE)
       ? await readExistingText(deps.fs, joinPath(project, DEVTOOL_ENTRY_MODULE))
       : undefined;
@@ -722,6 +736,10 @@ async function adoptProject(
     return EXIT_ERROR;
   }
 
+  const localPostgres = (dotenv ?? '')
+    .split(/\r?\n/)
+    .some((line) => /^DATABASE_URL=(["']?)(.*)\1$/.exec(line.trim())?.[2] === LOCAL_POSTGRES_URL);
+
   let manifest: WorkspaceManifest = {
     version: WORKSPACE_VERSION,
     // The root this project becomes, not the --name member: the Compose project
@@ -743,6 +761,8 @@ async function adoptProject(
         name: names.kebab,
         port: basePort,
         ...support,
+        // At this address the member's container would look for a database in itself.
+        ...(localPostgres ? { postgres: true } : {}),
         ...(plan.envFilePath === undefined ? {} : { envFilePaths: [plan.envFilePath] }),
         ...(plan.dockerignore.length === 0 ? {} : { deploy: { dockerignore: plan.dockerignore } }),
       },

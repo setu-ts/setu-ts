@@ -12,6 +12,7 @@ import {
   type ICheckPassOutcome,
 } from './check.ts';
 import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
+import { dropAdoptRecord } from '../workspace/adopt-record.ts';
 import { readWorkspaceManifest, WORKSPACE_MANIFEST } from '../workspace/manifest.ts';
 import { logContainerOutcomes } from '../workspace/compose.ts';
 import { managedFiles } from './workspace.ts';
@@ -284,6 +285,8 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
       deps.error(describeReconcileFailure(reconciliation));
       return EXIT_ERROR;
     }
+    // Left behind only when `setu adopt` was killed at its very last step.
+    if (!dryRun) await dropAdoptRecord(deps.fs, dir);
   }
   const code = await forEachProject(
     dir,

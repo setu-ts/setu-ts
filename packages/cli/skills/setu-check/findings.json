@@ -233,7 +233,7 @@
   {
     "id": "setu.W012",
     "severity": "warning",
-    "trigger": "In a class-based project, a class under `src/` has `@Gateway`, and nothing else names the class, so it is never served. The generated list takes one gateway per `.ingress.ts` file. Nothing is reported when a file under `src/` could not be read",
+    "trigger": "In a class-based project, a class under `src/` has `@Gateway`, and nothing else names the class, so it is never served. The generated list takes one gateway per `.ingress.ts` file. Nothing is reported when a file under `src/` could not be read, or for a class that is a default export or imported with its whole file (`import * as`)",
     "repair": "Move the gateway to an `.ingress.ts` file of its own, or list the class in `DecoratorPlugin({ ingress: [...] })`.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw012"
   }

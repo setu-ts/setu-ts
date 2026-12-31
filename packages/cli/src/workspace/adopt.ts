@@ -515,7 +515,9 @@ export async function planAdoption(
     );
   // In an ignore file the last match decides: the conversion's own rules come last,
   // and of a repeated rule the last copy is the one kept.
-  const memberRules = [...new Set([...carried.lines, ...ignoreRules].reverse())].reverse();
+  const memberRules = [
+    ...new Set([...carried.folders, ...carried.lines, ...ignoreRules].reverse()),
+  ].reverse();
   if (memberRules.length > 0) {
     const gitignore = await memberGitignore(fs, project, memberRoot, memberRules);
     if (!gitignore.ok) return { ok: false, message: gitignore.message };
@@ -607,6 +609,8 @@ type IgnoreLines =
   | {
       readonly ok: true;
       readonly lines: readonly string[];
+      /** Rules like `/dist/`: a folder the member writes later, at its own top level. */
+      readonly folders: readonly string[];
       /** The root rule that ignores the member's folder, when one does. */
       readonly hidesMembers?: string;
     }
@@ -656,6 +660,7 @@ async function carriedIgnoreRules(
   return {
     ok: true,
     lines: reachesAMove ? lines : [],
+    folders: lines.filter((line) => /^\/[^/*?[\\]+\/$/.test(line.trimEnd())),
     ...(hides === undefined ? {} : { hidesMembers: hides }),
   };
 }

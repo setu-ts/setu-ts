@@ -56,6 +56,11 @@ describe('registeredInAnotherFile', () => {
 
   it.each([
     ['a call of the imported factory', `${IMPORT}export const cache = () => CachePlugin();`, true],
+    [
+      'a call under another name',
+      "import { CachePlugin as C } from '@setu-ts/cache-plugin';\nC();",
+      true,
+    ],
     ['an import alone', `${IMPORT}export { CachePlugin };`, false],
     ['a call in a comment', `${IMPORT}// CachePlugin()`, false],
     ['a call in a string', `${IMPORT}const text = 'CachePlugin()';`, false],
@@ -94,6 +99,26 @@ describe('unlistedGateways', () => {
   it.each([
     ['named in the configuration', { 'src/a.ts': IMPORT + gateway('Feed') }, 'ingress: [Feed]'],
     ['named again in its own file', { 'src/a.ts': `${IMPORT}${gateway('Feed')}list(Feed);` }, ''],
+    [
+      'listed in a folder with a dot in its name',
+      { 'src/a.ts': IMPORT + gateway('Feed'), 'src/v1.0/l.ts': 'export const X = [Feed];' },
+      '',
+    ],
+    [
+      'exported as the default',
+      { 'src/a.ts': `${IMPORT}@Gateway('/ws')\nexport default class Feed {}` },
+      '',
+    ],
+    [
+      'taken with its whole file',
+      { 'src/a.ts': IMPORT + gateway('Feed'), 'src/b.ts': "import * as all from './a.ts';" },
+      '',
+    ],
+    [
+      'that a file beside the configuration may list',
+      { 'src/a.ts': IMPORT + gateway('Feed') },
+      "import { gateways } from './gateways.ts';",
+    ],
     ['another package’s decorator', { 'src/a.ts': gateway('Feed') }, ''],
     ['a class without the decorator', { 'src/a.ts': `${IMPORT}export class Feed {}` }, ''],
     ['a file that does not parse', { 'src/a.ts': `${IMPORT}@Gateway( class {` }, ''],

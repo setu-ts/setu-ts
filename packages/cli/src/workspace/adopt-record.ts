@@ -127,6 +127,51 @@ export async function writeAdoptRecord(
 }
 
 /**
+ * Finds a file the developer changed after a conversion was cut off, which undoing would overwrite.
+ *
+ * A stopped conversion leaves a moved file at one place; only the one it was copying is at both.
+ * Files at both places, or an old text that differs, come from the developer: a `git checkout`
+ * brings the files back and leaves the record and the member's folder behind.
+ *
+ * @param fs - The filesystem
+ * @param project - The project directory (absolute)
+ * @param record - What that conversion was doing
+ * @returns The changed file, relative to the project, or `undefined`
+ */
+export async function changedSinceCutOff(
+  fs: ICliFileSystem,
+  project: string,
+  record: AdoptRecord,
+): Promise<string | undefined> {
+  const both: string[] = [];
+  for (const { from, to } of record.moves) {
+    const here = await exists(fs, joinPath(project, from));
+    if (here && (await exists(fs, joinPath(project, to)))) {
+      if (!record.creates.includes(from)) both.push(from);
+      continue;
+    }
+    const original = record.originals[from];
+    if (!here || original === undefined) continue;
+    await assertInsideProject(fs, project, joinPath(project, from));
+    if ((await readExistingText(fs, joinPath(project, from))) !== original) return from;
+  }
+  return both.length > 1 ? both[0] : undefined;
+}
+
+/**
+ * Drops the record of a conversion that finished: `setu.workspace.json` is written last.
+ *
+ * @param fs - The filesystem
+ * @param project - The workspace root (absolute)
+ */
+export async function dropAdoptRecord(fs: ICliFileSystem, project: string): Promise<void> {
+  const path = joinPath(project, ADOPT_RECORD);
+  if (!(await exists(fs, path))) return;
+  await assertInsideProject(fs, project, path);
+  await fs.rm(path);
+}
+
+/**
  * Puts a project back as it was before a conversion that was cut off, then drops the record.
  *
  * Every step checks what is on disk, so a run that is itself cut off can be repeated.
