@@ -100,6 +100,20 @@ export interface SamplingConfig {
 }
 
 /**
+ * The OpenTelemetry provider methods the plugin uses.
+ *
+ * @since 0.15.0
+ */
+export interface OtelTracerProvider {
+  /** Returns the tracer for this instrumentation scope. */
+  getTracer(name: string, version?: string): unknown;
+  /** Sends pending spans, when supported. */
+  forceFlush?(): Promise<void>;
+  /** Sends pending spans and shuts down the provider, when supported. */
+  shutdown?(): Promise<void>;
+}
+
+/**
  * The host seam returned by {@linkcode loadOtelTracerProvider}.
  *
  * Consumers (the plugin factory, tests) can supply a pre-built host via
@@ -227,22 +241,26 @@ export interface TelemetryPluginOptions {
    * `OTEL_RESOURCE_ATTRIBUTES` names, if any.
    */
   serviceVersion?: string;
-  /** Which exporter to use. Absent = noop mode. */
+  /** Which exporter to build. Without an exporter or factory, tracing uses noop mode. */
   exporter?: SpanExporterKind;
-  /** OTLP endpoint URL (required when `exporter: 'otlp'`). */
+  /** Endpoint URL when the plugin builds the OTLP exporter. */
   endpoint?: string;
   /** Optional headers sent with OTLP requests. */
   headers?: Record<string, string>;
   /** Sampling configuration. */
   sampling?: SamplingConfig;
-  /** Injectable factory that returns a pre-built TracerHost (test seam). */
-  tracerProviderFactory?: () => Promise<TracerHost>;
+  /**
+   * Supplies a ready-made host or, since 0.15.0, an OpenTelemetry provider. The
+   * provider owns its resource, sampling, processors and exporter. The plugin shuts it
+   * down at stop.
+   */
+  tracerProviderFactory?: () => Promise<TracerHost | OtelTracerProvider>;
   /** Whether to register the request-span middleware (default: `true`). */
   middleware?: boolean;
   /** Whether real OTel spans become active for nested work (default: `true`). */
   contextPropagation?: boolean;
   /**
-   * Registers the built provider with the OTel API (default: false).
+   * Registers the provider with the OTel API (default: false).
    * One process has one global provider. A refused registration warns once;
    * shutdown leaves that registration in place.
    * @since 0.12.0
@@ -259,7 +277,7 @@ export interface TelemetryPluginOptions {
   spanProcessor?: SpanProcessorKind;
   /**
    * Limits of the batch processor. Refused with spans sent one by one,
-   * and with `tracerProviderFactory`, whose host brings its own processors.
+   * and with `tracerProviderFactory`, whose provider brings its own processors.
    *
    * @since 0.15.0
    */

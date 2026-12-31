@@ -54,6 +54,31 @@ import { warnAtStart } from '../warn-at-start.ts';
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'audit-plugin';
 
+const storageChecks = optionChecks(PLUGIN_NAME, {
+  error: (message) =>
+    new TypeError(
+      `${message} You can also supply an IAuditStorage object or a synchronous registry factory.`,
+    ),
+});
+
+/** Refuses a store without the methods the plugin calls. */
+function checkStorage(value: unknown): asserts value is IAuditStorage {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError("audit-plugin: 'storage' needs an IAuditStorage object.");
+  }
+  if ('then' in value && typeof value.then === 'function') {
+    void Promise.resolve(value).catch(() => {});
+    throw new TypeError("audit-plugin: 'storage' needs an IAuditStorage object, not a promise.");
+  }
+  const store = value as Record<string, unknown>;
+  for (const method of ['append', 'query', 'isReady', 'close']) {
+    checks.required.func(`storage.${method}`, store[method] as (() => unknown) | undefined);
+  }
+  for (const method of ['appendIn', 'isHealthy']) {
+    checks.func(`storage.${method}`, store[method] as (() => unknown) | undefined);
+  }
+}
+
 /** Default storage backend. */
 const DEFAULT_STORAGE: AuditStorageType = 'memory';
 
@@ -126,7 +151,9 @@ export function createStorage(
     }
 
     default:
-      throw new Error(`Unknown audit storage type: ${type}`);
+      throw new Error(
+        `Unknown audit storage type: ${type}. Supply a listed name, an IAuditStorage object or a synchronous registry factory.`,
+      );
   }
 }
 
@@ -167,13 +194,20 @@ export function createStorage(
  */
 export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
   const checked = checks.object('options', options);
-  const chosenStorage = checks.oneOf('storage', checked?.storage, [
-    'memory',
-    'log',
-    'database',
-    'file',
-  ]);
-  const storageType = chosenStorage ?? DEFAULT_STORAGE;
+  const supplied = checked?.storage;
+  const factory = typeof supplied === 'function' ? supplied : undefined;
+  let customStorage: IAuditStorage | undefined;
+  let namedStorage = DEFAULT_STORAGE;
+  if (typeof supplied === 'object' && supplied !== null) {
+    checkStorage(supplied);
+    customStorage = supplied;
+  } else if (factory === undefined) {
+    namedStorage =
+      storageChecks.oneOf('storage', supplied, ['memory', 'log', 'database', 'file']) ??
+      DEFAULT_STORAGE;
+  }
+  const storageType =
+    customStorage !== undefined || factory !== undefined ? 'custom' : namedStorage;
   const requestId = checks.boolean('requestId', checked?.requestId) ?? true;
   const given = checks.object('options', checked?.options);
   const level = readAuditLevel(given?.level);
@@ -221,8 +255,8 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
     name: PLUGIN_NAME,
     version: VERSION,
     // The DATA_CHANGES edge exists only with `record.dataChanges`: it orders
-    // DatabasePlugin — which registers the source — before this one. Without
-    // it no edge orders the two plugins. A named connection orders
+    // DatabasePlugin — which registers the source — before this one. A storage
+    // factory adds an edge to the default database. A named connection orders
     // the named instance: the edge names `data-changes.<connection>`, the
     // token that instance registers the source under.
     // The AUTH_EVENTS edge exists only with `record.authentication`,
@@ -233,7 +267,8 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
     // resolution reads — before this one. Without them no edge orders the
     // three plugins.
     optionalDependencies: [
-      'logger',
+      CAPABILITIES.LOGGER,
+      ...(factory === undefined ? [] : [CAPABILITIES.DATABASE]),
       ...(dataChanges === undefined ? [] : [dataChangesSource]),
       ...(authentication ? [CAPABILITIES.AUTH_EVENTS] : []),
       ...(namedKeys ? [CAPABILITIES.SECRETS, CAPABILITIES.CONFIG] : []),
@@ -243,7 +278,7 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
 
     register(ctx: IPluginContext): void | Promise<void> {
       const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
-      if (chosenStorage === undefined) warnAtStart(ctx, MEMORY_WARNING);
+      if (supplied === undefined) warnAtStart(ctx, MEMORY_WARNING);
       // The request is wired at registration or not at all. An `attribute`
       // hook refuses a runtime without `createAsyncContext` HERE, before
       // anything starts; the request id alone is left out there.
@@ -264,18 +299,20 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
       // refused by a missing or short secret opens no storage, so nothing is
       // left without the close hook below.
       const complete = (keys: AuditIntegrityOptions | undefined): void => {
-        const storage = createStorage(storageType, backendOptions, ctx);
+        let storage: IAuditStorage;
+        if (factory !== undefined) {
+          const result = factory.call(checked, ctx.services);
+          checkStorage(result);
+          storage = result;
+        } else {
+          storage = customStorage ?? createStorage(namedStorage, backendOptions, ctx);
+        }
         const service = new AuditService(storage, runtime, redaction, keys, currentRequestId);
         ctx.services.register(CAPABILITIES.AUDIT, service);
 
-        // H-70c-1: this reported `storage.isReady()` alone, which is a constant
-        // `true` for three of the four backends — so the indicator was in
-        // practice a literal `up`, and an audit sink that was configured but
-        // unreachable still read healthy while every record was being lost.
-        // It now reports BOTH signals: `isReady()` is lifecycle, the cached
-        // probe is reachability. A ready backend whose sink does not answer is
-        // `down`; a backend that cannot probe is `up` with
-        // `reachable: 'unknown'`, never a falsely affirmative `true`.
+        // Both signals: `isReady()` is lifecycle, the cached probe is
+        // reachability. A ready store whose sink does not answer is `down`; one
+        // that cannot probe is `up` with `reachable: 'unknown'`.
         ctx.health.register('audit', createAuditIndicator(storage, storageType, ctx));
 
         // The recording subscriptions open at `onInit` — the first
@@ -621,16 +658,7 @@ function resolveRedaction(
 }
 
 /**
- * Builds the `audit` health indicator over a storage backend.
- *
- * An internal seam rather than an inline closure, so both of its refusal arms
- * can be driven directly. Through the plugin's own factory neither is
- * reachable — every backend `createStorage` builds implements `isHealthy`,
- * and each one's `isReady()` is a constant `true` once constructed (the log
- * backend's logger is asserted at construction) — but `IAuditStorage`
- * declares both members as contract, and an indicator that ignored a port
- * member because today's four implementations happen not to exercise it is
- * how the next backend ships broken.
+ * Builds the audit indicator from lifecycle readiness and sink reachability.
  *
  * @param storage - The configured storage backend
  * @param storageType - The configured backend's name, reported in the payload
@@ -640,17 +668,9 @@ function resolveRedaction(
  */
 export function createAuditIndicator(
   storage: IAuditStorage,
-  storageType: AuditStorageType,
+  storageType: AuditStorageType | 'custom',
   ctx: IPluginContext,
 ): () => Promise<HealthCheckResult> {
-  // H-70c-1: this reported `storage.isReady()` alone, which is a constant
-  // `true` for three of the four backends — so the indicator was in practice a
-  // literal `up`, and an audit sink that was configured but unreachable still
-  // read healthy while every record was being lost. It now reports BOTH
-  // signals: `isReady()` is lifecycle, the cached probe is reachability. A
-  // ready backend whose sink does not answer is `down`; a backend that cannot
-  // probe is `up` with `reachable: 'unknown'`, never a falsely affirmative
-  // `true`.
   const probe = buildReachabilityProbe(storage, ctx);
 
   return async (): Promise<HealthCheckResult> => {

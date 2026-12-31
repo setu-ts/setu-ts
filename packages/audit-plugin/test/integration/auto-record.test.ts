@@ -477,7 +477,7 @@ describe('AuditPlugin record.dataChanges — real kernel app', () => {
     }
     expect(error).toBeInstanceOf(AuditRecordingUnavailableError);
     expect((error as Error).message).toBe(
-      "audit record.dataChanges needs a storage with appendIn (storage: 'database')",
+      "audit record.dataChanges needs a storage with appendIn. Use storage: 'database' or give your own store an appendIn method.",
     );
   });
 });

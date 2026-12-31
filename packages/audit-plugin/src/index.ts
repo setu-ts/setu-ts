@@ -24,13 +24,8 @@ export { FileAuditStorage } from './storage/file-audit.ts';
 
 // ── Storage record / query types ────────────────────────────────────────────
 
-/**
- * M70n X4-7: the return and parameter types of the already-exported storage
- * classes' `query` members. Exported so a consumer holding a
- * `MemoryAuditStorage`/`FileAuditStorage`/`DatabaseAuditStorage` can name them;
- * NOT a `common` widening — `IAuditLogger` is unchanged.
- */
-export type { AuditQuery, StoredAuditEntry } from './interfaces/index.ts';
+/** Types for application-owned audit storage. @since 0.15.0 */
+export type { AuditQuery, IAuditStorage, StoredAuditEntry } from './interfaces/index.ts';
 
 // ── Keyed integrity ───────────────────────────────────────────────
 
@@ -58,6 +53,8 @@ export type {
 // ── Re-exported from @setu-ts/common ────────────────────────────────
 
 export type { AuditEntry, IAuditLogger } from '@setu-ts/common';
+/** Types for scoped writes and store factories. @since 0.15.0 */
+export type { IOutboxWriteScope, RegistryFactory } from '@setu-ts/common';
 /** Transactional scope refusal. @since 0.14.0 */
 export { AuditScopeUnsupportedError } from './errors.ts';
 /** Automatic recording refusal. @since 0.14.0 */

@@ -853,6 +853,13 @@ All notable changes to this project are documented here. The format follows
 - **health-plugin** (PR pending) — A failing health check logs its reason once, and once when it
   recovers; so does a change of `/ready`.
 
+- **audit-plugin** (PR pending) — `AuditPlugin` accepts an application-owned `IAuditStorage`
+  instance or a synchronous `RegistryFactory`. Stores can use `IOutboxWriteScope` to join a write
+  transaction.
+- **telemetry-plugin** (PR pending) — `tracerProviderFactory` accepts a standard OpenTelemetry
+  provider through the structural `OtelTracerProvider` type. The plugin wraps it for request and
+  application spans.
+
 ### Changed
 
 - **common** (#674) — Some large urlencoded form bodies are read faster on Node.

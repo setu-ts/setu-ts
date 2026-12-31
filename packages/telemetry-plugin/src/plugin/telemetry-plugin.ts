@@ -48,6 +48,7 @@ import {
   type InstrumentationReporter,
 } from '../instrumentation/instrumentation-registry.ts';
 import type { BuildTracerHostOptions, ContextActivationReporter } from '../tracing/tracer.ts';
+import { loadOtelContext, wrapOtelProvider } from '../tracing/provider-host.ts';
 import { resolveBatchConfig } from '../services/span-processor-factory.ts';
 import {
   compileTraceDiagnosticsPolicy,
@@ -405,7 +406,23 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       // provider, which brings its own exporter.
       if (exporter !== undefined || tracerProviderFactory !== undefined) {
         if (tracerProviderFactory !== undefined) {
-          tracerHost = await tracerProviderFactory();
+          const provider = await tracerProviderFactory();
+          if (
+            provider != null &&
+            (typeof provider === 'object' || typeof provider === 'function')
+          ) {
+            if ('startSpan' in provider && typeof provider.startSpan === 'function') {
+              tracerHost = provider;
+            } else if ('getTracer' in provider && typeof provider.getTracer === 'function') {
+              const active = await loadOtelContext(checked, createActivationReporter(ctx));
+              tracerHost = wrapOtelProvider(provider, resolvedName, serviceVersion, active);
+            }
+          }
+          if (tracerHost === undefined) {
+            throw new TypeError(
+              "TelemetryPlugin: 'tracerProviderFactory' must return a TracerHost with startSpan or an OpenTelemetry TracerProvider with getTracer.",
+            );
+          }
         } else {
           // The active collector exists only on the built-in provider with
           // the diagnostics option; the tracer appends its processor after
@@ -452,8 +469,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         }
 
         // Build instrumentation registry after the host is obtained.
-        // Only runs when all three conditions hold: instrumentations configured,
-        // real mode (exporter set), and host exposes otelProvider.
+        // Instrumentations need a host that exposes an OpenTelemetry provider.
         // Awaiting ensures all lazy loads complete BEFORE onShutdown is registered,
         // eliminating the shutdown-ordering race for the lazy path.
         if (instrumentations !== undefined && tracerHost.otelProvider) {

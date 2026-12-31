@@ -7,17 +7,17 @@ appended to the selected storage.
 
 Storage backends:
 
-| Backend                | `storage` id | Persistence                           | Dependency                                         |
-| ---------------------- | ------------ | ------------------------------------- | -------------------------------------------------- |
-| `MemoryAuditStorage`   | `memory`     | in-process array (**non-durable**)    | none (every runtime, incl. Cloudflare Workers)     |
-| `LogAuditStorage`      | `log`        | routed to the resolved `ILogger`      | the `logger` capability (LoggerPlugin)             |
-| `DatabaseAuditStorage` | `database`   | rows via an injected `IAuditDbClient` | an injected client facade (inject-only, no driver) |
-| `FileAuditStorage`     | `file`       | JSONL via `runtime.fs`                | writable `runtime.fs` (Node/Deno/Bun only)         |
+| Backend                | `storage` id | Persistence                                | Dependency                                         |
+| ---------------------- | ------------ | ------------------------------------------ | -------------------------------------------------- |
+| `MemoryAuditStorage`   | `memory`     | in-process array for development and tests | none (every runtime, incl. Cloudflare Workers)     |
+| `LogAuditStorage`      | `log`        | routed to the resolved `ILogger`           | the `logger` capability (LoggerPlugin)             |
+| `DatabaseAuditStorage` | `database`   | rows via an injected `IAuditDbClient`      | an injected client facade (inject-only, no driver) |
+| `FileAuditStorage`     | `file`       | JSONL via `runtime.fs`                     | writable `runtime.fs` (Node/Deno/Bun only)         |
 
 The default backend is `memory` — zero-dependency and portable, but **non-durable**: it is lost on
-restart. Select `log`, `database`, or `file` for production. No database driver is ever a hard
-dependency; the `database` backend takes an injected client facade and never touches the `database`
-capability token.
+restart. Select a durable store for production. No database driver is ever a hard dependency; the
+`database` backend takes an injected client facade and never touches the `database` capability
+token.
 
 ## Installation
 
@@ -104,7 +104,7 @@ signed entry still verifies after a JSON round trip. Automatic recording goes th
 
 A scope on `memory`, `log` or `file` rejects with the exported `AuditScopeUnsupportedError` and
 writes nothing. Use database storage to join the transaction, or omit the scope for an independent
-write.
+write. Your own storage can also join the transaction by implementing `appendIn`.
 
 ## Backend configuration
 
@@ -119,18 +119,85 @@ AuditPlugin({ storage: 'database', options: { client: myDbClient, table: 'audit_
 AuditPlugin({ storage: 'file', options: { path: './audit.log' } });
 ```
 
-| Option           | Backend    | Default               | Notes                                                                 |
-| ---------------- | ---------- | --------------------- | --------------------------------------------------------------------- |
-| `storage`        | —          | `'memory'`            | `'memory'` \| `'log'` \| `'database'` \| `'file'`. Unknown ids throw. |
-| `options.level`  | `log`      | `'info'`              | `'info'` \| `'warn'` \| `'error'`.                                    |
-| `options.logger` | `log`      | the registered logger | Injected `ILogger`; throws at registration when neither is present.   |
-| `options.client` | `database` | —                     | Injected `IAuditDbClient`; required (throws when absent).             |
-| `options.table`  | `database` | `'audit_logs'`        | Table for `insert`/`select`, and the entity name for a scoped write.  |
-| `options.path`   | `file`     | `'./audit.log'`       | Throws at registration when `runtime.fs` is absent (Workers/edge).    |
+| Option           | Backend    | Default               | Notes                                                                                                                        |
+| ---------------- | ---------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `storage`        | —          | `'memory'`            | `'memory'` \| `'log'` \| `'database'` \| `'file'`. Also accepts an `IAuditStorage` object or a synchronous registry factory. |
+| `options.level`  | `log`      | `'info'`              | `'info'` \| `'warn'` \| `'error'`.                                                                                           |
+| `options.logger` | `log`      | the registered logger | Injected `ILogger`; throws at registration when neither is present.                                                          |
+| `options.client` | `database` | —                     | Injected `IAuditDbClient`; required (throws when absent).                                                                    |
+| `options.table`  | `database` | `'audit_logs'`        | Table for `insert`/`select`, and the entity name for a scoped write.                                                         |
+| `options.path`   | `file`     | `'./audit.log'`       | Throws at registration when `runtime.fs` is absent (Workers/edge).                                                           |
 
 With `log`, `audit.log()` waits for the logger and rejects when it throws or rejects. With
 `LoggerPlugin` it usually resolves even when the write fails, because its loggers hide the error or
 write later: use `database` or `file` where a lost record matters.
+
+## Your own storage
+
+Pass an `IAuditStorage` object or a synchronous factory. The factory gets the service registry at
+start, after the default database registers. This example keeps entries in one entity. The
+application owns its table, migration, indexes and retention. Leave that entity out of
+`record.dataChanges.entities`. Otherwise a plain `log()` adds one entry about the audit write.
+
+The plugin calls `close` at stop. This store shares the database service, so its `close` does
+nothing.
+
+```typescript
+import { AuditPlugin } from '@setu-ts/audit-plugin';
+import type {
+  AuditQuery,
+  IAuditStorage,
+  IOutboxWriteScope,
+  StoredAuditEntry,
+} from '@setu-ts/audit-plugin';
+import { CAPABILITIES } from '@setu-ts/common';
+import type { FilterExpression, IServiceRegistry } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+
+/** Stores the audit trail in the application's auditEvents entity. @since 0.15.0 */
+export function createAuditStorage(services: IServiceRegistry): IAuditStorage {
+  const db = services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+  const entity = 'auditEvents';
+  const repo = db.getRepository<StoredAuditEntry>(entity);
+  return {
+    async append(entry: StoredAuditEntry): Promise<void> {
+      await repo.create(entry);
+    },
+    async appendIn(scope: IOutboxWriteScope, entry: StoredAuditEntry): Promise<void> {
+      await scope.getRepository(entity).create({ ...entry });
+    },
+    async query(criteria: AuditQuery = {}): Promise<StoredAuditEntry[]> {
+      const { from, to, limit, ...where } = criteria;
+      const bounds: FilterExpression[] = [];
+      if (from !== undefined) {
+        bounds.push({ type: 'comparison', field: 'timestamp', operator: 'gte', value: from });
+      }
+      if (to !== undefined) {
+        bounds.push({ type: 'comparison', field: 'timestamp', operator: 'lte', value: to });
+      }
+      const rows = await repo.findAll({
+        where,
+        ...(bounds.length === 0 ? {} : { filter: { type: 'and', filters: bounds } }),
+        orderBy: { timestamp: 'desc' },
+        ...(limit === undefined ? {} : { limit }),
+      });
+      return rows.reverse().map(asWritten);
+    },
+    isReady: () => true,
+    isHealthy: () => db.isHealthy(),
+    close: () => Promise.resolve(),
+  };
+}
+
+/** SQL returns an unset column as null and a bigint as text: undo both, or signatures fail. */
+function asWritten(row: StoredAuditEntry): StoredAuditEntry {
+  const set = Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
+  return { ...(set as unknown as StoredAuditEntry), timestamp: Number(row.timestamp) };
+}
+
+/** Uses the application's store. @since 0.15.0 */
+export const audit: ReturnType<typeof AuditPlugin> = AuditPlugin({ storage: createAuditStorage });
+```
 
 ## Database row shape
 
@@ -196,13 +263,13 @@ per write, inside the write's own transaction. Recording is opt-in per entity:
 `AuditPlugin({ storage: 'database', options: { client: myDbClient }, record: { dataChanges: { entities: ['Order', 'OrderLine'], before: true } } })`
 
 `entities` must be a non-empty list of non-empty strings — a `TypeError` when `AuditPlugin(...)` is
-called otherwise. The audit table's EXACT name is dropped from the watch list, and the audit
-storage's own writes — always under exactly that name — are never recorded; another NAME of the
-audit table listed here still records writes the application makes through that name (a retention
-job deleting through it, for instance), while the plugin's own audit rows stay out of the trail. The
-subscription opens at `onInit`, the first phase at which the registry holds every capability, and
-the plugin then declares `CAPABILITIES.DATA_CHANGES` an optional dependency, so `DatabasePlugin` is
-ordered before it whatever the registration order.
+called otherwise. With `storage: 'database'`, the audit table's exact name is dropped from the watch
+list, and the audit storage's own writes — always under exactly that name — are never recorded;
+another NAME of the audit table listed here still records writes the application makes through that
+name (a retention job deleting through it, for instance), while the plugin's own audit rows stay out
+of the trail. The subscription opens at `onInit`, the first phase at which the registry holds every
+capability, and the plugin then declares `CAPABILITIES.DATA_CHANGES` an optional dependency, so
+`DatabasePlugin` is ordered before it whatever the registration order.
 
 `connection` names which `DatabasePlugin` instance to record from: a named instance registers its
 source under `data-changes.<name>`, and `'default'` — like omitting `connection` — is the default
@@ -215,8 +282,8 @@ Recording refuses by name, with `AuditRecordingUnavailableError`, when either pr
 missing — at `onInit`, never per request: a database plugin registering `CAPABILITIES.DATA_CHANGES`
 (the
 [database plugin's data-change hooks](https://setu-ts.dev/docs/database-transactions/#data-change-hooks)
-are the publisher), and a storage with `appendIn`. Only `storage: 'database'` has `appendIn`, so
-`record` on `memory`, `log` or `file` refuses.
+are the publisher), and a storage with `appendIn`. Use `storage: 'database'` or supply your own
+store with that method.
 
 Every recorded entry is
 `{ action: operation, resource: entity, resourceId, before, after, result: 'success' }`, plus the
@@ -406,12 +473,13 @@ Registers an `audit` health indicator reporting `{ storage, reachable }`. It car
 `isReady()` is lifecycle (constructed and accepting writes), and a cached, bounded probe is
 reachability (the sink answers right now).
 
-| Backend    | Probe                                                              | Reports           |
-| ---------- | ------------------------------------------------------------------ | ----------------- |
-| `memory`   | none needed — an in-process array                                  | `reachable: true` |
-| `log`      | none needed — the sink is the resolved in-process `ILogger`        | `reachable: true` |
-| `database` | `select` on the primary key against a sentinel that matches no row | `true` / `false`  |
-| `file`     | the last append's outcome, then `stat` of the target directory     | `true` / `false`  |
+| Backend    | Probe                                                              | Reports                        |
+| ---------- | ------------------------------------------------------------------ | ------------------------------ |
+| `memory`   | none needed — an in-process array                                  | `reachable: true`              |
+| `log`      | none needed — the sink is the resolved in-process `ILogger`        | `reachable: true`              |
+| `database` | `select` on the primary key against a sentinel that matches no row | `true` / `false`               |
+| `file`     | the last append's outcome, then `stat` of the target directory     | `true` / `false`               |
+| `custom`   | the supplied store's `isHealthy`, when present                     | `true` / `false` / `'unknown'` |
 
 A ready backend whose sink does not answer is `down`. A backend that cannot probe reports
 `reachable: 'unknown'` — never a falsely affirmative `true`. Outcomes are cached for 5 s and each
@@ -530,9 +598,12 @@ MIT
 | `AuditVerification`                | interface |
 | `IAuditDbClient`                   | interface |
 | `IAuditLogger`                     | interface |
+| `IAuditStorage`                    | interface |
+| `IOutboxWriteScope`                | interface |
 | `StoredAuditEntry`                 | interface |
 | `AuditAttribution`                 | type      |
 | `AuditStorageType`                 | type      |
+| `RegistryFactory`                  | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

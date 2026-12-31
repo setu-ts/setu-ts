@@ -120,7 +120,7 @@ export function subscribeToDataChanges(
   }
   if (storage.appendIn === undefined) {
     throw new AuditRecordingUnavailableError(
-      "audit record.dataChanges needs a storage with appendIn (storage: 'database')",
+      "audit record.dataChanges needs a storage with appendIn. Use storage: 'database' or give your own store an appendIn method.",
     );
   }
   // The audit storage's own writes are never recorded, even when its table

@@ -60,7 +60,7 @@ const integrity = { current: 'primary', keys };
 cases<AuditPluginOptions>(
   'Audit options',
   {
-    storage: { ...word, control: 'memory' },
+    storage: { ...word, accept: ['undefined', 'function'], control: 'memory' },
     options: object,
     redaction: { ...object, accept: ['undefined'], control: { fields: {} } },
     integrity: { ...object, control: integrity },

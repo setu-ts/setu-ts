@@ -72,8 +72,23 @@ The report names only a short reason, because anyone may read it. The log has th
 it recovers. A change of `/ready` is logged the same way, as `service is not ready` with the checks
 that are not `up`. Alert on that line, or on the status of `/ready`.
 
-Each request to `/health` runs every check again. Keep checks cheap, or cache their answer, and do
-not open `/health` to the internet.
+Each request to `/health` runs every check again. Keep checks cheap or cache their answer with
+`createCachedProbe` from `@setu-ts/common`. Keep `/health` private.
+
+```typescript
+import { createCachedProbe, resolveProbeTiming } from '@setu-ts/common';
+import type { IPluginContext } from '@setu-ts/common';
+
+export function registerCatalogCheck(ctx: IPluginContext): void {
+  const reachable = createCachedProbe({
+    probe: async () => (await fetch('https://catalog.example.com/ready', { method: 'HEAD' })).ok,
+    ttlMs: 5000,
+    timeoutMs: 1000,
+    ...resolveProbeTiming(ctx.runtime),
+  });
+  ctx.health.register('catalog', async () => ({ status: (await reachable()) ? 'up' : 'down' }));
+}
+```
 
 ## Health observations
 
