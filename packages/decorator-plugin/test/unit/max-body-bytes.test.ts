@@ -36,6 +36,35 @@ describe('@MaxBodyBytes', () => {
     expect((routes[0]!.route as RouteDefinition).maxBodyBytes).toBe(10 * 1024 * 1024);
   });
 
+  it('keeps the limit of the base method on a method that overrides it, unless it has its own', async () => {
+    class Base {
+      @Post('/kept')
+      @MaxBodyBytes(10)
+      kept(): Record<string, unknown> {
+        return {};
+      }
+      @Post('/own')
+      @MaxBodyBytes(10)
+      own(): Record<string, unknown> {
+        return {};
+      }
+    }
+    @Controller('/files')
+    class C extends Base {
+      override kept(): Record<string, unknown> {
+        return { kept: true };
+      }
+      @MaxBodyBytes(20)
+      override own(): Record<string, unknown> {
+        return { own: true };
+      }
+    }
+    const { ctx, routes } = createFakeContext();
+    await DecoratorPlugin({ controllers: [C] }).register(ctx);
+    const limits = routes.map(({ route }) => route as RouteDefinition);
+    expect(limits.map((route) => route.maxBodyBytes).sort()).toEqual([10, 20]);
+  });
+
   it('leaves maxBodyBytes absent when the decorator is not applied', async () => {
     @Controller('/files')
     class C {
