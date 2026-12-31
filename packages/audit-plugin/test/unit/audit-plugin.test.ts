@@ -145,11 +145,11 @@ describe('createStorage', () => {
       services: { get: () => logger, has: () => true },
       runtime: { ...fakeContext.runtime, fs: {} },
     } as unknown as IPluginContext;
-    // The logger's own level hides 'info' records.
+    // Entries are written at the logger's own level, so nothing is hidden.
     expect(createStorage('log', {}, quiet)).toBeInstanceOf(LogAuditStorage);
     // The filesystem cannot append.
     expect(createStorage('file', {}, quiet)).toBeInstanceOf(FileAuditStorage);
-    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it('file without fs throws', () => {

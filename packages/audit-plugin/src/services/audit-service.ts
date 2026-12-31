@@ -6,6 +6,7 @@
  */
 import type { AuditEntry, AuditLogOptions, IAuditLogger, IRedactionService } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
+import { createRedactionService, DEFAULT_SECRET_FIELD_PATTERNS } from '@setu-ts/common';
 import type {
   AuditIntegrityOptions,
   IAuditStorage,
@@ -22,6 +23,41 @@ import { AuditScopeUnsupportedError } from '../errors.ts';
  * the same chunked reading the session codec and the realtime codec take.
  */
 const BASE64_CHUNK = 0x8000;
+
+/** The masking of a service that was given no `redaction` of its own. */
+const DEFAULT_REDACTION: IRedactionService = createRedactionService({
+  fields: Object.fromEntries(DEFAULT_SECRET_FIELD_PATTERNS.map((path) => [path, 'secret'])),
+});
+
+/**
+ * Copies a body with each `Map` as an object and each `Set` as a list. JSON
+ * writes both as `{}`, and masking has to see the names inside them, so this
+ * runs before the redaction.
+ *
+ * @param value - The body, or a value inside it
+ * @param seen - The copies made so far, so that a cycle ends
+ * @returns The copy, or the value itself when it is no container
+ */
+function expandCollections(value: unknown, seen: Map<object, unknown> = new Map()): unknown {
+  if (typeof value !== 'object' || value === null) return value;
+  const known = seen.get(value);
+  if (known !== undefined) return known;
+  if (Array.isArray(value) || value instanceof Set) {
+    const items: unknown[] = [];
+    seen.set(value, items);
+    for (const item of value) items.push(expandCollections(item, seen));
+    return items;
+  }
+  if (value instanceof Map || isPlainObject(value)) {
+    const record: Record<string, unknown> = {};
+    seen.set(value, record);
+    for (const [key, item] of value instanceof Map ? value : Object.entries(value)) {
+      setOwn(record, String(key), expandCollections(item, seen));
+    }
+    return record;
+  }
+  return value;
+}
 
 /**
  * Normalizes one value for the audit trail: a `bigint` becomes its
@@ -165,6 +201,7 @@ function base64OfBytes(bytes: Uint8Array): string {
  */
 export class AuditService implements IAuditLogger {
   private readonly integrity: AuditIntegrityOptions | undefined;
+  private readonly redaction: IRedactionService;
   /**
    * @param storage - The audit sink every record is appended to
    * @param runtime - Runtime services (`uuid`, `now`, `subtle`)
@@ -179,9 +216,11 @@ export class AuditService implements IAuditLogger {
   constructor(
     private readonly storage: IAuditStorage,
     private readonly runtime: IRuntimeServices,
-    private readonly redaction?: IRedactionService | undefined,
+    redaction?: IRedactionService | undefined,
     integrity?: AuditIntegrityOptions | undefined,
+    private readonly requestId?: (() => string | undefined) | undefined,
   ) {
+    this.redaction = redaction ?? DEFAULT_REDACTION;
     this.integrity = integrity === undefined ? undefined : validateIntegrityOptions(integrity);
   }
 
@@ -231,16 +270,14 @@ export class AuditService implements IAuditLogger {
     // verifies after a JSON round trip. Automatic recording reaches this same
     // point: it logs through this service.
     if (entry.before !== undefined) {
-      const redacted = this.redaction?.redactRecord(entry.before) ?? entry.before;
-      record.before = normalizeAuditValue(redacted) as NonNullable<StoredAuditEntry['before']>;
+      record.before = this.body(entry.before);
     }
     if (entry.after !== undefined) {
-      const redacted = this.redaction?.redactRecord(entry.after) ?? entry.after;
-      record.after = normalizeAuditValue(redacted) as NonNullable<StoredAuditEntry['after']>;
+      record.after = this.body(entry.after);
     }
-    if (entry.metadata !== undefined) {
-      const redacted = this.redaction?.redactRecord(entry.metadata) ?? entry.metadata;
-      record.metadata = normalizeAuditValue(redacted) as NonNullable<StoredAuditEntry['metadata']>;
+    const metadata = withRequestId(entry.metadata, this.requestId?.());
+    if (metadata !== undefined) {
+      record.metadata = this.body(metadata);
     }
     let frozen = freezeAuditRecord(record);
     if (this.integrity !== undefined) {
@@ -257,4 +294,23 @@ export class AuditService implements IAuditLogger {
       await this.storage.append(frozen);
     }
   }
+
+  /** The stored form of `before`, `after` or `metadata`: masked, then made of JSON values only. */
+  private body(value: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+    const expanded = expandCollections(value) as Readonly<Record<string, unknown>>;
+    return normalizeAuditValue(this.redaction.redactRecord(expanded)) as Readonly<
+      Record<string, unknown>
+    >;
+  }
+}
+
+/** Adds the id of the running request, unless the caller stored a `requestId` of its own. */
+function withRequestId(
+  metadata: Readonly<Record<string, unknown>> | undefined,
+  requestId: string | undefined,
+): Readonly<Record<string, unknown>> | undefined {
+  if (requestId === undefined || (metadata !== undefined && Object.hasOwn(metadata, 'requestId'))) {
+    return metadata;
+  }
+  return { ...metadata, requestId };
 }

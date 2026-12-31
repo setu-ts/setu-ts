@@ -289,21 +289,21 @@ write exactly like a storage failure: the rejection propagates and the data chan
 its audit row. A bad return is a `TypeError` whose message names the hook and the bad field, never
 the value. Redaction and integrity apply to the attributed entry exactly as for every entry.
 
-Without `attribute` nothing changes: no middleware, no async context, and recorded entries carry no
-`userId` or `metadata` of their own. Configuring it adds one global `audit-attribution` middleware
-that installs the request context into an async context for the middleware onion it encloses — the
-inner middleware and the route handler — and refuses to start with
-`AuditAttributionUnavailableError` when the runtime exposes no `createAsyncContext` — attribution
-cannot silently degrade, because the application asked for it by name. `createAsyncContext` is
-provided on Node, Deno and Bun, and on Cloudflare Workers (with `nodejs_compat`). The boundary is
-the middleware onion at priority 15: global middleware OUTSIDE it — the application's error handler
-at priority 0 (its before-`next()` and after-`next()` halves) — and
-`onRequest`/`onResponse`/`onError` hooks run before the context is installed or after it is torn
-down, so writes from there reach the hook with `undefined`. A request dispatched in-process from
-inside another request's handler — `app.dispatch(new Request(...))` in a route — installs its own
-context, so writes from its handler and its middleware above 15 are attributed to the inner request.
-Writes outside the inner onion — its middleware below 15 and its request hooks — still see the outer
-request's context and are attributed to the outer request's actor.
+Without `attribute`, recorded entries carry no `userId` and only the request's id as `metadata`. The
+plugin adds one global `audit-request` middleware, also for that id. It installs the request context
+into an async context for the middleware onion it encloses — the inner middleware and the route
+handler. With `attribute` the start is refused with `AuditAttributionUnavailableError` when the
+runtime exposes no `createAsyncContext` — attribution cannot silently degrade, because the
+application asked for it by name. `createAsyncContext` is provided on Node, Deno and Bun, and on
+Cloudflare Workers (with `nodejs_compat`). The boundary is the middleware onion at priority 15:
+global middleware OUTSIDE it — the application's error handler at priority 0 (its before-`next()`
+and after-`next()` halves) — and `onRequest`/`onResponse`/`onError` hooks run before the context is
+installed or after it is torn down, so writes from there reach the hook with `undefined`. A request
+dispatched in-process from inside another request's handler — `app.dispatch(new Request(...))` in a
+route — installs its own context, so writes from its handler and its middleware above 15 are
+attributed to the inner request. Writes outside the inner onion — its middleware below 15 and its
+request hooks — still see the outer request's context and are attributed to the outer request's
+actor.
 
 ## Tamper evidence
 
@@ -442,9 +442,35 @@ mutated after it is written, and records reconstructed on read (database/file) a
 
 ## Redaction
 
-Pass `redaction` as a `RedactionPolicy` or `IRedactionService` to filter `before`, `after`, and
-`metadata` before an entry is frozen and stored. Omitting the option preserves the existing audit
-record shape and values.
+Passwords, tokens, keys and cookies in `before`, `after` and `metadata` are masked before an entry
+is stored, at any depth and in any spelling: `accessToken`, `access_token`, `Access-Token`. The
+names are `DEFAULT_SECRET_FIELD_PATTERNS` of `@setu-ts/common`; the logger uses the same.
+
+Pass `redaction`, a `RedactionPolicy` or `IRedactionService`, to decide yourself. It replaces the
+list, so start from it when you want to keep it:
+
+```typescript
+import { DEFAULT_SECRET_FIELD_PATTERNS } from '@setu-ts/common';
+
+AuditPlugin({
+  storage: 'log',
+  redaction: {
+    fields: {
+      ...Object.fromEntries(DEFAULT_SECRET_FIELD_PATTERNS.map((name) => [name, 'secret'])),
+      '**.iban': 'pii',
+    },
+  },
+});
+```
+
+`{ fields: {} }` masks nothing.
+
+## The request behind an entry
+
+An entry written during a request has its id as `metadata.requestId`. It is the id of the request's
+log lines and of the `X-Request-Id` header the client got, so one id leads from a customer's report
+to the log and the trail. Entries written elsewhere, and on a runtime without `createAsyncContext`,
+have none. `requestId: false` leaves it out.
 
 ## Recording authentication events
 

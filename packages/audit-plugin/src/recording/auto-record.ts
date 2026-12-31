@@ -38,6 +38,7 @@ import type { AuditAttribution, AuditRecordOptions, IAuditStorage } from '../int
 import { AuditRecordingUnavailableError } from '../errors.ts';
 import { canonicalJson } from '../integrity/integrity.ts';
 import { isPlainObject } from '../services/audit-service.ts';
+import { warnAtStart } from '../warn-at-start.ts';
 
 /**
  * The one line a failing authentication-record write produces: the message
@@ -64,7 +65,7 @@ export interface AuditAttributionCarrier {
   /** The application's attribution hook. */
   readonly attribute: AuditAttribution;
   /** The async context the middleware installed the request context into. */
-  readonly context: IAsyncContext<IRequestContext>;
+  readonly context: IAsyncContext<IRequestContext | undefined>;
 }
 
 /**
@@ -140,10 +141,43 @@ export function subscribeToDataChanges(
     return (): void => {};
   }
   const source = ctx.services.get<IDataChangeSource>(sourceToken);
+  checkEntities(ctx, source, entities);
   const subscription: DataChangeSubscription =
     options.before === undefined ? { entities } : { entities, before: options.before };
   return source.subscribe(subscription, (event) =>
     event.entity === auditTable ? Promise.resolve() : recordDataChange(event, logger, attribution),
+  );
+}
+
+/**
+ * Checks the listed names against the database. A wrong name would record
+ * nothing, and nobody would notice.
+ *
+ * @param ctx - The plugin context, for the warning
+ * @param source - The database plugin's source
+ * @param entities - The names to record
+ * @throws {AuditRecordingUnavailableError} When the database knows its
+ *   entities and a name is not one of them
+ */
+function checkEntities(
+  ctx: IPluginContext,
+  source: IDataChangeSource,
+  entities: readonly string[],
+): void {
+  const unchecked: string[] = [];
+  for (const entity of entities) {
+    const known = source.hasEntity?.(entity);
+    if (known === false) {
+      throw new AuditRecordingUnavailableError(
+        `audit record.dataChanges.entities names '${entity}', which the database does not have; use the name you pass to getRepository()`,
+      );
+    }
+    if (known === undefined) unchecked.push(`'${entity}'`);
+  }
+  if (unchecked.length === 0) return;
+  warnAtStart(
+    ctx,
+    `audit-plugin: this database has no list of its entities, so a misspelt name in record.dataChanges.entities records nothing. Check: ${unchecked.join(', ')}.`,
   );
 }
 
@@ -256,6 +290,8 @@ export function dataChangeResourceId(id: EntityKey | undefined): string | undefi
  * @param logger - The audit service the plugin registered
  * @param storedInLog - Whether the records go to the logger, which then may be
  *   unable to take the warning about a lost one
+ * @param request - Carries the running request. An event waits in a queue, so
+ *   the request that is running then may be another one: it is cleared here
  * @returns The unsubscribe function, called on the plugin's shutdown
  * @throws {AuditRecordingUnavailableError} When `CAPABILITIES.AUTH_EVENTS`
  *   has no provider
@@ -265,6 +301,7 @@ export function subscribeToAuthenticationEvents(
   ctx: IPluginContext,
   logger: IAuditLogger,
   storedInLog: boolean,
+  request: IAsyncContext<IRequestContext | undefined> | undefined,
 ): () => void {
   if (!ctx.services.has(CAPABILITIES.AUTH_EVENTS)) {
     throw new AuditRecordingUnavailableError(
@@ -272,7 +309,11 @@ export function subscribeToAuthenticationEvents(
     );
   }
   const source = ctx.services.get(CAPABILITIES.AUTH_EVENTS);
-  return source.subscribe((event) => recordAuthenticationEvent(event, logger, ctx, storedInLog));
+  const record = (event: AuthenticationEvent): Promise<void> =>
+    recordAuthenticationEvent(event, logger, ctx, storedInLog);
+  return source.subscribe((event) =>
+    request === undefined ? record(event) : request.run(undefined, () => record(event)),
+  );
 }
 
 /**

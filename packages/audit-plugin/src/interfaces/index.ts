@@ -52,7 +52,19 @@ export interface StoredAuditEntry {
    *
    * @since 0.14.0
    */
-  readonly integrity?: { readonly keyId: string; readonly mac: string } | undefined;
+  readonly integrity?:
+    | {
+        readonly keyId: string;
+        readonly mac: string;
+        /**
+         * Reserved for a link to the entry before this one. Nothing writes it
+         * yet; an entry that has it verifies only when it was signed with it.
+         *
+         * @since 0.15.0
+         */
+        readonly previous?: string;
+      }
+    | undefined;
 }
 
 /**
@@ -158,12 +170,30 @@ export interface AuditStorageOptions {
 
 /** Options accepted by the `AuditPlugin` factory. */
 export interface AuditPluginOptions {
-  /** Storage backend selector; default `'memory'`. */
+  /**
+   * Where the trail is kept. Without it the trail is kept in memory and lost
+   * at each restart, and a warning says so at start. `'memory'` chooses that
+   * on purpose, without the warning.
+   */
   storage?: AuditStorageType;
   /** Backend-specific options. */
   options?: AuditStorageOptions;
-  /** Optional policy or service applied to entry bodies before storage. */
+  /**
+   * Masks fields of `before`, `after` and `metadata` before they are stored.
+   * Without it, `DEFAULT_SECRET_FIELD_PATTERNS` of `@setu-ts/common` is
+   * masked: passwords, tokens, keys and cookies. A policy or service of your
+   * own replaces that list; `{ fields: {} }` masks no field.
+   */
   redaction?: RedactionPolicy | IRedactionService;
+  /**
+   * Store the id of the running request as `metadata.requestId`. It is the id
+   * of the request's log lines and of its `X-Request-Id` header. An entry with
+   * a `requestId` of its own keeps it.
+   *
+   * @default true
+   * @since 0.15.0
+   */
+  requestId?: boolean;
   /**
    * Keyed integrity: every stored entry is signed with an
    * HMAC-SHA-256 over its canonical JSON, and `verifyAuditEntries` checks the
@@ -270,6 +300,11 @@ export interface AuditPluginIntegrityOptions {
 export interface AuditRecordOptions {
   /** Record repository writes to these entities, inside the write's own transaction. */
   readonly dataChanges?: {
+    /**
+     * The names you pass to `getRepository()`. With Prisma and Drizzle a name
+     * the database does not have refuses the start; other databases have no
+     * list of names, and a warning says so at start.
+     */
     readonly entities: readonly string[];
     readonly before?: boolean;
     /**

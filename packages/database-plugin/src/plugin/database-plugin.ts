@@ -414,6 +414,8 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
         applyFieldEncryption(service, fieldEncryption.encryption, fieldEncryption.plansByKey);
       }
 
+      hooks.attach(adapter);
+
       // Register the database service.
       ctx.services.register<IDatabaseService>(token, service);
       // The data-change source beside it, under the same derived name.

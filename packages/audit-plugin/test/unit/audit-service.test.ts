@@ -217,7 +217,7 @@ describe('AuditService', () => {
     expect(appends[0]?.metadata).toEqual({ credentials: { password: '[Redacted]' } });
   });
 
-  it('keeps all optional bodies unchanged when no redaction service is supplied', async () => {
+  it('masks all optional bodies when no redaction service is supplied', async () => {
     const { storage, appends } = makeFakeStorage();
     const service = new AuditService(storage, fakeRuntime);
     const before = { password: 'before' };
@@ -233,9 +233,9 @@ describe('AuditService', () => {
       metadata,
     });
 
-    expect(appends[0]?.before).toEqual(before);
-    expect(appends[0]?.after).toEqual(after);
-    expect(appends[0]?.metadata).toEqual(metadata);
+    const masked = { password: '[Redacted]' };
+    expect(appends[0]).toMatchObject({ before: masked, after: masked, metadata: masked });
+    expect(before).toEqual({ password: 'before' });
   });
 
   it('normalizes bigint and binary values in before, after and metadata', async () => {
@@ -275,7 +275,7 @@ describe('AuditService', () => {
     expect(entry?.metadata?.['seen']).toBeInstanceOf(Date);
   });
 
-  it("leaves the caller's objects unmutated and non-plain objects untouched", async () => {
+  it("leaves the caller's objects unmutated", async () => {
     const { storage, appends } = makeFakeStorage();
     const service = new AuditService(storage, fakeRuntime);
     class Credentials {
@@ -293,10 +293,9 @@ describe('AuditService', () => {
 
     // The caller's own object keeps its bigint: normalization rebuilt copies.
     expect(after.balance).toBe(7n);
-    // The class instance is NOT plain: the normalizer did not walk it, so
-    // the bigint inside it survived untouched.
-    const storedCreds = appends[0]?.after?.['creds'] as { balance: bigint };
-    expect(storedCreds.balance).toBe(5n);
+    expect(creds.balance).toBe(5n);
+    // A class instance is copied as well, so its bigint can be stored.
+    expect(appends[0]?.after).toEqual({ balance: '7', creds: { balance: '5' } });
   });
 
   it('keeps an own __proto__ key of a JSON-parsed body as an own key, and it verifies', async () => {

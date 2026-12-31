@@ -27,7 +27,12 @@
  * @since 0.14.0
  */
 import { describeValueKind } from '@setu-ts/common';
-import type { DataChangeEvent, DataChangeSubscription, IDataChangeSource } from '@setu-ts/common';
+import type {
+  DataChangeEvent,
+  DataChangeSubscription,
+  IDatabaseAdapter,
+  IDataChangeSource,
+} from '@setu-ts/common';
 
 /**
  * The adapter key function a writing service hands to
@@ -79,6 +84,18 @@ function keyedEntitiesOf(subscription: Subscription, key: EntityKeyOf): Readonly
 export class DataChangeHooks implements IDataChangeSource {
   /** Live subscriptions, in insertion order. */
   private readonly _subscriptions: Subscription[] = [];
+  /** The adapter that answers {@linkcode DataChangeHooks.hasEntity}. */
+  private _adapter: IDatabaseAdapter | undefined;
+
+  /** Names the adapter whose entities this source reports on. */
+  attach(adapter: IDatabaseAdapter): void {
+    this._adapter = adapter;
+  }
+
+  /** @inheritdoc */
+  hasEntity(entity: string): boolean | undefined {
+    return this._adapter?.hasEntity?.(entity);
+  }
 
   /** @inheritdoc */
   subscribe(

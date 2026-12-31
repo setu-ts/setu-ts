@@ -65,6 +65,7 @@ cases<AuditPluginOptions>(
     redaction: { ...object, accept: ['undefined'], control: { fields: {} } },
     integrity: { ...object, control: integrity },
     record: object,
+    requestId: boolean,
   },
   (key, value) => AuditPlugin({ [key]: value }),
 );
@@ -246,7 +247,7 @@ it('starts a new JSONL line after a cut-off line and appends each entry in order
   );
   expect(decoder.decode(fs.appendFile.mock.calls[1]?.[1]).startsWith('{')).toBe(true);
   expect(fs.writeFile).not.toHaveBeenCalled();
-  expect((await first.query()).map(({ id }) => id)).toEqual(['first', 'second', 'third']);
+  expect((await first.query()).map(({ id }) => id)).toEqual(['', 'first', 'second', 'third']);
 });
 
 it('checks the file end again after an append fails and keeps the next entry readable', async () => {
@@ -261,7 +262,7 @@ it('checks the file end again after an append fails and keeps the next entry rea
   await expect(storage.append({ ...entry, id: 'failed' })).rejects.toBe(error);
   await storage.append({ ...entry, id: 'recovered' });
   expect(decoder.decode(fs.appendFile.mock.calls[2]?.[1]).startsWith('\n')).toBe(true);
-  expect((await storage.query()).map(({ id }) => id)).toEqual(['first', 'recovered']);
+  expect((await storage.query()).map(({ id }) => id)).toEqual(['first', '', 'recovered']);
 });
 
 it('starts a new line after an append that failed in another store of the same file', async () => {
@@ -277,7 +278,7 @@ it('starts a new line after an append that failed in another store of the same f
   });
   await expect(first.append({ ...entry, id: 'failed' })).rejects.toThrow('append failed');
   await second.append({ ...entry, id: 'recovered' });
-  expect((await second.query()).map(({ id }) => id)).toEqual(['first', 'second', 'recovered']);
+  expect((await second.query()).map(({ id }) => id)).toEqual(['first', 'second', '', 'recovered']);
 });
 
 it('adds a separator when the file end is unreadable and rejects unreadable queries', async () => {
@@ -371,17 +372,14 @@ function application(
 }
 
 it.each(['warn', 'info', undefined] as const)(
-  'warns at start only when the registered logger level %s excludes the audit level',
+  'does not lose entries to a registered logger at level %s',
   async (level) => {
-    const { app, warn } = application({ storage: 'log' }, level);
+    const { app, warn, info } = application({ storage: 'log' }, level);
     try {
       await app.start();
-      const messages = warn.mock.calls
-        .flat()
-        .filter(
-          (message: unknown) => typeof message === 'string' && message.includes('audit level'),
-        );
-      expect(messages).toHaveLength(level === 'warn' ? 1 : 0);
+      await app.services.get(CAPABILITIES.AUDIT).log(entry);
+      const written = (level === 'warn' ? warn : info).mock.calls.filter(([m]) => m === 'audit');
+      expect(written).toHaveLength(1);
     } finally {
       await app.stop();
     }
