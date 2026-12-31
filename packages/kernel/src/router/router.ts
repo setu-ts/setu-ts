@@ -598,20 +598,24 @@ export class Router implements IRouterApi {
     const encodedPath = encodePatternText(registeredPath);
     const encodedKey = this.#entryKey(method, encodedPath, version);
     const existing = this.#entryMap.get(encodedKey);
+    const owner = this.#owner();
     if (existing !== undefined) {
       // Name the FIRST claimant. The message used to give the pattern and the
       // second claimant, which is the half the stack trace already carries; the
       // half a developer needs is who got there first — `StaticPlugin` at the
       // root collides with the SSR catch-all, and the old message named neither
-      // plugin. `owner` has carried this since M68.
+      // plugin. `owner` has carried this since M68. A plugin that comes second is
+      // named too: its own route is in no file the developer wrote.
       throw new RouteRegistrationError(
         'duplicate',
         method,
         path,
-        `Route '${key}' is already registered by ${describeRouteOwner(existing)}.`,
+        `Route '${key}' is already registered by ${describeRouteOwner(existing)}.` +
+          (owner === undefined || owner === existing.owner
+            ? ''
+            : ` ${describeOwner(owner).replace('plugin', 'Plugin')} cannot register it again.`),
       );
     }
-    const owner = this.#owner();
     if (definition.name !== undefined) {
       const named = this.#routesByName.get(definition.name);
       if (named !== undefined) {
