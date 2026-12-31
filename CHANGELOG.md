@@ -2029,6 +2029,8 @@ All notable changes to this project are documented here. The format follows
 - **grpc-plugin** (PR pending) — Methods without a handler, such as a misspelled one, are named in
   one warning at start.
 - **grpc-plugin** (PR pending) — A client accepts `basePath: '/'`, as the server does.
+- **grpc-plugin** (PR pending) — The log line of a server fault uses the same masking as the other
+  error lines.
 - **logger-plugin** (PR pending) — Metadata cannot replace the level, time or message of a log line,
   and a pretty line has no line breaks.
 - **audit-plugin** (PR pending) — A damaged record is returned and reported as unreadable instead of

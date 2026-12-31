@@ -30,7 +30,7 @@ import type {
 } from '../interfaces/connect-runtime.ts';
 import type { EmbeddedDescriptors } from '../descriptors/embedded-descriptors.ts';
 import type { IHealthService, ILogger, MiddlewareFunction } from '@setu-ts/common';
-import { isPromiseLike, maskUrlUserinfo, serializeError } from '@setu-ts/common';
+import { createRedactionService, isPromiseLike, serializeError } from '@setu-ts/common';
 import { grpcCodeName, isCallerFailure } from './failure-level.ts';
 import { gzipRouterOptions } from './gzip.ts';
 import { callerError } from './handler-error.ts';
@@ -325,6 +325,9 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
   );
 }
 
+/** The masking the kernel's error lines use. */
+const ADDRESS_MASK = createRedactionService({ fields: {} });
+
 /**
  * Wraps one procedure function: on a handler error, logs it (when a logger is
  * resolvable) and throws what the caller gets for it.
@@ -377,7 +380,7 @@ function guardProcedure(
     try {
       const logger = resolveLogger();
       if (logger !== undefined) {
-        const serialized = serializeError(error);
+        const serialized = ADDRESS_MASK.redactRecord({ ...serializeError(error) });
         let written: unknown;
         if (isCallerFailure(answer, signal, runtime.errorCode)) {
           const code = grpcCodeName(runtime.errorCode(answer));
@@ -385,7 +388,7 @@ function guardProcedure(
             procedure,
             ...(code === undefined ? {} : { code }),
             name: serialized.name,
-            message: maskUrlUserinfo(serialized.message),
+            message: serialized.message,
           });
         } else {
           written = logger.error('gRPC handler failed', { procedure, ...serialized });

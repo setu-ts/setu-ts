@@ -274,10 +274,14 @@ describe('the level of a handler failure', () => {
           throw new ConnectError(
             'refused by redis://user:hunter2@cache',
             GRPC_CODE[name as keyof typeof GRPC_CODE],
+            undefined,
+            undefined,
+            new Error('no answer from redis://user:hunter2@replica'),
           );
         },
       });
       expect((await driveEcho(app)).status).not.toBe(200);
+      expect(JSON.stringify([warnings, errors])).not.toContain('hunter2');
       // Another line names the methods this service leaves out.
       const failed = warnings.filter(({ message }) => message === 'gRPC handler failed');
       expect([failed.length, errors.length]).toEqual(level === 'warn' ? [1, 0] : [0, 1]);
@@ -292,7 +296,11 @@ describe('the level of a handler failure', () => {
           },
         });
       } else {
-        expect(errors[0]?.metadata).toHaveProperty('stack');
+        expect(errors[0]?.metadata).toMatchObject({
+          message: expect.stringContaining('refused by redis://***@cache') as string,
+          stack: expect.stringContaining('redis://***@cache') as string,
+          cause: { message: 'no answer from redis://***@replica' },
+        });
       }
     } finally {
       await app.stop();
