@@ -34,6 +34,30 @@ describe('an edited workspace Dockerfile or .dockerignore', () => {
     expect(added.out).not.toContain(`You edited ${DOCKERFILE}`);
   });
 
+  it('must list a custom dotenv file before a command writes a secret there', async () => {
+    const { fs, run, edit } = await createWorkspace();
+    await edit('/w/ws/apps/orders/setu.config.ts', (text) =>
+      text.replace("envFilePath: '.env'", "envFilePath: 'local.vars'"),
+    );
+    await edit(IGNORE, (text) => `${text}**/*.pem\n`);
+    for (const [args, line] of [
+      [['add', 'auth', '--dir', 'apps/orders'], 'apps/orders/local.vars'],
+      [
+        ['generate', 'app', 'portal', '--template', 'full-stack', '--dotenv', 'local.vars'],
+        'apps/portal/local.vars',
+      ],
+    ] as const) {
+      const writes = fs.projectWrites.length;
+      const refused = await run(args);
+      expect(refused.code).toBe(1);
+      expect(refused.err).toContain(`Add ${line} as the last line`);
+      expect(fs.projectWrites.length).toBe(writes);
+      await edit(IGNORE, (text) => `${text}${line}\n`);
+      const done = await run(args);
+      expect(done.code, done.err).toBe(0);
+    }
+  });
+
   it('is regenerated while nobody edited it, also after a checkout with Windows line ends', async () => {
     const { fs, run, edit } = await createWorkspace();
     await edit(IGNORE, (text) => text.replaceAll('\n', '\r\n'));

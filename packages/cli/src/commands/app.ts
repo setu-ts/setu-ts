@@ -72,6 +72,7 @@ import {
   renderDiscoveryModule,
   SERVICE_PORT_EXPORT,
 } from '../workspace/discovery-module.ts';
+import { imagesLeaveOutSecretFile } from '../utils/env-planning.ts';
 import { logContainerOutcomes, workspaceContainerFiles } from '../workspace/compose.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
@@ -935,6 +936,13 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     deps.error(`${escapeName(name)} cannot be added. ${manifestProblemDetail(collision)}`);
     return EXIT_ERROR;
   }
+
+  if (
+    generatedSecrets.length > 0 &&
+    envFilePath !== undefined &&
+    !(await imagesLeaveOutSecretFile(deps, deps.dir, name, envFilePath))
+  )
+    return EXIT_ERROR;
 
   for (const field of (portHost.manifest?.npmBuild?.devEntry !== undefined
     ? ['inspectPort', 'vitePort']

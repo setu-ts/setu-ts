@@ -115,6 +115,8 @@ import {
   planEnvVariableAt,
   planIgnoreEntries,
   planMemberIgnores,
+  assignsEnv,
+  loadsEnvValue,
   planMemberEnvFileRecord,
   planMemberPostgres,
   planSecretEnvFileGuards,
@@ -6934,18 +6936,29 @@ async function addOne(
       // Only for the address this command writes: one the developer chose names a server that the
       // local stack must not replace.
       if (workspace !== undefined && schemaDialect === 'postgresql' && env.envFile !== undefined) {
-        const envPath = joinPath(dir, env.envFile);
-        const text =
-          edits.find((edit) => edit.path === envPath)?.contents ??
-          (await readProjectText(deps, envPath, env.envFile));
-        if (text === null) return EXIT_ERROR;
-        const held = dotenvSecret(text ?? '', 'DATABASE_URL', runtime);
-        if (held.kind === 'value' && held.value === config.localUrl) {
+        const texts: (string | undefined)[] = [];
+        for (const file of envPaths) {
+          const path = joinPath(dir, file);
+          const text =
+            edits.find((edit) => edit.path === path)?.contents ??
+            (await readProjectText(deps, path, file));
+          if (text === null) return EXIT_ERROR;
+          texts.push(text);
+        }
+        if (loadsEnvValue(texts, 'DATABASE_URL', config.localUrl)) {
           if (!(await planMemberPostgres(deps, workspace, edits))) return EXIT_ERROR;
           writeRoot = workspace.root;
           deps.log(
             `  The workspace's docker/compose.yaml gives ${workspace.member.name} a PostgreSQL server of its own, ${memberPostgresService(workspace.member.name)}.`,
           );
+        } else {
+          // Compose hands a member its `.env` only, so an address set elsewhere stays outside.
+          const from = envPaths.find((_file, index) => assignsEnv(texts[index], 'DATABASE_URL'));
+          if (from !== undefined && from !== env.envFile)
+            deps.log(
+              `  DATABASE_URL comes from ${escapeName(from)}. The workspace's docker/compose.yaml passes on only .env: ` +
+                `give ${workspace.member.name} the address there under "environment".`,
+            );
         }
       }
       // The tests write records, so they get a database of their own beside the developer's.

@@ -9,6 +9,7 @@
  * @module
  */
 
+import { createHash } from 'node:crypto';
 import {
   assertInsideProject,
   type ICliFileSystem,
@@ -30,7 +31,11 @@ export interface AdoptRecord {
   readonly creates: readonly string[];
   /** The text of the files it moves and then rewrites, or replaces. */
   readonly originals: Readonly<Record<string, string>>;
+  /** The checksums of what it wrote to each path, so an edit made after it stopped is seen. */
+  readonly written: Readonly<Record<string, readonly string[]>>;
 }
+
+const checksum = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex');
 
 /** Whether a value is a list of paths that stay below the project. */
 function isPathList(value: unknown): value is readonly string[] {
@@ -48,13 +53,13 @@ function isPathList(value: unknown): value is readonly string[] {
 
 /** Reads a record's text, or `undefined` when it is not one this module wrote. */
 function parseRecord(text: string): AdoptRecord | undefined {
-  let value: { moves?: unknown; creates?: unknown; originals?: unknown } | null;
+  let value: Partial<Record<keyof AdoptRecord, unknown>> | null;
   try {
     value = JSON.parse(text) as typeof value;
   } catch {
     return undefined;
   }
-  const { moves, creates, originals } = value ?? {};
+  const { moves, creates, originals, written } = value ?? {};
   if (!Array.isArray(moves) || !isPathList(creates)) return undefined;
   if (!isPathList(moves.flatMap((move: AdoptedFile | null) => [move?.from, move?.to]))) {
     return undefined;
@@ -62,7 +67,14 @@ function parseRecord(text: string): AdoptRecord | undefined {
   if (typeof originals !== 'object' || originals === null) return undefined;
   if (!isPathList(Object.keys(originals))) return undefined;
   if (!Object.values(originals).every((contents) => typeof contents === 'string')) return undefined;
-  return { moves, creates, originals: originals as Record<string, string> };
+  if (typeof written !== 'object' || written === null) return undefined;
+  if (!Object.values(written).every((sums) => Array.isArray(sums))) return undefined;
+  return {
+    moves,
+    creates,
+    originals: originals as Record<string, string>,
+    written: written as Record<string, readonly string[]>,
+  };
 }
 
 /**
@@ -127,11 +139,73 @@ export async function writeAdoptRecord(
 }
 
 /**
- * Finds a file the developer changed after a conversion was cut off, which undoing would overwrite.
+ * A filesystem that writes down the checksum of each file before it writes the file.
+ *
+ * @param fs - The filesystem
+ * @param project - The project directory (absolute)
+ * @param record - The record already on disk
+ * @returns The filesystem the conversion writes through
+ */
+export function recordWrites(
+  fs: ICliFileSystem,
+  project: string,
+  record: AdoptRecord,
+): ICliFileSystem {
+  const written: Record<string, readonly string[]> = {};
+  const note = async (path: string, data: Uint8Array): Promise<void> => {
+    const relative = path.slice(project.length + 1);
+    written[relative] = [...(written[relative] ?? []), checksum(data)];
+    await writeAdoptRecord(fs, project, { ...record, written });
+  };
+  const create = fs.createNewFile?.bind(fs);
+  const replace = fs.writeRegularFile?.bind(fs);
+  return {
+    ...fs,
+    async writeFile(path, data) {
+      await note(path, data);
+      await fs.writeFile(path, data);
+    },
+    ...(replace === undefined
+      ? {}
+      : {
+          async writeRegularFile(...args: Parameters<typeof replace>) {
+            await note(args[0], args[1]);
+            return await replace(...args);
+          },
+        }),
+    ...(create === undefined
+      ? {}
+      : {
+          async createNewFile(...args: Parameters<typeof create>) {
+            await note(args[0], args[1]);
+            return await create(...args);
+          },
+        }),
+  };
+}
+
+/** Whether two of the project's files hold the same bytes. */
+async function sameBytes(
+  fs: ICliFileSystem,
+  project: string,
+  one: string,
+  other: string,
+): Promise<boolean> {
+  const read = async (path: string): Promise<string> => {
+    const target = joinPath(project, path);
+    await assertInsideProject(fs, project, target);
+    return checksum(await fs.readFile(target));
+  };
+  return (await read(one)) === (await read(other));
+}
+
+/**
+ * Finds a file the developer changed after a conversion was cut off, which undoing would overwrite
+ * or remove.
  *
  * A stopped conversion leaves a moved file at one place; only the one it was copying is at both.
- * Files at both places, or an old text that differs, come from the developer: a `git checkout`
- * brings the files back and leaves the record and the member's folder behind.
+ * Several files at both places come from a `git checkout`, which leaves the record and the member's
+ * folder behind. A text that is neither the old one nor one the conversion wrote is an edit.
  *
  * @param fs - The filesystem
  * @param project - The project directory (absolute)
@@ -143,17 +217,42 @@ export async function changedSinceCutOff(
   project: string,
   record: AdoptRecord,
 ): Promise<string | undefined> {
+  const edited = async (path: string, original: string | undefined): Promise<boolean> => {
+    const target = joinPath(project, path);
+    await assertInsideProject(fs, project, target);
+    const data = await fs.readFile(target);
+    return (
+      new TextDecoder().decode(data) !== original &&
+      record.written[path]?.includes(checksum(data)) !== true
+    );
+  };
   const both: string[] = [];
+  const waiting = new Set<string>();
+  const copied = new Map<string, string>();
   for (const { from, to } of record.moves) {
     const here = await exists(fs, joinPath(project, from));
-    if (here && (await exists(fs, joinPath(project, to)))) {
-      if (!record.creates.includes(from)) both.push(from);
+    const there = await exists(fs, joinPath(project, to));
+    if (!there) waiting.add(from);
+    copied.set(from, to);
+    if (here && there && !record.creates.includes(from)) {
+      both.push(from);
       continue;
     }
     const original = record.originals[from];
-    if (!here || original === undefined) continue;
-    await assertInsideProject(fs, project, joinPath(project, from));
-    if ((await readExistingText(fs, joinPath(project, from))) !== original) return from;
+    // Without an old text the file only moves back, edits included.
+    if (original === undefined) continue;
+    if (there && (await edited(to, original))) return to;
+    if (here && !there && (await edited(from, original))) return from;
+  }
+  const moved = new Set(record.moves.map((move) => move.from));
+  const inPlace = Object.keys(record.originals).filter((path) => !moved.has(path));
+  for (const path of new Set([...record.creates, ...inPlace])) {
+    if (waiting.has(path) || !(await exists(fs, joinPath(project, path)))) continue;
+    if (!(await edited(path, record.originals[path]))) continue;
+    // The file it was copying is still at its old place, with the same text as the copy.
+    const copy = copied.get(path);
+    if (copy !== undefined && (await sameBytes(fs, project, path, copy))) continue;
+    return path;
   }
   return both.length > 1 ? both[0] : undefined;
 }

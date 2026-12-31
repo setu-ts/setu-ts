@@ -216,6 +216,8 @@ export type AdoptPlan =
        * it, recorded on the member so the managed root `.dockerignore` lists it.
        */
       readonly envFilePath?: string;
+      /** The dotenv files the configuration loads, in order; `.env` when it names none. */
+      readonly envPaths: readonly string[];
       /** What the configuration registers, read before it moves. */
       readonly config: AdoptedConfig;
       /** Whether it still registers the microservice template's empty static map. */
@@ -595,6 +597,7 @@ export async function planAdoption(
     emptyStaticDiscovery,
     dockerignore: ignored.lines,
     libsDockerignore,
+    envPaths: declaration.kind === 'paths' ? declaration.paths : ['.env'],
     ...(credentials.path?.includes('/') === true
       ? { credentialsFolder: credentials.path.slice(0, credentials.path.indexOf('/')) }
       : {}),

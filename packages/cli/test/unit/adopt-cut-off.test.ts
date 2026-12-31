@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createNodeRuntimeServices } from '@setu-ts/runtime';
+
 import { runCli } from '../../src/cli.ts';
 import { ADOPT_RECORD, readAdoptRecord } from '../../src/workspace/adopt-record.ts';
 import { splitRootOnlyFields } from '../../src/workspace/root-only-fields.ts';
+import { withRegularFileReads } from '../../src/utils/node-regular-file.ts';
 import type { ICliFileSystem } from '../../src/utils/file-writer.ts';
-import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
+import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 
 const ROOT = '/w/shop';
 
@@ -23,18 +29,21 @@ async function run(fs: ICliFileSystem, args: readonly string[], cwd = ROOT) {
 }
 
 /** Every file below a directory, with its text. */
-async function tree(fs: FakeFs, dir = ROOT): Promise<Record<string, string>> {
+async function tree(fs: ICliFileSystem, dir = ROOT): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
   for (const entry of await fs.readdir(dir)) {
     const path = `${dir}/${entry}`;
     if ((await fs.stat(path)).isDirectory) Object.assign(files, await tree(fs, path));
-    else files[path] = fs.read(path);
+    else files[path] = new TextDecoder().decode(await fs.readFile(path));
   }
   return files;
 }
 
 /** The same store, where the process is gone after `limit` changes: later calls never answer. */
-function killedAfter(fs: FakeFs, limit: number): { fs: ICliFileSystem; killed: Promise<void> } {
+function killedAfter(
+  fs: ICliFileSystem,
+  limit: number,
+): { fs: ICliFileSystem; killed: Promise<void> } {
   let left = limit;
   let kill = (): void => {};
   const killed = new Promise<void>((resolve) => {
@@ -67,6 +76,26 @@ async function project(runtime = 'node'): Promise<Record<string, string>> {
   return await tree(fs);
 }
 
+/** Runs with the project on the real disk, in a folder of the given name. */
+async function withDisk(
+  seed: Record<string, string>,
+  name: string,
+  use: (disk: { fs: ICliFileSystem; root: string }) => Promise<void>,
+): Promise<void> {
+  const parent = await mkdtemp(join(tmpdir(), 'adopt-cut-off-'));
+  try {
+    const root = join(parent, name);
+    for (const [path, text] of Object.entries(seed)) {
+      const target = join(root, path.slice(ROOT.length));
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, text);
+    }
+    await use({ fs: withRegularFileReads(createNodeRuntimeServices().fs!), root });
+  } finally {
+    await rm(parent, { recursive: true, force: true });
+  }
+}
+
 describe('setu adopt after a run that was killed', () => {
   it.each(['node', 'bun', 'deno'])(
     'ends in the same workspace wherever a %s run stopped',
@@ -91,7 +120,11 @@ describe('setu adopt after a run that was killed', () => {
         const again = await run(fs, ['adopt']);
         // Only the lock and the record were left to remove when this one stopped.
         const done = again.err.includes('this IS a workspace');
-        expect([limit, done ? 1 : 0]).toEqual([limit, again.code]);
+        expect([limit, done ? 1 : 0, again.err]).toEqual([
+          limit,
+          again.code,
+          done ? again.err : '',
+        ]);
         if (again.out.includes('Put back the files')) resumed += 1;
         const { [`${ROOT}/${ADOPT_RECORD}`]: _record, ...files } = await tree(fs);
         expect(files).toEqual(expected);
@@ -100,6 +133,28 @@ describe('setu adopt after a run that was killed', () => {
     },
     120_000,
   );
+
+  it('starts again on a real disk, where files are replaced and renamed', async () => {
+    const seed = await project();
+    await withDisk(seed, 'shop', async (whole) => {
+      expect((await run(whole.fs, ['adopt'], whole.root)).code).toBe(0);
+      const expected = await tree(whole.fs, whole.root);
+      for (const limit of [10, 25, 40, 50]) {
+        await withDisk(seed, 'shop', async ({ fs, root }) => {
+          const cut = killedAfter(fs, limit);
+          void run(cut.fs, ['adopt'], root);
+          await cut.killed;
+          await fs.rm(`${root}/.setu-ts/write.lock`, { recursive: true });
+          const again = await run(fs, ['adopt'], root);
+          expect(again.err).toBe('');
+          expect(again.out).toContain('Put back the files');
+          expect(Object.values(await tree(fs, root)).sort()).toEqual(
+            Object.values(expected).sort(),
+          );
+        });
+      }
+    });
+  }, 60_000);
 
   it('keeps what was edited after Git brought the project back', async () => {
     const seed = await project();
@@ -118,6 +173,33 @@ describe('setu adopt after a run that was killed', () => {
     expect(await tree(fs)).toEqual(before);
   });
 
+  it.each([['apps/shop/main.ts'], ['apps/shop/package.json'], ['package.json'], ['README.md']])(
+    'keeps an edit of %s made after the conversion wrote it',
+    async (edited) => {
+      const seed = await project();
+      const path = `${ROOT}/${edited}`;
+      const original = seed[`${ROOT}/${edited.replace('apps/shop/', '')}`];
+      for (let limit = 1; ; limit += 1) {
+        const fs = createFakeFs(seed);
+        const cut = killedAfter(fs, limit);
+        const ended = await Promise.race([
+          run(cut.fs, ['adopt']).then(() => true),
+          cut.killed.then(() => false),
+        ]);
+        expect(ended).toBe(false);
+        if (!fs.has(path) || fs.read(path) === original) continue;
+        await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+        await fs.writeFile(path, new TextEncoder().encode(`${fs.read(path)}\n// mine\n`));
+        const before = await tree(fs);
+        const refused = await run(fs, ['adopt']);
+        expect(refused.code).toBe(1);
+        expect(refused.err).toContain(`${edited} changed after that`);
+        expect(await tree(fs)).toEqual(before);
+        return;
+      }
+    },
+  );
+
   it('keeps an edit of a file that had not moved yet', async () => {
     const seed = await project();
     const fs = createFakeFs({
@@ -126,6 +208,7 @@ describe('setu adopt after a run that was killed', () => {
         moves: [{ from: 'main.ts', to: 'apps/shop/main.ts' }],
         creates: [],
         originals: { 'main.ts': 'old text' },
+        written: {},
       }),
     });
     const refused = await run(fs, ['adopt']);
@@ -161,13 +244,15 @@ describe('setu adopt after a run that was killed', () => {
     'not JSON',
     'null',
     '{}',
-    '{"moves":[{"from":"a"}],"creates":[],"originals":{}}',
-    '{"moves":[null],"creates":[],"originals":{}}',
-    '{"moves":[],"creates":["../a"],"originals":{}}',
-    '{"moves":[],"creates":["/a"],"originals":{}}',
-    '{"moves":[],"creates":[],"originals":null}',
-    '{"moves":[],"creates":[],"originals":{"a/../../b":""}}',
-    '{"moves":[],"creates":[],"originals":{"a":1}}',
+    '{"moves":[{"from":"a"}],"creates":[],"originals":{},"written":{}}',
+    '{"moves":[null],"creates":[],"originals":{},"written":{}}',
+    '{"moves":[],"creates":["../a"],"originals":{},"written":{}}',
+    '{"moves":[],"creates":["/a"],"originals":{},"written":{}}',
+    '{"moves":[],"creates":[],"originals":null,"written":{}}',
+    '{"moves":[],"creates":[],"originals":{"a/../../b":""},"written":{}}',
+    '{"moves":[],"creates":[],"originals":{"a":1},"written":{}}',
+    '{"moves":[],"creates":[],"originals":{}}',
+    '{"moves":[],"creates":[],"originals":{},"written":{"a":1}}',
   ])('refuses the record %s and leaves the project alone', async (record) => {
     const fs = createFakeFs({ ...(await project()), [`${ROOT}/${ADOPT_RECORD}`]: record });
     const before = await tree(fs);
@@ -255,9 +340,31 @@ describe('what setu adopt carries to the member', () => {
   it.each([
     ['the address setu add writes', 'postgresql://postgres:postgres@127.0.0.1:5432/app', true],
     ['another address', 'postgresql://me@db.example.com/shop', false],
+    [
+      'the address of the last line when there are two',
+      'postgresql://postgres:postgres@127.0.0.1:5432/app\nDATABASE_URL=postgresql://me@db.example.com/shop',
+      false,
+    ],
+    ['a file that cannot be parsed', '"open', false],
   ])('gives the member a PostgreSQL service for %s', async (_label, url, expected) => {
     const fs = createFakeFs({ ...(await project()), [`${ROOT}/.env`]: `DATABASE_URL=${url}\n` });
     expect((await run(fs, ['adopt'])).code).toBe(0);
     expect(fs.read(`${ROOT}/docker/compose.yaml`).includes('shop-postgres')).toBe(expected);
+  });
+
+  it('takes the address from the dotenv file the application reads first', async () => {
+    const seed = await project();
+    const config = `${ROOT}/setu.config.ts`;
+    const fs = createFakeFs({
+      ...seed,
+      [config]: seed[config]!.replace(
+        "envFilePath: '.env'",
+        "envFilePath: ['.env.shared', '.env']",
+      ),
+      [`${ROOT}/.env.shared`]: 'DATABASE_URL=postgresql://me@db.example.com/shop\n',
+      [`${ROOT}/.env`]: 'DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/app\n',
+    });
+    expect((await run(fs, ['adopt'])).code).toBe(0);
+    expect(fs.read(`${ROOT}/docker/compose.yaml`)).not.toContain('shop-postgres');
   });
 });

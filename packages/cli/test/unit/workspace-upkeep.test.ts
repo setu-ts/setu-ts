@@ -98,6 +98,22 @@ describe('the database of a workspace member', () => {
     expect(own.fs.read(COMPOSE)).not.toContain('orders-postgres');
   });
 
+  it('is left out when a dotenv file loaded earlier names another address', async () => {
+    const { fs, run, edit } = await createWorkspace([]);
+    await edit('/w/ws/apps/orders/setu.config.ts', (text) =>
+      text.replace("envFilePath: '.env'", "envFilePath: ['.env.shared', '.env']"),
+    );
+    await fs.writeFile(
+      '/w/ws/apps/orders/.env.shared',
+      new TextEncoder().encode('DATABASE_URL=postgresql://db.example.test/orders\n'),
+    );
+    const added = await run(add);
+    expect(added.code).toBe(0);
+    expect(added.out).toContain('DATABASE_URL comes from .env.shared');
+    expect(fs.read('/w/ws/apps/orders/setu.config.ts')).toContain('.env.shared');
+    expect(fs.read(COMPOSE)).not.toContain('orders-postgres');
+  });
+
   it('and a member cannot share a name, whichever comes first', async () => {
     const { fs, run } = await createWorkspace([]);
     await run(add);

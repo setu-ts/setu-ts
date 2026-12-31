@@ -897,6 +897,23 @@ describe('setu credentials init in a workspace member', () => {
     expect(after.members[0]!.envFilePaths).toEqual(['secrets.env']);
   });
 
+  it('stops until an edited root .dockerignore lists the custom dotenv file', async () => {
+    const h = await workspaceMember('secrets.env');
+    const ignore = '/app/ws/.dockerignore';
+    const write = (text: string) => h.fs.writeFile(ignore, new TextEncoder().encode(text));
+    await write(`${h.fs.read(ignore)}*.pem\n`);
+    const edited = h.fs.read(ignore);
+    for (const extra of [[], ['--dry-run']]) {
+      const before = h.fs.projectWrites.length;
+      expect(await h.run(['init', '--dir', '/app/ws/apps/api', ...extra])).toBe(1);
+      expect(h.err.join('\n')).toContain('Add apps/api/secrets.env as the last line');
+      expect(h.fs.projectWrites.length).toBe(before);
+    }
+    await write(`${edited}apps/api/secrets.env\n`);
+    expect(await h.run(['init', '--dir', '/app/ws/apps/api']), h.err.join('\n')).toBe(0);
+    expect(h.fs.read(ignore)).toBe(`${edited}apps/api/secrets.env\n`);
+  });
+
   it('dry-runs the workspace record, listing both files and writing nothing', async () => {
     const h = await workspaceMember('secrets.env');
     const manifestBefore = h.fs.read('/app/ws/setu.workspace.json');

@@ -1524,7 +1524,8 @@ All notable changes to this project are documented here. The format follows
   a source folder called `build` or `dist` is committed and copied into the image. Not breaking
   ([upgrade step](docs/upgrading.md#write-build-and-dist-with-a-leading-slash-in-the-ignore-files)).
 - **cli** (PR pending) — `setu sync` and `setu workspace broker` leave a root `Dockerfile` or
-  `.dockerignore` you edited as it is and print the lines it lacks.
+  `.dockerignore` you edited as it is and print the lines it lacks. A command that writes a secret
+  to a custom dotenv file stops until the edited `.dockerignore` lists it.
 - **cli** (PR pending) — Changing the broker or its Redis client keeps the other settings, and a
   member cannot take the name of a Compose service.
 - **cli** (PR pending) — `setu adopt` moves `overrides`, `allowScripts` and Bun's root-only fields

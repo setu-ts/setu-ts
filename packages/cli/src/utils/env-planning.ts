@@ -34,6 +34,7 @@ import type { EnvVariable } from '../templates/registry.ts';
 import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
 import {
   dockerignoreLineProblem,
+  MEMBERS_DIR,
   renderWorkspaceManifest,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
@@ -47,6 +48,7 @@ import {
   joinPath,
   readExistingText,
 } from './file-writer.ts';
+import { isEditedFile } from './edited-file.ts';
 import { assignedEnvValue } from './env-assignment.ts';
 import { escapeName } from './names.ts';
 import { decidingRule, ignoreRulesOf, ruleHidingFolder } from './git-ignore.ts';
@@ -206,6 +208,41 @@ export function dotenvDestination(
     : declaration === undefined || (declaration.kind === 'absent' && runtime !== 'deno')
       ? '.env'
       : undefined;
+}
+
+/**
+ * Whether a dotenv file has a line that sets a variable.
+ *
+ * @param text - The file's contents, or `undefined` when it is absent
+ * @param name - The variable
+ * @returns Whether a line assigns it, to any value
+ */
+export function assignsEnv(text: string | undefined, name: string): boolean {
+  return text !== undefined && new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=`, 'm').test(text);
+}
+
+/**
+ * Whether an application that loads these dotenv files reads one given value.
+ *
+ * The first file that assigns the variable wins, and in one file its last line does, as in
+ * `ConfigPlugin`.
+ *
+ * @param texts - The files' contents in the order they are loaded; `undefined` for an absent one
+ * @param name - The variable
+ * @param value - The value to look for
+ * @returns `false` too when the deciding file cannot be parsed
+ */
+export function loadsEnvValue(
+  texts: readonly (string | undefined)[],
+  name: string,
+  value: string,
+): boolean {
+  const deciding = texts.find((text) => assignsEnv(text, name));
+  try {
+    return deciding !== undefined && parseEnv(deciding)[name] === value;
+  } catch {
+    return false;
+  }
 }
 
 type EnvVariablePlan =
@@ -613,6 +650,39 @@ async function planRenderedContainerFiles(
 }
 
 /**
+ * Whether the workspace's `.dockerignore` keeps a member's dotenv file out of images, or will once
+ * this run regenerates it. An edited file is not regenerated, so it has to list the path already.
+ *
+ * @param deps - The filesystem and error sink
+ * @param root - The workspace root
+ * @param member - The member's name
+ * @param envFile - The dotenv path relative to the member, which the generated rules do not cover
+ * @returns `false` after reporting the line to add, or a file that cannot be read
+ */
+export async function imagesLeaveOutSecretFile(
+  deps: IEnvPlanningDependencies,
+  root: string,
+  member: string,
+  envFile: string,
+): Promise<boolean> {
+  const name = `the workspace's ${DOCKERIGNORE}`;
+  const text = await readProjectText(deps, joinPath(root, DOCKERIGNORE), name);
+  if (text === null) return false;
+  const line = `${MEMBERS_DIR}/${member}/${envFile}`;
+  if (
+    text === undefined ||
+    !isEditedFile(text) ||
+    listedLast(text, [line, `/${line}`], '.dockerignore')
+  )
+    return true;
+  deps.error(
+    `Add ${escapeName(line)} as the last line of ${name}, then run this again: ` +
+      'you edited that file, so setu leaves it alone, and images must not copy the secret. Nothing was written.',
+  );
+  return false;
+}
+
+/**
  * Records a custom dotenv path on a workspace member and regenerates the root
  * container artifacts that read it.
  *
@@ -660,9 +730,14 @@ export async function planMemberEnvFileRecord(
         contents: renderWorkspaceManifest(next),
       }
     : undefined;
+  const refused = { ok: false, manifest: next, recorded, files: [] };
+  if (
+    envFile !== undefined &&
+    !(await imagesLeaveOutSecretFile(deps, workspace.root, workspace.member.name, envFile))
+  )
+    return refused;
   const files: GeneratedFile[] = [];
-  if (!(await planRenderedContainerFiles(deps, workspace.root, next, files)))
-    return { ok: false, manifest: next, recorded, files: [] };
+  if (!(await planRenderedContainerFiles(deps, workspace.root, next, files))) return refused;
   return {
     ok: true,
     manifest: next,

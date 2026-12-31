@@ -11,6 +11,7 @@
  */
 
 import { LOCAL_POSTGRES_URL } from './add-database.ts';
+import { loadsEnvValue } from '../utils/env-planning.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { rewriteLegacyPins } from '../workspace/legacy-pins.ts';
@@ -125,6 +126,7 @@ import {
   readAdoptRecord,
   undoCutOffAdoption,
   writeAdoptRecord,
+  recordWrites,
 } from '../workspace/adopt-record.ts';
 import { splitRootOnlyFields } from '../workspace/root-only-fields.ts';
 import { missingModuleCalls, memberTransportModule } from '../workspace/rewire.ts';
@@ -690,9 +692,10 @@ async function adoptProject(
   let devEntry: string | undefined;
   let projectCompose: string | undefined;
   let workspaceName: string;
-  let dotenv: string | undefined;
+  const dotenvs: (string | undefined)[] = [];
   try {
-    dotenv = await readExistingText(deps.fs, joinPath(project, plan.envFilePath ?? '.env'));
+    for (const path of plan.envPaths)
+      dotenvs.push(await readExistingText(deps.fs, joinPath(project, path)));
     devEntry = moves.some((file) => file.from === DEVTOOL_ENTRY_MODULE)
       ? await readExistingText(deps.fs, joinPath(project, DEVTOOL_ENTRY_MODULE))
       : undefined;
@@ -736,9 +739,7 @@ async function adoptProject(
     return EXIT_ERROR;
   }
 
-  const localPostgres = (dotenv ?? '')
-    .split(/\r?\n/)
-    .some((line) => /^DATABASE_URL=(["']?)(.*)\1$/.exec(line.trim())?.[2] === LOCAL_POSTGRES_URL);
+  const localPostgres = loadsEnvValue(dotenvs, 'DATABASE_URL', LOCAL_POSTGRES_URL);
 
   let manifest: WorkspaceManifest = {
     version: WORKSPACE_VERSION,
@@ -1192,7 +1193,7 @@ async function adoptProject(
       )
         creates.push(path);
     }
-    record = { moves, creates, originals };
+    record = { moves, creates, originals, written: {} };
   } catch (cause) {
     deps.error(inspectionFailureMessage(inspectionPath(cause, project), cause));
     return EXIT_ERROR;
@@ -1203,8 +1204,8 @@ async function adoptProject(
   // process with the project half-moved, and one Ctrl-C arriving twice does
   // nothing while a move or a formatter load is in flight.
   const perform = async (fs: ICliFileSystem): Promise<number> => {
-    const deps = { ...originalDeps, fs };
     await writeAdoptRecord(fs, project, record);
+    const deps = { ...originalDeps, fs: recordWrites(fs, project, record) };
     // Moves first, so the root's `deno.json` is written into a directory the
     // project's own has already left.
     for (const file of moves) {
