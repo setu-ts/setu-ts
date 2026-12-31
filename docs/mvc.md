@@ -386,14 +386,14 @@ navigation even when a value slips past validation.
 
 ## Error pages
 
-`respond` covers what `errorHandler` catches; every responder terminal is outside it. That is the
-whole rule, and `@setu-ts/exceptions`' own contract pins it — what the rule leaves uncovered in a
-browser-facing application is the part worth spelling out. A mistyped URL (`404`), a logged-out user
-(`401`), an authorization service that is not configured (`501`), a stale form (`403`) and a
-throttled client (`429`) are all emitted by responder terminals, so each answers with the JSON of
-whatever formatter `errorHandler` was configured with — Problem Details under `format: 'rfc9457'`,
-as below, and the `{ error, detail }` default otherwise — no matter what `respond` renders for the
-errors your own handlers throw.
+`respond` covers what `errorHandler` catches, and with `respondToUnmatched: true` a mistyped URL
+(`404`). Every other responder terminal is outside it. That is the whole rule, and
+`@setu-ts/exceptions`' own contract pins it — what the rule leaves uncovered in a browser-facing
+application is the part worth spelling out. A logged-out user (`401`), an authorization service that
+is not configured (`501`), a stale form (`403`) and a throttled client (`429`) are all emitted by
+responder terminals, so each answers with the JSON of whatever formatter `errorHandler` was
+configured with — Problem Details under `format: 'rfc9457'`, as below, and the `{ error, detail }`
+default otherwise — no matter what `respond` renders for the errors your own handlers throw.
 
 The worked example — the page IS the error report, and the callback owns its status:
 
@@ -425,6 +425,7 @@ function wantsHtml(ctx: IRequestContext): boolean {
 app.middleware.add(
   errorHandler({
     format: 'rfc9457',
+    respondToUnmatched: true, // the same page for an unknown address
     async respond(error, ctx): Promise<HandlerResult | undefined> {
       if (!wantsHtml(ctx)) return undefined; // API clients keep Problem Details
       // The callback owns the result's status, and renderView takes none —

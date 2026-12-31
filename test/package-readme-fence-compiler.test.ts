@@ -140,13 +140,13 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/decorator-plugin/README.md': 18,
   // M92: the new package's README is born gated — usage, functional renderView,
   // the @Render decorator and the raw() opt-out.
-  'packages/view-plugin/README.md': 6,
+  'packages/view-plugin/README.md': 7,
   // M103: the new package's README is born gated — usage, a catalogue source,
   // the view-rendering path, the React Router loader recipe, and both halves
   // of the browser recipe (the exposing plugin and the `/format` client).
   // M143v: +1 for the decorated-handler locale recipe (the `locale` and
   // `localizer` resolvers and the `@Params` controller in one fence).
-  'packages/localization-plugin/README.md': 8,
+  'packages/localization-plugin/README.md': 9,
   // M137c: +1 for the formFile() upload example (imports the `/zod` subpath).
   // M143l: +1 for the formJson() JSON-part example (the real `formJson`, not a stand-in).
   'packages/validation-plugin/README.md': 5,
@@ -171,7 +171,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/cache-plugin/README.md': 6,
   // M101h: the events README is born gated — installation, usage, the
   // aggregate-local recorder and the new dispatch-diagnostics example.
-  'packages/events-plugin/README.md': 4,
+  'packages/events-plugin/README.md': 5,
   'packages/config-plugin/README.md': 7,
   'packages/di-plugin/README.md': 2,
   'packages/exceptions/README.md': 3,
@@ -203,7 +203,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/sdk/README.md': 17,
   'packages/telemetry-plugin/README.md': 3,
   // Recording fakes: +1 for the capability override example.
-  'packages/testing/README.md': 11,
+  'packages/testing/README.md': 13,
   // M111d: the npm create entry. Shell lines only, so it is gated at zero —
   // a TypeScript fence added later is then visible here rather than unchecked.
   'packages/create/README.md': 0,
@@ -214,7 +214,7 @@ const READMES: Readonly<Record<string, number>> = {
   // examples move to the CLI guide pages.
   'packages/cli/README.md': 1,
   'packages/cloudflare-plugin/README.md': 11,
-  'packages/cqrs-plugin/README.md': 2,
+  'packages/cqrs-plugin/README.md': 3,
   // M148: +1 for the data-change-hooks subscription example.
   // M149: +1 for the createDatabaseNotificationStore example (the SQL table
   // fence beside it is not compilable and does not count).

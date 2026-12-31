@@ -6279,8 +6279,12 @@ app.register(
 );
 ```
 
-`errorHandler` may be asynchronous. When it throws or rejects, that is logged when a logger is
-present, and the remaining subscribers still run.
+By default a handler failure is logged, or written with `runtime.reportError` when no logger is
+registered. `errorHandler` may be asynchronous. When it throws or rejects, that is logged the same
+way, and the remaining subscribers still run.
+
+With `async: true`, a stop waits for running handlers and for the events they publish, at most
+`StartOptions.hookTimeoutMs`. Then a warning says how many events were still being handled.
 
 Handlers can also be subscribed declaratively, which is what `setu generate event-handler` wires for
 you. Each entry is a `{ type, handler }` pair, and the plugin subscribes it through the same
@@ -7736,16 +7740,16 @@ app.router.post('/thumbnail', async (ctx) => {
 
 <!-- version:history -->
 
-| Option             | Type                              | Default                  | Description                                                                                                                                                                                                                                          |
-| ------------------ | --------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `maxWorkers`       | `number`                          | See budget rule below    | Total worker slots across all modules; `Infinity` disables.                                                                                                                                                                                          |
-| `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`.                                                                                            |
-| `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool. A whole number of at least 1, or `Infinity`.                                                                                                                                                                                       |
-| `maxQueue`         | `number`                          | `1024`                   | Tasks that may wait for a worker, per pool; one more is refused. With `0` a task runs when a worker is free. A whole number of at least 0, or `Infinity`.                                                                                            |
-| `maxMemoryMb`      | `number`                          | no limit                 | Since 0.15.0. Memory limit of each worker in megabytes: its JavaScript heap, not the bytes of buffers. Applied on Node; Deno and Bun cannot, and the plugin warns at start. A whole number of at least 1.                                            |
-| `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                                                                                                           |
-| `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | A plain object of per-module `{ size?, maxQueue?, taskTimeoutMs?, maxMemoryMb?, label? }`; `size` is a whole number of at least 1, `maxQueue` at least 0, each or `Infinity`; `label` (since 0.13.0) is the pool's name on `/metrics` and `/health`. |
-| `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                                                                                                                   |
+| Option             | Type                              | Default                  | Description                                                                                                                                                                                                                                                     |
+| ------------------ | --------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxWorkers`       | `number`                          | See budget rule below    | Total worker slots across all modules; `Infinity` disables.                                                                                                                                                                                                     |
+| `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`.                                                                                                       |
+| `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool. A whole number of at least 1, or `Infinity`.                                                                                                                                                                                                  |
+| `maxQueue`         | `number`                          | `1024`                   | Tasks that may wait for a worker, per pool; one more is refused. With `0` a task runs when a worker is free. A whole number of at least 0, or `Infinity`.                                                                                                       |
+| `maxMemoryMb`      | `number`                          | no limit                 | Since 0.15.0. Memory limit of each worker in megabytes: its JavaScript heap, not the bytes of buffers. Applied on Node; Deno and Bun cannot, and the plugin warns at start. One very large allocation can still end the process. A whole number of at least 16. |
+| `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                                                                                                                      |
+| `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | A plain object of per-module `{ size?, maxQueue?, taskTimeoutMs?, maxMemoryMb?, label? }`; `size` is a whole number of at least 1, `maxQueue` at least 0, each or `Infinity`; `label` (since 0.13.0) is the pool's name on `/metrics` and `/health`.            |
+| `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                                                                                                                              |
 
 ### Interface Reference
 
@@ -8692,6 +8696,9 @@ app.register(
 );
 ```
 
+A behavior's third argument, `kind`, is `'command'` or `'query'`. Each call of `next()` runs the
+rest of the pipeline, so a second call runs the handler again.
+
 ### Defining Commands and Queries
 
 ```typescript
@@ -8767,7 +8774,8 @@ with it. A factory that throws rejects `start()`, naming the option and the entr
 error preserved as `cause`. A behavior or handler without a `handle` method, or a handler entry
 whose `type` is not text, is refused with a `TypeError` naming the option and index: a declared one
 by `CqrsPlugin(...)`, a factory's result during `start()`. Instance entries keep their `register()`
-timing byte-identically.
+timing byte-identically. Two entries of one list with the same `type` are refused by
+`CqrsPlugin(...)`, and two decorated handlers by `start()`; the message names both.
 
 **Imperatively**, from a plugin — the route to take when a handler needs a capability, since the
 buses only exist once `CqrsPlugin` has registered and `IApplication` exposes no lifecycle hook:
@@ -16081,6 +16089,9 @@ The three starters share one option chain:
 `FullStackStarterOptions extends MicroserviceStarterOptions extends RestStarterOptions`, so an arm
 added to the REST tier is available on all three.
 
+A name that is not an option is refused with a `TypeError` (since 0.15.0). `health`, `metrics` and
+`openapi` accept `false`, which leaves the plugin and its routes out.
+
 <!-- version:history -->
 
 | Export                            | Kind     | Package                                                                                                                                                                                                                                                                                                                               |
@@ -18949,7 +18960,7 @@ as written, and `urlFor()` returns the encoded path.
 | `ApplicationOptions`            | type | Options for `createApplication` (`{ plugins?: IPlugin[]; diagnostics?: KernelDiagnosticsOptions; versioning?: VersioningStrategy }`)                                                                                                                                                                                                                         |
 | `IKernelApplication`            | type | `IApplication` extended with `inject()` for serverless request injection, and `unregister(name)`                                                                                                                                                                                                                                                             |
 | `InjectRequest`                 | type | Synthetic request shape for `inject()` (`{ method, url, headers?, body?, ip?, signal? }` — bytes verbatim with no content-type default, a `Blob` defaulted from its own non-empty `type`, `URLSearchParams` urlencoded-defaulted, plain object and string JSON-defaulted, anything else refused); `signal` becomes `ctx.signal` and the raw request's signal |
-| `InjectResponse`                | type | Response shape returned by `inject()` (`{ statusCode, headers, body, json<T>() }`)                                                                                                                                                                                                                                                                           |
+| `InjectResponse`                | type | Response shape returned by `inject()` (`{ statusCode, headers, body, bytes, json<T>() }`)                                                                                                                                                                                                                                                                    |
 | `KernelDiagnosticsOptions`      | type | Kernel-diagnostics activation passed as `ApplicationOptions.diagnostics` (`{ labels?: KernelDiagnosticsLabelOptions }`); its PRESENCE is the activation, and an omitted option allocates nothing                                                                                                                                                             |
 | `KernelDiagnosticsLabelOptions` | type | The four exact-match label allowlists (`plugins`/`capabilities`/`routes`/`middleware`), each at most 256 entries of at most 160 UTF-8 bytes with no control characters                                                                                                                                                                                       |
 
@@ -19005,10 +19016,13 @@ Contract notes:
   belongs to the exceptions package, not the kernel; the kernel only supplies the status and
   message. The unhandled-error `500` additionally logs the error through `CAPABILITIES.LOGGER` when
   a logger is registered.
-- **`inject()` body semantics.** `InjectResponse.body` is text: a byte body written with
-  `response.send(bytes)` is UTF-8 decoded rather than reported as `null`, and `json()` parses it. A
-  **streaming** response cannot be presented as text without draining the live stream, so `inject()`
-  throws and points at `app.fetch()` with a web `Request` instead.
+- **`inject()` body semantics.** `InjectResponse.body` is text, and `bytes` (since 0.15.0) holds the
+  same body undamaged: a byte body written with `response.send(bytes)` is UTF-8 decoded rather than
+  reported as `null`, and `json()` parses it. A **streaming** response cannot be presented as text
+  without draining the live stream, so `inject()` throws and points at `app.fetch()` with a web
+  `Request` instead. A body longer than the HTTP adapter's optional `maxBodyBytes` is refused when
+  it is read. `host` and `content-length` are filled in, a string body is
+  `text/plain;charset=UTF-8`, and an answer to `HEAD`, a 204, a 205 or a 304 has no body.
 - **`app.fetch()` rejects rather than throwing synchronously** when no `http-adapter` capability is
   registered, so the Workers `export default { fetch: app.fetch }` entry point sees a failed promise
   instead of an unhandled exception.
@@ -19348,15 +19362,15 @@ middleware via the application's pipeline.
 
 ### Types
 
-| Export                  | Kind | Purpose                                                                                                                                                                                                                       |
-| ----------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ValidationError`       | type | A single validation failure (`{ field, message, code?, location? }`)                                                                                                                                                          |
-| `HttpErrorInit`         | type | Options object for `HttpError.from()`                                                                                                                                                                                         |
-| `ErrorHandlerOptions`   | type | Options for `errorHandler()` (`{ format?, includeStackTrace?, logErrors?, maskInternalErrors?, respond? }`); `respond(error: HttpError, ctx: IRequestContext)` returns or resolves a `HandlerResult` or `undefined` fallback. |
-| `ErrorHandlerFormatter` | type | `(error: Error, ctx?) => Record<string, unknown>`                                                                                                                                                                             |
-| `ErrorFormat`           | type | `'default' \| 'rfc9457' \| 'rfc7807'` (this package's union, no `'nestjs'`)                                                                                                                                                   |
-| `DefaultErrorBody`      | type | Framework-standard error body shape                                                                                                                                                                                           |
-| `ProblemDetails`        | type | RFC 9457 Problem Details body shape                                                                                                                                                                                           |
+| Export                  | Kind | Purpose                                                                                                                                                                                                                                            |
+| ----------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ValidationError`       | type | A single validation failure (`{ field, message, code?, location? }`)                                                                                                                                                                               |
+| `HttpErrorInit`         | type | Options object for `HttpError.from()`                                                                                                                                                                                                              |
+| `ErrorHandlerOptions`   | type | Options for `errorHandler()` (`{ format?, includeStackTrace?, logErrors?, maskInternalErrors?, respond?, respondToUnmatched? }`); `respond(error: HttpError, ctx: IRequestContext)` returns or resolves a `HandlerResult` or `undefined` fallback. |
+| `ErrorHandlerFormatter` | type | `(error: Error, ctx?) => Record<string, unknown>`                                                                                                                                                                                                  |
+| `ErrorFormat`           | type | `'default' \| 'rfc9457' \| 'rfc7807'` (this package's union, no `'nestjs'`)                                                                                                                                                                        |
+| `DefaultErrorBody`      | type | Framework-standard error body shape                                                                                                                                                                                                                |
+| `ProblemDetails`        | type | RFC 9457 Problem Details body shape                                                                                                                                                                                                                |
 
 Contract notes:
 
@@ -19994,7 +20008,8 @@ Contract notes:
 
 First-party testing utilities for the Setu-TS framework: a test application factory, mock plugin
 builder, request injector, mock request context, service registry double, fixture manager,
-streaming-response reader, and recording fakes for mail, queues, and notifications.
+streaming-response reader, a cookie jar, a clock the test moves, and recording fakes for mail,
+queues, and notifications.
 
 ### Exports
 
@@ -20018,6 +20033,10 @@ streaming-response reader, and recording fakes for mail, queues, and notificatio
 | `MockResponse`        | `src/mock-context.ts`              | Fake `IResponse` double                                                                                                            |
 | `MockServiceRegistry` | `src/mock-registry.ts`             | Token-checked `IServiceRegistry` double (same overloads since 0.13.0)                                                              |
 | `FixtureManager`      | `src/fixtures/fixture-manager.ts`  | Assemble mock plugins per-test                                                                                                     |
+| `createCookieJar`     | `src/cookie-jar.ts`                | Carry cookies between injected requests; returns a `CookieJar`. @since 0.15.0                                                      |
+| `CookieJar`           | `src/cookie-jar.ts`                | `store(response)`, `header()` and `get(name)`. @since 0.15.0                                                                       |
+| `createTestClock`     | `src/test-clock.ts`                | `createTestClock(start)`: a clock that stands still until the test moves it. @since 0.15.0                                         |
+| `TestClock`           | `src/test-clock.ts`                | `plugin`, `now()` and `advance(ms)`. @since 0.15.0                                                                                 |
 | `fakeMailer`          | `src/fakes/mailer.ts`              | Record direct and templated mail without rendering or delivery                                                                     |
 | `FakeMailer`          | `src/fakes/mailer.ts`              | `IMailer` with a read-only `sent` list, assertions, and `clear()`                                                                  |
 | `FakeMailEntry`       | `src/fakes/mailer.ts`              | One recorded mail: `kind: 'send'` with `message`, or `kind: 'template'` with `template`, `message` and `data`                      |
@@ -20075,9 +20094,10 @@ simulated. `clear()` removes records and retains processors.
 
 The fakes do not validate. Options the real queue refuses (an invalid cron, or `timeoutMs`,
 `priority`, or `limiter` out of range) are recorded as given, and `sendSettled()` reports `ok: true`
-for every channel, including one no provider serves. Each entry holds a top-level copy of the
-message, the notification and its channel list, or an array or plain-object job payload; nested
-values are shared. A processor receives the payload as added, not the recorded copy.
+for every channel, including one no provider serves. Each mail and notification entry holds a
+top-level copy of the message, or of the notification and its channel list; nested values are
+shared. A job payload is stored as JSON, as in the real queue: the entry and the processor each get
+a copy, and `add()` rejects a value JSON cannot write.
 
 ### Options
 
@@ -22592,9 +22612,12 @@ is safe in a browser bundle.
 
 - **Resolution order:** query parameter, cookie, `Accept-Language`, `tenantLocale`, then the
   default. Every candidate is canonicalized inside a guard (a malformed tag is "no match") and
-  matched against `supportedLocales` only, exactly, then with subtags stripped right to left
-  (`de-Latn-AT` → `de-Latn` → `de`). A `*` range selects the first supported locale no `q=0` range
-  excludes; exclusion applies to `*` only, and the plugin never answers `406`.
+  matched against `supportedLocales` only: exactly, then with subtags stripped right to left
+  (`de-Latn-AT` → `de-Latn` → `de`) while the script stays the same, then a locale of the same
+  language and script (`en-GB` → `en-US`, `zh-TW` → `zh-Hant`; since 0.15.0): of several, one that a
+  later candidate names, then one of the same region, then the first. A shorter tag in another
+  script comes last. A `*` range selects the first supported locale no `q=0` range excludes. A
+  locale named with `q=0` is not chosen as a neighbour, and the plugin never answers `406`.
 - **Bounded input:** `Accept-Language` is cut to 1024 characters before splitting, at most 16 ranges
   are read, and a range over 35 characters is dropped; a query or cookie candidate over 35
   characters is ignored before any canonicalization.
@@ -22608,7 +22631,10 @@ is safe in a browser bundle.
   reader), which is also what a browser formatting the served catalogue does. The catalogue route
   serves each locale overlaid on the default, so a browser falls back the same way.
 - **The formatter escapes nothing**; escaping belongs to the renderer, as for `IViewEngine.render`.
-  In English `count: 0` selects the `other` plural form.
+  In English `count: 0` selects the `other` plural form. `{name:plain}` prints a number without
+  grouping (since 0.15.0).
+- **Warnings at `register()`** (since 0.15.0): a placeholder the default locale's message does not
+  have, and a plural form the language uses and the message lacks. Neither refuses the start.
 - **Shared code, not identical output across runtimes:** `Intl` data differs between runtimes, and a
   `Date` formats in the runtime's zone unless `timeZone` is set on both sides.
 - **No `optionalDependencies` on tenancy:** the tenant default is read per request, which middleware

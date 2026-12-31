@@ -224,9 +224,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // value as a comment, so the behaviour gate is not fed a live hostile
     // component) and the Error pages worked example, which compiles as a
     // fragment through the committed `app` prelude.
-    total: 11,
-    ts: 11,
-    compile: 11,
+    total: 12,
+    ts: 12,
+    compile: 12,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -464,9 +464,9 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
   // The NATS client install command in the same guide (+1 skipped shell fence).
   // The typed token example in docs/custom-plugins.md (+1 compiling).
-  total: 544,
-  ts: 378,
-  compile: 336,
+  total: 545,
+  ts: 379,
+  compile: 337,
   external: 33,
   pseudocode: 0,
   skipped: 166,
