@@ -6954,7 +6954,7 @@ async function addOne(
         } else {
           // Compose hands a member its `.env` only, so an address set elsewhere stays outside.
           const from = envPaths.find((_file, index) => assignsEnv(texts[index], 'DATABASE_URL'));
-          if (from !== undefined && from !== env.envFile)
+          if (from !== undefined && from !== '.env')
             deps.log(
               `  DATABASE_URL comes from ${escapeName(from)}. The workspace's docker/compose.yaml passes on only .env: ` +
                 `give ${workspace.member.name} the address there under "environment".`,

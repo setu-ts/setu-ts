@@ -589,7 +589,9 @@ async function adoptProject(
       if (changed !== undefined) {
         deps.error(
           `An earlier setu adopt was stopped, and ${escapeName(changed)} changed after that, so nothing was put back. ` +
-            `If the project's files are at the root again, delete ${ADOPT_RECORD} and the copy under ${MEMBERS_DIR}/, then run setu adopt again.`,
+            `If the project's files are at the root again, delete ${ADOPT_RECORD} and the copy under ${MEMBERS_DIR}/, then run setu adopt again. ` +
+            'Otherwise save your change outside the project and delete that file. If you had it before setu adopt, ' +
+            'restore it from Git at its old path. Then run setu adopt again.',
         );
         return EXIT_ERROR;
       }

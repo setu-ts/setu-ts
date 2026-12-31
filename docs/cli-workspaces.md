@@ -306,7 +306,7 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
 
 - A run that is killed is undone by the next `setu adopt`, which then converts the project. After
   Ctrl+C at the very end the exit code is `130`, but the conversion is complete: run `setu check`.
-  If you restored or edited files after the kill, `adopt` stops and says what to delete first.
+  If you restored or edited files after the kill, `adopt` stops, names the file and says what to do.
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
   `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`

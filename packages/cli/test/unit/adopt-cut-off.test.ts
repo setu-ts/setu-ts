@@ -134,6 +134,64 @@ describe('setu adopt after a run that was killed', () => {
     120_000,
   );
 
+  it('starts again after the run that was putting files back is stopped too', async () => {
+    const seed = await project();
+    const whole = createFakeFs(seed);
+    await run(whole, ['adopt']);
+    const expected = await tree(whole);
+    const first = createFakeFs(seed);
+    const cutFirst = killedAfter(first, 60);
+    void run(cutFirst.fs, ['adopt']);
+    await cutFirst.killed;
+    await first.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+    const stopped = await tree(first);
+    let putBack = 0;
+    for (let limit = 1; limit <= 70; limit += 1) {
+      const fs = createFakeFs(stopped);
+      const cut = killedAfter(fs, limit);
+      void run(cut.fs, ['adopt']);
+      await cut.killed;
+      await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+      const again = await run(fs, ['adopt']);
+      expect([limit, again.code, again.err]).toEqual([limit, 0, '']);
+      if (again.out.includes('Put back the files')) putBack += 1;
+      expect(await tree(fs)).toEqual(expected);
+    }
+    expect(putBack).toBeGreaterThan(30);
+  });
+
+  it('takes a project whose files start with a byte order mark', async () => {
+    const seed = await project();
+    seed[`${ROOT}/main.ts`] = `\uFEFF${seed[`${ROOT}/main.ts`]}`;
+    const fs = createFakeFs(seed);
+    const cut = killedAfter(fs, 45);
+    void run(cut.fs, ['adopt']);
+    await cut.killed;
+    expect(fs.has(`${ROOT}/apps/shop/main.ts`)).toBe(true);
+    await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+    expect(await run(fs, ['adopt'])).toMatchObject({ code: 0, err: '' });
+  });
+
+  it.each([
+    ['apps/shop/src/controllers/greeting.controller.ts', 'src/controllers/greeting.controller.ts'],
+    ['main.ts', 'main.ts'],
+  ])('keeps an edit of %s when only %s is back at the root', async (edited, back) => {
+    const seed = await project();
+    const fs = createFakeFs(seed);
+    const cut = killedAfter(fs, 45);
+    void run(cut.fs, ['adopt']);
+    await cut.killed;
+    await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+    const encode = (text: string) => new TextEncoder().encode(text);
+    await fs.writeFile(`${ROOT}/${back}`, encode(seed[`${ROOT}/${back}`]!));
+    await fs.writeFile(`${ROOT}/${edited}`, encode(`${seed[`${ROOT}/${back}`]}// mine\n`));
+    const before = await tree(fs);
+    const refused = await run(fs, ['adopt']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain(`${edited} changed after that`);
+    expect(await tree(fs)).toEqual(before);
+  });
+
   it('starts again on a real disk, where files are replaced and renamed', async () => {
     const seed = await project();
     await withDisk(seed, 'shop', async (whole) => {
@@ -195,6 +253,17 @@ describe('setu adopt after a run that was killed', () => {
         expect(refused.code).toBe(1);
         expect(refused.err).toContain(`${edited} changed after that`);
         expect(await tree(fs)).toEqual(before);
+        // What the message says to do ends in the same workspace.
+        await fs.rm(path);
+        if (original !== undefined)
+          await fs.writeFile(
+            `${ROOT}/${edited.replace('apps/shop/', '')}`,
+            new TextEncoder().encode(original),
+          );
+        expect(await run(fs, ['adopt'])).toMatchObject({ code: 0, err: '' });
+        const whole = createFakeFs(seed);
+        await run(whole, ['adopt']);
+        expect(await tree(fs)).toEqual(await tree(whole));
         return;
       }
     },

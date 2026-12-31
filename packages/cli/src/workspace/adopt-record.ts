@@ -14,6 +14,7 @@ import {
   assertInsideProject,
   type ICliFileSystem,
   joinPath,
+  MAX_EXISTING_FILE_BYTES,
   readExistingText,
 } from '../utils/file-writer.ts';
 import { failureText, isMissingPath } from '../utils/filesystem-errors.ts';
@@ -131,7 +132,11 @@ export async function writeAdoptRecord(
   await assertInsideProject(fs, project, path);
   await fs.mkdir(joinPath(project, '.setu-ts'), { recursive: true });
   try {
-    await fs.writeFile(path, new TextEncoder().encode(`${JSON.stringify(record)}\n`));
+    const bytes = new TextEncoder().encode(`${JSON.stringify(record)}\n`);
+    // Replaced whole where the filesystem can, so a run stopped here leaves a record to read.
+    if (fs.writeRegularFile !== undefined && bytes.length <= MAX_EXISTING_FILE_BYTES)
+      await fs.writeRegularFile(path, bytes, MAX_EXISTING_FILE_BYTES);
+    else await fs.writeFile(path, bytes);
   } catch (cause) {
     // Node reports a full disk without the path.
     throw new Error(`${ADOPT_RECORD}: ${failureText(cause)}`, { cause });
@@ -184,19 +189,20 @@ export function recordWrites(
   };
 }
 
-/** Whether two of the project's files hold the same bytes. */
-async function sameBytes(
+/** Whether one of the project's files starts with every byte of another. */
+async function startsWith(
   fs: ICliFileSystem,
   project: string,
-  one: string,
-  other: string,
+  whole: string,
+  start: string,
 ): Promise<boolean> {
-  const read = async (path: string): Promise<string> => {
+  const read = async (path: string): Promise<Uint8Array> => {
     const target = joinPath(project, path);
     await assertInsideProject(fs, project, target);
-    return checksum(await fs.readFile(target));
+    return await fs.readFile(target);
   };
-  return (await read(one)) === (await read(other));
+  const bytes = await read(whole);
+  return (await read(start)).every((byte, index) => byte === bytes[index]);
 }
 
 /**
@@ -217,13 +223,17 @@ export async function changedSinceCutOff(
   project: string,
   record: AdoptRecord,
 ): Promise<string | undefined> {
-  const edited = async (path: string, original: string | undefined): Promise<boolean> => {
+  const edited = async (
+    path: string,
+    original: string | undefined,
+    sums = record.written[path],
+  ): Promise<boolean> => {
     const target = joinPath(project, path);
     await assertInsideProject(fs, project, target);
     const data = await fs.readFile(target);
     return (
-      new TextDecoder().decode(data) !== original &&
-      record.written[path]?.includes(checksum(data)) !== true
+      new TextDecoder('utf-8', { ignoreBOM: true }).decode(data) !== original &&
+      sums?.includes(checksum(data)) !== true
     );
   };
   const both: string[] = [];
@@ -234,24 +244,28 @@ export async function changedSinceCutOff(
     const there = await exists(fs, joinPath(project, to));
     if (!there) waiting.add(from);
     copied.set(from, to);
+    const original = record.originals[from];
     if (here && there && !record.creates.includes(from)) {
+      // Undoing removes the copy, so it may hold nothing the old place lacks.
+      if (!(await startsWith(fs, project, from, to))) return to;
+      if (original !== undefined && (await edited(from, original, record.written[to]))) return from;
       both.push(from);
       continue;
     }
-    const original = record.originals[from];
     // Without an old text the file only moves back, edits included.
     if (original === undefined) continue;
     if (there && (await edited(to, original))) return to;
-    if (here && !there && (await edited(from, original))) return from;
+    // Undoing moves a file back before it restores the old text.
+    if (here && !there && (await edited(from, original, record.written[to]))) return from;
   }
   const moved = new Set(record.moves.map((move) => move.from));
   const inPlace = Object.keys(record.originals).filter((path) => !moved.has(path));
   for (const path of new Set([...record.creates, ...inPlace])) {
     if (waiting.has(path) || !(await exists(fs, joinPath(project, path)))) continue;
     if (!(await edited(path, record.originals[path]))) continue;
-    // The file it was copying is still at its old place, with the same text as the copy.
+    // The file it was copying is still at its old place, and the copy is whole.
     const copy = copied.get(path);
-    if (copy !== undefined && (await sameBytes(fs, project, path, copy))) continue;
+    if (copy !== undefined && (await startsWith(fs, project, copy, path))) continue;
     return path;
   }
   return both.length > 1 ? both[0] : undefined;

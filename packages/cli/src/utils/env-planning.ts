@@ -703,7 +703,8 @@ export async function imagesLeaveOutSecretFile(
  *   when the generated rules already cover the file (the container files are
  *   still regenerated)
  * @param manifest - The manifest to record into; defaults to the one in `workspace`
- * @returns The plan, or `ok: false` after reporting an unreadable container file
+ * @returns The plan, or `ok: false` after reporting an unreadable container file or an edited
+ *   `.dockerignore` that does not list `envFile`
  */
 export async function planMemberEnvFileRecord(
   deps: IEnvPlanningDependencies,

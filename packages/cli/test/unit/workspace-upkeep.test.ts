@@ -114,6 +114,21 @@ describe('the database of a workspace member', () => {
     expect(fs.read(COMPOSE)).not.toContain('orders-postgres');
   });
 
+  it('needs no advice when .env itself names the other address', async () => {
+    const { fs, run, edit } = await createWorkspace([]);
+    await edit('/w/ws/apps/orders/setu.config.ts', (text) =>
+      text.replace("envFilePath: '.env'", "envFilePath: ['.env', '.env.local']"),
+    );
+    await edit(
+      '/w/ws/apps/orders/.env',
+      (text) => `${text}DATABASE_URL=postgresql://db.example.test/orders\n`,
+    );
+    const added = await run(add);
+    expect(added.code).toBe(0);
+    expect(added.out).not.toContain('DATABASE_URL comes from');
+    expect(fs.read(COMPOSE)).not.toContain('orders-postgres');
+  });
+
   it('and a member cannot share a name, whichever comes first', async () => {
     const { fs, run } = await createWorkspace([]);
     await run(add);
