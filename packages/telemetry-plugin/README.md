@@ -156,6 +156,9 @@ export const telemetry = TelemetryPlugin({
 The plugin shuts the provider down at stop. If other code shares it, return an object whose
 `getTracer` and `forceFlush` forward to the provider and whose `shutdown` does nothing.
 
+Leave `registerGlobal` off when your application registers the global provider itself, or when that
+object forwards to `trace` from the OpenTelemetry API: it would then call itself without end.
+
 ## When the collector is down
 
 Requests are answered as usual, and the spans of a failed export are lost. With the built-in OTLP
