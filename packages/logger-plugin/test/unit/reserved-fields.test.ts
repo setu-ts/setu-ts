@@ -47,25 +47,33 @@ describe("a line's own level, time and message", () => {
     });
   });
 
-  it.each(['time.token', 'time["token"]', '["time"].token', "['time'].token"])(
-    'stays masked under its new name by the pino path %s',
-    async (path) => {
-      const lines = capture();
-      const logger = await PinoLogger.create({
-        redact: [path, 'level', 'other'],
-        bindings: { time: { token: 'in-base' } },
-      });
-      const data = { time: { token: 'in-call', kept: 1 }, level: 'gold', other: 'x' };
-      logger.info('call', data);
-      logger.info('call', { ...data, _time: 'taken' });
-      logger.child(data).info('child');
-      expect(lines).toHaveLength(3);
-      for (const line of lines) {
-        expect(line).not.toMatch(/in-base|in-call|gold/);
-        expect(line).toContain('"kept":1');
-      }
-    },
-  );
+  it.each([
+    'time.token',
+    'time["token"]',
+    '["time"].token',
+    "['time'].token",
+    '[`time`].token',
+    '[time].token',
+    '[time][token]',
+    '.time.token',
+    '["time"]token',
+    '[time]',
+  ])('stays masked under its new name by the pino path %s', async (path) => {
+    const lines = capture();
+    const logger = await PinoLogger.create({
+      redact: [path, 'level', 'other'],
+      bindings: { time: { token: 'in-base' } },
+    });
+    const data = { time: { token: 'in-call', kept: 1 }, level: 'gold', other: 'x' };
+    logger.info('call', data);
+    logger.info('call', { ...data, _time: 'taken' });
+    logger.child(data).info('child');
+    expect(lines).toHaveLength(3);
+    for (const line of lines) {
+      expect(line).not.toMatch(/in-base|in-call|gold/);
+      if (path !== '[time]') expect(line).toContain('"kept":1');
+    }
+  });
 
   it('adds only the paths a renamed field needs', () => {
     expect(withRenamedPaths(['timeout', '*.time', 'user.level', 'msg', '_msg'])).toEqual([

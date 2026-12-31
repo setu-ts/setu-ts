@@ -34,10 +34,9 @@ export function keepReservedFields(
   return out ?? data;
 }
 
-/** A redaction path that starts with a reserved name: `time.x`, `time[0]` or `["time"].x`. */
-const RESERVED_PATH = new RegExp(
-  `^(?:(${RESERVED.join('|')})(?=$|[.[])|\\[(["'\`])(${RESERVED.join('|')})\\2\\])`,
-);
+/** The first segment of a redaction path, found and unquoted as pino does it. */
+const FIRST_SEGMENT = /[^.[\]]+|\[([^[\]]*?)\]/;
+const QUOTED = /^["'`](.*)["'`]$/;
 
 /**
  * Adds the renamed form of each redaction path that starts with a reserved
@@ -50,9 +49,11 @@ const RESERVED_PATH = new RegExp(
 export function withRenamedPaths(paths: readonly string[]): string[] {
   const all = new Set(paths);
   for (const path of paths) {
-    const match = RESERVED_PATH.exec(path);
-    if (match === null) continue;
-    const renamed = `_${match[1] ?? match[3]}${path.slice(match[0].length)}`;
+    const match = FIRST_SEGMENT.exec(path);
+    const name = match?.[1]?.replace(QUOTED, '$1') ?? match?.[0];
+    if (match === null || !RESERVED.some((reserved) => reserved === name)) continue;
+    const rest = path.slice(match.index + match[0].length);
+    const renamed = `_${name}${rest === '' || /^[.[]/.test(rest) ? '' : '.'}${rest}`;
     all.add(renamed).add(`_${renamed}`);
   }
   return [...all];

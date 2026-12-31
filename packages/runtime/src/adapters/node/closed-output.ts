@@ -24,7 +24,8 @@ const guarded = new WeakSet<OutputStream>();
 export function ignoreClosedOutput(stream: OutputStream): void {
   if (guarded.has(stream)) return;
   guarded.add(stream);
-  // First in line, so that a listener added with `once` is still counted.
+  // First in line: Node removes a `once` listener before it calls it, so a later
+  // guard would not count one that was added earlier.
   stream.prependListener('error', (error) => {
     const code = (error as { readonly code?: unknown } | null)?.code;
     if (code === 'EPIPE' || stream.listenerCount('error') > 1) return;
