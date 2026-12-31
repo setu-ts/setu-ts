@@ -761,13 +761,13 @@ function plannedManifest(
     parsed = JSON.parse(pending.contents);
   } catch {
     deps.error(
-      `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not valid JSON.`,
+      `Cannot record the ignored files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not valid JSON.`,
     );
     return undefined;
   }
   if (isManifestRecord(parsed)) return parsed;
   deps.error(
-    `Cannot record the database files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not a workspace manifest.`,
+    `Cannot record the ignored files: the planned ${escapeName(WORKSPACE_MANIFEST)} is not a workspace manifest.`,
   );
   return undefined;
 }
@@ -838,7 +838,8 @@ export async function planMemberPostgres(
  *
  * @param deps - The filesystem and error sink
  * @param workspace - The workspace root, its manifest and the member
- * @param files - The database file paths, relative to the member's directory
+ * @param entries - The ignore patterns, relative to the member's directory
+ * @param reason - Why they are left out, for the printed line
  * @param dryRun - Whether this is a plan only, so nothing may say it "Added" anything
  * @param edits - The run's planned files; a pending manifest or container-file
  *   edit is the base extended and the one replaced
@@ -846,10 +847,11 @@ export async function planMemberPostgres(
  *   used, so the run must stop before anything is written
  * @since 0.15.0
  */
-export async function planMemberDatabaseIgnores(
+export async function planMemberIgnores(
   deps: IEnvPlanningDependencies,
   workspace: IWorkspaceEnvFileMember,
-  files: readonly string[],
+  entries: readonly string[],
+  reason: string,
   dryRun: boolean,
   edits: GeneratedFile[],
 ): Promise<boolean> {
@@ -857,10 +859,7 @@ export async function planMemberDatabaseIgnores(
   if (manifest === undefined) return false;
   const member = manifest.members.find((entry) => entry.name === workspace.member.name);
   const existing = member?.deploy?.dockerignore ?? [];
-  const wanted: string[] = [];
-  for (const file of files)
-    for (const entry of [file, `${file}-*`]) if (!wanted.includes(entry)) wanted.push(entry);
-  const missing = wanted.filter((entry) => !existing.includes(entry));
+  const missing = [...new Set(entries)].filter((entry) => !existing.includes(entry));
   const recorded = member !== undefined && missing.length > 0;
   const next: WorkspaceManifest = recorded
     ? {
@@ -876,7 +875,7 @@ export async function planMemberDatabaseIgnores(
     planManifest(workspace, next, edits);
     if (!dryRun)
       deps.log(
-        `Added ${missing.join(', ')} to deploy.dockerignore in ${WORKSPACE_MANIFEST}: it is the local SQLite database.`,
+        `Added ${missing.join(', ')} to deploy.dockerignore in ${WORKSPACE_MANIFEST}: ${reason}.`,
       );
   }
   return await planRenderedContainerFiles(deps, workspace.root, next, edits);

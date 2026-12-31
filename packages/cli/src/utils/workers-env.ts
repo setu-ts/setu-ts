@@ -33,8 +33,8 @@ function tomlString(value: string): string | undefined {
  * Reads the names a `wrangler.toml` declares for the top-level environment.
  *
  * Only the forms `wrangler` documents are read: `binding = "NAME"` in any table
- * or inline table, `name = "NAME"` among the Durable Object bindings, and the
- * keys of `[vars]`. A named environment (`[env.<name>]`) is another deployment
+ * or inline table, `name = "NAME"` among the Durable Object and e-mail bindings,
+ * and the one-line texts of `vars`. A named environment (`[env.<name>]`) is another deployment
  * and is left out.
  *
  * @param source - The file's text
@@ -45,11 +45,20 @@ export function readWranglerEnv(source: string): WorkersEnv {
   const variables: Record<string, string> = {};
   let table = '';
   let durableArray = false;
+  let multiline = false;
   for (const raw of source.split(/\r?\n/)) {
     const line = withoutComment(raw).trim();
-    const header = /^\[\[?\s*([^\]]+?)\s*\]\]?$/.exec(line);
+    // A `"""` or `'''` text may hold lines that look like settings.
+    const marks = raw.split(/"""|'''/).length - 1;
+    const inside = multiline;
+    if (marks % 2 === 1) multiline = !multiline;
+    if (inside) continue;
+    const header = /^\[\[?([^[\]]+)\]\]?$/.exec(line);
     if (header !== null) {
-      table = header[1]!.replace(/\s*\.\s*/g, '.');
+      table = header[1]!
+        .split('.')
+        .map((part) => part.trim())
+        .join('.');
       durableArray = false;
       continue;
     }
@@ -59,12 +68,18 @@ export function readWranglerEnv(source: string): WorkersEnv {
     // `[[durable_objects.bindings]]`, or `bindings = [{ name = "…", … }]` under `[durable_objects]`.
     if (table === 'durable_objects' && /^bindings\s*=/.test(line)) durableArray = true;
     if (table === '' && /^durable_objects(?:\.bindings)?\s*=/.test(line)) durableArray = true;
-    if (table === 'durable_objects.bindings' || durableArray)
+    if (table === 'durable_objects.bindings' || table === 'send_email' || durableArray)
       for (const match of line.matchAll(/(?:^|[{,\s])name\s*=\s*("[^"]*"|'[^']*')/g))
         bindings.add(match[1]!.slice(1, -1));
     if (durableArray && line.endsWith(']')) durableArray = false;
-    if (table === 'vars') {
-      const pair = /^([A-Za-z0-9_-]+|"[^"]+")\s*=\s*(.+)$/.exec(line);
+    const inline = table === '' ? /^vars\s*=\s*\{(.*)\}$/.exec(line)?.[1] : undefined;
+    for (const [, name, value] of (inline ?? '').matchAll(
+      /([A-Za-z0-9_-]+)\s*=\s*("(?:\\.|[^"\\])*"|'[^']*')/g,
+    ))
+      variables[name!] = tomlString(value!) ?? '';
+    const dotted = table === '' && line.startsWith('vars.');
+    if (table === 'vars' || dotted) {
+      const pair = /^([A-Za-z0-9_-]+|"[^"]+")\s*=\s*(.+)$/.exec(dotted ? line.slice(5) : line);
       const value = pair === null ? undefined : tomlString(pair[2]!);
       if (pair !== null && value !== undefined) variables[pair[1]!.replace(/^"|"$/g, '')] = value;
     }

@@ -93,4 +93,25 @@ describe('setu add storage', () => {
     expect(await project.run('add', 'storage', '--provider', 'ftp')).toBe(2);
     expect(project.output()).toContain('azure');
   });
+
+  it('leaves the ignore files alone when the project keeps its files elsewhere', async () => {
+    const project = await cliProject();
+    await project.run('add', 'storage', '--provider', 'local');
+    const config = project.read('setu.config.ts').replace('./uploads', './data');
+    const other = await cliProject();
+    await other.fs.writeFile('/work/shop/setu.config.ts', new TextEncoder().encode(config));
+    const ignored = other.read('.gitignore');
+    expect(await other.run('add', 'storage', '--provider', 'local'), other.output()).toBe(0);
+    expect(other.read('.gitignore')).toBe(ignored);
+    expect(other.output()).not.toContain('Files are kept in ./uploads');
+  });
+
+  it("keeps a workspace member's uploads out of its image, and says what a container needs", async () => {
+    const project = await cliProject('--workspace');
+    expect(await project.run('generate', 'app', 'orders'), project.output()).toBe(0);
+    const code = await project.run('add', 'storage', '--provider', 'local', '--dir', 'apps/orders');
+    expect(code, project.output()).toBe(0);
+    expect(project.read('.dockerignore')).toContain('apps/orders/uploads/');
+    expect(project.output()).toContain('In a container, mount a volume');
+  });
 });

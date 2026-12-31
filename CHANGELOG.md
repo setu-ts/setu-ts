@@ -939,7 +939,9 @@ All notable changes to this project are documented here. The format follows
   `g responder` write; an existing Compose file gains the service it lacks; an empty `JWT_SECRET=`
   line is filled in.
 - **cli** (PR pending) — `--backplane redis` and `messaging` write a topic with the project's name,
-  `app.<project>.realtime`. Keep `app.realtime` where instances of an older release still run.
+  `app.<project>.realtime`; a working call without a topic is kept. New and running instances must
+  use one topic: older releases wrote `app.realtime` for messaging, and none for Redis
+  (`setu-ts.realtime`).
 - **cli** (PR pending) — New Workers projects read the visitor's address from `CF-Connecting-IP`,
   and `g job` there describes `WorkersQueue` and the `queue` export.
 - **cli** (PR pending) — `setu check` accepts a plugin registered in another file under `src/`, and

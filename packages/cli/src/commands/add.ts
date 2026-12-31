@@ -114,7 +114,7 @@ import {
   lacksEnvValue,
   planEnvVariableAt,
   planIgnoreEntries,
-  planMemberDatabaseIgnores,
+  planMemberIgnores,
   planMemberEnvFileRecord,
   planMemberPostgres,
   planSecretEnvFileGuards,
@@ -1458,6 +1458,12 @@ function printWiringNote(
     log(
       '  Each marked route also needs a security guard (publicRoute() or requireAuth() from @setu-ts/auth-plugin, or @Public()) or schema.security.',
     );
+  }
+  if (source !== undefined && keepsDefaultTopic(bare, source)) {
+    log(
+      "  setu.config.ts keeps its RealtimeBackplanePlugin call, which uses the plugin's default topic. Give it a topic of its own only when every running instance changes at once.",
+    );
+    return;
   }
   const starter = source === undefined ? undefined : composingStarter(source);
   if (starter !== undefined) {
@@ -3412,7 +3418,8 @@ async function planLocalServicesReadme(
   const readme = await readProjectText(deps, readmePath, 'README.md');
   if (readme === null) return false;
   const pending = edits.find((edit) => edit.path === readmePath);
-  const base = pending?.contents ?? readme;
+  // The writer gives a file with Windows line ends its own ends back.
+  const base = (pending?.contents ?? readme)?.replaceAll('\r\n', '\n');
   if (base === undefined || base.includes(`\n${LOCAL_TRANSPORT_HEADING}\n`)) return true;
   const configText = await readProjectText(deps, joinPath(dir, CONFIG_MODULE), CONFIG_MODULE);
   if (configText === null) return false;
@@ -3455,7 +3462,8 @@ async function planCloneReadme(
   const readme = await readProjectText(deps, path, 'README.md');
   if (readme === null) return false;
   const pending = edits.find((edit) => edit.path === path);
-  const base = pending?.contents ?? readme;
+  // The writer gives a file with Windows line ends its own ends back.
+  const base = (pending?.contents ?? readme)?.replaceAll('\r\n', '\n');
   const missing = secrets.filter((name) => base?.includes(`\`${name}\``) === false);
   const at = base?.indexOf(`\n${AFTER_CLONING_HEADING}\n`) ?? -1;
   if (base === undefined || at < 0 || missing.length === 0) return true;
@@ -3486,7 +3494,8 @@ async function planDeployReadme(
   const readme = await readProjectText(deps, path, 'README.md');
   if (readme === null) return false;
   const pending = edits.find((edit) => edit.path === path);
-  const base = pending?.contents ?? readme;
+  // The writer gives a file with Windows line ends its own ends back.
+  const base = (pending?.contents ?? readme)?.replaceAll('\r\n', '\n');
   const missing = commands.filter((command) => base?.includes(command) === false);
   const at = base?.indexOf('\n```bash\nnpm run deploy\n', base.indexOf('\n## Deploy\n')) ?? -1;
   if (base === undefined || !base.includes('\n## Deploy\n') || at < 0 || missing.length === 0)
@@ -3642,6 +3651,29 @@ const STORAGE_NOTES: Readonly<Record<string, string>> = {
   b2: '  Set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY to a Backblaze application key.',
   gcs: '  Credentials come from the Google default chain: GOOGLE_APPLICATION_CREDENTIALS, or the service account the app runs as.',
 };
+
+/**
+ * Whether the project's backplane call works on the plugin's own topic. Another
+ * topic would cut the instances already running off from the new ones.
+ */
+function keepsDefaultTopic(bare: string, config: string): boolean {
+  if (bare !== 'realtime-backplane-plugin') return false;
+  const call = /\bRealtimeBackplanePlugin\(\s*\{([^}]*)\}/.exec(config)?.[1] ?? '';
+  return (
+    !/\btopic\b/.test(call) &&
+    (/\btransport:\s*['"]messaging['"]/.test(call) ||
+      (/\btransport:\s*['"]redis['"]/.test(call) && /\b(?:url|client)\b/.test(call)))
+  );
+}
+
+/** Whether the configuration keeps local files in another folder than the CLI's. */
+function storesElsewhere(config: string | undefined): boolean {
+  return (
+    config !== undefined &&
+    /\brootDir\b/.test(config) &&
+    !new RegExp(`\\brootDir:\\s*['"](?:\\./)?${LOCAL_STORAGE_FOLDER}/?['"]`).test(config)
+  );
+}
 
 /** The whole `MailPlugin` call for a provider. */
 function mailRegistration(arm: string, runtime: TargetRuntime): string {
@@ -6313,12 +6345,9 @@ async function addOne(
                       // the merged text reads go in FIRST: a call rewritten to
                       // reference them would make a later import merge see an
                       // unimported reference and refuse.
-                      (rewroteBareCall = withCallImportsBefore(
-                        config,
-                        bare,
-                        seam!,
-                        extraConfigImports,
-                      ))));
+                      (rewroteBareCall = keepsDefaultTopic(bare, config)
+                        ? undefined
+                        : withCallImportsBefore(config, bare, seam!, extraConfigImports))));
       // A member's options come from its transport module, which imports the
       // node-redis helper itself; the config only needs the module's export.
       const viaModule =
@@ -6674,7 +6703,8 @@ async function addOne(
       if (!env.ok) return EXIT_ERROR;
       if (env.envFile === undefined) unwritten.push(variable.name);
     }
-    if (backendArm === 'local') {
+    const elsewhere = backendArm === 'local' && storesElsewhere(configSource);
+    if (backendArm === 'local' && !elsewhere) {
       for (const file of ['.gitignore', '.dockerignore'] as const)
         if (
           !(await planIgnoreEntries(
@@ -6688,6 +6718,19 @@ async function addOne(
           ))
         )
           return EXIT_ERROR;
+      const workspace = await workspaceMemberOf(deps.fs, dir);
+      if (workspace !== undefined) {
+        writeRoot = workspace.root;
+        const planned = await planMemberIgnores(
+          deps,
+          workspace,
+          [`${LOCAL_STORAGE_FOLDER}/`],
+          'it holds uploaded files',
+          args.flags['dry-run'] === true,
+          edits,
+        );
+        if (!planned) return EXIT_ERROR;
+      }
       const manifest = runtime === 'deno' ? await denoManifest(deps, dir) : undefined;
       if (manifest === null) return EXIT_ERROR;
       if (manifest !== undefined) {
@@ -6706,7 +6749,14 @@ async function addOne(
       }
     }
     const note = STORAGE_NOTES[backendArm];
-    if (note !== undefined && (configWired || args.flags.provider !== undefined)) deps.log(note);
+    if (note !== undefined && !elsewhere && (configWired || args.flags.provider !== undefined)) {
+      deps.log(note);
+      if (backendArm === 'local' && (runtime === 'node' || runtime === 'bun' || runtime === 'deno'))
+        deps.log(
+          `  In a container, mount a volume its user can write at ./${LOCAL_STORAGE_FOLDER}` +
+            `${runtime === 'deno' ? `, and add --allow-write=./${LOCAL_STORAGE_FOLDER} to the CMD of the Dockerfile` : ''}: without it the app does not start there.`,
+        );
+    }
   }
   if (bare === 'mail-plugin') {
     const existing = configSource === undefined ? undefined : mailOptions(configSource);
@@ -7033,10 +7083,11 @@ async function addOne(
         // workspace root, and the Bun and Deno images copy the member's folder whole.
         writeRoot = workspace.root;
         if (
-          !(await planMemberDatabaseIgnores(
+          !(await planMemberIgnores(
             deps,
             workspace,
-            [...files],
+            [...files].flatMap((file) => [file, `${file}-*`]),
+            'it is the local SQLite database',
             args.flags['dry-run'] === true,
             edits,
           ))

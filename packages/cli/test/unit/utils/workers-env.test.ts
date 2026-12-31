@@ -52,6 +52,26 @@ describe('readWranglerEnv', () => {
     });
 });
 
+describe('other spellings of a declaration', () => {
+  it.each([
+    ['an inline table', 'vars = { A = "x", B = \'y\' } # note', { A: 'x', B: 'y' }],
+    ['a dotted key', 'vars.A = "x"', { A: 'x' }],
+    ['the text around a multi-line value', '[vars]\nT = """\nF = "no"\n"""\nA = "x"', { A: 'x' }],
+  ])('reads %s', (_label, toml, variables) => {
+    expect(readWranglerEnv(toml).variables).toEqual(variables);
+  });
+
+  it('lists an e-mail binding by its name', () => {
+    expect(readWranglerEnv('[[ send_email ]]\nname = "MAIL"').bindings).toEqual(['MAIL']);
+  });
+
+  it('reads a long line of spaces quickly', () => {
+    const started = performance.now();
+    readWranglerEnv(`[${' '.repeat(50_000)}x`);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
 describe('readWorkersEnv', () => {
   const TOML = '[vars]\nLEVEL = "info"\nKEEP = "x"\n[[kv_namespaces]]\nbinding = "CACHE"\n';
 

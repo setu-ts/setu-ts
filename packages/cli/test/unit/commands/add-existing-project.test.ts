@@ -147,4 +147,28 @@ describe('the realtime backplane topic', () => {
       expect(project.read('setu.config.ts')).toContain("topic: 'app.shop.realtime'");
     }
   });
+
+  it('stays absent from a working call that names none', async () => {
+    const project = await cliProject('--template', 'rest');
+    await project.run('add', 'realtime-backplane', '--backplane', 'redis');
+    const config = project.read('setu.config.ts').replace(/,?\s*topic: 'app\.shop\.realtime'/, '');
+    expect(config).not.toContain('topic');
+    await put(project, 'setu.config.ts', config);
+    const code = await project.run('add', 'realtime-backplane', '--backplane', 'redis');
+    expect(code, project.output()).toBe(0);
+    expect(project.read('setu.config.ts')).toBe(config);
+    expect(project.output()).toContain("uses the plugin's default topic");
+    expect(project.output()).not.toContain('app.shop.realtime');
+  });
+});
+
+describe('a README with Windows line ends', () => {
+  it('gains the secret of a fresh clone and keeps its line ends', async () => {
+    const project = await cliProject('--template', 'rest');
+    await put(project, 'README.md', project.read('README.md').replaceAll('\n', '\r\n'));
+    expect(await project.run('add', 'auth'), project.output()).toBe(0);
+    const readme = project.read('README.md');
+    expect(readme).toContain('`JWT_SECRET`');
+    expect(readme.replaceAll('\r\n', '')).not.toContain('\n');
+  });
 });

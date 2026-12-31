@@ -27,7 +27,8 @@ describe('withWriteGrant', () => {
   it.each([
     'deno run -A main.ts',
     'deno run --allow-write main.ts',
-    'deno run --allow-write=./x a',
+    'deno run --allow-write=./x,./uploads/ a',
+    'deno run -W=. a',
   ])('leaves %s, which already names a write permission', (start) => {
     const source = manifest({ start });
     expect(withWriteGrant(source, './uploads')).toEqual({ contents: source, byHand: [] });
@@ -36,5 +37,18 @@ describe('withWriteGrant', () => {
   it('names a task it cannot edit', () => {
     const source = manifest({ start: 'deno run --allow-net server.ts' });
     expect(withWriteGrant(source, './uploads')).toEqual({ contents: source, byHand: ['start'] });
+  });
+
+  it.each([
+    ['another folder', 'deno run --allow-read --allow-write=./data main.ts'],
+    ['an object', { command: 'deno run --allow-read main.ts' }],
+  ])('names a task that grants or holds %s', (_label, start) => {
+    const source = JSON.stringify({ tasks: { start } });
+    expect(withWriteGrant(source, './uploads')).toEqual({ contents: source, byHand: ['start'] });
+  });
+
+  it('leaves an object task that may write', () => {
+    const source = JSON.stringify({ tasks: { start: { command: 'deno run -A main.ts' } } });
+    expect(withWriteGrant(source, './uploads')).toEqual({ contents: source, byHand: [] });
   });
 });

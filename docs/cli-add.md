@@ -236,7 +236,8 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   on one Redis or broker do not receive each other's messages. A workspace member uses the
   workspace's name, so members share one topic.
 - `add storage --provider local` on Deno gives the start tasks `--allow-write=./uploads`; an edited
-  task is named instead.
+  task is named instead. A container needs a volume its user can write at `./uploads`, and on Deno
+  the same flag in the Dockerfile's `CMD`; without them the app does not start there.
 - The `qdrant` and `pgvector` adapters are built in `src/vector-store.ts`, so `setu.config.ts` keeps
   only framework and relative imports and stays readable to `setu check`. The printed call is
   `VectorStorePlugin({ adapter: vectorStoreAdapter(), … })`. pgvector's Compose port
