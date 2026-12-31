@@ -258,7 +258,7 @@ describe('the transport module', () => {
 
   it('sends a custom proto package exclusion to the config, which sync does not rewrite', () => {
     const grpc = renderTransportModule(input({ host: 'app-factory', rpc: 'grpc' }));
-    expect(grpc).toMatch(/`setu sync` \s+\* rewrites this file, so add an exclusion/);
+    expect(grpc).toMatch(/`setu sync`\s+\* rewrites this file, so add an exclusion/);
     expect(grpc).not.toContain('to the array below');
     // The example in the comment is a working exclusion: exact package, any service and method.
     const example = /exclude: \[\.\.\.csrfExclusions\(\), \/(.+)\/\]`/.exec(grpc)?.[1];

@@ -202,7 +202,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'cache-plugin': {
-    description: 'Cache over memory (LRU), Redis, or noop, with transparent response caching',
+    description: 'Cache over memory (LRU), Redis, or noop, with response caching',
     runtimeCompat: PORTABLE,
   },
   'events-plugin': {
@@ -242,11 +242,11 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'openapi-plugin': {
-    description: 'OpenAPI 3.1 generated from routes, with a Zod transformer and Swagger UI',
+    description: 'OpenAPI 3.1 generated from routes, with Zod schemas and Swagger UI',
     runtimeCompat: PORTABLE,
   },
   'telemetry-plugin': {
-    description: 'OpenTelemetry tracing with W3C propagation and optional auto-instrumentation',
+    description: 'OpenTelemetry tracing with W3C propagation and auto-instrumentation',
     runtimeCompat: PORTABLE,
   },
   'secrets-plugin': {
@@ -259,7 +259,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'resilience-plugin': {
-    description: 'Circuit breaker, retry, timeout, and bulkhead composed around any async call',
+    description: 'Circuit breaker, retry, timeout, and bulkhead around any async call',
     runtimeCompat: PORTABLE,
   },
   'service-discovery-plugin': {
@@ -274,7 +274,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'notification-plugin': {
-    description: 'Email, SMS, push, and Slack notifications over one injectable HTTP seam',
+    description: 'Email, SMS, push, and Slack notifications',
     runtimeCompat: PORTABLE,
   },
   'feature-flags-plugin': {
@@ -297,7 +297,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'realtime-backplane-plugin': {
-    description: 'Cross-replica fan-out so WebSocket rooms and SSE channels reach every instance',
+    description: 'Cross-replica fan-out for WebSocket rooms and SSE channels',
     runtimeCompat: PORTABLE,
   },
   'react-router-plugin': {
@@ -305,7 +305,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'worker-pool-plugin': {
-    description: 'CPU-bound work on real worker threads, off the event loop',
+    description: 'CPU-bound work on real worker threads',
     runtimeCompat: NO_EDGE,
   },
   'diagnostics-plugin': {
