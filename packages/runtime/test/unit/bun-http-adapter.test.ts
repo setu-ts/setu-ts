@@ -6,7 +6,8 @@
  */
 
 import type { BunServeHost, BunServer } from '../../src/adapters/bun/bun-http-adapter.ts';
-import type { ServerHandle } from '@setu-ts/common';
+import type { ServerHandle, WebSocketEventSink } from '@setu-ts/common';
+import { setUpgradeIntent } from '@setu-ts/common';
 import {
   BunHttpAdapter,
   BunHttpServerHandle,
@@ -338,5 +339,130 @@ describe('bun-http-adapter | isBunHttpServerHandle', () => {
 
   it('rejects invalid handles', () => {
     expect(isBunHttpServerHandle({} as any)).toBe(false);
+  });
+});
+
+describe('bun-http-adapter | WebSocket limits', () => {
+  it('refuses a maxBufferedBytes it cannot use, naming the accepted range', () => {
+    const adapter = new BunHttpAdapter(createFakeHost().host);
+    const refusal = (maxBufferedBytes: unknown): unknown => {
+      try {
+        adapter.setUpgradeRouter(() => Promise.resolve(null), {
+          maxBufferedBytes: maxBufferedBytes as number,
+        });
+      } catch (error) {
+        return error;
+      }
+      return undefined;
+    };
+    const message = 'runtime: maxBufferedBytes must be a whole number from 0 to 2147483647.';
+    for (const value of [-1, 2 ** 31]) {
+      expect(refusal(value)).toBeInstanceOf(RangeError);
+      expect(refusal(value)).toMatchObject({ message });
+    }
+    expect(refusal('16')).toBeInstanceOf(TypeError);
+    expect(refusal('16')).toMatchObject({ message });
+    expect(refusal(2 ** 31 - 1)).toBeUndefined();
+  });
+});
+
+describe('bun-http-adapter | serve callback', () => {
+  /** A server that counts one request as pending, as Bun does until an answer is out. */
+  const busyServer = (): BunServer => {
+    const server: BunServer & { readonly pendingRequests: number } = {
+      stop() {},
+      pendingRequests: 1,
+    };
+    return server;
+  };
+
+  /** True when the drain returned before its bound. */
+  const drainsAtOnce = async (handle: BunHttpServerHandle, server: BunServer): Promise<boolean> => {
+    vi.useFakeTimers();
+    try {
+      let drained = false;
+      const drain = handle.drainBufferedResponses(server, 1_000).then(() => {
+        drained = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const atOnce = drained;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await drain;
+      return atOnce;
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+
+  const streaming = (): BunHttpServerHandle => {
+    const handle = new BunHttpServerHandle();
+    handle.setHandler(() => ({
+      ...createTestContext().response,
+      snapshot: () => ({
+        streaming: true,
+        status: 200,
+        headers: new Headers(),
+        body: new ReadableStream<Uint8Array>(),
+      }),
+    }));
+    return handle;
+  };
+
+  it('answers 500 when no handler is set', async () => {
+    const response = await new BunHttpServerHandle().createServeCallback()(
+      new Request('http://localhost/'),
+      { stop() {} },
+    );
+    expect(response?.status).toBe(500);
+    expect(await response?.text()).toBe('Handler not set');
+  });
+
+  it('does not wait for a stream that is open, and counts it once until it ends', async () => {
+    const handle = streaming();
+    const server = busyServer();
+    expect(await drainsAtOnce(handle, server)).toBe(false);
+    const response = await handle.createServeCallback()(new Request('http://localhost/'), server);
+    expect(await drainsAtOnce(handle, server)).toBe(true);
+    await response?.body?.cancel();
+    expect(await drainsAtOnce(handle, server)).toBe(false);
+  });
+
+  it('does not count the stream of a HEAD answer, whose end is never seen', async () => {
+    const handle = streaming();
+    const server = busyServer();
+    await handle.createServeCallback()(
+      new Request('http://localhost/', { method: 'HEAD' }),
+      server,
+    );
+    expect(await drainsAtOnce(handle, server)).toBe(false);
+  });
+
+  it('does not wait on a Bun that reports no pending requests', async () => {
+    expect(await drainsAtOnce(new BunHttpServerHandle(), { stop() {} })).toBe(true);
+  });
+
+  it('refuses the handshake of a client that has left, without upgrading', async () => {
+    const onOpen = vi.fn();
+    const onClose = vi.fn();
+    const sink: WebSocketEventSink = { onOpen, onClose, onMessage: vi.fn(), onError: vi.fn() };
+    const handle = new BunHttpServerHandle();
+    const client = new AbortController();
+    handle.setHandler((request) => {
+      setUpgradeIntent(request, { sink });
+      client.abort();
+      return createTestContext().response;
+    });
+    const upgrade = vi.fn(() => true);
+    const response = await handle.createServeCallback()(
+      new Request('http://localhost/ws', {
+        headers: { upgrade: 'websocket', connection: 'Upgrade' },
+        signal: client.signal,
+      }),
+      { stop() {}, upgrade },
+    );
+    expect(response?.status).toBe(400);
+    expect(upgrade).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onClose.mock.calls).toEqual([[{ code: 1006, reason: 'Handshake refused' }]]);
   });
 });
