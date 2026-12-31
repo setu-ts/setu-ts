@@ -502,7 +502,7 @@ response does. Keep internal text out of both.
 The run now waits for a decision through `decide()`. Remove `needsApproval` from a tool that should
 run without one, or give the tool an entry in `approval.tools`, which decides first.
 
-### Describe dates as text in `AgentRunsPlugin` tools
+### Describe dates as text in a tool's `inputSchema`
 
 **Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` uses `z.date()`,
 `z.coerce.date()`, `z.bigint()`, `z.map()` or `z.set()`.
@@ -510,7 +510,7 @@ run without one, or give the tool an entry in `approval.tools`, which decides fi
 The application no longer starts, and names the tool. Take text or a number and convert it:
 `z.iso.datetime().transform((text) => new Date(text))`.
 
-### Stop converting agent-run tool input yourself
+### Stop converting `inputSchema` tool input yourself
 
 **Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` changes its input: a
 `transform`, a `default`, `z.coerce`, or an object schema that drops unknown keys.
@@ -529,14 +529,14 @@ whose `inputSchema` has an asynchronous check.
 The function and the check now get `toolMs` as well. A function that takes longer fails the run, and
 a check that takes longer is a tool error. Set `toolMs` to the slowest of the three.
 
-### Send model messages to an agent run
+### Send model messages to `start` and `startAs`
 
 **Who:** callers of `start()` and `startAs()`.
 
 Send at least one message. Convert a chat's messages first:
 `start(ctx, 'assistant', { messages: await convertToModelMessages(uiMessages) })`.
 
-### Expect a 400 for a malformed decision
+### Expect a 400 from `decide` for a malformed decision
 
 **Who:** callers of `decide()` that handle its refusals by status.
 
@@ -558,7 +558,7 @@ CREATE INDEX agent_run_approvals_tenant_pending
 
 Then add `crashes` to the Drizzle table or the Prisma model.
 
-### Complete custom agent-run services and stores
+### Complete a custom `IAgentRunService` or `IAgentRunStore`
 
 **Who:** custom `IAgentRunService` or `IAgentRunStore` implementations, and code that reads
 `pendingApprovals`.
@@ -569,14 +569,14 @@ Then add `crashes` to the Drizzle table or the Prisma model.
 - Items of `pendingApprovals` keep `id`, `runId`, `toolCallId`, `toolName`, `input`, `status` and
   `deadline`. Read nothing else from them.
 
-### Renew the token when MCP answers 401
+### Renew the token when MCP answers `401`
 
 **Who:** MCP clients that send a Bearer token.
 
 An expired or invalid token now gets `401`, for a list of tools too. Get a new token and send the
 request again, or send no token to see the public tools.
 
-### Declare one success status for an MCP tool
+### Declare one success status for a tool's `outputSchema`
 
 **Who:** apps with `McpPlugin` whose tool routes declare more than one success status, such as `200`
 and `204`.
@@ -584,7 +584,7 @@ and `204`.
 Such a tool has no `outputSchema` and answers with text only. Declare one success status with an
 object schema, and answer with it, to give the tool a described result.
 
-### Remove U+0000 from vector ids, scopes and filterable values
+### Remove `U+0000` from vector ids, scopes and filterable values
 
 **Who:** apps that write ids, scopes or filterable metadata from outside text to a vector store.
 
@@ -2669,7 +2669,7 @@ In `prisma.config.ts`, put `'.env.local'` before `'.env'` in the file list. For 
 own edits back. With the devtool, change the `dev` script too. Delete a `.env.local` you do not want
 read. A project whose `envFilePath` names other files is unchanged.
 
-### Exempt gRPC reflection from form CSRF yourself
+### Exempt gRPC `reflection` from form CSRF yourself
 
 **Who:** Full-stack workspace members that serve gRPC with `reflection: true`.
 

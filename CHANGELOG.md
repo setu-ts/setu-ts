@@ -183,32 +183,33 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#expect-a-tools-own-needsapproval-to-stop-the-run)).
 - **BREAKING — agent-runs-plugin** (PR pending) — A tool whose `inputSchema` cannot be described as
   JSON Schema, such as one with `z.date()`, is refused at start; its runs failed before
-  ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-agentrunsplugin-tools)).
+  ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-a-tools-inputschema)).
 - **BREAKING — agent-runs-plugin** (PR pending) — A tool, its `needsApproval` and a function in
   `approval.tools` get the value the `inputSchema` produces; they got the model's raw input. A call
   that needs a decision fails when its value is not plain data
-  ([upgrade step](docs/upgrading.md#stop-converting-agent-run-tool-input-yourself)).
+  ([upgrade step](docs/upgrading.md#stop-converting-inputschema-tool-input-yourself)).
 - **BREAKING — agent-runs-plugin** (PR pending) — `timeouts.toolMs` also bounds the check of a
   tool's input and each function that decides on an approval
   ([upgrade step](docs/upgrading.md#allow-approval-functions-and-input-checks-their-time-in-timeoutstoolms)).
 - **BREAKING — agent-runs-plugin** (PR pending) — `start` and `startAs` refuse an empty list and
   anything that is no model message with a 400, before a run is stored
-  ([upgrade step](docs/upgrading.md#send-model-messages-to-an-agent-run)).
-- **BREAKING — agent-runs-plugin** (PR pending) — A decision that is not well formed gets a 400; it
-  got a 409 ([upgrade step](docs/upgrading.md#expect-a-400-for-a-malformed-decision)).
+  ([upgrade step](docs/upgrading.md#send-model-messages-to-start-and-startas)).
+- **BREAKING — agent-runs-plugin** (PR pending) — `decide` answers a decision that is not well
+  formed with a 400; it got a 409
+  ([upgrade step](docs/upgrading.md#expect-a-400-from-decide-for-a-malformed-decision)).
 - **BREAKING — agent-runs-plugin, database-plugin, common** (PR pending) — The runs table needs the
   column `crashes`, which counts takeovers after a crash; two indexes serve the new lists
   ([upgrade step](docs/upgrading.md#add-the-crashes-column-to-the-agent-runs-table)).
 - **BREAKING — common** (PR pending) — `IAgentRunService` and `IAgentRunStore` have new required
   members, and `AgentRunView.pendingApprovals` items have no `tenantId`, `seq`, `decidedBy`,
   `decidedAt` or `reason`
-  ([upgrade step](docs/upgrading.md#complete-custom-agent-run-services-and-stores)).
+  ([upgrade step](docs/upgrading.md#complete-a-custom-iagentrunservice-or-iagentrunstore)).
 - **BREAKING — mcp-plugin** (PR pending) — An expired or invalid Bearer token gets `401`; it was
   treated as no token. A request without a token still sees the public tools
   ([upgrade step](docs/upgrading.md#renew-the-token-when-mcp-answers-401)).
 - **BREAKING — mcp-plugin** (PR pending) — A tool has an `outputSchema` only when its route declares
   exactly one success status
-  ([upgrade step](docs/upgrading.md#declare-one-success-status-for-an-mcp-tool)).
+  ([upgrade step](docs/upgrading.md#declare-one-success-status-for-a-tools-outputschema)).
 - **BREAKING — vector-store-plugin** (PR pending) — An id, scope, filter value or filterable value
   with the character U+0000 is refused in every store, and it is removed from `content`
   ([upgrade step](docs/upgrading.md#remove-u0000-from-vector-ids-scopes-and-filterable-values)).
