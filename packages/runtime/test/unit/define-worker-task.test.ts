@@ -174,6 +174,13 @@ describe('wireWorkerTask', () => {
     expect(await errorReplyFor(thrown)).toMatchObject(expected);
   });
 
+  it('still replies when the thrown value has no text', async () => {
+    expect(await errorReplyFor(Object.create(null))).toEqual({
+      name: 'Error',
+      message: 'A value without text',
+    });
+  });
+
   it.each(['code', 'cause'])('leaves out a %s whose getter throws', async (key) => {
     const thrown = Object.defineProperty(new Error('outer'), key, {
       get: () => {

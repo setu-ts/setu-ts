@@ -242,8 +242,8 @@ export interface WorkerSpawnOptions {
    * The largest JavaScript heap of the worker, in megabytes. A worker that
    * needs more ends with an error and the process goes on, unless one very large
    * allocation passes the limit at once: that can end the process. A host that
-   * cannot apply it, such as Node started with a heap size flag, ignores it and
-   * reports `false` from {@linkcode IWorkerHost.limitsMemory}.
+   * cannot apply it, such as Node started with a heap size flag, ignores it, and
+   * its {@linkcode IWorkerHost.limitsMemory} is absent or reports `false`.
    */
   readonly maxMemoryMb?: number;
 }

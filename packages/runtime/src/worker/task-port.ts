@@ -145,7 +145,7 @@ function toErrorShape(err: unknown, remaining = MAX_ERROR_CHAIN): WorkerErrorSha
       ...(cause !== undefined ? { cause } : {}),
     };
   }
-  return { name: 'Error', message: String(err) };
+  return { name: 'Error', message: attempt(() => String(err)) ?? 'A value without text' };
 }
 
 /**
