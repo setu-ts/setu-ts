@@ -24,7 +24,7 @@ type ErasedHandler = (request: CqrsRequest) => Promise<unknown>;
 export class RequestBus {
   private readonly handlers = new Map<string, ErasedHandler>();
   /** The plugin option entry that declares each type's handler, for refusing a second one. */
-  readonly declared = new Map<string, string>();
+  readonly declared: Map<string, string> = new Map();
   private behaviors: readonly IPipelineBehavior[];
   private readonly kind: 'command' | 'query';
 
