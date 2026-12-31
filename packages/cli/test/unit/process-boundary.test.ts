@@ -431,36 +431,39 @@ describe('the process boundary of packages/cli/src', () => {
     expect(await host.prompt('Again? ')).toBeNull();
   });
 
-  it.each([
+  // A loop, because the Deno lane's test shim has no `it.each`.
+  for (const [how, isTTY, sent, expected] of [
     ['typed in a terminal, without showing it', true, 's3cret\r', 's3cret'],
     ['piped, whole', false, 'line 1\nline 2\n', 'line 1\nline 2'],
-  ])('reads a secret %s', async (_how, isTTY, sent, expected) => {
-    const streams = {
-      stdin: Object.getOwnPropertyDescriptor(process, 'stdin')!,
-      stdout: Object.getOwnPropertyDescriptor(process, 'stdout')!,
-    };
-    const stream = () =>
-      Object.assign(new PassThrough(), { isTTY, setRawMode: () => {}, columns: 80 });
-    const input = stream();
-    const output = stream();
-    let shown = '';
-    output.on('data', (chunk) => (shown += String(chunk)));
-    try {
-      Object.defineProperty(process, 'stdin', { value: input, configurable: true });
-      Object.defineProperty(process, 'stdout', { value: output, configurable: true });
-      const host = nodeProcess(() => {});
-      const answer = host.readSecret!('Value? ');
-      input.write(sent);
-      if (!isTTY) input.end();
-      expect(await answer).toBe(expected);
-      host.dispose?.();
-      expect(shown.includes('Value? ')).toBe(isTTY);
-      expect(shown).not.toContain(expected);
-    } finally {
-      Object.defineProperty(process, 'stdin', streams.stdin);
-      Object.defineProperty(process, 'stdout', streams.stdout);
-    }
-  });
+  ] as const) {
+    it(`reads a secret ${how}`, async () => {
+      const streams = {
+        stdin: Object.getOwnPropertyDescriptor(process, 'stdin')!,
+        stdout: Object.getOwnPropertyDescriptor(process, 'stdout')!,
+      };
+      const stream = () =>
+        Object.assign(new PassThrough(), { isTTY, setRawMode: () => {}, columns: 80 });
+      const input = stream();
+      const output = stream();
+      let shown = '';
+      output.on('data', (chunk) => (shown += String(chunk)));
+      try {
+        Object.defineProperty(process, 'stdin', { value: input, configurable: true });
+        Object.defineProperty(process, 'stdout', { value: output, configurable: true });
+        const host = nodeProcess(() => {});
+        const answer = host.readSecret!('Value? ');
+        input.write(sent);
+        if (!isTTY) input.end();
+        expect(await answer).toBe(expected);
+        host.dispose?.();
+        expect(shown.includes('Value? ')).toBe(isTTY);
+        expect(shown).not.toContain(expected);
+      } finally {
+        Object.defineProperty(process, 'stdin', streams.stdin);
+        Object.defineProperty(process, 'stdout', streams.stdout);
+      }
+    });
+  }
 
   it('delivers a terminal that closes at a question as one SIGHUP event', async () => {
     const streams = {
