@@ -1889,14 +1889,14 @@ RabbitMQ connection wrappers (`queue-plugin`, `common`).
 
 ### Count 4xx answers as failures with `isFailure`
 
-**Who:** Apps with a circuit breaker, in `ResiliencePlugin` or `createHttpClient`.
+**Who:** Apps with a circuit breaker in `ResiliencePlugin`.
 
 A 4xx answer, its gRPC counterpart such as `NotFound`, and a call its caller cancelled no longer
 open the breaker. The error needs a `status`, a `statusCode` or a status hint to be recognised; any
 other error counts as a failure. To decide yourself:
 
 ```typescript
-circuitBreaker: { threshold: 5, resetTimeout: 30_000, isFailure: () => true }
+circuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 30_000, isFailure: () => true }
 ```
 
 ### Read errors of a `GrpcPlugin` service by their new code
@@ -1927,11 +1927,17 @@ throws.
 **Who:** Apps that wrap `grpcClient()` calls in `retry` of `ResiliencePlugin`.
 
 Only `Unavailable` is repeated by default. `Unknown`, `DeadlineExceeded`, `ResourceExhausted`,
-`Unimplemented`, `Internal` and `DataLoss` no longer are, because the server may have done the work.
-For a call that is safe to run twice, name them:
+`Unimplemented`, `Internal`, `DataLoss` and a connection lost during the call no longer are, because
+the server may have done the work. For a call that is safe to run twice, name every code to repeat,
+`Unavailable` too:
 
 ```typescript
-retry: { limit: 3, delay: 100, retryOn: (error) => ConnectError.from(error).code === Code.Internal }
+const codes = [Code.Unavailable, Code.Internal];
+const retry = {
+  limit: 3,
+  delay: 100,
+  retryOn: (error: unknown) => codes.includes(ConnectError.from(error).code),
+};
 ```
 
 ### Expect 503 and 504 from routes that call with `grpcClient()`
@@ -1981,9 +1987,12 @@ one, or set `storage: 'memory'`.
 
 ### Read the `status` field of error log lines
 
-**Who:** Log searches and alerts on the error lines of `errorHandler()`.
+**Who:** Log searches and alerts on the error lines of `errorHandler()` and on
+`Unhandled request error`.
 
 - `statusCode` is now `status`, as in the request lines.
+- The error is one text in `error`, with its causes. `cause` no longer holds the thrown error.
+- `stack` is there from status 500 up.
 - Every error line has `requestId`, `method`, `path` and `status`, and the trace id when there is a
   trace.
 

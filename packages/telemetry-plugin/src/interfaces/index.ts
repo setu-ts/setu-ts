@@ -278,8 +278,8 @@ export interface TelemetryPluginOptions {
   /** Whether request spans carry the redacted query as `url.query`; defaults to `'omit'`. */
   queryParameters?: 'omit' | 'redact';
   /**
-   * Requests that get no span, by path: an exact path, or a pattern such as
-   * `/health/*`. None by default. Give the probes and the metrics page here to
+   * Requests that get no span, by path: an exact path, or a
+   * `RegExp` such as `/^\/health\//`. None by default. Give the probes and the metrics page here to
    * keep them out of the traces. What such a request calls, for example a
    * database, can still start a trace of its own.
    *

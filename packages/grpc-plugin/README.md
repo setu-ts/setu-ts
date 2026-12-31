@@ -76,7 +76,7 @@ await app.start({ port: 3000 });
 ```
 
 A method of the definition that the implementation does not have answers `Unimplemented`. The plugin
-names such methods in one `warn` line at start, so a misspelled method shows there.
+names such methods in one `warn` line for each service at start, so a misspelled method shows there.
 
 ## The user, the tenant and the request
 
@@ -111,8 +111,8 @@ GrpcPlugin({
 - A middleware that answers the request ends the call. The code comes from the status it set: 401 is
   `Unauthenticated`, 403 is `PermissionDenied`, a redirect is `Unauthenticated`.
 - A middleware that neither answers nor calls `next()` ends the call with `PermissionDenied`.
-- What a middleware does after `next()` runs when the handler has returned; for a stream, when the
-  stream has started.
+- Code after `next()` runs before the handler. So a service's middleware can check a call, but not
+  time it or clean up after it.
 - Middleware on the application itself runs for gRPC calls too, and does not need to be repeated.
 
 ## Calling another service
@@ -220,9 +220,8 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   first, never closed by the client — a call may still be on it. connect-node closes a session once
   it has had no stream for 60 s (its default is 15 minutes), so an evicted session closes 60 s after
   its last stream ends, and the application's stop closes whatever is left. A stream the application
-  drops without cancelling it stays open until its deadline (or, with Connect's `timeoutMs: 0`,
-  until the application stops). Each reply message is bounded by the plugin's `readMaxBytes`, as
-  each request is.
+  drops without cancelling it stays open until the application stops, or until its `timeoutMs` when
+  you set one. Each reply message is bounded by the plugin's `readMaxBytes`, as each request is.
 - **Defaults.** The Connect protocol, binary, over HTTP/2. Per target in `clients`, or per client in
   `grpcClient()`'s options: `basePath`, `protocol` (`'connect'`, `'grpc'`, `'grpc-web'`),
   `httpVersion` (`'2'`, `'1.1'`; native gRPC needs `'2'`), `timeoutMs`, `pingIntervalMs`, `tls` and
@@ -286,11 +285,11 @@ const billing = grpcClient(app.services, BillingService, 'billing');
 
   Each `ConnectError` a call rejects with says whether it may be repeated (`withRetryHint` from
   `@setu-ts/common`; `ResiliencePlugin`'s `retry` reads it). Only `Unavailable` may: every other
-  code can arrive after the server did the work. To repeat more, pass `retryOn` and wrap only calls
-  that are safe to run twice. Three refusals of the client itself are never repeated: the closed
-  client, the excessive-load refusal, and a request it could not send. An error that already has a
-  hint keeps it. A call its own caller cancelled gets none, and neither does an error raised while a
-  stream is being read.
+  code can arrive after the server did the work. To repeat more, pass `retryOn`, which replaces this
+  rule, so name `Unavailable` too; wrap only calls that are safe to run twice. Three refusals of the
+  client itself are never repeated: the closed client, the excessive-load refusal, and a request it
+  could not send. An error that already has a hint keeps it. A call its own caller cancelled gets
+  none, and neither does an error raised while a stream is being read.
 
   In a route, an `Unavailable` nobody catches is answered with 503 and a `DeadlineExceeded`
   with 504. Every other code is answered with 500: which status a `NotFound` of another service
@@ -413,26 +412,27 @@ setting for a path.
 
 A handler may throw the same errors as an HTTP handler:
 
-| Thrown                                     | Code                                                                                          | Text             |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------- | ---------------- |
-| a `ConnectError`                           | its own                                                                                       | its own          |
-| an error of status 400, 401, 403, 404      | `InvalidArgument`, `Unauthenticated`, `PermissionDenied`, `NotFound`                          | its own          |
-| an error of status 408, 409, 412, 413, 429 | `DeadlineExceeded`, `Aborted`, `FailedPrecondition`, `ResourceExhausted`, `ResourceExhausted` | its own          |
-| `DuplicateKeyError`                        | `AlreadyExists`                                                                               | its own          |
-| any other status below 500                 | `InvalidArgument`                                                                             | its own          |
-| an error of status 501, 503, 504           | `Unimplemented`, `Unavailable`, `DeadlineExceeded`                                            | a fixed one      |
-| any other error                            | `Internal`                                                                                    | `internal error` |
+| Thrown                                     | Code                                                                                          | Text                                            |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| a `ConnectError`                           | its own                                                                                       | its own                                         |
+| an error of status 400, 401, 403, 404, 410 | `InvalidArgument`, `Unauthenticated`, `PermissionDenied`, `NotFound`, `NotFound`              | its own                                         |
+| an error of status 408, 409, 412, 413, 429 | `DeadlineExceeded`, `Aborted`, `FailedPrecondition`, `ResourceExhausted`, `ResourceExhausted` | its own                                         |
+| an error of status 428, 499                | `FailedPrecondition`, `Canceled`                                                              | its own                                         |
+| `DuplicateKeyError`                        | `AlreadyExists`                                                                               | its own                                         |
+| any other status below 500                 | `InvalidArgument`                                                                             | its own                                         |
+| an error of status 501, 502, 503, 504      | `Unimplemented`, `Unavailable`, `Unavailable`, `DeadlineExceeded`                             | a fixed one, or the `detail` of its status hint |
+| any other error                            | `Internal`                                                                                    | `internal error`                                |
 
 ### What a failing handler logs
 
-A handler that throws is answered with Connect's masked error, and logged as `gRPC handler failed`
-with the procedure:
+The caller gets the code and text of the table above. The log gets `gRPC handler failed` with the
+procedure:
 
-| Level   | When                                                                                                                                                                                                            | Fields                    |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| `warn`  | The handler threw a `ConnectError` with `Canceled`, `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`, `Unauthenticated`, `ResourceExhausted`, `FailedPrecondition`, `Aborted` or `OutOfRange` | code, name and message    |
-| `warn`  | The client ended the call, by leaving or by its deadline, and the handler stopped because of it                                                                                                                 | name and message          |
-| `error` | Every other failure, also one after the client has left                                                                                                                                                         | the error, with its stack |
+| Level   | When                                                                                                                                                                                         | Fields                    |
+| ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `warn`  | The caller's code is `Canceled`, `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`, `Unauthenticated`, `ResourceExhausted`, `FailedPrecondition`, `Aborted` or `OutOfRange` | code, name and message    |
+| `warn`  | The client ended the call, by leaving or by its deadline, and the handler stopped because of it                                                                                              | name and message          |
+| `error` | Every other failure, also one after the client has left                                                                                                                                      | the error, with its stack |
 
 The second row needs an error that names the cancellation. `context.signal.throwIfAborted()` throws
 one, and so do `fetch` and Node's own calls that take the signal. A library with an abort error of
@@ -474,7 +474,7 @@ its own may use the same one for a lost connection, so it stays an `error`: reth
   is dispatched from that read.
 
 - **Compression.** A request compressed with gzip is accepted; `readMaxBytes` bounds it after it is
-  unpacked. Replies are sent uncompressed.
+  unpacked. A request made of several gzip parts is refused. Replies are sent uncompressed.
 - **Timing and `inject()`.** The request logger and the metrics time a streaming RPC to its end. The
   telemetry span ends at its first message; time a whole call in a Connect interceptor
   (`interceptors`). `Application.inject()` reaches unary and client-streaming procedures, whose
@@ -559,14 +559,14 @@ caught sends the call again. An error of its own ends the attempt and reaches th
 the caught one as its `cause` (one that is no `ConnectError` arrives as the `cause` of an `Unknown`
 one; an `AbortError` or `TimeoutError` arrives as `Canceled`, without a `cause`), so an interceptor
 that calls a fallback service must throw its own error when it gives up. `retry` repeats that error
-too, whatever its code, unless it is a `ConnectError` marked with
-`withRetryHint(error, { retryable: false })`. A streaming call is never sent again. When its HTTP/2
-stream is refused, its caller gets `Unavailable`. An interceptor's own error reaches the caller
-instead when it is `Unavailable` itself or does not have the refusal as its `cause`; otherwise it
-becomes the `cause` of that `Unavailable`. On a refused HTTP/2 stream an interceptor sees
-connect-node's own error, usually `Internal`, because the plugin turns it into `Unavailable` after
-the interceptors have run, so only the caller sees `Unavailable`. To count or time a whole call,
-wrap the client method; do not read an interceptor's `Internal` as the server's answer.
+only when it is `Unavailable` or marked with `withRetryHint(error, { retryable: true })`. A
+streaming call is never sent again. When its HTTP/2 stream is refused, its caller gets
+`Unavailable`. An interceptor's own error reaches the caller instead when it is `Unavailable` itself
+or does not have the refusal as its `cause`; otherwise it becomes the `cause` of that `Unavailable`.
+On a refused HTTP/2 stream an interceptor sees connect-node's own error, usually `Internal`, because
+the plugin turns it into `Unavailable` after the interceptors have run, so only the caller sees
+`Unavailable`. To count or time a whole call, wrap the client method; do not read an interceptor's
+`Internal` as the server's answer.
 
 ## Exports
 

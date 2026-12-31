@@ -570,8 +570,8 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — cli** (M152d) — `setu check` fails on a hand-written `.subscription.ts` or
   `.responder.ts` file in `src/messaging/`, as these names now belong to generated handlers
   ([upgrade step](docs/upgrading.md#register-or-rename-your-own-subscriptionts-and-responderts-files)).
-- **BREAKING — common, resilience-plugin, sdk** (PR pending) — A 4xx answer, a matching gRPC code
-  and a cancelled call no longer open a circuit breaker; `isFailure` in the policy decides otherwise
+- **BREAKING — common, resilience-plugin** (PR pending) — A 4xx answer, a matching gRPC code and a
+  cancelled call no longer open a circuit breaker; `isFailure` in the policy decides otherwise
   ([upgrade step](docs/upgrading.md#count-4xx-answers-as-failures-with-isfailure)).
 - **BREAKING — grpc-plugin** (PR pending) — A framework error thrown in a handler of `GrpcPlugin`
   reaches the caller with the code of its status and no longer as `Internal`
@@ -595,7 +595,8 @@ All notable changes to this project are documented here. The format follows
   or Drizzle database does not have refuses the start
   ([upgrade step](docs/upgrading.md#correct-the-names-in-recorddatachangesentities)).
 - **BREAKING — exceptions** (PR pending) — The error line of `errorHandler()` has `status` instead
-  of `statusCode` ([upgrade step](docs/upgrading.md#read-the-status-field-of-error-log-lines)).
+  of `statusCode`, and the error as text in `error` instead of `cause`
+  ([upgrade step](docs/upgrading.md#read-the-status-field-of-error-log-lines)).
 - **BREAKING — telemetry-plugin** (PR pending) — Spans are sent in batches by default;
   `spanProcessor: 'simple'` sends each at once
   ([upgrade step](docs/upgrading.md#set-spanprocessor-simple-in-tests-that-read-spans-at-once)).
@@ -848,6 +849,7 @@ All notable changes to this project are documented here. The format follows
   (`ResponseEnd`) give a plugin the fields of an error line and the end of a streamed answer.
 - **telemetry-plugin** (PR pending) — `excludePaths` keeps requests such as probes out of the
   traces, and `OTEL_RESOURCE_ATTRIBUTES` is read.
+- **sdk** (PR pending) — `isFailure` in `circuitBreaker` decides which errors open the breaker.
 - **health-plugin** (PR pending) — A failing health check logs its reason once, and once when it
   recovers; so does a change of `/ready`.
 

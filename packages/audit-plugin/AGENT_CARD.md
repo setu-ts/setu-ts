@@ -36,7 +36,7 @@ export const audit = AuditPlugin({
 - Memory storage is the default, lost on restart; records get a runtime id and timestamp,
   deep-frozen before storage. An audit call rejects when storage fails; with log storage, a logger
   that hides its error or writes later hides the loss.
-- Configured `redaction` filters `before`/`after`/`metadata` pre-freeze.
+- Secrets in entries are masked by default; `redaction` replaces the list.
 - File storage needs writable `runtime.fs` (else registration fails); writes serialize.
 - Database storage needs an injected `options.client`; no driver loads.
 - `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work (database

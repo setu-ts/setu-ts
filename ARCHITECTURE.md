@@ -1413,7 +1413,7 @@ seam implemented by `MemoryQueue`, `RedisQueue`, `RabbitMqQueue` and `SqsQueue`.
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | OpenTelemetry distributed tracing                                                                                                                                                                                                                                                                                                                                                                                   |
 | **Responsibilities** | Tracer provider; span management; context propagation; request-span middleware; safe request URL attributes                                                                                                                                                                                                                                                                                                         |
-| **Rules**            | OpenTelemetry SDK is optional (injected or lazy-loaded via a bare specifier); noop default when no exporter; middleware priority 30; `tracerProviderFactory` option for a custom provider; auto-instrumentation is Node-gated (`http`, `fetch`, `ioredis`, `redis`, `amqplib`, `kafkajs`, `pg`, `mysql2`, `mongodb`) and degrades to a documented no-op elsewhere; `spanProcessor: 'simple'` (default) or `'batch'` |
+| **Rules**            | OpenTelemetry SDK is optional (injected or lazy-loaded via a bare specifier); noop default when no exporter; middleware priority 30; `tracerProviderFactory` option for a custom provider; auto-instrumentation is Node-gated (`http`, `fetch`, `ioredis`, `redis`, `amqplib`, `kafkajs`, `pg`, `mysql2`, `mongodb`) and degrades to a documented no-op elsewhere; `spanProcessor: 'batch'` (default) or `'simple'` |
 
 #### @setu-ts/diagnostics-plugin
 
@@ -1874,32 +1874,32 @@ pre-`next()` code runs in ascending priority order, then the route handler (term
 post-`next()` code unwinds in descending order. A LOW priority number is outermost (first inbound,
 last outbound).
 
-| Priority | Middleware                | Purpose                                                                                                    |
-| -------- | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| 0        | ErrorHandler              | Outermost error handler                                                                                    |
-| 10       | SecurityHeadersMiddleware | Add security headers                                                                                       |
-| 15       | audit-attribution         | Install the request context for audit attribution (only when `record.dataChanges.attribute` is configured) |
-| 20       | MetricsMiddleware         | Record metrics                                                                                             |
-| 30       | TelemetryMiddleware       | Propagate trace context                                                                                    |
-| 35       | IpSecurityMiddleware      | Resolve the client address                                                                                 |
-| 38       | CorsMiddleware            | Handle CORS                                                                                                |
-| 40       | TenantMiddleware          | Resolve request tenant                                                                                     |
-| 45       | LocaleMiddleware          | Resolve request locale                                                                                     |
-| 100      | LoggingMiddleware         | Log incoming request                                                                                       |
-| 100      | RequestIdMiddleware       | Generate request ID                                                                                        |
-| 150      | CorrelationIdMiddleware   | Propagate correlation ID                                                                                   |
-| 260      | SessionMiddleware         | Load/commit the session                                                                                    |
-| 270      | CsrfMiddleware            | Origin/Referer check                                                                                       |
-| 300      | AuthMiddleware            | Authenticate request                                                                                       |
-| 325      | CsrfFormMiddleware        | Synchronizer-token check                                                                                   |
-| 350      | AuthorizationMiddleware   | Check permissions                                                                                          |
-| 400      | ValidationMiddleware      | Validate request                                                                                           |
+| Priority | Middleware                | Purpose                                                                               |
+| -------- | ------------------------- | ------------------------------------------------------------------------------------- |
+| 0        | ErrorHandler              | Outermost error handler                                                               |
+| 10       | SecurityHeadersMiddleware | Add security headers                                                                  |
+| 15       | audit-request             | Carry the request to the audit trail (off with `requestId: false` and no `attribute`) |
+| 20       | MetricsMiddleware         | Record metrics                                                                        |
+| 30       | TelemetryMiddleware       | Propagate trace context                                                               |
+| 35       | IpSecurityMiddleware      | Resolve the client address                                                            |
+| 38       | CorsMiddleware            | Handle CORS                                                                           |
+| 40       | TenantMiddleware          | Resolve request tenant                                                                |
+| 45       | LocaleMiddleware          | Resolve request locale                                                                |
+| 100      | LoggingMiddleware         | Log incoming request                                                                  |
+| 100      | RequestIdMiddleware       | Generate request ID                                                                   |
+| 150      | CorrelationIdMiddleware   | Propagate correlation ID                                                              |
+| 260      | SessionMiddleware         | Load/commit the session                                                               |
+| 270      | CsrfMiddleware            | Origin/Referer check                                                                  |
+| 300      | AuthMiddleware            | Authenticate request                                                                  |
+| 325      | CsrfFormMiddleware        | Synchronizer-token check                                                              |
+| 350      | AuthorizationMiddleware   | Check permissions                                                                     |
+| 400      | ValidationMiddleware      | Validate request                                                                      |
 
 These priorities are conventional bands. Metrics (20), telemetry (30), tenant resolution (40),
 locale resolution (45), HTTP security (10, 35, 38, 180 and 270), session (260), authentication
 (300), and form CSRF (325) are self-registered by their own plugins, as is the audit plugin's
-`audit-attribution` middleware (15, only when `record.dataChanges.attribute` is configured). The
-application (or a starter) adds the error handler and any application middleware.
+`audit-request` middleware (15, unless `requestId: false` and no `record.dataChanges.attribute`).
+The application (or a starter) adds the error handler and any application middleware.
 `AuthPluginOptions.middleware` can move authentication, exclude selected paths, or disable its
 global registration when the application attaches `authMiddleware()` per route.
 

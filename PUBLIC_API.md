@@ -1506,7 +1506,8 @@ The middleware resolves `CAPABILITIES.LOGGER` on each request, creates a child l
   without it), so a custom `respond` hook that chooses another status is not reflected. Since 0.14.0
   an accepted upgrade is logged `101`, and a request whose client left before the response (its
   signal aborted when the line is written) `499` with `aborted: true`, whatever the handler
-  produced; a stream cut off after the line keeps its status. On Deno the read prints Deno's
+  produced. Since 0.15.0 a streamed answer is logged when its body ends, with `aborted: true` when
+  the client left part-way and `failed: true` when the body broke. On Deno the read prints Deno's
   legacy-abort notice once per process (`--unstable-no-legacy-abort` removes it)
 - Slow request warning when duration exceeds `slowRequestThreshold`
 
@@ -8525,7 +8526,7 @@ decides every attributed field, so whether personal data enters the trail is the
 choice. The hook (`AuditAttribution`) may return a promise, and runs once per recorded row inside
 the write's own transaction, which awaits the result, with the request context object while the
 write happens inside a request (a principal authentication middleware at priority 300 attaches after
-the `audit-attribution` middleware at priority 15 installed the async context: the context OBJECT is
+the `audit-request` middleware at priority 15 installed the async context: the context OBJECT is
 carried, not a snapshot). The request context travels on the runtime's async context, so work a
 request schedules — a timer, a `scheduler.delay()` job, an un-awaited promise — still sees that
 request (and keeps it in memory until it runs) and is attributed to its actor; `undefined` arrives
@@ -8543,10 +8544,10 @@ or returns a non-object, a non-string `userId`, or a `metadata` that is not a pl
 the write exactly like a storage failure: the rejection propagates and the data change rolls back
 with its audit row; a bad return is a `TypeError` naming the hook and the bad field, never the
 value. A non-function `attribute` throws `TypeError` when `AuditPlugin(...)` is called. Without
-`attribute` nothing changes: no middleware, no async context, and recorded entries carry no `userId`
-or `metadata` of their own. With it, registration refuses with `AuditAttributionUnavailableError`
-when the runtime exposes no `createAsyncContext` (Node, Deno, Bun, and Workers with `nodejs_compat`,
-provide one).
+`attribute`, recorded entries carry no `userId`, and no `metadata` except the request's id; with
+`requestId: false` as well there is no middleware and no async context. With it, registration
+refuses with `AuditAttributionUnavailableError` when the runtime exposes no `createAsyncContext`
+(Node, Deno, Bun, and Workers with `nodejs_compat`, provide one).
 
 `before`, `after` and `metadata` are normalized before they are frozen and signed, for both `log()`
 and automatic recording: a `bigint` becomes its decimal string and an `ArrayBuffer` or any view over
@@ -11812,13 +11813,13 @@ number of milliseconds at or below the cap. `retryOn(error)` selects failures el
 attempt; `retryOn` may be asynchronous: `(error: unknown) => boolean | Promise<boolean>`. The
 default predicate reads, in order: a **retry hint** (`retryHintOf` in `@setu-ts/common`) — when the
 error carries one its `retryable` is the answer and no status field is read
-(`@setu-ts/grpc-plugin`'s clients brand a server's gRPC answer and their own final faults this way,
-so a gRPC caller fault is not repeated while a reset connection still is); then the error's numeric
-status (a numeric `statusCode`, then `status`) — a 4xx is retried only for 408, 425 and 429, a 5xx
-always; then the `common` status hint, the same 4xx rule. Anything else (transport rejections,
-unhinted errors) is retried. A caller abort stops the sequence before the predicate can schedule
-another attempt. Set `retryOn: () => true` and `jitter: 'none'` for the previous failure eligibility
-and deterministic waits.
+(`@setu-ts/grpc-plugin`'s clients mark every `ConnectError`, and only `Unavailable` may be repeated;
+a call its caller cancelled is not marked); then the error's numeric status (a numeric `statusCode`,
+then `status`) — a 4xx is retried only for 408, 425 and 429, a 5xx always; then the `common` status
+hint, the same 4xx rule. Anything else (transport rejections, unhinted errors) is retried. A caller
+abort stops the sequence before the predicate can schedule another attempt. Set
+`retryOn: () => true` and `jitter: 'none'` for the previous failure eligibility and deterministic
+waits.
 
 `WrapOptions.retry` is `boolean | Partial<RetryPolicy>`. An object merges over `defaultRetry`.
 Without a default it must supply `limit` and `delay`, and omitted `backoff` is fixed. A custom
@@ -13410,16 +13411,17 @@ are refused for every exposition format. OTLP omits non-finite points.
 
 `MetricsService.renderOpenMetrics()` renders OpenMetrics text with the closing EOF marker.
 
-| `MetricsPluginOptions` field | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `export.otlp`                | Exports the same registry as OTLP/HTTP. Supply `endpoint` and optional `headers`, `intervalMs` (default 60,000) and `serviceName` (default: the telemetry plugin's name, else `OTEL_SERVICE_NAME`, else `unknown_service`). A supplied `intervalMs` outside the integer range 1–2147483647 ms raises `RangeError` at construction. These fields have the internal `MetricsExportOptions` and `OtlpEndpointOptions` shapes. The reader attempts a final export at shutdown. |
-| `exemplars`                  | Defaults to false. When enabled with telemetry, records sampled trace and span ids on counters and per histogram bucket.                                                                                                                                                                                                                                                                                                                                                   |
+| `MetricsPluginOptions` field | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `export.otlp`                | Exports the same registry as OTLP/HTTP. Supply `endpoint` and optional `headers`, `intervalMs` (default 60,000) and `serviceName` (default: the telemetry plugin's name, else `OTEL_SERVICE_NAME`, else `service.name` in `OTEL_RESOURCE_ATTRIBUTES`, else `unknown_service`). A supplied `intervalMs` outside the integer range 1–2147483647 ms raises `RangeError` at construction. These fields have the internal `MetricsExportOptions` and `OtlpEndpointOptions` shapes. The reader attempts a final export at shutdown. |
+| `exemplars`                  | Defaults to false. When enabled with telemetry, records sampled trace and span ids on counters and per histogram bucket.                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 The scrape route serves OpenMetrics 1.0.0 when it outranks Prometheus text in `Accept`, with
 Prometheus text on ties. OpenMetrics emits recorded exemplars on counter and histogram samples. An
 OTLP configuration requires the optional metrics SDK, OTLP/HTTP metrics exporter and resource peers.
 
-Built-in HTTP series carry `method` and `status` labels. The method label preserves `GET`, `HEAD`,
+Built-in HTTP series carry `method`, `route` and `status` labels; `routeLabel: false` leaves `route`
+out, and a request that no route matched has `unmatched`. The method label preserves `GET`, `HEAD`,
 `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE`, and `PATCH`, compared case-sensitively; all
 other methods use `_OTHER` on both success and error paths.
 
@@ -13607,7 +13609,7 @@ bypass the lazy import entirely.
 
 | Option                  | Type                                                       | Required   | Description                                                                                                                                                                                                                                                             |
 | ----------------------- | ---------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serviceName`           | `string`                                                   | No         | The `service.name` of the spans; defaults to `OTEL_SERVICE_NAME`, else `unknown_service`; `''` means no name                                                                                                                                                            |
+| `serviceName`           | `string`                                                   | No         | The `service.name` of the spans; defaults to `OTEL_SERVICE_NAME`, else `service.name` in `OTEL_RESOURCE_ATTRIBUTES`, else `unknown_service`; `''` means no name                                                                                                         |
 | `serviceVersion`        | `string`                                                   | No         | The `service.version` of the spans; sent only when set here or in `OTEL_RESOURCE_ATTRIBUTES`                                                                                                                                                                            |
 | `exporter`              | `'otlp' \| 'console'`                                      | No         | Exporter kind; absent = noop mode                                                                                                                                                                                                                                       |
 | `endpoint`              | `string`                                                   | Yes (otlp) | OTLP HTTP endpoint URL                                                                                                                                                                                                                                                  |
@@ -13696,8 +13698,8 @@ The `spanProcessor` option selects between `'batch'` (default) and `'simple'` sp
 optional positive integer: `maxQueueSize` (default 2048), `maxExportBatchSize` (default the smaller
 of 512 and the queue), `scheduledDelayMillis` (5000) and `exportTimeoutMillis` (30000), the two
 times at most 2147483647. `TelemetryPlugin` throws a `RangeError` for a value out of range, a batch
-larger than the queue, or a queue of more than 29 batches, and an `Error` when `batch` is given
-without `spanProcessor: 'batch'` or with `tracerProviderFactory`.
+larger than the queue, or a queue of more than 29 batches, and an `Error` when `batch` is given with
+`spanProcessor: 'simple'`, the `console` exporter or `tracerProviderFactory`.
 
 With the built-in exporter, an OTLP export that fails is logged as one `warn`, and its recovery as
 one `info` once an export succeeds and none has failed for 60 seconds. Where the runtime has
@@ -21135,9 +21137,11 @@ metadata values are ASCII by spec.
   `Response`.
 - **Errors of a handler (`0.15.0`).** An error with a status, such as `HttpError`, or a status hint
   reaches the caller with the matching code: 400 `InvalidArgument`, 401 `Unauthenticated`, 403
-  `PermissionDenied`, 404 `NotFound`, 409 `Aborted`, 413 and 429 `ResourceExhausted`, 503
-  `Unavailable`, 504 `DeadlineExceeded`; a `DuplicateKeyError` is `AlreadyExists`. Its text is sent
-  only below 500. A `ConnectError` is sent as it is. Any other error is `Internal` without its text.
+  `PermissionDenied`, 404 `NotFound`, 409 `Aborted`, 413 and 429 `ResourceExhausted`, 502 and 503
+  `Unavailable`, 504 `DeadlineExceeded`, any other status below 500 mostly `InvalidArgument` (the
+  plugin's README has the full table); a `DuplicateKeyError` is `AlreadyExists`. Its text is sent
+  below 500; from 500 up the caller reads the `detail` of the status hint, or a fixed text. A
+  `ConnectError` is sent as it is. Any other error is `Internal` without its text.
 - **The plugin calls as well as serves (`0.13.0`).**
   `grpcClient(services, definition, target, options?)` resolves `IGrpcService` and calls the
   optional `IGrpcService.client?(definition, target, options?): unknown`, returning Connect's typed
@@ -21154,8 +21158,8 @@ metadata values are ASCII by spec.
   64 MB (`maxSessionMemory`; Node's 10 MB default reset streams with several 1 MB replies in
   flight). Calls share one HTTP/2 session per instance (64 origins at most; the least recently used
   is forgotten, never closed by the client, and closed by connect-node after 60 s with no stream;
-  the application's stop closes the rest), carry the active span as `traceparent` when telemetry is
-  registered, and reject with `ConnectError(Unavailable)` when no instance is known, when the
+  the application's stop closes the rest), carry the active span as `traceparent` when telemetry has
+  an exporter, and reject with `ConnectError(Unavailable)` when no instance is known, when the
   discovery backend fails (`could not resolve "<target>"`, cause kept), or after the application
   stops. Each definition caches at most 256 clients (least recently used evicted). A stream the
   server refused (`REFUSED_STREAM`, never processed — a server shutting down) is reported as the

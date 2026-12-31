@@ -80,10 +80,11 @@ including on thrown-error paths. This bounds method-label cardinality.
 Configure `export: { otlp: { endpoint, headers, intervalMs, serviceName } }` to push the registry
 over OTLP/HTTP. Only `endpoint` is required. The default interval is 60 seconds. `serviceName`
 defaults to the name `@setu-ts/telemetry-plugin` uses, without that plugin to `OTEL_SERVICE_NAME`,
-else to `unknown_service`. A supplied `intervalMs` outside the integer range 1–2147483647 ms raises
-`RangeError` at construction. Install `@opentelemetry/sdk-metrics@^3.1.2`,
-`@opentelemetry/resources@^3.1.2` and `@opentelemetry/exporter-metrics-otlp-http@^0.302.0`. The
-plugin flushes a final export during shutdown.
+else to `service.name` in `OTEL_RESOURCE_ATTRIBUTES`, else to `unknown_service`. A supplied
+`intervalMs` outside the integer range 1–2147483647 ms raises `RangeError` at construction. Install
+`@opentelemetry/sdk-metrics@^3.1.2`, `@opentelemetry/resources@^3.1.2` and
+`@opentelemetry/exporter-metrics-otlp-http@^0.302.0`. The plugin flushes a final export during
+shutdown.
 
 A failed export is logged as one `warn`, with the collector's origin and the error's class and code,
 and one `info` once an export succeeds and none has failed for 60 seconds. The totals are
