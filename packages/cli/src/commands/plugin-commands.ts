@@ -139,7 +139,7 @@ export async function withStartedApp<T>(
   // the declared files or `.env`, not `.env.local`/`.env.<NODE_ENV>` or
   // `${VAR}` expansion. A shell value wins.
   await loadProjectDotenv(deps, dir, config);
-  const env = await readWorkersEnv(deps.fs, dir);
+  const env = await readWorkersEnv(deps.fs, dir, deps.error);
   const app = await awaitInterruptibly(
     () => loadApp(dir, config, deps.loadApp, purpose, env),
     deps.interrupt,

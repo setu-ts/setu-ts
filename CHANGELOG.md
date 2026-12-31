@@ -947,7 +947,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (PR pending) — `setu check` accepts a plugin registered in another file under `src/`, and
   warns when two workspace members share a port.
 - **cli** (PR pending) — `setu types`, `setu client` and plugin commands start a Workers project
-  with the bindings and variables `wrangler.toml` and `.dev.vars` declare.
+  with the bindings and variables `wrangler.toml` and `.dev.vars` declare, and name the line of a
+  `wrangler.toml` that is not valid.
 - **kernel** (PR pending) — The error for a route registered twice also names the plugin that
   registered it second.
 

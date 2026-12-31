@@ -1,5 +1,6 @@
 /** What a Workers project declares for its `env`, for a boot outside `wrangler`. @module */
 import { parseEnv, type IFileSystem } from '@setu-ts/common';
+import { parse, type TomlError } from 'smol-toml';
 import { readBarrel } from '../diagnostics/barrel-drift.ts';
 import { joinPath } from './file-writer.ts';
 
@@ -11,81 +12,56 @@ export interface WorkersEnv {
   readonly variables: Readonly<Record<string, string>>;
 }
 
-/** A TOML line without its comment; a `#` inside a string stays. */
-function withoutComment(line: string): string {
-  return /^(?:"(?:\\.|[^"\\])*"|'[^']*'|[^#"'])*/.exec(line)?.[0] ?? '';
+/** The tables in a TOML value: itself, or the ones in an array. */
+function tables(value: unknown): readonly Readonly<Record<string, unknown>>[] {
+  if (Array.isArray(value)) return value.flatMap(tables);
+  return typeof value === 'object' && value !== null ? [value as Record<string, unknown>] : [];
 }
 
-/** The text of a TOML string, or `undefined` for any other value. */
-function tomlString(value: string): string | undefined {
-  const text = value.trim();
-  if (/^'[^']*'$/.test(text)) return text.slice(1, -1);
-  if (!/^"(?:\\.|[^"\\])*"$/.test(text)) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return typeof parsed === 'string' ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
+/** The texts stored under one key of each table. */
+function textsOf(value: unknown, key: string): readonly string[] {
+  return tables(value).flatMap((table) => {
+    const text = table[key];
+    return typeof text === 'string' && text !== '' ? [text] : [];
+  });
+}
+
+/** Every `binding = "NAME"` in a value, at any depth. */
+function bindingsIn(value: unknown): readonly string[] {
+  return tables(value).flatMap((table) => [
+    ...textsOf(table, 'binding'),
+    ...Object.values(table).flatMap(bindingsIn),
+  ]);
 }
 
 /**
  * Reads the names a `wrangler.toml` declares for the top-level environment.
  *
- * Only the forms `wrangler` documents are read: `binding = "NAME"` in any table
- * or inline table, `name = "NAME"` among the Durable Object and e-mail bindings,
- * and the one-line texts of `vars`. A named environment (`[env.<name>]`) is another deployment
- * and is left out.
+ * `binding` names a binding in any table, and `name` does among the Durable Object and e-mail
+ * bindings. Only the texts of `vars` are read. A named environment (`[env.<name>]`) is another
+ * deployment and is left out.
  *
  * @param source - The file's text
  * @returns The binding names and the text variables
+ * @throws {TomlError} When the text is not valid TOML
  */
 export function readWranglerEnv(source: string): WorkersEnv {
-  const bindings = new Set<string>();
-  const variables: Record<string, string> = {};
-  let table = '';
-  let durableArray = false;
-  let multiline = false;
-  for (const raw of source.split(/\r?\n/)) {
-    const line = withoutComment(raw).trim();
-    // A `"""` or `'''` text may hold lines that look like settings.
-    const marks = raw.split(/"""|'''/).length - 1;
-    const inside = multiline;
-    if (marks % 2 === 1) multiline = !multiline;
-    if (inside || marks % 2 === 1) continue;
-    const header = /^\[\[?([^[\]]+)\]\]?$/.exec(line);
-    if (header !== null) {
-      table = header[1]!
-        .split('.')
-        .map((part) => part.trim())
-        .join('.');
-      durableArray = false;
-      continue;
-    }
-    if (table === 'env' || table.startsWith('env.')) continue;
-    for (const match of line.matchAll(/(?:^|[{,\s])binding\s*=\s*("[^"]*"|'[^']*')/g))
-      bindings.add(match[1]!.slice(1, -1));
-    // `[[durable_objects.bindings]]`, or `bindings = [{ name = "…", … }]` under `[durable_objects]`.
-    if (table === 'durable_objects' && /^bindings\s*=/.test(line)) durableArray = true;
-    if (table === '' && /^durable_objects(?:\.bindings)?\s*=/.test(line)) durableArray = true;
-    if (table === 'durable_objects.bindings' || table === 'send_email' || durableArray)
-      for (const match of line.matchAll(/(?:^|[{,\s])name\s*=\s*("[^"]*"|'[^']*')/g))
-        bindings.add(match[1]!.slice(1, -1));
-    if (durableArray && line.endsWith(']')) durableArray = false;
-    const inline = table === '' ? /^vars\s*=\s*\{(.*)\}$/.exec(line)?.[1] : undefined;
-    for (const [, name, value] of (inline ?? '').matchAll(
-      /([A-Za-z0-9_-]+)\s*=\s*("(?:\\.|[^"\\])*"|'[^']*')/g,
-    ))
-      variables[name!] = tomlString(value!) ?? '';
-    const dotted = table === '' && line.startsWith('vars.');
-    if (table === 'vars' || dotted) {
-      const pair = /^([A-Za-z0-9_-]+|"[^"]+")\s*=\s*(.+)$/.exec(dotted ? line.slice(5) : line);
-      const value = pair === null ? undefined : tomlString(pair[2]!);
-      if (pair !== null && value !== undefined) variables[pair[1]!.replace(/^"|"$/g, '')] = value;
-    }
-  }
-  bindings.delete('');
-  return { bindings: [...bindings], variables };
+  const { vars, ...settings } = parse(source);
+  delete settings['env'];
+  const bindings = new Set([
+    ...bindingsIn(settings),
+    ...tables(settings['durable_objects']).flatMap(({ bindings: list }) => textsOf(list, 'name')),
+    ...textsOf(settings['send_email'], 'name'),
+  ]);
+  const variables = tables(vars)
+    .flatMap((table) => Object.entries(table))
+    .filter((entry): entry is [string, string] => typeof entry[1] === 'string');
+  return { bindings: [...bindings], variables: Object.fromEntries(variables) };
+}
+
+/** Why a `wrangler.toml` could not be parsed: where, and the first line of the message. */
+function parseFailure({ line, message }: TomlError): string {
+  return `line ${line}: ${message.split('\n')[0]}`;
 }
 
 /**
@@ -93,12 +69,24 @@ export function readWranglerEnv(source: string): WorkersEnv {
  *
  * @param fs - The CLI's filesystem
  * @param dir - The project root (absolute)
+ * @param warn - Receives the reason when `wrangler.toml` is not valid TOML
  * @returns The declared names; empty for a project without `wrangler.toml`
  */
-export async function readWorkersEnv(fs: IFileSystem, dir: string): Promise<WorkersEnv> {
+export async function readWorkersEnv(
+  fs: IFileSystem,
+  dir: string,
+  warn: (line: string) => void,
+): Promise<WorkersEnv> {
   const config = await readBarrel(fs, dir, joinPath(dir, 'wrangler.toml'));
   if (config.kind !== 'source') return { bindings: [], variables: {} };
-  const declared = readWranglerEnv(config.source);
+  let declared: WorkersEnv = { bindings: [], variables: {} };
+  try {
+    declared = readWranglerEnv(config.source);
+  } catch (error) {
+    warn(
+      `Warning: wrangler.toml could not be read (${parseFailure(error as TomlError)}). The application starts without the bindings and variables it declares.`,
+    );
+  }
   const local = await readBarrel(fs, dir, joinPath(dir, '.dev.vars'));
   if (local.kind !== 'source') return declared;
   try {
