@@ -520,13 +520,23 @@ describe('WebSocketService', () => {
     expect(errors.map((e) => e.message)).toEqual(['async failure']);
   });
 
-  it('gives onError an Error for a thrown value that cannot become text', async () => {
+  it.each([
+    ['become text', (): unknown => Object.create(null)],
+    [
+      'be inspected',
+      (): unknown => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+  ])('gives onError an Error for a thrown value that cannot %s', async (_name, thrown) => {
     const { service } = build();
     const errors: Error[] = [];
     service.route('/ws', {
       events: {
         join: () => {
-          throw Object.create(null);
+          throw thrown();
         },
       },
       onError: (_conn, error) => {

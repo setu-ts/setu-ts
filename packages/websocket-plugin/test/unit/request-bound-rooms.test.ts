@@ -261,6 +261,16 @@ describe('request-bound rooms on Workers', () => {
     expect(h.world.violations).toEqual([]);
   });
 
+  it('closes the other members with 1000 when the code is no whole number', async () => {
+    const h = await rooms();
+    await h.connect('a1');
+    const other = await h.connect('a2');
+
+    h.world.run('a1', () => h.service.room('lobby').close(1.5));
+
+    expect(other.transport.closes).toEqual([{ code: 1000, reason: undefined }]);
+  });
+
   it('closes the calling connection too when its link refuses the frame', () => {
     const world = new RequestWorld();
     const hub = new FakeHub(world);

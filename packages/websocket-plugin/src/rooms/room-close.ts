@@ -5,6 +5,17 @@ interface RoomClose {
   readonly reason?: string;
 }
 
+/**
+ * Writes the close arguments for the other servers. A code that is not a whole
+ * number becomes `1000`, as it does where a connection of this server closes.
+ */
+export function encodeRoomClose(code?: number, reason?: string): string {
+  return JSON.stringify({
+    code: code === undefined || Number.isInteger(code) ? code : 1000,
+    reason,
+  });
+}
+
 /** Reads the close arguments from a text frame. */
 export function decodeRoomClose(frame: RealtimeFrame): RoomClose | undefined {
   if (frame.binary === true) return undefined;

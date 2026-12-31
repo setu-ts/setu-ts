@@ -23,7 +23,7 @@ import type {
 import { decodeFrameData, describeError, encodeFrameData } from '@setu-ts/common';
 
 import type { Room } from './room-registry.ts';
-import { closeRoomMember, decodeRoomClose } from './room-close.ts';
+import { closeRoomMember, decodeRoomClose, encodeRoomClose } from './room-close.ts';
 import { PublishOutage } from './publish-outage.ts';
 
 /** Answers whether a connection is a member of a room, without creating it. */
@@ -236,7 +236,7 @@ export class RequestBoundRooms {
       kind: 'ws-room-close',
       origin: this.#backplane.origin,
       name: room.name,
-      data: JSON.stringify({ code, reason }),
+      data: encodeRoomClose(code, reason),
     };
     const current = this.#current;
     if (current !== undefined && this.#links.get(current)?.publish(frame) === true) {

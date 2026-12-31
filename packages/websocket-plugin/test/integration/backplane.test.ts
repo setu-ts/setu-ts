@@ -157,6 +157,23 @@ describe('WebSocket rooms across replicas', () => {
     replacement.sink.onClose({ code: 1000, reason: 'finished' });
   });
 
+  it.each([1.5, NaN, Infinity])(
+    'closes members of the other servers with 1000 for the code %s',
+    async (code) => {
+      const [aPlane, bPlane] = createBackplanePair();
+      const a = await serviceOn(aPlane);
+      const b = await serviceOn(bPlane);
+      const member = fakeConnection('member');
+      const close = vi.spyOn(member, 'close');
+      a.room('lobby').add(fakeConnection('local'));
+      b.room('lobby').add(member);
+
+      a.room('lobby').close(code, 'finished');
+
+      expect(close.mock.calls).toEqual([[1000, 'finished']]);
+    },
+  );
+
   it('ignores malformed close payloads and a close from its own origin', async () => {
     const [aPlane] = createBackplanePair();
     const service = await serviceOn(aPlane);

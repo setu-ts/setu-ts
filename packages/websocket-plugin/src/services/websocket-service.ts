@@ -59,7 +59,7 @@ import { MASKED_ACK_ERROR, sendAck, sendAckError } from '../events/reply-frames.
 import { requireRoomName, RoomRegistry } from '../rooms/room-registry.ts';
 import { RequestBoundRooms } from '../rooms/request-bound-rooms.ts';
 import { PublishOutage } from '../rooms/publish-outage.ts';
-import { decodeRoomClose } from '../rooms/room-close.ts';
+import { decodeRoomClose, encodeRoomClose } from '../rooms/room-close.ts';
 import type { WsRoute } from '../routing/ws-route-table.ts';
 import { resolveRoute, WsRouteTable } from '../routing/ws-route-table.ts';
 import {
@@ -467,7 +467,7 @@ export class WebSocketService implements IWebSocketService {
                   kind: 'ws-room-close',
                   origin: backplane.origin,
                   name: room.name,
-                  data: JSON.stringify({ code, reason }),
+                  data: encodeRoomClose(code, reason),
                 };
                 void outage.publish(room.name, () => backplane.publish(frame));
               },
@@ -1468,9 +1468,8 @@ export function buildContext(
 
 /** The thrown value as an `Error`. A value that cannot become text is described. */
 function toError(thrown: unknown): Error {
-  if (thrown instanceof Error) return thrown;
   try {
-    return new Error(String(thrown));
+    return thrown instanceof Error ? thrown : new Error(String(thrown));
   } catch {
     return new Error(describeError(thrown));
   }
