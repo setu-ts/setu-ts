@@ -29,6 +29,8 @@ describe('createCookieJar', () => {
     ['sid=x; Max-Age=', 'sid=x'],
     ['sid=x; Max-Age', 'sid=x'],
     ['sid=x; Max-Age=0.5', 'sid=x'],
+    ['sid=x; Max-Age=0=1', 'sid=x'],
+    ['sid=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Expires=soon', ''],
     ['sid=x; Max-Age=soon; Expires=Thu, 01 Jan 1970 00:00:00 GMT', ''],
     ['sid=; Expires=soon', 'sid='],
     ['sid=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=60', 'sid=x'],

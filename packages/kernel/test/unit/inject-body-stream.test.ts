@@ -4,6 +4,7 @@
  *
  * @module
  */
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { RequestBodyTooLargeError } from '@setu-ts/common';
 import type { IRequest } from '@setu-ts/common';
@@ -109,6 +110,17 @@ describe('bodyStream() after a buffered read', () => {
       const error = await failureOf(request.bodyStream(options));
       expect(error).toBeInstanceOf(RequestBodyTooLargeError);
       expect((error as RequestBodyTooLargeError).message).toContain('4');
+    }
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => void unhandled.push(reason);
+    process.on('unhandledRejection', note);
+    try {
+      const unread = request.bodyStream();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).toEqual([]);
+      expect(await failureOf(unread)).toBeInstanceOf(RequestBodyTooLargeError);
+    } finally {
+      process.off('unhandledRejection', note);
     }
   });
 });

@@ -176,6 +176,7 @@ export class InjectedRequest implements IRequest {
   // A stream takes the body, as it does on a served request.
   #read = false;
   #streamed = false;
+  #refused: Promise<never> | undefined;
 
   /**
    * @param method - The request method
@@ -247,9 +248,7 @@ export class InjectedRequest implements IRequest {
           ? {}
           : { maxBytes: this.#maxBodyBytes };
     // After a buffered read the stream has that read's outcome, a refusal included.
-    const source = this.#read
-      ? this.bytes()
-      : Promise.resolve(this.#bodyBytes ?? new Uint8Array(0));
+    const source = this.#refused ?? Promise.resolve(this.#bodyBytes ?? new Uint8Array(0));
     const stream = boundedBodyStream(source, bound);
     this.#streamed = !this.#read;
     return stream;
@@ -261,7 +260,8 @@ export class InjectedRequest implements IRequest {
     this.#read = true;
     const limit = this.#maxBodyBytes;
     if (limit !== undefined && (this.#bodyBytes?.byteLength ?? 0) > limit) {
-      return Promise.reject(new RequestBodyTooLargeError(limit));
+      // One promise: a new one, on a stream nobody reads, would be an unhandled rejection.
+      return (this.#refused ??= Promise.reject(new RequestBodyTooLargeError(limit)));
     }
     return Promise.resolve(this.#bodyBytes);
   }

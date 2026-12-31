@@ -74,7 +74,6 @@ describe('createNodeWorkerHost', () => {
 
   it('gives a memory limit to the worker, and no options without one', () => {
     const host = makeHost();
-    expect(host.limitsMemory?.()).toBe(!hasHeapSizeFlag());
     host.spawn('./a.js');
     host.spawn('./b.js', {});
     host.spawn('./c.js', { maxMemoryMb: 64 });
@@ -92,15 +91,21 @@ describe('createNodeWorkerHost', () => {
     [['--max_old_space_size', '2048'], '', true],
     [['--max-old-space-size-percentage=50'], '', true],
     [['--max-heap-size=2048'], '', true],
+    [['-max-old-space-size=2048'], '', true],
+    [['--title=--max-old-space-size'], '', false],
+    [[], '"--max-old-space-size=2048"', true],
     [[], '--enable-source-maps --max-old-space-size=2048', true],
   ])('with the flags %j and NODE_OPTIONS "%s", a heap size is set: %s', (args, options, set) => {
     expect(hasHeapSizeFlag(args, options)).toBe(set);
   });
 
-  it('reports no memory limit when NODE_OPTIONS sets the heap size', () => {
-    vi.stubEnv('NODE_OPTIONS', '--max-old-space-size=2048');
+  it.each([
+    ['', true],
+    ['--max-old-space-size=2048', false],
+  ])('with NODE_OPTIONS "%s", limitsMemory() is %s', (options, limited) => {
+    vi.stubEnv('NODE_OPTIONS', options);
     try {
-      expect(makeHost().limitsMemory?.()).toBe(false);
+      expect(makeHost().limitsMemory?.()).toBe(limited);
     } finally {
       vi.unstubAllEnvs();
     }

@@ -29,15 +29,18 @@ export interface CookieJar {
 
 /** Whether a `Set-Cookie` value deletes its cookie. */
 function deletes(value: string, attributes: readonly string[]): boolean {
-  const read = (name: string, valid: RegExp): string | undefined =>
+  // An attribute whose value cannot be read is ignored (RFC 6265 §5.2.1, §5.2.2).
+  const read = (name: string, valid: (text: string) => boolean): string | undefined =>
     attributes
-      .map((attribute) => attribute.split('=').map((part) => part.trim()))
-      .findLast(([key, text = '']) => key.toLowerCase() === name && valid.test(text))?.[1];
-  // A `Max-Age` that is not a whole number is ignored (RFC 6265 §5.2.2).
-  const maxAge = read('max-age', /^-?\d+$/);
+      .map((attribute) => {
+        const [key] = attribute.split('=', 1);
+        return { key: key.trim().toLowerCase(), text: attribute.slice(key.length + 1).trim() };
+      })
+      .findLast(({ key, text }) => key === name && valid(text))?.text;
+  const maxAge = read('max-age', (text) => /^-?\d+$/.test(text));
   // `Max-Age` wins over `Expires` (RFC 6265 §5.3).
   if (maxAge !== undefined) return Number(maxAge) <= 0;
-  const expires = read('expires', /./) ?? '';
+  const expires = read('expires', (text) => !Number.isNaN(Date.parse(text))) ?? '';
   // Under a test clock a past date may be a live cookie, so its empty value decides.
   return /\b1970\b/.test(expires) || (value === '' && Date.parse(expires) <= Date.now());
 }

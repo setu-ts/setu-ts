@@ -65,7 +65,10 @@ export function hasHeapSizeFlag(
   args: readonly string[] = process.execArgv,
   nodeOptions: string = process.env.NODE_OPTIONS ?? '',
 ): boolean {
-  return /--max[-_](?:old[-_]space|heap)[-_]size/.test([...args, nodeOptions].join(' '));
+  // V8 also takes one dash.
+  return /(?:^|[\s"])--?max[-_](?:old[-_]space|heap)[-_]size/.test(
+    [...args, nodeOptions].join(' '),
+  );
 }
 
 /**
