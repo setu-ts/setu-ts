@@ -314,9 +314,10 @@ ends.
 
 The `secrets` health indicator reports lifecycle and reachability in `/health` and no longer takes
 the application out of `/ready`: the last values keep traffic flowing during an outage, so a replica
-is not withdrawn for it. With `staleOnOutage: false` or `cacheTtlSeconds: 0` nothing is kept, so
-reads can fail while `/ready` stays up. To fail readiness on a secrets outage, name the indicator in
-the health plugin's readiness include list: `HealthPlugin({ readiness: { include: ['secrets'] } })`.
+is not withdrawn for it. With `staleOnOutage: false` a value is not used past `cacheTtlSeconds`, and
+with `cacheTtlSeconds: 0` nothing is kept, so reads can fail while `/ready` stays up. To fail
+readiness on a secrets outage, name the indicator in the health plugin's readiness include list:
+`HealthPlugin({ readiness: { include: ['secrets'] } })`.
 
 The plugin passes a name to the store as you wrote it; only `env` rewrites it. `database/password`
 works with AWS and Vault. Azure Key Vault accepts only letters, digits and `-`, and Google Secret

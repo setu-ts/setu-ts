@@ -776,14 +776,10 @@ export class HashiCorpVaultProvider implements SecretProvider {
     const used = this.#currentToken;
     const generation = this.#generation;
     const res = await this.#request(url, buildInit(used), readBody, false, used);
-    if (
-      res.status !== HTTP_FORBIDDEN ||
-      typeof this.#tokenSource !== 'function' ||
-      generation !== this.#generation // disconnected meanwhile: ask for no new token
-    ) {
+    if (res.status !== HTTP_FORBIDDEN || typeof this.#tokenSource !== 'function') {
       return res;
     }
-    const token = await this.#refreshToken(used);
+    const token = await this.#refreshToken(used, generation);
     if (token === null) return res;
     const retry = await this.#request(url, buildInit(token), readBody, false, token);
     if (retry.status === HTTP_FORBIDDEN && generation === this.#generation) {
@@ -797,14 +793,14 @@ export class HashiCorpVaultProvider implements SecretProvider {
    * The token to retry with after a `403` for `used`: the current one when
    * another call replaced `used` meanwhile, otherwise a new one from the token
    * function. `null` when the wait after a refused token is running, or when
-   * a `disconnect()` intervened.
+   * a `disconnect()` came after the request of `generation` started.
    */
-  async #refreshToken(used: string): Promise<string | null> {
+  async #refreshToken(used: string, generation: number): Promise<string | null> {
     if (this.#currentToken !== used) return this.#currentToken;
+    if (generation !== this.#generation) return null;
     if (this.#refusedAt !== undefined && this.#clock() - this.#refusedAt < TOKEN_RETRY_WAIT_MS) {
       return null;
     }
-    const generation = this.#generation;
     const shared = this.#requestBound ? null : this.#tokenFetch;
     const token = await (shared ?? this.#startTokenFetch());
     return generation === this.#generation ? token : null;

@@ -643,6 +643,58 @@ describe('Vault token as a function: disconnect', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('retries with the token of a reconnect when an earlier refusal arrives after it', async () => {
+    const { calls, pending, http } = deferredHttp();
+    let tokenCalls = 0;
+    const provider = new HashiCorpVaultProvider({
+      address: 'https://vault.example.com',
+      token: () => Promise.resolve(`test-token-${++tokenCalls}`),
+      http,
+    });
+    await provider.connect();
+    const read = provider.get('a');
+    await flush();
+    await provider.disconnect();
+    await provider.connect();
+    pending[0]?.resolve(new Response(null, { status: 403 }));
+    await flush();
+    pending[1]?.resolve(valueResponse('value'));
+    await expect(read).resolves.toBe('value');
+    expect(headersOf(calls[1] ?? { url: '' })['X-Vault-Token']).toBe('test-token-2');
+    expect(tokenCalls).toBe(2);
+  });
+
+  it('starts no wait after a reconnect when an earlier retry is refused', async () => {
+    const { pending, http } = deferredHttp();
+    let tokenCalls = 0;
+    const provider = new HashiCorpVaultProvider({
+      address: 'https://vault.example.com',
+      token: () => Promise.resolve(`test-token-${++tokenCalls}`),
+      http,
+      clock: () => 0,
+    });
+    const refuse = async (index: number): Promise<void> => {
+      pending[index]?.resolve(new Response(null, { status: 403 }));
+      await flush();
+    };
+    await provider.connect();
+    const earlier = captureRejection(provider.get('a'));
+    await flush();
+    await refuse(0);
+    await provider.disconnect();
+    await provider.connect();
+    await refuse(1);
+    await earlier;
+    expect(tokenCalls).toBe(3);
+
+    const read = provider.get('a');
+    await flush();
+    await refuse(2);
+    expect(tokenCalls).toBe(4);
+    pending[3]?.resolve(valueResponse('value'));
+    await expect(read).resolves.toBe('value');
+  });
+
   it('does not become ready when disconnect happens while connect runs', async () => {
     const token = new Deferred<string>();
     const provider = new HashiCorpVaultProvider({
