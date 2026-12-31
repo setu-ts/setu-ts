@@ -356,7 +356,7 @@ describe('bun-http-adapter | WebSocket limits', () => {
       return undefined;
     };
     const message = 'runtime: maxBufferedBytes must be a whole number from 0 to 2147483647.';
-    for (const value of [-1, 2 ** 31]) {
+    for (const value of [-1, 1.5, 2 ** 31]) {
       expect(refusal(value)).toBeInstanceOf(RangeError);
       expect(refusal(value)).toMatchObject({ message });
     }
@@ -427,7 +427,24 @@ describe('bun-http-adapter | serve callback', () => {
     expect(await drainsAtOnce(handle, server)).toBe(false);
   });
 
-  it('does not count the stream of a HEAD answer, whose end is never seen', async () => {
+  it('counts the end of a stream once when a read is pending', async () => {
+    const handle = streaming();
+    const response = await handle.createServeCallback()(
+      new Request('http://localhost/'),
+      busyServer(),
+    );
+    const reader = response!.body!.getReader();
+    const read = reader.read();
+    await reader.cancel();
+    await read;
+    const idle: BunServer & { readonly pendingRequests: number } = {
+      stop() {},
+      pendingRequests: 0,
+    };
+    expect(await drainsAtOnce(handle, idle)).toBe(true);
+  });
+
+  it('does not count the stream of a HEAD answer, which has no body to send', async () => {
     const handle = streaming();
     const server = busyServer();
     await handle.createServeCallback()(
