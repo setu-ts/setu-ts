@@ -538,13 +538,9 @@ kbd {
   min-width: max-content;
   background: transparent;
   color: inherit;
-  padding: 0;
+  /* The lines stay inline: the text already has a line break after each one. */
+  padding: 0 1.25rem 0 0;
   font-size: inherit;
-}
-
-.code-editor-code .line {
-  display: block;
-  padding-right: 1.25rem;
 }
 
 .line-number {
