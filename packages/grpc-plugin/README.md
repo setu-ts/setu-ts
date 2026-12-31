@@ -135,7 +135,10 @@ const app = createApplication({
   plugins: [
     RuntimePlugin(),
     // The service name is looked up with ServiceDiscoveryPlugin; a URL needs no plugin.
-    ServiceDiscoveryPlugin({ services: { billing: [{ host: 'localhost', port: 3000 }] } }),
+    ServiceDiscoveryPlugin({
+      provider: 'static',
+      services: { billing: [{ host: 'localhost', port: 3000 }] },
+    }),
     GrpcPlugin({ serve: false }),
   ],
 });

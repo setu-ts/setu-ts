@@ -48,7 +48,7 @@ export function registerRpcService(
 - Duplicate service names throw.
 - `grpcClient(services, Definition, target, options)` resolves a typed client by discovery name or
   URL; `grpcClientProvider` does so for DI.
-- Only `Unavailable` is repeated by default. Uncaught in a route: 503, `DeadlineExceeded` 504.
+- Only Unavailable is repeated by default. Uncaught in a route: 503; DeadlineExceeded: 504.
 - One-answer calls end after 5 s; streams have no limit unless `timeoutMs` is set.
 - Cancelling aborts `call.signal`. Pass it on, with `timeoutMs: call.timeoutMs()`, to calls you
   make.

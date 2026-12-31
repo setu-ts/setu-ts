@@ -128,6 +128,8 @@ means refusing healthy instances because unhealthy ones failed. Ejection removes
 while the call site stays open. They compose by re-picking inside the wrapped call:
 
 ```typescript
+import { discoveryFetch } from '@setu-ts/service-discovery-plugin';
+
 const call = resilience.wrap(
   async (signal) => {
     const response = await discoveryFetch(discovery, 'billing', '/invoices/42', { signal });

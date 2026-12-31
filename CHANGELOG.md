@@ -573,8 +573,8 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — common, resilience-plugin, sdk** (PR pending) — A 4xx answer, a matching gRPC code
   and a cancelled call no longer open a circuit breaker; `isFailure` in the policy decides otherwise
   ([upgrade step](docs/upgrading.md#count-4xx-answers-as-failures-with-isfailure)).
-- **BREAKING — grpc-plugin** (PR pending) — A framework error thrown in a gRPC handler reaches the
-  caller with the code of its status and no longer as `Internal`
+- **BREAKING — grpc-plugin** (PR pending) — A framework error thrown in a handler of `GrpcPlugin`
+  reaches the caller with the code of its status and no longer as `Internal`
   ([upgrade step](docs/upgrading.md#read-errors-of-a-grpcplugin-service-by-their-new-code)).
 - **BREAKING — grpc-plugin** (PR pending) — A streaming call has no time limit unless `timeoutMs`
   sets one, and an unknown name in the options of `grpcClient()` or `clients` throws
@@ -585,11 +585,11 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — grpc-plugin** (PR pending) — A route that lets an error of `grpcClient()` pass
   answers 503 for `Unavailable` and 504 for `DeadlineExceeded` instead of 500
   ([upgrade step](docs/upgrading.md#expect-503-and-504-from-routes-that-call-with-grpcclient)).
-- **BREAKING — grpc-plugin** (PR pending) — `reflection` is off by default
+- **BREAKING — grpc-plugin** (PR pending) — `reflection` of `GrpcPlugin` is off by default
   ([upgrade step](docs/upgrading.md#switch-on-reflection-in-grpcplugin-where-you-need-it)).
-- **BREAKING — common, logger-plugin, audit-plugin** (PR pending) — Passwords, tokens, keys and
-  cookies are masked in logs and in audit entries under about 60 names, each in three spellings; a
-  list of your own replaces them
+- **BREAKING — common, logger-plugin, audit-plugin** (PR pending) — `LoggerPlugin` and `AuditPlugin`
+  mask passwords, tokens, keys and cookies under about 60 names, however they are spelled; a list of
+  your own replaces them
   ([upgrade step](docs/upgrading.md#check-which-fields-loggerplugin-and-auditplugin-mask)).
 - **BREAKING — audit-plugin** (PR pending) — A name in `record.dataChanges.entities` that a Prisma
   or Drizzle database does not have refuses the start
@@ -600,13 +600,13 @@ All notable changes to this project are documented here. The format follows
   `spanProcessor: 'simple'` sends each at once
   ([upgrade step](docs/upgrading.md#set-spanprocessor-simple-in-tests-that-read-spans-at-once)).
 - **BREAKING — telemetry-plugin** (PR pending) — Request spans use the current OpenTelemetry names,
-  such as `http.request.method`, and `service.version` is sent only when it is set
+  such as `http.request.method` for `http.method`, and `service.version` is sent only when it is set
   ([upgrade step](docs/upgrading.md#rename-the-request-span-attributes-such-as-httpmethod)).
 - **BREAKING — metrics-plugin** (PR pending) — The HTTP metrics have a `route` label with the
   route's pattern; `routeLabel: false` leaves it out
   ([upgrade step](docs/upgrading.md#sum-the-new-route-label-of-the-http-metrics)).
 - **BREAKING — metrics-plugin** (PR pending) — A metric name or label that Prometheus cannot read,
-  an undeclared label, and two metrics that would write the same line are refused
+  an undeclared label, and two metrics that would write the same line are refused by `MetricsPlugin`
   ([upgrade step](docs/upgrading.md#correct-metric-names-and-labels-that-metricsplugin-refuses)).
 - **BREAKING — metrics-plugin** (PR pending) — `defaultMetrics` is gone; `httpMetrics` does the same
   ([upgrade step](docs/upgrading.md#replace-defaultmetrics-with-httpmetrics)).

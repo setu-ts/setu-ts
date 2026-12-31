@@ -86,7 +86,7 @@ const READMES: Readonly<Record<string, number>> = {
   // really compile — it is the answer to "how do I keep this out of
   // production" and a broken one would be worse than none.
   'packages/diagnostics-plugin/README.md': 3,
-  'packages/grpc-plugin/README.md': 4,
+  'packages/grpc-plugin/README.md': 5,
   'packages/graphql-plugin/README.md': 6,
   // M70n: every README the documentation workstream touched, folded into this
   // gate rather than a second one (plan §3.16). Counts are pinned so a fence
@@ -118,7 +118,7 @@ const READMES: Readonly<Record<string, number>> = {
   // Recording authentication events: +1 for the AuditPlugin registration example.
   // Attribution: +1 for the record.dataChanges.attribute example.
   // Integrity secret names: +1 for the SecretsPlugin credentials-file registration example.
-  'packages/audit-plugin/README.md': 9,
+  'packages/audit-plugin/README.md': 10,
   // M101h: +1 for the Redaction policy-shape example.
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
   // devDependency `common` already carries, so the fence checks against node-redis's own types.
