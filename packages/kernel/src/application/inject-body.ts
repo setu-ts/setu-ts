@@ -85,9 +85,9 @@ export async function coerceInjectBody(body: InjectBody | undefined): Promise<Co
     // handler, so aliasing would let a handler that mutates the body it read
     // corrupt the fixture the test passed in — and a fixture reused across two
     // injected requests would carry the first request's mutation into the
-    // second. `slice()` also guarantees a plain ArrayBuffer-backed view, which
-    // `BodyInit` requires and a SharedArrayBuffer-backed argument would not be.
-    return { bytes: body.slice(), defaultContentType: undefined };
+    // second. `new Uint8Array(body)` always copies into a plain ArrayBuffer,
+    // which `BodyInit` requires; `slice()` on a Node `Buffer` shares its memory.
+    return { bytes: new Uint8Array(body), defaultContentType: undefined };
   }
   if (body instanceof ArrayBuffer) {
     // `new Uint8Array(buffer)` is a VIEW over the caller's buffer, not a copy —
@@ -168,8 +168,9 @@ export class InjectedRequest implements IRequest {
   // injected body trigger one parse, and a body that is not a form keeps
   // rejecting identically on a retry.
   #form: Promise<FormBody> | undefined;
+  // The first buffered read, kept as a served request keeps the body it read.
+  #taken: Promise<Uint8Array | undefined> | undefined;
   // A stream takes the body, as it does on a served request.
-  #read = false;
   #streamed = false;
   // The route's body limit, as the kernel assigned it. An injected request has
   // no server bound, so the effective bound is the route's alone; a later
@@ -262,14 +263,19 @@ export class InjectedRequest implements IRequest {
           ? {}
           : { maxBytes: this.#effective, limitName: ROUTE_LIMIT_NAME };
     const stream = boundedBodyStream(Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)), bound);
-    this.#streamed = !this.#read;
+    this.#streamed = this.#taken === undefined;
     return stream;
   }
 
   /** The body for a buffered read, refused once a stream has taken it. */
   #take(): Promise<Uint8Array | undefined> {
     if (this.#streamed) return Promise.reject(bodyTakenError());
-    this.#read = true;
+    this.#taken ??= this.#checked();
+    return this.#taken;
+  }
+
+  /** The body under the bound in force at the first read, as when a socket is read. */
+  #checked(): Promise<Uint8Array | undefined> {
     const bound = this.#effective;
     if (
       bound !== undefined &&

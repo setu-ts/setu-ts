@@ -896,7 +896,8 @@ app.router.post('/videos', {
 - Middleware reads the limit as `ctx.request.routeMaxBodyBytes`, `undefined` for a route without one
   and for a gRPC call. A custom `IRequest` that bounds its reads should honour it.
 - The limit applies when the body is read. If middleware reads the body and then changes the version
-  the request asks for, a buffered read gives the bytes already read, without a second check.
+  the request asks for, `bytes()`, `text()`, `json()` and `formData()` use the bytes already read,
+  without a second check; `bodyStream()` without `maxBytes` applies the lower limit to them.
 
 A component that wraps its own body read in a `try` must honour that hint rather than reporting its
 own status: the read can now REJECT, and a `catch` that assumes a parse failure reports the wrong

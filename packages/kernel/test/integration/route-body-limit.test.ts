@@ -319,6 +319,64 @@ describe('a middleware changes the version between the two matches', () => {
   );
 });
 
+describe('a middleware reads the body, then changes the version', () => {
+  it.each(['bytes', 'text', 'json', 'formData', 'bodyStream'] as const)(
+    '%s in the handler answers alike for an injected and a dispatched request',
+    async (reader) => {
+      const handler = async (c: IRequestContext): Promise<HandlerResult> => {
+        if (reader === 'bodyStream') await new Response(c.request.bodyStream!()).arrayBuffer();
+        else await c.request[reader]!();
+        return c.response.status(200).send();
+      };
+      const app = await boot(
+        (ctx) => {
+          ctx.router.post('/items', { version: '1', maxBodyBytes: 100, handler });
+          ctx.router.post('/items', { version: '2', maxBodyBytes: 10, handler });
+          ctx.middleware.add(async (c, next) => {
+            await c.request.bytes();
+            c.request.headers.set('x-api-version', '2');
+            await next();
+          });
+        },
+        { strategy: 'header', header: 'X-API-Version', defaultVersion: '1' },
+      );
+      const body = reader === 'json' ? `"${'x'.repeat(48)}"` : `a=${'x'.repeat(48)}`;
+      const headers = {
+        'content-type':
+          reader === 'json' ? 'application/json' : 'application/x-www-form-urlencoded',
+      };
+      try {
+        const injected = await app.inject({ method: 'POST', url: '/items', headers, body });
+        const dispatched = await app.dispatch!(
+          new Request('http://localhost/items', { method: 'POST', headers, body }),
+        );
+        const expected = reader === 'bodyStream' ? 413 : 200;
+        expect([injected.statusCode, dispatched.status]).toEqual([expected, expected]);
+      } finally {
+        await app.stop();
+      }
+    },
+  );
+});
+
+describe('a Node Buffer passed to inject', () => {
+  it('is copied, so a handler that changes the body leaves it alone', async () => {
+    const app = await boot((ctx) => {
+      ctx.router.post('/items', async (c) => {
+        (await c.request.bytes()).fill(9);
+        return c.response.status(200).send();
+      });
+    });
+    const body = Buffer.from([1, 2, 3]);
+    try {
+      await app.inject({ method: 'POST', url: '/items', body });
+      expect([...body]).toEqual([1, 2, 3]);
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
 describe('hooks and global middleware see the route limit', () => {
   it('a global middleware that reads the body is bounded by the route', async () => {
     let handlerRan = false;
