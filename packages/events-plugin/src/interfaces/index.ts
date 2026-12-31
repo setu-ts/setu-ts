@@ -102,16 +102,18 @@ export interface EventsPluginOptions {
    * - `false` (default): `publish`/`publishBatch` await all handlers before
    *   resolving (deterministic ordering).
    * - `true`: fire-and-forget; `publish` resolves immediately, handler errors
-   *   are routed to `errorHandler` asynchronously.
+   *   are routed to `errorHandler` asynchronously. A stop waits for running
+   *   handlers, at most `StartOptions.hookTimeoutMs`, and then logs how many
+   *   events were still being handled.
    */
   async?: boolean;
   /**
    * Handler for errors thrown/rejected by event handlers.
    *
-   * Defaults to logging via the optional `logger` capability if present, else
-   * a no-op. The callback may be async. When it throws or rejects, that is
-   * logged if a logger is present, and dispatch continues to the remaining
-   * subscribers.
+   * Defaults to logging through the `logger` capability, or through
+   * `runtime.reportError` when there is none. The callback may be async. When
+   * it throws or rejects, that is logged the same way, and dispatch continues
+   * to the remaining subscribers.
    */
   errorHandler?: (error: unknown, event: IDomainEvent) => void;
   /**

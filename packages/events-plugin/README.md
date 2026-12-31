@@ -109,15 +109,48 @@ publication and durable outbox coordination remain application responsibilities.
 
 ## Options
 
-| Option         | Type                                            | Default   | Description                                                              |
-| -------------- | ----------------------------------------------- | --------- | ------------------------------------------------------------------------ |
-| `async`        | `boolean`                                       | `false`   | `false` awaits all handlers before resolving; `true` is fire-and-forget. |
-| `errorHandler` | `(error: unknown, event: IDomainEvent) => void` | see below | Where handler failures go.                                               |
+| Option         | Type                                            | Default          | Description                                                                                                                |
+| -------------- | ----------------------------------------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `handlers`     | `EventHandlerRegistration[]`                    | `[]`             | `{ type, handler }` pairs to subscribe at the start; `handler` is an instance or a factory that gets the service registry. |
+| `async`        | `boolean`                                       | `false`          | `false`: `publish` waits for the handlers. `true`: it returns at once.                                                     |
+| `errorHandler` | `(error: unknown, event: IDomainEvent) => void` | logs the failure | Where handler failures go.                                                                                                 |
+| `diagnostics`  | `EventsDiagnosticsOptions`                      | off              | See [Diagnostics](#diagnostics).                                                                                           |
 
-`errorHandler` defaults to logging through the optional `logger` capability when one is registered,
-otherwise a no-op. `errorHandler` may be asynchronous. When it throws or rejects, that is logged
-when a logger is present, and the remaining subscribers still run. **A failing handler never makes
-`publish` reject** in either dispatch mode.
+**A failing handler never makes `publish` reject.** By default its error is logged, or printed as
+one line when no logger is registered. `errorHandler` may be asynchronous; when it fails itself,
+that is logged the same way, and the remaining subscribers still run.
+
+With `async: true`, `app.stop()` waits for running handlers and for the events they publish. The
+wait ends at `hookTimeoutMs` of `app.start()`, 30 seconds by default. Then `stop()` rejects and a
+warning says how many events were still being handled. A handler must not await `app.stop()`: each
+would wait for the other. Work that must survive a crash belongs in a queue or in the outbox of
+`@setu-ts/messaging-plugin`.
+
+## Publish after the transaction
+
+Publish when the transaction has committed, not inside it. A handler then sees the stored data, and
+nothing is announced that is rolled back:
+
+```typescript
+import type { IEventBus } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+
+async function placeOrder(db: IDatabaseService, bus: IEventBus, id: string): Promise<void> {
+  const order = await db.transaction((uow) =>
+    uow.getRepository<{ id: string }>('Order').create({ id }),
+  );
+  await bus.publish({
+    type: 'order.placed',
+    id: crypto.randomUUID(),
+    occurredOn: new Date(),
+    data: { orderId: order.id },
+  });
+}
+```
+
+Code that may run inside a caller's transaction can use `onSettled` of `ITransactionScope` instead;
+see the
+[transactions guide](https://github.com/setu-ts/setu-ts/blob/main/docs/database-transactions.md#deferring-work-until-the-callers-transaction-settles).
 
 ## Diagnostics
 
