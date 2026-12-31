@@ -35,8 +35,7 @@ import {
   maskUrlUserinfo,
   optionChecks,
   resolveResponseStatus,
-  ResponseSchemaError,
-  serializeError,
+  requestErrorFields,
   guardLogger,
 } from '@setu-ts/common';
 
@@ -54,8 +53,7 @@ import {
 } from '../formatters/error-formatter.ts';
 import { rfc9457Formatter } from '../formatters/rfc9457-formatter.ts';
 import { rfc7807Formatter } from '../formatters/rfc7807-formatter.ts';
-import { maskUrlUserinfoDeep, stringifyMasked } from './mask-url-userinfo-deep.ts';
-import { withoutStacks } from './without-stacks.ts';
+import { stringifyMasked } from './mask-url-userinfo-deep.ts';
 
 const checks = optionChecks('exceptions');
 
@@ -304,7 +302,7 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         result = await respond?.(responseError, ctx);
       } catch (hookError) {
         if (logErrors) {
-          logError(ctx, error, responseError.statusCode);
+          logError(ctx, rawError, error.message, responseError.statusCode);
         }
         throw hookError;
       }
@@ -313,7 +311,7 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         // normalized error (for example a 418 HTML page for a caught 500), so
         // inspect the completed writer rather than reporting the fallback.
         if (logErrors) {
-          logError(ctx, error, ctx.response.snapshot().status);
+          logError(ctx, rawError, error.message, ctx.response.snapshot().status);
         }
         return result;
       }
@@ -323,7 +321,7 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
       // formatter below will actually serve. A hint may change a normalized
       // `500` to `501`, so logging the pre-hint status would mislead operators.
       if (logErrors) {
-        logError(ctx, error, responseError.statusCode);
+        logError(ctx, rawError, error.message, responseError.statusCode);
       }
 
       const body = formatter(responseError, ctx);
@@ -368,75 +366,28 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
  * Logs once through the registered logger, or the runtime sink for 5xx when
  * no logger is registered. Handled 4xx without a logger stays silent.
  *
- * A served status below 500 logs the error's cause WITHOUT any stack — at
- * every depth of the cause chain and inside an aggregate's members — keeping
- * its name, message and classifiers: a client error repeats with every bad
- * request, and the frames cost kilobytes per line while saying nothing about
- * the caller's mistake. A served status of 500 or more keeps the stacks.
- *
  * @param ctx - The request context
- * @param error - The error to log; its message is logged with URL userinfo masked
+ * @param thrown - What was thrown, before it was turned into an `HttpError`
+ * @param message - The error's own text, the message of the line
  * @param statusCode - The status actually served, which a hint may have changed
  */
-function logError(ctx: IRequestContext, error: HttpError, statusCode: number): void {
+function logError(
+  ctx: IRequestContext,
+  thrown: unknown,
+  message: string,
+  statusCode: number,
+): void {
   // A driver error's message can carry a connection URL with its password
-  // (`postgres://u:pw@db`). The logger's redaction masks metadata, not the
-  // message, and the runtime sink has no redaction at all, so the message, the
-  // stack and the cause are masked here before they reach either sink.
-  const message = maskUrlUserinfo(error.message);
-  // A failed response shape is a routing fact, not a body dump: the log adds
-  // the route, the status and the ISSUE PATHS only — never a field value or a
-  // validator message. The raw error reaches here as the built error's cause,
-  // because the handler normalizes every foreign throw into an HttpError.
-  const schemaFailure = responseSchemaFailureOf(error);
-  if (!ctx.services.has(CAPABILITIES.LOGGER)) {
-    if (statusCode >= 500 && ctx.services.has(CAPABILITIES.RUNTIME)) {
-      ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME).reportError?.({
-        level: 'error',
-        ...maskUrlUserinfoDeep(serializeError(error)),
-        ...schemaFailure,
-        statusCode,
-        requestId: ctx.id,
-        method: ctx.request.method,
-        path: ctx.request.path,
-      });
-    }
-    return;
+  // (`postgres://u:pw@db`). The logger's redaction masks fields, not the
+  // message, and the runtime sink masks nothing.
+  const msg = maskUrlUserinfo(message);
+  const fields = requestErrorFields(ctx, thrown, statusCode);
+  if (ctx.services.has(CAPABILITIES.LOGGER)) {
+    const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
+    logger[statusCode < 500 ? 'warn' : 'error'](msg, fields);
+  } else if (statusCode >= 500 && ctx.services.has(CAPABILITIES.RUNTIME)) {
+    ctx.services
+      .get<IRuntimeServices>(CAPABILITIES.RUNTIME)
+      .reportError?.({ level: 'error', msg, ...fields });
   }
-  const logger = guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
-  // Serialize the cause (X2-5): a raw `Error` in log metadata renders as `{}`
-  // under `JSON.stringify` because `message`/`stack` are non-enumerable.
-  logger[statusCode < 500 ? 'warn' : 'error'](message, {
-    statusCode,
-    requestId: ctx.id,
-    ...(error.cause !== undefined && {
-      cause: maskUrlUserinfoDeep(
-        statusCode < 500 ? withoutStacks(serializeError(error.cause)) : serializeError(error.cause),
-      ),
-    }),
-    ...schemaFailure,
-  });
-}
-
-/**
- * The log-only facts of a response-schema failure: the route, the response's
- * status and the issue field paths — never the body, a value, or a validator
- * message. The field is `responseStatus`, not `status`, so it never reads as
- * a second meaning beside the log line's `statusCode`.
- *
- * @param error - The normalized error the handler built
- * @returns The fields to add, or an empty object for every other error
- */
-function responseSchemaFailureOf(error: HttpError): {
-  readonly route?: string;
-  readonly responseStatus?: number;
-  readonly issues?: readonly string[];
-} {
-  const source = error.cause instanceof ResponseSchemaError ? error.cause : undefined;
-  if (source === undefined) return {};
-  return {
-    route: source.route,
-    responseStatus: source.status,
-    issues: source.issues.map((issue) => issue.path),
-  };
 }

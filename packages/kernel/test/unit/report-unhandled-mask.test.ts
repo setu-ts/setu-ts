@@ -47,7 +47,7 @@ it('masks URL userinfo in the message, stack and cause of a logger-less report',
   const raw = JSON.stringify(record);
   expect(raw).not.toContain('topS3cret');
   expect(raw).not.toContain('causeS3cret');
-  expect(record.message).toBe('connect postgres://***@db.internal/orders failed');
+  expect(record.error).toBe('Error: connect postgres://***@db.internal/orders failed');
   expect(String(record.stack)).toContain('postgres://***@db.internal/orders');
   expect((record.cause as { message: string }).message).toBe('dial redis://***@cache:6379 refused');
 });
@@ -58,8 +58,8 @@ it('leaves a record with no URL userinfo unchanged and keeps every field', async
   expect(record).toMatchObject({
     level: 'error',
     msg: 'Unhandled request error',
-    name: 'Error',
-    message: 'plain failure at https://db.internal/orders',
+    error: 'Error: plain failure at https://db.internal/orders',
+    status: 500,
     method: 'GET',
     path: '/boom',
   });

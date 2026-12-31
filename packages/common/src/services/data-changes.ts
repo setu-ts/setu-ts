@@ -73,6 +73,14 @@ export interface DataChangeSubscription {
  */
 export interface IDataChangeSource {
   /**
+   * Whether the database has this entity (optional).
+   *
+   * @param entity - The name as passed to `getRepository()`
+   * @returns `undefined` when the database has no list of its entities
+   * @since 0.15.0
+   */
+  hasEntity?(entity: string): boolean | undefined;
+  /**
    * Subscribes `listener` to writes on `options.entities`. Listeners run in
    * subscription order, one at a time, inside the write's own transaction;
    * the first rejection propagates unchanged and later listeners do not run.

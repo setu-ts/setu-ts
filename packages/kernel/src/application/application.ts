@@ -8,7 +8,6 @@
 import { UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN, guardLogger } from '@setu-ts/common';
 import {
   CAPABILITIES,
-  createRedactionService,
   describeError,
   describeValueKind,
   ERROR_RESPONDER_STATE_KEY,
@@ -20,9 +19,9 @@ import {
   requestOriginOf,
   respondWithError,
   fallbackErrorHint,
-  ResponseSchemaError,
+  httpStatusHintOf,
   maskUrlUserinfo,
-  serializeError,
+  requestErrorFields,
   setUpgradeIntent,
   upgradeIntentOf,
   appendVary,
@@ -208,13 +207,6 @@ function resolveEnvSpec(key: string, spec: EnvVarSpec): EnvVarSpec {
 const COLLECTORS = new WeakMap<IApplication, DiagnosticsCollector>();
 
 /**
- * Masks URL userinfo (`scheme://user:password@host`) in every string of a
- * record and nothing else: an empty field policy classifies no path, so only
- * the redaction service's default userinfo mask applies. Compiled once.
- */
-const URL_USERINFO_MASK = createRedactionService({ fields: {} });
-
-/**
  * Returns an application's diagnostics collector, or `undefined` when
  * diagnostics were not enabled.
  *
@@ -284,6 +276,15 @@ export interface ApplicationOptions {
    * @since 0.14.0
    */
   versioning?: VersioningStrategy;
+  /**
+   * Send the request's id as the `X-Request-Id` header of every answer, so
+   * that a client's report leads to its log lines. A header the application
+   * set itself is kept.
+   *
+   * @default true
+   * @since 0.15.0
+   */
+  requestIdHeader?: boolean;
 }
 
 /**
@@ -426,26 +427,6 @@ export interface IKernelApplication extends IApplication {
 // ---------------------------------------------------------------------------
 
 /**
- * The log-only facts of a response-schema failure: its route, status and issue
- * field paths — never the body, a value, or a validator message.
- *
- * @param error - The thrown value
- * @returns The fields to add, or an empty object for every other error
- */
-function schemaFailureMetadata(
-  error: Error,
-):
-  | { readonly route: string; readonly status: number; readonly issues: readonly string[] }
-  | Record<string, never> {
-  if (!(error instanceof ResponseSchemaError)) return {};
-  return {
-    route: error.route,
-    status: error.status,
-    issues: error.issues.map((issue) => issue.path),
-  };
-}
-
-/**
  * The error of a request that ran to completion without an answer. It names the
  * route pattern, never the request path, which can carry user input.
  */
@@ -514,6 +495,7 @@ class Application implements IKernelApplication {
   #unsubscribeFatal: (() => void) | undefined;
   /** The drain bound `start()` accepted, read by `stop()`. */
   #drainTimeoutMs = DEFAULT_DRAIN_TIMEOUT_MS;
+  readonly #requestIdHeader: boolean;
   #hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS;
   /** Set once startup passed its last cancellation check; a stop then shuts down normally. */
   #startCommitted = false;
@@ -543,6 +525,7 @@ class Application implements IKernelApplication {
 
   constructor(options?: ApplicationOptions) {
     this.#versioning = resolveVersioning(options?.versioning);
+    this.#requestIdHeader = checks.boolean('requestIdHeader', options?.requestIdHeader) ?? true;
     this.#router = new Router(() => this.#registeringPlugin, this.#versioning);
     const diagnostics = options?.diagnostics;
     // Bound so `fetch` survives being passed around as a bare function. The
@@ -2521,7 +2504,7 @@ class Application implements IKernelApplication {
       handle.setResponseShaper(undefined);
       // One read of the hint decides both the status and the body.
       const hint = fallbackErrorHint(err);
-      this.#reportUnhandledError(err, ctx, hint === undefined ? 'error' : 'warn');
+      this.#reportUnhandledError(err, ctx, hint?.status ?? 500);
       respondWithError(
         ctx,
         hint === undefined
@@ -2547,6 +2530,7 @@ class Application implements IKernelApplication {
     // `ctx.response`; its request is answered from a copy.
     const response = ctx.response as ResponseBuilder;
     const running = handle.pendingHandler !== undefined && !handle.handlerSettled;
+    if (this.#requestIdHeader) response.addRequestId(ctx.id);
     const answer = running && response.streamingBody === undefined ? response.detach() : undefined;
     const settled = this.#settleRequest(ctx, handle, 'error');
     if (answer === undefined) return settled;
@@ -2589,6 +2573,7 @@ class Application implements IKernelApplication {
     outcome: DiagnosticsEventOutcome,
   ): ResponseBuilder | Promise<ResponseBuilder> {
     const response = ctx.response as ResponseBuilder;
+    if (this.#requestIdHeader) response.addRequestId(ctx.id);
     const pendingHandler = handle.pendingHandler;
     if (pendingHandler !== undefined && !handle.handlerSettled) {
       // The early response is handed back now: an abort from here on is not a
@@ -2732,12 +2717,11 @@ class Application implements IKernelApplication {
       body,
       this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME),
       (error) => {
+        // The client has the status already, but the failure is the server's:
+        // the line keeps its stack.
         this.#logSafely('error', 'Response stream failed', {
-          requestId: ctx.id,
-          method: ctx.request.method,
-          path: ctx.request.path,
+          ...requestErrorFields(ctx, error, 500),
           status,
-          error: describeError(error),
         });
       },
     );
@@ -3031,7 +3015,15 @@ class Application implements IKernelApplication {
     if (grpcService.streamsRequest?.(raw) === true && !raw.bodyUsed && raw.body !== null) {
       return Promise.resolve(raw.body);
     }
-    return ctx.request.bytes();
+    const body = ctx.request.bytes();
+    if (grpcService.handleRpc === undefined) return body;
+    // A refused body, one over the size limit, becomes a stream that fails, so
+    // that the service answers in the protocol of the call: a gRPC client
+    // reads a plain `413` as `Unknown`.
+    return body.catch((error: unknown) => {
+      if (httpStatusHintOf(error) === undefined) throw error;
+      return new ReadableStream<Uint8Array>({ start: (controller) => controller.error(error) });
+    });
   }
 
   /**
@@ -3047,7 +3039,7 @@ class Application implements IKernelApplication {
    */
   #rpcCall(ctx: IRequestContext, body: Uint8Array | ReadableStream<Uint8Array>): RpcCall {
     const { method, url, path, headers } = ctx.request;
-    return { method, url, path, headers, body };
+    return { method, url, path, headers, body, context: ctx };
   }
 
   /**
@@ -3113,7 +3105,9 @@ class Application implements IKernelApplication {
     // `Set-Cookie` above all, which `Headers.entries()` yields once per value
     // rather than comma-joining. Setting per entry would keep only the last.
     for (const [key, value] of reply.headers.entries()) {
-      builder.appendHeader(key, value);
+      // A guard that refused the call may have set the type of its own answer.
+      if (key === 'content-type') builder.header(key, value);
+      else builder.appendHeader(key, value);
     }
     if (body === null) {
       builder.send();
@@ -3241,7 +3235,7 @@ class Application implements IKernelApplication {
       const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
       const err = cause instanceof Error ? cause : new Error(String(cause));
       logger.error('WebSocket upgrade router threw and was refused', {
-        error: err.message,
+        error: describeError(err),
         stack: err.stack,
       });
     } catch {
@@ -3291,7 +3285,7 @@ class Application implements IKernelApplication {
       const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
       const err = hookError instanceof Error ? hookError : new Error(String(hookError));
       logger.error('onError hook threw and was suppressed', {
-        error: err.message,
+        error: describeError(err),
         stack: err.stack,
       });
     } catch {
@@ -3312,42 +3306,20 @@ class Application implements IKernelApplication {
    *
    * @param error - The unhandled error
    * @param ctx - The request context it occurred in
+   * @param status - The status the client gets
    */
-  #reportUnhandledError(
-    error: Error,
-    ctx: IRequestContext,
-    level: 'warn' | 'error' = 'error',
-  ): void {
+  #reportUnhandledError(error: Error, ctx: IRequestContext, status: number): void {
     try {
+      const level = status < 500 ? 'warn' : 'error';
+      const fields = requestErrorFields(ctx, error, status);
       if (!this.#registry.has(CAPABILITIES.LOGGER)) {
-        // `msg` carries the label and `message` the error's own text, the same
-        // two keys the console logger writes for the branch below.
-        //
-        // With no logger there is no LoggerPlugin redaction either, so the
-        // record is masked here: URL userinfo in the message, the stack and
-        // every serialized cause, as LoggerPlugin's default mask and
-        // `errorHandler` treat each string they emit.
-        this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME).reportError?.(
-          URL_USERINFO_MASK.redactRecord({
-            level,
-            msg: 'Unhandled request error',
-            ...serializeError(error),
-            ...schemaFailureMetadata(error),
-            requestId: ctx.id,
-            method: ctx.request.method,
-            path: ctx.request.path,
-          }),
-        );
+        this.#registry
+          .get<IRuntimeServices>(CAPABILITIES.RUNTIME)
+          .reportError?.({ level, msg: 'Unhandled request error', ...fields });
         return;
       }
       const logger = guardLogger(this.#registry.get<ILogger>(CAPABILITIES.LOGGER));
-      logger[level]('Unhandled request error', {
-        ...serializeError(error),
-        ...schemaFailureMetadata(error),
-        requestId: ctx.id,
-        method: ctx.request.method,
-        path: ctx.request.path,
-      });
+      logger[level]('Unhandled request error', fields);
     } catch {
       // Reporting must never replace the original request failure.
     }

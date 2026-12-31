@@ -11,6 +11,8 @@
  * @since 0.3.0
  */
 
+import type { IRequestContext, MiddlewareFunction } from '../http.ts';
+
 // Request and Response are web-standard global types (available in Deno, Node, Bun, Workers).
 // No import needed from common package.
 
@@ -113,6 +115,28 @@ export interface RpcCall {
    * stream (see {@linkcode IGrpcService.streamsRequest}).
    */
   readonly body: Uint8Array | ReadableStream<Uint8Array>;
+  /**
+   * The request the RPC arrived in, for its handler and the middleware of its
+   * service. Absent for a call that did not come through the application.
+   *
+   * @since 0.15.0
+   */
+  readonly context?: IRequestContext;
+}
+
+/**
+ * What {@linkcode IGrpcService.addService} takes beside the implementation.
+ *
+ * @since 0.15.0
+ */
+export interface GrpcServiceRegistration {
+  /**
+   * Middleware run in order before each handler of the service, such as
+   * `[requireAuth()]`. Each must call `next()`; code after that call runs
+   * before the handler. One that answers instead refuses the call with the
+   * gRPC code of its status, `Unauthenticated` for a 401 for example.
+   */
+  readonly middleware?: readonly MiddlewareFunction[];
 }
 
 /**
@@ -140,6 +164,23 @@ export interface RpcReply {
 }
 
 /**
+ * The certificates of a gRPC client. The server's certificate is always
+ * checked; there is no option to skip that.
+ *
+ * @since 0.15.0
+ */
+export interface GrpcClientTlsOptions {
+  /** The certificate authorities to trust, as PEM. They replace the system's. */
+  readonly ca?: string | Uint8Array | readonly (string | Uint8Array)[];
+  /** This client's certificate, as PEM; needs `key`. */
+  readonly cert?: string | Uint8Array;
+  /** The private key of `cert`, as PEM. */
+  readonly key?: string | Uint8Array;
+  /** The name in the server's certificate, for a target called by its address. */
+  readonly serverName?: string;
+}
+
+/**
  * How a gRPC client reaches one target, as {@linkcode IGrpcService.client}
  * takes it (M139b §3.12). Every member is optional; a per-call value overrides
  * the plugin's per-target entry, which overrides the defaults below.
@@ -164,10 +205,29 @@ export interface GrpcClientOptions {
    */
   readonly httpVersion?: '2' | '1.1';
   /**
-   * The deadline of each call, in milliseconds, unless the call passes its own
-   * `timeoutMs`. An integer from 1 to 2147483647. Default `5000`.
+   * The time limit of each call, in milliseconds, unless the call passes its
+   * own `timeoutMs`. An integer from 0 to 2147483647; `0` is no limit. It
+   * covers streams too, for as long as they are open. Left out, a call with
+   * one answer has 5000 and a stream has none.
    */
   readonly timeoutMs?: number;
+  /**
+   * Sends an HTTP/2 PING after this many milliseconds without data while a
+   * call is open, so that a long quiet stream notices a lost connection. An
+   * integer from 1000. Off unless set: a server may close a connection that
+   * is pinged often, gRPC servers by default for less than 5 minutes.
+   *
+   * @since 0.15.0
+   */
+  readonly pingIntervalMs?: number;
+  /**
+   * Certificates for a target with a private certificate authority, or one
+   * that asks for a client certificate. An instance found through service
+   * discovery is then always called over TLS.
+   *
+   * @since 0.15.0
+   */
+  readonly tls?: GrpcClientTlsOptions;
   /**
    * Connect-es interceptors for this client, run on every call AFTER the
    * plugin's `clientInterceptors` option. They run once per attempt: a unary
@@ -216,6 +276,7 @@ export interface IGrpcService {
    * @param definition - The service descriptor (must satisfy {@linkcode GrpcServiceDefinition})
    * @param implementation - Optional service implementation object; if omitted,
    *   the service is registered for reflection only
+   * @param options - Middleware for the service (since 0.15.0)
    * @throws {Error} If a service with the same type name has already been registered
    */
   addService<TDef extends GrpcServiceDefinition>(
@@ -229,6 +290,7 @@ export interface IGrpcService {
      * prototype, so an index-signature type would reject a valid implementation.
      */
     implementation?: unknown,
+    options?: GrpcServiceRegistration,
   ): void;
 
   /**

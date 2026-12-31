@@ -194,6 +194,12 @@ optionCases<ApplicationOptions>('ApplicationOptions', {
     refuseAlso: ['empty record', 'class instance', 'marked invalid key', 'marked record'],
     build: (value) => createApplication({ versioning: value as VersioningStrategy }),
   },
+  requestIdHeader: {
+    kind: 'boolean',
+    control: false,
+    accept: ['undefined'],
+    build: (value) => createApplication({ requestIdHeader: value as boolean }),
+  },
 });
 
 optionCases<KernelDiagnosticsLabelOptions>('KernelDiagnosticsLabelOptions', {

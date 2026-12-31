@@ -142,6 +142,10 @@ aborts the signal when a client disconnects before the response (measured on Den
 all the logger and the kernel rely on. Durations use the monotonic clock (`runtime.hrtime()`), never
 a wall-clock epoch.
 
+An answer that is a stream gets its `request completed` line when the body ends, with
+`aborted: true` when the client left and `failed: true` when the body broke. `slow request` looks at
+the time until the answer started.
+
 The request logger records `method` and the concrete `path` (no query string) on every record it
 writes: `request completed` at `info` (with `status` and `duration`), `request received` at `debug`,
 and `slow request` at `warn` (with `duration` and `threshold`, not written for a request that threw)
@@ -203,8 +207,12 @@ per-pattern redactor. See
 for the full policy shape and the selection precedence.
 
 The legacy `redact` option remains supported and wins when it overlaps a policy. With no explicit
-`redact` list, common secret-shaped fields are redacted by default with case-insensitive matching;
-set `redact: []` to restore the previous no-default-redaction behaviour.
+`redact` list, passwords, tokens, keys and cookies are masked at any depth and in any spelling:
+`accessToken`, `access_token`, `Access-Token`. The names are `DEFAULT_SECRET_FIELD_PATTERNS` of
+`@setu-ts/common`. A list of your own replaces them; `redact: []` masks nothing.
+
+Metadata cannot replace the level, time or message of a line. A field with the name `level`, `time`
+or `msg` is written with an underscore, such as `_level`.
 
 ## Exports
 

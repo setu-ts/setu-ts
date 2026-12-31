@@ -165,7 +165,7 @@ describe('errorHandler — HTTP status hint', () => {
 
     await errorHandler()(ctx, nextThrows(hintedError()));
 
-    expect(logger.calls[0]?.meta?.statusCode).toBe(501);
+    expect(logger.calls[0]?.meta?.status).toBe(501);
   });
 
   it('omits the stack even when includeStackTrace is on', async () => {

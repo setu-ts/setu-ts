@@ -203,6 +203,12 @@ export interface SpanContext {
   readonly spanId: string;
   /** 2-character lowercase hex trace flags. */
   readonly traceFlags: string;
+  /**
+   * The span's `tracestate`, passed on to the next service. Absent when it has none.
+   *
+   * @since 0.15.0
+   */
+  readonly tracestate?: string;
 }
 
 /**

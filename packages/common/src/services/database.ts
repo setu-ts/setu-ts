@@ -440,6 +440,16 @@ export interface IDatabaseAdapter extends IOrmAdapter, Partial<ITransactionIsola
   entityKey?(entity: string): string;
 
   /**
+   * Whether the application defined this entity (optional). An adapter whose
+   * database creates tables or collections on use omits it.
+   *
+   * @param entity - The name as passed to `getRepository()`
+   * @returns `true` when `createDataSource` accepts the name
+   * @since 0.15.0
+   */
+  hasEntity?(entity: string): boolean;
+
+  /**
    * The key of the column a field name reaches (optional). Two names that reach
    * the same column MUST return equal keys. Pure and synchronous, like
    * {@linkcode IDatabaseAdapter.entityKey}. An adapter that sends field names as

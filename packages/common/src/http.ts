@@ -9,6 +9,7 @@
  */
 import type { HttpMethod } from './types.ts';
 import type { IServiceRegistry } from './registry.ts';
+import type { ILogger } from './services/logger.ts';
 import type { IPrincipal } from './services/auth.ts';
 import type { ITenant } from './services/tenancy.ts';
 import type { ValidationTarget } from './services/validation.ts';
@@ -463,8 +464,18 @@ export interface IRequestContext<Params = Readonly<Record<string, string>>> {
    * @since 0.11.0
    */
   defer?(cleanup: () => void | Promise<void>): void;
-  /** Unique request ID, a fresh UUID per request; an inbound `x-request-id` is not read. */
+  /**
+   * Unique request ID, a fresh UUID per request; an inbound `x-request-id` is
+   * not read. The answer carries it as `X-Request-Id`.
+   */
   readonly id: string;
+  /**
+   * The application's logger with this request's `requestId` on every line.
+   * Absent when no logger is registered: write `ctx.logger?.info(…)`.
+   *
+   * @since 0.15.0
+   */
+  readonly logger?: ILogger | undefined;
   /** The incoming request. */
   readonly request: IRequest;
   /** The response builder. */

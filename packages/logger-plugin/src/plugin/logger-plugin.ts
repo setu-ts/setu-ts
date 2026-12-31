@@ -259,7 +259,7 @@ async function createLogger(
       return new ConsoleLogger(runtime, {
         level: build.level,
         pretty: build.pretty,
-        redact: build.redact ?? DEFAULT_SECRET_FIELD_PATTERNS,
+        // The combined service holds every path: once per line is enough.
         redaction: loggerRedaction,
       });
   }

@@ -237,7 +237,7 @@ describe('errorHandler middleware', () => {
       expect(logger.calls).toHaveLength(1);
       expect(logger.calls[0].level).toBe('warn');
       expect(logger.calls[0].message).toBe('gone');
-      expect(logger.calls[0].meta?.statusCode).toBe(404);
+      expect(logger.calls[0].meta?.status).toBe(404);
     });
 
     it('includes cause in log metadata when present', async () => {
@@ -399,7 +399,7 @@ describe('errorHandler middleware', () => {
       expect(responseSnapshot().status).toBe(418);
       expect(logger.calls).toHaveLength(1);
       expect(logger.calls[0].message).toBe('database unavailable');
-      expect(logger.calls[0].meta?.statusCode).toBe(418);
+      expect(logger.calls[0].meta?.status).toBe(418);
     });
 
     it('logs the caught error and rethrows when the hook fails', async () => {
@@ -418,7 +418,7 @@ describe('errorHandler middleware', () => {
 
       expect(logger.calls).toHaveLength(1);
       expect(logger.calls[0].message).toBe('database unavailable');
-      expect(logger.calls[0].meta?.statusCode).toBe(500);
+      expect(logger.calls[0].meta?.status).toBe(500);
     });
   });
 

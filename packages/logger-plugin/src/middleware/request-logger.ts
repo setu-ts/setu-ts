@@ -11,13 +11,16 @@ import type {
   IRuntimeServices,
   MiddlewareFunction,
   PathPattern,
+  ResponseEnd,
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
   createPathMatcher,
   ERROR_RESPONDER_STATE_KEY,
   fallbackErrorStatus,
+  onResponseEnd,
   optionChecks,
+  requestTraceFields,
   upgradeIntentOf,
   guardLogger,
 } from '@setu-ts/common';
@@ -108,7 +111,7 @@ export function createRequestLoggerMiddleware(options?: RequestLoggerOptions): M
       errorStatus = responder?.statusFor?.(err) ?? fallbackErrorStatus(err);
       throw err;
     } finally {
-      const duration = runtime.hrtime() - start;
+      const answeredAfter = runtime.hrtime() - start;
       // On a throw, errorHandler serves only after this finally has unwound.
       // Its pure rule predicts that response while the snapshot is still 200.
       // An accepted upgrade is answered 101 on the wire after this middleware
@@ -124,18 +127,31 @@ export function createRequestLoggerMiddleware(options?: RequestLoggerOptions): M
       const served = errorStatus ?? readStatus(ctx);
       const aborted = !upgraded && ctx.request.signal?.aborted === true;
       const status = upgraded ? SWITCHING_PROTOCOLS : aborted ? CLIENT_CLOSED_REQUEST : served;
-      requestLogger.info('request completed', {
-        method: ctx.request.method,
-        path,
-        status,
-        duration,
-        ...(aborted ? { aborted: true } : {}),
-      });
-      if (!errored && duration > threshold) {
+      const complete = (duration: number, end?: ResponseEnd): void => {
+        requestLogger.info('request completed', {
+          method: ctx.request.method,
+          path,
+          status,
+          duration,
+          ...(aborted || end === 'cancelled' ? { aborted: true } : {}),
+          ...(end === 'failed' ? { failed: true } : {}),
+          ...(end === undefined ? {} : requestTraceFields(ctx)),
+        });
+      };
+      // A streamed answer is complete when its body ends. The status stays
+      // the one that was sent, so a body that broke is marked instead.
+      const streamed =
+        !errored &&
+        !upgraded &&
+        onResponseEnd(ctx.response, (end) => complete(runtime.hrtime() - start, end));
+      if (!streamed) complete(answeredAfter);
+      // Slow is the time until the answer started: a stream may stay open for
+      // hours on purpose.
+      if (!errored && answeredAfter > threshold) {
         requestLogger.warn('slow request', {
           method: ctx.request.method,
           path,
-          duration,
+          duration: answeredAfter,
           threshold,
         });
       }

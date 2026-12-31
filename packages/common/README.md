@@ -554,6 +554,7 @@ allowlist for baggage before forwarding it.
 | `normalizeIp`                         | function  |
 | `observeCallback`                     | function  |
 | `ok`                                  | function  |
+| `onResponseEnd`                       | function  |
 | `openGivenRedisClient`                | function  |
 | `optionChecks`                        | function  |
 | `pageDataRequestOf`                   | function  |
@@ -578,9 +579,11 @@ allowlist for baggage before forwarding it.
 | `replaceLocale`                       | function  |
 | `replacePrincipal`                    | function  |
 | `replaceTenant`                       | function  |
+| `requestErrorFields`                  | function  |
 | `requestOriginOf`                     | function  |
 | `requestService`                      | function  |
 | `requestServiceToken`                 | function  |
+| `requestTraceFields`                  | function  |
 | `resolveKeysetSort`                   | function  |
 | `resolveProbeTiming`                  | function  |
 | `resolveRegistryEntry`                | function  |
@@ -825,7 +828,9 @@ allowlist for baggage before forwarding it.
 | `GraphqlOperationContext`             | interface |
 | `GraphqlRequestParams`                | interface |
 | `GrpcClientOptions`                   | interface |
+| `GrpcClientTlsOptions`                | interface |
 | `GrpcServiceDefinition`               | interface |
+| `GrpcServiceRegistration`             | interface |
 | `GuardedFetchOptions`                 | interface |
 | `HandlerResult`                       | interface |
 | `HealthCheckResult`                   | interface |
@@ -1293,6 +1298,7 @@ allowlist for baggage before forwarding it.
 | `RequestOrigin`                       | type      |
 | `RequestServiceToken`                 | type      |
 | `ResilientCall`                       | type      |
+| `ResponseEnd`                         | type      |
 | `ResponseSnapshot`                    | type      |
 | `ResponseSnapshotInit`                | type      |
 | `Result`                              | type      |

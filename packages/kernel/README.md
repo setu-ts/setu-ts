@@ -150,15 +150,20 @@ console.log(res.statusCode, res.json());
 
 ## Options
 
-`createApplication(options?)` takes two options:
+`createApplication(options?)` takes these options:
 
-| Option        | Type                       | Default  | Description                                                   |
-| ------------- | -------------------------- | -------- | ------------------------------------------------------------- |
-| `plugins`     | `IPlugin[]`                | `[]`     | Plugins registered before `start()` is called.                |
-| `diagnostics` | `KernelDiagnosticsOptions` | disabled | Opt-in kernel diagnostics; see the diagnostics section above. |
+| Option            | Type                       | Default  | Description                                                    |
+| ----------------- | -------------------------- | -------- | -------------------------------------------------------------- |
+| `plugins`         | `IPlugin[]`                | `[]`     | Plugins registered before `start()` is called.                 |
+| `diagnostics`     | `KernelDiagnosticsOptions` | disabled | Opt-in kernel diagnostics; see the diagnostics section above.  |
+| `requestIdHeader` | `boolean`                  | `true`   | Send the request's id as `X-Request-Id`, on error answers too. |
 
 For plugin options needed before registration, see
 [Configuration a plugin needs at construction](https://github.com/setu-ts/setu-ts/blob/main/packages/config-plugin/README.md#configuration-a-plugin-needs-at-construction).
+
+Write log lines about a request with `ctx.logger`: they carry its id as `requestId`. It is
+`undefined` without a logger plugin. The same id is in the request log and in audit entries, so a
+client that sends you its `X-Request-Id` leads you to all of them.
 
 Everything else is configured on the application itself: `app.register(plugin)` adds a plugin after
 construction, `app.middleware.add()` installs global middleware, and `app.start({ port })` binds the

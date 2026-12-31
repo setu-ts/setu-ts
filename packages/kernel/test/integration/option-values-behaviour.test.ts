@@ -437,7 +437,7 @@ describe('middleware groups selector', () => {
         expect(response.body).not.toContain('must be a list');
       }
       const causes = withMessage(calls, 'Unhandled request error').map(
-        (call) => call.metadata?.['message'],
+        (call) => call.metadata?.['error'],
       );
       expect(causes).toHaveLength(selectors.length);
       for (const cause of causes) {

@@ -1,0 +1,102 @@
+/** When a streamed answer ends, and how, for whoever measures it. */
+import { describe, expect, it } from 'vitest';
+import { onResponseEnd } from '../../src/index.ts';
+import type { IResponse, ResponseEnd } from '../../src/index.ts';
+
+/** A response that holds one body, as the kernel's builder does. */
+function responseWith(body: ReadableStream<Uint8Array> | null) {
+  const state = { body, trailers: undefined as unknown, streams: 0 };
+  const response = {
+    snapshot: () =>
+      state.body === null
+        ? { streaming: false, status: 200, headers: new Headers(), body: 'x' }
+        : {
+            streaming: true,
+            status: 200,
+            headers: new Headers(),
+            body: state.body,
+            ...(state.trailers === undefined ? {} : { trailers: state.trailers }),
+          },
+    stream: (next: ReadableStream<Uint8Array>, options?: { trailers?: unknown }) => {
+      state.body = next;
+      state.trailers = options?.trailers;
+      state.streams++;
+    },
+  };
+  return { response: response as unknown as IResponse, state };
+}
+
+const chunks = (...texts: string[]): ReadableStream<Uint8Array> =>
+  new ReadableStream({
+    start(controller) {
+      for (const text of texts) controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+  });
+
+describe('onResponseEnd', () => {
+  it('is false for an answer that is not streamed, and for a body someone reads', () => {
+    const ends: ResponseEnd[] = [];
+    expect(onResponseEnd(responseWith(null).response, (end) => ends.push(end))).toBe(false);
+    const locked = chunks('a');
+    locked.getReader();
+    expect(onResponseEnd(responseWith(locked).response, (end) => ends.push(end))).toBe(false);
+    expect(ends).toEqual([]);
+  });
+
+  it('reports a whole body once to every listener, wraps it once and keeps the trailers', async () => {
+    const { response, state } = responseWith(chunks('one', 'two'));
+    const trailers = (): Headers => new Headers();
+    state.trailers = trailers;
+    const ends: string[] = [];
+    onResponseEnd(response, () => {
+      throw new Error('a broken meter');
+    });
+    onResponseEnd(response, (end) => ends.push(`b:${end}`));
+    expect(state.streams).toBe(1);
+    expect(state.trailers).toBe(trailers);
+    expect(ends).toEqual([]);
+    expect(await new Response(state.body).text()).toBe('onetwo');
+    expect(ends).toEqual(['b:sent']);
+  });
+
+  it('reports a source that fails, and passes its error on', async () => {
+    const { response, state } = responseWith(
+      new ReadableStream({
+        pull() {
+          throw new Error('source broke');
+        },
+      }),
+    );
+    const ends: ResponseEnd[] = [];
+    onResponseEnd(response, (end) => ends.push(end));
+    await expect(new Response(state.body).text()).rejects.toThrow('source broke');
+    expect(ends).toEqual(['failed']);
+  });
+
+  it('reports a reader that leaves, and stops the source', async () => {
+    let cancelled: unknown;
+    const { response, state } = responseWith(
+      new ReadableStream({
+        cancel(reason) {
+          cancelled = reason;
+        },
+      }),
+    );
+    const ends: ResponseEnd[] = [];
+    onResponseEnd(response, (end) => ends.push(end));
+    await state.body?.cancel('gone');
+    expect(ends).toEqual(['cancelled']);
+    expect(cancelled).toBe('gone');
+  });
+
+  it('reads nothing ahead of the client', async () => {
+    let pulls = 0;
+    const { response } = responseWith(
+      new ReadableStream({ pull: () => void pulls++ }, { highWaterMark: 0 }),
+    );
+    onResponseEnd(response, () => {});
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(pulls).toBe(0);
+  });
+});

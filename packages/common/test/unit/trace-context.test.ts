@@ -40,7 +40,7 @@ describe('W3C trace context codec', () => {
     expect(parseTraceparentToContext(null)).toEqual({ _opaque: TELEMETRY_CONTEXT_OPAQUE });
     expect(parseTraceparentToContext('broken')).toEqual({ _opaque: TELEMETRY_CONTEXT_OPAQUE });
     expect(
-      parseTraceparentToContext('01-0123456789abcdef0123456789abcdef-0123456789abcdef-01'),
+      parseTraceparentToContext('ff-0123456789abcdef0123456789abcdef-0123456789abcdef-01'),
     ).toEqual({ _opaque: TELEMETRY_CONTEXT_OPAQUE });
     expect(
       parseTraceparentToContext('00-00000000000000000000000000000000-0123456789abcdef-01'),
@@ -51,6 +51,22 @@ describe('W3C trace context codec', () => {
     expect(
       parseTraceparentToContext('00-ABCDEFABCDEFABCDEFABCDEFABCDEFAB-0123456789abcdef-01'),
     ).toEqual({ _opaque: TELEMETRY_CONTEXT_OPAQUE });
+  });
+
+  it('reads a newer version by its first four fields, and refuses more fields in version 00', () => {
+    const fields = '0123456789abcdef0123456789abcdef-0123456789abcdef-01';
+    const read = {
+      _opaque: TELEMETRY_CONTEXT_OPAQUE,
+      traceId: '0123456789abcdef0123456789abcdef',
+      spanId: '0123456789abcdef',
+      traceFlags: '01',
+    };
+    for (const header of [`01-${fields}`, `cc-${fields}-what-comes-later`]) {
+      expect(parseTraceparentToContext(header)).toEqual(read);
+    }
+    for (const header of [`00-${fields}-more`, `01-${fields}more`]) {
+      expect(parseTraceparentToContext(header)).toEqual({ _opaque: TELEMETRY_CONTEXT_OPAQUE });
+    }
   });
 
   it('extracts tracestate and does not format incomplete contexts', () => {

@@ -57,7 +57,10 @@ describe('errorHandler logging and pure status prediction', () => {
       );
       expect(diagnostic).toHaveLength(1);
       expect(diagnostic[0]?.level).toBe(status < 500 ? 'warn' : 'error');
-      expect(diagnostic[0]?.meta).not.toHaveProperty('stack');
+      // Frames for a fault of the server only: a client repeats its mistakes.
+      expect(typeof diagnostic[0]?.meta?.stack).toBe(
+        status >= 500 && error instanceof Error ? 'string' : 'undefined',
+      );
       expect(logger.calls.length).toBe(
         error instanceof HttpError && error.statusCode !== status ? 2 : 1,
       );
@@ -111,7 +114,7 @@ describe('errorHandler logging and pure status prediction', () => {
     });
     expect(records).toHaveLength(1);
     expect(JSON.stringify(records[0])).not.toContain('canary-pw');
-    expect(records[0]?.['message']).toBe('connect failed: postgres://***@db/x');
+    expect(records[0]?.['error']).toBe('Error: connect failed: postgres://***@db/x');
   });
 
   // A failed response shape is a routing fact. The
@@ -196,8 +199,8 @@ describe('errorHandler logging and pure status prediction', () => {
         if (records.length)
           expect(records[0]).toMatchObject({
             level: 'error',
-            message: 'diagnostic',
-            statusCode: 500,
+            error: expect.stringContaining('diagnostic'),
+            status: 500,
             requestId: ctx.id,
             method: 'GET',
             path: '/',
@@ -225,8 +228,8 @@ describe('errorHandler logging and pure status prediction', () => {
       expect(responseSnapshot().status).toBe(406);
       expect(logger.calls).toHaveLength(1);
       expect(logger.calls[0]?.level).toBe('warn');
-      const meta = logger.calls[0]?.meta as { statusCode: number; cause: Record<string, unknown> };
-      expect(meta.statusCode).toBe(406);
+      const meta = logger.calls[0]?.meta as { status: number; cause: Record<string, unknown> };
+      expect(meta.status).toBe(406);
       // Before, this one line carried three stacks — about 2 KiB per 406.
       expect(JSON.stringify(meta.cause)).not.toContain('stack');
       expect(meta.cause).toMatchObject({
@@ -271,14 +274,20 @@ describe('errorHandler logging and pure status prediction', () => {
       expect(typeof member['stack']).toBe('string');
     });
 
-    it('keeps logging a client error that has no cause exactly as before', async () => {
+    it('logs a client error that has no cause with its request alone', async () => {
       const logger = new FakeLogger();
       const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
       await errorHandler()(ctx, () => {
         throw notFound('missing');
       });
       expect(logger.calls).toHaveLength(1);
-      expect(logger.calls[0]?.meta).toEqual({ statusCode: 404, requestId: ctx.id });
+      expect(logger.calls[0]?.meta).toEqual({
+        requestId: ctx.id,
+        method: 'GET',
+        path: '/',
+        status: 404,
+        error: expect.stringContaining('missing'),
+      });
     });
   });
 });
