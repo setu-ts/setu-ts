@@ -253,6 +253,26 @@ function guardImplementation(
 /** A handler as Connect calls it: the message or messages, then the call's context. */
 type Handler = (...args: unknown[]) => unknown;
 
+/** What the wrapper reads of the context that Connect passes to a handler. */
+interface CallContext {
+  readonly signal?: AbortSignal;
+  timeoutMs?: () => number | undefined;
+}
+
+/**
+ * Makes `context.timeoutMs()` answer -1 instead of 0 once the time is over.
+ * Zero means "no limit" for a call a handler makes with what is left of its own
+ * time, so exactly 0 would let that call run without end.
+ */
+function keepTimeLimit(context: CallContext): void {
+  const { timeoutMs } = context;
+  if (typeof timeoutMs !== 'function') return;
+  context.timeoutMs = () => {
+    const left = timeoutMs();
+    return left === 0 ? -1 : left;
+  };
+}
+
 /** Runs the middleware before the handler, whichever shape its result has. */
 function withMiddleware(
   handler: Handler,
@@ -382,7 +402,9 @@ function guardProcedure(
   };
   return (...args: unknown[]) => {
     // Connect passes the call's context second, whatever the method's kind.
-    const signal = (args[1] as { readonly signal?: AbortSignal } | undefined)?.signal;
+    const context = args[1] as CallContext | undefined;
+    const signal = context?.signal;
+    if (context !== undefined) keepTimeLimit(context);
     const fail = (error: unknown): never => reportAndRethrow(error, signal);
     let result: unknown;
     try {

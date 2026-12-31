@@ -73,6 +73,20 @@ describe('the log of failing health checks', () => {
     }
   });
 
+  it('names a check that makes /ready answer 503 without being down', async () => {
+    const lines: Line[] = [];
+    const { app, status } = await boot(
+      () => Promise.resolve({ status: 'degraded' }),
+      [recordingLogger(lines)],
+    );
+    try {
+      expect(await status('/ready')).toBe(503);
+      expect(health(lines)).toEqual([['warn', 'service is not ready', { failing: ['db'] }]]);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('names a check that does not answer in time, and what a check says itself', async () => {
     for (const [check, metadata] of [
       [() => new Promise<never>(() => {}), { check: 'db', reason: 'timeout' }],

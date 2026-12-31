@@ -84,6 +84,39 @@ describe('masking without configuration', () => {
     });
   }
 
+  it('keeps a Map and a Set inside an instance of a class', async () => {
+    class User {
+      password = SECRET;
+      prefs = new Map([['theme', 'dark']]);
+      roles = new Set(['admin']);
+      born = new Date(0);
+      home = new URL('https://example.com/a');
+    }
+    const broken = Object.assign(new User(), { prefs: undefined });
+    Object.defineProperty(broken, 'extra', {
+      enumerable: true,
+      get: () => {
+        throw new Error('unreadable');
+      },
+    });
+    const { app, lines, audit } = await start({ storage: 'log' });
+    const write = (before: unknown) =>
+      audit.log({ action: 'a', resource: 'r', result: 'success', before: { user: before } });
+    try {
+      await write(new User());
+      const line = lines.at(-1)!;
+      expect(line).toContain('"prefs":{"theme":"dark"}');
+      expect(line).toContain('"roles":["admin"]');
+      expect(line).toContain('"born":"1970-01-01T00:00:00.000Z"');
+      expect(line).toContain('"home":"https://example.com/a"');
+      await write(broken);
+      expect(lines.join('\n')).not.toContain(SECRET);
+      expect(lines).toHaveLength(2);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('is replaced by a policy of the application', async () => {
     const entries: unknown[] = [];
     const info = (_message: string, entry: unknown) => void entries.push(entry);

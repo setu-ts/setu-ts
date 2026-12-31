@@ -336,7 +336,7 @@ export class HealthService implements IHealthService {
     );
     HEALTH_LOGS.get(this)?.readiness(
       Object.entries(report.checks)
-        .filter(([, { status }]) => status === 'down')
+        .filter(([, { status }]) => status !== 'up')
         .map(([name]) => name),
     );
     return report;

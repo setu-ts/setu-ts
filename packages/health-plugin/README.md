@@ -69,8 +69,8 @@ published, so an unrecognized status can never hide another indicator's `down`.
 
 The report names only a short reason, because anyone may read it. The log has the rest: one `warn`,
 `health check failed`, with the check's name and error when it starts to fail, and one `info` when
-it recovers. A change of `/ready` is logged the same way, as `service is not ready` with the failing
-checks. Alert on that line, or on the status of `/ready`.
+it recovers. A change of `/ready` is logged the same way, as `service is not ready` with the checks
+that are not `up`. Alert on that line, or on the status of `/ready`.
 
 Each request to `/health` runs every check again. Keep checks cheap, or cache their answer, and do
 not open `/health` to the internet.

@@ -48,15 +48,30 @@ function expandCollections(value: unknown, seen: Map<object, unknown> = new Map(
     for (const item of value) items.push(expandCollections(item, seen));
     return items;
   }
-  if (value instanceof Map || isPlainObject(value)) {
-    const record: Record<string, unknown> = {};
-    seen.set(value, record);
-    for (const [key, item] of value instanceof Map ? value : Object.entries(value)) {
-      setOwn(record, String(key), expandCollections(item, seen));
-    }
-    return record;
+  const fields = value instanceof Map ? value : fieldsOf(value);
+  if (fields === undefined) return value;
+  const record: Record<string, unknown> = {};
+  seen.set(value, record);
+  for (const [key, item] of fields) setOwn(record, String(key), expandCollections(item, seen));
+  return record;
+}
+
+/**
+ * The fields of a plain object, or of an instance of an application's class,
+ * such as an ORM entity. A value JSON writes in a form of its own (a `Date`, a
+ * buffer, anything with a `toJSON`) has none, and neither does one that throws
+ * when it is read: the redaction answers for those.
+ */
+function fieldsOf(value: object): [string, unknown][] | undefined {
+  if (isPlainObject(value)) return Object.entries(value);
+  try {
+    const { toJSON } = value as { readonly toJSON?: unknown };
+    if (typeof toJSON === 'function') return undefined;
+    if (Object.prototype.toString.call(value) !== '[object Object]') return undefined;
+    return Object.entries(value);
+  } catch {
+    return undefined;
   }
-  return value;
 }
 
 /**
