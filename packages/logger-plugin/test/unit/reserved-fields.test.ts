@@ -58,6 +58,9 @@ describe("a line's own level, time and message", () => {
     '.time.token',
     '["time"]token',
     '[time]',
+    '[[time]]',
+    '[[time]].token',
+    '[[time]][token]',
   ])('stays masked under its new name by the pino path %s', async (path) => {
     const lines = capture();
     const logger = await PinoLogger.create({
@@ -71,7 +74,7 @@ describe("a line's own level, time and message", () => {
     expect(lines).toHaveLength(3);
     for (const line of lines) {
       expect(line).not.toMatch(/in-base|in-call|gold/);
-      if (path !== '[time]') expect(line).toContain('"kept":1');
+      if (path.includes('token')) expect(line).toContain('"kept":1');
     }
   });
 

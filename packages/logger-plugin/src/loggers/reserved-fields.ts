@@ -52,7 +52,8 @@ export function withRenamedPaths(paths: readonly string[]): string[] {
     const match = FIRST_SEGMENT.exec(path);
     const name = match?.[1]?.replace(QUOTED, '$1') ?? match?.[0];
     if (match === null || !RESERVED.some((reserved) => reserved === name)) continue;
-    const rest = path.slice(match.index + match[0].length);
+    // Pino also takes `[[time]]`: the second closing bracket belongs to the name.
+    const rest = path.slice(match.index + match[0].length).replace(/^\]+/, '');
     const renamed = `_${name}${rest === '' || /^[.[]/.test(rest) ? '' : '.'}${rest}`;
     all.add(renamed).add(`_${renamed}`);
   }
