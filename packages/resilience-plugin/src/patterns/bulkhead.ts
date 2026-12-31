@@ -91,10 +91,10 @@ export class Bulkhead {
   #queue: QueuedWaiter[] = [];
   /**
    * Waiters told of a free slot that have not looked at it yet, each with the
-   * number of slots freed since, that one included. Filled on Cloudflare Workers only. They keep their
-   * place in `maxQueue` until they look. One whose request has ended never looks and
-   * loses its place once `maxConcurrent` more slots have been freed; several slots can
-   * be freed before a live one looks.
+   * number of slots freed since, that one included. Filled on Cloudflare Workers
+   * only. They keep their place in `maxQueue` until they look. One whose request has
+   * ended never looks and loses its place once `maxConcurrent` more slots have been
+   * freed; several slots can be freed before a live one looks.
    */
   #told = new Map<QueuedWaiter, number>();
 
