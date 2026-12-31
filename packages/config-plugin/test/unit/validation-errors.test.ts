@@ -111,6 +111,15 @@ describe('validation errors naming the setting', () => {
     expect(thrown.message).not.toContain('canary-issues-SYNTHETIC');
   });
 
+  it('keeps the old message when the issues list cannot be inspected', () => {
+    const { proxy, revoke } = Proxy.revocable<unknown[]>([], {});
+    revoke();
+
+    const thrown = messageOf(() => validateConfig({}, throwingSchema({ issues: proxy })));
+
+    expect(thrown.message).toBe('Configuration validation failed.');
+  });
+
   it('reads issues once when formatting a usable list', () => {
     let reads = 0;
     const error = {};

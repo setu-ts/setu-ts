@@ -42,7 +42,7 @@ function isUint8Array(value: unknown): value is Uint8Array {
  * @throws {AuthPluginConfigurationError} When `jwt.secretName` is empty or not text
  */
 export function jwtSecretName(options: JwtOptions): string {
-  const name = options.secretName ?? DEFAULT_JWT_SECRET_NAME;
+  const name = options.secretName === undefined ? DEFAULT_JWT_SECRET_NAME : options.secretName;
   if (typeof name !== 'string' || name === '') {
     throw new AuthPluginConfigurationError(
       'auth-plugin: jwt.secretName must be a non-empty string.',
@@ -89,7 +89,10 @@ export function validateJwtSecrets(
     );
   }
   return Object.freeze(
-    keys.map((key, index) => validateKey(key, keys.length === 1 ? name : `${name} entry ${index}`)),
+    // `Array.from` also visits a missing entry, which `map` skips.
+    Array.from(keys, (key, index) =>
+      validateKey(key, keys.length === 1 ? name : `${name} entry ${index}`),
+    ),
   );
 }
 

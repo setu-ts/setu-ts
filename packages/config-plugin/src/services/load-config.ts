@@ -128,6 +128,8 @@ export async function loadConfig(
 
   // If a validation schema is provided, validate and coerce.
   const validationSchema = given.validationSchema;
+  // Copied first: a schema may edit the object it is given.
+  const loadedValues = validationSchema === undefined ? raw : { ...raw };
   const data: Record<string, unknown> = validationSchema
     ? validateConfig(raw, validationSchema)
     : raw;
@@ -136,7 +138,7 @@ export async function loadConfig(
   if (validationSchema !== undefined) {
     // Sections may still read loaded text a schema dropped, while
     // `config.get()` keeps answering only the schema's output.
-    storeConfigSectionFallback(config, raw, data);
+    storeConfigSectionFallback(config, loadedValues, data);
   }
   if (policy !== null) {
     // Provenance is derived once, from the structures this pass already

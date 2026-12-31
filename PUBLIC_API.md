@@ -8394,7 +8394,9 @@ capability. The probe is cached for 5 seconds and bounded at 2 seconds through `
 
 Since 0.15.0 the indicator registers with `readiness: false`: it reports in `/health` and no longer
 takes the application out of `/ready`, because the last cached values keep serving during an outage.
-Include it in readiness again with `HealthPlugin({ readiness: { include: ['secrets'] } })`.
+With `staleOnOutage: false` or `cacheTtlSeconds: 0` nothing is kept, so reads can fail while
+`/ready` stays up. Include it in readiness with
+`HealthPlugin({ readiness: { include: ['secrets'] } })`.
 
 ### Notes
 

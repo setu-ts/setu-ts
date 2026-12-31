@@ -54,10 +54,10 @@ export function formatValidationIssueDetail(error: unknown, prefix?: string): st
   } catch {
     return undefined;
   }
-  if (!Array.isArray(issues) || issues.length === 0) {
-    return undefined;
-  }
   try {
+    if (!Array.isArray(issues) || issues.length === 0) {
+      return undefined;
+    }
     const listed = issues.slice(0, MAX_LISTED_ISSUES).map((issue) => formatIssue(issue, prefix));
     const remaining = issues.length - listed.length;
     return listed.join(', ') + (remaining > 0 ? ` and ${remaining} more` : '');

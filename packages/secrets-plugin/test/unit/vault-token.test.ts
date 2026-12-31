@@ -624,6 +624,25 @@ describe('Vault token as a function: disconnect', () => {
     await expect(next).resolves.toBe('still-old');
   });
 
+  it('asks for no new token when the refusal arrives after disconnect', async () => {
+    const { calls, pending, http } = deferredHttp();
+    let tokenCalls = 0;
+    const provider = new HashiCorpVaultProvider({
+      address: 'https://vault.example.com',
+      token: () => Promise.resolve(`test-token-${++tokenCalls}`),
+      http,
+    });
+    await provider.connect();
+    const read = provider.get('a');
+    await flush();
+    await provider.disconnect();
+    pending[0]?.resolve(new Response(null, { status: 403 }));
+    const error = await captureRejection(read);
+    expect((error as Error).message).toContain('HTTP 403');
+    expect(tokenCalls).toBe(1);
+    expect(calls).toHaveLength(1);
+  });
+
   it('does not become ready when disconnect happens while connect runs', async () => {
     const token = new Deferred<string>();
     const provider = new HashiCorpVaultProvider({

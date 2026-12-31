@@ -774,14 +774,19 @@ export class HashiCorpVaultProvider implements SecretProvider {
   ): Promise<VaultAnswer> {
     const url = this.#dataUrl(name);
     const used = this.#currentToken;
+    const generation = this.#generation;
     const res = await this.#request(url, buildInit(used), readBody, false, used);
-    if (res.status !== HTTP_FORBIDDEN || typeof this.#tokenSource !== 'function') {
+    if (
+      res.status !== HTTP_FORBIDDEN ||
+      typeof this.#tokenSource !== 'function' ||
+      generation !== this.#generation // disconnected meanwhile: ask for no new token
+    ) {
       return res;
     }
     const token = await this.#refreshToken(used);
     if (token === null) return res;
     const retry = await this.#request(url, buildInit(token), readBody, false, token);
-    if (retry.status === HTTP_FORBIDDEN) {
+    if (retry.status === HTTP_FORBIDDEN && generation === this.#generation) {
       // The newest token was refused as well: wait before asking again.
       this.#refusedAt = this.#clock();
     }

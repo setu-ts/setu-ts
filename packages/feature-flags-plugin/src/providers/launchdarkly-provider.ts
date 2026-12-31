@@ -544,7 +544,8 @@ export class LaunchDarklyProvider implements FlagProvider {
   /**
    * Flushes pending events (bounded), then closes the client and drops every
    * cached snapshot. Teardown is synchronous, so evaluations during the
-   * flush answer the fallback. A second `stop()` does nothing.
+   * flush answer the fallback. A second `stop()` does nothing. An injected
+   * client that a `start()` took up again during the flush stays open.
    */
   async stop(): Promise<void> {
     const client = this.#client;
@@ -568,7 +569,8 @@ export class LaunchDarklyProvider implements FlagProvider {
         });
       }
     }
-    client.close();
+    // A `start()` during the flush may use the same injected client again.
+    if (this.#client !== client) client.close();
   }
 
   /**

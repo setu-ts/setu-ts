@@ -1748,8 +1748,8 @@ breaks at its ends.
   needs 32 bytes; spaces around a part are ignored.
 - Spaces and line breaks at the ends of a value without commas are ignored too. A key stored with
   them changes, so tokens issued before the upgrade stop verifying.
-- To keep one literal key, remove the commas, or pass it as `jwt.secret` in code, which is never
-  split.
+- To keep a key exactly as it is, commas and spaces included, pass it as `jwt.secret` in code, which
+  is never split.
 
 ## 0.14.1
 

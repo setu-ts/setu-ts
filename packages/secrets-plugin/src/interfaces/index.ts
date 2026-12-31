@@ -415,9 +415,10 @@ export type SecretsPluginOptions = {
  * `null`, never by throwing.
  *
  * Error discipline for `get`/`set` (and the health probe): throw
- * `SecretProviderUnavailableError` when the store cannot be reached — the
- * cached last value then stays in use while `staleOnOutage` is enabled.
- * Any other error ends the cached value for the name. A store that cannot
+ * `SecretProviderUnavailableError` when the store cannot be reached. After a
+ * failed `get` the cached last value then stays in use while `staleOnOutage`
+ * is enabled; any other error of `get` ends it. A failed `set` always ends
+ * it, because the store may have applied the value. A store that cannot
  * write throws `ReadOnlySecretProviderError` from `set`.
  *
  * @since 0.15.0

@@ -454,6 +454,21 @@ describe('stop flush', () => {
     expect([first.closeCount, second.closeCount]).toEqual([1, 1]);
   });
 
+  it('keeps an injected client open that a restart uses again', async () => {
+    const client = new LocalLaunchDarklyClient();
+    const provider = new LaunchDarklyProvider({ client });
+    await provider.start();
+    client.flushGate = createDeferred<unknown>();
+    const stopping = provider.stop();
+    await provider.start();
+    client.flushGate.resolve(undefined);
+    await stopping;
+    expect(client.closeCount).toBe(0);
+    expect(provider.status().healthy).toBe(true);
+    await provider.stop();
+    expect(client.closeCount).toBe(1);
+  });
+
   it('waits for flush before close', async () => {
     const client = new LocalLaunchDarklyClient();
     const provider = new LaunchDarklyProvider({ client });

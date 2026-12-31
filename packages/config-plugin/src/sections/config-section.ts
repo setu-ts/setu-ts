@@ -61,7 +61,7 @@ const sectionFallbacks = new WeakMap<IConfig, IConfigSectionFallback>();
  * Stores the loaded values a schema may have dropped, for section reads.
  *
  * @param config - The loader-made configuration snapshot
- * @param raw - The loaded (expanded) values before schema parsing
+ * @param raw - The caller's own copy of the loaded (expanded) values before schema parsing
  * @param output - The schema's parsed output
  * @internal
  */
@@ -71,7 +71,7 @@ export function storeConfigSectionFallback(
   output: Readonly<Record<string, unknown>>,
 ): void {
   sectionFallbacks.set(config, {
-    raw: { ...raw },
+    raw,
     outputKeys: new Set(Object.keys(output)),
   });
 }
@@ -136,16 +136,18 @@ export function getConfigSection<T>(config: IConfig, definition: ConfigSection<T
 
   // A config that never went through the loader has no startup record, so
   // each section is validated on first use and only a success is kept.
-  const firstUse =
-    firstUseSections.get(config) ??
-    new Map<ConfigSection<unknown>, UnknownConfigSectionCacheEntry>();
+  let firstUse = firstUseSections.get(config);
+  if (firstUse === undefined) {
+    // Stored before the schema runs, so a schema that reads another section shares it.
+    firstUse = new Map<ConfigSection<unknown>, UnknownConfigSectionCacheEntry>();
+    firstUseSections.set(config, firstUse);
+  }
   const kept = firstUse.get(definition);
   if (kept !== undefined && isEntryForDefinition(kept, definition)) return kept.value;
   try {
     const selected = selectConfigSectionValues(config, definition);
     const value = definition.schema.parse(selected);
     firstUse.set(definition, createConfigSectionCacheEntry(definition, value));
-    firstUseSections.set(config, firstUse);
     return value;
   } catch (error) {
     // No cause: the caught error may carry values.

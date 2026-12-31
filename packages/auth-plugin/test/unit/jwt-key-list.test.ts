@@ -65,6 +65,24 @@ describe('jwt.secretName', () => {
     ).resolves.toEqual([NEW]);
   });
 
+  it('refuses null as the name, also when the default secret exists', () => {
+    expect(() =>
+      resolveJwtSecret({ secretName: null as never }, registry({}), { JWT_SECRET: NEW }),
+    ).toThrow(/jwt\.secretName must be a non-empty string/);
+  });
+
+  it('refuses a key list with a missing entry', () => {
+    const only = new Array<string>(1);
+    expect(() => resolveJwtSecret({ secret: only }, registry({}), {})).toThrow(
+      /jwt\.secret must be text or a Uint8Array/,
+    );
+    const second = [NEW];
+    second[2] = NEW;
+    expect(() => resolveJwtSecret({ secret: second }, registry({}), {})).toThrow(
+      /jwt\.secret entry 1 must be text or a Uint8Array/,
+    );
+  });
+
   it('refuses an empty or non-text secretName', () => {
     expect(() => resolveJwtSecret({ secretName: '' }, registry({}), {})).toThrow(
       AuthPluginConfigurationError,

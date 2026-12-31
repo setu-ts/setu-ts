@@ -73,6 +73,26 @@ describe('sections see values a schema dropped', () => {
     expect(config.has('APP_HOST')).toBe(false);
   });
 
+  it('reads loaded text for a key the schema removed from its input', async () => {
+    const schema: StructuralSchema<unknown> = {
+      parse: (input: unknown) => {
+        delete (input as Record<string, string>)['APP_HOST'];
+        return input;
+      },
+    };
+    const section = defineConfigSection({
+      prefix: 'APP_',
+      keys: ['HOST'],
+      schema: identitySchema<Record<string, unknown>>(),
+    });
+    const config = await loadConfig(createRuntime({ env: { APP_HOST: 'localhost' } }), {
+      validationSchema: schema,
+      sections: [section],
+    });
+    expect(config.has('APP_HOST')).toBe(false);
+    expect(getConfigSection(config, section)).toEqual({ HOST: 'localhost' });
+  });
+
   it('reads the schema value when the schema output owns the key', async () => {
     const schema: StructuralSchema<unknown> = {
       parse: () => ({ APP_PORT: 3000, APP_HOST: 'schema-host' }),
@@ -174,6 +194,29 @@ describe('sections on configs that never went through the loader', () => {
     // The success is kept: no further parse.
     expect(getConfigSection(config, section)).toEqual({ MODE: 'production' });
     expect(parses).toBe(2);
+  });
+
+  it('keeps a section that the schema of another section reads', () => {
+    let parses = 0;
+    const inner = defineConfigSection({
+      prefix: 'DB_',
+      keys: ['URL'],
+      schema: {
+        parse(input: unknown): unknown {
+          parses += 1;
+          return input;
+        },
+      },
+    });
+    const config = makeConfig({ DB_URL: 'memory', APP_MODE: 'test' });
+    const outer = defineConfigSection({
+      prefix: 'APP_',
+      keys: ['MODE'],
+      schema: { parse: () => getConfigSection(config, inner) },
+    });
+    const nested = getConfigSection(config, outer);
+    expect(getConfigSection(config, inner)).toBe(nested);
+    expect(parses).toBe(1);
   });
 
   it('reads several sections from one config, each validated once', () => {

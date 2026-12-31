@@ -314,8 +314,9 @@ ends.
 
 The `secrets` health indicator reports lifecycle and reachability in `/health` and no longer takes
 the application out of `/ready`: the last values keep traffic flowing during an outage, so a replica
-is not withdrawn for it. To fail readiness on a secrets outage again, name the indicator in the
-health plugin's readiness include list: `HealthPlugin({ readiness: { include: ['secrets'] } })`.
+is not withdrawn for it. With `staleOnOutage: false` or `cacheTtlSeconds: 0` nothing is kept, so
+reads can fail while `/ready` stays up. To fail readiness on a secrets outage, name the indicator in
+the health plugin's readiness include list: `HealthPlugin({ readiness: { include: ['secrets'] } })`.
 
 The plugin passes a name to the store as you wrote it; only `env` rewrites it. `database/password`
 works with AWS and Vault. Azure Key Vault accepts only letters, digits and `-`, and Google Secret
@@ -369,21 +370,28 @@ is a `SecretProvider`:
 | `get(name)`        | Reads one secret: the value, or `null` when it does not exist.                                                 |
 | `set(name, value)` | Writes one secret. A store that cannot write rejects with `ReadOnlySecretProviderError`.                       |
 
-Throw `SecretProviderUnavailableError` from `get` or `set` when the store cannot be reached — the
-cached last value then stays in use while `staleOnOutage` is enabled. Any other error ends the
-cached value for that name. Methods are called through the instance, so they may read instance
-state:
+Throw `SecretProviderUnavailableError` from `get` or `set` when the store cannot be reached. After a
+failed `get` the cached last value then stays in use while `staleOnOutage` is enabled; any other
+error of `get` ends it. A failed `set` always ends it, because the store may have applied the value.
+Methods are called through the instance, so they may read instance state:
 
 ```typescript
 import { SecretsPlugin } from '@setu-ts/secrets-plugin';
 import type { SecretProvider } from '@setu-ts/secrets-plugin';
 
 const values = new Map<string, string>();
+let ready = false;
 
 const store: SecretProvider = {
-  connect: () => Promise.resolve(),
-  disconnect: () => Promise.resolve(),
-  isReady: () => true,
+  connect: () => {
+    ready = true;
+    return Promise.resolve();
+  },
+  disconnect: () => {
+    ready = false;
+    return Promise.resolve();
+  },
+  isReady: () => ready,
   get: (name) => Promise.resolve(values.get(name) ?? null),
   set: (name, value) => {
     values.set(name, value);
