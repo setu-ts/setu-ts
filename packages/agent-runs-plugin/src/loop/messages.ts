@@ -1,7 +1,7 @@
 import type { AgentRunEntryRow, AgentRunJson, AgentRunRow } from '@setu-ts/common';
 import { AgentRunStateError } from '@setu-ts/common';
 import type { ModelMessage, ToolSet } from 'ai';
-import type { AiRuntime } from '../runtime/ai-runtime.ts';
+import type { AiRuntime, CheckBound } from '../runtime/ai-runtime.ts';
 
 /** JSON round trip prevents mutable SDK objects escaping into persistence. @internal */
 export function json(value: unknown): AgentRunJson {
@@ -47,14 +47,14 @@ export function messages(run: AgentRunRow, entries: readonly AgentRunEntryRow[])
   ]) as unknown as ModelMessage[];
 }
 /** Strip all executable hooks and SDK approvals from tools sent to a model. @internal */
-export function schemaOnly(tools: ToolSet, ai: AiRuntime): ToolSet {
+export function schemaOnly(tools: ToolSet, ai: AiRuntime, bound?: CheckBound): ToolSet {
   return Object.fromEntries(
     Object.entries(tools).map(([name, tool]) => [
       name,
       {
         ...(tool.inputSchema === undefined
           ? {}
-          : { inputSchema: ai.modelSchema(tool.inputSchema) }),
+          : { inputSchema: ai.modelSchema(tool.inputSchema, bound) }),
         ...(tool.description === undefined ? {} : { description: tool.description }),
       },
     ]),

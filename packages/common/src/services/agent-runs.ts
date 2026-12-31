@@ -204,7 +204,7 @@ export interface AgentRunPendingApproval {
   readonly toolCallId: string;
   /** Application tool name. */
   readonly toolName: string;
-  /** The value the tool's input schema produced, as JSON; the raw input when it is not JSON. */
+  /** The value the tool's input schema produced, as JSON. */
   readonly input: AgentRunJson;
   /** Persisted lifecycle state. */
   readonly status: AgentRunApprovalRow['status'];

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { jsonSchema } from 'ai';
-import { failureLogger, harness, definition, fakeAi, MESSAGES } from '../fixtures/harness.ts';
+import { failureLogger, harness, definition, fakeAi, row, MESSAGES } from '../fixtures/harness.ts';
+import { claim, RunHandOver } from '../../src/lease/lease.ts';
+import { checkInputs } from '../../src/loop/tool-input.ts';
 import type { AgentRunDefinition } from '../../src/index.ts';
 
 const TOOL_MS = 77;
@@ -75,9 +77,9 @@ describe('timeouts.toolMs before a tool runs', () => {
     try {
       h.fire(TOOL_MS);
       await h.settle();
-      const row = (await h.store.get(runId))!;
-      expect(row).toMatchObject({ status: 'completed', error: null, toolTimeouts: 0 });
-      expect(JSON.stringify(await h.store.entries(row))).toContain('Agent tool failed.');
+      const run = (await h.store.get(runId))!;
+      expect(run).toMatchObject({ status: 'completed', error: null, toolTimeouts: 0 });
+      expect(JSON.stringify(await h.store.entries(run))).toContain('Agent tool failed.');
       expect(execute).not.toHaveBeenCalled();
       expect(logger.warn).toHaveBeenCalledWith('Agent tool failed.', {
         definition: 'demo',
@@ -140,6 +142,48 @@ describe('timeouts.toolMs before a tool runs', () => {
       expect(execute).not.toHaveBeenCalled();
     } finally {
       release();
+      await h.close();
+    }
+  });
+
+  it.each(HOLDERS)('a clean stop hands a run over that waits for %s', async (holder) => {
+    const { h, runId, execute, release } = await hanging(holder, TOOL_MS);
+    try {
+      await h.service.drain();
+      const run = (await h.store.get(runId))!;
+      expect(run).toMatchObject({ status: 'ready', leaseOwner: '' });
+      expect((await h.store.entries(run)).map((entry) => entry.kind)).toEqual(['model']);
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await h.close();
+    }
+  });
+
+  it('ends with the reason of the holder, not as a failed check, when the run is stopped', async () => {
+    const h = await harness();
+    try {
+      await h.store.create(row());
+      const lease = (await claim(h.store, h.runtime, row(), 'A', 30000, 0))!;
+      const reached = Promise.withResolvers<void>();
+      const validate = () => {
+        reached.resolve();
+        return new Promise<never>(() => {});
+      };
+      const checked = checkInputs(
+        h.deps.ai,
+        definition({
+          tools: { act: { inputSchema: jsonSchema({}, { validate }), execute: () => 'ran' } },
+        }),
+        [{ toolCallId: 'c', toolName: 'act', input: {} }],
+        lease,
+      );
+      await reached.promise;
+      const reason = new RunHandOver();
+      lease.controller.abort(reason);
+      await expect(checked).rejects.toBe(reason);
+      lease.stop();
+    } finally {
       await h.close();
     }
   });

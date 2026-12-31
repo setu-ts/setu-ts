@@ -74,6 +74,62 @@ describe('real AI SDK', () => {
       await h.close();
     }
   });
+  for (const [label, wait] of [
+    ['never ends', () => new Promise<never>(() => {})],
+    ['ends after toolMs', () => new Promise((resolve) => setTimeout(resolve, 200))],
+  ] as const)
+    it(`tells the model about an input check that ${label}, and the run goes on`, async () => {
+      const usage = {
+        inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 1, text: 1, reasoning: 0 },
+      };
+      let turn = 0;
+      const model = new MockLanguageModelV4({
+        doStream: () => {
+          const first = turn++ === 0;
+          return Promise.resolve({
+            stream: new ReadableStream({
+              start(c) {
+                c.enqueue({ type: 'stream-start', warnings: [] });
+                if (first)
+                  c.enqueue({ type: 'tool-call', toolCallId: 'c', toolName: 'act', input: '{}' });
+                const unified = first ? 'tool-calls' : 'stop';
+                c.enqueue({ type: 'finish', finishReason: { unified, raw: unified }, usage });
+                c.close();
+              },
+            }),
+          });
+        },
+      });
+      const check = vi.fn(async (value: unknown) => {
+        await wait();
+        return { success: true as const, value };
+      });
+      const execute = vi.fn(() => 'effect');
+      const h = await harness(
+        definition({
+          model: () => model,
+          timeouts: { toolMs: 20 },
+          tools: { act: tool({ inputSchema: jsonSchema({}, { validate: check }), execute }) },
+        }),
+        await loadAi(),
+      );
+      const { setTimeout: later, clearTimeout: forget } = globalThis;
+      h.runtime.setTimeout = (fn, ms) => later(fn, ms) as never;
+      h.runtime.clearTimeout = (handle) => forget(handle as never);
+      try {
+        const { runId } = await h.service.start(h.ctx(), 'demo', {
+          messages: [{ role: 'user', content: 'Hi' }],
+        });
+        await h.settle();
+        expect(await h.store.get(runId)).toMatchObject({ status: 'completed', error: null });
+        expect(check).toHaveBeenCalledOnce();
+        expect(execute).not.toHaveBeenCalled();
+        expect(JSON.stringify(model.doStreamCalls[1]?.prompt)).toContain('Agent call timed out.');
+      } finally {
+        await h.close();
+      }
+    });
   it('waits for approval when the SDK tool declares needsApproval: true', async () => {
     const model = new MockLanguageModelV4({
       doStream: () =>

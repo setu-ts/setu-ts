@@ -70,26 +70,40 @@ export class ApprovedInputChangedError extends Error {
 export class ApprovalInputNotPlainError extends Error {
   override readonly name = 'ApprovalInputNotPlainError';
 }
+/** Whether the prototype is `Array.prototype` or `Date.prototype` itself, of any realm. */
+function isBuiltIn(value: object): boolean {
+  const above = Object.getPrototypeOf(Object.getPrototypeOf(value)) as object | null;
+  return above !== null && Object.getPrototypeOf(above) === null;
+}
 /**
  * Whether JSON shows this value completely: text, finite numbers, booleans,
  * `null`, valid dates, and lists and plain objects of these. A property may be
- * `undefined`, because JSON leaves it out.
+ * `undefined`, because JSON leaves it out. Anything JSON would hide is refused.
  * @internal
  */
 export function isPlainInput(value: unknown, parents: readonly object[] = []): boolean {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value);
   if (typeof value !== 'object' || parents.includes(value)) return false;
-  if (value instanceof Date) return !Number.isNaN(value.getTime());
-  const inside = [...parents, value];
-  if (Array.isArray(value)) return Array.from(value).every((item) => isPlainInput(item, inside));
-  // `isPrototypeOf` names `Object.prototype`, also one from another realm.
-  const prototype = Object.getPrototypeOf(value) as object | null;
-  if (prototype !== null && !Object.hasOwn(prototype, 'isPrototypeOf')) return false;
-  return Reflect.ownKeys(value).every((key) => {
-    const property = Object.getOwnPropertyDescriptor(value, key)!;
-    if (typeof key === 'symbol' || !property.enumerable || !('value' in property)) return false;
-    return property.value === undefined || isPlainInput(property.value, inside);
+  let keys = Reflect.ownKeys(value);
+  if (value instanceof Date)
+    return isBuiltIn(value) && keys.length === 0 && !Number.isNaN(value.getTime());
+  const list = Array.isArray(value);
+  if (list) {
+    // Its items and `length`, and nothing else.
+    if (!isBuiltIn(value) || keys.length !== value.length + 1) return false;
+    keys = Array.from(value.keys(), String);
+  } else {
+    // `isPrototypeOf` names `Object.prototype`, also one from another realm.
+    const prototype = Object.getPrototypeOf(value) as object | null;
+    if (prototype !== null && !Object.hasOwn(prototype, 'isPrototypeOf')) return false;
+  }
+  return keys.every((key) => {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key === 'symbol' || !property?.enumerable || !('value' in property)) return false;
+    return (
+      (!list && property.value === undefined) || isPlainInput(property.value, [...parents, value])
+    );
   });
 }
 /** Whether a person or a function decides about this tool's calls. */

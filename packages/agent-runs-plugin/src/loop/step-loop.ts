@@ -292,7 +292,10 @@ export async function stepLoop(
         const generation = deps.ai.model({
           model,
           messages: messages(lease.row, entries),
-          tools: schemaOnly(definition.tools ?? {}, deps.ai),
+          // The SDK checks a call's input itself while the model answers.
+          tools: schemaOnly(definition.tools ?? {}, deps.ai, (check) =>
+            timed(lease, definition.timeouts?.toolMs, check),
+          ),
           maxOutputTokens: definition.maxOutputTokens,
           abortSignal: signal,
           ...(definition.system === undefined ? {} : { system: definition.system }),
