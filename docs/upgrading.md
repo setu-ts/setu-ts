@@ -1904,7 +1904,8 @@ and Wrangler warns about when both are there. A project that keeps its Wrangler 
 **Who:** projects where `setu add realtime-backplane --backplane messaging` wrote the call, on a
 NATS broker (`@setu-ts/cli`).
 
-Add `topic: 'app.realtime'` to `RealtimeBackplanePlugin`. NATS has no stream for the default topic.
+Add `topic: 'app.<project>.realtime'` to `RealtimeBackplanePlugin`, the same on every instance. NATS
+has no stream for the default topic.
 
 ### Serve `public/` from the full-stack development server
 

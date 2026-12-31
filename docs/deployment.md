@@ -95,12 +95,13 @@ transport section. Adoption records no generated secrets. Names must match `^[A-
 malformed entries refuse the member, while absent or empty lists are omitted.
 
 A member's optional `envFilePaths` records the custom dotenv paths that the generic `.env`/`.env.*`
-rules do not cover. `generate app --dotenv`, `setu adopt` and `setu add auth|session` add to it, and
-the managed root `.dockerignore` lists each as `apps/<member>/<path>` on every regeneration, so an
-image never copies the member's secrets. The list only grows: a path stays listed after the config
-moves to another file, because the old file may still hold a secret the CLI generated. Each path
-follows the `--dotenv` grammar: relative segments of letters, digits, `.`, `_` and `-`, not ending
-in `.example`, which is the committed example's name.
+rules do not cover. `generate app --dotenv`, `setu adopt`, `setu add` and `setu credentials init`
+add to it, and the managed root `.dockerignore` lists each as `apps/<member>/<path>`; if you edited
+that file, the command prints the line to add. So an image never copies the member's secrets. The
+list only grows: a path stays listed after the config moves to another file, because the old file
+may still hold a secret the CLI generated. Each path follows the `--dotenv` grammar: relative
+segments of letters, digits, `.`, `_` and `-`, not ending in `.example`, which is the committed
+example's name.
 
 `WorkspaceManifest.name` records the Compose project name. A legacy manifest without it derives the
 name from the root directory's basename, and the next write records it. Slugging lower-cases the
@@ -868,10 +869,10 @@ The generated workspace `.dockerignore` excludes `**/.env` and `**/.env.*`, so t
 `.env.test` too, and keeps `!**/.env.example`; the root `.gitignore` ignores `.env`/`.env.*` and
 keeps the example. The rules cover the default `.env` and any name beginning `.env.`. A custom
 `--dotenv name` that does not match those patterns is recorded on the member's `envFilePaths` by
-`setu generate app`, `setu adopt` and `setu add auth|session`, and the managed `.dockerignore` lists
-it by its path from the workspace root (for example `apps/billing/local.env`): that file sits at the
-workspace root, and a pattern without a slash matches only there. Because the file is regenerated
-from the record, the entry survives every later `generate app`.
+`setu generate app`, `setu adopt`, `setu add` and `setu credentials init`, and the managed
+`.dockerignore` lists it by its path from the workspace root (for example `apps/billing/local.env`):
+that file sits at the workspace root, and a pattern without a slash matches only there. Because the
+file is regenerated from the record, the entry survives every later `generate app`.
 
 `setu adopt` moves a configured single-segment dotenv pair into the member, where the member's
 `envFilePath` reads it, and writes `apps/<member>/.gitignore` with `/<name>` for the moved dotenv
