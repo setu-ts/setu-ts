@@ -73,6 +73,13 @@ describe('planNodeDevtool setu-shaped dev scripts', () => {
       nodeDevtoolEnvFileFlag(),
     );
     expect(result).toEqual({ ok: true });
+    // Another file list never came with that script.
+    const other = planNodeDevtool(
+      JSON.stringify({ ...complete, scripts: { dev } }),
+      'package.json',
+      nodeDevtoolEnvFileFlag(['.env.local']),
+    );
+    expect(other.ok).toBe(false);
   });
 
   it('refuses the current script when envFilePath changed since it was written', () => {

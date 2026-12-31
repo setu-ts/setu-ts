@@ -53,6 +53,24 @@ describe('readSecretValue in a terminal', () => {
     expect(s.input.readableLength).toBe(0);
   });
 
+  it('takes the value when only empty lines follow it', async () => {
+    const s = streams();
+    const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');
+    s.input.write('hush\r\r');
+    expect(await read).toBe('hush');
+  });
+
+  it('reports Ctrl+C after the value as an interrupt, not as more lines', async () => {
+    const s = streams();
+    const run = new AbortController();
+    const options = { ...s, terminal: true, onInterrupt: () => run.abort() };
+    const read = readSecretValue(options, 'Value: ', run.signal);
+    s.input.write('hush\r');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    s.input.write('\x03');
+    expect(await read).toBeNull();
+  });
+
   it('takes a line that ends in CR and LF as one', async () => {
     const s = streams();
     const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');

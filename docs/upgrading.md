@@ -2665,9 +2665,9 @@ the same files as plugin commands do now. A later flag wins:
 ```
 
 In `prisma.config.ts`, put `'.env.local'` before `'.env'` in the file list. For Drizzle, delete
-`drizzle.config.ts` and run `setu add database --type drizzle` again. With the devtool, change the
-`dev` script too; `setu devtool enable` prints the line. Delete a `.env.local` you do not want read.
-A project whose `envFilePath` names other files is unchanged.
+`drizzle.config.ts`, run `setu add database --type drizzle --dialect <yours>` again, and put your
+own edits back. With the devtool, change the `dev` script too. Delete a `.env.local` you do not want
+read. A project whose `envFilePath` names other files is unchanged.
 
 ### Exempt gRPC reflection from form CSRF yourself
 

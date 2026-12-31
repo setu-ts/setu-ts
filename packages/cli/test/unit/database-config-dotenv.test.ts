@@ -45,6 +45,12 @@ describe('the generated drizzle.config.ts on Node', () => {
     expect(await url(undefined, { DATABASE_URL: 'shell' })).toBe('shell');
   });
 
+  it('keeps the address the test migration passes, though .env holds the same', async () => {
+    await writeFile(join(dir, '.env.local'), 'DATABASE_URL=local\n');
+    const passed = { DATABASE_URL: 'env', SETU_KEEP_DATABASE_URL: '1' };
+    expect(await url(undefined, passed)).toBe('env');
+  });
+
   it('takes the file the project names, not a .env beside it', async () => {
     await writeFile(join(dir, 'app.env'), 'DATABASE_URL=named\n');
     expect(await url(['app.env'])).toBe('named');

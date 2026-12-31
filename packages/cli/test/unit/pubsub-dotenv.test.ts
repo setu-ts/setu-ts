@@ -159,8 +159,8 @@ it.each(['node', 'bun', 'deno', 'cloudflare-workers'] as const)(
 );
 
 it.each([
-  ['pubsub', ['PUBSUB_EMULATOR_HOST']],
-  ['service-bus', ['SERVICE_BUS_ADMIN_CONNECTION_STRING']],
+  ['pubsub', ['PUBSUB_PROJECT_ID', 'PUBSUB_EMULATOR_HOST']],
+  ['service-bus', ['SERVICE_BUS_CONNECTION_STRING', 'SERVICE_BUS_ADMIN_CONNECTION_STRING']],
   ['redis', []],
 ] as const)('gives the tests the emulator address of %s', async (broker, names) => {
   const rows = new Map(brokerEnvVariables(brokerSpec(broker)).map((r) => [r.name, r.develop]));

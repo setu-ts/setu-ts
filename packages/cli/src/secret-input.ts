@@ -35,8 +35,9 @@ function watchForMore(input: Readable): { quiet(signal?: AbortSignal): Promise<b
     const second = key.sequence === '\n' && previous === '\r';
     previous = key.sequence;
     if (second) return;
-    if (ended) more = true;
-    else ended = lineEnd;
+    if (!ended) ended = lineEnd;
+    // Empty lines after the value are not part of it.
+    else if (!lineEnd) more = true;
     onKey();
   });
   return {
@@ -87,11 +88,13 @@ export async function readSecretValue(
   options.output.write(message);
   try {
     const value = await reader.read('', signal);
-    if (value !== null && !(await paste.quiet(signal)))
+    const complete = value === null || (await paste.quiet(signal));
+    if (signal?.aborted === true) return null;
+    if (!complete)
       throw new Error(
         'The pasted value has several lines, so nothing was changed. Pipe it instead: setu credentials set <NAME> < file',
       );
-    return signal?.aborted === true ? null : value;
+    return value;
   } finally {
     reader.close();
     options.output.write('\n');

@@ -613,7 +613,7 @@ const command =${assigned};
 const result = spawnSync(command, {
   shell: true,
   stdio: 'inherit',
-  env: { ...process.env, DATABASE_URL: url },
+  env: { ...process.env, DATABASE_URL: url, SETU_KEEP_DATABASE_URL: '1' },
 });
 process.exitCode = result.status ?? 1;
 `;
@@ -678,9 +678,12 @@ ${
     ? `import { parseEnv } from 'node:util';
 
 // drizzle-kit has already read .env. Its values are taken out again, so the files
-// below decide in the order the application reads them. A shell value stays.
+// below decide in the order the application reads them. A shell value stays, unless it
+// equals the one in .env: the two cannot be told apart. test/support/migrate.ts passes
+// the test database's address and asks to keep it.
 const preloaded = existsSync('.env') ? parseEnv(readFileSync('.env', 'utf8')) : {};
 for (const [name, value] of Object.entries(preloaded)) {
+  if (name === 'DATABASE_URL' && process.env.SETU_KEEP_DATABASE_URL) continue;
   if (process.env[name] === value) delete process.env[name];
 }
 `

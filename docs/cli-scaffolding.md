@@ -44,7 +44,8 @@ setu new my-app --template rest --dotenv config/local.env
 - A template with a signing secret also writes `.env.test`. Commit it: it holds a separate
   `test-only-` value that only tests load, so a fresh clone's tests run.
 - For Pub/Sub and Service Bus, `.env.test` also names the local emulator, so tests use it and not
-  the real service.
+  the real service. In a workspace where a member gains messaging later, or the broker changes, set
+  the address in that member's `.env` and `.env.test` yourself.
 - Socket targets get `test/app.test.ts`, which starts the real app, checks `/health` (`/` on the
   minimal host) and stops it.
 - Every target gets a `README.md` and a `.gitignore`, and takes the framework from npm.
