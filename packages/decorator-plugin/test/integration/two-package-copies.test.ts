@@ -252,6 +252,55 @@ describe('a class decorated by another installed copy', () => {
     ]);
   });
 
+  it('skips only the discovered file whose class extends one of the second copy', async () => {
+    const second = await secondCopy();
+    const fs = {
+      readdir: () => Promise.resolve(['bad.ts', 'good.ts']),
+      stat: () => Promise.resolve({ isDirectory: false, isFile: true }),
+    };
+    const result = await first.discoverControllers(
+      { path: '/app' },
+      { fs } as never,
+      undefined,
+      (file) => {
+        if (file.includes('bad')) {
+          @second.Injectable()
+          class Base {}
+          @first.Controller('/bad')
+          class BadController extends Base {}
+          return Promise.resolve({ BadController });
+        }
+        @first.Controller('/good')
+        class GoodController {}
+        return Promise.resolve({ GoodController });
+      },
+    );
+    expect(result.controllers.map((found) => found.name)).toEqual(['GoodController']);
+    expect(result.errors).toEqual([
+      { file: '/app/bad.ts', error: expect.stringContaining("Class 'Base', a base class of") },
+    ]);
+  });
+
+  it('starts twice with a class whose metadata object a custom decorator froze', async () => {
+    const freeze = (_target: unknown, context: ClassDecoratorContext) => {
+      Object.freeze(context.metadata);
+    };
+    @freeze
+    class FrozenController {
+      @first.Get('/x')
+      x() {
+        return { ok: true };
+      }
+    }
+    for (let round = 0; round < 2; round++) {
+      const app = createApplication({
+        plugins: [RuntimePlugin(), first.DecoratorPlugin({ controllers: [FrozenController] })],
+      });
+      await app.start();
+      await app.stop();
+    }
+  });
+
   it('starts for a method-only class this copy already read, used by a second application', async () => {
     class MethodOnlyController {
       @first.Get('/ping')

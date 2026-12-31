@@ -580,7 +580,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#expect-503-and-504-from-a-full-worker-pool-plugin-pool)).
 - **BREAKING — cqrs-plugin, decorator-plugin** (PR pending) — Two handlers for one command or one
   query stop the start with both names; before, only the last one ran
-  ([upgrade step](docs/upgrading.md#give-each-command-and-query-one-handler)).
+  ([upgrade step](docs/upgrading.md#give-each-command-and-query-of-cqrs-plugin-one-handler)).
 - **BREAKING — kernel, testing** (PR pending) — `inject()` sends a string body as
   `text/plain;charset=UTF-8`, as `fetch()` does; before, as JSON
   ([upgrade step](docs/upgrading.md#send-json-from-inject-as-an-object)).

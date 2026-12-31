@@ -61,7 +61,8 @@ export class DecoratorCopyError extends Error {
  * decorated: its own copy list names another copy; or its pending writes are
  * taken and no copy says so, which is how a version before 0.15.0 leaves it.
  *
- * Such a version leaves no trace on a class that has class decorators only.
+ * Such a version leaves no trace on a class that has class decorators only, and
+ * no copy leaves one on a frozen metadata object.
  *
  * @param target - The class the plugin is about to read
  * @throws {DecoratorCopyError} When another installed copy decorated the class
@@ -81,7 +82,7 @@ export function assertSameCopy(target: Constructor): void {
       continue;
     }
     const pending = ownPending(carrier);
-    if (pending !== null && pending.length === 0) {
+    if (pending?.length === 0 && Object.isExtensible(carrier)) {
       throw new DecoratorCopyError(owner, target, 'a version before 0.15.0');
     }
   }

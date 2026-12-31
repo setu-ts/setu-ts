@@ -77,11 +77,13 @@ export function ownCopies(carrier: MetadataCarrier): unknown[] | null {
 }
 
 /**
- * Notes on a class's metadata object that this copy holds its records.
+ * Notes on a class's metadata object that this copy holds its records. A
+ * custom decorator may have frozen the object, which then stays as it is.
  *
  * @param carrier - The class's own metadata object
  */
 export function markCopy(carrier: MetadataCarrier): void {
+  if (!Object.isExtensible(carrier)) return;
   const copies = ownCopies(carrier);
   if (copies === null) carrier[COPIES_KEY] = [THIS_COPY];
   else if (!copies.includes(THIS_COPY)) copies.push(THIS_COPY);

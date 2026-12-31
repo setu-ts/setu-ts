@@ -1909,7 +1909,7 @@ and plain text in the list need no change.
   (`WorkerTaskTimeoutError`).
 - To answer otherwise, catch the error in the handler and send your own response.
 
-### Give each command and query one handler
+### Give each command and query of `cqrs-plugin` one handler
 
 **Who:** applications with two handlers for one command or query type, in `commandHandlers`,
 `queryHandlers`, or methods with `@CommandHandler` or `@QueryHandler`.
@@ -1967,10 +1967,10 @@ A form is now compared by its fields, not by its raw bytes. A key stored before 
 
 **Who:** Apps whose start is refused with "another installed copy of @setu-ts/decorator-plugin".
 
-The application refuses to start when a class carries decorators of one installed copy of the
-package while `DecoratorPlugin` comes from another. Run `pnpm why @setu-ts/decorator-plugin`, point
-every package at the same version, and install again. A class found by `autoDiscover` is not
-registered, and a warning names its file.
+The application refuses to start when it can tell that a class was decorated by one installed copy
+of the package while `DecoratorPlugin` comes from another. Run `pnpm why @setu-ts/decorator-plugin`,
+point every package at the same version, and install again. With `autoDiscover`, a file that exports
+such a class is skipped with a warning.
 
 ## 0.14.1
 
