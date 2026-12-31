@@ -45,6 +45,17 @@ The application no longer starts, and names the tool. Take text or a number and 
 The tool now gets the converted value, as `streamText` gives it. Remove a second conversion in
 `execute`, in `needsApproval` and in the functions of `approval.tools`.
 
+For a tool that needs an approval, convert to a BigInt, `Map`, `Set` or class instance inside
+`execute`: an approval cannot show such a value, so the call now fails.
+
+### Allow approval functions and input checks their time in `timeouts.toolMs`
+
+**Who:** agent-run definitions with `timeouts.toolMs`, and a function in `approval.tools` or a tool
+whose `inputSchema` has an asynchronous check.
+
+The function and the check now get `toolMs` as well. A function that takes longer fails the run, and
+a check that takes longer is a tool error. Set `toolMs` to the slowest of the three.
+
 ### Send model messages to an agent run
 
 **Who:** callers of `start()` and `startAs()`.

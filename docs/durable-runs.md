@@ -226,7 +226,10 @@ the HTTP chat route's budget middleware.
 without an entry uses its own `needsApproval`, as a value or a function. The answer is stored before
 the tool runs, so it is asked once. When the function throws, the run fails and the tool does not
 run. The tool runs only with the value that a person or such a function saw. If its schema later
-produces another one, the call fails and the tool does not run.
+produces another one, the call fails and the tool does not run. A call that needs a decision fails
+as a tool error, without asking anybody, when its value is not plain data: a BigInt, `Map`, `Set`,
+class instance, `NaN` or `Infinity`. Dates and `undefined` properties are allowed. Convert to such a
+type inside `execute`.
 
 - **Who decides.** The user who started the run, or whoever `canDecide(principal, run)` allows. Such
   a person finds the approval in `listApprovals()` with the tool's name and input, even without
@@ -290,7 +293,8 @@ cancellation. This wait has no separate bound; configure the store's own call bo
 
 ## What exactly-once means here
 
-No tool result is lost, but a tool can run twice. What that means depends on the tool:
+A stored tool result is used again, not asked for again. A tool whose result was not stored can run
+twice, and the second result can differ. What that means depends on the tool:
 
 | The tool is                   | Database writes                                          | Runs again                                                                  |
 | ----------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------- |
@@ -300,14 +304,21 @@ No tool result is lost, but a tool can run twice. What that means depends on the
 - Pass `call.idempotencyKey` to every outside service a tool calls. The key is the same in every
   attempt, so the service can tell a repeat. This is needed for a named tool too: a transaction does
   not cover an outside call.
+- The result of a named tool is kept for `retentionMs` plus one day, at most 30 days. If the process
+  stops between the tool's commit and the next step, and no instance runs for longer than that, the
+  tool runs again.
 - A named tool holds a database connection while it runs. Name only the tools that need it, and do
   not wait for slow services in them.
 - Named tools need `IdempotencyPlugin` with the `transactional` option, as above. Without it the
   application does not start. With no named tool you can leave that plugin out.
 - An error in a tool rolls a named tool's writes back and goes to the model as a tool error.
 
-**Timeouts.** `timeouts.toolMs` gives up on a call. A sweep tries again once the lease has run out,
-up to `toolAttempts` times (default 3); then the run fails with `tool-timeout`. If a named tool's
+**Timeouts.** The check of a tool's input and each function that decides on an approval get
+`timeouts.toolMs` too. A check that takes longer is a tool error. Such a function that takes longer
+fails the run with `execution-failed`, and `retry()` asks it again.
+
+`timeouts.toolMs` gives up on a call. A sweep tries again once the lease has run out, up to
+`toolAttempts` times (default 3); then the run fails with `tool-timeout`. If a named tool's
 transaction is still open then, the attempt counts and the tool does not start. Such a transaction
 can still commit after the run failed, and it holds a connection until it ends. Set a bound in the
 database: on PostgreSQL `idle_in_transaction_session_timeout` for a tool that hangs, and

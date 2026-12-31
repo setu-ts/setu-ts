@@ -19,8 +19,12 @@ All notable changes to this project are documented here. The format follows
   JSON Schema, such as one with `z.date()`, is refused at start; its runs failed before
   ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-agent-run-tools)).
 - **BREAKING — agent-runs-plugin** (#PENDING) — A tool, its `needsApproval` and a function in
-  `approval.tools` get the value the `inputSchema` produces; they got the model's raw input
+  `approval.tools` get the value the `inputSchema` produces; they got the model's raw input. A call
+  that needs a decision fails when its value is not plain data
   ([upgrade step](docs/upgrading.md#stop-converting-agent-run-tool-input-yourself)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — `timeouts.toolMs` also bounds the check of a tool's
+  input and each function that decides on an approval
+  ([upgrade step](docs/upgrading.md#allow-approval-functions-and-input-checks-their-time-in-timeoutstoolms)).
 - **BREAKING — agent-runs-plugin** (#PENDING) — `start` and `startAs` refuse an empty list and
   anything that is no model message with a 400, before a run is stored
   ([upgrade step](docs/upgrading.md#send-model-messages-to-an-agent-run)).

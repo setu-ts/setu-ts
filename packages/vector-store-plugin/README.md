@@ -319,9 +319,10 @@ export const plugin = VectorStorePlugin({
 `PgVectorStore` creates one table per collection, `vs_<name>`, with a `scope` column in its primary
 key and an HNSW cosine index. `ensure: 'create'` (default) creates missing objects;
 `ensure: 'verify'` only checks them and refuses a missing table, for applications whose migrations
-own the DDL. Several replicas may start at once with either mode: one creates the objects while the
-others wait. Both modes check the `vector` extension version, the column's dimensions and the two
-indexes. A migration must create them with these names and shapes:
+own the DDL. With `create`, several replicas may start at once: one creates the objects while the
+others wait. With `verify`, run the migration before the replicas start; they do not wait for it.
+Both modes check the `vector` extension version, the column's dimensions and the two indexes. A
+migration must create them with these names and shapes:
 
 ```sql
 CREATE INDEX vs_documents_src ON vs_documents (scope, source_id);

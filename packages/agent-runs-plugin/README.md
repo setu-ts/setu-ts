@@ -139,7 +139,10 @@ error text, so a tool cannot return an image as an image.
 - **Approval.** `approval.tools` maps a tool name to `true` or to `(input, run) => boolean`. A tool
   without an entry uses its own `needsApproval`. When such a function throws, the run fails and the
   tool does not run. The tool runs only with the value that a person or such a function saw. If the
-  schema later produces another one, the call fails and the tool does not run.
+  schema later produces another one, the call fails and the tool does not run. A call that needs a
+  decision fails as a tool error, without asking anybody, when its value is not plain data: a
+  BigInt, `Map`, `Set`, class instance, `NaN` or `Infinity`. Dates and `undefined` properties are
+  allowed. Convert to such a type inside `execute`.
 - **Errors.** An error in a tool goes to the model as `Agent tool failed.` and the run goes on.
 
 ### A tool can run twice
@@ -163,6 +166,10 @@ do not wait for slow services in them.
 
 ### Tool timeouts
 
+The check of a tool's input and each function that decides on an approval get `timeouts.toolMs` too.
+A check that takes longer is a tool error. Such a function that takes longer fails the run with
+`execution-failed`, and `retry()` asks it again.
+
 `timeouts.toolMs` aborts the signal a tool gets and gives up on the call. A sweep tries again once
 the lease has run out, up to `toolAttempts` times (default 3); then the run fails with
 `tool-timeout`. A tool that ignores its signal may still be working when the next attempt starts.
@@ -182,8 +189,9 @@ query.
 
 - **Retry.** `retry()` continues a failed run after its last finished step. A finished tool does not
   run again, and an unfinished one gets the same key. The result of a named tool is kept a day
-  longer than `retentionMs`, at most 30 days. Of two retries at the same moment one wins; the other
-  gets a 409. A run whose retention time is over cannot be retried.
+  longer than `retentionMs`, at most 30 days; a run that no instance continues for longer than that
+  can run the tool again. Of two retries at the same moment one wins; the other gets a 409. A run
+  whose retention time is over cannot be retried.
 - **Clean stop.** `app.stop()` hands every active run back, and another instance continues it at its
   next sweep. Only a run inside a named tool waits until its lease has run out.
 - **Crash.** Another instance takes the run over after `leaseMs` plus `maxClockSkewMs`. After
@@ -191,8 +199,9 @@ query.
   does not count.
 
 A failed run and a failed tool are each one warning in the log, with the definition, the tool and
-the class of the error, and its HTTP status if it has one. The message and the input are not logged,
-except the hint to name a tool in `transactionalTools`, which holds no values.
+the class of the error, and its HTTP status if it has one. A call whose input is refused while the
+model still answers is not logged; the model gets the reason. The message and the input are not
+logged, except the hint to name a tool in `transactionalTools`, which holds no values.
 
 ## Storage
 
