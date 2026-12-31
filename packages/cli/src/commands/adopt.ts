@@ -62,7 +62,11 @@ import {
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { detectPluginsWith } from '../utils/plugin-detector.ts';
 import { parseJsonc } from '../utils/manifest-reader.ts';
-import { COMPOSE_FILE, logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
+import {
+  COMPOSE_FILE,
+  logContainerOutcomes,
+  workspaceContainerFiles,
+} from '../workspace/compose.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
 import {
   DISCOVERY_MODULE,
@@ -97,7 +101,7 @@ import {
   isWorkspaceRuntime,
   workspaceProfile,
 } from '../workspace/runtime-profile.ts';
-import { brokerSpec } from '../workspace/transport.ts';
+import { brokerSpec, memberServiceClash } from '../workspace/transport.ts';
 import { planAdoptedBus, readDevEntryPort } from '../workspace/adopt-config.ts';
 import { composeFileName, composeHostPorts } from '../workspace/compose-name.ts';
 import { loadConfigParser } from '../diagnostics/config-ast.ts';
@@ -737,6 +741,11 @@ async function adoptProject(
     };
   }
   const transport = brokerSpec(bus.broker, bus.redisClient);
+  const clash = memberServiceClash(names.kebab, transport);
+  if (clash !== undefined) {
+    deps.error(`${clash} Pass --name <member>. Nothing was changed.`);
+    return EXIT_ERROR;
+  }
 
   // The root's own files, minus the one the project keeps at this level.
   // `.gitignore` is NOT adopted, so a project that has one keeps it exactly where
@@ -823,7 +832,10 @@ async function adoptProject(
     const helper = nodeRedisModuleFile();
     created.push({ ...helper, path: joinPath(memberRoot, helper.path), createOnly: true });
   }
-  for (const file of workspaceContainerFiles(manifest, transport, profile)) created.push(file);
+  // The project's own ignore rules are recorded on the member and its Dockerfile has moved,
+  // so the root's copies are written whatever is at those paths now.
+  for (const file of workspaceContainerFiles(manifest, transport, profile))
+    created.push(file.keepEdited === true ? { ...file, keepEdited: false } : file);
   for (const file of workspaceK8sFiles(manifest, transport)) created.push(file);
 
   // The root `bunfig.toml` a Bun workspace root carries. Three cases, decided
@@ -1143,7 +1155,7 @@ async function adoptProject(
       if (outcome.outcome !== 'created') continue;
       deps.log(`created ${escapeName(outcome.path)}`);
     }
-    logPreloadCreated(deps.log, outcomes, project);
+    logContainerOutcomes(deps.log, outcomes, project);
 
     // The entry has to bind the allocated port rather than the literal it carried as
     // a standalone project, or the member answers nothing at the address its

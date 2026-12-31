@@ -1006,12 +1006,18 @@ describe('renderDockerignore', () => {
     expect(text).toContain('local.env');
   });
 
-  it('keeps every ignore pattern identical for both kinds of project', () => {
-    const workspace = renderDockerignore('workspace');
-    const standalone = renderDockerignore('standalone');
-    // Only the first comment line differs: the same things never reach the daemon.
-    expect(workspace.split('\n').slice(1).join('\n')).toBe(
-      standalone.split('\n').slice(1).join('\n'),
+  it('leaves out the same things in both kinds of project, and build folders per member', () => {
+    const rules = (kind: 'workspace' | 'standalone'): string[] =>
+      renderDockerignore(kind)
+        .split('\n')
+        .filter((line) => line !== '' && !line.startsWith('#'));
+    const member = ['apps', 'libs'].flatMap((folder) =>
+      ['coverage', 'dist', 'build'].map((name) => `${folder}/*/${name}`),
+    );
+    const workspace = rules('workspace');
+    expect(workspace).toEqual(expect.arrayContaining(member));
+    expect(workspace.filter((rule) => !member.includes(rule)).sort()).toEqual(
+      rules('standalone').sort(),
     );
   });
 });

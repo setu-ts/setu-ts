@@ -118,8 +118,8 @@ for (const host of [
       const ignored = files.find((file) => file.path === '.dockerignore')!.contents;
       for (const pattern of [
         'node_modules',
-        '**/dist',
-        '**/build',
+        '\ndist\n',
+        '\nbuild\n',
         'coverage',
         '.git',
         '**/.env',

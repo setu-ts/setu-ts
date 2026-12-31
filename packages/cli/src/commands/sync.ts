@@ -13,6 +13,7 @@ import {
 } from './check.ts';
 import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import { readWorkspaceManifest, WORKSPACE_MANIFEST } from '../workspace/manifest.ts';
+import { logContainerOutcomes } from '../workspace/compose.ts';
 import { managedFiles } from './workspace.ts';
 import { diagnoseProject } from '../diagnostics/diagnose.ts';
 import {
@@ -234,6 +235,7 @@ async function regenerateRootManagedFiles(
       ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),
     });
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    logContainerOutcomes(deps.log, outcomes, dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {

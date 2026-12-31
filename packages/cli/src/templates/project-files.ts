@@ -2445,15 +2445,16 @@ docker run --rm -p 3000:3000 ${generatedVariables.map((variable) => `-e ${variab
 
   // Deno's nodeModulesDir: 'auto' creates node_modules for standalone projects too.
   const testSecrets = signingSecretNames(manifest);
-  const gitignore = `node_modules/\ncoverage/\n.setu-ts/write.lock/\n.env\n.env.*\n!.env.example\n${
+  // Output folders are anchored: a feature module named `coverage` or `dist` is source.
+  const gitignore = `node_modules/\n/coverage/\n.setu-ts/write.lock/\n.env\n.env.*\n!.env.example\n${
     testSecrets.length === 0 ? '' : `${ENV_TEST_IGNORE_LINE}\n`
-  }${runtime === 'node' ? 'dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
+  }${runtime === 'node' ? '/dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
     // A frontend build's output and its typegen directory are generated, so
     // they are ignored like any other build artifact — the generated file used
     // to list only `coverage/` and the env file, which left a minified bundle
     // tracked (D2) and a `.react-router/` typegen directory committed.
     generatedOutputDirs(manifest)
-      .map((dir) => `${dir}/\n`)
+      .map((dir) => `/${dir}/\n`)
       .join('')
   }${manifest?.envFilePath === undefined || manifest.envFilePath === '.env' ? '' : `${manifest.envFilePath}\n!${manifest.envFilePath}.example\n`}${
     // M113d §3.10: on Workers the local variables live in `.dev.vars` (the file

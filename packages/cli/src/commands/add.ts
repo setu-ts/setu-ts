@@ -102,6 +102,7 @@ import {
   type GeneratedFile,
   findExisting,
   joinPath,
+  keptFileLines,
   readExistingText,
   resolveDir,
   writeFiles,
@@ -7549,6 +7550,7 @@ async function addOne(
   }
   for (const outcome of outcomes) {
     deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    for (const line of keptFileLines(outcome)) deps.log(line);
     if (outcome.path === defaultedConfig?.path && outcome.outcome === 'created')
       printDefaultedDotenvNote(defaultedConfig.name, false);
   }

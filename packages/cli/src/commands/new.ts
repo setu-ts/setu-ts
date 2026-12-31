@@ -29,6 +29,7 @@ import {
   withQueueArgs,
 } from '../templates/broker.ts';
 import type { ResolvedHost } from '../templates/project-files.ts';
+import { brokerAddressRefusal } from '../workspace/broker-address.ts';
 import type { RedisClient } from '../workspace/transport.ts';
 import {
   DEFAULT_DEVTOOL_PORT,
@@ -362,6 +363,8 @@ function readWorkspaceBroker(args: ParsedArgs):
         `address. It applies to ${applies}.`,
     };
   }
+  const refusal = brokerAddressRefusal(rawUrl, spec.connection.variable);
+  if (refusal !== undefined) return { ok: false, message: refusal };
   return { ok: true, spec, url: rawUrl };
 }
 

@@ -62,7 +62,7 @@ import { type PluginReach, readPluginReach } from './config-graph.ts';
 import { renderTransportSection, replaceTransportSection } from './root-files.ts';
 import { GRPC_CALLER_CLIENTS, GRPC_PLUGIN, grpcTargets, rpcSpec, type RpcStyle } from './rpc.ts';
 import { workspaceProfile } from './runtime-profile.ts';
-import { type BrokerName, brokerSpec } from './transport.ts';
+import { type BrokerName, brokerSpec, memberServiceClash } from './transport.ts';
 import {
   renderTransportModule,
   TRANSPORT_EXPORTS,
@@ -85,7 +85,8 @@ export type TransportChange =
       readonly kind: 'broker';
       readonly broker: BrokerName;
       readonly brokerUrl?: string;
-      readonly redisClient?: 'node-redis';
+      /** The Redis driver; left out, a broker that stays the same keeps its own. */
+      readonly redisClient?: 'ioredis' | 'node-redis';
     }
   | { readonly kind: 'rpc'; readonly member: string; readonly rpc: RpcStyle };
 
@@ -1040,14 +1041,16 @@ function applyChange(manifest: WorkspaceManifest, change: TransportChange): Work
       }),
     };
   }
-  const { brokerUrl: _url, redisClient: _client, ...rest } = manifest;
+  const { brokerUrl, redisClient, ...rest } = manifest;
+  // A setting the command does not name stays, unless it belongs to the broker being left.
+  const same = change.broker === manifest.broker;
+  const nextUrl = change.brokerUrl ?? (same ? brokerUrl : undefined);
+  const nextClient = change.redisClient ?? (same ? redisClient : undefined);
   return {
     ...rest,
     broker: change.broker,
-    ...(change.brokerUrl === undefined ? {} : { brokerUrl: change.brokerUrl }),
-    ...(change.redisClient === undefined || change.broker !== 'redis'
-      ? {}
-      : { redisClient: change.redisClient }),
+    ...(nextUrl === undefined ? {} : { brokerUrl: nextUrl }),
+    ...(nextClient === 'node-redis' ? { redisClient: nextClient } : {}),
   };
 }
 
@@ -1139,6 +1142,20 @@ export async function planTransportChange(
   const profile = workspaceProfile(next.runtime);
   const before = brokerSpec(manifest.broker, manifest.redisClient);
   const after = brokerSpec(next.broker, next.redisClient);
+  if (next.broker !== manifest.broker) {
+    const clashes = next.members
+      .map((member) => memberServiceClash(member.name, after))
+      .filter((clash) => clash !== undefined);
+    if (clashes.length > 0) {
+      return {
+        ok: false,
+        messages: [
+          ...clashes,
+          `Rename the member first: its folder in ${MEMBERS_DIR}/, its name in ${WORKSPACE_MANIFEST} and its package name.`,
+        ],
+      };
+    }
+  }
   // An RPC change reaches the member and every member that calls it: a caller's
   // module registers the plugin's client for its gRPC targets (M139b §3.12).
   const affected =

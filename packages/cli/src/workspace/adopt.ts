@@ -879,11 +879,13 @@ async function projectDockerignoreLines(
     return { ok: false, message: inspectionFailureMessage(path, cause) };
   }
   // Every release rendered these rules; only the comments between them changed.
-  const generated = new Set(
-    [renderDockerignore('standalone'), renderDockerignore('workspace')].flatMap((rendered) =>
-      rendered.split('\n'),
-    ),
-  );
+  const generated = new Set([
+    ...renderDockerignore('standalone').split('\n'),
+    ...renderDockerignore('workspace').split('\n'),
+    // Releases before 0.15.0 left these out at every depth.
+    '**/dist',
+    '**/build',
+  ]);
   const lines: string[] = [];
   let leavesOutExample = false;
   for (const raw of (text ?? '').replace(/^\uFEFF/, '').split('\n')) {

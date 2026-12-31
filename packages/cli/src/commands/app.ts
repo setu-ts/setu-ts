@@ -71,7 +71,7 @@ import {
   renderDiscoveryModule,
   SERVICE_PORT_EXPORT,
 } from '../workspace/discovery-module.ts';
-import { logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
+import { logContainerOutcomes, workspaceContainerFiles } from '../workspace/compose.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
 import {
@@ -82,7 +82,12 @@ import {
 import type { PortProbe } from '../workspace/port-probe.ts';
 import { withWorkspaceMember } from '../workspace/member-host.ts';
 import { planRootNodeModulesDir, ROOT_MANIFEST } from '../workspace/root-manifest.ts';
-import { BROKERS, type BrokerSpec, brokerSpec } from '../workspace/transport.ts';
+import {
+  BROKERS,
+  type BrokerSpec,
+  brokerSpec,
+  memberServiceClash,
+} from '../workspace/transport.ts';
 import {
   RPC_ALIASES,
   RPC_STYLES,
@@ -652,6 +657,14 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     deps.error('Choose a different name, or remove that member from the workspace first.');
     return EXIT_ERROR;
   }
+  const clash = memberServiceClash(
+    name,
+    brokerSpec(read.manifest.broker, read.manifest.redisClient),
+  );
+  if (clash !== undefined) {
+    deps.error(`${clash} Choose another one.`);
+    return EXIT_ERROR;
+  }
 
   const dependencies = stringFlags(args.flags, 'depends-on');
   if (args.flags['depends-on'] !== undefined && dependencies === undefined) {
@@ -1097,7 +1110,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         : { root: deps.dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    logPreloadCreated(deps.log, outcomes, deps.dir);
+    logContainerOutcomes(deps.log, outcomes, deps.dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {

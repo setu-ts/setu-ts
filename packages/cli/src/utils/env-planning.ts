@@ -563,7 +563,11 @@ async function planRenderedContainerFiles(
     const current = pending?.contents ?? (await readProjectText(deps, path, file.path));
     if (current === null) return false;
     if (current === file.contents) continue;
-    const edit = { path, contents: file.contents };
+    const edit = {
+      path,
+      contents: file.contents,
+      ...(file.keepEdited === true ? { keepEdited: true } : {}),
+    };
     if (pending === undefined) edits.push(edit);
     else edits.splice(edits.indexOf(pending), 1, edit);
   }

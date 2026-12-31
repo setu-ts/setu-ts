@@ -922,3 +922,20 @@ export function listBrokers(): readonly BrokerName[] {
 export function listQueues(): readonly BrokerName[] {
   return BROKERS.filter((name) => name === 'memory' || BROKER_SPECS[name].queueArgs !== undefined);
 }
+
+/**
+ * Why a member may not have a name under a broker: the local stack runs the broker as a Compose
+ * service, and one Compose file cannot hold two services of one name.
+ *
+ * @param member - The member's name
+ * @param spec - The workspace broker's facts
+ * @returns The refusal, or `undefined` when the name is free
+ */
+export function memberServiceClash(member: string, spec: BrokerSpec): string | undefined {
+  const services = [...(spec.compose?.services ?? '').matchAll(/^ {2}([a-z][\w-]*):$/gm)];
+  if (!services.some(([, service]) => service === member)) return undefined;
+  return (
+    `The ${spec.name} broker runs as the Compose service "${member}" in docker/compose.yaml, ` +
+    `so no member can have that name.`
+  );
+}

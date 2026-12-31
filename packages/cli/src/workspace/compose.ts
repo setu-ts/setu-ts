@@ -40,7 +40,8 @@ import {
   TELEMETRY_PRELOAD_PATH,
 } from '../templates/telemetry-preload.ts';
 import type { GeneratedFile, WriteOutcome } from '../utils/file-writer.ts';
-import { classifyFiles, formatDryRunOutcome } from '../utils/file-writer.ts';
+import { withEditMark } from '../utils/edited-file.ts';
+import { classifyFiles, formatDryRunOutcome, keptFileLines } from '../utils/file-writer.ts';
 import { hostVariable } from './discovery-module.ts';
 import { spelledForFolder } from './libs-ignore.ts';
 import { LIBS_DIR } from './library.ts';
@@ -99,19 +100,21 @@ export function relativeFromRoot(root: string, path: string): string {
 }
 
 /**
- * Prints the one line every container-file writer prints when it created a
- * preload: the Dockerfile starts Node with it, so the file is required.
+ * Prints what every container-file writer says after its outcomes: the line for
+ * a created preload, which the Dockerfile starts Node with, and what an edited
+ * `Dockerfile` or `.dockerignore` lacks.
  *
  * @param log - The output sink
  * @param outcomes - The outcomes of the write batch
  * @param root - The workspace root, absolute
  */
-export function logPreloadCreated(
+export function logContainerOutcomes(
   log: (message: string) => void,
   outcomes: readonly WriteOutcome[],
   root: string,
 ): void {
   for (const outcome of outcomes) {
+    for (const line of keptFileLines(outcome)) log(line);
     if (outcome.outcome !== 'created') continue;
     const relative = relativeFromRoot(root, outcome.path);
     if (!isPreloadPath(relative)) continue;
@@ -474,9 +477,13 @@ export function renderDockerignore(
     '# copied over what the image installed for itself.',
     '.git',
     '.gitignore',
-    'coverage',
-    '**/dist',
-    '**/build',
+    // Build output sits at the top of a project, member or library. Not `**/dist`:
+    // a feature module named `dist` or `build` is source the image needs.
+    ...(kind === 'workspace' ? ['', `${MEMBERS_DIR}/*/`, `${LIBS_DIR}/*/`] : ['']).flatMap((at) => [
+      `${at}coverage`,
+      `${at}dist`,
+      `${at}build`,
+    ]),
     'main.dev.ts',
     `${MEMBERS_DIR}/*/main.dev.ts`,
     // Dotenv files never reach an image, wherever a member keeps them.
@@ -792,19 +799,29 @@ secrets:
       : [];
 
   return [
-    { path: DOCKERFILE, contents: renderDockerfile(profile), managed: true },
+    {
+      path: DOCKERFILE,
+      contents: withEditMark(renderDockerfile(profile)),
+      managed: true,
+      keepEdited: true,
+    },
     {
       path: DOCKERIGNORE,
-      contents: renderDockerignore('workspace', [
-        ...members.flatMap((member) =>
-          [
-            ...(member.envFilePaths ?? []),
-            ...(member.deploy?.dockerignore ?? []).map(spelledForFolder),
-          ].map((path) => `${MEMBERS_DIR}/${member.name}/${path}`),
-        ),
-        ...(manifest.libsDockerignore ?? []).map((rule) => `${LIBS_DIR}/${spelledForFolder(rule)}`),
-      ]),
+      contents: withEditMark(
+        renderDockerignore('workspace', [
+          ...members.flatMap((member) =>
+            [
+              ...(member.envFilePaths ?? []),
+              ...(member.deploy?.dockerignore ?? []).map(spelledForFolder),
+            ].map((path) => `${MEMBERS_DIR}/${member.name}/${path}`),
+          ),
+          ...(manifest.libsDockerignore ?? []).map(
+            (rule) => `${LIBS_DIR}/${spelledForFolder(rule)}`,
+          ),
+        ]),
+      ),
       managed: true,
+      keepEdited: true,
     },
     { path: COMPOSE_FILE, contents: compose, managed: true },
     ...(backing?.files ?? []).map((file) => ({ ...file, managed: true })),

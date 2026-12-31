@@ -1,8 +1,8 @@
 node_modules/
-dist/
+/dist/
 .wrangler/
 src/gen/
-build/
+/build/
 .react-router/
 package-lock.json
 bun.lock

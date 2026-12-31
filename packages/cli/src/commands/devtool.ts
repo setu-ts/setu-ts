@@ -34,7 +34,7 @@ import {
   DOCKERIGNORE,
   dryRunLine,
   isPreloadPath,
-  logPreloadCreated,
+  logContainerOutcomes,
   workspaceContainerFiles,
 } from '../workspace/compose.ts';
 import type { WriteOutcome } from '../utils/file-writer.ts';
@@ -871,7 +871,7 @@ async function enableInWorkspace(
   for (const outcome of outcomes) {
     deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
   }
-  logPreloadCreated(deps.log, outcomes, dir);
+  logContainerOutcomes(deps.log, outcomes, dir);
   deps.log('');
   deps.log(
     `Enabled the devtool for ${escapeName(member.name)}: the connector listens on` +

@@ -8,6 +8,7 @@ import type { IFileSystem, StatResult } from '@setu-ts/common';
 import { EXIT_ERROR, EXIT_OK } from '../constants.ts';
 import { isMissingPath, failureMessage, withFailedPath } from './filesystem-errors.ts';
 import { InterruptedError, throwIfInterrupted, withWritePhaseClaim } from './interruption.ts';
+import { isEditedFile, missingGeneratedLines } from './edited-file.ts';
 import { escapeName } from './names.ts';
 
 /** Optional CLI-only handle-based I/O, supplied by the executable's process boundary. */
@@ -129,6 +130,13 @@ export interface GeneratedFile {
    * Mutually exclusive with `managed` in meaning; do not combine them.
    */
   readonly createOnly?: boolean;
+  /**
+   * With {@linkcode managed}: the contents carry the checksum line of
+   * `withEditMark`. A file on disk that no longer matches its own line is the
+   * developer's: the writer leaves it as it is and reports `kept` with the
+   * generated lines it lacks.
+   */
+  readonly keepEdited?: boolean;
   /**
    * With {@linkcode managed}: the first line the CLI writes into this file.
    * The file is rewritten only while it is absent or its contents on disk still
@@ -554,7 +562,23 @@ type JournalUndo =
 /** The observable result of one planned file write. */
 export interface WriteOutcome {
   readonly path: string;
-  readonly outcome: 'created' | 'updated' | 'unchanged';
+  readonly outcome: 'created' | 'updated' | 'unchanged' | 'kept';
+  /** With `kept`: the generated lines the edited file does not have. */
+  readonly missing?: readonly string[];
+}
+
+/**
+ * The lines to print about an edited file the CLI left alone.
+ *
+ * @param outcome - The file's outcome
+ * @returns The lines, or none for a file that was not kept or lacks nothing
+ */
+export function keptFileLines(outcome: WriteOutcome): readonly string[] {
+  if (outcome.missing === undefined || outcome.missing.length === 0) return [];
+  return [
+    `You edited ${escapeName(outcome.path)}, so it was left as it is. Add these lines if you need them:`,
+    ...outcome.missing.map((line) => `  ${escapeName(line)}`),
+  ];
 }
 
 /**
@@ -567,7 +591,9 @@ export interface WriteOutcome {
 export function formatDryRunOutcome(outcome: WriteOutcome): string {
   return outcome.outcome === 'unchanged'
     ? `unchanged ${escapeName(outcome.path)}`
-    : `would ${outcome.outcome === 'created' ? 'create' : 'update'} ${escapeName(outcome.path)}`;
+    : outcome.outcome === 'kept'
+      ? [`would keep ${escapeName(outcome.path)}`, ...keptFileLines(outcome)].join('\n')
+      : `would ${outcome.outcome === 'created' ? 'create' : 'update'} ${escapeName(outcome.path)}`;
 }
 
 function outcomeFor(path: string, before: Uint8Array | undefined, after: Uint8Array): WriteOutcome {
@@ -775,6 +801,11 @@ export async function classifyFiles(
       outcomes.push({ path: file.path, outcome: 'unchanged' });
       continue;
     }
+    const kept = await keptEdited(fs, file);
+    if (kept !== undefined) {
+      outcomes.push(kept);
+      continue;
+    }
     outcomes.push(
       outcomeFor(
         file.path,
@@ -784,6 +815,21 @@ export async function classifyFiles(
     );
   }
   return outcomes;
+}
+
+/** The outcome of a file the developer edited, or `undefined` when the CLI may write it. */
+async function keptEdited(
+  fs: ICliFileSystem,
+  file: GeneratedFile,
+): Promise<WriteOutcome | undefined> {
+  if (file.keepEdited !== true) return undefined;
+  const text = await readExistingText(fs, file.path);
+  if (text === undefined || !isEditedFile(text)) return undefined;
+  return {
+    path: file.path,
+    outcome: 'kept',
+    missing: missingGeneratedLines(text, file.contents),
+  };
 }
 
 /** Probes existence without reading or normalizing an application-owned file. */
@@ -965,6 +1011,11 @@ async function writeBatch(
         throwIfInterrupted(options.signal);
         if (await keepCreateOnly(fs, file)) {
           outcomes.push({ path: file.path, outcome: 'unchanged' });
+          continue;
+        }
+        const kept = await keptEdited(fs, file);
+        if (kept !== undefined) {
+          outcomes.push(kept);
           continue;
         }
         // A create-only target kept during preflight may have disappeared since.

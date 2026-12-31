@@ -13,6 +13,7 @@ import {
   assertInsideProject,
   type GeneratedFile,
   joinPath,
+  keptFileLines,
   preflightWrites,
   readExistingText,
   reportDryRunPlan,
@@ -354,7 +355,7 @@ async function credentialsUnlocked(
     const contents = await sealCredentials(crypto.subtle, key, {}, randomBytes);
     throwIfInterrupted(deps.interrupt);
     const edits: GeneratedFile[] = [];
-    const notices = guards?.notices ?? [];
+    const notices = [...(guards?.notices ?? [])];
     let workspaceEdits: readonly GeneratedFile[] = [];
     if (envFile !== undefined) {
       const planned = await planEnvVariableAt(deps, dir, envFile, edits, keyVariable(keyName), key);
@@ -400,7 +401,9 @@ async function credentialsUnlocked(
         // dotenv file would open nothing.
         if (sealed.outcome !== 'created') return false;
         if (edits.length > 0) await writeFiles(fs, edits, writeOptions);
-        if (workspaceEdits.length > 0) await writeFiles(fs, workspaceEdits, workspaceWriteOptions);
+        if (workspaceEdits.length > 0)
+          for (const outcome of await writeFiles(fs, workspaceEdits, workspaceWriteOptions))
+            notices.push(...keptFileLines(outcome));
         return true;
       },
       deps.interrupt,

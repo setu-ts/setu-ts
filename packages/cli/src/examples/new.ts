@@ -224,7 +224,8 @@ export async function runExampleNew(
       for (const path of paths) {
         throwIfInterrupted(deps.interrupt);
         let file: GeneratedFile;
-        if (path === '.gitignore') file = { path, contents: 'node_modules\ndist\n.env\n' };
+        if (path === '.gitignore')
+          file = { path, contents: 'node_modules\n/dist/\n/apps/*/dist/\n.env\n' };
         // Replaced wholesale, so the repository's copy is never downloaded.
         else if (path === 'tsconfig.json') file = { path, contents: exampleTsconfig() };
         else {
