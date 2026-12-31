@@ -197,9 +197,9 @@ describe('isRangeUnsatisfiable', () => {
     expect(result).toBe(false);
   });
 
-  it('should return true for empty range (bytes=-)', () => {
+  it('should return false for a range without offsets (bytes=-)', () => {
     const result = isRangeUnsatisfiable('bytes=-', 1000);
-    expect(result).toBe(true);
+    expect(result).toBe(false);
   });
 
   it('should return true for suffix range of zero', () => {

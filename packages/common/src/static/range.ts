@@ -128,6 +128,8 @@ export function isRangeUnsatisfiable(rangeHeader: string, size: number): boolean
   if (!match) {
     return false;
   }
+  // Neither offset is not a range at all.
+  if (match[1] === '' && match[2] === '') return false;
   // An end before the start is an invalid range (RFC 9110 §14.1.1), so it is ignored too.
   if (match[1] !== '' && match[2] !== '' && Number(match[2]) < Number(match[1])) return false;
   return parsed === null;
