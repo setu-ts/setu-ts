@@ -29,7 +29,7 @@ import type { Constructor } from '@setu-ts/common';
 import { metadataStore } from './metadata-store.ts';
 import { requireDecoratorMetadata } from './symbol-metadata.ts';
 import type { MetadataStore } from './metadata-store.ts';
-import { CLASS_POSITION_KEY, defer, takePendingFrom } from './pending.ts';
+import { CLASS_POSITION_KEY, defer, markCopy, takePendingFrom } from './pending.ts';
 
 /**
  * A standard class decorator that records metadata and leaves the class as it
@@ -92,7 +92,11 @@ export function classDecorator(
 ): SetuClassDecorator {
   return (value, context): void => {
     const target = value as Constructor;
-    flushCarrier(target, requireDecoratorMetadata(context));
+    const carrier = requireDecoratorMetadata(context);
+    // Tells which installed copy recorded this class (see `package-copy.ts`).
+    // Method decorators do not mark: every copy reads the shared pending list.
+    markCopy(carrier);
+    flushCarrier(target, carrier);
     write(metadataStore, target);
   };
 }
@@ -143,7 +147,9 @@ export function classOrMethodDecorator(
   return (value, context): void => {
     if (context.kind === 'class') {
       const target = value as Constructor;
-      flushCarrier(target, requireDecoratorMetadata(context));
+      const carrier = requireDecoratorMetadata(context);
+      markCopy(carrier);
+      flushCarrier(target, carrier);
       onClass(metadataStore, target);
       return;
     }

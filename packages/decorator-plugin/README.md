@@ -25,6 +25,10 @@ supported Zod range is therefore the shared validation contract: `>=4.6.6 <5`.
 import { Controller, DecoratorPlugin, Get } from '@setu-ts/decorator-plugin';
 ```
 
+Install one version of the package. The application refuses to start when a class was decorated by
+another installed copy than the one `DecoratorPlugin` comes from, and the message names the class.
+With `autoDiscover`, a warning names the file instead.
+
 ## Usage
 
 ```typescript

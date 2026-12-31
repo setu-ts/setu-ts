@@ -13,6 +13,7 @@
  */
 import type { Constructor } from '@setu-ts/common';
 
+import { VERSION } from '../version.ts';
 import type { MetadataStore } from './metadata-store.ts';
 
 /**
@@ -57,6 +58,34 @@ export type MetadataCarrier = Record<PropertyKey, unknown>;
  * store could never find, and every route would vanish with nothing logged.
  */
 const PENDING_KEY: symbol = Symbol.for('@setu-ts/decorator-plugin:pending-writes');
+
+/** `Symbol.for`, so that every copy of the package finds the same list. */
+const COPIES_KEY: symbol = Symbol.for('@setu-ts/decorator-plugin:copies');
+
+/** This copy. The object itself is compared; the version is for a message. */
+export const THIS_COPY: { readonly version: string } = Object.freeze({ version: VERSION });
+
+/**
+ * Reads the copies that recorded a class.
+ *
+ * @param carrier - The class's own metadata object
+ * @returns Its own list, never an inherited one, or `null` without one
+ */
+export function ownCopies(carrier: MetadataCarrier): unknown[] | null {
+  const copies: unknown = Object.getOwnPropertyDescriptor(carrier, COPIES_KEY)?.value;
+  return Array.isArray(copies) ? copies : null;
+}
+
+/**
+ * Notes on a class's metadata object that this copy holds its records.
+ *
+ * @param carrier - The class's own metadata object
+ */
+export function markCopy(carrier: MetadataCarrier): void {
+  const copies = ownCopies(carrier);
+  if (copies === null) carrier[COPIES_KEY] = [THIS_COPY];
+  else if (!copies.includes(THIS_COPY)) copies.push(THIS_COPY);
+}
 
 /**
  * Resolves the key a class's decorator metadata is installed under.
@@ -106,7 +135,7 @@ const METADATA_SYMBOL: symbol = resolveMetadataSymbol(
  * @param carrier - The metadata carrier to read
  * @returns The carrier's own pending list, or `null` when it has none of its own
  */
-function ownPending(carrier: MetadataCarrier): PendingWrite[] | null {
+export function ownPending(carrier: MetadataCarrier): PendingWrite[] | null {
   if (!Object.prototype.hasOwnProperty.call(carrier, PENDING_KEY)) {
     return null;
   }
@@ -159,6 +188,29 @@ export function takePending(target: Constructor): readonly PendingWrite[] {
   return takePendingFrom(own?.value);
 }
 
+/**
+ * Reads a class's OWN metadata carrier — the object the decorator runtime
+ * installed on the constructor — without walking the prototype chain.
+ *
+ * The own-property read is the same rule {@linkcode ownPending} applies to the
+ * pending list: a subclass carrier may chain to its base's carrier by
+ * prototype, so an inherited carrier would misread the base's decorator
+ * records as the subclass's own.
+ *
+ * @param target - The class constructor
+ * @returns The carrier installed on the class itself, or `null` when the class
+ *   carries no own metadata object
+ * @since 0.15.0
+ */
+export function ownCarrier(target: Constructor): MetadataCarrier | null {
+  const own = Object.getOwnPropertyDescriptor(target, METADATA_SYMBOL);
+  const carrier: unknown = own?.value;
+  if (typeof carrier !== 'object' || carrier === null) {
+    return null;
+  }
+  return carrier as MetadataCarrier;
+}
+
 /** Returns the constructor chain, nearest class first. */
 export function constructorChain(target: Constructor): Constructor[] {
   const chain: Constructor[] = [];
@@ -190,8 +242,9 @@ export function takePendingFrom(carrier: unknown): readonly PendingWrite[] {
     return [];
   }
   const pending = ownPending(carrier as MetadataCarrier);
-  if (pending === null) {
+  if (pending === null || pending.length === 0) {
     return [];
   }
+  markCopy(carrier as MetadataCarrier);
   return pending.splice(0, pending.length);
 }

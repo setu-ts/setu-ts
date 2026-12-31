@@ -12,6 +12,7 @@
 import type { Constructor, IFileSystem, IRuntimeServices } from '@setu-ts/common';
 
 import { declaresController, metadataStore } from '../metadata/metadata-store.ts';
+import { assertSameCopy } from '../metadata/package-copy.ts';
 import type { MetadataStore } from '../metadata/metadata-store.ts';
 
 /**
@@ -38,7 +39,10 @@ export interface DiscoveryResult {
   readonly controllers: readonly Constructor[];
   /** Discovered service classes. */
   readonly services: readonly Constructor[];
-  /** Files that failed to import, with error messages. */
+  /**
+   * Files that failed to import, or that export a class decorated by another
+   * installed copy of this package, with error messages.
+   */
   readonly errors: ReadonlyArray<{ readonly file: string; readonly error: string }>;
 }
 
@@ -202,7 +206,7 @@ export async function discoverControllers(
 
   for (const file of files) {
     try {
-      await importer(toFileUrl(file));
+      const loaded = await importer(toFileUrl(file));
       for (const key of store.controllers.keys()) {
         if (!beforeControllers.has(key) && declaresController(store, key)) {
           controllers.add(key);
@@ -212,6 +216,10 @@ export async function discoverControllers(
         if (!beforeServices.has(key)) {
           services.add(key);
         }
+      }
+      // The store has no trace of a class another copy of the package recorded.
+      for (const exported of Object.values(loaded ?? {})) {
+        if (typeof exported === 'function') assertSameCopy(exported as Constructor);
       }
     } catch (error) {
       errors.push({

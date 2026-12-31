@@ -65,6 +65,7 @@ import { validateResponseShaping } from '../decorators/response-status.ts';
 import type { ResponseShaping } from '../decorators/response-status.ts';
 
 import { CLASS_POSITION_KEY, constructorChain } from '../metadata/pending.ts';
+import { assertSameCopy } from '../metadata/package-copy.ts';
 import {
   bindByRuntimeConstructor,
   bindIfDecoratedInstance,
@@ -222,11 +223,17 @@ function flattenModules(
       return;
     }
 
-    for (const imported of meta.imports) visit(imported);
-    for (const provider of meta.providers) {
-      if (typeof provider === 'function') providers.push(provider);
-      else factories.push(provider);
+    for (const imported of meta.imports) {
+      assertSameCopy(imported);
+      visit(imported);
     }
+    for (const provider of meta.providers) {
+      if (typeof provider === 'function') {
+        assertSameCopy(provider);
+        providers.push(provider);
+      } else factories.push(provider);
+    }
+    for (const controller of meta.controllers) assertSameCopy(controller);
     controllers.push(...meta.controllers);
   };
 
@@ -2123,6 +2130,20 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
             ctx.logger.warn('Decorator discovery error', { file: e.file, error: e.error });
           }
         }
+      }
+
+      // First, so that no warning about a class without metadata hides the
+      // cause. `flattenModules` checks the members of each module.
+      for (const target of [
+        ...(opts.controllers ?? []),
+        ...(opts.services ?? []),
+        ...ingress,
+        ...(opts.policies ?? []),
+        ...(opts.modules ?? []),
+        ...discoveredControllers,
+        ...discoveredServices,
+      ]) {
+        assertSameCopy(target);
       }
 
       warnControllersWithoutMetadata(ctx, opts.controllers ?? []);
