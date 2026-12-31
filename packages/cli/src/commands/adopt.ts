@@ -57,6 +57,7 @@ import {
   inspectionFailureMessage,
   moveFile,
   planAdoption,
+  stoppedConversion,
   probeSupport,
   pruneAdoptedDirectories,
   rewriteEntryPort,
@@ -106,17 +107,6 @@ import {
   fullStackDevEntryVariants,
 } from '../templates/full-stack-build-files.ts';
 import { planInspectorRewrite } from '../workspace/development-ports.ts';
-import {
-  ADOPT_RECORD,
-  type AdoptRecord,
-  changedSinceCutOff,
-  dropAdoptRecord,
-  readAdoptRecord,
-  REWRITTEN_FILES,
-  undoCutOffAdoption,
-  writeAdoptRecord,
-  recordWrites,
-} from '../workspace/adopt-record.ts';
 import { conversionFiles } from '../workspace/adopt-files.ts';
 import { splitRootOnlyFields } from '../workspace/root-only-fields.ts';
 import { missingModuleCalls } from '../workspace/rewire.ts';
@@ -542,43 +532,12 @@ async function adoptProject(
     return EXIT_ERROR;
   }
   if (existing.ok) {
-    if (args.flags['dry-run'] !== true) await dropAdoptRecord(deps.fs, project);
     deps.error(
       `${escapeName(joinPath(project, WORKSPACE_MANIFEST))} already exists: this IS a workspace.`,
     );
     deps.error(
       `Add a service to it with \`${cliInvocation(existing.manifest.runtime)} generate ${APP_VERB} <name>\`.`,
     );
-    return EXIT_ERROR;
-  }
-
-  // No workspace, and the record of a conversion: that one was killed. It is undone, so this run
-  // plans from the project as it was.
-  try {
-    const cutOff = await readAdoptRecord(deps.fs, project);
-    if (cutOff !== undefined) {
-      if (args.flags['dry-run'] === true) {
-        deps.error(
-          `An earlier setu adopt was stopped before it finished (${ADOPT_RECORD}). ` +
-            'Run it without --dry-run: it puts the project back, then converts it.',
-        );
-        return EXIT_ERROR;
-      }
-      const changed = await changedSinceCutOff(deps.fs, project, cutOff);
-      if (changed !== undefined) {
-        deps.error(
-          `An earlier setu adopt was stopped, and ${escapeName(changed)} changed after that, so nothing was put back. ` +
-            `If the project's files are at the root again, delete ${ADOPT_RECORD} and the copy under ${MEMBERS_DIR}/, then run setu adopt again. ` +
-            'Otherwise save your change outside the project and delete that file. If you had it before setu adopt, ' +
-            'restore it from Git at its old path. Then run setu adopt again.',
-        );
-        return EXIT_ERROR;
-      }
-      await undoCutOffAdoption(deps.fs, project, cutOff);
-      deps.log('Put back the files of an earlier setu adopt that was stopped. Starting again.');
-    }
-  } catch (cause) {
-    deps.error(`Cannot continue an earlier setu adopt: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 
@@ -607,6 +566,26 @@ async function adoptProject(
   const basePort = port.port ?? DEFAULT_BASE_PORT;
 
   const memberRoot = joinPath(MEMBERS_DIR, names.kebab);
+  // SIGKILL and power loss leave a conversion half done. What is where depends on when it stopped,
+  // so this only says so: the developer's own work is not for a command to sort out.
+  try {
+    const stopped = await stoppedConversion(deps.fs, project, names.kebab);
+    if (stopped !== undefined) {
+      deps.error(
+        `${escapeName(joinPath(stopped, CONFIG_MODULE))} exists and ${WORKSPACE_MANIFEST} does not: ` +
+          'an earlier setu adopt was probably killed before it finished. Nothing was changed.',
+      );
+      deps.error(
+        `Before you restore anything from Git, move back what Git does not have from ${escapeName(stopped)}/, ` +
+          'such as .env and uncommitted work. ' +
+          'The steps: https://setu-ts.dev/docs/cli-workspaces/#after-a-killed-setu-adopt',
+      );
+      return EXIT_ERROR;
+    }
+  } catch (cause) {
+    deps.error(inspectionFailureMessage(inspectionPath(cause, project), cause));
+    return EXIT_ERROR;
+  }
   const plan = await planAdoption(deps.fs, project, memberRoot);
   if (!plan.ok) {
     deps.error(plan.message);
@@ -824,10 +803,14 @@ async function adoptProject(
     }
   }
 
-  const ownManifest =
-    profile.manifestKind === 'npm'
-      ? await inspectManifest(deps.fs, joinPath(project, 'package.json'))
-      : undefined;
+  // A killed run may have moved the manifest already, so the member is read when the root has none.
+  let ownManifest: Awaited<ReturnType<typeof inspectManifest>> | undefined;
+  if (profile.manifestKind === 'npm') {
+    for (const dir of memberDir === undefined ? [project] : [project, memberDir]) {
+      ownManifest = await inspectManifest(deps.fs, joinPath(dir, 'package.json'));
+      if (!ownManifest.ok || ownManifest.value !== undefined) break;
+    }
+  }
   if (ownManifest?.ok === false) {
     deps.error(ownManifest.message);
     return EXIT_ERROR;
@@ -1125,38 +1108,15 @@ async function adoptProject(
   }
 
   const originalDeps = deps;
-  // The workspace manifest is written last: until it is there, a run that was killed is undone.
+  // Written last, so a run that was killed never looks like a finished workspace.
   const workspaceManifestPath = joinPath(project, WORKSPACE_MANIFEST);
-  let record: AdoptRecord;
-  try {
-    const originals: Record<string, string> = {};
-    for (const path of REWRITTEN_FILES) {
-      const text = await readExistingText(deps.fs, joinPath(project, path));
-      if (text !== undefined) originals[path] = text;
-    }
-    const creates: string[] = [];
-    for (const file of planned) {
-      const path = file.path.slice(project.length + 1);
-      if (movedDestinations.has(file.path)) continue;
-      if (
-        vacated.has(file.path) ||
-        (await findExisting(deps.fs, [{ path: file.path, contents: '' }])).length === 0
-      )
-        creates.push(path);
-    }
-    record = { moves, creates, originals, written: {} };
-  } catch (cause) {
-    deps.error(inspectionFailureMessage(inspectionPath(cause, project), cause));
-    return EXIT_ERROR;
-  }
   // The whole conversion — moves, rewrites and the manifest edits — runs under
   // the command-level claim (src/cli.ts) and the transaction's write-phase
   // claim: a signal aborts it (and the moves roll back) instead of ending the
   // process with the project half-moved, and one Ctrl-C arriving twice does
   // nothing while a move or a formatter load is in flight.
   const perform = async (fs: ICliFileSystem): Promise<number> => {
-    await writeAdoptRecord(fs, project, record);
-    const deps = { ...originalDeps, fs: recordWrites(fs, project, record) };
+    const deps = { ...originalDeps, fs };
     // Moves first, so the root's `deno.json` is written into a directory the
     // project's own has already left.
     for (const file of moves) {
@@ -1469,7 +1429,6 @@ async function adoptProject(
       deps.interrupt === undefined ? { root: project } : { root: project, signal: deps.interrupt },
     );
     deps.log(`created ${escapeName(written!.path)}`);
-    await fs.rm(joinPath(project, ADOPT_RECORD));
 
     deps.log('');
     deps.log(`Converted into a workspace with ${names.kebab} on port ${basePort}.`);

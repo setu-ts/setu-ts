@@ -121,6 +121,23 @@ workspace allocated. `.git`, CI configuration and the lockfile stay at the root.
 listing what else it left there, and the lines to add to `setu.config.ts` so the member takes its
 broker and discovery from the workspace.
 
+### After a killed `setu adopt`
+
+Ctrl+C puts everything back. After `kill -9` or a power cut the project can be half moved. When the
+next `setu adopt` refuses to run, start again in this order:
+
+1. Delete `.setu-ts/write.lock/`, and copy the project folder to a safe place.
+2. Move back from `apps/<member>/` what Git does not have: ignored files such as `.env`, and every
+   file you added or changed since your last commit. If a file is at both places, keep the one with
+   your content. `adopt` may have moved fields such as `overrides` from your `package.json` into the
+   root one: copy them back too.
+3. Run `git ls-files --deleted | git checkout-index --stdin`. It restores the files that are missing
+   and replaces none.
+4. Run `git status`. Restore each changed file that holds no work of yours with
+   `git restore <file>`. Delete `apps/<member>/` and the other files `adopt` added, such as
+   `docker/` and `k8s/`.
+5. Run `setu adopt` again.
+
 ## Workspace images (`setu workspace build` and `setu workspace deploy`)
 
 ```bash
@@ -304,11 +321,8 @@ command that writes a member's custom dotenv file, such as `setu add auth`, stop
 
 A real run prints the notes below. `--dry-run` lists only the files, and what stays at the root.
 
-- After a killed run, delete `.setu-ts/write.lock/` and run `setu adopt` again before you edit the
-  moved files: it puts the project back, then converts it. An edit made after the kill is kept when
-  the file only moves. When putting the project back would lose the edit, `adopt` stops, names the
-  file and says what to do; files Git brought back unchanged do not stop it. After Ctrl+C at the
-  very end the exit code is `130`, but the conversion is complete: run `setu check`.
+- After Ctrl+C at the very end the exit code is `130`, but the conversion is complete: run
+  `setu check`.
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
   `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`

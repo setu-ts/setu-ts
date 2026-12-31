@@ -187,7 +187,7 @@ describe("the project's own deployment files", () => {
       } else {
         // Nothing left at the root says what the project registered, so it stops.
         expect(code, `${done} moved`).not.toBe(0);
-        expect(err.text()).toContain('No setu.config.ts');
+        expect(err.text()).toContain('an earlier setu adopt was probably killed');
         expect(fs.projectWrites).toEqual([]);
       }
     }

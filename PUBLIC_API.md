@@ -15178,8 +15178,8 @@ still owes — runs under that claim. Commands with nothing to roll back — `bu
 is rewritten by the next run), `check`, `--help` and `--version` — never read the interrupt: the
 signal ends them at once with the same codes. SIGKILL (`kill -9`) and power loss end the command
 without rollback and can leave files behind, which the next run's overwrite refusal or `setu check`
-names. After a killed `setu adopt`, delete `.setu-ts/write.lock/` and run it again: it puts the
-project back from `.setu-ts/adopt.json`, then converts it.
+names. Once a killed `setu adopt` has moved `setu.config.ts`, the next run refuses, changes nothing
+and points to [the recovery steps](docs/cli-workspaces.md#after-a-killed-setu-adopt).
 
 For plugin commands, an already-aborted `CliDependencies.interrupt` prevents boot. Aborting during a
 handler stops awaiting its result and awaits `app.stop()` before returning the interrupted status —

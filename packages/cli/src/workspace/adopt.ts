@@ -55,7 +55,7 @@ import { type AdoptedConfig, readAdoptedConfig } from './adopt-config.ts';
 import { DOCKERIGNORE, renderDockerignore } from './compose.ts';
 import { LIBS_DIR } from './library.ts';
 import { cannotBeCarried, leavesNothing, rulesInsideLibs } from './libs-ignore.ts';
-import { dockerignoreLineProblem, namesOwnFolder } from './manifest.ts';
+import { MEMBERS_DIR, dockerignoreLineProblem, namesOwnFolder } from './manifest.ts';
 
 /**
  * The files and directories a conversion relocates into the member.
@@ -182,6 +182,44 @@ export function probeSupport(installed: ReadonlySet<string>): {
     healthProbes: starter || installed.has('health-plugin'),
     metricsEndpoint: starter || installed.has('metrics-plugin'),
   };
+}
+
+/**
+ * Finds the member of a conversion that was killed before it finished.
+ *
+ * `setu.workspace.json` is written last, so a member's configuration without it is the sign. The
+ * caller has checked that the workspace manifest is absent.
+ *
+ * @param fs - The filesystem to look through
+ * @param project - The project directory (absolute)
+ * @param planned - The member name this run would use
+ * @returns The member's folder, relative to the project, or `undefined`
+ */
+export async function stoppedConversion(
+  fs: IFileSystem,
+  project: string,
+  planned: string,
+): Promise<string | undefined> {
+  const kindOf = async (path: string): Promise<'file' | 'folder' | undefined> => {
+    try {
+      return (await fs.stat(joinPath(project, path))).isDirectory ? 'folder' : 'file';
+    } catch (cause) {
+      if (isMissingPath(cause)) return undefined;
+      throw cause;
+    }
+  };
+  // While the project's own configuration is at the root, another service under `apps/` is not one
+  // this run would write into.
+  const names =
+    (await kindOf(CONFIG_MODULE)) !== undefined || (await kindOf(MEMBERS_DIR)) !== 'folder'
+      ? [planned]
+      : [...(await fs.readdir(joinPath(project, MEMBERS_DIR)))].sort();
+  for (const name of names) {
+    const member = joinPath(MEMBERS_DIR, name);
+    if ((await kindOf(member)) !== 'folder') continue;
+    if ((await kindOf(joinPath(member, CONFIG_MODULE))) !== undefined) return member;
+  }
+  return undefined;
 }
 
 /** One entry a conversion will relocate. */
@@ -689,7 +727,7 @@ type MemberGitignorePlan =
  * @param memberRoot - The member, relative to the workspace root
  * @returns The path of its `.gitignore`
  */
-export function memberIgnorePath(memberRoot: string): string {
+function memberIgnorePath(memberRoot: string): string {
   return joinPath(memberRoot, '.gitignore');
 }
 
