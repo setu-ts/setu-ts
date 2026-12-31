@@ -1687,6 +1687,10 @@ All notable changes to this project are documented here. The format follows
 - **cli** (PR pending) — `setu sync` and `setu workspace broker` leave a root `Dockerfile` or
   `.dockerignore` you edited as it is and print the lines it lacks. A command that writes a secret
   to a custom dotenv file stops until the edited `.dockerignore` lists it.
+- **cli** (PR pending) — `setu add` lists the custom dotenv file of a workspace member in the root
+  `.dockerignore` whichever package writes to it, not only for `auth` and `session`.
+- **common** (PR pending) — Static files ignore a range whose end is before its start, and read
+  `Q=0` in `Accept-Encoding` like `q=0`.
 - **cli** (PR pending) — Changing the broker or its Redis client keeps the other settings, and a
   member cannot take the name of a Compose service.
 - **cli** (PR pending) — `setu adopt` moves `overrides`, `allowScripts` and Bun's root-only fields

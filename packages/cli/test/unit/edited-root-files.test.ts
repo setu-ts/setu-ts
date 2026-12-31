@@ -41,7 +41,7 @@ describe('an edited workspace Dockerfile or .dockerignore', () => {
     );
     await edit(IGNORE, (text) => `${text}**/*.pem\n`);
     for (const [args, line] of [
-      [['add', 'auth', '--dir', 'apps/orders'], 'apps/orders/local.vars'],
+      [['add', 'database', '--type', 'drizzle', '--dir', 'apps/orders'], 'apps/orders/local.vars'],
       [
         ['generate', 'app', 'portal', '--template', 'full-stack', '--dotenv', 'local.vars'],
         'apps/portal/local.vars',
@@ -56,6 +56,38 @@ describe('an edited workspace Dockerfile or .dockerignore', () => {
       const done = await run(args);
       expect(done.code, done.err).toBe(0);
     }
+  });
+
+  it.each([
+    ['auth', []],
+    ['database', ['--type', 'drizzle']],
+    ['mail', ['--provider', 'smtp']],
+  ])('lists the custom dotenv file setu add %s writes to', async (name, flags) => {
+    const { fs, run, edit } = await createWorkspace();
+    await edit('/w/ws/apps/orders/setu.config.ts', (text) =>
+      text.replace("envFilePath: '.env'", "envFilePath: 'local.vars'"),
+    );
+    const add = ['add', name, ...flags, '--dir', 'apps/orders'];
+    const added = await run(add);
+    expect(added.code, added.err).toBe(0);
+    expect(fs.has('/w/ws/apps/orders/local.vars')).toBe(true);
+    expect(fs.read(IGNORE)).toContain('\napps/orders/local.vars\n');
+    const manifest = fs.read('/w/ws/setu.workspace.json');
+    expect(JSON.parse(manifest).members[0].envFilePaths).toEqual(['local.vars']);
+    await run(['sync']);
+    expect(fs.read(IGNORE)).toContain('\napps/orders/local.vars\n');
+    expect(fs.read('/w/ws/setu.workspace.json')).toBe(manifest);
+    // An edited file has to list it first, whichever package writes there.
+    const other = await createWorkspace();
+    await other.edit('/w/ws/apps/orders/setu.config.ts', (text) =>
+      text.replace("envFilePath: '.env'", "envFilePath: 'local.vars'"),
+    );
+    await other.edit(IGNORE, (text) => `${text}**/*.pem\n`);
+    const writes = other.fs.projectWrites.length;
+    const refused = await other.run(add);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('Add apps/orders/local.vars as the last line');
+    expect(other.fs.projectWrites.length).toBe(writes);
   });
 
   it('is regenerated while nobody edited it, also after a checkout with Windows line ends', async () => {

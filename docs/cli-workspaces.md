@@ -297,7 +297,7 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 
 The root `docker/Dockerfile` and `.dockerignore` start with a `setu:generated` line. After you edit
 one, `setu sync` and `setu workspace broker` leave it as it is and print the lines it lacks. A
-command that writes a secret to a custom dotenv file, such as `setu add auth`, stops until an edited
+command that writes a member's custom dotenv file, such as `setu add auth`, stops until an edited
 `.dockerignore` lists that file, and names the line to add.
 
 ### Adopting

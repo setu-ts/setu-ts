@@ -862,6 +862,37 @@ function planManifest(
 }
 
 /**
+ * Keeps a member's custom dotenv file out of its image, among the edits a run already holds.
+ *
+ * @param deps - The filesystem and error sink
+ * @param workspace - The workspace root, its manifest and the member
+ * @param envFile - The dotenv path relative to the member, which the generated rules do not cover
+ * @param edits - The run's planned files
+ * @returns `false` after reporting why it cannot, so the run must stop before anything is written
+ */
+export async function planMemberEnvFile(
+  deps: IEnvPlanningDependencies,
+  workspace: IWorkspaceEnvFileMember,
+  envFile: string,
+  edits: GeneratedFile[],
+): Promise<boolean> {
+  const { name } = workspace.member;
+  if (!(await imagesLeaveOutSecretFile(deps, workspace.root, name, envFile))) return false;
+  const manifest = plannedManifest(deps, workspace, edits);
+  if (manifest === undefined) return false;
+  const paths = manifest.members.find((member) => member.name === name)?.envFilePaths ?? [];
+  if (paths.includes(envFile)) return true;
+  const next: WorkspaceManifest = {
+    ...manifest,
+    members: manifest.members.map((member) =>
+      member.name === name ? { ...member, envFilePaths: [...paths, envFile] } : member,
+    ),
+  };
+  planManifest(workspace, next, edits);
+  return await planRenderedContainerFiles(deps, workspace.root, next, edits);
+}
+
+/**
  * Gives a member a PostgreSQL server in the workspace's local stack, and records it so every later
  * render keeps it.
  *

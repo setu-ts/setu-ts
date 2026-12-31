@@ -117,6 +117,7 @@ import {
   planMemberIgnores,
   assignsEnv,
   loadsEnvValue,
+  planMemberEnvFile,
   planMemberEnvFileRecord,
   planMemberPostgres,
   planSecretEnvFileGuards,
@@ -7898,6 +7899,20 @@ async function addOne(
     // they describe nothing the developer can act on.
     if (runtime === 'deno') printPermissionNote(specifier, deps.log);
   };
+
+  // Whatever put a variable in a custom dotenv file, the member's image must not copy that file.
+  const envFile = await envDestination();
+  if (
+    envFile !== undefined &&
+    !isCoveredDotenvName(envFile.split('/').at(-1) ?? '') &&
+    edits.some((edit) => edit.path === joinPath(dir, envFile))
+  ) {
+    const workspace = await workspaceMemberOf(deps.fs, dir);
+    if (workspace !== undefined) {
+      if (!(await planMemberEnvFile(deps, workspace, envFile, edits))) return EXIT_ERROR;
+      writeRoot = workspace.root;
+    }
+  }
 
   // The configuration is the developer's file, so an edit leaves its layout alone
   // unless it already matched the project's formatter.
