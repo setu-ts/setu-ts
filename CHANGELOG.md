@@ -12,8 +12,8 @@ All notable changes to this project are documented here. The format follows
   decorators of its base classes; an overriding method keeps those of the method it overrides
   ([upgrade step](docs/upgrading.md#check-decoratorplugin-classes-that-extend-a-decorated-class)).
 - **BREAKING — decorator-plugin** (PR pending) — The start is refused for two listed classes with
-  one token, a `scoped` service, policy, controller or ingress class without `DiPlugin`, and an
-  `@Inject` that names fewer tokens than the constructor requires
+  one token, a `scoped` class or `@Module` provider without `DiPlugin`, and a class whose `@Inject`
+  is missing or names fewer tokens than the constructor requires
   ([upgrade step](docs/upgrading.md#correct-the-classes-listed-in-decoratorplugin)).
 - **BREAKING — decorator-plugin** (PR pending) — A method that returns a web `Response`, bytes, a
   `Blob` or a `ReadableStream` answers 500 instead of sending it as JSON; use `ctx.response`
@@ -29,14 +29,14 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — kernel** (PR pending) — A request that no handler or middleware answers gets a logged
   500 instead of an empty 200, so a middleware must await or return `next()`
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
-- **BREAKING — kernel** (PR pending) — `ctx.response.status()` and `redirect()` throw a `RangeError`
-  at the call for a status that is not a whole number from 200 to 599
+- **BREAKING — kernel, testing** (PR pending) — `ctx.response.status()` and `redirect()` throw a
+  `RangeError` at the call for a status that is not a whole number from 200 to 599
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
 - **BREAKING — common, kernel** (PR pending) — A route that declares a 2xx response and has an
   enforced schema answers 500 when `json()` is sent at a 2xx status it does not declare
   ([upgrade step](docs/upgrading.md#declare-every-2xx-status-sent-with-json)).
 - **BREAKING — common, kernel** (PR pending) — Each stopping, shutdown and close hook may take up to
-  `hookTimeoutMs`, 30 seconds by default
+  `hookTimeoutMs`, 30 seconds by default. After that, `stop()` goes on and rejects at the end
   ([upgrade step](docs/upgrading.md#raise-hooktimeoutms-for-slow-shutdown-hooks)).
 - **BREAKING — kernel, testing** (PR pending) — `json()`, `text()` and `html()` keep a
   `content-type` that the application set before
@@ -47,9 +47,9 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — kernel** (PR pending) — A path with a malformed percent-escape passes the request
   hooks and global middleware before its 400, so CORS and security headers are on the answer
   ([upgrade step](docs/upgrading.md#answer-every-request-and-await-next)).
-- **BREAKING — common, exceptions, kernel** (PR pending) — Error answers no longer carry headers set
-  for another body, such as `content-encoding`, `etag` or a `cache-control` without `no-store`; one
-  with `private` is sent as plain `private`
+- **BREAKING — common, exceptions, kernel, testing, validation-plugin** (PR pending) — Error answers
+  no longer carry headers set for another body, such as `content-encoding`, `etag` or a
+  `cache-control` without `no-store`; one with `private` is sent as plain `private`
   ([upgrade step](docs/upgrading.md#set-caching-headers-for-errors-in-respond)).
 - **BREAKING — http-security-plugin** (PR pending) — Client address resolution (`ipSecurity`) runs
   at priority 35 and `cors` at 38, before tenant (40) and locale (45) resolution and request logging

@@ -33,10 +33,10 @@ decorated class.
 
 - **Two classes with one token** (without `DiPlugin`, only when one is a service): give one its own
   `@Injectable({ token })`. The default token is the class name.
-- **A service, policy, controller or ingress class with `scope: 'scoped'`:** register `DiPlugin`
-  before `DecoratorPlugin`, or remove the scope.
-- **An `@Inject` list shorter than the constructor:** name a token for each required argument, or
-  give the argument a default value.
+- **A listed class or a `@Module` provider with `scope: 'scoped'`:** register `DiPlugin` before
+  `DecoratorPlugin`, or remove the scope.
+- **An `@Inject` list that is missing or shorter than the constructor:** name a token for each
+  required argument, or give the argument a default value.
 
 ### Answer bytes and streams through `ctx.response`
 
@@ -116,6 +116,7 @@ that pass a computed status.
 **Who:** Apps with a stopping, shutdown or close hook that can take longer than 30 seconds, such as
 a plugin's `drainTimeoutMs` or a `selfRegistration.drainDelayMs` above that.
 
+- A hook that takes longer is no longer waited for: the next hooks run, and `stop()` rejects.
 - Pass `app.start({ hookTimeoutMs })` with a higher number of milliseconds, or `0` for no limit.
 
 ### Set caching headers for errors in `respond`
