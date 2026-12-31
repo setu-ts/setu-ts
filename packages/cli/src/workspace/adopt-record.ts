@@ -128,7 +128,14 @@ async function parseRecord(
   ) {
     return undefined;
   }
-  const writes = new Set([...paths, ...REWRITTEN_FILES, ...files.map((file) => file.to)]);
+  // A file already in the member's folder does not move, and is rewritten where it is.
+  const inMember = REWRITTEN_FILES.map((path) => joinPath(MEMBERS_DIR, member, path));
+  const writes = new Set([
+    ...paths,
+    ...REWRITTEN_FILES,
+    ...inMember,
+    ...files.map((file) => file.to),
+  ]);
   if (!Object.entries(written).every(([path, sums]) => writes.has(path) && isChecksums(sums))) {
     return undefined;
   }

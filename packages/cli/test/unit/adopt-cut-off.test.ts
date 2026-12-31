@@ -134,6 +134,36 @@ describe('setu adopt after a run that was killed', () => {
     120_000,
   );
 
+  it('starts again when some files were in the member before the run', async () => {
+    const seed = await project();
+    for (const path of ['package.json', 'tsconfig.json', 'main.ts']) {
+      seed[`${ROOT}/apps/shop/${path}`] = seed[`${ROOT}/${path}`]!;
+      delete seed[`${ROOT}/${path}`];
+    }
+    const whole = createFakeFs(seed);
+    expect(await run(whole, ['adopt'])).toMatchObject({ code: 0, err: '' });
+    const expected = await tree(whole);
+    let rewritten = 0;
+    for (let limit = 1; ; limit += 1) {
+      const fs = createFakeFs(seed);
+      const cut = killedAfter(fs, limit);
+      const ended = await Promise.race([
+        run(cut.fs, ['adopt']).then(() => true),
+        cut.killed.then(() => false),
+      ]);
+      if (ended) break;
+      await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+      if (fs.has(`${ROOT}/${ADOPT_RECORD}`) && !fs.has(`${ROOT}/setu.workspace.json`)) {
+        const record = await readAdoptRecord(fs, ROOT);
+        if (record?.written['apps/shop/main.ts'] !== undefined) rewritten += 1;
+        const again = await run(fs, ['adopt']);
+        expect([limit, again.code, again.err]).toEqual([limit, 0, '']);
+        expect(await tree(fs)).toEqual(expected);
+      }
+    }
+    expect(rewritten).toBeGreaterThan(0);
+  }, 60_000);
+
   it('starts again after the run that was putting files back is stopped too', async () => {
     const seed = await project();
     const whole = createFakeFs(seed);
