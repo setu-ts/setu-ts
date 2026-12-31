@@ -4310,7 +4310,8 @@
       "jsr:@setu-ts/websocket-plugin@0.14.1": {
         "dependencies": [
           "npm:vitest@5.0.3",
-          "npm:ws@^8.23.4"
+          "npm:ws@^8.23.4",
+          "npm:zod@^4.6.6"
         ]
       },
       "jsr:@setu-ts/worker-pool-plugin@0.14.1": {

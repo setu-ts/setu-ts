@@ -19,9 +19,50 @@ describe('Room', () => {
     expect(room.name).toBe('lobby');
     expect(room.size).toBe(2);
 
+    const snapshot = room.members();
     b.conn.close();
+    expect(snapshot).toEqual([a.conn, b.conn]);
+    expect(room.members()).toEqual([a.conn]);
     expect(room.size).toBe(1);
     expect(room.rawSize).toBe(2);
+  });
+
+  it('ignores a closed connection on join', () => {
+    const room = new Room('lobby');
+    const { conn } = makeConnection('closed');
+    conn.close();
+    expect(() => room.add(conn)).not.toThrow();
+    expect(room.has(conn)).toBe(false);
+    expect(room.rawSize).toBe(0);
+  });
+
+  it('closes the remaining members when one close throws', () => {
+    const room = new Room('lobby');
+    const bad = makeConnection('bad');
+    bad.transport.close = () => {
+      throw new Error('close failed');
+    };
+    const good = makeConnection('good');
+    room.add(bad.conn);
+    room.add(good.conn);
+
+    room.close();
+
+    expect(good.transport.closes).toEqual([{ code: undefined, reason: undefined }]);
+    expect(room.members()).toEqual([bad.conn]);
+  });
+
+  it('refuses a JSON broadcast with no text before delivering it', () => {
+    const published: unknown[] = [];
+    const room = new Room('lobby', undefined, (_room, data) => {
+      published.push(data);
+    });
+    const { conn, transport } = makeConnection('a');
+    room.add(conn);
+
+    expect(() => room.broadcastJson(undefined)).toThrow(TypeError);
+    expect(transport.sent).toEqual([]);
+    expect(published).toEqual([]);
   });
 
   it('broadcasts to every open member', () => {

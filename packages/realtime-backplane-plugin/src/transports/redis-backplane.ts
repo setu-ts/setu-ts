@@ -12,6 +12,7 @@ import {
   closesGivenRedisClient,
   dispatchRealtimeFrame,
   BackendOutcomeUnknownError,
+  observeCallback,
   openGivenRedisClient,
   toBackendFault,
   watchConnection,
@@ -23,6 +24,7 @@ import type {
   IRealtimeHandlerErrorReporter,
   RealtimeFrame,
   RealtimeFrameHandler,
+  RealtimeLinkChange,
 } from '@setu-ts/common';
 import type { IRedisBackplaneClient, RedisBackplaneOptions } from '../interfaces/index.ts';
 import { checks, resolveRedisOptions } from '../options.ts';
@@ -91,6 +93,20 @@ export class RedisBackplane implements IRealtimeBackplane {
    * whichever is in flight.
    */
   #openWait: AbortController | undefined;
+  /** Handlers registered through {@linkcode RedisBackplane.onLinkChange}. */
+  readonly #linkHandlers = new Set<(change: RealtimeLinkChange) => void>();
+  /** Whether the subscriber's link is currently reported as lost. */
+  #linkLost = false;
+  /**
+   * Bumped on every lost event, every fresh watch and `close()`. A link
+   * resubscribe attempt captures the value on entry and is ignored when it
+   * changed while the SUBSCRIBE was in flight.
+   */
+  #linkEpoch = 0;
+  /** Ends the in-flight link resubscribe wait when `close()` lands. */
+  #linkWait: AbortController | undefined;
+  /** Removes the subscriber's lifecycle listeners; set once a watch is armed. */
+  #detachLinkEvents: (() => void) | undefined;
 
   /**
    * M70c: present only when both connections expose `status` and `ping`; the
@@ -140,6 +156,35 @@ export class RedisBackplane implements IRealtimeBackplane {
   /** The most recent 100 errors thrown by subscribers during delivery, oldest first. */
   get handlerErrors(): readonly Error[] {
     return this.#handlerErrors;
+  }
+
+  /**
+   * Watches the subscriber connection's lifecycle events and reports the link
+   * state through them, so an application learns when frames it publishes
+   * reach nobody.
+   *
+   * The link is reported lost on the first of the subscriber's `close`,
+   * `reconnecting` and `end` events — one `ioredis` outage emits several of
+   * them, and `node-redis` emits the last two, so the loss is reported once
+   * per outage. It is reported back only when, after the client is `ready`
+   * again, a SUBSCRIBE of the topic has been answered: `ioredis` emits `ready`
+   * before its own resubscription is answered, so the transport subscribes
+   * again itself and awaits the acknowledgement. If the connection drops
+   * again while that acknowledgement is awaited, or the call fails or passes
+   * its bound, the link stays lost and the next `ready` tries again.
+   *
+   * Nothing is reported after {@linkcode close} or for the transport's own
+   * closing, and the lifecycle listeners are removed again there.
+   *
+   * @param handler - Invoked on each change of the link state
+   * @returns The function that removes this handler
+   * @since 0.15.0
+   */
+  onLinkChange(handler: (change: RealtimeLinkChange) => void): () => void {
+    this.#linkHandlers.add(handler);
+    return () => {
+      this.#linkHandlers.delete(handler);
+    };
   }
 
   /**
@@ -364,6 +409,7 @@ export class RedisBackplane implements IRealtimeBackplane {
     this.#listener = listener;
     this.#watches = watches;
     this.#installProbe(publisher, subscriber);
+    this.#watchLink(subscriber);
   }
 
   /**
@@ -407,6 +453,105 @@ export class RedisBackplane implements IRealtimeBackplane {
       );
     }
     return subscribed;
+  }
+
+  /**
+   * Arms the link watch on the subscriber of a fresh open. State from an
+   * earlier watch is dropped: nothing was lost as far as this open is
+   * concerned, so the next `ready` must not report a return nobody was told
+   * about.
+   *
+   * @param subscriber - The subscriber-mode connection now serving the topic
+   */
+  #watchLink(subscriber: IRedisBackplaneClient): void {
+    this.#linkLost = false;
+    if (typeof subscriber.on !== 'function') {
+      // A client without events cannot tell us anything: the handler stays
+      // registered and simply never reports.
+      return;
+    }
+    const onLost = (): void => {
+      this.#onLinkLost();
+    };
+    const onReady = (): void => {
+      void this.#onSubscriberReady(subscriber);
+    };
+    const listeners: ReadonlyArray<readonly [string, () => void]> = [
+      ['close', onLost],
+      ['reconnecting', onLost],
+      ['end', onLost],
+      ['ready', onReady],
+    ];
+    for (const [event, listener] of listeners) subscriber.on(event, listener);
+    this.#linkEpoch++;
+    this.#detachLinkEvents = (): void => {
+      // `off` or `removeListener`, whichever the client has; neither may exist.
+      const target = subscriber as {
+        off?: (event: string, listener: () => void) => unknown;
+        removeListener?: (event: string, listener: () => void) => unknown;
+      };
+      const remove = typeof target.off === 'function' ? target.off : target.removeListener;
+      if (typeof remove !== 'function') return;
+      for (const [event, listener] of listeners) remove.call(subscriber, event, listener);
+    };
+  }
+
+  /**
+   * Reports the link lost on the first lost event of an outage; the further
+   * events of the same outage change nothing. The epoch is bumped on every
+   * event, so a resubscribe attempt whose SUBSCRIBE was in flight while the
+   * connection dropped again cannot report a return.
+   */
+  #onLinkLost(): void {
+    this.#linkEpoch++;
+    if (this.#linkLost) return;
+    this.#linkLost = true;
+    this.#reportLink({ connected: false });
+  }
+
+  /**
+   * After a `ready` on a lost link, subscribes to the topic again and reports
+   * the link back once the server answered, however long that takes. A drop
+   * during the wait, a failed call or a `close()` leave the link lost for the
+   * next `ready`.
+   *
+   * @param subscriber - The subscriber-mode connection that turned ready
+   */
+  async #onSubscriberReady(subscriber: IRedisBackplaneClient): Promise<void> {
+    if (!this.#linkLost) return;
+    const epoch = this.#linkEpoch;
+    const wait = new AbortController();
+    this.#linkWait?.abort();
+    this.#linkWait = wait;
+    try {
+      const subscribed = await settledUnlessCancelled(
+        subscriber.subscribe(this.#topic),
+        wait.signal,
+      );
+      if (!subscribed || epoch !== this.#linkEpoch || !this.#linkLost) return;
+      this.#linkLost = false;
+      this.#reportLink({ connected: true });
+    } catch {
+      // The subscribe failed: stay lost and wait for the next `ready`.
+    } finally {
+      if (this.#linkWait === wait) this.#linkWait = undefined;
+    }
+  }
+
+  /**
+   * Hands a link change to the handlers, isolated per handler: this runs
+   * inside a client event listener, where a throw would be unhandled, and one
+   * throwing or rejecting handler must not stop the others.
+   *
+   * @param change - The change to report
+   */
+  #reportLink(change: RealtimeLinkChange): void {
+    for (const handler of [...this.#linkHandlers]) {
+      observeCallback(
+        () => handler(change),
+        () => undefined,
+      );
+    }
   }
 
   /**
@@ -572,6 +717,14 @@ export class RedisBackplane implements IRealtimeBackplane {
     // A pending SUBSCRIBE or publisher-ready wait ends now, so the open retires
     // the pair — even with `commandTimeoutMs: 0` (V12-53, M139f audit L1).
     this.#openWait?.abort();
+    // The link watch goes with the connections: nothing is reported for the
+    // transport's own closing, and a link resubscribe still in flight is
+    // ignored through the epoch bumped here.
+    this.#linkEpoch++;
+    this.#linkWait?.abort();
+    this.#linkWait = undefined;
+    this.#detachLinkEvents?.();
+    this.#detachLinkEvents = undefined;
     this.#handlers.clear();
     const subscriber = this.#subscriber;
     const publisher = this.#publisher;

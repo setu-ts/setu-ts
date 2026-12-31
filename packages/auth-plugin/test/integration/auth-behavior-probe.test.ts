@@ -239,7 +239,7 @@ describe('Auth Plugin behavioral probe', () => {
     expect(roleNext).toBe(1); // admin inherits user -> guard passes
     expect(roleGuard.getStatus()).toBe(200);
 
-    // 4) PBKDF2-SHA256 password hash + verify (real Web Crypto).
+    // 4) Password hash + verify round-trip (scrypt via node:crypto).
     const hasher = new PasswordHasher(runtime);
     const stored = await hasher.hash('correct horse battery staple');
     expect(await hasher.verify(stored, 'correct horse battery staple')).toBe(true);

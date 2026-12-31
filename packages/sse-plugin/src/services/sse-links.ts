@@ -69,6 +69,18 @@ export class SseLinks {
   }
 
   /**
+   * Publishes a frame to every link through the hub, without a socket, so it
+   * works from any request.
+   *
+   * @param frame - The frame to publish
+   * @returns Resolves once the publish attempt has completed, including one
+   *   that failed
+   */
+  publishViaHub(frame: RealtimeFrame): Promise<void> {
+    return this.#backplane.publishViaHub(frame);
+  }
+
+  /**
    * Closes a stream's link, so the hub's socket count follows live streams.
    *
    * @param conn - The stream

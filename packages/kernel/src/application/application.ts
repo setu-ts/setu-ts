@@ -1546,8 +1546,12 @@ class Application implements IKernelApplication {
   // instead of a failed request.
   async fetch(request: Request): Promise<Response> {
     if (!this.#registry.has(CAPABILITIES.HTTP_ADAPTER)) {
+      // Plugins register their services in `start()`, so before it the adapter
+      // is missing even when its plugin was given.
       throw new Error(
-        'No HTTP adapter registered. Call register(RuntimePlugin) or provide a custom IHttpAdapter.',
+        this.#started
+          ? 'No HTTP adapter registered. Call register(RuntimePlugin) or provide a custom IHttpAdapter.'
+          : 'The application is not started. Await app.start() before app.fetch().',
       );
     }
     const adapter = this.#registry.get<IHttpAdapter>(CAPABILITIES.HTTP_ADAPTER);

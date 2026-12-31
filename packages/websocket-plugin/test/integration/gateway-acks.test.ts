@@ -1,12 +1,8 @@
 /**
  * Acknowledgements over a socket.
  *
- * A frame that carries an `id` asks for a reply: the handler's resolved value
- * as `{ id, data }`, or `{ id, error: { status, title } }` when it throws. A
- * status hint — a 4xx `HttpError` carries one — is answered with its own status
- * and title; everything else is masked as `500 Internal Server Error`, so a
- * server fault's message and stack never cross the wire. A frame without an
- * `id` is fire-and-forget, and the server keeps no acknowledgement state.
+ * A frame with an id receives the handler's data or an error. Caller errors
+ * can include detail and field issues.
  *
  * The routing and reply decisions are driven over real sockets. Two cases
  * cannot be produced through one — a reply the socket refuses because the
@@ -18,6 +14,10 @@
 
 import { unusedPort as nodeUnusedPort } from '../../../../test/node-helpers.ts';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { DecoratorPlugin, Gateway, OnMessage } from '@setu-ts/decorator-plugin';
+import { HttpError } from '@setu-ts/exceptions';
+import { ValidationPlugin } from '@setu-ts/validation-plugin';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import type {
@@ -25,6 +25,7 @@ import type {
   ILogger,
   IPlugin,
   IPluginContext,
+  IValidationService,
   IWebSocketConnection,
   IWebSocketService,
   WebSocketEventSink,
@@ -68,12 +69,16 @@ function nextMessage(socket: WebSocket): Promise<string> {
 
 /** Resolves once the socket has closed. */
 function closed(socket: WebSocket): Promise<void> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     if (socket.readyState === WebSocket.CLOSED) {
       resolve();
       return;
     }
-    socket.onclose = () => resolve();
+    const timer = setTimeout(() => reject(new Error('timed out waiting for close')), 5000);
+    socket.onclose = () => {
+      clearTimeout(timer);
+      resolve();
+    };
   });
 }
 
@@ -193,7 +198,7 @@ describe('gateway acknowledgements (real sockets)', () => {
     }
   });
 
-  it('answers a status-hinted throw with that status and title', async () => {
+  it('answers a caller error with its hinted status, title and detail', async () => {
     const { app, port } = await startGateway((ws) => {
       ws.route('/ws/hinted', {
         events: {
@@ -212,11 +217,126 @@ describe('gateway acknowledgements (real sockets)', () => {
       await opened(client);
       const reply = nextMessage(client);
       client.send('{"event":"missing","id":"9"}');
-      expect(await reply).toBe('{"id":"9","error":{"status":404,"title":"Not Found"}}');
+      expect(await reply).toBe(
+        '{"id":"9","error":{"status":404,"title":"Not Found","detail":"No such room."}}',
+      );
     } finally {
       client.close();
       await closed(client);
       await app.stop();
+    }
+  });
+
+  it.each(['events', 'decorator'])(
+    'returns validation issues from a handler registered through %s',
+    async (registration) => {
+      const schema = z.object({
+        email: z.email({ error: 'Use a valid email.' }),
+        name: z.string().min(1, { error: 'Enter a name.' }),
+      });
+      const stored: unknown[] = [];
+      function validate(_conn: IWebSocketConnection, data: unknown): void {
+        const validation = app.services.get<IValidationService>(CAPABILITIES.VALIDATION);
+        const result = validation.validate(schema, data);
+        if (!result.success)
+          throw new HttpError(422, 'Check the fields.', { issues: result.error });
+        stored.push(result.value);
+      }
+      @Gateway('/validation')
+      class ValidationGateway {
+        @OnMessage('save')
+        save(conn: IWebSocketConnection, data: unknown): void {
+          validate(conn, data);
+        }
+      }
+
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          ValidationPlugin(),
+          WebSocketPlugin(),
+          ...(registration === 'decorator'
+            ? [DecoratorPlugin({ ingress: [ValidationGateway] })]
+            : []),
+        ],
+      });
+      const port = await freePort();
+      await app.start({ port });
+      if (registration === 'events') {
+        app.services
+          .get<IWebSocketService>(CAPABILITIES.WEBSOCKET)
+          .route('/validation', { events: { save: validate } });
+      }
+      const client = new WebSocket(`ws://127.0.0.1:${port}/validation`);
+      try {
+        await opened(client);
+        const reply = nextMessage(client);
+        client.send(
+          JSON.stringify({ id: 'invalid', event: 'save', data: { email: 'wrong', name: '' } }),
+        );
+        expect(JSON.parse(await reply)).toEqual({
+          id: 'invalid',
+          error: {
+            status: 422,
+            title: 'Unprocessable Entity',
+            detail: 'Check the fields.',
+            details: {
+              issues: [
+                { path: 'email', message: 'Use a valid email.', code: 'invalid_format' },
+                { path: 'name', message: 'Enter a name.', code: 'too_small' },
+              ],
+            },
+          },
+        });
+        expect(stored).toEqual([]);
+
+        const accepted = nextMessage(client);
+        const data = { email: 'valid@example.com', name: 'Sam' };
+        client.send(JSON.stringify({ id: 'valid', event: 'save', data }));
+        expect(JSON.parse(await accepted)).toEqual({ id: 'valid' });
+        expect(stored).toEqual([data]);
+      } finally {
+        client.close();
+        try {
+          await closed(client);
+        } finally {
+          await app.stop();
+        }
+      }
+    },
+  );
+
+  it('keeps a server hint status and title and omits its text and fields', async () => {
+    const { app, port } = await startGateway((ws) => {
+      ws.route('/ws/server-error', {
+        events: {
+          unavailable: () => {
+            throw withHttpStatusHint(new Error('private server message'), {
+              status: 503,
+              title: 'Service Unavailable',
+              detail: 'private server detail',
+              details: { private: 'private server fields' },
+            });
+          },
+        },
+      });
+    });
+    const client = new WebSocket(`ws://127.0.0.1:${port}/ws/server-error`);
+    try {
+      await opened(client);
+      const reply = nextMessage(client);
+      client.send('{"id":"busy","event":"unavailable"}');
+      expect(JSON.parse(await reply)).toEqual({
+        id: 'busy',
+        error: { status: 503, title: 'Service Unavailable' },
+      });
+    } finally {
+      client.close();
+      try {
+        await closed(client);
+      } finally {
+        await app.stop();
+      }
     }
   });
 

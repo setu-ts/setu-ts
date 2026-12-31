@@ -342,10 +342,10 @@ describe('createSseHandler', () => {
       expect(received!.extensions).toEqual({ persistedQuery: { version: 1 } });
     });
 
-    it('rejects array variables (not threaded as variables)', async () => {
-      let received: GraphqlRequestParams | undefined;
-      const service = createMockService((params) => {
-        received = params;
+    it('refuses array variables with a buffered 400 and never subscribes', async () => {
+      let subscribed = 0;
+      const service = createMockService(() => {
+        subscribed++;
         return { kind: 'single', status: 200, result: { data: {} } };
       });
       const { mock, captures } = createMockResponse();
@@ -356,9 +356,15 @@ describe('createSseHandler', () => {
 
       const { post } = createSseHandler(service, createFakeRuntime().runtime);
       await post(ctx);
-      await drain(captures.stream!);
 
-      expect(received!.variables).toBeUndefined();
+      expect(captures.status).toBe(400);
+      expect(captures.stream).toBeUndefined();
+      expect(JSON.parse(decoder.decode(captures.body!))).toEqual({
+        errors: [
+          { message: 'Variables must be a JSON object', extensions: { code: 'INVALID_VARIABLES' } },
+        ],
+      });
+      expect(subscribed).toBe(0);
     });
 
     it('APQ miss is delivered IN-STREAM as next + complete, not as a 400', async () => {
@@ -475,12 +481,12 @@ describe('createSseHandler', () => {
       expect(received!.extensions).toEqual({ persistedQuery: { version: 1 } });
     });
 
-    it('ignores malformed variables JSON (does not throw)', async () => {
-      const service = createMockService(() => ({
-        kind: 'single',
-        status: 200,
-        result: { data: {} },
-      }));
+    it('refuses malformed variables JSON with a buffered 400', async () => {
+      let subscribed = 0;
+      const service = createMockService(() => {
+        subscribed++;
+        return { kind: 'single', status: 200, result: { data: {} } };
+      });
       const { mock, captures } = createMockResponse();
       const ctx = createMockRequest({
         query: { query: '{ hello }', variables: 'not json' },
@@ -490,13 +496,23 @@ describe('createSseHandler', () => {
       const { get } = createSseHandler(service, createFakeRuntime().runtime);
       await get(ctx);
 
-      expect(captures.status).toBe(200);
+      expect(captures.status).toBe(400);
+      expect(captures.stream).toBeUndefined();
+      expect(JSON.parse(decoder.decode(captures.body!))).toEqual({
+        errors: [
+          {
+            message: 'Invalid JSON in variables parameter',
+            extensions: { code: 'INVALID_VARIABLES' },
+          },
+        ],
+      });
+      expect(subscribed).toBe(0);
     });
 
-    it('ignores non-object variables JSON (array)', async () => {
-      let received: GraphqlRequestParams | undefined;
-      const service = createMockService((params) => {
-        received = params;
+    it('refuses non-object variables JSON (array) with a buffered 400', async () => {
+      let subscribed = 0;
+      const service = createMockService(() => {
+        subscribed++;
         return { kind: 'single', status: 200, result: { data: {} } };
       });
       const { mock, captures } = createMockResponse();
@@ -507,17 +523,23 @@ describe('createSseHandler', () => {
 
       const { get } = createSseHandler(service, createFakeRuntime().runtime);
       await get(ctx);
-      await drain(captures.stream!);
 
-      expect(received!.variables).toBeUndefined();
+      expect(captures.status).toBe(400);
+      expect(captures.stream).toBeUndefined();
+      expect(JSON.parse(decoder.decode(captures.body!))).toEqual({
+        errors: [
+          { message: 'Variables must be a JSON object', extensions: { code: 'INVALID_VARIABLES' } },
+        ],
+      });
+      expect(subscribed).toBe(0);
     });
 
-    it('ignores malformed extensions JSON', async () => {
-      const service = createMockService(() => ({
-        kind: 'single',
-        status: 200,
-        result: { data: {} },
-      }));
+    it('refuses malformed extensions JSON with a buffered 400', async () => {
+      let subscribed = 0;
+      const service = createMockService(() => {
+        subscribed++;
+        return { kind: 'single', status: 200, result: { data: {} } };
+      });
       const { mock, captures } = createMockResponse();
       const ctx = createMockRequest({
         query: { query: '{ hello }', extensions: 'not json' },
@@ -527,7 +549,17 @@ describe('createSseHandler', () => {
       const { get } = createSseHandler(service, createFakeRuntime().runtime);
       await get(ctx);
 
-      expect(captures.status).toBe(200);
+      expect(captures.status).toBe(400);
+      expect(captures.stream).toBeUndefined();
+      expect(JSON.parse(decoder.decode(captures.body!))).toEqual({
+        errors: [
+          {
+            message: 'Invalid JSON in extensions parameter',
+            extensions: { code: 'INVALID_EXTENSIONS' },
+          },
+        ],
+      });
+      expect(subscribed).toBe(0);
     });
 
     it('APQ miss is delivered in-stream on the GET path too', async () => {

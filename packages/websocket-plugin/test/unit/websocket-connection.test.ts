@@ -93,3 +93,41 @@ describe('WebSocketConnection', () => {
     expect(conn.data.size).toBe(1);
   });
 });
+
+it('allows another close after the transport throws', () => {
+  const transport = createFakeTransport();
+  const originalClose = transport.close;
+  let calls = 0;
+  transport.close = (code, reason) => {
+    calls++;
+    if (calls === 1) throw new Error('close failed');
+    originalClose(code, reason);
+  };
+  const conn = new WebSocketConnection('id', '/ws', transport, 0);
+  expect(() => conn.close(4001, 'bye')).toThrow('close failed');
+  expect(conn.isOpen).toBe(true);
+  conn.close(4001, 'bye');
+  expect(conn.isOpen).toBe(false);
+  expect(transport.closes).toEqual([{ code: 4001, reason: 'bye' }]);
+});
+
+it('refuses a JSON message with no text before sending or pinging', () => {
+  const transport = createFakeTransport();
+  const pings: string[] = [];
+  const conn = new WebSocketConnection(
+    'client',
+    '/ws',
+    {
+      ...transport,
+      ping: () => {
+        pings.push('ping');
+      },
+    },
+    0,
+  );
+  for (const payload of [undefined, () => {}, Symbol('data'), { toJSON: () => undefined }]) {
+    expect(() => conn.sendJson(payload)).toThrow(TypeError);
+  }
+  expect(transport.sent).toEqual([]);
+  expect(pings).toEqual([]);
+});

@@ -14,6 +14,7 @@
 
 import type { WebSocketEventSink } from '@setu-ts/common';
 import type { WebSocketLike } from '../shared/web-socket-transport.ts';
+import { trackWebSocketUpgrade } from '../shared/websocket-upgrade.ts';
 import {
   createWebSocketTransport,
   normalizeFrame,
@@ -60,18 +61,24 @@ export interface DenoWebSocketUpgrade {
  * @since 0.2.0
  */
 export function bindDenoSocketToSink(socket: DenoWebSocketLike, sink: WebSocketEventSink): void {
+  const upgrade = trackWebSocketUpgrade(sink);
   const transport = createWebSocketTransport(socket);
 
   socket.onopen = (): void => {
-    sink.onOpen(transport);
+    upgrade.events.onOpen(transport);
   };
   socket.onmessage = (event: { data: unknown }): void => {
-    sink.onMessage(normalizeFrame(event.data));
+    upgrade.events.onMessage(normalizeFrame(event.data));
   };
   socket.onclose = (event: { code: number; reason: string }): void => {
-    sink.onClose({ code: event.code, reason: event.reason });
+    upgrade.events.onClose({ code: event.code, reason: event.reason });
   };
   socket.onerror = (event: unknown): void => {
-    sink.onError(toTransportError(event));
+    try {
+      upgrade.events.onError(toTransportError(event));
+    } finally {
+      // A failed native upgrade can emit an error without a close event.
+      upgrade.refuse('Handshake failed');
+    }
   };
 }

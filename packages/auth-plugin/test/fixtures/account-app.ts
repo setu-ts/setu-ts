@@ -134,8 +134,8 @@ export interface AccountAppOptions {
   /** Further plugins, for example one that registers multi-tenancy. */
   readonly plugins?: readonly IPlugin[];
   /**
-   * Runs while the runtime's password hasher derives the new password (PBKDF2
-   * only, never the signed-values ring's HKDF), so a test can change the
+   * Runs when the password hasher starts on the new password (at its salt
+   * draw), so a test can change the
    * account state between the token's verification and the conditional write.
    */
   readonly onPasswordHash?: () => void;
@@ -143,35 +143,23 @@ export interface AccountAppOptions {
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
+/** The bytes of the salt that `PasswordHasher.hash` draws first. */
+const PASSWORD_SALT_BYTES = 16;
+
 /**
  * The fake runtime with the password-hash hook installed: `PasswordHasher.hash`
- * derives through `subtle.deriveBits` with a PBKDF2 algorithm and the hook runs
- * there — after the token verified, before the conditional write. Node brands
- * `this` on every SubtleCrypto method, so the proxy binds each call to the real
- * object; the ring's HKDF derivation is not PBKDF2 and never runs the hook.
+ * draws its salt first, and the hook runs there — after the token verified,
+ * before the conditional write. No other step of a reset draws random bytes.
  */
 function hookedRuntime(onPasswordHash: () => void): ReturnType<typeof createFakeRuntime> {
   const runtime = createFakeRuntime(START);
-  const real = runtime.subtle;
-  const deriveBits = real.deriveBits.bind(real);
-  const subtle = new Proxy(real, {
-    get(target, prop) {
-      if (prop === 'deriveBits') {
-        return (
-          algorithm: AlgorithmIdentifier | EcdhKeyDeriveParams | HkdfParams | Pbkdf2Params,
-          baseKey: CryptoKey,
-          length?: number | null,
-        ): Promise<ArrayBuffer> => {
-          const name = typeof algorithm === 'string' ? algorithm : algorithm.name;
-          if (name === 'PBKDF2') onPasswordHash();
-          return deriveBits(algorithm, baseKey, length);
-        };
-      }
-      const value: unknown = Reflect.get(target, prop, target);
-      return typeof value === 'function' ? value.bind(target) : value;
+  return {
+    ...runtime,
+    randomBytes: (length) => {
+      if (length === PASSWORD_SALT_BYTES) onPasswordHash();
+      return runtime.randomBytes(length);
     },
-  });
-  return { ...runtime, subtle };
+  };
 }
 
 /** The built application and its handles. */

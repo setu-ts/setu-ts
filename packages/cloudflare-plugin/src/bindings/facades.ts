@@ -403,7 +403,7 @@ export interface IDurableObjectNamespace {
 
 /**
  * The Worker `env` record, as `import { env } from 'cloudflare:workers'`
- * provides it: a mix of string variables and object bindings.
+ * provides it: a mix of variables and object bindings.
  *
  * @since 0.2.0
  */

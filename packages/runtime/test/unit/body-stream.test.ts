@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IRequest } from '@setu-ts/common';
 
 import { RequestBodyReadError, RequestBodyTooLargeError } from '../../src/index.ts';
@@ -114,5 +114,53 @@ describe('bodyStream()', () => {
     await reader.cancel();
     // Node's FormData source enqueues once more; a cancelled one would throw.
     await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+});
+
+describe('bodyStream() where the platform has FixedLengthStream', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Records the length each stream was built with. */
+  const stubFixedLength = (): number[] => {
+    const lengths: number[] = [];
+    vi.stubGlobal(
+      'FixedLengthStream',
+      class extends TransformStream<Uint8Array, Uint8Array> {
+        constructor(length: number) {
+          super();
+          lengths.push(length);
+        }
+      },
+    );
+    return lengths;
+  };
+  const declaring = (length?: string): IRequest =>
+    mapWebRequestToFrameworkRequest(
+      new Request('http://a.test/', {
+        method: 'POST',
+        body: 'hello',
+        ...(length === undefined ? {} : { headers: { 'content-length': length } }),
+      }),
+    );
+
+  it('keeps the declared length, also after a buffered read', async () => {
+    const lengths = stubFixedLength();
+    expect(await textOf(declaring('5').bodyStream!())).toBe('hello');
+    const read = declaring('5');
+    await read.text();
+    expect(await textOf(read.bodyStream!())).toBe('hello');
+    expect(lengths).toEqual([5, 5]);
+  });
+
+  it('still reports the bound as the reason', async () => {
+    stubFixedLength();
+    const error = await failureOf(declaring('5').bodyStream!({ maxBytes: 4 }));
+    expect(error).toBeInstanceOf(RequestBodyTooLargeError);
+  });
+
+  it.each([undefined, 'five', '-1'])('leaves a stream without a length for %s', async (length) => {
+    const lengths = stubFixedLength();
+    expect(await textOf(declaring(length).bodyStream!())).toBe('hello');
+    expect(lengths).toEqual([]);
   });
 });

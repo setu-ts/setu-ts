@@ -13,7 +13,31 @@ import type {
   WebSocketReadyState,
 } from '@setu-ts/common';
 import { ConnectionNotOpenError } from '../errors/connection-not-open.ts';
+import { stringifyPayload } from './json-payload.ts';
 import { realtimeObserverOf } from '../diagnostics/realtime-observations.ts';
+
+interface IConnectionLifecycle {
+  readonly maxBufferedBytes: number;
+  /** The application or the plugin asked to close, also when the peer closed first. */
+  onClosing(): void;
+  onSlowClient(): void;
+}
+
+const lifecycles = new WeakMap<WebSocketConnection, IConnectionLifecycle>();
+const protocolPings = new WeakMap<WebSocketConnection, () => void>();
+
+/** Sets the service callbacks for a connection. */
+export function attachConnectionLifecycle(
+  conn: WebSocketConnection,
+  lifecycle: IConnectionLifecycle,
+): void {
+  lifecycles.set(conn, lifecycle);
+}
+
+/** Returns a protocol ping when the connection's transport supports one. */
+export function protocolPingOf(conn: WebSocketConnection): (() => void) | undefined {
+  return protocolPings.get(conn);
+}
 
 /**
  * A live WebSocket connection.
@@ -30,8 +54,15 @@ export class WebSocketConnection implements IWebSocketConnection {
   readonly #path: string;
   readonly #data = new Map<string, unknown>();
   readonly #heartbeat: boolean;
+  #closing = false;
   #closed = false;
   #lastSeenAt: number;
+
+  /**
+   * Bytes accepted by send and still waiting to be written.
+   * @since 0.15.0
+   */
+  declare readonly bufferedAmount?: number;
 
   /**
    * Creates a connection.
@@ -40,7 +71,7 @@ export class WebSocketConnection implements IWebSocketConnection {
    * @param path - The path the connection was opened on
    * @param transport - The runtime-agnostic socket
    * @param now - The current monotonic timestamp (`runtime.hrtime()`)
-   * @param heartbeat - Whether this connection participates in the shared heartbeat sweep
+   * @param heartbeat - Whether this connection participates in the heartbeat sweep
    */
   constructor(
     id: string,
@@ -54,6 +85,10 @@ export class WebSocketConnection implements IWebSocketConnection {
     this.#transport = transport;
     this.#lastSeenAt = now;
     this.#heartbeat = heartbeat;
+    if (transport.ping !== undefined) protocolPings.set(this, () => this.#write());
+    if ('bufferedAmount' in transport) {
+      Object.defineProperty(this, 'bufferedAmount', { get: () => transport.bufferedAmount });
+    }
   }
 
   /**
@@ -81,7 +116,7 @@ export class WebSocketConnection implements IWebSocketConnection {
   }
 
   get isOpen(): boolean {
-    return !this.#closed && this.#transport.readyState === 'open';
+    return !this.#closed && !this.#closing && this.#transport.readyState === 'open';
   }
 
   /**
@@ -102,42 +137,54 @@ export class WebSocketConnection implements IWebSocketConnection {
   }
 
   send(data: string | Uint8Array): void {
-    // M98l: counted here, at the connection, so a room broadcast, `sendJson`
-    // and a heartbeat are each counted once. Only the outcome crosses into
-    // the collector; the frame and any thrown value do not, and the throw is
-    // rethrown unchanged.
-    const observer = realtimeObserverOf(this);
-    if (observer === undefined) {
-      this.#send(data);
-      return;
-    }
-    try {
-      this.#send(data);
-    } catch (error) {
-      observer.observe('send', false);
-      throw error;
-    }
-    observer.observe('send', true);
+    this.#write(data);
   }
 
-  /** The write itself: refused once closed, then handed to the transport. */
-  #send(data: string | Uint8Array): void {
-    if (!this.isOpen) {
-      throw new ConnectionNotOpenError(this);
+  #write(data?: string | Uint8Array): void {
+    const observer = realtimeObserverOf(this);
+    try {
+      if (!this.isOpen) throw new ConnectionNotOpenError(this);
+      if (data === undefined) this.#transport.ping?.();
+      else this.#transport.send(data);
+    } catch (error) {
+      observer?.observe('send', false);
+      throw error;
     }
-    this.#transport.send(data);
+    observer?.observe('send', true);
+    this.#checkBufferedAmount();
+  }
+
+  #checkBufferedAmount(): void {
+    const lifecycle = lifecycles.get(this);
+    if (lifecycle === undefined || lifecycle.maxBufferedBytes === 0 || this.#closed) return;
+    try {
+      if ((this.bufferedAmount ?? 0) > lifecycle.maxBufferedBytes) {
+        this.close(1013, 'Client too slow');
+        lifecycle.onSlowClient();
+      }
+    } catch {
+      // A write backlog check must not interrupt the sender.
+    }
   }
 
   sendJson<T>(payload: T): void {
-    this.send(JSON.stringify(payload));
+    this.send(stringifyPayload(payload));
   }
 
   close(code?: number, reason?: string): void {
     if (this.#closed) {
+      lifecycles.get(this)?.onClosing();
       return;
     }
-    this.#closed = true;
-    this.#transport.close(code, reason);
+    if (this.#closing) return;
+    this.#closing = true;
+    try {
+      this.#transport.close(code, reason);
+      this.#closed = true;
+      lifecycles.get(this)?.onClosing();
+    } finally {
+      this.#closing = false;
+    }
   }
 
   /**

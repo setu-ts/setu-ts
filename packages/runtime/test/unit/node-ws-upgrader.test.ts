@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IRequest, IResponse, WebSocketEventSink } from '@setu-ts/common';
 import { UPGRADE_INTENT } from '@setu-ts/common';
 import type { WebSocketUpgradeIntent } from '@setu-ts/common';
@@ -77,6 +77,18 @@ describe('createWsTransport', () => {
     expect(transport.readyState).toBe('open');
     expect(socket.sent).toEqual(['hi']);
     expect(socket.closes).toEqual([{ code: 1000, reason: 'done' }]);
+  });
+  it('forwards protocol pings and pongs and exposes the current backlog', () => {
+    const socket = { ...fakeWsSocket(), bufferedAmount: 3, ping: vi.fn() };
+    const sink = { ...recordingSink(), onPong: vi.fn() };
+    const transport = createWsTransport(socket);
+    bindWsSocketToSink(socket, sink);
+    transport.ping?.();
+    socket.emit('pong');
+    socket.bufferedAmount++;
+    expect(transport.bufferedAmount).toBe(4);
+    expect(socket.ping).toHaveBeenCalledOnce();
+    expect(sink.onPong).toHaveBeenCalledOnce();
   });
 });
 
@@ -261,15 +273,16 @@ describe('bindWsSocketToSink', () => {
 });
 
 describe('NodeUpgradeCoordinator', () => {
-  function fakeModule(options?: { throwOnHandshake?: boolean }) {
+  function fakeModule(options?: { throwOnHandshake?: boolean; refuse?: boolean }) {
     const socket = fakeWsSocket();
     const handshakes: unknown[][] = [];
     const closes: number[] = [];
-    let constructedWith: unknown = null;
+    let constructedWith: ConstructorParameters<WsModuleLike['WebSocketServer']>[0] | undefined;
+    let selected: string | false | undefined;
 
     const module: WsModuleLike = {
       WebSocketServer: class implements WsServerLike {
-        constructor(opts: unknown) {
+        constructor(opts: ConstructorParameters<WsModuleLike['WebSocketServer']>[0]) {
           constructedWith = opts;
         }
         handleUpgrade(
@@ -282,7 +295,8 @@ describe('NodeUpgradeCoordinator', () => {
           if (options?.throwOnHandshake === true) {
             throw new Error('handshake failed');
           }
-          callback(socket);
+          selected = constructedWith?.handleProtocols?.(new Set(['chat']));
+          if (options?.refuse !== true) callback(socket);
         }
         close(): void {
           closes.push(1);
@@ -290,7 +304,14 @@ describe('NodeUpgradeCoordinator', () => {
       },
     };
 
-    return { module, socket, handshakes, closes, constructedWith: () => constructedWith };
+    return {
+      module,
+      socket,
+      handshakes,
+      closes,
+      constructedWith: () => constructedWith,
+      selected: () => selected,
+    };
   }
 
   const incoming = { url: '/ws', method: 'GET', headers: {} };
@@ -308,7 +329,7 @@ describe('NodeUpgradeCoordinator', () => {
 
     await coordinator.handshake(incoming, {}, new Uint8Array(), sink);
 
-    expect((constructedWith() as { noServer: boolean }).noServer).toBe(true);
+    expect(constructedWith()?.noServer).toBe(true);
     expect(handshakes).toHaveLength(1);
     expect(sink.events).toEqual(['open:open']);
     expect(coordinator.hasServer).toBe(true);
@@ -361,23 +382,44 @@ describe('NodeUpgradeCoordinator', () => {
   });
 
   it('hands the negotiated subprotocol to ws through handleProtocols', async () => {
-    const { module, constructedWith } = fakeModule();
+    const { module, selected } = fakeModule();
     const coordinator = new NodeUpgradeCoordinator(module);
 
     await coordinator.handshake(incoming, {}, new Uint8Array(), recordingSink(), 'chat');
 
-    const opts = constructedWith() as { handleProtocols: () => string | false };
-    expect(opts.handleProtocols()).toBe('chat');
+    expect(selected()).toBe('chat');
   });
 
   it('selects no subprotocol when none was negotiated', async () => {
-    const { module, constructedWith } = fakeModule();
+    const { module, selected } = fakeModule();
     const coordinator = new NodeUpgradeCoordinator(module);
 
     await coordinator.handshake(incoming, {}, new Uint8Array(), recordingSink());
 
-    const opts = constructedWith() as { handleProtocols: () => string | false };
-    expect(opts.handleProtocols()).toBe(false);
+    expect(selected()).toBe(false);
+  });
+
+  it('settles once when the native handshake does not bind a socket', async () => {
+    const { module, handshakes } = fakeModule({ refuse: true });
+    const sink = recordingSink();
+    const write = vi.fn();
+    await new NodeUpgradeCoordinator(module).handshake(incoming, { write }, new Uint8Array(), sink);
+    expect(handshakes).toHaveLength(1);
+    expect(write).not.toHaveBeenCalled();
+    expect(sink.events).toEqual(['close:1006:Handshake refused']);
+  });
+
+  it('settles an already disconnected client without asking the native server to upgrade', async () => {
+    const { module, handshakes } = fakeModule();
+    const sink = recordingSink();
+    await new NodeUpgradeCoordinator(module).handshake(
+      incoming,
+      { destroyed: true },
+      new Uint8Array(),
+      sink,
+    );
+    expect(handshakes).toEqual([]);
+    expect(sink.events).toEqual(['close:1006:Handshake refused']);
   });
 
   it('propagates a handshake failure to the caller', async () => {
@@ -469,11 +511,12 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
   }) {
     const wsSocket = fakeWsSocket();
     const handleUpgradeCalls: unknown[][] = [];
-    let constructedWith: unknown = null;
+    let constructedWith: ConstructorParameters<WsModuleLike['WebSocketServer']>[0] | undefined;
+    let selectedProtocol: string | false | undefined;
 
     const wsModule: WsModuleLike = {
       WebSocketServer: class implements WsServerLike {
-        constructor(opts: unknown) {
+        constructor(opts: ConstructorParameters<WsModuleLike['WebSocketServer']>[0]) {
           constructedWith = opts;
         }
         handleUpgrade(
@@ -486,6 +529,7 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
           if (options?.handleUpgradeThrows === true) {
             throw new Error('handshake failed');
           }
+          selectedProtocol = constructedWith?.handleProtocols?.(new Set(['chat']));
           callback(wsSocket);
         }
         close(): void {}
@@ -565,6 +609,7 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
       emitUpgrade,
       hasListener: () => upgradeListener !== null,
       constructedWith: () => constructedWith,
+      selectedProtocol: () => selectedProtocol,
     };
   }
 
@@ -609,12 +654,8 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
 
     await harness.emitUpgrade();
 
-    const opts = harness.constructedWith() as {
-      noServer: boolean;
-      handleProtocols: () => string | false;
-    };
-    expect(opts.noServer).toBe(true);
-    expect(opts.handleProtocols()).toBe('chat');
+    expect(harness.constructedWith()?.noServer).toBe(true);
+    expect(harness.selectedProtocol()).toBe('chat');
   });
 
   it('selects no protocol when the decision negotiated none', async () => {
@@ -624,8 +665,7 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
 
     await harness.emitUpgrade();
 
-    const opts = harness.constructedWith() as { handleProtocols: () => string | false };
-    expect(opts.handleProtocols()).toBe(false);
+    expect(harness.selectedProtocol()).toBe(false);
   });
 
   it('refuses on the raw socket when the handler returns 401', async () => {
@@ -663,7 +703,7 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
     expect(harness.handleUpgradeCalls).toHaveLength(1);
     expect(socket.writes[0]).toContain('500 Internal Server Error');
     // And the consumer's reserved slot is released rather than leaked.
-    expect(sink.events).toEqual(['close:1006:handshake failed']);
+    expect(sink.events).toEqual(['close:1006:Handshake failed']);
   });
 
   it('defaults the request target when Node reports no url', async () => {

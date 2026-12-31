@@ -268,12 +268,13 @@ describe('RuntimePlugin — provider registration', () => {
   it('still forwards the supplied Workers environment without enabling its listener', async () => {
     const { RuntimePlugin } = await import('../../src/plugin/runtime-plugin.ts');
     const registered = new Map<string, unknown>();
-    RuntimePlugin({ platform: 'cloudflare-workers', env: { PROOF: 'kept', BINDING: {} } }).register(
-      {
-        services: { register: (token: string, value: unknown) => registered.set(token, value) },
-        lifecycle: { onClose() {} },
-      } as never,
-    );
+    RuntimePlugin({
+      platform: 'cloudflare-workers',
+      env: { PROOF: 'kept', BINDING: new Map() },
+    }).register({
+      services: { register: (token: string, value: unknown) => registered.set(token, value) },
+      lifecycle: { onClose() {} },
+    } as never);
     const runtime = registered.get(CAPABILITIES.RUNTIME) as IRuntimeServices;
     expect(runtime.env).toEqual({ PROOF: 'kept' });
     const factory = registered.get(CAPABILITIES.LOCAL_DIAGNOSTICS_LISTENER) as ReturnType<

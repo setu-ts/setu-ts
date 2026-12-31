@@ -73,23 +73,28 @@ describe('codedError', () => {
 });
 
 describe('toParseError', () => {
-  it('passes through a graphql error message and locations', () => {
+  it('passes through a graphql error message and locations, with the parse code', () => {
     const err = toParseError({
       message: 'Syntax Error: unexpected `}`',
       locations: [{ line: 1, column: 2 }],
     });
     expect(err.message).toBe('Syntax Error: unexpected `}`');
     expect(err.locations).toEqual([{ line: 1, column: 2 }]);
+    expect(err.extensions).toEqual({ code: 'GRAPHQL_PARSE_FAILED' });
     expect(err.toJSON()).toEqual({
       message: 'Syntax Error: unexpected `}`',
       locations: [{ line: 1, column: 2 }],
+      extensions: { code: 'GRAPHQL_PARSE_FAILED' },
     });
   });
 
   it('substitutes a default message when none is present', () => {
     const err = toParseError({ message: '' });
     expect(err.message).toBe('Parse error');
-    expect(err.toJSON()).toEqual({ message: 'Parse error' });
+    expect(err.toJSON()).toEqual({
+      message: 'Parse error',
+      extensions: { code: 'GRAPHQL_PARSE_FAILED' },
+    });
   });
 
   it('substitutes a default message for a non-error throw', () => {
@@ -537,6 +542,28 @@ describe('toInternalError', () => {
     expect(err.message).toBe('string-thrown');
     expect(err.originalError).toBeInstanceOf(Error);
     expect(isExposable(err)).toBe(false);
+  });
+
+  it('wraps a thrown value that cannot become text or be inspected', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    for (const thrown of [Object.create(null), proxy]) {
+      const err = toInternalError(thrown);
+      expect(err.originalError).toBeInstanceOf(Error);
+      expect(isExposable(err)).toBe(false);
+    }
+  });
+
+  it('gives a general message when the message of an Error is no text or cannot be read', () => {
+    const noText = Object.assign(new Error('x'), { message: undefined });
+    const unreadable = Object.defineProperty(new Error('x'), 'message', {
+      get: () => {
+        throw new Error('no message');
+      },
+    });
+    for (const thrown of [noText, unreadable]) {
+      expect(toInternalError(thrown).message).toBe('Internal server error');
+    }
   });
 
   it('falls back to a generic message for an empty-message Error', () => {

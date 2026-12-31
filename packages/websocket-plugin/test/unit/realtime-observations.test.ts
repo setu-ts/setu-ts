@@ -193,7 +193,11 @@ describe('WebSocketPlugin realtime observations (M98l)', () => {
     });
 
     it('counts a send once at the connection: direct, sendJson, room broadcast and heartbeat', async () => {
-      const harness = await setup({ diagnostics: ENABLED, heartbeatMs: 1_000 });
+      const harness = await setup({
+        diagnostics: ENABLED,
+        heartbeatMs: 1_000,
+        heartbeatPayload: 'ping',
+      });
       const opened = route(harness);
       open(await accept(harness));
       const conn = opened[0]!;

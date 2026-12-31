@@ -111,7 +111,7 @@ function checkBehavior(behavior: IIngressBehavior, index: number): IIngressBehav
  *   or `behaviors` is not a list, a declared route's path, handlers or
  *   options are not of their documented type, or a declared `behaviors`
  *   entry is no object with a `handle` method
- * @throws {RangeError} When `maxConnections` or `maxMessageBytes` is not a
+ * @throws {RangeError} When `maxConnections`, `maxMessageBytes`, or `maxBufferedBytes` is not a
  *   whole number from 0 to 2^31-1, `heartbeatMs` or `idleTimeoutMs` is
  *   negative or not finite, or `heartbeatMs` is above 2^31-1
  * @throws {Error} When `idleTimeoutMs` is set without a `heartbeatMs` to
@@ -267,9 +267,11 @@ export function WebSocketPlugin(options?: WebSocketPluginOptions): IPlugin {
       if (canUpgrade) {
         // Installed once at registration; the router itself reads the live
         // route table, so routes added later are picked up without reinstalling.
-        adapter.setUpgradeRouter?.(service.createUpgradeRouter(), {
+        const limits = {
           maxMessageBytes: resolved.maxMessageBytes,
-        });
+          maxBufferedBytes: resolved.maxBufferedBytes,
+        };
+        adapter.setUpgradeRouter?.(service.createUpgradeRouter(), limits);
       }
 
       ctx.health.register('websocket', (): Promise<HealthCheckResult> =>

@@ -371,6 +371,14 @@ optionCases<D1EntityMapping>('D1EntityMapping', {
     accept: ['undefined', 'marked list'],
     build: (primaryKey) => d1({ tables: { User: { primaryKey } } }),
   },
+  types: {
+    kind: 'record',
+    // The refusal of a word that is none of the three names the column, so the
+    // marked record is refused there rather than here.
+    control: { flag: 'boolean', moment: 'date' },
+    accept: ['undefined', 'marked record'],
+    build: (types) => d1({ tables: { User: { types } } }),
+  },
 });
 
 const state = new FakeDurableObjectState();

@@ -262,4 +262,50 @@ describe('KvCacheStore', () => {
     await expect(cache.clear()).rejects.toBeInstanceOf(CloudflareUnsupportedError);
     expect(kv.entries.has('someone-elses')).toBe(true);
   });
+
+  describe('key length limit', () => {
+    /** A cache key of exactly `bytes` UTF-8 bytes, all ASCII. */
+    const keyOf = (bytes: number): string => 'k'.repeat(bytes);
+
+    it('accepts a composed key of exactly 512 bytes', async () => {
+      // 506-byte key + 'cache:' prefix = 512, at the platform's limit.
+      const { cache } = store({ prefix: 'cache:' });
+      const key = keyOf(512 - 'cache:'.length);
+      await cache.set(key, 'v');
+      expect(await cache.get<string>(key)).toBe('v');
+    });
+
+    it.each([
+      ['set', (cache: KvCacheStore, key: string) => cache.set(key, 'v')],
+      ['get', (cache: KvCacheStore, key: string) => cache.get(key)],
+      ['delete', (cache: KvCacheStore, key: string) => cache.delete(key)],
+      ['has', (cache: KvCacheStore, key: string) => cache.has(key)],
+    ])('refuses a %s key past the 512 bytes of UTF-8 a KV key takes', async (_method, run) => {
+      // 508-byte key + 'cache:' prefix = 514, past the limit.
+      const { kv, cache } = store({ prefix: 'cache:' });
+      const key = keyOf(514 - 'cache:'.length);
+
+      await expect(run(cache, key)).rejects.toSatisfy((error: unknown) => {
+        if (!(error instanceof CloudflareUnsupportedError)) return false;
+        // The refusal names the limit, never the refused key.
+        return error.message.includes('512') && !error.message.includes(key);
+      });
+      // Refused before any call reached the binding.
+      expect(kv.puts).toEqual([]);
+      expect(kv.deletes).toEqual([]);
+      expect(kv.entries.size).toBe(0);
+    });
+
+    it('refuses a key whose multibyte characters pass the code-unit length', async () => {
+      // 256 two-byte characters: 256 code units, 512 bytes — at the limit.
+      const { cache } = store();
+      const atLimit = 'é'.repeat(256);
+      await cache.set(atLimit, 'v');
+      // One more: 514 bytes, past the limit, though still 257 code units.
+      await expect(cache.set('é'.repeat(257), 'v')).rejects.toBeInstanceOf(
+        CloudflareUnsupportedError,
+      );
+      expect(await cache.get<string>(atLimit)).toBe('v');
+    });
+  });
 });

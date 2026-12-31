@@ -45,6 +45,8 @@ function websocketDouble(recorded: RecordedGateway[]): IWebSocketService {
         remove() {},
         broadcast() {},
         broadcastJson() {},
+        close() {},
+        members: () => [],
       };
     },
     peek() {

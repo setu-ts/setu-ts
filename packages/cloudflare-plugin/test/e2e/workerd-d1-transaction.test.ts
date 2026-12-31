@@ -16,6 +16,7 @@ import type { ID1Database } from '../../src/index.ts';
 import { D1_CONFIGURED_COLUMN_CASES } from '../d1-configured-column-cases.ts';
 import { D1_COLUMN_CASES } from '../d1-column-cases.ts';
 import { D1_TRANSACTION_CASES } from '../d1-transaction-cases.ts';
+import { D1_TYPED_COLUMN_CASES } from '../d1-typed-column-cases.ts';
 
 const at = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
 const wrangler = at('../../node_modules/.bin/wrangler');
@@ -44,6 +45,7 @@ describe.skipIf(!hasWrangler && !onCi)('conditional writes and unknown columns o
     ...D1_TRANSACTION_CASES,
     ...D1_COLUMN_CASES,
     ...D1_CONFIGURED_COLUMN_CASES,
+    ...D1_TYPED_COLUMN_CASES,
   })) {
     it(name, () => run(db), 60_000);
   }

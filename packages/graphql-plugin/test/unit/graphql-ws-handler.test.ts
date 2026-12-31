@@ -8,7 +8,7 @@
  * heartbeat/protocol-ping scheduler.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { withHttpStatusHint } from '@setu-ts/common';
 import type {
   GraphqlConnectionInfo,
@@ -21,6 +21,7 @@ import type {
   WebSocketConnectionContext,
 } from '@setu-ts/common';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import { createActiveSources } from '../../src/transports/active-sources.ts';
 import { createWsHandlers } from '../../src/transports/ws/graphql-ws-handler.ts';
 import {
   decodeFrame,
@@ -93,6 +94,95 @@ async function init(handlers: ReturnType<typeof createWsHandlers>, conn: IWebSoc
   handlers.onOpen!(conn, mockContext);
   await handlers.onMessage!(conn, encodeFrame({ type: GQL_CONNECTION_INIT }));
 }
+
+describe('subscription backpressure', () => {
+  const limit = 1024 * 1024;
+
+  async function subscribeWithBacklog() {
+    const { fake, runtime } = createFakeRuntime();
+    const timeout = vi.spyOn(fake, 'setTimeout');
+    const sources = createActiveSources(runtime);
+    const conn = Object.assign(createMockConnection(), { bufferedAmount: limit + 1 });
+    const next = vi
+      .fn<AsyncIterator<GraphqlExecutionResult>['next']>()
+      .mockResolvedValueOnce({ done: false, value: { data: { update: true } } })
+      .mockResolvedValue({ done: true, value: undefined });
+    const release = vi.fn(() => Promise.resolve({ done: true, value: undefined } as const));
+    const handlers = createWsHandlers(
+      createMockService(() => ({
+        kind: 'stream',
+        status: 200,
+        stream: { [Symbol.asyncIterator]: () => ({ next, return: release }) },
+      })),
+      {},
+      runtime,
+      null,
+      undefined,
+      sources,
+    );
+    await init(handlers, conn);
+    await handlers.onMessage!(
+      conn,
+      encodeFrame({
+        type: GQL_SUBSCRIBE,
+        id: 'sub',
+        payload: { query: 'subscription { update }' },
+      }),
+    );
+    return { fake, timeout, conn, next, release, handlers, sources };
+  }
+
+  it('polls without pulling until the socket backlog reaches the limit', async () => {
+    const { fake, timeout, conn, next } = await subscribeWithBacklog();
+    expect(next).not.toHaveBeenCalled();
+    expect(timeout).toHaveBeenLastCalledWith(expect.any(Function), 50);
+    fake.runTimers();
+    await Promise.resolve();
+    expect(next).not.toHaveBeenCalled();
+    expect(fake.activeTimerCount).toBe(1);
+    const send = conn.send;
+    vi.spyOn(conn, 'send').mockImplementation((data) => {
+      send(data);
+      conn.bufferedAmount = limit + 1;
+    });
+    conn.bufferedAmount = limit;
+    fake.runTimers();
+    await vi.waitFor(() => expect(conn.sent).toHaveLength(2));
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(fake.activeTimerCount).toBe(1);
+    conn.bufferedAmount = limit;
+    fake.runTimers();
+    await vi.waitFor(() =>
+      expect(conn.sent.map((frame) => decodeFrame(frame)?.type)).toEqual([
+        GQL_CONNECTION_ACK,
+        GQL_NEXT,
+        GQL_COMPLETE,
+      ]),
+    );
+    expect(next).toHaveBeenCalledTimes(2);
+    expect(fake.activeTimerCount).toBe(0);
+  });
+
+  it.each(['operation', 'connection', 'shutdown'])(
+    'stops polling when the %s ends',
+    async (end) => {
+      const { fake, conn, next, release, handlers, sources } = await subscribeWithBacklog();
+      if (end === 'operation') {
+        await handlers.onMessage!(conn, encodeFrame({ type: GQL_COMPLETE, id: 'sub' }));
+        expect(release).toHaveBeenCalledTimes(1);
+      } else if (end === 'connection') {
+        conn.close();
+      } else {
+        await expect(sources.closeAll(100)).resolves.toBe(0);
+      }
+      fake.runTimers();
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+      expect(next).not.toHaveBeenCalled();
+      expect(fake.activeTimerCount).toBe(0);
+      expect(conn.sent.map((frame) => decodeFrame(frame)?.type)).toEqual([GQL_CONNECTION_ACK]);
+    },
+  );
+});
 
 describe('createWsHandlers', () => {
   describe('a stream whose source fires after the client completed it', () => {
@@ -1563,12 +1653,12 @@ it('refuses a scalar onConnect failure without exposing the thrown value', async
   handlers.onClose!(conn, { code: 1000 } as CloseEvent);
 });
 
-it('excludes array variables from the subscription parameters', async () => {
-  let captured: GraphqlRequestParams | undefined;
+it('refuses array variables with an error frame for the id, and never subscribes', async () => {
+  let subscribed = 0;
   const { runtime } = createFakeRuntime();
   const handlers = createWsHandlers(
-    createMockService((params) => {
-      captured = params;
+    createMockService(() => {
+      subscribed++;
       return { kind: 'single', status: 200, result: {} };
     }),
     {},
@@ -1580,8 +1670,24 @@ it('excludes array variables from the subscription parameters', async () => {
     conn,
     encodeFrame({ type: GQL_SUBSCRIBE, id: 'array', payload: { query: '{ x }', variables: [] } }),
   );
-  expect(captured?.query).toBe('{ x }');
-  expect(captured?.variables).toBeUndefined();
+  // The refusal answers the id with the same message and code the HTTP route
+  // uses, the socket stays open, and the id is free again.
+  expect(conn.closed).toBeUndefined();
+  expect(subscribed).toBe(0);
+  expect(conn.sent.slice(1)).toEqual([
+    JSON.stringify({
+      type: GQL_ERROR,
+      id: 'array',
+      payload: [
+        { message: 'Variables must be a JSON object', extensions: { code: 'INVALID_VARIABLES' } },
+      ],
+    }),
+  ]);
+  await handlers.onMessage!(
+    conn,
+    encodeFrame({ type: GQL_SUBSCRIBE, id: 'array', payload: { query: '{ x }' } }),
+  );
+  expect(subscribed).toBe(1);
   handlers.onClose!(conn, { code: 1000 } as CloseEvent);
 });
 

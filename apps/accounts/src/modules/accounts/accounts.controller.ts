@@ -48,7 +48,7 @@ const linkQuery = validateQuery(LinkQuery);
 export function registerAccountsRoutes(router: IRouterApi, services?: IServiceRegistry): void {
   if (services === undefined) throw new Error('account routes need the service registry');
   // The composition registers it: one limiter shared by the four routes that
-  // run PBKDF2 or send mail, so a flood of any of them is bounded.
+  // hash a password or send mail, so a flood of any of them is bounded.
   const limiter = services.get<MiddlewareFunction>(ACCOUNTS_RATE_LIMIT);
 
   router.group('/accounts', (routes) => {

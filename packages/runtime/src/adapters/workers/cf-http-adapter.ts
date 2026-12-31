@@ -19,7 +19,7 @@ import type {
   WebSocketUpgradeIntent,
   WebSocketUpgradeRouter,
 } from '@setu-ts/common';
-import { isPromiseLike, isWebSocketUpgradeRequest, upgradeIntentOf } from '@setu-ts/common';
+import { isWebSocketUpgradeRequest, upgradeIntentOf } from '@setu-ts/common';
 import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
@@ -27,7 +27,7 @@ import {
 import { readAdapterOptions, readListenArgs } from '../shared/adapter-options.ts';
 import type { HttpAdapterOptions } from '../shared/adapter-options.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
-import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
+import { finishUpgradeRequest, trackWebSocketUpgrade } from '../shared/websocket-upgrade.ts';
 import { WebSocketCeilingReport } from '../shared/websocket-ceiling.ts';
 import { refuseHandshakeHeaders, WORKERD_VERSION_RULE } from '../shared/handshake-headers.ts';
 import type { CloudflareWebSocketHost } from './cf-ws-upgrader.ts';
@@ -150,10 +150,7 @@ export class CloudflareWorkersServerHandle {
       // uniformly. Deliberately NOT awaited (M87): a hook-free,
       // middleware-free route is answered without yielding, and awaiting
       // would add a microtask hop per request to unwrap a value already held.
-      const frameworkResponse = this.#handler(frameworkRequest);
-      return isPromiseLike(frameworkResponse)
-        ? Promise.resolve(frameworkResponse).then(finish)
-        : finish(frameworkResponse);
+      return finishUpgradeRequest(frameworkRequest, this.#handler, finish);
     };
   }
 
@@ -161,40 +158,41 @@ export class CloudflareWorkersServerHandle {
    * Performs the WebSocket handshake using the Cloudflare WebSocketPair.
    */
   #performUpgrade(request: Request, intent: WebSocketUpgradeIntent): Response {
-    // workerd checks the handshake only after the Worker accepted the pair,
-    // which would run the route's onOpen for a malformed one (V13-278). An
-    // internal subrequest (a service binding or Durable Object stub) carries
-    // no `cf` and no key: workerd builds that handshake itself, so it is not
-    // checked. Edge requests carry `cf`; a gateway that forwards with
-    // `new Request(url, request)` keeps it, one that forwards only the
-    // headers does not (nor does the dashboard preview, see
-    // isInternalSubrequest).
-    const refusal = isInternalSubrequest(request)
-      ? undefined
-      : refuseHandshakeHeaders(request.headers, WORKERD_VERSION_RULE);
-    if (refusal !== undefined) {
-      intent.sink.onClose({ code: ABNORMAL_CLOSURE, reason: refusal.reason });
-      return refusal.header === 'key'
-        ? new Response(null, { status: 400 })
-        : new Response(null, {
-            status: 426,
-            headers: { 'sec-websocket-version': '13', upgrade: 'websocket', connection: 'Upgrade' },
-          });
-    }
+    const upgrade = trackWebSocketUpgrade(intent.sink);
     try {
+      if (request.signal.aborted) {
+        upgrade.refuse('Handshake refused');
+        return new Response(null, { status: 400 });
+      }
+      // Check edge handshake headers before accepting the pair.
+      // Internal requests get their handshake headers from the runtime.
+      const refusal = isInternalSubrequest(request)
+        ? undefined
+        : refuseHandshakeHeaders(request.headers, WORKERD_VERSION_RULE);
+      if (refusal !== undefined) {
+        upgrade.refuse(refusal.reason);
+        return refusal.header === 'key'
+          ? new Response(null, { status: 400 })
+          : new Response(null, {
+              status: 426,
+              headers: {
+                'sec-websocket-version': '13',
+                upgrade: 'websocket',
+                connection: 'Upgrade',
+              },
+            });
+      }
       // Resolved lazily so the Workers-global boundary cast is never evaluated
       // on a runtime that has no WebSocketPair.
       this.#wsHost ??= createDefaultCloudflareWebSocketHost();
 
       const { client, server } = this.#wsHost.createPair();
       this.#ceiling.check(intent.sink);
-      bindCloudflareSocketToSink(server, intent.sink);
-      return this.#wsHost.createUpgradeResponse(client, intent.protocol);
-    } catch (cause) {
-      intent.sink.onClose({
-        code: ABNORMAL_CLOSURE,
-        reason: cause instanceof Error ? cause.message : 'Handshake failed',
-      });
+      const response = this.#wsHost.createUpgradeResponse(client, intent.protocol);
+      bindCloudflareSocketToSink(server, upgrade.events);
+      return response;
+    } catch {
+      upgrade.refuse('Handshake failed');
       return new Response(null, { status: 500 });
     }
   }

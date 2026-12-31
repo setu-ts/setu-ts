@@ -143,6 +143,25 @@ export interface SseChannel {
    * @throws {TypeError} If the message cannot be encoded; nothing is delivered or forwarded
    */
   publish(msg: SseMessage): void;
+  /**
+   * Closes the channel: every open member on this server is closed first, then
+   * a close frame is published so that every other server holding members of
+   * this channel closes its own members. Servers of an older version drop the
+   * close frame and keep their members open.
+   *
+   * A browser `EventSource` connects again by itself once its stream ends, so
+   * an application that does not want a client back must refuse its new
+   * request.
+   *
+   * @since 0.15.0
+   */
+  close(): void;
+  /**
+   * The open members of this channel on this server, as a copy.
+   *
+   * @since 0.15.0
+   */
+  members(): readonly ISseConnection[];
 }
 
 /**

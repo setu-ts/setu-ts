@@ -228,7 +228,7 @@ const app = createRestApp({
     websocket: {},
     // Without a backplane, rooms and channels reach only clients connected to
     // THIS replica, and both plugins log a scaling notice.
-    backplane: { transport: 'redis', url: 'redis://localhost:6379' },
+    backplane: { transport: 'redis', url: 'redis://localhost:6379', topic: 'shop.realtime' },
   },
 });
 ```

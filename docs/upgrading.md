@@ -404,6 +404,87 @@ keeps its long cache without a change.
 
 Follow the redirect, or ask for `/docs/` in place of `/docs`.
 
+### Prepare for the scrypt hashes of `PasswordHasher`
+
+**Who:** applications that use `PasswordHasher` (`auth-plugin`).
+
+- Make the column that stores the hash at least 100 characters wide; a scrypt hash takes 83.
+- On Cloudflare Workers, set the `nodejs_compat` flag.
+- To keep writing PBKDF2 hashes, pass `algorithm: 'pbkdf2'`, on Workers with `iterations: 100_000`.
+  `iterations` is refused without `algorithm`.
+- To replace older hashes at sign-in, check `hasher.needsRehash(stored)` after `verify`.
+
+### Set `graphiql` and `introspection` where production needs them
+
+**Who:** applications whose clients or tools read the schema with `NODE_ENV=production`
+(`graphql-plugin`).
+
+Pass `introspection: true`, and `graphiql: true` for the page, to `GraphqlPlugin`.
+
+### Expect `BAD_USER_INPUT` with status 400 for refused GraphQL values
+
+**Who:** clients that send `Accept: application/graphql-response+json` (`graphql-plugin`).
+
+A variable or argument of the wrong type now answers `400` with the code `BAD_USER_INPUT`, as a
+validation error does. Read `errors` on that status too. With `application/json` it stays `200`.
+
+### Catch errors inside `onOpen` to keep a connection open
+
+**Who:** `WebSocketPlugin` applications whose `onOpen` can throw or reject (`websocket-plugin`).
+
+A failed `onOpen` now closes the connection with `1011`, after `onError` or the log line. Where the
+connection should stay open, catch the error inside `onOpen`.
+
+### Set `heartbeatPayload` for clients that expect the text `ping`
+
+**Who:** applications with `heartbeatMs` on Node, Bun or Deno (`websocket-plugin`).
+
+The heartbeat is a protocol ping now, which browsers answer by themselves. Set
+`heartbeatPayload: 'ping'` where a client:
+
+- waits for that text to know that the server is alive, or
+- sends the text `ping` by itself, which otherwise reaches `onMessage`.
+
+On Deno, the first upgrade now prints Deno's `request.signal` notice. To silence it, start Deno with
+`--unstable-no-legacy-abort`. A project made by a recent CLI has the setting in its root
+`deno.json`: `"unstable": ["no-legacy-abort"]`.
+
+### Set `maxBufferedBytes` for clients that fall far behind
+
+**Who:** applications that send more than 16 MiB in one message or at once, or that send to slow
+clients (`websocket-plugin`).
+
+A connection with more than 16 MiB of unsent data closes with `1013`. Raise `maxBufferedBytes`, turn
+it off with `0`, or check `conn.bufferedAmount` before you send.
+
+### Add `close` and `members` to your own `SseChannel`
+
+**Who:** own `ISseService` classes and test doubles (`common`).
+
+- `close()` ends the streams of the channel's members.
+- `members()` returns the open members as a new array.
+
+### Add `close` and `members` to your own `WebSocketRoom`
+
+**Who:** own `IWebSocketService` classes and test doubles (`common`).
+
+- `close(code, reason)` closes the room's connections.
+- `members()` returns the open members as a new array.
+
+### Move path parameters such as `/ws/:id` to the query
+
+**Who:** applications that register a path such as `/ws/:id` (`websocket-plugin`).
+
+Such a route never matched `/ws/42`, and registering it now throws a `TypeError`. Register `/ws`,
+connect to `/ws?id=42`, and read `query.id` in `onOpen`.
+
+### Check the text of a 4xx `HttpError` in event handlers
+
+**Who:** applications with named WebSocket events (`websocket-plugin`).
+
+The reply to an event now carries the message and `details` of a 4xx `HttpError`, as an HTTP
+response does. Keep internal text out of both.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.
@@ -5393,7 +5474,8 @@ if ((await hasher.verify(user.passwordHash, password)) && hasher.needsRehash(use
 ```
 
 On Cloudflare Workers, which are reported to refuse PBKDF2 counts above 100,000, construct the
-hasher with `new PasswordHasher(runtime, { iterations: 100_000 })`.
+hasher with `new PasswordHasher(runtime, { iterations: 100_000 })`. Since 0.15.0, add
+`algorithm: 'pbkdf2'`.
 
 ### `OutboxRowStateError` gains `'invalid-id'`
 

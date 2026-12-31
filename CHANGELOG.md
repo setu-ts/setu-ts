@@ -148,6 +148,34 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — static-plugin** (PR pending) — A folder asked for without its closing slash, such as
   `/docs`, redirects to `/docs/`
   ([upgrade step](docs/upgrading.md#ask-for-docs-not-docs-or-follow-the-redirect)).
+- **BREAKING — auth-plugin** (PR pending) — `PasswordHasher` writes scrypt hashes; stored PBKDF2
+  hashes keep working. `iterations` now needs `algorithm: 'pbkdf2'`
+  ([upgrade step](docs/upgrading.md#prepare-for-the-scrypt-hashes-of-passwordhasher)).
+- **BREAKING — graphql-plugin** (PR pending) — `graphiql` and `introspection` are off by default
+  when `NODE_ENV` is `production`
+  ([upgrade step](docs/upgrading.md#set-graphiql-and-introspection-where-production-needs-them)).
+- **BREAKING — graphql-plugin** (PR pending) — With `application/graphql-response+json`, a variable
+  or argument the schema refuses answers `400`, not `200`
+  ([upgrade step](docs/upgrading.md#expect-bad_user_input-with-status-400-for-refused-graphql-values)).
+- **BREAKING — websocket-plugin** (PR pending) — An `onOpen` that throws or rejects closes the
+  connection with `1011`
+  ([upgrade step](docs/upgrading.md#catch-errors-inside-onopen-to-keep-a-connection-open)).
+- **BREAKING — websocket-plugin** (PR pending) — `heartbeatPayload` has no default outside Workers:
+  Node, Bun and Deno use protocol pings
+  ([upgrade step](docs/upgrading.md#set-heartbeatpayload-for-clients-that-expect-the-text-ping)).
+- **BREAKING — websocket-plugin** (PR pending) — A connection with more than 16 MiB of unsent data
+  is closed with `1013`
+  ([upgrade step](docs/upgrading.md#set-maxbufferedbytes-for-clients-that-fall-far-behind)).
+- **BREAKING — common** (PR pending) — `SseChannel` requires `close()` and `members()`
+  ([upgrade step](docs/upgrading.md#add-close-and-members-to-your-own-ssechannel)).
+- **BREAKING — common** (PR pending) — `WebSocketRoom` requires `close()` and `members()`
+  ([upgrade step](docs/upgrading.md#add-close-and-members-to-your-own-websocketroom)).
+- **BREAKING — websocket-plugin** (PR pending) — A route path with a parameter, such as `/ws/:id`,
+  is refused; it never matched
+  ([upgrade step](docs/upgrading.md#move-path-parameters-such-as-wsid-to-the-query)).
+- **BREAKING — websocket-plugin** (PR pending) — When an event handler throws a 4xx `HttpError`, the
+  reply also carries its message and `details`
+  ([upgrade step](docs/upgrading.md#check-the-text-of-a-4xx-httperror-in-event-handlers)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -646,6 +674,25 @@ All notable changes to this project are documented here. The format follows
 - **storage-plugin** (PR pending) — `getUploadedFiles` returns every upload of a field.
 - **static-plugin** (PR pending) — `contentTypes` adds or replaces types by file extension, and
   about 30 more extensions have one.
+- **websocket-plugin, common, runtime** (PR pending) — `conn.bufferedAmount` is the number of bytes
+  not yet written, and `maxBufferedBytes` limits it.
+- **sse-plugin, common** (PR pending) — `SseChannel.close()` ends a channel's streams on every
+  server, and `members()` lists the open connections of this one.
+- **websocket-plugin, common** (PR pending) — `WebSocketRoom.close()` closes a room's connections
+  here and, through the backplane, on the other servers, and `members()` lists the open ones of this
+  server.
+- **realtime-backplane-plugin, common** (PR pending) — `onLinkChange` (`RealtimeLinkChange`) reports
+  when the Redis link is lost and back, and the plugin logs both. Leaving out `topic` on a shared
+  server logs one warning.
+- **cloudflare-plugin** (PR pending) — `DurableObjectSessionStore` (`SessionObjectCore`) keeps
+  sessions where a sign-out counts everywhere at once: `DurableObjectSessionStoreOptions`,
+  `SessionObjectCoreOptions`.
+- **cloudflare-plugin** (PR pending) — `DurableObjectRateLimitStore` (`RateLimitObjectCore`) counts
+  rate limits for all isolates: `DurableObjectRateLimitStoreOptions`, `RateLimitObjectCoreOptions`.
+- **cloudflare-plugin** (PR pending) — `D1Adapter` takes `types` per table, so that boolean, date
+  and JSON columns are written and read as such.
+- **common, cloudflare-plugin** (PR pending) — `putStream` takes `contentLength`, so that R2 stores
+  a stream that does not state its length.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -852,6 +899,19 @@ All notable changes to this project are documented here. The format follows
   from `z.email()` carries no `pattern` unless you give one.
 - **mail-plugin** (PR pending) — SMTP connections are reused: up to five at a time, and up to 100
   mails on each. A `transport` you pass in is used as it is.
+- **common, runtime** (PR pending) — On Workers, `runtime.env` also holds number and boolean
+  variables as text, and objects and lists as JSON.
+- **graphql-plugin** (PR pending) — Syntax, validation and refused-value errors carry
+  `GRAPHQL_PARSE_FAILED`, `GRAPHQL_VALIDATION_FAILED` and `BAD_USER_INPUT`, and a refused value says
+  why. With `maskInternalErrors` on, the default, what a custom scalar threw is logged at `error`
+  and hidden from the client.
+- **graphql-plugin** (PR pending) — With `heartbeatMs` set, a WebSocket client that stays silent for
+  a whole interval after a `ping` is closed with `1001`.
+- **cloudflare-plugin** (PR pending) — A KV key above 512 bytes or a queue message above 128 KB is
+  refused with `CloudflareUnsupportedError`.
+- **kernel** (PR pending) — `app.fetch()` before `app.start()` names the missing start.
+- **websocket-plugin** (PR pending) — `sendJson` and `broadcastJson` throw a `TypeError` for a value
+  JSON cannot write, such as `undefined`.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -1021,6 +1081,32 @@ All notable changes to this project are documented here. The format follows
   `Cache-Control: no-store`.
 - **mail-plugin** (PR pending) — A mail server that refuses the connection on every address
   answers 503.
+- **cloudflare-plugin** (PR pending) — `R2Storage.putStream` stores a request body that states its
+  `Content-Length`.
+- **cloudflare-plugin** (PR pending) — `KvSessionStore` tries a write once more when KV refuses a
+  second write to a key within a second.
+- **cloudflare-plugin** (PR pending) — `D1Adapter` leaves a field that is `undefined` out of a
+  write.
+- **cloudflare-plugin** (PR pending) — `WorkersBroker.subscribe()` works in module scope.
+- **cloudflare-plugin** (PR pending) — Every `WorkersBroker.request()` opens and closes its own
+  reply inbox, so calls after the first one get their answer too.
+- **database-plugin** (PR pending) — A Drizzle transaction over a D1 binding is refused with an
+  error that names `D1Adapter`.
+- **graphql-plugin** (PR pending) — A subscription takes the next event only when the client has
+  room, over SSE and WebSocket. A stop ends the streams and releases every source before databases
+  close.
+- **graphql-plugin** (PR pending) — `ctx.user` is the user of the upgrade request over WebSocket,
+  and invalid `variables`, `extensions` or `operationName` are refused on every transport.
+- **websocket-plugin** (PR pending) — Messages wait until an asynchronous `onOpen` has finished, and
+  none is handled after `conn.close()`.
+- **websocket-plugin** (PR pending) — A closed connection no longer joins a room, and an outage of a
+  Redis or messaging backplane logs one line when it starts and one when it ends.
+- **websocket-plugin, runtime** (PR pending) — A handshake that fails after it was accepted gives
+  its `maxConnections` place back.
+- **websocket-plugin, runtime** (PR pending) — `close()` closes the connection for every code and
+  reason: an unsendable code becomes `1000`, and the reason is cut to 123 bytes.
+- **sse-plugin** (PR pending) — `lastEventId` is decoded from UTF-8, and a backplane outage logs one
+  line when it starts and one when it ends.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

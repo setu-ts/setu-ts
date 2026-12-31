@@ -71,9 +71,17 @@ describe('Injected Redis pair connect', () => {
     expect(subscribed).toBe(true);
     expect(subscriber.unsubscribe).not.toHaveBeenCalled();
     expect(subscriber.listenerCount('message')).toBe(1);
+    // The publisher carries the reporting watch only. The subscriber also
+    // carries the link watch, which listens for `ready` and the three lost
+    // events and comes off again on close.
+    expect(publisher.listenerCount('error')).toBe(1);
+    expect(publisher.listenerCount('ready')).toBe(1);
+    expect(subscriber.listenerCount('error')).toBe(1);
+    expect(subscriber.listenerCount('ready')).toBe(2);
+    expect(subscriber.listenerCount('close')).toBe(1);
+    expect(subscriber.listenerCount('reconnecting')).toBe(1);
+    expect(subscriber.listenerCount('end')).toBe(1);
     for (const connection of [publisher, subscriber]) {
-      expect(connection.listenerCount('error')).toBe(1);
-      expect(connection.listenerCount('ready')).toBe(1);
       expect(connection.quit).not.toHaveBeenCalled();
       expect(connection.disconnect).not.toHaveBeenCalled();
     }

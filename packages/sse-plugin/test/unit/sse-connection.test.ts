@@ -106,6 +106,42 @@ describe('SseConnection', () => {
     expect(conn.lastEventId).toBe('abc123');
   });
 
+  it('should decode a header value that arrived as one character per byte', () => {
+    // A runtime hands non-ASCII bytes over as one character per byte: the
+    // UTF-8 bytes of `é1` arrive as the two characters `Ã©` plus `1`.
+    const ctxWithHeader = createFakeContext({
+      runtime,
+      headers: { 'last-event-id': 'Ã©1' },
+    });
+    const conn = new SseConnection(ctxWithHeader, runtime, undefined, undefined, () => {
+      onClosedCalled++;
+    });
+    expect(conn.lastEventId).toBe('é1');
+  });
+
+  it('should keep a value whose characters are above one byte as it came', () => {
+    const ctxWithHeader = createFakeContext({
+      runtime,
+      headers: { 'last-event-id': '雪1' },
+    });
+    const conn = new SseConnection(ctxWithHeader, runtime, undefined, undefined, () => {
+      onClosedCalled++;
+    });
+    expect(conn.lastEventId).toBe('雪1');
+  });
+
+  it('should keep a value whose bytes are not valid UTF-8 as it came', () => {
+    // 0xFF cannot start or continue a UTF-8 sequence.
+    const ctxWithHeader = createFakeContext({
+      runtime,
+      headers: { 'last-event-id': 'ÿ1' },
+    });
+    const conn = new SseConnection(ctxWithHeader, runtime, undefined, undefined, () => {
+      onClosedCalled++;
+    });
+    expect(conn.lastEventId).toBe('ÿ1');
+  });
+
   it('should be open initially', () => {
     const { conn } = makeConnection();
     expect(conn.isOpen).toBe(true);

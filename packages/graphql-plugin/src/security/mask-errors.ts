@@ -33,6 +33,99 @@ export const CALLER_ERROR_CODES: Readonly<Record<number, string>> = {
 export const DEFAULT_CALLER_ERROR_CODE = 'BAD_REQUEST';
 
 /**
+ * The `extensions.code` given to a value the schema refused — a request error
+ * graphql reports with no `path` and no code of its own. Coded once here, so
+ * HTTP, SSE and the WebSocket transport answer with the same code.
+ */
+export const SCHEMA_REFUSAL_ERROR_CODE = 'BAD_USER_INPUT';
+
+/** The client message when a scalar's own text cannot be shown verbatim. */
+export const INVALID_VALUE_MESSAGE = 'Invalid value';
+
+/** How deep an `originalError` chain the scalar-text walk follows. */
+const MAX_ORIGINAL_ERROR_DEPTH = 8;
+
+const SPACE_CHAR = 32;
+const SEMICOLON_CHAR = 59;
+
+/**
+ * Whether a value is a graphql error — by its `[object GraphQLError]` tag, so
+ * a second copy of graphql still counts.
+ */
+function isGraphqlError(value: unknown): boolean {
+  return Object.prototype.toString.call(value) === '[object GraphQLError]';
+}
+
+/**
+ * The value at the bottom of an `originalError` chain that a custom scalar's
+ * `parseValue`/`parseLiteral` threw, an `Error` or anything else. Every link
+ * above it is a graphql error; a chain that ends on another graphql error (a
+ * schema type's own refusal, for instance) has no such value.
+ *
+ * @param error - A reported error
+ * @returns The innermost value that is not a graphql error, or `undefined`
+ */
+function innermostThrownOf(error: unknown): object | undefined {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < MAX_ORIGINAL_ERROR_DEPTH; depth++) {
+    const next = (current as { originalError?: unknown } | null | undefined)?.originalError;
+    if (next === null || next === undefined) return undefined;
+    // A cycle is not a scalar refusal; stop rather than walk it.
+    if (seen.has(next)) return undefined;
+    seen.add(next);
+    if (!isGraphqlError(next)) {
+      return Object(next) as object;
+    }
+    current = next;
+  }
+  return undefined;
+}
+
+/**
+ * Removes the blank — and the `;` graphql puts before it — that joins a
+ * scalar's own text to the end of graphql's message.
+ */
+function withoutTrailingSeparator(head: string): string {
+  let end = head.length;
+  while (end > 0 && head.charCodeAt(end - 1) === SPACE_CHAR) end--;
+  if (end > 0 && head.charCodeAt(end - 1) === SEMICOLON_CHAR) end--;
+  return head.slice(0, end);
+}
+
+/**
+ * The message a schema-refused value shows the client.
+ *
+ * graphql appends the text a custom scalar threw (`app text`) to the end of
+ * its own message. That text is application detail the schema refused, so
+ * under masking it is removed — by an exact `endsWith`; when the message does
+ * not end with it, the fixed `Invalid value` is answered instead. An error
+ * with a `path` is a field error and keeps its message; a chain with no
+ * application value at its bottom (the schema refused on its own, or the scalar threw a
+ * `GraphQLError`) keeps its message too. With masking off everything stays
+ * whole.
+ *
+ * @param error - The reported error
+ * @param maskInternalErrors - Whether masking is on
+ * @returns The client-facing message
+ */
+export function schemaRefusalMessageOf(error: unknown, maskInternalErrors: boolean): string {
+  const err = error as {
+    message?: unknown;
+    path?: ReadonlyArray<string | number> | undefined;
+  };
+  const message = typeof err.message === 'string' ? err.message : '';
+  if (!maskInternalErrors) return message;
+  if (err.path !== undefined) return message;
+  const thrown = innermostThrownOf(error);
+  if (thrown === undefined) return message;
+  const text = (thrown as { message?: unknown }).message;
+  if (typeof text !== 'string' || !message.endsWith(text)) return INVALID_VALUE_MESSAGE;
+  const head = withoutTrailingSeparator(message.slice(0, message.length - text.length));
+  return head.length > 0 ? head : INVALID_VALUE_MESSAGE;
+}
+
+/**
  * The status hint on an error itself, or else on what it wraps: graphql-js
  * reuses a thrown GraphQLError that already has a `path` as the located error,
  * so its brand sits on the error, not on `originalError`.
@@ -173,6 +266,7 @@ function readExposable(error: unknown): boolean {
     originalError?: Error;
     extensions?: Record<string, unknown>;
     message?: string;
+    path?: ReadonlyArray<string | number>;
   };
 
   // GraphQL validation/execution errors have a message but no originalError
@@ -184,15 +278,23 @@ function readExposable(error: unknown): boolean {
   // from another realm — may carry a secret, so it falls through to the
   // explicit-code rule below and is otherwise masked.
   const prototype: unknown = Object.getPrototypeOf(error);
-  const requestError =
-    Object.prototype.toString.call(error) === '[object GraphQLError]' ||
-    prototype === Object.prototype ||
-    prototype === null;
-  if (typeof err.message === 'string' && !err.originalError && requestError) {
+  const graphqlTagged = isGraphqlError(error);
+  const requestError = graphqlTagged || prototype === Object.prototype || prototype === null;
+  if (typeof err.message === 'string' && requestError) {
     // graphql catches some engine failures itself and returns them as plain
     // errors — a stack overflow while coercing deeply nested variables, for
     // one. That message describes the server, not the request: mask it.
-    return !err.message.startsWith('Maximum call stack size exceeded');
+    if (!err.originalError) {
+      return !err.message.startsWith('Maximum call stack size exceeded');
+    }
+    // A graphql error with no `path` is a REQUEST error even when it wraps
+    // another error: that is how graphql reports a value the schema refused
+    // (its `originalError` carries the schema's own refusal). A resolver
+    // error always carries a `path`, so an application error keeps the
+    // existing handling — masked, unless it carries a code.
+    if (graphqlTagged && err.path === undefined) {
+      return !err.message.startsWith('Maximum call stack size exceeded');
+    }
   }
 
   // Has a code in extensions = explicitly coded error
@@ -285,9 +387,23 @@ export function maskErrors(
           formatted.path = err.path;
         }
       } else {
-        // Expose the error
+        // Expose the error. A schema-refused value (a graphql error with no
+        // `path`) shows its message with the code the refusal carries — and
+        // with the text a custom scalar appended to it removed, while masking
+        // is on.
+        const schemaRefusal = err.path === undefined && isGraphqlError(error);
+        // What a scalar threw is hidden from the client under masking, so it is
+        // logged as any other masked error is.
+        const hidden = maskInternalErrors && schemaRefusal && innermostThrownOf(err) !== undefined;
+        if (hidden) {
+          reported = true;
+          logger?.error('Internal GraphQL error', loggableError(err));
+        }
+        const message = schemaRefusal
+          ? schemaRefusalMessageOf(err, maskInternalErrors)
+          : err.message;
         formatted = {
-          message: err.message,
+          message,
         };
         if (err.locations) {
           formatted.locations = err.locations;
@@ -296,7 +412,19 @@ export function maskErrors(
           formatted.path = err.path;
         }
         if (err.extensions) {
-          formatted.extensions = err.extensions;
+          // graphql copies the `extensions` of a value a scalar threw. Under
+          // masking only their code is shown.
+          const { code } = err.extensions;
+          if (!hidden) formatted.extensions = err.extensions;
+          else if (typeof code === 'string') formatted.extensions = { code };
+        }
+        // Every refused value carries a code the client can branch on; an
+        // error that already has one keeps it.
+        if (schemaRefusal && formatted.extensions?.code === undefined) {
+          formatted.extensions = {
+            ...formatted.extensions,
+            code: SCHEMA_REFUSAL_ERROR_CODE,
+          };
         }
       }
     } catch {

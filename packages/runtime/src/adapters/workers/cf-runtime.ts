@@ -8,9 +8,10 @@
  * `env` parameter of the `fetch` handler, not a global — the application passes
  * them in, typically from `import { env } from 'cloudflare:workers'`.
  *
- * The supplied record is partitioned by {@linkcode splitWorkerEnv}: only its
- * string entries become `IRuntimeServices.env`, because that member is
- * contracted as a string record and `ConfigPlugin` iterates it. Object bindings
+ * The supplied record is partitioned by {@linkcode splitWorkerEnv}: its
+ * variables become `IRuntimeServices.env` as text, numbers, booleans and JSON
+ * included, because that member is contracted as a string record and
+ * `ConfigPlugin` iterates it. Object bindings
  * (KV, R2, D1, …) are reached through `CAPABILITIES.CLOUDFLARE` instead.
  *
  * @module

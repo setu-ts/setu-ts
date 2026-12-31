@@ -8,6 +8,10 @@
 
 import type { IWebSocketConnection, RoomBroadcastOptions, WebSocketRoom } from '@setu-ts/common';
 import { describeValueKind } from '@setu-ts/common';
+import { stringifyPayload } from '../connection/json-payload.ts';
+import { closeRoomMember } from './room-close.ts';
+
+type RoomCloser = (room: Room, code?: number, reason?: string) => void;
 
 /** The refusal for a room name that is not a non-blank string. It never repeats the name. */
 export function roomNameRefusal(name: unknown): string {
@@ -140,6 +144,7 @@ export class Room implements WebSocketRoom {
   readonly #listener: RoomMembershipListener | undefined;
   readonly #publish: RoomPublisher | undefined;
   readonly #broadcaster: RoomBroadcaster | undefined;
+  readonly #closer: RoomCloser | undefined;
 
   /**
    * Creates a room.
@@ -151,17 +156,20 @@ export class Room implements WebSocketRoom {
    *   that stays in-process.
    * @param broadcaster - Replaces local delivery and `publish` entirely
    *   (request-bound mode).
+   * @param closer - Delivers a room close when a backplane is configured.
    */
   constructor(
     name: string,
     listener?: RoomMembershipListener,
     publish?: RoomPublisher,
     broadcaster?: RoomBroadcaster,
+    closer?: RoomCloser,
   ) {
     this.#name = name;
     this.#listener = listener;
     this.#publish = publish;
     this.#broadcaster = broadcaster;
+    this.#closer = closer;
   }
 
   get name(): string {
@@ -190,6 +198,7 @@ export class Room implements WebSocketRoom {
   }
 
   add(conn: IWebSocketConnection): void {
+    if (!conn.isOpen) return;
     const members = MEMBER_SOURCES.get(this)?.acquire() ?? this.#own;
     if (members.has(conn)) {
       // Re-adding an existing member, through this handle or another of the
@@ -291,8 +300,37 @@ export class Room implements WebSocketRoom {
   }
 
   broadcastJson<T>(payload: T, options?: RoomBroadcastOptions): void {
-    // Serialized once rather than per member.
-    this.broadcast(JSON.stringify(payload), options);
+    this.broadcast(stringifyPayload(payload), options);
+  }
+
+  /**
+   * Returns a snapshot of open local members.
+   * @since 0.15.0
+   */
+  members(): readonly IWebSocketConnection[] {
+    return [...this.#members()].filter((member) => member.isOpen);
+  }
+
+  /**
+   * Closes the room's members.
+   * @since 0.15.0
+   */
+  close(code?: number, reason?: string): void {
+    if (this.#closer === undefined) {
+      this.closeLocal(code, reason);
+    } else {
+      this.#closer(this, code, reason);
+    }
+  }
+
+  /**
+   * Closes local members without publishing.
+   * @since 0.15.0
+   */
+  closeLocal(code?: number, reason?: string): void {
+    for (const member of this.members()) {
+      closeRoomMember(member, code, reason);
+    }
   }
 }
 
@@ -317,14 +355,23 @@ export class RoomRegistry {
    *   this replica. Used to open the backplane transport on demand: a replica
    *   with a local member has to be able to RECEIVE, and subscribing does not
    *   open a transport.
+   * @param broadcaster - Delivers broadcasts in request-bound mode.
+   * @param closer - Delivers room closes when a backplane is configured.
    */
-  constructor(publish?: RoomPublisher, onMemberJoined?: () => void, broadcaster?: RoomBroadcaster) {
+  constructor(
+    publish?: RoomPublisher,
+    onMemberJoined?: () => void,
+    broadcaster?: RoomBroadcaster,
+    closer?: RoomCloser,
+  ) {
     this.#publish = publish;
     this.#onMemberJoined = onMemberJoined;
     this.#broadcaster = broadcaster;
+    this.#closer = closer;
   }
 
   readonly #broadcaster: RoomBroadcaster | undefined;
+  readonly #closer: RoomCloser | undefined;
 
   /** Notified on the first join of every connection. */
   readonly #onMemberJoined: (() => void) | undefined;
@@ -402,6 +449,7 @@ export class RoomRegistry {
       },
       this.#publish,
       this.#broadcaster,
+      this.#closer,
     );
     MEMBER_SOURCES.set(room, {
       current: () => this.#sets.get(name),
@@ -503,6 +551,14 @@ export class RoomRegistry {
       ...(exceptIds === undefined ? {} : { exceptIds }),
     };
     this.#rooms.get(name)?.broadcastLocal(data, options);
+  }
+
+  /**
+   * Closes members of an existing room without publishing.
+   * @since 0.15.0
+   */
+  closeRemote(name: string, code?: number, reason?: string): void {
+    this.#rooms.get(name)?.closeLocal(code, reason);
   }
 
   /**

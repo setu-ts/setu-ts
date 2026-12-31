@@ -49,7 +49,10 @@ interface Harness {
   readonly runtime: FakeRuntime;
   readonly logger: FakeLogger;
   /** Connects a member in its own request; returns its connection and transport. */
-  connect(owner: string): Promise<{ conn: IWebSocketConnection; transport: OwnedTransport }>;
+  connect(
+    owner: string,
+    query?: string,
+  ): Promise<{ conn: IWebSocketConnection; transport: OwnedTransport }>;
   /** Delivers a client message in the owner's request. */
   message(owner: string, data: string): void;
   /** Closes a member from the peer side, in its own request. */
@@ -87,8 +90,8 @@ function harness(
     service,
     runtime,
     logger,
-    async connect(owner) {
-      const decision = await service.createUpgradeRouter()(upgradeRequest('http://w/ws'));
+    async connect(owner, query = '') {
+      const decision = await service.createUpgradeRouter()(upgradeRequest(`http://w/ws${query}`));
       if (decision === null || !decision.accept) throw new Error('not accepted');
       const sink = decision.sink;
       sinks.set(owner, sink);
@@ -131,7 +134,7 @@ async function rooms(
       onOpen: (conn, context) => {
         if (ref.service !== undefined) lastOpened.set(ref.service, conn);
         ref.service?.room('lobby').add(conn);
-        void handlers.onOpen?.(conn, context);
+        return handlers.onOpen?.(conn, context);
       },
       ...(handlers.onMessage === undefined ? {} : { onMessage: handlers.onMessage }),
       ...(handlers.onClose === undefined ? {} : { onClose: handlers.onClose }),
@@ -195,6 +198,157 @@ describe('request-bound rooms on Workers', () => {
     expect(h.hub.posts).toBe(0);
     expect(h.world.violations).toEqual([]);
   });
+
+  it('closes each room member from its own link across replicas', async () => {
+    const a = await rooms();
+    const b = await rooms({}, a, 'isolate-b');
+    const first = await a.connect('a1');
+    const second = await a.connect('a2');
+    const remote = await b.connect('b1');
+    const outsider = await b.connect('b2');
+    b.service.room('lobby').remove(outsider.conn);
+    const room = a.service.room('lobby');
+    expect(room.members()).toEqual([first.conn, second.conn]);
+    a.service.deliverRemoteFrame({
+      kind: 'ws-room-close',
+      origin: 'isolate-b',
+      name: 'lobby',
+      data: '{}',
+    });
+    a.hub.fanOut({
+      kind: 'ws-room-close',
+      origin: 'isolate-a',
+      name: 'lobby',
+      data: '{"reason":false}',
+    });
+    expect([first, second, remote].map(({ transport }) => transport.closes)).toEqual([[], [], []]);
+
+    a.world.run('a1', () => room.close(4001, 'finished'));
+
+    expect(a.hub.posts).toBe(1);
+    for (const { transport } of [first, second, remote]) {
+      expect(transport.closes).toEqual([{ code: 4001, reason: 'finished' }]);
+    }
+    expect(outsider.transport.closes).toEqual([]);
+    expect(a.world.violations).toEqual([]);
+    a.disconnect('a1');
+    a.disconnect('a2');
+    b.disconnect('b1');
+    b.disconnect('b2');
+    expect(a.service.peek('lobby')).toBeUndefined();
+    expect(b.service.peek('lobby')).toBeUndefined();
+    expect(a.hub.links.size).toBe(0);
+  });
+
+  it('sends a close made in a handler over the link that carried its broadcast', async () => {
+    const h = await rooms({
+      onMessage: (_conn, data) => {
+        const room = h.service.room('lobby');
+        room.broadcast(data);
+        room.close(4001, 'finished');
+      },
+    });
+    const sender = await h.connect('a1');
+    const other = await h.connect('a2');
+
+    h.message('a1', 'last');
+
+    expect(h.hub.posts).toBe(0);
+    for (const { transport } of [sender, other]) {
+      expect(transport.sent).toEqual(['last']);
+      expect(transport.closes).toEqual([{ code: 4001, reason: 'finished' }]);
+    }
+    expect(h.world.violations).toEqual([]);
+  });
+
+  it('closes the other members with 1000 when the code is no whole number', async () => {
+    const h = await rooms();
+    await h.connect('a1');
+    const other = await h.connect('a2');
+
+    h.world.run('a1', () => h.service.room('lobby').close(1.5));
+
+    expect(other.transport.closes).toEqual([{ code: 1000, reason: undefined }]);
+  });
+
+  it('closes the calling connection too when its link refuses the frame', () => {
+    const world = new RequestWorld();
+    const hub = new FakeHub(world);
+    const posted: RealtimeFrame[] = [];
+    const rooms = new RequestBoundRooms({
+      ...hub.backplane('o'),
+      openConnectionLink: () => ({ publish: () => false, close: () => {} }),
+      publishViaHub: (frame: RealtimeFrame) => {
+        posted.push(frame);
+        return Promise.resolve();
+      },
+    });
+    const closes: unknown[] = [];
+    const sender = {
+      id: 'sender',
+      isOpen: true,
+      send: () => {},
+      close: (code?: number, reason?: string) => closes.push({ code, reason }),
+    } as unknown as IWebSocketConnection;
+    rooms.open(sender, () => true);
+    const room = new Room('lobby');
+    room.add(sender);
+
+    rooms.dispatching(sender, () => {
+      rooms.closeRoom(room, 4001, 'finished');
+    });
+
+    expect(closes).toEqual([{ code: 4001, reason: 'finished' }]);
+    expect(posted.map((frame) => frame.kind)).toEqual(['ws-room-close']);
+  });
+
+  it.each(['hub', 'current link', 'except link'])(
+    'reports recovery when the next publish uses the %s',
+    async (transport) => {
+      const world = new RequestWorld();
+      const hub = new FakeHub(world);
+      const logger = createFakeLogger();
+      let posts = 0;
+      const backplane = {
+        ...hub.backplane('o'),
+        publishViaHub: () =>
+          ++posts <= 2 ? Promise.reject(new Error('hub down')) : Promise.resolve(),
+      };
+      const delivery = new RequestBoundRooms(backplane, logger);
+      const room = new Room('lobby');
+      delivery.broadcast(room, 'one');
+      delivery.closeRoom(room);
+      await Promise.resolve();
+
+      if (transport === 'hub') {
+        delivery.broadcast(room, 'three');
+      } else {
+        const conn = { id: 'member', isOpen: true } as IWebSocketConnection;
+        world.run('member', () => {
+          delivery.open(conn, () => false);
+          if (transport === 'current link') {
+            delivery.dispatching(conn, () => delivery.broadcast(room, 'three'));
+          } else {
+            delivery.broadcast(room, 'three', { except: conn });
+          }
+        });
+      }
+      await Promise.resolve();
+      expect(posts).toBe(transport === 'hub' ? 3 : 2);
+      expect(logger.entries).toEqual([
+        {
+          level: 'warn',
+          message: 'websocket: backplane publish failed',
+          metadata: { room: 'lobby', error: 'Error: hub down' },
+        },
+        {
+          level: 'info',
+          message: 'websocket: backplane publish recovered',
+          metadata: { failures: 2 },
+        },
+      ]);
+    },
+  );
 
   it('publishes a route broadcast through the hub, reaching every member', async () => {
     const h = await rooms();
@@ -898,4 +1052,24 @@ describe('connections whose link fails, and shutdown, on Workers', () => {
     }).not.toThrow();
     expect(h.service.connectionCount).toBe(0);
   });
+});
+
+it('flushes a waiting broadcast over the connection link', async () => {
+  const ready = Promise.withResolvers<void>();
+  const ref: { service?: WebSocketService } = {};
+  const h = await rooms({
+    onOpen: (_conn, context) => (context.query.wait !== undefined ? ready.promise : undefined),
+    onMessage: (conn, data) => ref.service?.room('lobby').broadcast(data, { except: conn }),
+  });
+  ref.service = h.service;
+  const a = await h.connect('a', '?wait');
+  const b = await h.connect('b');
+  h.message('a', 'queued');
+  expect(b.transport.sent).toEqual([]);
+  ready.resolve();
+  await ready.promise;
+  expect(b.transport.sent).toEqual(['queued']);
+  expect(a.transport.sent).toEqual([]);
+  expect(h.hub.posts).toBe(0);
+  expect(h.world.violations).toEqual([]);
 });

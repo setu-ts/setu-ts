@@ -25,9 +25,16 @@ import { readResolvers } from '../schema/attach-resolvers.ts';
 import { buildSchema } from '../schema/build-schema.ts';
 import { GraphqlService, readGraphqlServiceOptions } from '../services/graphql-service.ts';
 import { createGraphqlHandler } from '../http/graphql-handler.ts';
+import { createActiveSources } from '../transports/active-sources.ts';
 import { GRAPHQL_TRANSPORT_WS } from '../transports/ws/ws-protocol.ts';
 import { ApqResolver, readApqOptions } from '../apq/apq-resolver.ts';
 import { VERSION } from '../version.ts';
+
+/**
+ * How long `onShutdown` waits, in milliseconds, for every live subscription
+ * source to be released before it moves on and reports what did not settle.
+ */
+const SUBSCRIPTION_RELEASE_TIMEOUT_MS = 1000;
 
 /**
  * Create a handler logger wrapper from a plugin context logger.
@@ -99,7 +106,6 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
   options = checks.required.object('options', options);
   const {
     path: endpoint = '/graphql',
-    introspection = true,
     maxDepth = 10,
     maxNodes = 0,
     maxTokens = 15_000,
@@ -111,10 +117,17 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
     buildContext,
     rootValue,
   } = options;
+  // `introspection` and `graphiql` are type-checked here, so a mistyped value
+  // is refused before registration; their DEFAULT is resolved in `register`,
+  // from the runtime environment.
+  const graphiqlOption = checks.boolean('graphiql', options.graphiql);
+  const introspectionOption = checks.boolean('introspection', options.introspection);
   const serviceOptions = readGraphqlServiceOptions(
     {
       endpoint,
-      introspection,
+      // A placeholder satisfied only for the required-boolean check above;
+      // the service is built in `register` with the environment-resolved value.
+      introspection: introspectionOption ?? true,
       maxDepth,
       maxNodes,
       maxTokens,
@@ -130,7 +143,6 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
     options,
   );
   const path = serviceOptions.endpoint;
-  const graphiql = checks.boolean('graphiql', options.graphiql) ?? true;
   const subscriptions = subscriptionOptions(options.subscriptions);
   const apqOption = options.apq;
   const apq = apqOption === false ? undefined : readApqOptions(apqOption);
@@ -186,6 +198,15 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
         );
       }
 
+      const runtimeServices = ctx.services.has(CAP.RUNTIME)
+        ? ctx.services.get<IRuntimeServices>(CAP.RUNTIME)
+        : undefined;
+      // An option the caller did not set follows the runtime environment:
+      // disabled in production, enabled anywhere else. An explicit value wins.
+      const environmentDefault = runtimeServices?.env.NODE_ENV !== 'production';
+      const introspection = introspectionOption ?? environmentDefault;
+      const graphiql = graphiqlOption ?? environmentDefault;
+
       // Load graphql runtime
       const runtime = graphqlModule ? adaptGraphqlModule(graphqlModule) : await loadGraphqlModule();
 
@@ -213,11 +234,10 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
       const handlerLogger = ctx.logger ? createHandlerLogger(ctx.logger) : undefined;
       const serviceLogger =
         handlerLogger ??
-        (ctx.services.has(CAP.RUNTIME)
-          ? createReportErrorLogger(ctx.services.get<IRuntimeServices>(CAP.RUNTIME))
-          : undefined);
+        (runtimeServices !== undefined ? createReportErrorLogger(runtimeServices) : undefined);
       graphqlService = new GraphqlService(runtime, schema, {
         ...serviceOptions,
+        introspection,
         ...(serviceLogger && { logger: serviceLogger }),
         serviceRegistry: ctx.services,
       });
@@ -244,7 +264,6 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
         graphiql,
         maxBatchSize,
         apqResolver,
-        ...(handlerLogger && { logger: handlerLogger }),
       });
 
       ctx.router.post(path, post);
@@ -252,7 +271,17 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
 
       // Register subscription transports (opt-in)
       if (subscriptions) {
-        const runtimeServices = ctx.services.get<IRuntimeServices>(CAP.RUNTIME);
+        // The registration guard above refuses subscriptions without runtime
+        // services, so they are present here.
+        if (runtimeServices === undefined) {
+          throw new Error(
+            'GraphQL subscription transports require CAPABILITIES.RUNTIME for their timers.',
+          );
+        }
+        const transportRuntime: IRuntimeServices = runtimeServices;
+        // The registry both transports report live sources to, and whose
+        // release `onShutdown` waits on.
+        const activeSources = createActiveSources(transportRuntime);
         // WebSocket transport (optional capability)
         if (subscriptions.websocket !== false) {
           const wsOpt = subscriptions.websocket;
@@ -267,9 +296,10 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
               const wsHandlers = createWsHandlers(
                 graphqlService,
                 wsOpt ?? {},
-                runtimeServices,
+                transportRuntime,
                 apqResolver,
                 handlerLogger,
+                activeSources,
               );
               wsService.route(wsPath, wsHandlers, {
                 protocols: [GRAPHQL_TRANSPORT_WS],
@@ -292,14 +322,29 @@ export function GraphqlPlugin(options: GraphqlPluginOptions): IPlugin {
           const sseHeartbeat = sseOpt?.heartbeatMs ?? 0;
           const sseHandler = createSseHandler(
             graphqlService,
-            runtimeServices,
+            transportRuntime,
             sseHeartbeat,
             apqResolver,
+            activeSources,
           );
           ctx.router.post(ssePath, sseHandler.post);
           ctx.router.get(ssePath, sseHandler.get);
           logger?.info(`GraphQL SSE subscriptions registered at ${ssePath}`);
         }
+
+        // Shutdown runs before every `onClose` hook, where databases close:
+        // end every live SSE stream with its `complete` frame, release every
+        // live SSE and WebSocket source, and wait — at most for the bounded
+        // timeout — for those releases.
+        ctx.lifecycle?.onShutdown(async () => {
+          const notReleased = await activeSources.closeAll(SUBSCRIPTION_RELEASE_TIMEOUT_MS);
+          if (notReleased > 0) {
+            logger?.warn(
+              `GraphQL subscriptions: ${notReleased} source(s) not released within ` +
+                `${SUBSCRIPTION_RELEASE_TIMEOUT_MS} ms.`,
+            );
+          }
+        });
       }
 
       // Register health indicator

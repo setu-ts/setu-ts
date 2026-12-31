@@ -9,6 +9,9 @@
 
 import { describe, expect, it } from 'vitest';
 import type { IWebSocketConnection } from '@setu-ts/common';
+import { withHttpStatusHint } from '@setu-ts/common';
+import { HttpError } from '@setu-ts/exceptions';
+import { acknowledgementErrorFor } from '../../src/events/event-dispatch.ts';
 import { MASKED_ACK_ERROR, sendAck, sendAckError } from '../../src/events/reply-frames.ts';
 
 /** A connection double that records the frames it is asked to write. */
@@ -65,7 +68,7 @@ describe('sendAckError', () => {
   it('writes the status and title and nothing else', () => {
     const { conn, frames } = recordingConnection();
 
-    sendAckError(conn, '7', 404, 'Not Found');
+    sendAckError(conn, '7', { status: 404, title: 'Not Found' });
 
     expect(frames).toEqual(['{"id":"7","error":{"status":404,"title":"Not Found"}}']);
   });
@@ -73,8 +76,78 @@ describe('sendAckError', () => {
   it('masks with 500 and a generic title, and never a message', () => {
     const { conn, frames } = recordingConnection();
 
-    sendAckError(conn, '9', MASKED_ACK_ERROR.status, MASKED_ACK_ERROR.title);
+    sendAckError(conn, '9', MASKED_ACK_ERROR);
 
     expect(frames).toEqual(['{"id":"9","error":{"status":500,"title":"Internal Server Error"}}']);
+  });
+});
+
+describe('event error fields', () => {
+  const url = 'https://user:password@example.test';
+  const masked = 'https://***@example.test';
+  const hint = { status: 400, title: `Invalid ${url}`, detail: `Check ${url}` };
+
+  it('prefers hint fields and masks credentials in formatted values and keys', () => {
+    const error = new HttpError(400, 'original text', { original: true });
+    const hinted = withHttpStatusHint(error, {
+      ...hint,
+      details: {
+        [url]: [new URL(url), { toJSON: () => ({ endpoint: url }) }, Object(url) as unknown],
+      },
+    });
+    expect(acknowledgementErrorFor(hinted)).toEqual({
+      status: 400,
+      title: `Invalid ${masked}`,
+      detail: `Check ${masked}`,
+      details: { [masked]: [`${masked}/`, { endpoint: masked }, masked] },
+    });
+  });
+
+  it('reads fields from a named HttpError subclass', () => {
+    class InputError extends HttpError {
+      override name = 'InputError';
+    }
+    expect(acknowledgementErrorFor(new InputError(400, 'Check the input', { url }))).toEqual({
+      status: 400,
+      title: 'Bad Request',
+      detail: 'Check the input',
+      details: { url: masked },
+    });
+  });
+
+  it('ignores fields on errors outside the HttpError hierarchy', () => {
+    const error = Object.assign(new Error('private text'), { details: { url } });
+    const body = acknowledgementErrorFor(withHttpStatusHint(error, hint));
+    expect(body).toEqual({ status: 400, title: `Invalid ${masked}`, detail: `Check ${masked}` });
+  });
+
+  it('omits fields that cannot be read or serialized', () => {
+    const broken = new HttpError(400, 'Check the input', { count: 1n });
+    const unreadable = new HttpError(400, 'Check the input');
+    Object.defineProperty(unreadable, 'details', {
+      get() {
+        throw new Error('details unreadable');
+      },
+    });
+    const nameUnreadable = new HttpError(400, 'Check the input');
+    Object.defineProperty(nameUnreadable, 'name', {
+      get() {
+        throw new Error('name unreadable');
+      },
+    });
+    const cycle: Record<string, unknown> = {};
+    cycle['self'] = cycle;
+    for (const error of [
+      broken,
+      unreadable,
+      nameUnreadable,
+      new HttpError(400, 'Check the input', cycle),
+    ]) {
+      expect(acknowledgementErrorFor(error)).toEqual({
+        status: 400,
+        title: 'Bad Request',
+        detail: 'Check the input',
+      });
+    }
   });
 });

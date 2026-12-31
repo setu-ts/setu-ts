@@ -1055,6 +1055,7 @@ allowlist for baggage before forwarding it.
 | `RealtimeFrame`                       | interface |
 | `RealtimeGaugeReading`                | interface |
 | `RealtimeHandlerErrorReporterOptions` | interface |
+| `RealtimeLinkChange`                  | interface |
 | `RealtimeObservationCollectorInit`    | interface |
 | `ReconnectSupervisorOptions`          | interface |
 | `RecurringOptions`                    | interface |

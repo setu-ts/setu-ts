@@ -75,9 +75,15 @@ export class CloudflareUnsupportedError extends Error {
 
   /**
    * @param message - What is unsupported, and what to do instead
+   * @param options - The failure this refusal replaces, kept as `cause`
+   * @since 0.15.0
    */
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: { readonly cause?: unknown }) {
+    if (options?.cause === undefined) {
+      super(message);
+      return;
+    }
+    super(message, { cause: options.cause });
   }
 }
 

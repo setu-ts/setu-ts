@@ -44,6 +44,7 @@ import { isQueueProducer } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import { runBounded } from './bounded-map.ts';
 import { checkJob, checkJobName } from './job-checks.ts';
+import { oversizedMessageError } from './message-size-limit.ts';
 import type { JobEnvelope } from './job-envelope.ts';
 import { encodeJobEnvelope, isJobEnvelope, readEnvelopeHeaders } from './job-envelope.ts';
 
@@ -436,7 +437,8 @@ export class WorkersQueue implements IQueue {
    * in the envelope, enforced at dispatch) and `priority`
    * @returns The job id
    * @throws {CloudflareUnsupportedError} When `delayMs` exceeds the configured
-   * cap
+   * cap, or the platform refused the send and the JSON message is larger than
+   * the 128 KB a queue message takes (the original error as `cause`)
    * @throws {TypeError} When the name is not non-blank text without control
    * characters, the payload is `undefined`, a function, a symbol or an object
    * whose `toJSON` gives none, or the options or a header has the wrong type
@@ -482,7 +484,15 @@ export class WorkersQueue implements IQueue {
     const id = this.#ids.uuid();
     const envelope = encodeJobEnvelope(name, id, data, maxAttempts, headers, timeoutMs);
 
-    await this.#producer.send(envelope, sendOptions);
+    try {
+      await this.#producer.send(envelope, sendOptions);
+    } catch (error: unknown) {
+      // A send refused for its size is named as such; every other failure
+      // passes through exactly as the platform raised it. The dead-letter
+      // sends are not translated: their failure is settlement (retry, then
+      // the platform's own dead_letter_queue), never a caller-facing throw.
+      throw oversizedMessageError(envelope, error) ?? error;
+    }
     return id;
   }
 

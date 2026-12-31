@@ -109,6 +109,9 @@ export function resolveRoute(
 ): ResolvedRoute {
   const at = (name: string): string => (where === '' ? name : `${where}.${name}`);
   const route = checks.required.path(at('path'), path);
+  if (/\/:[^/]+/.test(route)) {
+    throw new TypeError('WebSocket routes match exactly. Pass values in the query string.');
+  }
   // Every member is optional, so a function counts only when it carries one of them.
   if (typeof handlers !== 'function' || !HANDLER_MEMBERS.some((name) => name in handlers)) {
     checks.required.object(at('handlers'), handlers);
