@@ -85,7 +85,7 @@ describe('durable approvals', () => {
       };
       const approvalAnswers = callbackAnswers('agent-runs-plugin', 'needsApproval');
       const decideAnswers = callbackAnswers('agent-runs-plugin', 'canDecide');
-      const checked = await checkInputs(h.deps.ai, d, calls(e));
+      const checked = await checkInputs(h.deps.ai, d, calls(e), lease);
       const first = await prepareApprovals(lease, log, d, context, e, checked, approvalAnswers, []);
       await prepareApprovals(lease, log, d, context, e, checked, approvalAnswers, []);
       await prepareApprovals(lease, log, d, context, e, checked, approvalAnswers, []);

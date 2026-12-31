@@ -3,9 +3,10 @@ import { describe, it, expect } from 'vitest';
 import { jsonSchema } from 'ai';
 import { z } from 'zod';
 import { AgentRunLeaseLostError } from '@setu-ts/common';
-import { harness, definition, fakeAi, loadAi, MESSAGES } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, loadAi, row, MESSAGES } from '../fixtures/harness.ts';
 import type { AiRuntime } from '../../src/runtime/ai-runtime.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
+import { claim } from '../../src/lease/lease.ts';
 import { checkInputs } from '../../src/loop/tool-input.ts';
 
 function toolReply(calls: { toolCallId: string; toolName: string; input: unknown }[]) {
@@ -279,11 +280,17 @@ describe('checked tool inputs', () => {
         },
       },
     });
-    const checked = await checkInputs(ai, d, [
+    const h = await harness();
+    await h.store.create(row());
+    const lease = (await claim(h.store, h.runtime, row(), 'A', 30000, 0))!;
+    const pending = [
       { toolCallId: 'a', toolName: 'act', input: { amount: 'x' } },
       { toolCallId: 'b', toolName: 'boom', input: {} },
       { toolCallId: 'c', toolName: 'ghost', input: { raw: true } },
-    ]);
+    ];
+    const checked = await checkInputs(ai, d, pending, lease);
+    lease.stop();
+    await h.close();
     expect(checked[0]?.ok).toBe(false);
     expect((checked[0] as { cause: unknown }).cause).toBeInstanceOf(Error);
     expect(checked[1]).toMatchObject({ ok: false, cause: expect.any(Error) });
@@ -438,7 +445,7 @@ describe('resumed checked inputs', () => {
     }
   });
 
-  it('stores the raw input for an approval whose value JSON cannot hold', async () => {
+  it('stores the raw input for a call that needs no decision and whose value JSON cannot hold', async () => {
     const h = await harness(
       definition({
         maxSteps: 1,
@@ -447,10 +454,9 @@ describe('resumed checked inputs', () => {
             inputSchema: z.object({
               amount: z.string().transform((text) => BigInt(text)),
             }),
-            execute: () => 'unreached',
+            execute: () => 'ran',
           },
         },
-        approval: { tools: { act: true } },
       }),
       await realFake([
         toolReply([{ toolCallId: 'c', toolName: 'act', input: { amount: '5' } }]),
@@ -460,7 +466,7 @@ describe('resumed checked inputs', () => {
     try {
       const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
-      expect((await h.store.get(runId))?.status).toBe('waiting');
+      expect((await h.store.get(runId))?.status).toBe('completed');
       const approvals = await h.store.approvals(runId);
       expect(approvals).toHaveLength(1);
       expect(approvals[0]?.input).toEqual({ amount: '5' });

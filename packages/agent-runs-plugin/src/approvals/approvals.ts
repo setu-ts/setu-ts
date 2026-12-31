@@ -66,12 +66,52 @@ function sameJson(a: AgentRunJson, b: AgentRunJson): boolean {
 export class ApprovedInputChangedError extends Error {
   override readonly name = 'ApprovedInputChangedError';
 }
-/** Whether a function decides if this tool's calls wait. */
-function hasPolicy(definition: AgentRunDefinition, toolName: string): boolean {
+/** A call needs a decision, but its value cannot be shown completely. @internal */
+export class ApprovalInputNotPlainError extends Error {
+  override readonly name = 'ApprovalInputNotPlainError';
+}
+/**
+ * Whether JSON shows this value completely: text, finite numbers, booleans,
+ * `null`, valid dates, and lists and plain objects of these. A property may be
+ * `undefined`, because JSON leaves it out.
+ * @internal
+ */
+export function isPlainInput(value: unknown, parents: readonly object[] = []): boolean {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object' || parents.includes(value)) return false;
+  if (value instanceof Date) return !Number.isNaN(value.getTime());
+  const inside = [...parents, value];
+  if (Array.isArray(value)) return Array.from(value).every((item) => isPlainInput(item, inside));
+  // `isPrototypeOf` names `Object.prototype`, also one from another realm.
+  const prototype = Object.getPrototypeOf(value) as object | null;
+  if (prototype !== null && !Object.hasOwn(prototype, 'isPrototypeOf')) return false;
+  return Reflect.ownKeys(value).every((key) => {
+    const property = Object.getOwnPropertyDescriptor(value, key)!;
+    if (typeof key === 'symbol' || !property.enumerable || !('value' in property)) return false;
+    return property.value === undefined || isPlainInput(property.value, inside);
+  });
+}
+/** Whether a person or a function decides about this tool's calls. */
+function needsDecision(definition: AgentRunDefinition, toolName: string): boolean {
   const own = <T>(record: Readonly<Record<string, T>> | undefined): T | undefined =>
     record !== undefined && Object.hasOwn(record, toolName) ? record[toolName] : undefined;
   const policy = own(definition.approval?.tools) ?? own(definition.tools)?.needsApproval;
-  return typeof policy === 'function';
+  return policy === true || typeof policy === 'function';
+}
+/** The same call, failed for `cause`. */
+function failed(call: CheckedCall, cause: Error): CheckedCall {
+  const { toolCallId, toolName, input } = call;
+  return { toolCallId, toolName, input, ok: false, cause };
+}
+/**
+ * Refuse a call that needs a decision when nobody could be shown its value.
+ * @internal
+ */
+export function asDecidable(definition: AgentRunDefinition, call: CheckedCall): CheckedCall {
+  return call.ok && needsDecision(definition, call.toolName) && !isPlainInput(call.value)
+    ? failed(call, new ApprovalInputNotPlainError())
+    : call;
 }
 /**
  * Refuse a call whose value is no longer the one that a person or a policy
@@ -83,10 +123,11 @@ export function asApproved(
   call: CheckedCall,
   approval: AgentRunApprovalRow,
 ): CheckedCall {
-  const decided = approval.decidedAt !== null || hasPolicy(definition, call.toolName);
-  if (!call.ok || !decided || sameJson(inputOf(call), approval.input)) return call;
-  const { toolCallId, toolName, input } = call;
-  return { toolCallId, toolName, input, ok: false, cause: new ApprovedInputChangedError() };
+  const decided = approval.decidedAt !== null || needsDecision(definition, call.toolName);
+  if (!call.ok || !decided) return call;
+  return isPlainInput(call.value) && sameJson(inputOf(call), approval.input)
+    ? call
+    : failed(call, new ApprovedInputChangedError());
 }
 /** Persist policy outcomes before executing any call from this entry. @internal */
 export async function prepareApprovals(
@@ -113,7 +154,7 @@ export async function prepareApprovals(
         policy === true ||
         (typeof policy === 'function' &&
           answers.yesNo(
-            await timed(lease, undefined, (signal) =>
+            await timed(lease, definition.timeouts?.toolMs, (signal) =>
               Promise.resolve(policy(call.value, { ...context, signal })),
             ),
             true,
@@ -126,7 +167,7 @@ export async function prepareApprovals(
         needsApproval = own ?? false;
       } else {
         needsApproval = answers.yesNo(
-          await timed(lease, undefined, async (signal) => {
+          await timed(lease, definition.timeouts?.toolMs, async (signal) => {
             const run: AgentRunContext = { ...context, signal };
             let readUnitOfWork = false;
             const approvalCall: AgentRunToolCall = {

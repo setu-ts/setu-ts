@@ -105,7 +105,11 @@ export interface AgentRunDefinition {
   readonly timeouts?: {
     /** Model deadline in milliseconds; a timeout fails the run. */
     readonly modelMs?: number;
-    /** Tool deadline in milliseconds; a timeout defers to sweep recovery. */
+    /**
+     * Tool deadline in milliseconds; a timeout defers to sweep recovery. The check of a
+     * tool's input and a function that decides on an approval each get the same time: a
+     * check that takes longer is a tool error, such a function fails the run.
+     */
     readonly toolMs?: number;
     /** Timed-out attempts per call before failure; defaults to 3, used only with toolMs. @since 0.12.0 */
     readonly toolAttempts?: number;

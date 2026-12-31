@@ -1,6 +1,8 @@
 import type { AgentRunJson } from '@setu-ts/common';
 import type { AgentRunDefinition } from '../definitions/define-agent-run.ts';
 import type { AiRuntime } from '../runtime/ai-runtime.ts';
+import type { Lease } from '../lease/lease.ts';
+import { timed } from './timed.ts';
 
 /** A pending call as extracted from a stored model entry. @internal */
 export type PendingCall = {
@@ -39,6 +41,8 @@ export type CheckedCall =
  * @param ai - The runtime supplying the SDK schema seam
  * @param definition - Definition supplying `tools`
  * @param pending - Pending calls in model-entry order
+ * @param lease - The holder's lease; each check gets `timeouts.toolMs`, and one
+ *   that takes longer has failed
  * @returns One checked call per pending call, in the same order
  * @internal
  */
@@ -46,6 +50,7 @@ export async function checkInputs(
   ai: AiRuntime,
   definition: AgentRunDefinition,
   pending: readonly PendingCall[],
+  lease: Lease,
 ): Promise<CheckedCall[]> {
   const checked: CheckedCall[] = [];
   for (const call of pending) {
@@ -61,13 +66,20 @@ export async function checkInputs(
       continue;
     }
     try {
-      const result = await schema.validate(structuredClone(call.input));
+      const validate = schema.validate.bind(schema);
+      const result = await timed(
+        lease,
+        definition.timeouts?.toolMs,
+        async () => await validate(structuredClone(call.input)),
+      );
       checked.push(
         result.success
           ? { ...call, ok: true, value: result.value }
           : { ...call, ok: false, cause: result.error },
       );
     } catch (cause) {
+      // A cancelled or handed-over run ends here; this is no failure of the tool.
+      lease.controller.signal.throwIfAborted();
       checked.push({ ...call, ok: false, cause });
     }
   }

@@ -2,7 +2,9 @@ import type { TimerHandle } from '@setu-ts/common';
 import type { Lease } from '../lease/lease.ts';
 
 /** Private deadline marker; model timeouts still follow the ordinary failure path. @internal */
-export class CallTimeout extends Error {}
+export class CallTimeout extends Error {
+  override readonly name = 'CallTimeout';
+}
 
 /** Bound a call with runtime timers, linked to holder cancellation. @internal */
 export async function timed<T>(

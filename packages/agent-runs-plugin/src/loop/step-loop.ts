@@ -13,7 +13,7 @@ import type { AiRuntime } from '../runtime/ai-runtime.ts';
 import type { Lease } from '../lease/lease.ts';
 import { RunHandOver } from '../lease/lease.ts';
 import type { ChunkLog } from '../log/chunk-log.ts';
-import { asApproved, prepareApprovals } from '../approvals/approvals.ts';
+import { asApproved, asDecidable, prepareApprovals } from '../approvals/approvals.ts';
 import { calls, childId, json, messages, schemaOnly } from './messages.ts';
 import { runTool, toolKey, ToolConflict } from './tool-runner.ts';
 import { checkInputs } from './tool-input.ts';
@@ -119,8 +119,8 @@ export async function stepLoop(
             ),
         );
         if (pendingCalls.length > 0) {
-          const checked = await timed(lease, undefined, () =>
-            checkInputs(deps.ai, definition, pendingCalls),
+          const checked = (await checkInputs(deps.ai, definition, pendingCalls, lease)).map(
+            (call) => asDecidable(definition, call),
           );
           const approvals = await prepareApprovals(
             lease,
