@@ -1,7 +1,7 @@
 /* eslint-disable require-await -- Fakes preserve asynchronous provider and tool contracts. */
 import { describe, it, expect, vi } from 'vitest';
 import { jsonSchema } from 'ai';
-import { harness, definition, fakeAi, row } from '../fixtures/harness.ts';
+import { harness, definition, fakeAi, row, MESSAGES } from '../fixtures/harness.ts';
 import { sweep } from '../../src/sweep/sweep.ts';
 import { AgentRunLeaseLostError } from '@setu-ts/common';
 describe('bounded sweep', () => {
@@ -68,7 +68,7 @@ describe('bounded sweep', () => {
       ai,
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       h.advance(6);
       const report = await h.service.sweep();

@@ -6,7 +6,7 @@
  * @module
  */
 import type { VectorCollectionSpec, VectorFieldType } from '@setu-ts/common';
-import { MAX_DIMENSIONS, MAX_FILTERABLE_FIELDS } from './limits.ts';
+import { MAX_DIMENSIONS, MAX_FILTERABLE_FIELDS, MAX_STORED_FIELDS } from './limits.ts';
 
 /** Safe as a pgvector table suffix with index suffixes under 63 bytes. */
 const COLLECTION_NAME = /^[a-z][a-z0-9_]{0,39}$/;
@@ -22,6 +22,8 @@ export interface ResolvedCollection {
   readonly spec: VectorCollectionSpec;
   /** Declared filterable fields and their types. */
   readonly fields: ReadonlyMap<string, VectorFieldType>;
+  /** Declared stored fields and their types. */
+  readonly stored: ReadonlyMap<string, VectorFieldType>;
 }
 
 /**
@@ -52,7 +54,7 @@ function resolveCollection(candidate: unknown): ResolvedCollection {
   if (candidate === null || typeof candidate !== 'object') {
     throw new TypeError('VectorStorePlugin: each collection must be an object.');
   }
-  const { name, dimensions, filterable } = candidate as Record<string, unknown>;
+  const { name, dimensions, filterable, stored } = candidate as Record<string, unknown>;
   if (typeof name !== 'string' || !COLLECTION_NAME.test(name)) {
     throw new TypeError('VectorStorePlugin: a collection name must match ^[a-z][a-z0-9_]{0,39}$.');
   }
@@ -66,24 +68,38 @@ function resolveCollection(candidate: unknown): ResolvedCollection {
       `VectorStorePlugin: collection '${name}' dimensions must be an integer from 1 to ${MAX_DIMENSIONS}.`,
     );
   }
-  const fields = resolveFields(name, filterable);
+  const fields = resolveFields(name, filterable, 'filterable', MAX_FILTERABLE_FIELDS);
+  const storedFields = resolveFields(name, stored, 'stored', MAX_STORED_FIELDS);
+  for (const field of storedFields.keys()) {
+    if (fields.has(field)) {
+      throw new TypeError(
+        `VectorStorePlugin: collection '${name}' field '${field}' is in both 'filterable' and 'stored'.`,
+      );
+    }
+  }
   const spec: VectorCollectionSpec = Object.freeze({
     name,
     dimensions,
     filterable: Object.freeze(Object.fromEntries(fields)),
+    ...(stored === undefined ? {} : { stored: Object.freeze(Object.fromEntries(storedFields)) }),
   });
-  return { spec, fields };
+  return { spec, fields, stored: storedFields };
 }
 
-function resolveFields(collection: string, filterable: unknown): Map<string, VectorFieldType> {
+function resolveFields(
+  collection: string,
+  declared: unknown,
+  option: 'filterable' | 'stored',
+  max: number,
+): Map<string, VectorFieldType> {
   const fields = new Map<string, VectorFieldType>();
-  if (filterable === undefined) return fields;
-  if (filterable === null || typeof filterable !== 'object' || Array.isArray(filterable)) {
+  if (declared === undefined) return fields;
+  if (declared === null || typeof declared !== 'object' || Array.isArray(declared)) {
     throw new TypeError(
-      `VectorStorePlugin: collection '${collection}' filterable must be an object.`,
+      `VectorStorePlugin: collection '${collection}' ${option} must be an object.`,
     );
   }
-  for (const [field, type] of Object.entries(filterable)) {
+  for (const [field, type] of Object.entries(declared)) {
     if (!FIELD_NAME.test(field) || RESERVED_FIELDS.has(field)) {
       throw new TypeError(
         `VectorStorePlugin: collection '${collection}' field '${field}' must match ^[a-z][a-z0-9_]{0,63}$ and not be scope, id, source_id or content.`,
@@ -96,9 +112,9 @@ function resolveFields(collection: string, filterable: unknown): Map<string, Vec
     }
     fields.set(field, type as VectorFieldType);
   }
-  if (fields.size > MAX_FILTERABLE_FIELDS) {
+  if (fields.size > max) {
     throw new TypeError(
-      `VectorStorePlugin: collection '${collection}' declares more than ${MAX_FILTERABLE_FIELDS} filterable fields.`,
+      `VectorStorePlugin: collection '${collection}' declares more than ${max} ${option} fields.`,
     );
   }
   return fields;

@@ -10,6 +10,8 @@ import { describeValueKind } from '@setu-ts/common';
 export const MAX_DIMENSIONS = 4096;
 /** Filterable fields per collection (Vectorize allows 10 metadata indexes). */
 export const MAX_FILTERABLE_FIELDS = 10;
+/** Stored fields per collection. @since 0.15.0 */
+export const MAX_STORED_FIELDS = 20;
 /** Matches per query (Vectorize's limit when metadata is returned). */
 export const MAX_TOP_K = 50;
 /** Records per `upsert` or backend write slice (pgvector's bind-parameter budget). */
@@ -31,6 +33,13 @@ export const MAX_CONTENT_BYTES = 8192;
 export const MAX_FLOAT32 = 3.4028234663852886e38;
 /** UTF-8 bytes in a string metadata or filter value (Vectorize indexes only the first 64). */
 export const MAX_STRING_VALUE_BYTES = 64;
+/** UTF-8 bytes in a string value of a stored metadata field. @since 0.15.0 */
+export const MAX_STORED_STRING_BYTES = 2048;
+/**
+ * Allowance of a `minScore` comparison: a computed cosine similarity is rounded, so an identical
+ * vector can score a little under 1.
+ */
+export const SCORE_ROUNDING = 1e-6;
 /** Values in one `in` clause. */
 export const MAX_IN_VALUES = 100;
 /** Nesting depth of `and` clauses. */
@@ -84,6 +93,26 @@ export function shownName(value: unknown): string {
   if (typeof value !== 'string') return `<${value === null ? 'null' : typeof value}>`;
   const cut = value.length > MAX_SHOWN_NAME ? `${value.slice(0, MAX_SHOWN_NAME)}…` : value;
   return cut.toWellFormed();
+}
+
+/**
+ * Whether a value is a string containing U+0000.
+ *
+ * @param value - The value to check
+ * @returns True when it is a string containing U+0000
+ */
+export function hasNul(value: unknown): value is string {
+  return typeof value === 'string' && value.includes('\u0000');
+}
+
+/**
+ * A string with every U+0000 removed.
+ *
+ * @param value - The string
+ * @returns The string without U+0000 characters
+ */
+export function stripNul(value: string): string {
+  return value.split('\u0000').join('');
 }
 
 /** Names what was received where a list was expected: a list shows its length. */

@@ -6,6 +6,8 @@ describe('MCP tool metadata', () => {
   it.each([
     {},
     { name: 'read', description: 'Read', title: 'Read item', repeatable: true },
+    { name: 'read', description: 'Read', readOnly: true, destructive: false },
+    { name: 'read', description: 'Read', readOnly: false, destructive: true },
   ] as const)(
     'preserves identity and behavior with non-enumerable metadata %j',
     async (metadata: RouteMcpToolMetadata) => {
@@ -40,6 +42,12 @@ describe('MCP tool metadata', () => {
     { title: null },
     { repeatable: false },
     { repeatable: 1 },
+    { readOnly: 'yes' },
+    { readOnly: 1 },
+    { readOnly: null },
+    { destructive: 'yes' },
+    { destructive: 1 },
+    { destructive: null },
   ])('reads forged or ill-typed metadata %j as absent', (value) => {
     const fn: MiddlewareFunction = () => {};
     Object.defineProperty(fn, MCP_TOOL_METADATA, { value });

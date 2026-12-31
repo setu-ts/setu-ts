@@ -59,7 +59,7 @@ export const SEED_ORDERS: readonly Order[] = [
   },
 ];
 
-/** Repositories the order queries use; the tools pass transaction-scoped ones. */
+/** Repositories the order queries use; the refund passes transaction-scoped ones. */
 export interface OrderRepositories {
   readonly orders: IRepository<Order>;
   readonly refunds: IRepository<Refund>;

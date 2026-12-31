@@ -16,6 +16,7 @@ import type {
   VectorRecord,
 } from '@setu-ts/common';
 import { memoryChecks } from '../../option-checks.ts';
+import { SCORE_ROUNDING } from '../../services/limits.ts';
 
 interface StoredRecord {
   readonly id: string;
@@ -130,7 +131,7 @@ export class MemoryVectorStore implements IVectorStoreAdapter {
     for (const row of rows.values()) {
       if (query.filter !== undefined && !matchesFilter(row.metadata, query.filter)) continue;
       const score = dot(row.vector, query.vector) / (row.norm * queryNorm);
-      if (query.minScore !== undefined && score < query.minScore) continue;
+      if (query.minScore !== undefined && score < query.minScore - SCORE_ROUNDING) continue;
       matches.push({
         id: row.id,
         score,

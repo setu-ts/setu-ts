@@ -485,6 +485,112 @@ connect to `/ws?id=42`, and read `query.id` in `onOpen`.
 The reply to an event now carries the message and `details` of a 4xx `HttpError`, as an HTTP
 response does. Keep internal text out of both.
 
+### Name the tools that need a transaction (`transactionalTools`)
+
+**Who:** apps with `AgentRunsPlugin` whose tools read `call.unitOfWork`.
+
+- Add `transactionalTools: ['refund']` to the run definition, with the tools that write through
+  `call.unitOfWork`. Those writes commit together with the tool's result, as before.
+- Another tool runs without a transaction and can run again after a crash, a stop or a timeout, with
+  the same `call.idempotencyKey`. Pass that key to the service it calls.
+- With no named tool you can remove `IdempotencyPlugin`, unless something else uses it.
+
+### Expect a tool's own `needsApproval` to stop the run
+
+**Who:** apps with `AgentRunsPlugin` and a tool that sets `needsApproval`.
+
+The run now waits for a decision through `decide()`. Remove `needsApproval` from a tool that should
+run without one, or give the tool an entry in `approval.tools`, which decides first.
+
+### Describe dates as text in agent-run tools
+
+**Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` uses `z.date()`,
+`z.coerce.date()`, `z.bigint()`, `z.map()` or `z.set()`.
+
+The application no longer starts, and names the tool. Take text or a number and convert it:
+`z.iso.datetime().transform((text) => new Date(text))`.
+
+### Stop converting agent-run tool input yourself
+
+**Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` changes its input: a
+`transform`, a `default`, `z.coerce`, or an object schema that drops unknown keys.
+
+The tool now gets the converted value, as `streamText` gives it. Remove a second conversion in
+`execute`, in `needsApproval` and in the functions of `approval.tools`.
+
+For a tool that needs an approval, convert to a BigInt, `Map`, `Set` or class instance inside
+`execute`: an approval cannot show such a value, so the call now fails.
+
+### Allow approval functions and input checks their time in `timeouts.toolMs`
+
+**Who:** agent-run definitions with `timeouts.toolMs`, and a function in `approval.tools` or a tool
+whose `inputSchema` has an asynchronous check.
+
+The function and the check now get `toolMs` as well. A function that takes longer fails the run, and
+a check that takes longer is a tool error. Set `toolMs` to the slowest of the three.
+
+### Send model messages to an agent run
+
+**Who:** callers of `start()` and `startAs()`.
+
+Send at least one message. Convert a chat's messages first:
+`start(ctx, 'assistant', { messages: await convertToModelMessages(uiMessages) })`.
+
+### Expect a 400 for a malformed decision
+
+**Who:** callers of `decide()` that handle its refusals by status.
+
+A decision without a boolean `approved`, or with a `reason` over 1,024 characters, is now a 400. A
+409 means that the approval or the run can no longer be decided.
+
+### Add the `crashes` column to the agent-runs table
+
+**Who:** apps with `AgentRunsPlugin`.
+
+Add the column before you deploy, and the two indexes. For PostgreSQL:
+
+```sql
+ALTER TABLE agent_runs ADD COLUMN crashes integer NOT NULL DEFAULT 0;
+CREATE INDEX agent_runs_tenant_created ON agent_runs (tenant_id, created_at, id);
+CREATE INDEX agent_run_approvals_tenant_pending
+  ON agent_run_approvals (tenant_id, status, deadline, id);
+```
+
+Then add `crashes` to the Drizzle table or the Prisma model.
+
+### Complete custom agent-run services and stores
+
+**Who:** custom `IAgentRunService` or `IAgentRunStore` implementations, and code that reads
+`pendingApprovals`.
+
+- A service adds `list`, `listApprovals`, `retry`, `getAs`, `cancelAs` and `retryAs`.
+- `get` and `getAs` also return `uiMessages`.
+- A store adds `list` and `pendingApprovals`, and keeps `crashes` on the run row.
+- Items of `pendingApprovals` keep `id`, `runId`, `toolCallId`, `toolName`, `input`, `status` and
+  `deadline`. Read nothing else from them.
+
+### Renew the token when MCP answers 401
+
+**Who:** MCP clients that send a Bearer token.
+
+An expired or invalid token now gets `401`, for a list of tools too. Get a new token and send the
+request again, or send no token to see the public tools.
+
+### Declare one success status for an MCP tool
+
+**Who:** apps with `McpPlugin` whose tool routes declare more than one success status, such as `200`
+and `204`.
+
+Such a tool has no `outputSchema` and answers with text only. Declare one success status with an
+object schema, and answer with it, to give the tool a described result.
+
+### Remove U+0000 from vector ids, scopes and filterable values
+
+**Who:** apps that write ids, scopes or filterable metadata from outside text to a vector store.
+
+These values are refused when they contain the character U+0000. Remove it first:
+`id.replaceAll('\u0000', '')`. It is removed from `content` for you.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.

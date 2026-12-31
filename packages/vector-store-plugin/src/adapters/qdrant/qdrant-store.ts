@@ -32,7 +32,7 @@ import {
   scopedFilter,
 } from './qdrant-filter.ts';
 import { qdrantChecks } from '../../option-checks.ts';
-import { MAX_RECORDS_PER_CALL } from '../../services/limits.ts';
+import { MAX_RECORDS_PER_CALL, SCORE_ROUNDING } from '../../services/limits.ts';
 
 const CLIENT_METHODS = [
   'collectionExists',
@@ -304,7 +304,9 @@ export class QdrantVectorStore implements IVectorStoreAdapter {
         filter: scopedFilter(scope, query.filter),
         limit: query.topK,
         with_payload: true,
-        ...(query.minScore === undefined ? {} : { score_threshold: query.minScore }),
+        ...(query.minScore === undefined
+          ? {}
+          : { score_threshold: query.minScore - SCORE_ROUNDING }),
       }),
     )) as { points?: readonly QdrantPoint[] };
     const matches = (response.points ?? []).map((point): VectorMatch => {

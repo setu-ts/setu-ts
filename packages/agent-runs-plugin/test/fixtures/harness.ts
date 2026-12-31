@@ -1,6 +1,8 @@
 import { vi } from 'vitest';
+import { asSchema, jsonSchema, modelMessageSchema } from 'ai';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
+  AgentRunJson,
   AgentRunRow,
   IIdempotencyService,
   IRuntimeServices,
@@ -92,6 +94,7 @@ export function row(overrides: Partial<AgentRunRow> = {}): AgentRunRow {
     stepChunkStart: 0,
     toolTimeoutKey: '',
     toolTimeouts: 0,
+    crashes: 0,
     cancelRequested: false,
     error: null,
     createdAt: 1,
@@ -118,6 +121,8 @@ export function entry(
     ...overrides,
   };
 }
+/** One valid user message, for tests that only need a run to start. */
+export const MESSAGES: readonly AgentRunJson[] = [{ role: 'user', content: 'hi' }];
 export const model = 'provider/model';
 export function definition(overrides: Partial<AgentRunDefinition> = {}): AgentRunDefinition {
   return defineAgentRun({
@@ -139,6 +144,18 @@ export function fakeAi(
   let index = 0;
   return {
     headers: { 'content-type': 'text/event-stream', 'x-vercel-ai-ui-message-stream': 'v1' },
+    asSchema: (schema) => asSchema(schema),
+    modelSchema: (schema) => {
+      const s = asSchema(schema);
+      return jsonSchema(() => s.jsonSchema, {
+        async validate(value) {
+          if (!s.validate) return { success: true, value };
+          const result = await s.validate(structuredClone(value));
+          return result.success ? { success: true, value } : result;
+        },
+      });
+    },
+    isModelMessage: (value) => modelMessageSchema.safeParse(value).success,
     model: vi.fn(() => {
       const reply = replies[index++] ?? replies.at(-1)!;
       return {

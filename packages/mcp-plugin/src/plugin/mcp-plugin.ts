@@ -12,6 +12,7 @@ import { innerRequest } from '../call/inner-request.ts';
 import { csrfExempt } from '../serve/csrf-exempt.ts';
 import { originAllowed } from '../serve/origin.ts';
 import { accessGate } from '../serve/visibility.ts';
+import { refusedTokenChallenge, refusesToken } from '../serve/refused-token.ts';
 import { mcpDocumentSchema } from './document.ts';
 import { CALL_CONTEXT, createServerFactory } from '../sdk/server-factory.ts';
 import { VERSION } from '../version.ts';
@@ -42,6 +43,11 @@ export function McpPlugin(options: McpPluginOptions): IPlugin {
     name: 'mcp',
     version: VERSION,
     register(ctx: IPluginContext): void {
+      // Outside the authentication band (300), whose own challenge comes first.
+      ctx.middleware.add(refusedTokenChallenge(resolved.path), {
+        priority: 290,
+        name: 'mcp-token-challenge',
+      });
       ctx.middleware.add(csrfExempt(resolved.path), { priority: 320, name: 'mcp-csrf-exempt' });
       let tools: readonly CompiledTool[] = [];
       let handler: McpHttpHandler;
@@ -77,6 +83,7 @@ export function McpPlugin(options: McpPluginOptions): IPlugin {
             respondWithError(request, { status: 403, title: 'Forbidden' });
             return completedResponse(request);
           }
+          if (await refusesToken(request)) return completedResponse(request);
           const text = await request.request.text();
           let parsedBody: unknown;
           let parsed = false;

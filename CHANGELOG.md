@@ -174,6 +174,44 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — websocket-plugin** (#675) — When an event handler throws a 4xx `HttpError`, the reply
   also carries its message and `details`
   ([upgrade step](docs/upgrading.md#check-the-text-of-a-4xx-httperror-in-event-handlers)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — Only tools named in `transactionalTools` get
+  `call.unitOfWork` and a database transaction; reading it in another tool fails that call. The
+  idempotency plugin is needed only when a tool is named
+  ([upgrade step](docs/upgrading.md#name-the-tools-that-need-a-transaction-transactionaltools)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — A tool's own `needsApproval` makes the run wait for
+  a decision. An entry in `approval.tools` still decides first
+  ([upgrade step](docs/upgrading.md#expect-a-tools-own-needsapproval-to-stop-the-run)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — A tool whose `inputSchema` cannot be described as
+  JSON Schema, such as one with `z.date()`, is refused at start; its runs failed before
+  ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-agent-run-tools)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — A tool, its `needsApproval` and a function in
+  `approval.tools` get the value the `inputSchema` produces; they got the model's raw input. A call
+  that needs a decision fails when its value is not plain data
+  ([upgrade step](docs/upgrading.md#stop-converting-agent-run-tool-input-yourself)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — `timeouts.toolMs` also bounds the check of a tool's
+  input and each function that decides on an approval
+  ([upgrade step](docs/upgrading.md#allow-approval-functions-and-input-checks-their-time-in-timeoutstoolms)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — `start` and `startAs` refuse an empty list and
+  anything that is no model message with a 400, before a run is stored
+  ([upgrade step](docs/upgrading.md#send-model-messages-to-an-agent-run)).
+- **BREAKING — agent-runs-plugin** (#PENDING) — A decision that is not well formed gets a 400; it
+  got a 409 ([upgrade step](docs/upgrading.md#expect-a-400-for-a-malformed-decision)).
+- **BREAKING — agent-runs-plugin, database-plugin, common** (#PENDING) — The runs table needs the
+  column `crashes`, which counts takeovers after a crash; two indexes serve the new lists
+  ([upgrade step](docs/upgrading.md#add-the-crashes-column-to-the-agent-runs-table)).
+- **BREAKING — common** (#PENDING) — `IAgentRunService` and `IAgentRunStore` have new required
+  members, and `AgentRunView.pendingApprovals` items have no `tenantId`, `seq`, `decidedBy`,
+  `decidedAt` or `reason`
+  ([upgrade step](docs/upgrading.md#complete-custom-agent-run-services-and-stores)).
+- **BREAKING — mcp-plugin** (#PENDING) — An expired or invalid Bearer token gets `401`; it was
+  treated as no token. A request without a token still sees the public tools
+  ([upgrade step](docs/upgrading.md#renew-the-token-when-mcp-answers-401)).
+- **BREAKING — mcp-plugin** (#PENDING) — A tool has an `outputSchema` only when its route declares
+  exactly one success status
+  ([upgrade step](docs/upgrading.md#declare-one-success-status-for-an-mcp-tool)).
+- **BREAKING — vector-store-plugin** (#PENDING) — An id, scope, filter value or filterable value
+  with the character U+0000 is refused in every store, and it is removed from `content`
+  ([upgrade step](docs/upgrading.md#remove-u0000-from-vector-ids-scopes-and-filterable-values)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -707,6 +745,10 @@ All notable changes to this project are documented here. The format follows
   columns are written and read as such.
 - **common, cloudflare-plugin** (#675) — `putStream` takes `contentLength`, so that R2 stores a
   stream that does not state its length.
+- **mcp-plugin, decorator-plugin, common** (#PENDING) — `mcpTool()` and `@McpTool()` take the hints
+  `readOnly`, for a `POST` tool that only reads, and `destructive`.
+- **vector-store-plugin, common** (#PENDING) — A collection's `stored` declares up to 20 fields of
+  up to 2,048 bytes that come back with a match and cannot be filtered on, such as a title.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -911,6 +953,19 @@ All notable changes to this project are documented here. The format follows
   database.
 - **cli** (#675) — Generated modules have a delete, name one record in the singular, count the whole
   list as `total`, and describe every status they answer. Existing modules stay as they are.
+- **agent-runs-plugin, common** (#PENDING) — `retry(ctx, runId)` and `retryAs(identity, runId)`
+  continue a failed run after its last finished step; `getAs` and `cancelAs` serve jobs.
+- **agent-runs-plugin, database-plugin, common** (#PENDING) — `list(ctx)` returns the runs a caller
+  may see and `listApprovals(ctx)` the open approvals they may see or decide, page by page
+  (`AgentRunListOptions`, `AgentRunList`, `AgentRunSummary`, `AgentRunApprovalListOptions`,
+  `AgentRunApprovalList`, `AgentRunPendingApproval`, `AgentRunApprovalView`, `AgentRunListQuery`,
+  `AgentRunListPage`, `AgentRunPendingQuery`, `AgentRunPendingPage`).
+- **vector-store-plugin** (#PENDING) — `PgVectorStore({ exactSearchLimit })` compares every record
+  that fits a search, up to that many; default 20,000.
+- **agent-runs-plugin** (#PENDING) — `maxCrashes` (default 5) fails a run whose process keeps dying
+  with `crash-limit`; `onApprovalPending` is called for each approval a run waits for.
+- **agent-runs-plugin, common** (#PENDING) — `get()` returns the conversation as `uiMessages` for
+  the chat, and `finishReason` for a completed run.
 
 ### Changed
 
@@ -936,6 +991,16 @@ All notable changes to this project are documented here. The format follows
 - **kernel** (#675) — `app.fetch()` before `app.start()` names the missing start.
 - **websocket-plugin** (#675) — `sendJson` and `broadcastJson` throw a `TypeError` for a value JSON
   cannot write, such as `undefined`.
+- **agent-runs-plugin** (#PENDING) — `app.stop()` hands active runs back, so another instance
+  continues them at its next sweep, not after the lease.
+- **agent-runs-plugin, common** (#PENDING) — A 409 for a decision says whether it is already
+  decided, past its deadline or unknown.
+- **agent-runs-plugin** (#PENDING) — A failed tool logs a warning with the definition, the tool and
+  the class of the error, never its input.
+- **mcp-plugin** (#PENDING) — An answer replayed from the idempotency store tells the model that
+  nothing ran this time, and carries `_meta: { 'setu-ts.dev/replayed': true }`.
+- **mcp-plugin** (#PENDING) — An argument that cannot be used is named with what was expected, never
+  with its value, and start errors name the route and the tool.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -1146,6 +1211,18 @@ All notable changes to this project are documented here. The format follows
   an unsendable code becomes `1000`, and the reason is cut to 123 bytes.
 - **sse-plugin** (#675) — `lastEventId` is decoded from UTF-8, and a backplane outage logs one line
   when it starts and one when it ends.
+- **mcp-plugin** (#PENDING) — When a call succeeds with another result than the tool declares, the
+  model is told that it succeeded and must not be repeated; it read as a failure. The same holds for
+  a result that is too large or cannot be delivered.
+- **vector-store-plugin** (#PENDING) — pgvector finds the right matches when tenants share a table.
+  Up to `exactSearchLimit` fitting records are compared one by one; above it, the index collects
+  more candidates.
+- **vector-store-plugin** (#PENDING) — Several replicas can start at once with pgvector's
+  `ensure: 'create'`, and two upserts of the same records no longer deadlock.
+- **vector-store-plugin, cloudflare-plugin** (#PENDING) — `minScore: 1` finds a vector of the same
+  direction in every store, although scores are rounded.
+- **vector-store-plugin** (#PENDING) — The error of a failed pgvector statement carries no values of
+  the statement.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

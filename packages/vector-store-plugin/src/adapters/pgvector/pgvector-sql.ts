@@ -10,6 +10,7 @@
  *
  * @module
  */
+import { SCORE_ROUNDING } from '../../services/limits.ts';
 import type {
   VectorCollectionSpec,
   VectorFilter,
@@ -98,6 +99,19 @@ export function extensionVersionStatement(sql: SqlTag): Statement {
  */
 export function createExtensionStatement(sql: SqlTag): Statement {
   return sql`CREATE EXTENSION IF NOT EXISTS vector`;
+}
+
+/**
+ * Holds one lock for the rest of the transaction, so instances that start
+ * together create the extension, tables and indexes one after another:
+ * PostgreSQL's `IF NOT EXISTS` does not cover two sessions creating the same
+ * object at the same moment.
+ *
+ * @param sql - The `sql` tag
+ * @returns The statement
+ */
+export function createLockStatement(sql: SqlTag): Statement {
+  return sql`SELECT pg_advisory_xact_lock(hashtextextended('setu-ts.vector-store.create', 0))`;
 }
 
 /**
@@ -253,28 +267,61 @@ export function deleteScopeStatement(
   return sql`DELETE FROM ${sql.identifier(tableNames(spec).table)} WHERE scope = ${scope}`;
 }
 
+/*
+ * The settings of an index search. They come from measurements with pgvector 0.8.1, in tables of
+ * 130,000 to 615,000 records with 384 and 1,536 dimensions: a scan of 40 candidates found 43 to
+ * 100% of the matches a tenant of 30,000 records or more had on its own topics, this one 87 to 100%.
+ */
+const HNSW_EF_SEARCH = 400;
+const HNSW_MAX_SCAN_TUPLES = 100_000;
+const HNSW_SCAN_MEM_MULTIPLIER = 8;
+
 /**
- * The session settings a query runs under, inside its transaction: enough
- * HNSW candidates for `topK`, and an iterative scan that keeps results in
- * distance order when a filter removes candidates.
+ * How many candidates one index search collects before it sorts them. A search that finds fewer has
+ * read all the index gives it, so it may lack matches.
+ */
+export const INDEX_CANDIDATES = 200;
+
+/**
+ * The settings an index search runs under. `SET LOCAL` keeps them inside this query's transaction.
  *
  * @param sql - The `sql` tag
- * @param topK - A validated integer from 1 to 50
  * @returns The statements
  */
-export function querySettings(sql: SqlTag, topK: number): Statement[] {
-  // SET takes no bind parameters; topK is an integer the service validated.
-  const efSearch = Math.max(40, Math.trunc(topK));
+export function indexQuerySettings(sql: SqlTag): Statement[] {
+  // SET takes no bind parameters; each number is a constant of this module.
   return [
-    sql`SET LOCAL hnsw.ef_search = ${sql.raw(String(efSearch))}`,
-    sql`SET LOCAL hnsw.iterative_scan = strict_order`,
+    sql`SET LOCAL hnsw.ef_search = ${sql.raw(String(HNSW_EF_SEARCH))}`,
+    sql`SET LOCAL hnsw.iterative_scan = relaxed_order`,
+    sql`SET LOCAL hnsw.max_scan_tuples = ${sql.raw(String(HNSW_MAX_SCAN_TUPLES))}`,
+    sql`SET LOCAL hnsw.scan_mem_multiplier = ${sql.raw(String(HNSW_SCAN_MEM_MULTIPLIER))}`,
   ];
 }
 
 /**
- * The similarity query: an inner, index-ordered scan limited to `topK`, then an
- * outer `minScore` filter and the portable order (score descending, id
- * ascending). `minScore` stays outside the scan so it cannot defeat the index.
+ * Counts the rows of a scope that fit the filter, and stops after `limit + 1` of them.
+ *
+ * @param sql - The `sql` tag
+ * @param spec - The collection
+ * @param scope - The tenant scope
+ * @param filter - The query's filter, if any
+ * @param limit - The largest number of rows that is searched exactly
+ * @returns The statement; one row `{ count }`
+ */
+export function countStatement(
+  sql: SqlTag,
+  spec: VectorCollectionSpec,
+  scope: string,
+  filter: VectorFilter | undefined,
+  limit: number,
+): Statement {
+  const where = filter === undefined ? sql`` : sql` AND ${filterCondition(sql, filter)}`;
+  return sql`SELECT count(*) FROM (SELECT 1 FROM ${sql.identifier(tableNames(spec).table)} WHERE scope = ${scope}${where} LIMIT ${limit + 1}) AS c`;
+}
+
+/**
+ * The exact search: it compares every row of the scope that fits the filter. The `+ 0` keeps
+ * PostgreSQL from using the HNSW index, which can miss rows.
  *
  * @param sql - The `sql` tag
  * @param spec - The collection
@@ -282,7 +329,7 @@ export function querySettings(sql: SqlTag, topK: number): Statement[] {
  * @param query - A validated query
  * @returns The statement; rows `{ id, source_id, content, metadata, score }`
  */
-export function queryStatement(
+export function exactQueryStatement(
   sql: SqlTag,
   spec: VectorCollectionSpec,
   scope: string,
@@ -292,8 +339,36 @@ export function queryStatement(
   const where =
     query.filter === undefined ? sql`` : sql` AND ${filterCondition(sql, query.filter)}`;
   const minScore =
-    query.minScore === undefined ? sql`` : sql` WHERE candidates.score >= ${query.minScore}`;
-  return sql`SELECT candidates.id, candidates.source_id, candidates.content, candidates.metadata, candidates.score FROM (SELECT id, source_id, content, metadata, 1 - (embedding <=> ${vector}::vector) AS score FROM ${sql.identifier(tableNames(spec).table)} WHERE scope = ${scope}${where} ORDER BY embedding <=> ${vector}::vector LIMIT ${query.topK}) AS candidates${minScore} ORDER BY candidates.score DESC, candidates.id COLLATE "C" ASC`;
+    query.minScore === undefined
+      ? sql``
+      : sql` WHERE candidates.score >= ${query.minScore - SCORE_ROUNDING}`;
+  return sql`SELECT candidates.id, candidates.source_id, candidates.content, candidates.metadata, candidates.score FROM (SELECT id, source_id, content, metadata, 1 - (embedding <=> ${vector}::vector) AS score FROM ${sql.identifier(tableNames(spec).table)} WHERE scope = ${scope}${where} ORDER BY (embedding <=> ${vector}::vector) + 0, id COLLATE "C" LIMIT ${query.topK}) AS candidates${minScore} ORDER BY candidates.score DESC, candidates.id COLLATE "C" ASC`;
+}
+
+/**
+ * The index search: it collects {@linkcode INDEX_CANDIDATES} candidates of the scope and filter,
+ * sorts them, and reads the best `topK`. Every row carries how many candidates were found. When no
+ * candidate is left to return, one row with a null `id` still carries that number.
+ *
+ * @param sql - The `sql` tag
+ * @param spec - The collection
+ * @param scope - The tenant scope
+ * @param query - A validated query
+ * @returns The statement; rows `{ id, source_id, content, metadata, score, candidates }`
+ */
+export function indexQueryStatement(
+  sql: SqlTag,
+  spec: VectorCollectionSpec,
+  scope: string,
+  query: VectorQuery,
+): Statement {
+  const vector = vectorLiteral(query.vector);
+  const where =
+    query.filter === undefined ? sql`` : sql` AND ${filterCondition(sql, query.filter)}`;
+  const table = sql.identifier(tableNames(spec).table);
+  const minScore =
+    query.minScore === undefined ? sql`` : sql` AND 1 - b.d >= ${query.minScore - SCORE_ROUNDING}`;
+  return sql`WITH a AS MATERIALIZED (SELECT id, embedding <=> ${vector}::vector AS d FROM ${table} WHERE scope = ${scope}${where} ORDER BY embedding <=> ${vector}::vector LIMIT ${INDEX_CANDIDATES}), b AS (SELECT id, d FROM a ORDER BY d + 0, id COLLATE "C" LIMIT ${query.topK}) SELECT m.id, m.source_id, m.content, m.metadata, 1 - b.d AS score, n.candidates FROM (SELECT count(*) AS candidates FROM a) n LEFT JOIN (b JOIN ${table} m ON m.scope = ${scope} AND m.id = b.id${minScore}) ON true ORDER BY b.d, b.id COLLATE "C"`;
 }
 
 /**

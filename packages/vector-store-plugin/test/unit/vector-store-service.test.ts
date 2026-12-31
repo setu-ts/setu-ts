@@ -23,6 +23,7 @@ import type {
   VectorQuery,
   VectorRecord,
 } from '@setu-ts/common';
+import { MemoryVectorStore } from '../../src/adapters/memory/memory-vector-store.ts';
 import { resolveCollections } from '../../src/services/collection-spec.ts';
 import { VectorStoreService } from '../../src/services/vector-store-service.ts';
 
@@ -389,5 +390,101 @@ describe('VectorStoreService names the kind of a refused value', () => {
       (service, late) => service.replaceSource('documents', 't', 's1', records, late),
       'replaceSource options must be an object; received a promise',
     );
+  });
+});
+
+describe('VectorStoreService stored fields', () => {
+  const storedCollections = resolveCollections([
+    {
+      name: 'documents',
+      dimensions: 2,
+      filterable: { tag: 'string' },
+      stored: { title: 'string', pages: 'number', archived: 'boolean' },
+    },
+  ]);
+
+  it('refuses a filter on a stored field before any adapter call', async () => {
+    const adapter = recordingAdapter();
+    const service = new VectorStoreService(adapter, storedCollections, 'required');
+    await expect(
+      service.query('documents', 't', {
+        vector: [1, 0],
+        topK: 1,
+        filter: { field: 'title', op: 'eq', value: 'x' },
+      }),
+    ).rejects.toThrow(VectorFilterError);
+    await expect(
+      service.query('documents', 't', {
+        vector: [1, 0],
+        topK: 1,
+        filter: { field: 'title', op: 'eq', value: 'x' },
+      }),
+    ).rejects.toThrow(
+      "filter field 'title' is declared 'stored', which a filter cannot use; declare it in 'filterable'",
+    );
+    expect(adapter.calls).toEqual([]);
+  });
+
+  it('refuses a stored value over 2,048 bytes through upsert', async () => {
+    const adapter = recordingAdapter();
+    const service = new VectorStoreService(adapter, storedCollections, 'required');
+    await expect(
+      service.upsert('documents', 't', [
+        { id: 'r', vector: [1, 0], metadata: { title: 'x'.repeat(2049) } },
+      ]),
+    ).rejects.toThrow(VectorRecordError);
+    expect(adapter.calls).toEqual([]);
+  });
+
+  it('writes and queries both kinds through the memory store', async () => {
+    const adapter = new MemoryVectorStore();
+    await adapter.open();
+    await adapter.ensureCollection(storedCollections.get('documents')!.spec);
+    const service = new VectorStoreService(adapter, storedCollections, 'required');
+    await service.upsert('documents', 't', [
+      {
+        id: 'r1',
+        vector: [1, 0],
+        content: 'text',
+        metadata: { tag: 'x', title: 'A long title', pages: 12, archived: false },
+      },
+      { id: 'r2', vector: [0, 1], metadata: { tag: 'y', title: '' } },
+    ]);
+    const found = await service.query('documents', 't', { vector: [1, 0], topK: 5 });
+    expect(found.map((m) => m.id)).toEqual(['r1', 'r2']);
+    expect(found[0]).toMatchObject({
+      id: 'r1',
+      content: 'text',
+      metadata: { tag: 'x', title: 'A long title', pages: 12, archived: false },
+    });
+    expect(found[1]!.metadata).toEqual({ tag: 'y', title: '' });
+    const filtered = await service.query('documents', 't', {
+      vector: [1, 0],
+      topK: 5,
+      filter: { field: 'tag', op: 'eq', value: 'y' },
+    });
+    expect(filtered.map((m) => m.id)).toEqual(['r2']);
+  });
+
+  it('returns stored fields written through replaceSource', async () => {
+    const adapter = new MemoryVectorStore();
+    await adapter.open();
+    await adapter.ensureCollection(storedCollections.get('documents')!.spec);
+    const service = new VectorStoreService(adapter, storedCollections, 'required');
+    await service.replaceSource('documents', 't', 's1', [
+      {
+        id: 'r1',
+        vector: [1, 0],
+        sourceId: 's1',
+        metadata: { tag: 'x', title: 'Source title', pages: 3 },
+      },
+    ]);
+    const found = await service.query('documents', 't', { vector: [1, 0], topK: 5 });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({
+      id: 'r1',
+      sourceId: 's1',
+      metadata: { tag: 'x', title: 'Source title', pages: 3 },
+    });
   });
 });

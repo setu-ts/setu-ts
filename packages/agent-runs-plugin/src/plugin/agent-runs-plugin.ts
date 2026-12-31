@@ -1,5 +1,6 @@
-import { CAPABILITIES, guardLogger } from '@setu-ts/common';
+import { AgentRunDefinitionError, CAPABILITIES, guardLogger } from '@setu-ts/common';
 import type {
+  AgentRunPendingApproval,
   IAgentRunStore,
   IIdempotencyService,
   ILogger,
@@ -9,6 +10,7 @@ import type {
   RegistryFactory,
   TimerHandle,
 } from '@setu-ts/common';
+import type { AgentRunContext } from '../definitions/define-agent-run.ts';
 import { defineAgentRun } from '../definitions/define-agent-run.ts';
 import type { AgentRunDefinition } from '../definitions/define-agent-run.ts';
 import { loadAi } from '../runtime/ai-runtime.ts';
@@ -43,8 +45,18 @@ export interface AgentRunsPluginOptions {
   readonly pollIntervalMs?: number;
   /** Maximum UTF-8 byte length of the JSON input. */
   readonly maxInputBytes?: number;
+  /** Takeovers after a holder stops without handing over before a run fails. @since 0.15.0 */
+  readonly maxCrashes?: number;
   /** Optional host callback receiving detached execution promises. */
   readonly background?: (ctx: IRequestContext, work: Promise<void>) => void;
+  /**
+   * Optional host callback for a pending approval, called once by the
+   * instance that stored it, after the approval is stored and its request
+   * chunk is emitted. The callback is not awaited by the loop, and a throw
+   * or rejection is logged once. `run.signal` is never aborted.
+   * @since 0.15.0
+   */
+  readonly onApprovalPending?: (approval: AgentRunPendingApproval, run: AgentRunContext) => unknown;
 }
 /**
  * Register durable agent runs. The SDK loads once; storage is verified at startup.
@@ -65,6 +77,7 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
       "agent-runs-plugin: 'definitions' must be a nonempty list of run definitions.",
     );
   const background = checks.func('background', supplied.background);
+  const onApprovalPending = checks.func('onApprovalPending', supplied.onApprovalPending);
   const bounds = resolveOptions(supplied);
   const definitions = new Map<string, AgentRunDefinition>();
   for (const [index, entry] of supplied.definitions.entries()) {
@@ -79,17 +92,28 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
     name: 'agent-runs-plugin',
     version: VERSION,
     provides: [CAPABILITIES.AGENT_RUNS],
-    dependencies: [CAPABILITIES.RUNTIME, CAPABILITIES.IDEMPOTENCY],
-    optionalDependencies: [CAPABILITIES.LOGGER],
+    dependencies: [CAPABILITIES.RUNTIME],
+    optionalDependencies: [CAPABILITIES.LOGGER, CAPABILITIES.IDEMPOTENCY],
     async register(ctx: IPluginContext): Promise<void> {
-      const idempotency = ctx.services.get<IIdempotencyService>(CAPABILITIES.IDEMPOTENCY);
-      if (idempotency.transactional !== true)
-        throw new TypeError(
-          'Agent runs: register IdempotencyPlugin with a transactional store (transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }, or register a scheduler) before this plugin.',
-        );
+      const named = [...definitions.values()].find(
+        (definition) => (definition.transactionalTools?.length ?? 0) > 0,
+      );
+      let idempotency: IIdempotencyService | undefined;
+      if (named !== undefined) {
+        // `find` only matches a definition with at least one named tool.
+        const tool = named.transactionalTools![0]!;
+        const refusal = `Agent runs: definition '${named.name}' names '${tool}' in 'transactionalTools'. Register IdempotencyPlugin with a transactional store (transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }, or register a scheduler) before this plugin.`;
+        if (!ctx.services.has(CAPABILITIES.IDEMPOTENCY)) throw new TypeError(refusal);
+        idempotency = ctx.services.get<IIdempotencyService>(CAPABILITIES.IDEMPOTENCY);
+        if (idempotency.transactional !== true) throw new TypeError(refusal);
+      }
       let timer: TimerHandle | undefined;
       // eslint-disable-next-line prefer-const -- Failed startup closes before service construction.
       let service: AgentRunService | undefined;
+      ctx.lifecycle.onShutdown(async () => {
+        if (timer !== undefined) ctx.runtime.clearInterval(timer);
+        await service?.drain();
+      });
       ctx.lifecycle.onClose(() => {
         if (timer !== undefined) ctx.runtime.clearInterval(timer);
         service?.close();
@@ -98,6 +122,19 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
         typeof store === 'function' ? await store.call(supplied, ctx.services) : store;
       await resolvedStore.verify();
       const ai = await loadAi();
+      for (const definition of definitions.values())
+        for (const [toolName, tool] of Object.entries(definition.tools ?? {})) {
+          if (tool.inputSchema === undefined || tool.type === 'provider') continue;
+          try {
+            await ai.asSchema(tool.inputSchema).jsonSchema;
+          } catch (cause) {
+            const error = new AgentRunDefinitionError(
+              `agent-runs-plugin: definition '${definition.name}' tool '${toolName}' has an inputSchema that cannot be described as JSON Schema.`,
+            );
+            error.cause = cause;
+            throw error;
+          }
+        }
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
         ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
         : undefined;
@@ -105,11 +142,12 @@ export function AgentRunsPlugin(options: AgentRunsPluginOptions): IPlugin {
         store: resolvedStore,
         runtime: ctx.runtime,
         services: ctx.services,
-        idempotency,
+        ...(idempotency === undefined ? {} : { idempotency }),
         ai,
         definitions,
         options: bounds,
         ...(background === undefined ? {} : { background }),
+        ...(onApprovalPending === undefined ? {} : { onApprovalPending }),
         ...(logger === undefined ? {} : { logger }),
       });
       const registered = service;

@@ -80,10 +80,32 @@ called once, during registration.
 | `name`        | `^[a-z][a-z0-9_]{0,39}$`; unique per application                          |
 | `dimensions`  | Integer 1–4,096; an adapter may support fewer and refuses at registration |
 | `filterable?` | At most 10 fields, each `'string'`, `'number'` or `'boolean'`             |
+| `stored?`     | At most 20 fields that a match returns and a filter cannot use            |
 
 Field names match `^[a-z][a-z0-9_]{0,63}$` and may not be `scope`, `id`, `source_id` or `content`,
-which the adapters use for their own columns or payload keys. Only declared fields may appear in a
-filter or in a record's metadata.
+which the adapters use for their own columns or payload keys. A record's metadata holds only
+declared fields, and a filter names only `filterable` ones.
+
+Use `stored` for what a result shows, such as a title or a link:
+
+```typescript
+import { MemoryVectorStore, VectorStorePlugin } from '@setu-ts/vector-store-plugin';
+
+export const plugin = VectorStorePlugin({
+  adapter: new MemoryVectorStore(),
+  collections: [
+    {
+      name: 'documents',
+      dimensions: 1024,
+      filterable: { tag: 'string' },
+      stored: { title: 'string', url: 'string' },
+    },
+  ],
+});
+```
+
+A stored text may be empty and up to 2,048 bytes long. A field is in one list or the other, never in
+both. Adding or removing a `stored` field needs no migration.
 
 An undeclared collection in a call throws `VectorCollectionUnknownError` before any backend I/O. It
 is a programming error and carries a 500 status hint.
@@ -238,6 +260,7 @@ every record of one tenant in the collection, for offboarding.
 | -------------------------------- | ----------------- |
 | Dimensions per collection        | 4,096             |
 | Filterable fields per collection | 10                |
+| Stored fields per collection     | 20                |
 | Matches per query (`topK`)       | 50                |
 | Records per `upsert`             | 500               |
 | Records per `replaceSource`      | 5,000             |
@@ -245,7 +268,8 @@ every record of one tenant in the collection, for offboarding.
 | Scope                            | 64 UTF-8 bytes    |
 | Record or source id              | 256 UTF-8 bytes   |
 | Record `content`                 | 8,192 UTF-8 bytes |
-| String metadata or filter value  | 64 UTF-8 bytes    |
+| Filterable text or filter value  | 64 UTF-8 bytes    |
+| Stored text                      | 2,048 UTF-8 bytes |
 | Values in one `in` clause        | 100               |
 | `and` nesting depth              | 4                 |
 | Clauses in one filter            | 32                |
@@ -257,12 +281,17 @@ rounding; otherwise it throws `VectorDimensionError`. A `topK` outside 1–50, a
 `[-1, 1]`, an over-size batch and an over-size id, content or metadata value throw
 `VectorRecordError`.
 
+The character U+0000 is removed from `content` and stored text. An id, scope, filterable value or
+filter value that contains it is refused, because removing it could make two of them equal.
+
+`minScore` allows for rounding of 0.000001, so `minScore: 1` still finds an identical vector.
+
 ## Adapters
 
 ### pgvector
 
-`new PgVectorStore({ db, ensure?, onClose? })` takes a raw Drizzle PostgreSQL database
-(`drizzle(pool)` from `drizzle-orm/node-postgres`, `drizzle(client)` from
+`new PgVectorStore({ db, ensure?, exactSearchLimit?, onClose? })` takes a raw Drizzle PostgreSQL
+database (`drizzle(pool)` from `drizzle-orm/node-postgres`, `drizzle(client)` from
 `drizzle-orm/postgres-js`), not the opaque handle given to `DatabasePlugin`. Construction refuses a
 database without `execute` and `transaction`. pgvector 0.8 or later is required.
 
@@ -290,9 +319,10 @@ export const plugin = VectorStorePlugin({
 `PgVectorStore` creates one table per collection, `vs_<name>`, with a `scope` column in its primary
 key and an HNSW cosine index. `ensure: 'create'` (default) creates missing objects;
 `ensure: 'verify'` only checks them and refuses a missing table, for applications whose migrations
-own the DDL (concurrent replica start-up can race on `CREATE`). Both modes check the `vector`
-extension version, the column's dimensions and the two indexes. A migration must create them with
-these names and shapes:
+own the DDL. With `create`, several replicas may start at once: one creates the objects while the
+others wait. With `verify`, run the migration before the replicas start; they do not wait for it.
+Both modes check the `vector` extension version, the column's dimensions and the two indexes. A
+migration must create them with these names and shapes:
 
 ```sql
 CREATE INDEX vs_documents_src ON vs_documents (scope, source_id);
@@ -306,18 +336,43 @@ distinguishes a missing name from a present but wrong relation, including an inv
 index. Drop the wrong relation and create the expected index. `ensure: 'create'` does not replace
 such an index either, so it refuses it too. Every collection uses cosine distance.
 
-Every query runs in a transaction with `hnsw.ef_search` raised to at least 40 and
-`hnsw.iterative_scan = strict_order`, so filtered searches keep recall and results stay in distance
-order. `replaceSource` runs in one transaction and serialises concurrent replacements of the same
-source with an advisory lock; a version is read and checked under that lock. The version is the
+`replaceSource` runs in one transaction and serialises concurrent replacements of the same source
+with an advisory lock; a version is read and checked under that lock. The version is the
 `source_version bigint` column: `ensure: 'create'` adds it to an existing table, and
 `ensure: 'verify'` refuses a table without it.
 
-All tenants share one HNSW index per collection, and the scope is applied while the index is
-scanned. The iterative scan stops after `hnsw.max_scan_tuples` index tuples (20,000 by default), so
-a tenant that owns a small share of a large table can get fewer than `topK` matches. Raise the limit
-for the application's role (`ALTER ROLE app SET hnsw.max_scan_tuples = 100000`), or give large
-tenants their own collection.
+#### How pgvector searches
+
+All tenants of a collection share one table and one HNSW index. How a search runs depends on how
+many of the tenant's records fit its filter; without a filter that is all of them:
+
+- **Up to `exactSearchLimit` records (default 20,000):** every record is compared. No match is
+  missed.
+- **Above it:** the index collects 200 candidates, and they are sorted. This is fast, but it can
+  miss matches. When it finds fewer than 200, for example with a narrow filter, every record of the
+  tenant that fits the filter is compared instead.
+
+The scope and the filter are part of each of these statements. The index settings apply to that one
+query only.
+
+Measured with invented vectors, in tables of 130,000 to 615,000 records:
+
+| Search                                                    | Matches found | Time                                                              |
+| --------------------------------------------------------- | ------------- | ----------------------------------------------------------------- |
+| 20,000 records, compared one by one                       | 100%          | 14 ms (384 numbers), 105 ms (1,536)                               |
+| Above the limit, a question about the tenant's own topics | 87–100%       | under 20 ms                                                       |
+| Above the limit, with a filter                            | 90–100%       | 25 ms; 70–140 ms in a tenant of 300,000; 470 ms in one of 500,000 |
+| Above the limit, a question about another tenant's topics | 71–98%        | usually under 360 ms, at worst 550 ms                             |
+
+Real embeddings can behave better or worse, so measure with yours. The last row is the weak case: a
+large tenant, no filter, and a question that fits another tenant's texts better. Vectors with much
+noise did worse there: 34–84%.
+
+- Give a tenant like that its own collection, so its own table and index.
+- Or raise `exactSearchLimit`, up to 1,000,000. The time grows with the number of records.
+- `exactSearchLimit: 0` always tries the index first.
+- One index search can use up to 8 times `work_mem`. Take that into account when you set the number
+  of connections.
 
 **Bound every backend call.** The adapters set no timeouts of their own. Give the clients one, or a
 hung backend holds the request: node-postgres `connectionTimeoutMillis` and `query_timeout` (a
@@ -395,7 +450,8 @@ export const plugin = VectorStorePlugin({
 ```
 
 Create the index with cosine distance and a metadata index for every declared filterable field
-before the first write:
+before the first write. A `stored` field needs no metadata index. Content and all metadata of one
+record share Vectorize's 10 KiB:
 
 ```bash
 npx wrangler vectorize create documents --dimensions=768 --metric=cosine

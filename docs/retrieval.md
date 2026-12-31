@@ -62,11 +62,13 @@ complete application.
 | `name`        | `^[a-z][a-z0-9_]{0,39}$`, unique per application                          |
 | `dimensions`  | Integer 1–4,096; an adapter may support fewer and refuses at registration |
 | `filterable?` | At most 10 fields, each declared `'string'`, `'number'` or `'boolean'`    |
+| `stored?`     | At most 20 fields that a match returns and a filter cannot use            |
 
 A field name matches `^[a-z][a-z0-9_]{0,63}$` and may not be `scope`, `id`, `source_id` or
-`content`, which the adapters use internally. Declaring a field is what makes it filterable and what
-makes it legal in a record's metadata. An undeclared collection in a call throws
-`VectorCollectionUnknownError` before any backend I/O.
+`content`, which the adapters use internally. A record's metadata holds only declared fields. Put a
+field you filter on in `filterable`, with text of at most 64 bytes. Put what a result only shows,
+such as a title or a link, in `stored`, with text of at most 2,048 bytes. An undeclared collection
+in a call throws `VectorCollectionUnknownError` before any backend I/O.
 
 Dimensions must match the embedding model exactly. A model that returns another length is a
 configuration error, and the first write fails rather than storing incomparable vectors.
@@ -249,7 +251,8 @@ without the field never matches a comparison on it.
 | Scope                            | 64 UTF-8 bytes    |
 | Record or source id              | 256 UTF-8 bytes   |
 | Record `content`                 | 8,192 UTF-8 bytes |
-| String metadata or filter value  | 64 UTF-8 bytes    |
+| Filterable text or filter value  | 64 UTF-8 bytes    |
+| `stored` text                    | 2,048 UTF-8 bytes |
 | Values in one `in` clause        | 100               |
 | `and` nesting depth              | 4                 |
 | Clauses in one filter            | 32                |
@@ -299,18 +302,17 @@ cosine index. `ensure: 'create'` (default) creates missing objects; `ensure: 've
 them and refuses a missing table, for applications whose migrations own the DDL. Both modes check
 the extension version and the column's dimensions.
 
-Queries run in a transaction with `hnsw.ef_search` raised to at least 40 and
-`hnsw.iterative_scan = strict_order`, so filtered searches keep recall and results stay in distance
-order. `replaceSource` runs in one transaction and serialises concurrent replacements of the same
-source with an advisory lock; a version is read and checked under that lock, from the
+`replaceSource` runs in one transaction and serialises concurrent replacements of the same source
+with an advisory lock; a version is read and checked under that lock, from the
 `source_version bigint` column (`ensure: 'create'` adds it to an existing table, and
 `ensure: 'verify'` refuses a table without it).
 
-All tenants share one HNSW index per collection, and the scope is applied while the index is
-scanned. The iterative scan stops after `hnsw.max_scan_tuples` index tuples (20,000 by default), so
-a tenant that owns a small share of a large table can get fewer than `topK` matches. Raise the limit
-for the application's role (`ALTER ROLE app SET hnsw.max_scan_tuples = 100000`), or give large
-tenants their own collection.
+All tenants share one HNSW index per collection. A search that up to 20,000 of the tenant's records
+fit compares each of them, so no match is missed. Above that, the index is used, and it can miss
+matches. Change the number with `exactSearchLimit`, or give a very large tenant its own collection.
+The
+[package README](https://github.com/setu-ts/setu-ts/blob/main/packages/vector-store-plugin/README.md#how-pgvector-searches)
+has the measurements.
 
 Exclude the adapter's tables from `drizzle-kit push`, or it may offer to drop them:
 

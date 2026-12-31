@@ -1689,7 +1689,7 @@ of them a `name`.
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Durable agent runs over AI SDK 7                                                                                                                                                                                                 |
 | **Responsibilities** | `IAgentRunService` under `CAPABILITIES.AGENT_RUNS`; run definitions via `defineAgentRun()`; persists responses before tool execution; fenced leases across instances; approvals with deadlines; retained UI-message chunk replay |
-| **Rules**            | The AI SDK is a required peer; runs need a transactional store, such as `createDatabaseAgentRunStore()`, and a transactional `IdempotencyPlugin`; it adds no routes of its own                                                   |
+| **Rules**            | The AI SDK is a required peer; runs need a transactional store, such as `createDatabaseAgentRunStore()`, and a transactional `IdempotencyPlugin` when a tool is named in `transactionalTools`; it adds no routes of its own      |
 
 #### @setu-ts/mcp-plugin
 

@@ -11,7 +11,7 @@ export const definitionChecks: ReturnType<typeof optionChecks> = optionChecks('a
 
 /** Resolved numeric options, shared by one service and every execution. @internal */
 export type ResolvedOptions = Required<
-  Omit<AgentRunsPluginOptions, 'store' | 'definitions' | 'background'>
+  Omit<AgentRunsPluginOptions, 'store' | 'definitions' | 'background' | 'onApprovalPending'>
 >;
 
 const MAX_COUNT = 2_147_483_647;
@@ -62,6 +62,8 @@ export function resolveOptions(options: Partial<AgentRunsPluginOptions>): Resolv
         max: MAX_COUNT,
         integer: true,
       }) ?? 262_144,
+    maxCrashes:
+      checks.number('maxCrashes', options.maxCrashes, { min: 1, max: 1000, integer: true }) ?? 5,
   };
   if (resolved.leaseMs < 3 || resolved.leaseMs <= 3 * resolved.maxClockSkewMs)
     throw new TypeError("agent-runs-plugin: 'leaseMs' must exceed three 'maxClockSkewMs' margins.");

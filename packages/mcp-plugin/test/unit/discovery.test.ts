@@ -164,6 +164,34 @@ it('merges listed and marked tools, ignores unmarked routes, and accepts a 64 ch
   expect(compileTools(result, routes)).toHaveLength(2);
 });
 
+it('refuses a marker with both hints true and carries marker hints into compile', () => {
+  expect(() =>
+    discoverTools([marked({ ...identity, readOnly: true, destructive: true })], options),
+  ).toThrow('MCP readOnly and destructive cannot both be true.');
+  const route = marked({ ...identity, destructive: true });
+  const compiled = compileTools(discoverTools([route], options), [route])[0]!;
+  expect(compiled.annotations).toEqual({
+    readOnlyHint: false,
+    idempotentHint: true,
+    destructiveHint: true,
+  });
+  const post = {
+    ...marked({ ...identity, readOnly: true }),
+    method: 'POST' as const,
+    path: '/items/:id',
+    definition: {
+      ...marked().definition,
+      middleware: [
+        publicRoute(),
+        validateBody(z.object({ value: z.string() })),
+        mcpTool({ ...identity, readOnly: true }),
+      ],
+    },
+  };
+  const compiledPost = compileTools(discoverTools([post], options), [post])[0]!;
+  expect(compiledPost.annotations).toEqual({ readOnlyHint: true, idempotentHint: true });
+});
+
 it('leaves missing listed bindings to the existing compiler', () => {
   const tools = discoverTools([], resolveOptions({ tools: [declaration] }));
   expect(() => compileTools(tools, [])).toThrow('not registered');

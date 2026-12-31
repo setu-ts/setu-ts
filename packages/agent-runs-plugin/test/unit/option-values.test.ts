@@ -13,7 +13,7 @@ import type {
 } from '../../src/index.ts';
 import { AgentRunService } from '../../src/service/agent-run-service.ts';
 import { runTool } from '../../src/loop/tool-runner.ts';
-import { definition, fakeAi, failureLogger, harness } from '../fixtures/harness.ts';
+import { definition, fakeAi, failureLogger, harness, MESSAGES } from '../fixtures/harness.ts';
 
 type Case =
   | {
@@ -97,7 +97,16 @@ cases<AgentRunsPluginOptions>(
     maxLogBytes: { ...countCase, control: 8 * 1024 * 1024 },
     pollIntervalMs: { ...timerCase, control: 250 },
     maxInputBytes: { ...countCase, control: 262_144 },
+    maxCrashes: {
+      kind: 'number',
+      accept: ['undefined', 'one'],
+      control: 5,
+      below: 0,
+      above: 1001,
+      extraRefused: [1.5, '5'],
+    },
     background: { kind: 'func', accept: ['undefined'], control: () => {} },
+    onApprovalPending: { kind: 'func', accept: ['undefined'], control: () => {} },
   },
   (key, value) =>
     AgentRunsPlugin({
@@ -128,6 +137,12 @@ cases<AgentRunDefinition>(
       ],
     },
     toolsContext: { kind: 'func', accept: ['undefined'], control: () => ({}) },
+    transactionalTools: {
+      kind: 'textList',
+      accept: ['undefined'],
+      control: [],
+      extraRefused: [['act'], ['act', 'act'], [42], ['']],
+    },
     maxSteps: { kind: 'number', accept: ['undefined', 'one'], control: 20, above: 1001 },
     maxOutputTokens: { kind: 'number', accept: [], control: 100 },
     approval: {
@@ -365,7 +380,7 @@ describe('canAccess answers', () => {
     );
     try {
       const { runId } = await h.service.start(h.ctx('tenant', 'owner'), 'demo', {
-        messages: [],
+        messages: MESSAGES,
       });
       await h.settle();
       expect((await h.service.get(h.ctx('tenant', 'auditor'), runId)).status).toBe('completed');
@@ -390,7 +405,9 @@ describe('canAccess answers', () => {
     const logger = failureLogger();
     const service = new AgentRunService({ ...h.deps, logger });
     try {
-      const { runId } = await service.start(h.ctx('tenant', 'owner'), 'demo', { messages: [] });
+      const { runId } = await service.start(h.ctx('tenant', 'owner'), 'demo', {
+        messages: MESSAGES,
+      });
       await settleService(service);
       await expect(service.get(h.ctx('tenant', 'owner'), runId)).rejects.toMatchObject({
         name: 'AgentRunNotFoundError',
@@ -418,7 +435,7 @@ describe('canDecide answers', () => {
       fakeAi([reply]),
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
       await h.service.decide(h.ctx(), runId, approval.id, { approved: true });
@@ -447,7 +464,7 @@ describe('canDecide answers', () => {
       fakeAi([reply]),
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
       const now = h.runtime.now();
@@ -472,7 +489,7 @@ describe('canDecide answers', () => {
       fakeAi([reply]),
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       const approval = (await h.service.get(h.ctx(), runId)).pendingApprovals[0]!;
       await expect(
@@ -495,7 +512,7 @@ describe('canDecide answers', () => {
     const logger = failureLogger();
     const service = new AgentRunService({ ...h.deps, logger });
     try {
-      const { runId } = await service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await settleService(service);
       const approval = (await service.get(h.ctx(), runId)).pendingApprovals[0]!;
       await expect(
@@ -524,7 +541,7 @@ describe('approval policy answers', () => {
     const logger = failureLogger();
     const service = new AgentRunService({ ...h.deps, logger });
     try {
-      const { runId } = await service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await settleService(service);
       expect((await service.get(h.ctx(), runId)).status).toBe('waiting');
       expect(execute).not.toHaveBeenCalled();
@@ -547,7 +564,7 @@ describe('approval policy answers', () => {
       fakeAi([reply]),
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.service.get(h.ctx(), runId)).status).toBe('completed');
       expect(execute).toHaveBeenCalledOnce();
@@ -562,6 +579,9 @@ describe('async model and toolsContext', () => {
     const base = fakeAi();
     const ai: AiRuntime = {
       headers: base.headers,
+      asSchema: base.asSchema,
+      modelSchema: base.modelSchema,
+      isModelMessage: base.isModelMessage,
       model: (options) => {
         if (options.model !== 'provider/model')
           throw new Error('model factory answer was not awaited');
@@ -570,7 +590,7 @@ describe('async model and toolsContext', () => {
     };
     const h = await harness(definition({ model: async () => 'provider/model' }), ai);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.service.get(h.ctx(), runId)).status).toBe('completed');
     } finally {
@@ -595,7 +615,7 @@ describe('async model and toolsContext', () => {
       fakeAi([reply]),
     );
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await h.settle();
       expect((await h.service.get(h.ctx(), runId)).status).toBe('completed');
       expect(execute).toHaveBeenCalledOnce();
@@ -613,7 +633,7 @@ describe('answers that arrive after the deadline', () => {
     const ai = fakeAi();
     const h = await harness(definition({ model: () => chosen, timeouts: { modelMs: 10 } }), ai);
     try {
-      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await h.service.start(h.ctx(), 'demo', { messages: MESSAGES });
       for (let i = 0; i < 100; i++) await Promise.resolve();
       h.fire(10);
       await h.settle();
@@ -648,7 +668,7 @@ describe('answers that arrive after the deadline', () => {
           signal: deadline.signal,
         } as never,
         'key',
-        { toolCallId: 'c', toolName: 'act', input: {} },
+        { toolCallId: 'c', toolName: 'act', input: {}, value: {} },
         [],
       );
       expect(result.error).toBe(true);
@@ -671,7 +691,7 @@ describe('background callback', () => {
       },
     });
     try {
-      const { runId } = await service.start(h.ctx(), 'demo', { messages: [] });
+      const { runId } = await service.start(h.ctx(), 'demo', { messages: MESSAGES });
       await settleService(service);
       expect((await service.get(h.ctx(), runId)).status).toBe('completed');
       expect(logger.warn).toHaveBeenCalledWith(
@@ -689,7 +709,7 @@ describe('background callback', () => {
     const background = vi.fn();
     const service = new AgentRunService({ ...h.deps, background });
     try {
-      await service.start(h.ctx(), 'demo', { messages: [] });
+      await service.start(h.ctx(), 'demo', { messages: MESSAGES });
       expect(background).toHaveBeenCalledWith(expect.anything(), expect.any(Promise));
     } finally {
       service.close();

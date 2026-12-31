@@ -682,9 +682,9 @@ was, and the refund is written exactly once.
 `GET /runs/:id/stream` replays the stored AI SDK UI message stream and follows the live run,
 resuming after `Last-Event-ID` on a reconnect. When the agent wants to call `issueRefund`, the run
 parks and the stream ends without `finish`. `POST /runs/:id/approvals/:approvalId` decides, once;
-the run continues on whichever process takes it. Each tool call runs inside tier C idempotency,
-writing through the unit of work the run supplies, so a resumed run replays the recorded result
-instead of calling the tool again.
+the run continues on whichever process takes it. `issueRefund` is named in `transactionalTools`: its
+refund commits together with its result, so a resumed run does not issue it again. `lookupOrder`
+only reads, so it runs without a transaction.
 
 The page at `/ui` keeps the run id in the URL. With `DATABASE_URL` set (after `db:setup`), stop the
 server while the refund waits, start it again and approve from the new process. The identity is a
@@ -700,8 +700,8 @@ AGENT_RUNS_PG_URL=postgres://postgres:postgres@localhost:5432/postgres pnpm --di
 **Read, in order:**
 
 - [`support.agent.ts`](../apps/durable-agent/src/modules/support/support.agent.ts) — the definition:
-  the model per step, the two tools, `toolsContext` handing each tool the unit of work, and the
-  approval policy.
+  the model per step, the two tools, `transactionalTools` and `toolsContext` giving `issueRefund`
+  its unit of work, and the approval policy.
 - [`support.controller.ts`](../apps/durable-agent/src/modules/support/support.controller.ts) — the
   routes over `IAgentRunService`.
 - [`setu.config.ts`](../apps/durable-agent/setu.config.ts) — the database, `IdempotencyPlugin` and

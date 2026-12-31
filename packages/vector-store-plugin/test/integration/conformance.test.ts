@@ -53,6 +53,11 @@ const FILTERABLE = {
   public: 'boolean',
   constructor: 'string',
 } as const;
+const STORED = {
+  title: 'string',
+  pages: 'number',
+  archived: 'boolean',
+} as const;
 
 const A = 'tenant-a';
 const B = 'tenant-b';
@@ -330,7 +335,7 @@ it.skipIf(!PGVECTOR_URL)(
 );
 
 const collections = resolveCollections([
-  { name: COLLECTION, dimensions: 4, filterable: FILTERABLE },
+  { name: COLLECTION, dimensions: 4, filterable: FILTERABLE, stored: STORED },
 ]);
 
 async function storeFor(adapter: IVectorStoreAdapter): Promise<VectorStoreService> {
@@ -390,6 +395,30 @@ describe.each(ARMS.filter((arm) => arm.enabled).map((arm) => [arm.name, arm] as 
     // must answer for a reachable backend whose collection was just ensured.
     it('isHealthy answers true for the reachable backend', async () => {
       expect(await adapter.isHealthy?.()).toBe(true);
+    });
+
+    it('a vector of the same direction is found at minScore 1, whatever its length', async () => {
+      const scope = `same-${RUN}`;
+      const records: VectorRecord[] = Array.from({ length: 60 }, (_, i) => ({
+        id: `same-${i}`,
+        vector: [1, 2, 3, 4].map((n) => Math.sin(n * 7.1 + i * 1.7)),
+      }));
+      await store.upsert(COLLECTION, scope, records);
+      const lost: string[] = [];
+      for (const { id, vector } of records) {
+        for (const scale of [1, 3]) {
+          const question = vector.map((n) => n * scale);
+          const query = { vector: question, topK: 5, minScore: 1 };
+          const found = await store.query(COLLECTION, scope, query);
+          if (!found.some((match) => match.id === id)) lost.push(`${id} x${scale}`);
+        }
+      }
+      expect(lost).toEqual([]);
+      await store.delete(
+        COLLECTION,
+        scope,
+        records.map(({ id }) => id),
+      );
     });
 
     it('delete in one scope leaves the other scope’s same id', async () => {
@@ -491,6 +520,28 @@ describe.each(ARMS.filter((arm) => arm.enabled).map((arm) => [arm.name, arm] as 
       };
       const found = await store.query(COLLECTION, scope, { vector: QUERY, topK: 10, filter });
       expect(found.map((m) => m.id)).toEqual(['c1']);
+    });
+
+    it('reads back stored fields that are not filterable', async () => {
+      const scope = `tenant-stored-${RUN}`;
+      await store.upsert(COLLECTION, scope, [
+        {
+          id: 'st1',
+          vector: QUERY,
+          sourceId: 's-stored',
+          content: 'stored text',
+          metadata: { tag: 'x', year: 2020, title: 'A stored title', pages: 42, archived: true },
+        },
+      ]);
+      const found = await store.query(COLLECTION, scope, { vector: QUERY, topK: 5 });
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatchObject({
+        id: 'st1',
+        sourceId: 's-stored',
+        content: 'stored text',
+        metadata: { tag: 'x', year: 2020, title: 'A stored title', pages: 42, archived: true },
+      });
+      expect(Math.abs(found[0]!.score - 1)).toBeLessThan(1e-4);
     });
 
     it('scores a vector with a tiny norm by direction alone (audit R1)', async () => {

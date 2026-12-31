@@ -30,6 +30,7 @@ function row(): AgentRunRow {
     stepChunkStart: 0,
     toolTimeoutKey: '',
     toolTimeouts: 0,
+    crashes: 0,
     cancelRequested: false,
     error: null,
     createdAt: 1,
@@ -147,18 +148,37 @@ describe('database agent run store', () => {
     const store = await createDatabaseAgentRunStore()(registry);
     try {
       await store.create(row());
-      expect(await store.get('run')).toMatchObject({ toolTimeoutKey: '', toolTimeouts: 0 });
-      await store.update('run', { leaseVersion: 1 }, { toolTimeoutKey: 'hash', toolTimeouts: 2 });
-      expect(await store.get('run')).toMatchObject({ toolTimeoutKey: 'hash', toolTimeouts: 2 });
+      expect(await store.get('run')).toMatchObject({
+        toolTimeoutKey: '',
+        toolTimeouts: 0,
+        crashes: 0,
+      });
+      await store.update(
+        'run',
+        { leaseVersion: 1 },
+        {
+          toolTimeoutKey: 'hash',
+          toolTimeouts: 2,
+          crashes: 3,
+        },
+      );
+      expect(await store.get('run')).toMatchObject({
+        toolTimeoutKey: 'hash',
+        toolTimeouts: 2,
+        crashes: 3,
+      });
       const repo = db.getRepository('AgentRun');
       await repo.update('run', { toolTimeoutKey: 5 });
       await expect(store.get('run')).rejects.toThrow();
       await repo.update('run', { toolTimeoutKey: 'hash', toolTimeouts: -1 });
       await expect(store.get('run')).rejects.toThrow();
+      await repo.update('run', { toolTimeouts: 2, crashes: -1 });
+      await expect(store.get('run')).rejects.toThrow();
       const read = vi
         .spyOn(repo, 'findById')
-        .mockResolvedValue({ ...row(), toolTimeouts: 2n } as never);
+        .mockResolvedValue({ ...row(), toolTimeouts: 2n, crashes: 4n } as never);
       expect((await store.get('run'))?.toolTimeouts).toBe(2);
+      expect((await store.get('run'))?.crashes).toBe(4);
       read.mockRestore();
     } finally {
       await db.close();
@@ -605,5 +625,363 @@ describe('database agent run store', () => {
     expect((await store.resumable(100, 2)).map((r) => r.id)).toEqual(['w2']);
     expect((await runs.findById('w1'))?.status).toBe('failed');
     await db.close();
+  });
+});
+
+describe('database agent run store list and pendingApprovals', () => {
+  async function seedList(
+    store: DatabaseAgentRunStore,
+    runs: readonly Partial<AgentRunRow>[],
+  ): Promise<void> {
+    for (const run of runs) await store.create({ ...row(), ...run });
+  }
+  it('lists one tenant newest first, including the empty tenant', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedList(store, [
+        { id: 'a1', tenantId: 't1', createdAt: 10 },
+        { id: 'b1', tenantId: 't2', createdAt: 20 },
+        { id: 'a2', tenantId: 't1', createdAt: 30 },
+        { id: 'e1', tenantId: '', createdAt: 40 },
+        { id: 'b2', tenantId: 't2', createdAt: 50 },
+        { id: 'a3', tenantId: 't1', createdAt: 5 },
+      ]);
+      expect((await store.list({ tenantId: 't1', limit: 10 })).runs.map((r) => r.id)).toEqual([
+        'a2',
+        'a1',
+        'a3',
+      ]);
+      expect((await store.list({ tenantId: '', limit: 10 })).runs.map((r) => r.id)).toEqual(['e1']);
+      expect((await store.list({ tenantId: 't2', limit: 10 })).runs.map((r) => r.id)).toEqual([
+        'b2',
+        'b1',
+      ]);
+    } finally {
+      await db.close();
+    }
+  });
+  it('lists the exact tenant also when the database compares text without case', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedList(store, [
+        { id: 'own', createdAt: 1 },
+        { id: 'other', tenantId: 'TENANT', createdAt: 2 },
+      ]);
+      const getRepository = db.getRepository.bind(db);
+      vi.spyOn(db, 'getRepository').mockImplementation(((name: string) => {
+        const repo = getRepository(name);
+        return { findAll: () => repo.findAll() };
+      }) as never);
+      const page = await store.list({ tenantId: 'tenant', limit: 2 });
+      expect(page.runs.map((run) => run.id)).toEqual(['own']);
+      expect(page.next).toBeDefined();
+    } finally {
+      await db.close();
+    }
+  });
+  it('filters by status, principal and visibleTo, alone and together', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedList(store, [
+        { id: 'u1-run', principalId: 'u1', definition: 'demo', status: 'running', createdAt: 1 },
+        { id: 'u2-run', principalId: 'u2', definition: 'demo', status: 'waiting', createdAt: 2 },
+        { id: 'open', principalId: null, definition: 'other', status: 'running', createdAt: 3 },
+        { id: 'u1-other', principalId: 'u1', definition: 'other', status: 'running', createdAt: 4 },
+        { id: 'u2-done', principalId: 'u2', definition: 'demo', status: 'completed', createdAt: 5 },
+      ]);
+      const ids = async (query: Parameters<DatabaseAgentRunStore['list']>[0]) =>
+        (await store.list(query)).runs.map((r) => r.id);
+      expect(await ids({ tenantId: 'tenant', status: 'running', limit: 10 })).toEqual([
+        'u1-other',
+        'open',
+        'u1-run',
+      ]);
+      expect(await ids({ tenantId: 'tenant', principalId: 'u2', limit: 10 })).toEqual([
+        'u2-done',
+        'u2-run',
+      ]);
+      expect(await ids({ tenantId: 'tenant', principalId: null, limit: 10 })).toEqual(['open']);
+      expect(
+        await ids({
+          tenantId: 'tenant',
+          visibleTo: { principalId: 'u1', definitions: ['demo'] },
+          limit: 10,
+        }),
+      ).toEqual(['u2-done', 'u1-other', 'open', 'u2-run', 'u1-run']);
+      // An empty definitions list adds no definition arm.
+      expect(
+        await ids({
+          tenantId: 'tenant',
+          visibleTo: { principalId: 'u1', definitions: [] },
+          limit: 10,
+        }),
+      ).toEqual(['u1-other', 'open', 'u1-run']);
+      // A null visibleTo principal adds no string arm.
+      expect(
+        await ids({
+          tenantId: 'tenant',
+          visibleTo: { principalId: null, definitions: ['demo'] },
+          limit: 10,
+        }),
+      ).toEqual(['u2-done', 'open', 'u2-run', 'u1-run']);
+      // Filters combine: status and principal.
+      expect(
+        await ids({ tenantId: 'tenant', status: 'running', principalId: 'u1', limit: 10 }),
+      ).toEqual(['u1-other', 'u1-run']);
+      // Filters combine: status and visibleTo.
+      expect(
+        await ids({
+          tenantId: 'tenant',
+          status: 'running',
+          visibleTo: { principalId: 'u2', definitions: [] },
+          limit: 10,
+        }),
+      ).toEqual(['open']);
+    } finally {
+      await db.close();
+    }
+  });
+  it('pages rows sharing a createdAt by id, once each, in order, for limits 1 and 2', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedList(
+        store,
+        ['r1', 'r2', 'r3', 'r4', 'r5'].map((id) => ({ id, createdAt: 100 })),
+      );
+      const walk = async (limit: number) => {
+        const seen: string[] = [];
+        let after: { createdAt: number; id: string } | undefined;
+        for (;;) {
+          const page = await store.list(
+            after === undefined
+              ? { tenantId: 'tenant', limit }
+              : { tenantId: 'tenant', limit, after },
+          );
+          seen.push(...page.runs.map((r) => r.id));
+          if (page.next === undefined) return seen;
+          after = page.next;
+        }
+      };
+      expect(await walk(1)).toEqual(['r5', 'r4', 'r3', 'r2', 'r1']);
+      expect(await walk(2)).toEqual(['r5', 'r4', 'r3', 'r2', 'r1']);
+      const first = await store.list({ tenantId: 'tenant', limit: 2 });
+      expect(first.runs.map((r) => r.id)).toEqual(['r5', 'r4']);
+      expect(first.next).toEqual({ createdAt: 100, id: 'r4' });
+      const last = await store.list({
+        tenantId: 'tenant',
+        limit: 2,
+        after: { createdAt: 100, id: 'r2' },
+      });
+      expect(last.runs.map((r) => r.id)).toEqual(['r1']);
+      expect(last.next).toBeUndefined();
+    } finally {
+      await db.close();
+    }
+  });
+  it('does not shift a page when a run is created between pages', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedList(
+        store,
+        ['r1', 'r2', 'r3', 'r4', 'r5'].map((id) => ({ id, createdAt: 100 })),
+      );
+      const first = await store.list({ tenantId: 'tenant', limit: 2 });
+      await store.create({ ...row(), id: 'r6', createdAt: 100 });
+      const second = await store.list({
+        tenantId: 'tenant',
+        limit: 2,
+        after: first.next!,
+      });
+      expect(second.runs.map((r) => r.id)).toEqual(['r3', 'r2']);
+    } finally {
+      await db.close();
+    }
+  });
+  it('skips an unreadable row without changing it and still moves next past it', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    const runs = db.getRepository<Record<string, unknown>>('AgentRun');
+    try {
+      await seedList(store, [
+        { id: 'good-new', createdAt: 30 },
+        { id: 'good-old', createdAt: 10 },
+      ]);
+      await runs.create({ ...row(), id: 'bad', createdAt: 20, entryCount: 0.5 });
+      const first = await store.list({ tenantId: 'tenant', limit: 2 });
+      expect(first.runs.map((r) => r.id)).toEqual(['good-new']);
+      expect(first.next).toEqual({ createdAt: 20, id: 'bad' });
+      const second = await store.list({
+        tenantId: 'tenant',
+        limit: 2,
+        after: first.next!,
+      });
+      expect(second.runs.map((r) => r.id)).toEqual(['good-old']);
+      expect(second.next).toBeUndefined();
+      const stored = await runs.findById('bad');
+      expect(stored?.entryCount).toBe(0.5);
+      expect(stored?.status).toBe('running');
+    } finally {
+      await db.close();
+    }
+  });
+  async function seedPending(
+    db: Awaited<ReturnType<typeof memoryService>>,
+    store: DatabaseAgentRunStore,
+    runs: readonly Partial<AgentRunRow>[],
+    approvals: readonly Partial<AgentRunApprovalRow>[],
+  ): Promise<void> {
+    for (const run of runs) await store.create({ ...row(), ...run });
+    const repo = db.getRepository<Record<string, unknown>>('AgentRunApproval');
+    for (const item of approvals) await repo.create({ ...approval(), ...item, leaseVersion: 0 });
+  }
+  it('returns pending approvals at or after now with readable, open, committed runs', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedPending(
+        db,
+        store,
+        [
+          { id: 'run', approvalIds: ['a1', 'a2', 'a3', 'a4'] },
+          { id: 'done', status: 'completed', approvalIds: ['a5'] },
+          { id: 'other-tenant', tenantId: 'other', approvalIds: ['a6'] },
+          { id: 'unreadable', entryCount: 0.5, approvalIds: ['a7'] },
+        ],
+        [
+          { id: 'a1', runId: 'run', deadline: 10 },
+          { id: 'a2', runId: 'run', deadline: 5 },
+          { id: 'a3', runId: 'run', deadline: 9, status: 'approved' },
+          { id: 'a4', runId: 'run', deadline: 4 },
+          { id: 'a5', runId: 'done', deadline: 6 },
+          { id: 'a6', runId: 'other-tenant', tenantId: 'other', deadline: 7 },
+          { id: 'a7', runId: 'unreadable', deadline: 8 },
+          { id: 'a8', runId: 'run', deadline: 3 },
+        ],
+      );
+      const page = await store.pendingApprovals({ tenantId: 'tenant', now: 5, limit: 10 });
+      // a3 is decided, a4 and a8 are past the deadline, a5's run ended,
+      // a6 belongs to another tenant, a7's run is unreadable, a8 uncommitted.
+      expect(page.approvals.map((item) => item.approval.id)).toEqual(['a2', 'a1']);
+      expect(page.approvals.map((item) => item.run.id)).toEqual(['run', 'run']);
+      expect(page.next).toBeUndefined();
+    } finally {
+      await db.close();
+    }
+  });
+  it('pages pending approvals by deadline then id, once each, for limits 1 and 2', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedPending(
+        db,
+        store,
+        [{ id: 'run', approvalIds: ['p1', 'p2', 'p3', 'p4'] }],
+        [
+          { id: 'p2', runId: 'run', deadline: 5 },
+          { id: 'p1', runId: 'run', deadline: 5 },
+          { id: 'p4', runId: 'run', deadline: 9 },
+          { id: 'p3', runId: 'run', deadline: 5 },
+        ],
+      );
+      const walk = async (limit: number) => {
+        const seen: string[] = [];
+        let after: { deadline: number; id: string } | undefined;
+        for (;;) {
+          const page = await store.pendingApprovals(
+            after === undefined
+              ? { tenantId: 'tenant', now: 0, limit }
+              : { tenantId: 'tenant', now: 0, limit, after },
+          );
+          seen.push(...page.approvals.map((item) => item.approval.id));
+          if (page.next === undefined) return seen;
+          after = page.next;
+        }
+      };
+      expect(await walk(1)).toEqual(['p1', 'p2', 'p3', 'p4']);
+      expect(await walk(2)).toEqual(['p1', 'p2', 'p3', 'p4']);
+      const first = await store.pendingApprovals({ tenantId: 'tenant', now: 0, limit: 2 });
+      expect(first.next).toEqual({ deadline: 5, id: 'p2' });
+    } finally {
+      await db.close();
+    }
+  });
+  it('moves next past a filtered-out approval and reads runs with one query', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    try {
+      await seedPending(
+        db,
+        store,
+        [{ id: 'run', approvalIds: ['kept'] }],
+        [
+          { id: 'loose', runId: 'run', deadline: 1 },
+          { id: 'kept', runId: 'run', deadline: 2 },
+        ],
+      );
+      const runs = db.getRepository<Record<string, unknown>>('AgentRun');
+      const read = vi.spyOn(runs, 'findAll');
+      const first = await store.pendingApprovals({ tenantId: 'tenant', now: 0, limit: 1 });
+      expect(first.approvals).toEqual([]);
+      expect(first.next).toEqual({ deadline: 1, id: 'loose' });
+      expect(read).toHaveBeenCalledTimes(1);
+      const second = await store.pendingApprovals({
+        tenantId: 'tenant',
+        now: 0,
+        limit: 1,
+        after: first.next!,
+      });
+      expect(second.approvals.map((item) => item.approval.id)).toEqual(['kept']);
+      expect(read).toHaveBeenCalledTimes(2);
+      read.mockRestore();
+    } finally {
+      await db.close();
+    }
+  });
+  it('refuses verify with query-unsupported when the list query is refused', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    const runs = db.getRepository<Record<string, unknown>>('AgentRun');
+    const findAll = runs.findAll.bind(runs);
+    let calls = 0;
+    const refuse = vi
+      .spyOn(runs, 'findAll')
+      .mockImplementation((query) =>
+        ++calls === 5
+          ? Promise.reject(new UnsupportedQueryFeatureError('orderBy', 'dynamodb', 'refused'))
+          : findAll(query),
+      );
+    try {
+      await expect(store.verify()).rejects.toMatchObject({ reason: 'query-unsupported' });
+      expect(calls).toBe(5);
+    } finally {
+      refuse.mockRestore();
+      await db.close();
+    }
+  });
+  it('refuses verify with query-unsupported when the pending query is refused', async () => {
+    const db = await memoryService();
+    const store = new DatabaseAgentRunStore(db);
+    const approvals = db.getRepository<Record<string, unknown>>('AgentRunApproval');
+    const findAll = approvals.findAll.bind(approvals);
+    let calls = 0;
+    const refuse = vi
+      .spyOn(approvals, 'findAll')
+      .mockImplementation((query) =>
+        ++calls === 3
+          ? Promise.reject(new UnsupportedQueryFeatureError('orderBy', 'dynamodb', 'refused'))
+          : findAll(query),
+      );
+    try {
+      await expect(store.verify()).rejects.toMatchObject({ reason: 'query-unsupported' });
+      expect(calls).toBe(3);
+    } finally {
+      refuse.mockRestore();
+      await db.close();
+    }
   });
 });

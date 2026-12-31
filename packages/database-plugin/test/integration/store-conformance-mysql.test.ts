@@ -64,6 +64,7 @@ for (const type of ['prisma', 'drizzle'] as const) {
           stepChunkStart: 0,
           toolTimeoutKey: '',
           toolTimeouts: 0,
+          crashes: 0,
           cancelRequested: false,
           error: null,
           createdAt: 1,
@@ -233,6 +234,86 @@ for (const type of ['prisma', 'drizzle'] as const) {
         const services = new MockServiceRegistry();
         services.register(CAPABILITIES.DATABASE, h.database);
         await (await createDatabaseAgentRunStore()(services)).verify();
+      } finally {
+        await h.dispose();
+      }
+    });
+    it('lists runs by tenant and keyset and returns pending approvals with runs', async () => {
+      const h = await mysqlHarness(type);
+      try {
+        const services = new MockServiceRegistry();
+        services.register(CAPABILITIES.DATABASE, h.database);
+        const store = await createDatabaseAgentRunStore()(services);
+        await store.verify();
+        const base: AgentRunRow = {
+          id: 'run',
+          tenantId: 't1',
+          principalId: null,
+          definition: 'demo',
+          version: '1',
+          status: 'running',
+          input: [],
+          leaseOwner: 'A',
+          leaseVersion: 1,
+          leaseUntil: 10,
+          entryCount: 0,
+          approvalIds: [],
+          chunkCount: 0,
+          stepChunkStart: 0,
+          toolTimeoutKey: '',
+          toolTimeouts: 0,
+          crashes: 0,
+          cancelRequested: false,
+          error: null,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+        await store.create({ ...base, id: 'a1', createdAt: 100 });
+        await store.create({ ...base, id: 'b1', tenantId: 't2', createdAt: 100 });
+        await store.create({
+          ...base,
+          id: 'a2',
+          createdAt: 100,
+          approvalIds: ['ap1', 'ap2', 'past'],
+        });
+        await store.create({ ...base, id: 'e1', tenantId: '', createdAt: 100 });
+        const first = await store.list({ tenantId: 't1', limit: 1 });
+        expect(first.runs.map((r) => r.id)).toEqual(['a2']);
+        expect(first.next).toEqual({ createdAt: 100, id: 'a2' });
+        const second = await store.list({ tenantId: 't1', limit: 1, after: first.next! });
+        expect(second.runs.map((r) => r.id)).toEqual(['a1']);
+        const third = await store.list({ tenantId: 't1', limit: 1, after: second.next! });
+        expect(third).toEqual({ runs: [] });
+        expect((await store.list({ tenantId: '', limit: 10 })).runs.map((r) => r.id)).toEqual([
+          'e1',
+        ]);
+        expect(
+          (await store.list({ tenantId: 't1', principalId: null, limit: 10 })).runs,
+        ).toHaveLength(2);
+        const approvals = h.database.getRepository<Record<string, unknown>>('AgentRunApproval');
+        for (const item of [
+          { id: 'ap2', deadline: 5 },
+          { id: 'ap1', deadline: 10 },
+          { id: 'past', deadline: 4 },
+        ])
+          await approvals.create({
+            id: item.id,
+            runId: 'a2',
+            tenantId: 't1',
+            seq: 0,
+            toolCallId: 'c',
+            toolName: 't',
+            input: {},
+            status: 'pending',
+            deadline: item.deadline,
+            decidedBy: null,
+            decidedAt: null,
+            reason: null,
+            leaseVersion: 0,
+          });
+        const page = await store.pendingApprovals({ tenantId: 't1', now: 5, limit: 10 });
+        expect(page.approvals.map((item) => item.approval.id)).toEqual(['ap2', 'ap1']);
+        expect(page.approvals.map((item) => item.run.id)).toEqual(['a2', 'a2']);
       } finally {
         await h.dispose();
       }

@@ -72,6 +72,7 @@ const definition = defineAgentRun({
       },
     },
   },
+  transactionalTools: ['act'],
   toolsContext: (_run, call) => ({ act: call.unitOfWork }),
 });
 const store = new DatabaseAgentRunStore(h.database);

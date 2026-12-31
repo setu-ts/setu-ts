@@ -232,8 +232,8 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - `add websocket` says the idle timeout closes a connection that is gone; a connected browser
   answers the check by itself. On Workers the check is the text `ping`, and the client must send a
   message back, as `createRealtimeClient` does.
-- Beside `AgentRunsPlugin`, `add idempotency` writes the transactional option that plugin requires
-  at startup —
+- Beside `AgentRunsPlugin`, `add idempotency` writes the transactional option that a run definition
+  with `transactionalTools` needs —
   `transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }` — beside
   the `store` that `--store` selects.
 - `--backplane redis` and `messaging` write `topic: 'app.<project>.realtime'`, so two applications
