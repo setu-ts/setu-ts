@@ -314,7 +314,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: {
       browser: false,
       deno: true,
-      node: false,
+      node: true,
       workerd: false,
       bun: false,
     },

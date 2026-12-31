@@ -644,7 +644,12 @@ describe('DnsProvider — SRV targets looked up with the same resolver', () => {
   });
 
   it('refuses a resolveTargets that is no boolean', () => {
-    const options = { mode: 'srv', domainTemplate: '{service}', watchIntervalMs: 1, resolveTargets: 1 };
+    const options = {
+      mode: 'srv',
+      domainTemplate: '{service}',
+      watchIntervalMs: 1,
+      resolveTargets: 1,
+    };
     const resolver = createFakeDns({});
     expect(
       () =>

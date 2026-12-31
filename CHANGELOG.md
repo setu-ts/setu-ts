@@ -570,6 +570,46 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — cli** (M152d) — `setu check` fails on a hand-written `.subscription.ts` or
   `.responder.ts` file in `src/messaging/`, as these names now belong to generated handlers
   ([upgrade step](docs/upgrading.md#register-or-rename-your-own-subscriptionts-and-responderts-files)).
+- **BREAKING — common, resilience-plugin, sdk** (PR pending) — A 4xx answer, a matching gRPC code
+  and a cancelled call no longer open a circuit breaker; `isFailure` in the policy decides otherwise
+  ([upgrade step](docs/upgrading.md#count-4xx-answers-as-failures-with-isfailure)).
+- **BREAKING — grpc-plugin** (PR pending) — A framework error thrown in a gRPC handler reaches the
+  caller with the code of its status and no longer as `Internal`
+  ([upgrade step](docs/upgrading.md#read-errors-of-a-grpcplugin-service-by-their-new-code)).
+- **BREAKING — grpc-plugin** (PR pending) — A streaming call has no time limit unless `timeoutMs`
+  sets one, and an unknown name in the options of `grpcClient()` or `clients` throws
+  ([upgrade step](docs/upgrading.md#set-timeoutms-for-streaming-grpc-calls)).
+- **BREAKING — grpc-plugin** (PR pending) — `retry` repeats only `Unavailable` of a gRPC call by
+  default; `retryOn` repeats more
+  ([upgrade step](docs/upgrading.md#pass-retryon-to-repeat-more-grpc-errors)).
+- **BREAKING — grpc-plugin** (PR pending) — A route that lets an error of `grpcClient()` pass
+  answers 503 for `Unavailable` and 504 for `DeadlineExceeded` instead of 500
+  ([upgrade step](docs/upgrading.md#expect-503-and-504-from-routes-that-call-with-grpcclient)).
+- **BREAKING — grpc-plugin** (PR pending) — `reflection` is off by default
+  ([upgrade step](docs/upgrading.md#switch-on-reflection-in-grpcplugin-where-you-need-it)).
+- **BREAKING — common, logger-plugin, audit-plugin** (PR pending) — Passwords, tokens, keys and
+  cookies are masked in logs and in audit entries under about 60 names, each in three spellings; a
+  list of your own replaces them
+  ([upgrade step](docs/upgrading.md#check-which-fields-loggerplugin-and-auditplugin-mask)).
+- **BREAKING — audit-plugin** (PR pending) — A name in `record.dataChanges.entities` that a Prisma
+  or Drizzle database does not have refuses the start
+  ([upgrade step](docs/upgrading.md#correct-the-names-in-recorddatachangesentities)).
+- **BREAKING — exceptions** (PR pending) — The error line of `errorHandler()` has `status` instead
+  of `statusCode` ([upgrade step](docs/upgrading.md#read-the-status-field-of-error-log-lines)).
+- **BREAKING — telemetry-plugin** (PR pending) — Spans are sent in batches by default;
+  `spanProcessor: 'simple'` sends each at once
+  ([upgrade step](docs/upgrading.md#set-spanprocessor-simple-in-tests-that-read-spans-at-once)).
+- **BREAKING — telemetry-plugin** (PR pending) — Request spans use the current OpenTelemetry names,
+  such as `http.request.method`, and `service.version` is sent only when it is set
+  ([upgrade step](docs/upgrading.md#rename-the-request-span-attributes-such-as-httpmethod)).
+- **BREAKING — metrics-plugin** (PR pending) — The HTTP metrics have a `route` label with the
+  route's pattern; `routeLabel: false` leaves it out
+  ([upgrade step](docs/upgrading.md#sum-the-new-route-label-of-the-http-metrics)).
+- **BREAKING — metrics-plugin** (PR pending) — A metric name or label that Prometheus cannot read,
+  an undeclared label, and two metrics that would write the same line are refused
+  ([upgrade step](docs/upgrading.md#correct-metric-names-and-labels-that-metricsplugin-refuses)).
+- **BREAKING — metrics-plugin** (PR pending) — `defaultMetrics` is gone; `httpMetrics` does the same
+  ([upgrade step](docs/upgrading.md#replace-defaultmetrics-with-httpmetrics)).
 
 ### Added
 
@@ -782,6 +822,34 @@ All notable changes to this project are documented here. The format follows
   not a 403, when it submits a form after its session ended; new full-stack projects set it. Not
   breaking: without the option the answer stays 403
   ([upgrade step](docs/upgrading.md#send-an-expired-form-to-the-sign-in-page-csrfsigninpage)).
+- **common** (PR pending) — `breakerOutcomeOf()`, with `BreakerOutcome` and `BreakerOutcomeContext`,
+  says how a circuit breaker records a rejected call.
+- **service-discovery-plugin** (PR pending) — `discoveryFetch()` picks an instance, sends one
+  request and reports the result, so a failing instance is taken out of use.
+- **grpc-plugin** (PR pending) — `grpcRequestContext(call)` gives a gRPC handler the request's
+  `ctx`, with the user and the tenant.
+- **common, grpc-plugin** (PR pending) — `middleware` on a service (`services[]`, or the third
+  argument of `addService()`, `GrpcServiceRegistration`) runs before each of its methods.
+- **common, grpc-plugin** (PR pending) — `tls` in the client options (`GrpcClientTlsOptions`) sets a
+  private authority, a client certificate and the server's name.
+- **common, grpc-plugin** (PR pending) — A lost connection is noticed after a call without an
+  answer, and on quiet streams with `pingIntervalMs`.
+- **grpc-plugin** (PR pending) — Requests compressed with gzip are accepted, and `readMaxBytes`
+  bounds them after they are unpacked.
+- **common, kernel** (PR pending) — Answers carry the request's id as `X-Request-Id`, and
+  `ctx.logger` writes lines with it; `requestIdHeader: false` leaves the header out.
+- **audit-plugin** (PR pending) — Entries written during a request store its id as
+  `metadata.requestId`; `requestId: false` leaves it out.
+- **audit-plugin** (PR pending) — `verifyAuditEntries()` reports a copy of an entry as `repeated`,
+  and `integrity.previous` is reserved for linking entries.
+- **common, database-plugin** (PR pending) — `hasEntity()` on a data-change source says whether the
+  database has an entity.
+- **common** (PR pending) — `requestErrorFields()`, `requestTraceFields()` and `onResponseEnd()`
+  (`ResponseEnd`) give a plugin the fields of an error line and the end of a streamed answer.
+- **telemetry-plugin** (PR pending) — `excludePaths` keeps requests such as probes out of the
+  traces, and `OTEL_RESOURCE_ATTRIBUTES` is read.
+- **health-plugin** (PR pending) — A failing health check logs its reason once, and once when it
+  recovers; so does a change of `/ready`.
 
 ### Changed
 
@@ -903,6 +971,16 @@ All notable changes to this project are documented here. The format follows
   their own files. A section edited by hand is left alone and named.
 - **cli** (M152d) — Questions at a terminal offer only answers the command accepts beside the flags
   given; when one is left, it is applied and named.
+- **audit-plugin** (PR pending) — Without a `storage`, a warning at start says that the trail is
+  kept in memory and lost at each restart.
+- **telemetry-plugin** (PR pending) — `app.stop()` no longer fails when the last spans cannot be
+  sent; it logs one warning with the reason.
+- **logger-plugin, metrics-plugin** (PR pending) — A streamed answer is logged and measured when its
+  body ends; a body that broke counts as an error.
+- **metrics-plugin** (PR pending) — The OTLP export sends a `service.instance.id`, so several copies
+  of an app no longer overwrite each other's values.
+- **grpc-plugin** (PR pending) — With a `basePath`, the health service answers at the root too,
+  where a standard probe asks.
 
 ### Fixed
 
@@ -1472,6 +1550,33 @@ All notable changes to this project are documented here. The format follows
   and a response. A database that returned `null` for one made a module with schemas answer `500`
   after saving, and a PATCH could not clear it. Not breaking: an existing project keeps its files
   ([upgrade step](docs/upgrading.md#accept-null-in-optional---fields-fields)).
+- **resilience-plugin** (PR pending) — On Workers without `waitUntil`, calls waiting in a bulkhead
+  queue no longer hang behind clients that left.
+- **service-discovery-plugin** (PR pending) — A refused Kubernetes or Consul watch waits longer
+  after each refusal, and an endpoint listed twice is picked as often as the others.
+- **service-discovery-plugin** (PR pending) — DNS mode `srv` uses the configured `servers` for the
+  addresses too.
+- **grpc-plugin** (PR pending) — The second try of a refused call goes to another instance when
+  there is one.
+- **grpc-plugin** (PR pending) — A request over the size limit is answered with `ResourceExhausted`,
+  and an error in the middle of a stream has the handler's code.
+- **grpc-plugin** (PR pending) — Methods without a handler, such as a misspelled one, are named in
+  one warning at start.
+- **grpc-plugin** (PR pending) — A client accepts `basePath: '/'`, as the server does.
+- **logger-plugin** (PR pending) — Metadata cannot replace the level, time or message of a log line,
+  and a pretty line has no line breaks.
+- **audit-plugin** (PR pending) — A damaged record is returned and reported as unreadable instead of
+  being skipped or failing the whole query.
+- **audit-plugin** (PR pending) — The `log` storage keeps an entry when `LOG_LEVEL` is above its
+  level, and `Map` and `Set` values are stored with their content.
+- **telemetry-plugin** (PR pending) — The user name and password in an address are masked in every
+  span, `tracestate` is passed on, and a newer `traceparent` version continues the trace.
+- **metrics-plugin** (PR pending) — A label value that is not text no longer breaks the metrics
+  page.
+- **runtime** (PR pending) — The process keeps running when the reader of its log output closes.
+- **exceptions, kernel** (PR pending) — Error lines carry the trace id.
+- **diagnostics-plugin** (PR pending) — The devtool shows traces when `pg`, `mysql2` or `mongodb` is
+  instrumented.
 
 ## [0.14.1] — 2026-12-24
 
