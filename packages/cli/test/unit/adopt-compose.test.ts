@@ -182,7 +182,7 @@ describe("the project's own deployment files", () => {
       });
       if (done <= at) {
         expect(code, `${done} moved: ${err.text()}`).toBe(0);
-        for (const path of whole.fs.projectWrites)
+        for (const path of whole.fs.projectWrites.filter((name) => whole.fs.has(name)))
           expect(fs.read(path), `${done} moved: ${path}`).toBe(whole.fs.read(path));
       } else {
         // Nothing left at the root says what the project registered, so it stops.

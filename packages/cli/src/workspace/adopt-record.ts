@@ -1,0 +1,168 @@
+/**
+ * What lets `setu adopt` finish after it was killed.
+ *
+ * A signal rolls the conversion back in the process itself. SIGKILL and power loss cannot, so the
+ * conversion first writes down what it will move, create and rewrite. The next run finds that
+ * record without a `setu.workspace.json`, which is written last, and puts the project back before
+ * it starts again.
+ *
+ * @module
+ */
+
+import {
+  assertInsideProject,
+  type ICliFileSystem,
+  joinPath,
+  readExistingText,
+} from '../utils/file-writer.ts';
+import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { escapeName } from '../utils/names.ts';
+import { type AdoptedFile, moveFile } from './adopt.ts';
+
+/** Where the record is while a conversion runs, relative to the project. */
+export const ADOPT_RECORD = '.setu-ts/adopt.json';
+
+/** What a conversion does to a project, every path relative to it. */
+export interface AdoptRecord {
+  /** The files it moves into the member. */
+  readonly moves: readonly AdoptedFile[];
+  /** The paths it creates, where the project had nothing or had a file that moved. */
+  readonly creates: readonly string[];
+  /** The text of the files it moves and then rewrites, or replaces. */
+  readonly originals: Readonly<Record<string, string>>;
+}
+
+/** Whether a value is a list of paths that stay below the project. */
+function isPathList(value: unknown): value is readonly string[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (path) =>
+        typeof path === 'string' &&
+        path !== '' &&
+        !path.startsWith('/') &&
+        !path.split(/[\\/]/).includes('..'),
+    )
+  );
+}
+
+/** Reads a record's text, or `undefined` when it is not one this module wrote. */
+function parseRecord(text: string): AdoptRecord | undefined {
+  let value: { moves?: unknown; creates?: unknown; originals?: unknown } | null;
+  try {
+    value = JSON.parse(text) as typeof value;
+  } catch {
+    return undefined;
+  }
+  const { moves, creates, originals } = value ?? {};
+  if (!Array.isArray(moves) || !isPathList(creates)) return undefined;
+  if (!isPathList(moves.flatMap((move: AdoptedFile | null) => [move?.from, move?.to]))) {
+    return undefined;
+  }
+  if (typeof originals !== 'object' || originals === null) return undefined;
+  if (!isPathList(Object.keys(originals))) return undefined;
+  if (!Object.values(originals).every((contents) => typeof contents === 'string')) return undefined;
+  return { moves, creates, originals: originals as Record<string, string> };
+}
+
+/**
+ * Whether something is at a path. Only a missing path is absent; any other failure is thrown.
+ */
+async function exists(fs: ICliFileSystem, path: string): Promise<boolean> {
+  try {
+    await fs.stat(path);
+    return true;
+  } catch (cause) {
+    if (isMissingPath(cause)) return false;
+    throw cause;
+  }
+}
+
+/**
+ * Reads what a killed conversion left written down.
+ *
+ * @param fs - The filesystem
+ * @param project - The project directory (absolute)
+ * @returns The record, or `undefined` when no conversion was cut off
+ * @throws Error When the record exists and cannot be used
+ */
+export async function readAdoptRecord(
+  fs: ICliFileSystem,
+  project: string,
+): Promise<AdoptRecord | undefined> {
+  const path = joinPath(project, ADOPT_RECORD);
+  if (!(await exists(fs, path))) return undefined;
+  await assertInsideProject(fs, project, path);
+  const record = parseRecord((await readExistingText(fs, path)) ?? '');
+  if (record === undefined) {
+    throw new Error(
+      `${escapeName(path)} is not a record this version of setu adopt can read. Restore the ` +
+        `project from Git, delete that file, then run setu adopt again.`,
+    );
+  }
+  return record;
+}
+
+/**
+ * Writes down a conversion before its first move.
+ *
+ * @param fs - The filesystem
+ * @param project - The project directory (absolute)
+ * @param record - What the conversion is about to do
+ */
+export async function writeAdoptRecord(
+  fs: ICliFileSystem,
+  project: string,
+  record: AdoptRecord,
+): Promise<void> {
+  const path = joinPath(project, ADOPT_RECORD);
+  await assertInsideProject(fs, project, path);
+  await fs.mkdir(joinPath(project, '.setu-ts'), { recursive: true });
+  await fs.writeFile(path, new TextEncoder().encode(`${JSON.stringify(record)}\n`));
+}
+
+/**
+ * Puts a project back as it was before a conversion that was cut off, then drops the record.
+ *
+ * Every step checks what is on disk, so a run that is itself cut off can be repeated.
+ *
+ * @param fs - The filesystem
+ * @param project - The project directory (absolute)
+ * @param record - What that conversion was doing
+ * @throws Error When a file cannot be put back; the record stays for the next run
+ */
+export async function undoCutOffAdoption(
+  fs: ICliFileSystem,
+  project: string,
+  record: AdoptRecord,
+): Promise<void> {
+  const moved: AdoptedFile[] = [];
+  for (const move of record.moves) {
+    if (await exists(fs, joinPath(project, move.to))) moved.push(move);
+  }
+  // A path the conversion writes after a file left it holds the project's own file until that move
+  // is done, so it is removed only when the file is at its new place.
+  const waiting = new Set(record.moves.filter((move) => !moved.includes(move)).map((m) => m.from));
+  for (const path of record.creates) {
+    const target = joinPath(project, path);
+    if (waiting.has(path) || !(await exists(fs, target))) continue;
+    await assertInsideProject(fs, project, target);
+    await fs.rm(target);
+  }
+  for (const move of moved) {
+    // A copy across devices keeps the original until the copy is checked.
+    if (await exists(fs, joinPath(project, move.from))) {
+      await assertInsideProject(fs, project, joinPath(project, move.to));
+      await fs.rm(joinPath(project, move.to));
+      continue;
+    }
+    const back = await moveFile(fs, project, { from: move.to, to: move.from });
+    if (!back.ok) throw new Error(back.message);
+  }
+  for (const [path, contents] of Object.entries(record.originals)) {
+    const target = joinPath(project, path);
+    await assertInsideProject(fs, project, target);
+    await fs.writeFile(target, new TextEncoder().encode(contents));
+  }
+  await fs.rm(joinPath(project, ADOPT_RECORD));
+}

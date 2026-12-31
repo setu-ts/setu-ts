@@ -3109,15 +3109,15 @@ describe('an inspection failure refuses the conversion', () => {
     const stat = fs.stat.bind(fs);
     fs.stat = async (path) => {
       const resolved = await stat(path);
-      return path === '/work/svc/main.ts' ? { ...resolved, isFile: false } : resolved;
+      return path === '/work/svc/setu.config.ts' ? { ...resolved, isFile: false } : resolved;
     };
     const h = harnessOver(fs);
 
     expect(await h.run(['--name', 'svc']), h.err.text()).toBe(1);
-    expect(h.err.text()).toContain('Failed to move main.ts');
+    expect(h.err.text()).toContain('Failed to move setu.config.ts');
     expect(h.err.text()).toContain('copies only a regular file');
-    expect(h.out.text()).not.toContain('moved main.ts');
-    expect(h.fs.read('/work/svc/main.ts')).toBe(PROJECT['/work/svc/main.ts']);
+    expect(h.out.text()).not.toContain('moved setu.config.ts');
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(PROJECT['/work/svc/setu.config.ts']);
   });
 
   // A source that vanishes between the plan and the move check is a stale plan,

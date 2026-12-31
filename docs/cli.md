@@ -195,7 +195,9 @@ directory.
 - `build`, `check`, `--help` and `--version` have nothing to roll back (the next `build` rewrites
   `dist/`): a signal ends them at once with the same codes.
 - SIGKILL (`kill -9`) and power loss end the command without rollback and can leave files behind,
-  which the next run's overwrite refusal or `setu check` names. Re-running `setu adopt` converges.
+  which the next run's overwrite refusal or `setu check` names.
+- After a killed `setu adopt`, delete `.setu-ts/write.lock/` and run it again. It puts the project
+  back from `.setu-ts/adopt.json`, then converts it.
 - A plugin command interrupted before it boots does not run. During a handler, the CLI stops
   awaiting it and runs the application's shutdown hooks before exiting; handlers release their
   resources through those hooks, and their external side effects are not rolled back. An
