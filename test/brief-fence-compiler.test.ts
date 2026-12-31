@@ -59,7 +59,7 @@ const HEADERS: readonly {
       "import type { IRuntimeServices, RouteDefinition } from '@setu-ts/common';\n" +
       'declare const env: { readonly RATE_LIMITS: unknown };\n' +
       'declare const runtime: IRuntimeServices;',
-    misspelling: ['namespace:', 'namespacee:'],
+    misspelling: ['namespace', 'namespacee'],
   },
   {
     id: 'upload',
