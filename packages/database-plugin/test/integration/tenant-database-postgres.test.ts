@@ -95,6 +95,7 @@ const fakeRuntime = (): IRuntimeServices => {
     hrtime: (): number => performance.now(),
     setTimeout: (fn: () => void, ms: number): ReturnType<typeof setTimeout> => setTimeout(fn, ms),
     clearTimeout: (handle: ReturnType<typeof setTimeout>): void => clearTimeout(handle),
+    platform: () => 'node',
     env: {},
   } as unknown as IRuntimeServices;
 };
