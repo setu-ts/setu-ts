@@ -529,6 +529,7 @@ describe('runWithRetry', () => {
     ['no weekday', '06 Nov 1994 08:49:37 GMT'],
     ['a one-digit day', 'Sun, 6 Nov 1994 08:49:37 GMT'],
     ['an impossible day', 'Sun, 32 Nov 1994 08:49:37 GMT'],
+    ['a day the month does not have', 'Wed, 30 Feb 2050 08:49:37 GMT'],
     ['prose', 'tomorrow'],
   ])('keeps treating an unreadable date form (%s) as no hint', async (_name, value) => {
     const { timing, sleepCalls } = createTiming();
