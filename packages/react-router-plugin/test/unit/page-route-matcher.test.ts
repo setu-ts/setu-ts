@@ -295,3 +295,80 @@ describe('listsSeveralMediaTypes (D25)', () => {
     });
   }
 });
+
+/** Counts the bare pairs after the first, the way the form rewrite counts them. */
+function barePairsAfterFirst(bytes: Uint8Array): number {
+  let bare = 0;
+  let first = true;
+  let hasEquals = false;
+  let start = 0;
+  for (let index = 0; index <= bytes.length; index++) {
+    const byte = index === bytes.length ? 38 : bytes[index];
+    if (byte === 61) {
+      hasEquals = true;
+    } else if (byte === 38) {
+      if (!first && index > start && !hasEquals) bare++;
+      first = false;
+      start = index + 1;
+      hasEquals = false;
+    }
+  }
+  return bare;
+}
+
+describe('page route selector intent read over a padded form', () => {
+  it('reads the same intent from a form with 1001 bare pairs, handing the runtime rewritten bytes', async () => {
+    const barePad = (count: number): string =>
+      Array.from({ length: count }, (_, index) => `b${index}`).join('&');
+    const padded = new TextEncoder().encode(`intent=save&${barePad(1001)}`);
+    const plain = new TextEncoder().encode('intent=save');
+    const build = {
+      routes: {
+        root: { id: 'root', path: '' },
+        a: { id: 'a', parentId: 'root', path: 'a' },
+      },
+    };
+    const matcher = vi.fn<PageRouteSource['matchRoutes']>(() => [{ route: { id: 'a' } }]);
+    const select = createPageRouteSelector(
+      { build: () => build, matchRoutes: matcher },
+      new Map<string, 'action'>([['a', 'action']]),
+      build,
+      new Map<string, readonly string[]>([['a', ['save']]]),
+    );
+    const request = (bytes: Uint8Array): IRequestContext => {
+      const headers = new Headers();
+      headers.set('content-type', 'application/x-www-form-urlencoded');
+      return {
+        request: {
+          method: 'POST',
+          url: 'http://local/a',
+          headers,
+          bytes: (): Promise<Uint8Array> => Promise.resolve(bytes),
+        },
+      } as unknown as IRequestContext;
+    };
+    // The bytes each runtime form parse receives, captured before formData
+    // consumes them. The original method is captured first: after the spy is
+    // in place, the prototype property IS the spy.
+    const parsed: Uint8Array[] = [];
+    const realFormData = Response.prototype.formData;
+    const spy = vi.spyOn(Response.prototype, 'formData').mockImplementation(async function (
+      this: Response,
+    ): Promise<FormData> {
+      parsed.push(new Uint8Array(await this.clone().arrayBuffer()));
+      return realFormData.call(this);
+    });
+    try {
+      expect(await select(request(padded))).toEqual(['a']);
+      // Without the padding, the same policy is selected.
+      expect(await select(request(plain))).toEqual(['a']);
+    } finally {
+      spy.mockRestore();
+    }
+    // The rewrite was used: neither parse saw a bare pair after the first.
+    expect(parsed).toHaveLength(2);
+    for (const bytes of parsed) {
+      expect(barePairsAfterFirst(bytes)).toBe(0);
+    }
+  });
+});

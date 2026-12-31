@@ -1,5 +1,6 @@
 import type { IRequestContext, RouteMiddlewareGroups } from '@setu-ts/common';
 import { pagePathOf } from '../handler/data-redirect.ts';
+import { withEqualsSigns } from '../handler/form-bytes.ts';
 import type { PageRouteSource } from '../interfaces/index.ts';
 
 const PAGE_MATCH_CACHE_LIMIT = 1_000;
@@ -269,10 +270,9 @@ async function readIntentValue(request: IRequestContext['request']): Promise<Int
   // intent.
   let form: FormData;
   try {
-    // A fresh `ArrayBuffer`-backed view: a bare `Uint8Array<ArrayBufferLike>`
-    // does not type as `BodyInit` (the kernel's `inject` uses the same idiom).
-    const body = new Uint8Array(await request.bytes());
-    form = await new Response(body, {
+    const body = await withEqualsSigns(await request.bytes(), contentType);
+    // The cast is the one of `request-bridge.ts`.
+    form = await new Response(body as BodyInit, {
       headers: { 'content-type': contentType ?? '' },
     }).formData();
   } catch {
