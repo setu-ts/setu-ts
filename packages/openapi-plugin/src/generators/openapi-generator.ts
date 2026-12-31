@@ -1314,7 +1314,8 @@ export class OpenApiGenerator {
                 `The routes ${JSON.stringify(twin.registered)} and ${JSON.stringify(route.path)} are ` +
                   `documented as ${JSON.stringify(twin.path)} and ${JSON.stringify(openApiPath)}, ` +
                   `which differ only in the parameter name. A strict OpenAPI validator can refuse ` +
-                  `the document. Set schema: { excludeFromDocument: true } on one of them to avoid it.`,
+                  `the document. To avoid it, set schema: { excludeFromDocument: true } on every route ` +
+                  `of one of the two paths.`,
               );
             }
           }

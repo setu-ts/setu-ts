@@ -477,7 +477,9 @@ first. `onWarning` names both. When both have the same method, the first is docu
 
 A wildcard route and a named one, such as `/files/*` and `/files/:id`, keep a path each. A strict
 OpenAPI validator can refuse two paths that differ only in the parameter name, so `onWarning` names
-both routes; set `excludeFromDocument` on one of them to avoid it.
+both routes. To avoid it, set `excludeFromDocument` on every route of one of the two paths. A
+parameter named `wildcard` gives the same path as the `*`: they share it, and when both have the
+same method, the first is documented.
 
 An intersection is merged. A field is required when any part requires it, and must satisfy every
 part that defines it. Unknown fields are refused only when every part refuses them. What cannot be
