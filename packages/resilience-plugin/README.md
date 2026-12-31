@@ -136,6 +136,11 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   a `finally`. Forward the signal to your I/O (`fetch(url, { signal })`) and the call is genuinely
   cancelled. Work that ignores the signal keeps running in the background while the caller's `await`
   rejects — a property of the supplied function, not of the wrapper.
+- **`timeout` limits each try, not the whole call.** Retry delays and the time spent waiting in the
+  bulkhead queue are not part of it. To limit the whole call, pass a signal:
+  `policy.execute(fn, AbortSignal.timeout(5000))`, or give it to the function `wrap` returns. The
+  signal ends a call that waits in the queue or between two tries. A try that is already running
+  ends only when `fn` uses the signal it receives, or at its `timeout`.
 - The bulkhead is a bounded FIFO queue; overflow rejects with `BulkheadFullError`.
 
 ## Retry defaults and partial overrides
