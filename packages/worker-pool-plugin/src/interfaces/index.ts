@@ -34,7 +34,7 @@ export interface TaskPoolOptions {
   readonly taskTimeoutMs?: number;
   /**
    * Memory limit of each worker in this pool, in megabytes; overrides the
-   * plugin `maxMemoryMb`. A whole number of at least 1; anything else throws
+   * plugin `maxMemoryMb`. A whole number of at least 16; anything else throws
    * at construction.
    * @since 0.15.0
    */
@@ -104,8 +104,9 @@ export interface WorkerPoolPluginOptions {
    * the worker's JavaScript heap, not the bytes of buffers. A worker that
    * needs more ends, its task rejects with `WorkerTaskError` and the pool
    * replaces it. Applied on Node; Deno and Bun have no such limit, and the
-   * plugin warns at start there. A whole number of at least 1; anything else
-   * throws at construction.
+   * plugin warns at start there. One very large allocation can still end the
+   * whole process, so this is no protection against untrusted input. A whole
+   * number of at least 16; anything else throws at construction.
    * @since 0.15.0
    */
   readonly maxMemoryMb?: number;

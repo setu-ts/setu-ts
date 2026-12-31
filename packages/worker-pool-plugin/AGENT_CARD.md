@@ -50,10 +50,10 @@ ctx.response.json(pools);
 ## Other options
 
 - `maxWorkers` caps all pools' slots (`Infinity`: no cap); threads may briefly exceed it.
-- `defaultPoolSize` sets per-module sizing; `pools` overrides `size`, `maxQueue` and `taskTimeoutMs`
-  by specifier.
+- `defaultPoolSize` sets per-module sizing; `pools` overrides `size`, `maxQueue`, `taskTimeoutMs`
+  and `maxMemoryMb` by specifier.
 - `WorkerQueueFullError` answers 503, `WorkerTaskTimeoutError` 504.
-- `maxMemoryMb` limits a worker's heap (Node).
+- `maxMemoryMb` limits a worker's heap (Node), best effort.
 
 <!-- card-allow: Infinity -->
 

@@ -22,8 +22,8 @@ const POOL_SIZE_RANGE: NumberRange = { min: 1, integer: true, infinity: true };
 /** A number of pending tasks: a whole number of at least 0, or `Infinity` for no bound. */
 const QUEUE_RANGE: NumberRange = { min: 0, integer: true, infinity: true };
 
-/** A memory limit in megabytes: a whole number of at least 1. */
-const MEMORY_RANGE: NumberRange = { min: 1, integer: true };
+/** A memory limit in megabytes; with a few, a worker cannot start and may end the process. */
+const MEMORY_RANGE: NumberRange = { min: 16, integer: true };
 
 /** One pool entry's overrides, each field read exactly once. */
 export interface PoolOverridesSnapshot {
@@ -32,7 +32,7 @@ export interface PoolOverridesSnapshot {
   /** A whole number of at least 0, `Infinity`, or `undefined`. */
   readonly maxQueue: number | undefined;
   readonly taskTimeoutMs: number | undefined;
-  /** A whole number of at least 1, or `undefined`. */
+  /** A whole number of at least 16, or `undefined`. */
   readonly maxMemoryMb: number | undefined;
 }
 
@@ -52,7 +52,7 @@ export interface SizingSnapshot {
   readonly maxQueue: number | undefined;
   /** Plugin-wide `taskTimeoutMs`, validated. */
   readonly taskTimeoutMs: number | undefined;
-  /** Plugin-wide `maxMemoryMb`: a whole number of at least 1, or `undefined`. */
+  /** Plugin-wide `maxMemoryMb`: a whole number of at least 16, or `undefined`. */
   readonly maxMemoryMb: number | undefined;
   /**
    * Per-module overrides from the OWN enumerable keys of `pools`, which is a

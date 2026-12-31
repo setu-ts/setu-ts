@@ -88,7 +88,7 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
 | `startupTimeoutMs` | `number`                          | `10000`                  | Deadline for a spawned worker to signal ready: a positive integer from 1 through 2147483647. `0` cannot disable it; an invalid value throws `RangeError`.                                                                         |
 | `defaultPoolSize`  | `number`                          | `availableParallelism()` | Workers per pool. A whole number of at least 1, or `Infinity`.                                                                                                                                                                    |
 | `maxQueue`         | `number`                          | `1024`                   | Tasks that may wait for a worker, per pool; one more is refused. With `0` a task runs when a worker is free. A whole number of at least 0, or `Infinity`.                                                                         |
-| `maxMemoryMb`      | `number`                          | no limit                 | Memory limit of each worker in megabytes, on Node only. A whole number of at least 1.                                                                                                                                             |
+| `maxMemoryMb`      | `number`                          | no limit                 | Memory limit of each worker in megabytes, on Node only. A whole number of at least 16.                                                                                                                                            |
 | `taskTimeoutMs`    | `number`                          | `30000`                  | Per-task timeout; `0` disables; at most 2147483647. Timed-out worker dies.                                                                                                                                                        |
 | `pools`            | `Record<string, TaskPoolOptions>` | `{}`                     | A plain object of per-module `{ size?, maxQueue?, taskTimeoutMs?, maxMemoryMb?, label? }`; `size` is a whole number of at least 1, `maxQueue` at least 0, each or `Infinity`; `label` names the pool on `/metrics` and `/health`. |
 | `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                                                                                                |
@@ -139,6 +139,9 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
   its task rejects with `WorkerTaskError` (`remoteCode: 'ERR_WORKER_OUT_OF_MEMORY'`) and the process
   goes on. The limit does not cover the bytes of buffers. Deno and Bun cannot limit a worker; the
   plugin warns at start there.
+  - **It is not a safety wall.** One very large allocation, such as parsing a huge JSON text, can
+    still end the whole process. Check the size of outside input before you call `run()`, and use a
+    separate process for work you do not trust.
 - **Shutdown.** The plugin's `onClose` hook terminates every worker and rejects pending tasks.
 
 ## Cancelling a call
@@ -362,7 +365,8 @@ handler.
 
 `WorkerTaskError` keeps the `name`, `stack` and `code` of the task's error as `remoteName`,
 `remoteStack` and `remoteCode`. When that error had an `Error` as its `cause`, `cause` is an `Error`
-with the same name, message, stack and code; at most five errors of a chain are kept.
+with the same name, message, stack and code; at most five errors of a chain are kept. A worker that
+crashes, or whose module does not load, gives no `cause`.
 
 `WorkerExitError` is distinct from `WorkerTaskError` on purpose: the latter carries an error the
 worker managed to report, while a thread that simply stops raises nothing at all.

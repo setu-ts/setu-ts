@@ -156,7 +156,7 @@ const pluginCases = {
     refusedToo: ['zero', 'negative', 'fraction'],
     accepted: [
       ['an omitted value', undefined, undefined],
-      ['one megabyte', 1, 1],
+      ['the smallest limit', 16, 16],
       ['a gigabyte', 1024, 1024],
     ],
     read: (sizing) => sizing.maxMemoryMb,
@@ -209,7 +209,7 @@ const poolCases = {
     refusedToo: ['zero', 'negative', 'fraction'],
     accepted: [
       ['an omitted value', undefined, undefined],
-      ['one megabyte', 1, 1],
+      ['the smallest limit', 16, 16],
       ['a gigabyte', 1024, 1024],
     ],
     read: (sizing) => sizing.pools.get(SPEC)?.maxMemoryMb,
