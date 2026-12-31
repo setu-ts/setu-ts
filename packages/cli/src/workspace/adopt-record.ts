@@ -189,20 +189,22 @@ export function recordWrites(
   };
 }
 
-/** Whether one of the project's files starts with every byte of another. */
-async function startsWith(
+/** How much of one of the project's files another holds: all, only its start, or something else. */
+async function copyOf(
   fs: ICliFileSystem,
   project: string,
   whole: string,
-  start: string,
-): Promise<boolean> {
+  copy: string,
+): Promise<'whole' | 'start' | 'other'> {
   const read = async (path: string): Promise<Uint8Array> => {
     const target = joinPath(project, path);
     await assertInsideProject(fs, project, target);
     return await fs.readFile(target);
   };
   const bytes = await read(whole);
-  return (await read(start)).every((byte, index) => byte === bytes[index]);
+  const held = await read(copy);
+  if (!held.every((byte, index) => byte === bytes[index])) return 'other';
+  return held.length === bytes.length ? 'whole' : 'start';
 }
 
 /**
@@ -236,6 +238,15 @@ export async function changedSinceCutOff(
       sums?.includes(checksum(data)) !== true
     );
   };
+  // The run was copying one file at most, so a second shortened copy is an edit.
+  let halfCopied = false;
+  const isCopy = async (from: string, to: string): Promise<boolean> => {
+    const held = await copyOf(fs, project, from, to);
+    if (held !== 'start') return held === 'whole';
+    if (halfCopied) return false;
+    halfCopied = true;
+    return true;
+  };
   const waiting = new Set<string>();
   const copied = new Map<string, string>();
   for (const { from, to } of record.moves) {
@@ -246,10 +257,7 @@ export async function changedSinceCutOff(
     const original = record.originals[from];
     if (here && there && !record.creates.includes(from)) {
       // Undoing removes the copy, so it may hold nothing the old place or the conversion lacks.
-      if (
-        !(await startsWith(fs, project, from, to)) &&
-        (original === undefined || (await edited(to, original)))
-      )
+      if ((original === undefined || (await edited(to, original))) && !(await isCopy(from, to)))
         return to;
       if (original !== undefined && (await edited(from, original, record.written[to]))) return from;
       continue;
@@ -267,7 +275,7 @@ export async function changedSinceCutOff(
     if (!(await edited(path, record.originals[path]))) continue;
     // The file it was copying is still at its old place, and the copy is whole.
     const copy = copied.get(path);
-    if (copy !== undefined && (await startsWith(fs, project, copy, path))) continue;
+    if (copy !== undefined && (await isCopy(copy, path))) continue;
     return path;
   }
   return undefined;

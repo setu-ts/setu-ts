@@ -236,6 +236,29 @@ describe('setu adopt after a run that was killed', () => {
     }
   });
 
+  it('keeps shortened files after Git brought the project back', async () => {
+    const seed = await project();
+    const encode = (text: string) => new TextEncoder().encode(text);
+    const names = ['README.md', 'tsconfig.json'];
+    let compared = 0;
+    for (const limit of [30, 40, 50, 58]) {
+      const fs = createFakeFs(seed);
+      const cut = killedAfter(fs, limit);
+      void run(cut.fs, ['adopt']);
+      await cut.killed;
+      await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+      for (const [path, text] of Object.entries(seed)) await fs.writeFile(path, encode(text));
+      const copies = names.map((name) => `${ROOT}/apps/shop/${name}`);
+      if (!copies.every((path) => fs.has(path))) continue;
+      for (const path of copies) await fs.writeFile(path, encode(fs.read(path).slice(0, -5)));
+      const before = await tree(fs);
+      expect((await run(fs, ['adopt'])).code).toBe(1);
+      expect(await tree(fs)).toEqual(before);
+      compared += 1;
+    }
+    expect(compared).toBeGreaterThan(0);
+  });
+
   it('keeps what was edited after Git brought the project back', async () => {
     const seed = await project();
     const fs = createFakeFs(seed);
