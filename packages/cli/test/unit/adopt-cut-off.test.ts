@@ -88,7 +88,7 @@ describe('setu adopt after a run that was killed', () => {
       expect((await run(whole, ['adopt'])).code).toBe(0);
       const expected = await tree(whole);
 
-      const seen = { finished: 0, refused: 0, workspace: 0 };
+      const seen = { finished: 0, refused: 0, copying: 0, workspace: 0 };
       for (let limit = 1; ; limit += 1) {
         const fs = createFakeFs(seed);
         const cut = killedAfter(fs, limit);
@@ -123,7 +123,11 @@ describe('setu adopt after a run that was killed', () => {
         if (again.err.includes('this IS a workspace')) {
           seen.workspace += 1;
           expect(left).toEqual(expected);
-        } else if (!again.err.includes('Refusing to overwrite')) {
+        } else if (again.err.includes('Refusing to overwrite')) {
+          // It was copying one of the few files that move before the configuration.
+          seen.copying += 1;
+          expect(left[`${ROOT}/apps/shop/setu.config.ts`]).toBeUndefined();
+        } else {
           seen.refused += 1;
           expect(again.err).toContain('apps/shop/setu.config.ts exists and setu.workspace.json');
           expect(again.err).toContain('Before you restore anything from Git');
@@ -131,6 +135,7 @@ describe('setu adopt after a run that was killed', () => {
       }
       expect(seen.finished).toBeGreaterThan(0);
       expect(seen.refused).toBeGreaterThan(10);
+      expect(seen.copying).toBeLessThan(5);
       expect(seen.workspace).toBeGreaterThan(0);
     },
   );
@@ -151,8 +156,50 @@ describe('setu adopt after a run that was killed', () => {
     const refused = await run(fs, args);
     expect(refused.code).toBe(1);
     expect(refused.err).toContain('an earlier setu adopt was probably killed');
-    expect(refused.err).toContain('from apps/shop/, such as .env and uncommitted work');
+    expect(refused.err).toContain('uncommitted work, from apps/shop/.');
     expect(await tree(fs)).toEqual(before);
+  });
+
+  it('names every service it could be when the configuration has moved', async () => {
+    const fs = createFakeFs({
+      [`${ROOT}/apps/billing/setu.config.ts`]: 'export {};\n',
+      [`${ROOT}/apps/shop/setu.config.ts`]: 'export {};\n',
+    });
+    const refused = await run(fs, ['adopt']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('apps/billing/setu.config.ts and apps/shop/setu.config.ts exist');
+    expect(refused.err).toContain('from the one of these folders adopt made.');
+  });
+
+  it.each(['node', 'deno'])('never splits a %s project between two names', async (runtime) => {
+    const seed = await project(runtime);
+    const manifest = runtime === 'deno' ? 'deno.json' : 'package.json';
+    let refusals = 0;
+    for (let limit = 1; ; limit += 1) {
+      const fs = createFakeFs(seed);
+      const cut = killedAfter(fs, limit);
+      await Promise.race([run(cut.fs, ['adopt', '--name', 'first']), cut.killed]);
+      await fs.rm(`${ROOT}/.setu-ts/write.lock`, { recursive: true });
+      const left = await tree(fs);
+      if (left[`${ROOT}/setu.config.ts`] === undefined) break;
+      const again = await run(fs, ['adopt']);
+      if (left[`${ROOT}/${manifest}`] !== undefined) continue;
+      refusals += 1;
+      expect(again.code).toBe(1);
+      expect(again.err).toContain(`apps/first/${manifest} exists and setu.workspace.json`);
+      expect(await tree(fs)).toEqual(left);
+    }
+    expect(refusals).toBeGreaterThan(0);
+  });
+
+  it('finishes a run beside another service that has its own manifest', async () => {
+    const { [`${ROOT}/package.json`]: manifest, ...rest } = await project();
+    const fs = createFakeFs({
+      ...rest,
+      [`${ROOT}/apps/shop/package.json`]: manifest!,
+      [`${ROOT}/apps/billing/package.json`]: '{}',
+    });
+    expect((await run(fs, ['adopt'])).code).toBe(0);
   });
 
   it('converts a project that has another service under apps/', async () => {

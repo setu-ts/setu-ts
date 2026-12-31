@@ -570,14 +570,19 @@ async function adoptProject(
   // so this only says so: the developer's own work is not for a command to sort out.
   try {
     const stopped = await stoppedConversion(deps.fs, project, names.kebab);
-    if (stopped !== undefined) {
+    if (stopped.length > 0) {
+      const [first, ...more] = stopped;
+      const folder =
+        more.length === 0
+          ? `${escapeName(first!.slice(0, first!.lastIndexOf('/')))}/`
+          : 'the one of these folders adopt made';
       deps.error(
-        `${escapeName(joinPath(stopped, CONFIG_MODULE))} exists and ${WORKSPACE_MANIFEST} does not: ` +
+        `${stopped.map(escapeName).join(' and ')} ${more.length === 0 ? 'exists' : 'exist'} and ${WORKSPACE_MANIFEST} does not: ` +
           'an earlier setu adopt was probably killed before it finished. Nothing was changed.',
       );
       deps.error(
-        `Before you restore anything from Git, move back what Git does not have from ${escapeName(stopped)}/, ` +
-          'such as .env and uncommitted work. ' +
+        'Before you restore anything from Git, move back what Git does not have, such as .env and ' +
+          `uncommitted work, from ${folder}. ` +
           'The steps: https://setu-ts.dev/docs/cli-workspaces/#after-a-killed-setu-adopt',
       );
       return EXIT_ERROR;

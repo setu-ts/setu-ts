@@ -1693,8 +1693,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (PR pending) — Changing the broker or its Redis client keeps the other settings, and a
   member cannot take the name of a Compose service.
 - **cli** (PR pending) — `setu adopt` moves `overrides`, `allowScripts` and Bun's root-only fields
-  to the root `package.json`. After a killed run the next one says how to recover, and an unfinished
-  conversion no longer counts as a workspace.
+  to the root `package.json`. The workspace guide says how to recover after a killed run, and an
+  unfinished conversion no longer counts as a workspace.
 - **cli** (PR pending) — `setu generate` refuses a module or controller name whose path an installed
   plugin serves, such as `docs` or `metrics`.
 - **cli** (PR pending) — The commands in `src/migrations/run.ts` load `.env`, and a file `setu`

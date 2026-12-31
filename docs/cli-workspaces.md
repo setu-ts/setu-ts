@@ -123,20 +123,22 @@ broker and discovery from the workspace.
 
 ### After a killed `setu adopt`
 
-Ctrl+C puts everything back. After `kill -9` or a power cut the project can be half moved. When the
-next `setu adopt` refuses to run, start again in this order:
+Ctrl+C puts everything back. After `kill -9` or a power cut the project can be half moved. Delete
+`.setu-ts/write.lock/`, then run `setu adopt` again with the same `--name`. If it finishes, or says
+`this IS a workspace`, you are done. If not, start again in this order:
 
-1. Delete `.setu-ts/write.lock/`, and copy the project folder to a safe place.
-2. Move back from `apps/<member>/` what Git does not have: ignored files such as `.env`, and every
-   file you added or changed since your last commit. If a file is at both places, keep the one with
-   your content. `adopt` may have moved fields such as `overrides` from your `package.json` into the
-   root one: copy them back too.
+1. Copy the project folder to a safe place.
+2. Move your own work back from `apps/<member>/`: ignored files such as `.env`, and every file you
+   added or changed since your last commit.
+   - If a file is at both places, keep the complete one with your content.
+   - `adopt` may have moved fields such as `overrides` from your `package.json` to the root one.
+     Copy them into yours before you replace that file.
 3. Run `git ls-files --deleted | git checkout-index --stdin`. It restores the files that are missing
-   and replaces none.
-4. Run `git status`. Restore each changed file that holds no work of yours with
-   `git restore <file>`. Delete `apps/<member>/` and the other files `adopt` added, such as
-   `docker/` and `k8s/`.
-5. Run `setu adopt` again.
+   and replaces none. Delete again what you had deleted or renamed.
+4. Run `git status -uall`. Restore each changed file that holds no work of yours with
+   `git restore <file>`. Delete `apps/<member>/` and the untracked files `adopt` added, for example
+   in `docker/`, `k8s/` and `scripts/`. Keep your own files in those folders.
+5. Run `setu adopt` again. Keep the copy until you have checked your work.
 
 ## Workspace images (`setu workspace build` and `setu workspace deploy`)
 

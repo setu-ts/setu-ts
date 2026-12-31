@@ -185,21 +185,23 @@ export function probeSupport(installed: ReadonlySet<string>): {
 }
 
 /**
- * Finds the member of a conversion that was killed before it finished.
+ * Finds what a conversion that was killed before it finished moved under `apps/`.
  *
- * `setu.workspace.json` is written last, so a member's configuration without it is the sign. The
- * caller has checked that the workspace manifest is absent.
+ * `setu.workspace.json` is written last, so a member's configuration without it is the sign, and so
+ * is a manifest under another name while the project has none. The caller has checked that the
+ * workspace manifest is absent. A project can keep services of its own under `apps/`, so there can
+ * be more than one answer.
  *
  * @param fs - The filesystem to look through
  * @param project - The project directory (absolute)
  * @param planned - The member name this run would use
- * @returns The member's folder, relative to the project, or `undefined`
+ * @returns The files found, relative to the project
  */
 export async function stoppedConversion(
   fs: IFileSystem,
   project: string,
   planned: string,
-): Promise<string | undefined> {
+): Promise<readonly string[]> {
   const kindOf = async (path: string): Promise<'file' | 'folder' | undefined> => {
     try {
       return (await fs.stat(joinPath(project, path))).isDirectory ? 'folder' : 'file';
@@ -208,18 +210,34 @@ export async function stoppedConversion(
       throw cause;
     }
   };
+  const manifestIn = async (folder: string): Promise<string | undefined> => {
+    for (const name of ['package.json', 'deno.json', 'deno.jsonc']) {
+      const path = folder === '' ? name : joinPath(folder, name);
+      if ((await kindOf(path)) !== undefined) return path;
+    }
+    return undefined;
+  };
+  if ((await kindOf(MEMBERS_DIR)) !== 'folder') return [];
+  const folders: string[] = [];
+  for (const name of [...(await fs.readdir(joinPath(project, MEMBERS_DIR)))].sort()) {
+    const folder = joinPath(MEMBERS_DIR, name);
+    if ((await kindOf(folder)) === 'folder') folders.push(folder);
+  }
+  const own = joinPath(MEMBERS_DIR, planned);
+  const configMoved = (await kindOf(CONFIG_MODULE)) === undefined;
+  const configs: string[] = [];
   // While the project's own configuration is at the root, another service under `apps/` is not one
   // this run would write into.
-  const names =
-    (await kindOf(CONFIG_MODULE)) !== undefined || (await kindOf(MEMBERS_DIR)) !== 'folder'
-      ? [planned]
-      : [...(await fs.readdir(joinPath(project, MEMBERS_DIR)))].sort();
-  for (const name of names) {
-    const member = joinPath(MEMBERS_DIR, name);
-    if ((await kindOf(member)) !== 'folder') continue;
-    if ((await kindOf(joinPath(member, CONFIG_MODULE))) !== undefined) return member;
+  for (const folder of configMoved ? folders : folders.filter((path) => path === own)) {
+    const path = joinPath(folder, CONFIG_MODULE);
+    if ((await kindOf(path)) !== undefined) configs.push(path);
   }
-  return undefined;
+  if (configMoved || configs.length > 0) return configs;
+  // The manifest moves before the configuration. This run picks it up under the name it moved to,
+  // and under another name would leave it behind.
+  if ((await manifestIn('')) !== undefined || (await manifestIn(own)) !== undefined) return [];
+  const manifests = await Promise.all(folders.map(manifestIn));
+  return manifests.filter((path) => path !== undefined);
 }
 
 /** One entry a conversion will relocate. */
