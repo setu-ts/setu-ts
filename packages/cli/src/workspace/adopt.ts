@@ -684,6 +684,16 @@ type MemberGitignorePlan =
   | { readonly ok: false; readonly message: string };
 
 /**
+ * Where a member's own ignore rules are.
+ *
+ * @param memberRoot - The member, relative to the workspace root
+ * @returns The path of its `.gitignore`
+ */
+export function memberIgnorePath(memberRoot: string): string {
+  return joinPath(memberRoot, '.gitignore');
+}
+
+/**
  * Plans the member's own `.gitignore` for the ignored files the conversion moves.
  *
  * A root rule such as `/.env` is anchored to the repository root and stops
@@ -712,7 +722,7 @@ async function memberGitignore(
   memberRoot: string,
   rules: readonly string[],
 ): Promise<MemberGitignorePlan> {
-  const path = joinPath(memberRoot, '.gitignore');
+  const path = memberIgnorePath(memberRoot);
   const target = joinPath(project, path);
   let existing = '';
   let metadata: StatResult | undefined;

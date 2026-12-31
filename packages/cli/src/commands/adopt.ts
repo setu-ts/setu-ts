@@ -64,18 +64,8 @@ import {
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { detectPluginsWith } from '../utils/plugin-detector.ts';
 import { parseJsonc } from '../utils/manifest-reader.ts';
-import {
-  COMPOSE_FILE,
-  logContainerOutcomes,
-  workspaceContainerFiles,
-} from '../workspace/compose.ts';
-import { workspaceK8sFiles } from '../workspace/k8s.ts';
-import {
-  DISCOVERY_MODULE,
-  DISCOVERY_SPECIFIER,
-  renderDiscoveryModule,
-  SERVICE_PORT_EXPORT,
-} from '../workspace/discovery-module.ts';
+import { COMPOSE_FILE, logContainerOutcomes } from '../workspace/compose.ts';
+import { DISCOVERY_SPECIFIER, SERVICE_PORT_EXPORT } from '../workspace/discovery-module.ts';
 import {
   DEFAULT_BASE_PORT,
   allocateDevPort,
@@ -94,7 +84,6 @@ import {
   WORKSPACE_MANIFEST,
   WORKSPACE_VERSION,
 } from '../workspace/manifest.ts';
-import { workspaceRootFiles } from '../workspace/root-files.ts';
 import { BUNFIG_FILE, describeTomlValue, readBunfigInstall } from '../workspace/library.ts';
 import { FRAMEWORK_PACKAGES } from '../framework-packages.ts';
 import { renderReleaseAgeBunInstall, renderReleaseAgeNpmrc } from '../templates/root-settings.ts';
@@ -109,7 +98,6 @@ import { composeFileName, composeHostPorts } from '../workspace/compose-name.ts'
 import { loadConfigParser } from '../diagnostics/config-ast.ts';
 import { DEVTOOL_ENTRY_MODULE, devEntryPort, renderDevEntry } from '../devtool/dev-entry.ts';
 import { devtoolRuntimeRefusal } from '../devtool/planner.ts';
-import { nodeRedisModuleFile } from '../templates/node-redis.ts';
 
 import { cliInvocation } from '../templates/project-files.ts';
 import {
@@ -124,12 +112,14 @@ import {
   changedSinceCutOff,
   dropAdoptRecord,
   readAdoptRecord,
+  REWRITTEN_FILES,
   undoCutOffAdoption,
   writeAdoptRecord,
   recordWrites,
 } from '../workspace/adopt-record.ts';
+import { conversionFiles } from '../workspace/adopt-files.ts';
 import { splitRootOnlyFields } from '../workspace/root-only-fields.ts';
-import { missingModuleCalls, memberTransportModule } from '../workspace/rewire.ts';
+import { missingModuleCalls } from '../workspace/rewire.ts';
 
 /**
  * Raised inside the conversion transaction when the conversion cannot finish.
@@ -504,17 +494,6 @@ function workspaceSettingsGap(install: Readonly<Record<string, unknown>>): strin
   }.`;
 }
 
-/** The files a conversion rewrites after it moved them, or replaces where they are. */
-const REWRITTEN_FILES: readonly string[] = [
-  'main.ts',
-  'dev.ts',
-  DEVTOOL_ENTRY_MODULE,
-  'package.json',
-  'deno.json',
-  'deno.jsonc',
-  BUNFIG_FILE,
-];
-
 /** Says which `package.json` fields go to the workspace root, and why. */
 function rootFieldsLine(fields: readonly string[], verb: 'moved' | 'would move'): string {
   return (
@@ -859,12 +838,17 @@ async function adoptProject(
       : splitRootOnlyFields(ownManifest.value, profile.runtime);
   const rootFieldNames = Object.keys(rootOnly?.fields ?? {});
 
-  const created: GeneratedFile[] = workspaceRootFiles(
-    names.kebab,
-    basePort,
-    transport,
-    profile,
-    bus.brokerUrl,
+  // The files the conversion writes beside the moves (`plan.creates`) go through this same batch,
+  // so an interruption rolls them back with everything else.
+  const created: GeneratedFile[] = (
+    await conversionFiles({
+      fs: deps.fs,
+      project,
+      manifest,
+      basePort,
+      plugins,
+      beside: plan.creates ?? [],
+    })
   )
     .filter((file) => !present.has(file.path))
     // A kept `.npmrc` is the generated file already at the root, byte for byte:
@@ -892,41 +876,6 @@ async function adoptProject(
               }
             : file,
     );
-
-  // Files the conversion writes beside the moves — currently the member's own
-  // `.gitignore` for a moved dotenv file. They go through this same batch, so an
-  // interruption rolls them back with everything else.
-  for (const file of plan.creates ?? []) created.push(file);
-
-  created.push({
-    path: joinPath(memberRoot, DISCOVERY_MODULE),
-    contents: renderDiscoveryModule(manifest.members[0]!, manifest.members, profile),
-  });
-  // The transport module, composed the same way the workspace's own members are:
-  // rendered at plan time so a dry run prints it under "would create". The
-  // preflight below refuses a move/write overlap before either run mode acts;
-  // containment covers the path itself. The plugins this command unioned from
-  // the project are passed in, because the member does not exist on disk yet —
-  // the renderer cannot read it.
-  created.push(
-    await memberTransportModule(deps.fs, project, manifest, manifest.members[0]!, plugins),
-  );
-  // The generated module builds its node-redis clients through this helper. A
-  // project that has one keeps its own.
-  if (
-    bus.redisClient === 'node-redis' &&
-    (plugins.has('full-stack-starter') ||
-      plugins.has('messaging-plugin') ||
-      plugins.has('queue-plugin'))
-  ) {
-    const helper = nodeRedisModuleFile();
-    created.push({ ...helper, path: joinPath(memberRoot, helper.path), createOnly: true });
-  }
-  // The project's own ignore rules are recorded on the member and its Dockerfile has moved,
-  // so the root's copies are written whatever is at those paths now.
-  for (const file of workspaceContainerFiles(manifest, transport, profile))
-    created.push(file.keepEdited === true ? { ...file, keepEdited: false } : file);
-  for (const file of workspaceK8sFiles(manifest, transport)) created.push(file);
 
   // The root `bunfig.toml` a Bun workspace root carries. Three cases, decided
   // from the file's bytes — read through the bounded reader, after an explicit

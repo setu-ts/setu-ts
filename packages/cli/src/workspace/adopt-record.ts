@@ -19,10 +19,25 @@ import {
 } from '../utils/file-writer.ts';
 import { failureText, isMissingPath } from '../utils/filesystem-errors.ts';
 import { escapeName } from '../utils/names.ts';
+import { DEVTOOL_ENTRY_MODULE } from '../templates/project-files.ts';
 import { type AdoptedFile, moveFile } from './adopt.ts';
+import { conversionPaths } from './adopt-files.ts';
+import { BUNFIG_FILE } from './library.ts';
+import { isMemberName, MEMBERS_DIR } from './manifest.ts';
 
 /** Where the record is while a conversion runs, relative to the project. */
 export const ADOPT_RECORD = '.setu-ts/adopt.json';
+
+/** The files a conversion rewrites after it moved them, or replaces where they are. */
+export const REWRITTEN_FILES: readonly string[] = [
+  'main.ts',
+  'dev.ts',
+  DEVTOOL_ENTRY_MODULE,
+  'package.json',
+  'deno.json',
+  'deno.jsonc',
+  BUNFIG_FILE,
+];
 
 /** What a conversion does to a project, every path relative to it. */
 export interface AdoptRecord {
@@ -38,22 +53,57 @@ export interface AdoptRecord {
 
 const checksum = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex');
 
-/** Whether a value is a list of paths that stay below the project. */
-function isPathList(value: unknown): value is readonly string[] {
+/**
+ * Whether a path segment is Git's own folder on any filesystem: some ignore letter case, trailing
+ * dots and spaces, invisible characters or what follows a colon, and Windows adds a short name.
+ */
+function isGitFolder(segment: string): boolean {
+  const name = segment
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+    .replace(/:.*$/su, '')
+    .replace(/[. ]+$/, '')
+    .toLowerCase();
+  return name === '.git' || /^git~\d+$/.test(name);
+}
+
+/** Whether a value is a path that stays below the project and out of Git's own folder. */
+function isProjectPath(value: unknown): value is string {
+  if (typeof value !== 'string' || value === '' || value.startsWith('/')) return false;
+  return !value.split(/[\\/]/).some((segment) => segment === '..' || isGitFolder(segment));
+}
+
+/**
+ * The member a record's files move into, or `undefined` when they do not move as a conversion moves
+ * them: each once, to its own path below that one member.
+ */
+function memberOf(moves: readonly unknown[]): string | undefined {
+  const members = new Set<string>();
+  const seen = new Set<string>();
+  for (const move of moves) {
+    const { from, to } = (move ?? {}) as Partial<AdoptedFile>;
+    if (!isProjectPath(from) || !isProjectPath(to) || seen.has(from)) return undefined;
+    if (!to.startsWith(`${MEMBERS_DIR}/`) || !to.endsWith(`/${from}`)) return undefined;
+    seen.add(from);
+    members.add(to.slice(MEMBERS_DIR.length + 1, -from.length - 1));
+  }
+  const [member] = members;
+  return members.size === 1 && isMemberName(member!) ? member : undefined;
+}
+
+/** Whether a value is the checksums of what was written to one path. */
+function isChecksums(value: unknown): value is readonly string[] {
   return (
     Array.isArray(value) &&
-    value.every(
-      (path) =>
-        typeof path === 'string' &&
-        path !== '' &&
-        !path.startsWith('/') &&
-        !path.split(/[\\/]/).includes('..'),
-    )
+    value.every((sum) => typeof sum === 'string' && /^[0-9a-f]{64}$/.test(sum))
   );
 }
 
-/** Reads a record's text, or `undefined` when it is not one this module wrote. */
-function parseRecord(text: string): AdoptRecord | undefined {
+/** Reads a record's text, or `undefined` when it is not one a conversion of this project wrote. */
+async function parseRecord(
+  fs: ICliFileSystem,
+  project: string,
+  text: string,
+): Promise<AdoptRecord | undefined> {
   let value: Partial<Record<keyof AdoptRecord, unknown>> | null;
   try {
     value = JSON.parse(text) as typeof value;
@@ -61,17 +111,29 @@ function parseRecord(text: string): AdoptRecord | undefined {
     return undefined;
   }
   const { moves, creates, originals, written } = value ?? {};
-  if (!Array.isArray(moves) || !isPathList(creates)) return undefined;
-  if (!isPathList(moves.flatMap((move: AdoptedFile | null) => [move?.from, move?.to]))) {
+  if (!Array.isArray(moves) || !Array.isArray(creates)) return undefined;
+  if (typeof originals !== 'object' || originals === null) return undefined;
+  if (typeof written !== 'object' || written === null) return undefined;
+  const member = memberOf(moves);
+  if (member === undefined) return undefined;
+  const files = moves as readonly AdoptedFile[];
+  const paths = await conversionPaths(fs, project, member);
+  if (new Set(creates).size !== creates.length || !creates.every((path) => paths.has(path))) {
     return undefined;
   }
-  if (typeof originals !== 'object' || originals === null) return undefined;
-  if (!isPathList(Object.keys(originals))) return undefined;
-  if (!Object.values(originals).every((contents) => typeof contents === 'string')) return undefined;
-  if (typeof written !== 'object' || written === null) return undefined;
-  if (!Object.values(written).every((sums) => Array.isArray(sums))) return undefined;
+  if (
+    !Object.entries(originals).every(
+      ([path, contents]) => REWRITTEN_FILES.includes(path) && typeof contents === 'string',
+    )
+  ) {
+    return undefined;
+  }
+  const writes = new Set([...paths, ...REWRITTEN_FILES, ...files.map((file) => file.to)]);
+  if (!Object.entries(written).every(([path, sums]) => writes.has(path) && isChecksums(sums))) {
+    return undefined;
+  }
   return {
-    moves,
+    moves: files,
     creates,
     originals: originals as Record<string, string>,
     written: written as Record<string, readonly string[]>,
@@ -106,7 +168,7 @@ export async function readAdoptRecord(
   const path = joinPath(project, ADOPT_RECORD);
   if (!(await exists(fs, path))) return undefined;
   await assertInsideProject(fs, project, path);
-  const record = parseRecord((await readExistingText(fs, path)) ?? '');
+  const record = await parseRecord(fs, project, (await readExistingText(fs, path)) ?? '');
   if (record === undefined) {
     throw new Error(
       `${escapeName(path)} is not a record this version of setu adopt can read. Restore the ` +

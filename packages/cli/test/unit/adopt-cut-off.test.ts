@@ -354,26 +354,123 @@ describe('setu adopt after a run that was killed', () => {
     expect(await tree(fs)).toEqual(before);
   });
 
+  const MOVE = { from: 'main.ts', to: 'apps/shop/main.ts' };
+  const SUM = 'a'.repeat(64);
+  const record = (change: Record<string, unknown>): string =>
+    JSON.stringify({ moves: [MOVE], creates: [], originals: {}, written: {}, ...change });
+  const move = (from: unknown, to: unknown = `apps/shop/${from}`): string =>
+    record({ moves: [MOVE, { from, to }] });
+
   it.each([
     'not JSON',
     'null',
     '{}',
-    '{"moves":[{"from":"a"}],"creates":[],"originals":{},"written":{}}',
-    '{"moves":[null],"creates":[],"originals":{},"written":{}}',
-    '{"moves":[],"creates":["../a"],"originals":{},"written":{}}',
-    '{"moves":[],"creates":["/a"],"originals":{},"written":{}}',
-    '{"moves":[],"creates":[],"originals":null,"written":{}}',
-    '{"moves":[],"creates":[],"originals":{"a/../../b":""},"written":{}}',
-    '{"moves":[],"creates":[],"originals":{"a":1},"written":{}}',
-    '{"moves":[],"creates":[],"originals":{}}',
-    '{"moves":[],"creates":[],"originals":{},"written":{"a":1}}',
-  ])('refuses the record %s and leaves the project alone', async (record) => {
-    const fs = createFakeFs({ ...(await project()), [`${ROOT}/${ADOPT_RECORD}`]: record });
+    record({ moves: null }),
+    record({ moves: [] }),
+    record({ moves: [null] }),
+    record({ creates: null }),
+    record({ originals: null }),
+    record({ written: null }),
+    record({ written: undefined }),
+    // A file moves once, to its own path below one member.
+    move('a', null),
+    move('../a'),
+    move('/a'),
+    move('a.ts', 'src/a.ts'),
+    move('a.ts', 'apps/shop/b.ts'),
+    move('a.ts', 'apps/a.ts'),
+    move('a.ts', 'apps/other/a.ts'),
+    move('main.ts'),
+    record({ moves: [{ from: 'a.ts', to: 'apps/shop/src/a.ts' }] }),
+    record({ moves: [{ from: 'a.ts', to: 'apps/Shop/a.ts' }] }),
+    // Git's own folder, in every spelling a filesystem takes for it.
+    ...[
+      '.git/config',
+      '.GIT/config',
+      'src/.git/config',
+      '.git./config',
+      '.git /config',
+      '.git',
+      'GIT~1/config',
+      '.git::$INDEX_ALLOCATION/config',
+      '.g\u200cit/config',
+      'src\\.git\\config',
+    ].flatMap((path) => [
+      move(path),
+      record({ creates: [path] }),
+      record({ originals: { [path]: '' } }),
+      record({ written: { [path]: [SUM] } }),
+    ]),
+    // A path no conversion writes.
+    ...['../a', '/a', 'src/a.ts', '.env', 'apps/other/.gitignore'].flatMap((path) => [
+      record({ creates: [path] }),
+      record({ originals: { [path]: '' } }),
+      record({ written: { [path]: [SUM] } }),
+    ]),
+    record({ creates: ['README.md', 'README.md'] }),
+    record({ originals: { 'main.ts': 1 } }),
+    record({ written: { 'main.ts': 1 } }),
+    record({ written: { 'main.ts': ['abc'] } }),
+    record({ written: { 'main.ts': [1] } }),
+  ])('refuses the record %s and leaves the project alone', async (text) => {
+    const fs = createFakeFs({ ...(await project()), [`${ROOT}/${ADOPT_RECORD}`]: text });
     const before = await tree(fs);
     const refused = await run(fs, ['adopt']);
     expect(refused.code).toBe(1);
+    expect(refused.err).toContain(ADOPT_RECORD);
     expect(refused.err).toContain('Restore the project from Git, delete that file');
     expect(await tree(fs)).toEqual(before);
+  });
+
+  it('reads the records these are changed from', async () => {
+    const whole = record({
+      creates: ['README.md', 'apps/shop/.gitignore'],
+      originals: { 'main.ts': '' },
+      written: { 'apps/shop/main.ts': [SUM], 'README.md': [SUM] },
+    });
+    for (const text of [record({}), move('src/a.ts'), whole]) {
+      const fs = createFakeFs({ [`${ROOT}/${ADOPT_RECORD}`]: text });
+      expect(await readAdoptRecord(fs, ROOT)).toEqual(JSON.parse(text));
+    }
+  });
+
+  it.each(
+    ['node', 'bun', 'deno'].flatMap((runtime) => [
+      [runtime, 'rest', []],
+      ...['full-stack', 'microservice'].flatMap((template) => [
+        [runtime, template, ['--broker', 'kafka']],
+        [runtime, template, ['--broker', 'service-bus']],
+        [runtime, template, ['--broker', 'redis', '--redis-client', 'node-redis']],
+      ]),
+    ]) as [string, string, string[]][],
+  )('reads every record a %s %s project writes %s', async (runtime, template, flags) => {
+    const made = createFakeFs();
+    const created = await run(
+      made,
+      ['new', 'shop', '--template', template, '--runtime', runtime, ...flags],
+      '/w',
+    );
+    expect(created).toMatchObject({ code: 0, err: '' });
+    const texts: string[] = [];
+    const keep = (path: string, data: Uint8Array): void => {
+      if (path.endsWith(ADOPT_RECORD)) texts.push(new TextDecoder().decode(data));
+    };
+    const { writeRegularFile: _whole, ...fs } = made;
+    const adopted = await run(
+      {
+        ...fs,
+        writeFile: (path: string, data: Uint8Array) => {
+          keep(path, data);
+          return made.writeFile(path, data);
+        },
+      } as ICliFileSystem,
+      ['adopt'],
+    );
+    expect(adopted).toMatchObject({ code: 0, err: '' });
+    expect(texts.length).toBeGreaterThan(5);
+    // The last one holds everything the earlier ones do.
+    const disk = createFakeFs({ [`${ROOT}/${ADOPT_RECORD}`]: texts.at(-1)! });
+    expect(await readAdoptRecord(disk, ROOT)).toEqual(JSON.parse(texts.at(-1)!));
   });
 
   it('reports a record it cannot look at', async () => {
