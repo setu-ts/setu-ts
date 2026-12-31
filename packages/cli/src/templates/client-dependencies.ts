@@ -72,8 +72,9 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   'swagger-ui-dist': SWAGGER_UI_DIST_VERSION,
   // The Node WebSocket server is an optional peer of `@setu-ts/runtime`; a
   // package manager never installs it for the consumer (M113h §3.8).
-  // 8.23.2 fixes GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr, both denial of service.
-  ws: '^8.23.2',
+  // 8.23.4 fixes GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525, and 8.23.2 fixed
+  // GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr: all four are denial of service.
+  ws: '^8.23.4',
   zod: '^4.6.6',
 };
 

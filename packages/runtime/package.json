@@ -50,7 +50,7 @@
     "ipaddr.js": "^2.5.0"
   },
   "peerDependencies": {
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   },
   "peerDependenciesMeta": {
     "ws": {
@@ -68,6 +68,6 @@
     "esbuild": "~0.28.0",
     "typescript": "6.0.3",
     "vitest": "5.0.3",
-    "ws": "^8.23.2"
+    "ws": "^8.23.4"
   }
 }

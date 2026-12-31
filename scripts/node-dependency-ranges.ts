@@ -108,8 +108,9 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   // cloudflare-plugin's workerd e2e suites: the `wrangler dev` they run and its
   // config reader; the CLI Workers scaffold's pin (a cloudflare-plugin test ties them).
   wrangler: '~4.172.1',
-  // 8.23.2 fixes GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr, both denial of service.
-  ws: '^8.23.2',
+  // 8.23.4 fixes GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525, and 8.23.2 fixed
+  // GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr: all four are denial of service.
+  ws: '^8.23.4',
   // The BentoCache recipe for cache-plugin's 'custom' store arm (M148 §3.9):
   // a test-only devDependency behind the guarded real-import proof, never a
   // runtime or peer dependency of the plugin.

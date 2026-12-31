@@ -5008,7 +5008,7 @@ describe('setu add — the Node ws peer (M113h §3.8a)', () => {
       string
     >;
     expect(dependencies['@setu-ts/websocket-plugin']).toBe(`^${VERSION}`);
-    expect(dependencies['ws']).toBe('^8.23.2');
+    expect(dependencies['ws']).toBe('^8.23.4');
     expect(h.out.join('\n')).toContain(
       'added ws (the Node WebSocket server, an optional peer of @setu-ts/runtime)',
     );
@@ -5023,7 +5023,7 @@ describe('setu add — the Node ws peer (M113h §3.8a)', () => {
 
     expect(await h.run(['websocket'])).toBe(0);
 
-    expect(JSON.parse(h.read('/app/package.json')).dependencies['ws']).toBe('^8.23.2');
+    expect(JSON.parse(h.read('/app/package.json')).dependencies['ws']).toBe('^8.23.4');
     expect(h.out.join('\n')).toContain('added ws (the Node WebSocket server');
   });
 

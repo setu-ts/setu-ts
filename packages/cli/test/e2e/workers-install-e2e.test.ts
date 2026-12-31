@@ -55,6 +55,14 @@ const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map([
     'GHSA-w7p6-25gg-jppr',
     'the newest miniflare still pins ws 8.23.1; it runs in `wrangler dev` only',
   ],
+  [
+    'GHSA-8862-65x6-997w',
+    'the newest miniflare still pins ws 8.23.1; it runs in `wrangler dev` only',
+  ],
+  [
+    'GHSA-25qv-j4h4-x525',
+    'the newest miniflare still pins ws 8.23.1; it runs in `wrangler dev` only',
+  ],
 ]);
 
 /** Whether `npm` can be spawned on this machine. */

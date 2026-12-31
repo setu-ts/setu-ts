@@ -509,10 +509,14 @@ describe('a time limit answers 504 while the handler is still running', () => {
             if (extra.hook !== undefined) ctx.lifecycle.onResponse(extra.hook);
             const keyed = idempotent({ principal: 'optional', ...route });
             if (order === 'inside') ctx.middleware.add(keyed);
-            ctx.middleware.add(async (_c, next) => {
+            ctx.middleware.add(async (c, next) => {
               let timer: ReturnType<typeof setTimeout> | undefined;
+              // The limit starts with the handler, so a request that never reaches
+              // it cannot time out on a slow machine.
               const limit = new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => reject(new HttpError(504, TIMEOUT_MESSAGE)), 10);
+                c.state.set('test-start-limit', () => {
+                  timer = setTimeout(() => reject(new HttpError(504, TIMEOUT_MESSAGE)), 10);
+                });
               });
               try {
                 await Promise.race([next(), limit]);
@@ -531,6 +535,7 @@ describe('a time limit answers 504 while the handler is still running', () => {
             }
             ctx.router.post('/payments', async (c) => {
               count += 1;
+              (c.state.get('test-start-limit') as (() => void) | undefined)?.();
               await gate;
               return end(c);
             });
