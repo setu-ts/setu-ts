@@ -97,7 +97,8 @@ export class MemoryProvider implements StorageProvider {
    */
   put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
     this.#store.set(path, {
-      data: data.slice(),
+      // Not `slice()`: on a Node `Buffer` that shares the caller's memory.
+      data: new Uint8Array(data),
       ...(options?.contentType === undefined ? {} : { contentType: options.contentType }),
       metadata: options?.metadata === undefined ? {} : { ...options.metadata },
       lastModified: this.#now(),

@@ -152,3 +152,19 @@ describe('MemoryProvider cursors', () => {
     expect(seen).toEqual(['a', '\u{feff}b', '\u{feff}c']);
   });
 });
+
+describe('MemoryProvider given a Node Buffer', () => {
+  it('keeps every object apart from the buffer, its copies and what it hands out', async () => {
+    const provider = new MemoryProvider();
+    await provider.connect();
+    const source = Buffer.from([1, 2, 3]);
+    await provider.put('a', source);
+    await provider.copy('a', 'b');
+    source.fill(9);
+    (await provider.get('a'))!.fill(8);
+    const range = await provider.getRange('a', { start: 0 });
+    new Uint8Array((await range!.getReader().read()).value!.buffer).fill(7);
+    expect(await provider.get('a')).toEqual(new Uint8Array([1, 2, 3]));
+    expect(await provider.get('b')).toEqual(new Uint8Array([1, 2, 3]));
+  });
+});
