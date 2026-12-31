@@ -174,6 +174,11 @@ export class Bulkhead {
       const releaseRequest = this.#holdRequest?.();
       try {
         await this.#waitForSlot(signal);
+        while (!this.#handsOver && this.#active >= this.#maxConcurrent) {
+          // An earlier waiter, or a call that arrived just now, was first.
+          throwIfAborted(signal);
+          await this.#waitForSlot(signal);
+        }
       } finally {
         releaseRequest?.();
       }
@@ -248,14 +253,19 @@ export class Bulkhead {
   /**
    * Passes the slot to the next waiter still in the queue, or frees it. `#active`
    * keeps counting a slot that is handed over, so a call arriving before the
-   * waiter starts does not take it as well. Where the platform can end the
-   * waiter's request, the waiter never starts and would keep the slot for good:
-   * there the slot is freed first and the waiter takes it when it starts, even if
-   * a call that arrived in between has taken it too.
+   * waiter starts does not take it as well. Where the platform can end a
+   * waiter's request, that waiter never starts and would keep the slot for good.
+   * There the slot is freed and every waiter is told, in order: the first one
+   * whose request is alive takes it, and the others wait again.
    */
   #releaseSlot(): void {
+    if (!this.#handsOver) {
+      this.#active--;
+      for (const waiter of this.#queue.splice(0)) waiter.grant();
+      return;
+    }
     const next = this.#queue.shift();
-    if (next === undefined || !this.#handsOver) this.#active--;
+    if (next === undefined) this.#active--;
     next?.grant();
   }
 }

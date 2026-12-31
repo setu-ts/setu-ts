@@ -531,6 +531,26 @@ describe('Bulkhead slot hand-over', () => {
     expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
   });
 
+  it('on Workers wakes every waiting call in order and stays at the limit', async () => {
+    const bulkhead = new Bulkhead({ maxConcurrent: 2, maxQueue: 9 }, undefined, onWorkers);
+    const order: number[] = [];
+    let running = 0;
+    let peak = 0;
+    await Promise.all(
+      Array.from({ length: 9 }, (_, index) =>
+        bulkhead.run(async () => {
+          order.push(index);
+          peak = Math.max(peak, ++running);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          running--;
+        }),
+      ),
+    );
+    expect(order).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(peak).toBe(2);
+    expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+  });
+
   it('on Workers a waiting call whose request has ended keeps no slot', async () => {
     const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, onWorkers);
     const gate = deferred<void>();
