@@ -1,7 +1,7 @@
 node_modules/
-coverage/
+/coverage/
 .setu-ts/write.lock/
 .env
 .env.*
 !.env.example
-dist/
+/dist/

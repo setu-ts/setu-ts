@@ -893,14 +893,17 @@ export async function diagnoseProject(
     for (const finding of duplicatePluginFindings(configAst)) findings.push(finding);
     for (const finding of workersPluginFindings(configAst)) findings.push(finding);
     const unregistered = unregisteredPluginFindings(configAst, installed);
-    const sources = await readProjectSources(fs, dir);
-    for (const finding of unregistered)
-      if (!registeredInAnotherFile(finding, sources)) findings.push(finding);
-    if (mode === 'class-based')
-      for (const finding of await unlistedGateways(sources, config, parseBudget).catch(
-        recordTimeout,
-      ))
-        findings.push(finding);
+    // Reading every source file is only worth it when one of these checks needs them.
+    if (unregistered.length > 0 || mode === 'class-based') {
+      const sources = await readProjectSources(fs, dir);
+      for (const finding of unregistered)
+        if (!registeredInAnotherFile(finding, sources)) findings.push(finding);
+      if (mode === 'class-based')
+        for (const finding of await unlistedGateways(sources, config, parseBudget).catch(
+          recordTimeout,
+        ))
+          findings.push(finding);
+    }
   }
   const starter = configTimeout === undefined ? composingStarter(config) : undefined;
   if (elsewhere !== undefined) {

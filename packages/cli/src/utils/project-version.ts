@@ -20,7 +20,7 @@ import { detectTargetRuntime } from './runtime-detector.ts';
 /** A release line as numbers: `[0, 14]` for 0.14.x and `[1]` for 1.x. */
 type ReleaseLine = readonly number[];
 
-/** The line of a version or range such as `^0.13.0` or `npm:@setu-ts/kernel@^0.13.0/sub`. */
+/** The line of a version or range such as `^0.13.0` or `npm:<package>@^0.13.0/sub`. */
 function releaseLine(specifier: string): ReleaseLine | undefined {
   // Two ranges may fit either version, so neither says which one the project is on.
   if (specifier.includes('||')) return undefined;

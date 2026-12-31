@@ -1902,7 +1902,7 @@ project's `@setu-ts` packages first.
 Treat `1` as "this project refuses the command" and `2` as "the command is typed wrongly". A missing
 member, an unsupported runtime or template, and a file you own in the way now exit `1`.
 
-### Name the build folders of the project root in the ignore files
+### Write `build` and `dist` with a leading slash in the ignore files
 
 **Who:** projects made with an earlier `setu new` that have, or may get, a source folder called
 `build` or `dist`.
@@ -1911,7 +1911,7 @@ In `.gitignore`, `.dockerignore` and `.prettierignore`, write the generated entr
 slash, such as `/dist/` and `/build/`. Without it the entry also matches folders under `src/`, which
 are then missing from Git and from the image. `setu` does not edit these files for you.
 
-### Give each workspace member its own broker address
+### Move a broker address out of `setu.workspace.json`
 
 **Who:** workspaces whose broker address has more than a scheme, host, port and path.
 

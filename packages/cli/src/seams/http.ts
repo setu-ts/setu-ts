@@ -48,6 +48,9 @@ export function routeRegistrarSymbol(names: DerivedNames): string {
   return `register${names.pascal}Routes`;
 }
 
+/** The usual name of that list. */
+export const REGISTRAR_LIST = 'GENERATED_ROUTE_REGISTRARS';
+
 /**
  * The list a generated barrel registers from.
  *
@@ -55,21 +58,27 @@ export function routeRegistrarSymbol(names: DerivedNames): string {
  * hand-written `register<Pascal>Routes(router)` compiles in a file its author may not edit.
  *
  * @param symbols - The registrars, in barrel order; at least one
+ * @param list - The list's name, when the file imports something under the usual one
  * @returns The type and the list
  */
-export function renderRegistrarList(symbols: readonly string[]): string {
+export function renderRegistrarList(
+  symbols: readonly string[],
+  list: string = REGISTRAR_LIST,
+): string {
   return (
     `/** A generated registrar may predate the service-registry parameter. */\n` +
     `type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;\n\n` +
-    `const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [\n` +
+    `const ${list}: readonly GeneratedRouteRegistrar[] = [\n` +
     `${symbols.map((symbol) => `  ${symbol},`).join('\n')}\n];`
   );
 }
 
 /** The statement that calls every entry of {@linkcode renderRegistrarList}. */
-export const REGISTRAR_LIST_CALLS = `  for (const register of GENERATED_ROUTE_REGISTRARS) {
+export function registrarListCalls(list: string = REGISTRAR_LIST): string {
+  return `  for (const register of ${list}) {
     register(router, services);
   }`;
+}
 
 /** Function-controller paths within the single controller family. */
 export const FUNCTION_CONTROLLER_ARTIFACTS: string = 'controller-functions';
@@ -159,7 +168,7 @@ function renderHttpBarrel(mode: GeneratorMode): (artifacts: SeamArtifacts) => st
           // fails `noUnusedParameters` — which the drift gate applies, since it
           // merges this workspace's compiler options into every project it checks.
           '  void router;\n  void services;'
-        : REGISTRAR_LIST_CALLS;
+        : registrarListCalls();
 
     const declarations = [
       ...(registrars.length > 0

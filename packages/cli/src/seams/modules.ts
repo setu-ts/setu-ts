@@ -19,7 +19,8 @@ import { renderImport, seamNames, type SeamArtifacts } from './seam-spec.ts';
 import { templateIdentifiers } from '../utils/template-identifiers.ts';
 import {
   FUNCTION_CONTROLLER_ARTIFACTS,
-  REGISTRAR_LIST_CALLS,
+  REGISTRAR_LIST,
+  registrarListCalls,
   renderRegistrarList,
   routeRegistrarSymbol,
 } from './http.ts';
@@ -89,9 +90,11 @@ function renderRegistrar(
           '  }',
           `  services.register(${service.token}, requestService(${own.local(service.factory, `${service.kebab}ModuleService`)}));`,
         ];
+  // A module named `generated-route-registrars` exports its token under the list's name.
+  const list = service?.token === REGISTRAR_LIST ? 'routeRegistrars' : REGISTRAR_LIST;
   const listed = handWritten && entries.length > 0;
   const calls = listed
-    ? [REGISTRAR_LIST_CALLS]
+    ? [registrarListCalls(list)]
     : entries.map((entry) => `  ${entry.symbol}(router, services);`);
   const body =
     registration.length + calls.length === 0
@@ -99,7 +102,14 @@ function renderRegistrar(
       : [...registration, ...(calls.length === 0 ? ['  void router;'] : calls)].join('\n');
   return `${MODULE_INDEX_MARKER}
 ${commonImport}
-${serviceImports}${entries.map((entry) => `import { ${entry.symbol} } from '${entry.from}';\n`).join('')}${reExports}${listed ? `\n${renderRegistrarList(entries.map((entry) => entry.symbol))}\n` : ''}
+${serviceImports}${entries.map((entry) => `import { ${entry.symbol} } from '${entry.from}';\n`).join('')}${reExports}${
+    listed
+      ? `\n${renderRegistrarList(
+          entries.map((entry) => entry.symbol),
+          list,
+        )}\n`
+      : ''
+  }
 /** Registers the feature${service === undefined ? '' : "'s request-bound service and its"} routes. */
 export function ${symbol}(router: IRouterApi, services?: IServiceRegistry): void {
 ${body}

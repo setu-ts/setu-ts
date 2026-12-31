@@ -579,7 +579,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#expect-exit-1-when-the-project-refuses-a-command)).
 - **BREAKING — cli** (PR pending) — `--broker-url` and `setu.workspace.json` take a broker address
   with only a scheme, host, port and path
-  ([upgrade step](docs/upgrading.md#give-each-workspace-member-its-own-broker-address)).
+  ([upgrade step](docs/upgrading.md#move-a-broker-address-out-of-setuworkspacejson)).
 - **BREAKING — cli** (PR pending) — A module's `index.ts` registers its controllers through a typed
   list, so `setu check` reports the older file until `setu sync` rewrites it
   ([upgrade step](docs/upgrading.md#rewrite-the-module-indexes-with-setu-sync)).
@@ -1521,7 +1521,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#accept-null-in-optional---fields-fields)).
 - **cli** (PR pending) — Generated ignore rules name only the build folders of the project root, so
   a source folder called `build` or `dist` is committed and copied into the image. Not breaking
-  ([upgrade step](docs/upgrading.md#name-the-build-folders-of-the-project-root-in-the-ignore-files)).
+  ([upgrade step](docs/upgrading.md#write-build-and-dist-with-a-leading-slash-in-the-ignore-files)).
 - **cli** (PR pending) — `setu sync` and `setu workspace broker` leave a root `Dockerfile` or
   `.dockerignore` you edited as it is and print the lines it lacks.
 - **cli** (PR pending) — Changing the broker or its Redis client keeps the other settings, and a

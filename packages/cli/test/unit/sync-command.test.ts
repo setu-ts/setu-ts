@@ -553,7 +553,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     await h.fs.writeFile(
       path,
       new TextEncoder().encode(
-        index.replace(/(registerOrdersRoutes\(router, services\);)/, '$1\n  hand();'),
+        index.replace(/( {4}register\(router, services\);\n {2}\})/, '$1\n  hand();'),
       ),
     );
     const mine = 'export function registerOrdersModule() {}\n';
@@ -599,7 +599,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     expect(await h.run(['sync'])).toBe(0);
     expect(h.err.lines.slice(before).join('\n')).not.toContain('rewriting it removes');
     const edited = index.replace(
-      /(registerOrdersRoutes\(router, services\);)/,
+      /( {4}register\(router, services\);\n {2}\})/,
       "$1\n  console.log('hand');",
     );
     await h.fs.writeFile('/app/src/modules/orders/index.ts', new TextEncoder().encode(edited));
@@ -1024,12 +1024,9 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     expect(await h.run(['sync'])).toBe(0);
     const index = h.fs.read('/app/src/modules/orders/index.ts');
     const swapped = index
-      .replace('  registerOrdersRoutes(router, services);\n', '\u0000')
-      .replace(
-        '  registerZetaRoutes(router, services);\n',
-        '  registerOrdersRoutes(router, services);\n',
-      )
-      .replace('\u0000', '  // keep me\n  registerZetaRoutes(router, services);\n');
+      .replace('  registerOrdersRoutes,\n', '\u0000')
+      .replace('  registerZetaRoutes,\n', '  registerOrdersRoutes,\n')
+      .replace('\u0000', '  // keep me\n  registerZetaRoutes,\n');
     expect(swapped).not.toBe(index);
     await h.fs.writeFile('/app/src/modules/orders/index.ts', new TextEncoder().encode(swapped));
     expect(await h.run(['check'])).toBe(1);
@@ -1061,7 +1058,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     const index = h.fs.read('/app/src/modules/orders/index.ts');
     await h.fs.writeFile(
       '/app/src/modules/orders/index.ts',
-      new TextEncoder().encode(index.replace('  registerOrdersRoutes(router, services);\n', '')),
+      new TextEncoder().encode(index.replace('  registerOrdersRoutes,\n', '')),
     );
     const before = h.err.lines.length;
     expect(await h.run(['sync'])).toBe(0);

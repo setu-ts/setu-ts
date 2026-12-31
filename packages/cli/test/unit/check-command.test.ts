@@ -327,9 +327,7 @@ it('X91-3 2b detects a deleted module registrar call through check', async () =>
   const path = '/app/src/modules/inventory/index.ts';
   await h.fs.writeFile(
     path,
-    new TextEncoder().encode(
-      h.fs.read(path).replace('registerInventoryRoutes(router, services);', ''),
-    ),
+    new TextEncoder().encode(h.fs.read(path).replace('  registerInventoryRoutes,\n', '')),
   );
   expect(await h.run(['check'])).toBe(1);
   expect(h.err.text()).toContain('setu.E003');
@@ -478,6 +476,8 @@ it('renders each stable id with its severity and strict counts', () => {
     'src/modules/orders/index.ts does not export registerOrdersModule, which src/modules/index.ts imports from it.',
     'setu.config.ts imports nothing from src/transport/index.ts, so `setu workspace broker`, and `setu workspace rpc` for this member or one it calls, can refuse; add:',
     'app/routes/orphan.tsx is not read by app/routes.ts, so it never becomes a route.',
+    'SchedulerPlugin (line 12) cannot work on Cloudflare Workers: a Worker has no long-lived timer.',
+    'src/gateways/feed.gateway.ts:4 declares the gateway FeedGateway, and no other file names it, so it is never served.',
   ];
   for (const [index, finding] of CHECK_FINDINGS.entries()) {
     for (const strict of [false, true]) {

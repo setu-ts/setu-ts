@@ -85,13 +85,14 @@ describe('a file with Windows line ends', () => {
 describe('comparing a generated list', () => {
   const compare = async (actual: string, expected: string) =>
     await compareManagedFiles(actual, expected, createConfigParseBudget());
-  const list = (names: string) => `const REGISTRARS: readonly unknown[] = [${names}];\n`;
+  const list = (...names: string[]) =>
+    `const REGISTRARS: readonly unknown[] = [\n${names.map((name) => `  ${name},\n`).join('')}];\n`;
 
   it('names each entry that was added or removed, not the whole list', async () => {
-    const difference = await compare(list('a, mine'), list('a, b'));
+    const difference = await compare(list('a', 'mine'), list('a', 'b'));
     const texts = JSON.stringify(difference);
     expect(texts).toContain('mine');
-    expect(texts).toContain('"b"');
+    expect(texts).toContain('"b,"');
     expect(texts).not.toContain('REGISTRARS');
   });
 

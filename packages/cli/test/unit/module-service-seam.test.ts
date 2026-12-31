@@ -74,7 +74,7 @@ describe('renderFunctionalModuleIndex with a module service', () => {
     expect(source).toContain("import { ORDERS } from './orders.token.ts';");
     expect(source.indexOf(REGISTER_LINE)).toBeGreaterThan(-1);
     expect(source.indexOf(REGISTER_LINE)).toBeLessThan(
-      source.indexOf('registerOrdersRoutes(router, services);'),
+      source.indexOf('register(router, services);'),
     );
     expect(source).toContain('if (services === undefined) {');
     expect(source).toContain('registerOrdersModule needs the service registry');
@@ -187,7 +187,7 @@ describe('every index writer keeps the registration', () => {
     expect(await h.run(['generate', 'controller', 'refunds', '--module', 'orders'])).toBe(0);
     const index = h.fs.read('/app/src/modules/orders/index.ts');
     expect(index).toContain(REGISTER_LINE);
-    expect(index).toContain('registerRefundsRoutes(router, services);');
-    expect(index).toContain('registerOrdersRoutes(router, services);');
+    expect(index).toContain('  registerRefundsRoutes,\n');
+    expect(index).toContain('  registerOrdersRoutes,\n');
   });
 });

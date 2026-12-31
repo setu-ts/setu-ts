@@ -38,7 +38,7 @@ describe('an edited workspace Dockerfile or .dockerignore', () => {
     const { fs, run, edit } = await createWorkspace();
     await edit(IGNORE, (text) => text.replaceAll('\n', '\r\n'));
     await run(['generate', 'app', 'billing', '--template', 'rest', '--dotenv', 'local.vars']);
-    expect(fs.read(IGNORE)).toContain('\napps/billing/local.vars\n');
+    expect(fs.read(IGNORE)).toContain('\r\napps/billing/local.vars\r\n');
   });
 
   it('comes back from setu sync once it is deleted, and a dry run says what is kept', async () => {
