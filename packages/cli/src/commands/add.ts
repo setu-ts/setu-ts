@@ -7921,6 +7921,7 @@ async function addOne(
   // Whatever put a variable in a custom dotenv file, Git and the image must not take that file.
   const envFile = await envDestination();
   const dotenvNotices: string[] = [];
+  let exposedNotice: string | undefined;
   if (
     envFile !== undefined &&
     dotenvVariable !== undefined &&
@@ -7928,21 +7929,23 @@ async function addOne(
   ) {
     // The auth and session arms planned these before they wrote their secret.
     if (bare !== 'auth-plugin' && bare !== 'session-plugin') {
+      const found =
+        (await findExisting(deps.fs, [{ path: joinPath(dir, envFile), contents: '' }])).length > 0;
+      const existedBefore = found && !unhintedEnvFiles?.has(envFile);
+      if (!found || args.flags['dry-run'] !== true) unhintedEnvFiles?.add(envFile);
       const guards = await planSecretEnvFileGuards(
         deps,
         dir,
         edits,
         envFile,
         dotenvVariable,
-        (await findExisting(deps.fs, [{ path: joinPath(dir, envFile), contents: '' }])).length > 0,
+        existedBefore,
         true,
       );
       if (!guards.ok) return EXIT_ERROR;
       dotenvNotices.push(...guards.notices);
       if (guards.blockedBy !== undefined)
-        dotenvNotices.push(
-          `${escapeName(guards.blockedBy)} exposes ${escapeName(envFile)} to Git: change that rule, or set ${dotenvVariable} in the environment.`,
-        );
+        exposedNotice = `${escapeName(guards.blockedBy)} exposes ${escapeName(envFile)} to Git: change that rule, or set ${dotenvVariable} in the environment.`;
     }
     const workspace = await workspaceMemberOf(deps.fs, dir);
     if (workspace !== undefined) {
@@ -7992,6 +7995,7 @@ async function addOne(
     // The guidance comes from the same function the real run calls, with the
     // same options: the plan states each write it planned in the future tense.
     if (defaultedConfig !== undefined) printDefaultedDotenvNote(defaultedConfig.name, true);
+    if (exposedNotice !== undefined) deps.log(exposedNotice);
     reportAddGuidance(true);
     return EXIT_OK;
   }
@@ -8057,6 +8061,7 @@ async function addOne(
     );
   }
   for (const notice of dotenvNotices) deps.log(notice);
+  if (exposedNotice !== undefined) deps.log(exposedNotice);
   reportAddGuidance(false);
   if (summary)
     await reportAgentsHint(deps, dir, runtime, dirArgument(stringFlag(args.flags, 'dir')));

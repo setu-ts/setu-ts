@@ -53,11 +53,28 @@ describe('a custom dotenv file setu add writes to', () => {
   it('is named with the nested rule that shows it to Git', async () => {
     const { fs, run } = await customProject('node');
     await fs.writeFile('/w/shop/conf/.gitignore', new TextEncoder().encode('!*.vars\n'));
-    const added = await run(['add', 'database', '--type', 'drizzle']);
-    expect(added.code, added.err).toBe(0);
-    expect(added.out).toContain(
-      `conf/.gitignore exposes ${FILE} to Git: change that rule, or set DATABASE_URL in the environment.`,
-    );
+    for (const flags of [['--dry-run'], []]) {
+      const added = await run(['add', 'database', '--type', 'drizzle', ...flags]);
+      expect(added.code, added.err).toBe(0);
+      expect(added.out).toContain(
+        `conf/.gitignore exposes ${FILE} to Git: change that rule, or set DATABASE_URL in the environment.`,
+      );
+    }
+  });
+
+  it('is not called tracked when the same command created it', async () => {
+    const { fs, run } = await customProject('node');
+    const hint = `git rm --cached ${FILE}`;
+    const created = await run(['add', 'database', 'mail', '--yes']);
+    expect(created.code, created.err).toBe(0);
+    expect(fs.has(`/w/shop/${FILE}`)).toBe(true);
+    expect(created.out).not.toContain(hint);
+
+    const other = await customProject('node');
+    await other.fs.writeFile(`/w/shop/${FILE}`, new TextEncoder().encode('A=1\n'));
+    const kept = await other.run(['add', 'database', 'mail', '--yes']);
+    expect(kept.code, kept.err).toBe(0);
+    expect(kept.out.split(hint)).toHaveLength(2);
   });
 
   it('stops before any write when an ignore file cannot be read', async () => {
