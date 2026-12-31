@@ -22,13 +22,21 @@ describe('readProjectSources', () => {
       'src/a.test.ts': '3',
       'src/types.d.ts': '4',
       'src/data.json': '5',
-      'src/LICENSE': '5',
       'src/.hidden/c.ts': '6',
       'src/node_modules/d.ts': '7',
       'setu.config.ts': '8',
     });
     expect([...files.keys()]).toEqual(['src/a.ts', 'src/deep/b.tsx']);
     expect(complete).toBe(true);
+  });
+
+  it('reads past a file without an extension, which a real disk refuses to list', async () => {
+    const fs = createFakeFs({ '/p/src/a.ts': '1', '/p/src/LICENSE': '2' });
+    const readdir = (path: string) =>
+      path.endsWith('LICENSE') ? Promise.reject(new Error('ENOTDIR')) : fs.readdir(path);
+    const read = await readProjectSources({ ...fs, readdir }, '/p');
+    expect([...read.files.keys()]).toEqual(['src/a.ts']);
+    expect(read.complete).toBe(true);
   });
 
   it('says when it stopped before the end', async () => {
