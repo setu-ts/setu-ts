@@ -169,8 +169,8 @@ describe('EventsPlugin at a stop', () => {
     );
     expect(lines).toContainEqual([
       'warn',
-      'Events were still being handled when the application closed',
-      { events: 2 },
+      'Event handling was unfinished when the application closed',
+      { unfinished: 2 },
     ]);
     release.resolve();
   });

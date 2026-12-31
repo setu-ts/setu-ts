@@ -122,8 +122,8 @@ that is logged the same way, and the remaining subscribers still run.
 
 With `async: true`, `app.stop()` waits for running handlers and for the events they publish. The
 wait ends at `hookTimeoutMs` of `app.start()`, 30 seconds by default. Then `stop()` rejects and a
-warning says how many events were still being handled. A handler must not await `app.stop()`: each
-would wait for the other. Work that must survive a crash belongs in a queue or in the outbox of
+warning counts the calls that were unfinished. A handler must not await `app.stop()`: each would
+wait for the other. Work that must survive a crash belongs in a queue or in the outbox of
 `@setu-ts/messaging-plugin`.
 
 ## Publish after the transaction

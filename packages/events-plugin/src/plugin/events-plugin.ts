@@ -256,8 +256,8 @@ export function EventsPlugin(options?: EventsPluginOptions): IPlugin {
         collector?.close();
         bus.clear();
         if (bus.pendingCount > 0) {
-          output.warn('Events were still being handled when the application closed', {
-            events: bus.pendingCount,
+          output.warn('Event handling was unfinished when the application closed', {
+            unfinished: bus.pendingCount,
           });
         }
       });

@@ -104,7 +104,7 @@ export interface EventsPluginOptions {
    * - `true`: fire-and-forget; `publish` resolves immediately, handler errors
    *   are routed to `errorHandler` asynchronously. A stop waits for running
    *   handlers, at most `StartOptions.hookTimeoutMs`, and then logs how many
-   *   events were still being handled.
+   *   calls were unfinished.
    */
   async?: boolean;
   /**
