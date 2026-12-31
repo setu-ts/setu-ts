@@ -12,7 +12,12 @@ it('answers for the tables of drizzle and for the models of prisma', async () =>
   ]);
 
   const prisma = new PrismaAdapter({
-    prismaClient: { order: {}, $connect: async () => {}, $disconnect: async () => {} },
+    prismaClient: {
+      order: {},
+      $connect: async () => {},
+      $disconnect: async () => {},
+      $transaction: async () => {},
+    },
   } as never);
   expect(prisma.hasEntity('Order')).toBe(false);
   await prisma.connect();

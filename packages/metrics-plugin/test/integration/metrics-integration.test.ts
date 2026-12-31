@@ -174,8 +174,9 @@ describe('Metrics integration (through the real kernel pipeline)', () => {
     expect(handlerCalls).toBe(0);
 
     // Placement: the request was still counted by the outer metrics middleware.
+    // It never reached a route.
     const requests = metricsOf(app).get('http_requests_total') as Counter;
-    expect(requests.getValue({ method: 'GET', status: '401', route: '/guarded' })).toBe(1);
+    expect(requests.getValue({ method: 'GET', status: '401', route: 'unmatched' })).toBe(1);
 
     await app.stop();
   });

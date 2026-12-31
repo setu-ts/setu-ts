@@ -65,7 +65,8 @@ async function start(
 describe('the names in record.dataChanges.entities', () => {
   const known = () => DatabasePlugin({ type: 'custom', adapter: new KnownEntities() });
   const recording = (...entities: string[]): AuditPluginOptions => ({
-    storage: 'log',
+    storage: 'database',
+    options: { client: { insert: () => Promise.resolve(), select: () => Promise.resolve([]) } },
     record: { dataChanges: { entities } },
   });
 

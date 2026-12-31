@@ -1537,7 +1537,7 @@ describe('review fixes (M139b)', () => {
     });
     const { clients: f } = clients({ clock: () => now }, configured);
     expect(await call(f.client(BILLING, 'http://h:1', { timeoutMs: 500 }))).toBe('ok');
-    expect(configured.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([undefined, 470]);
+    expect(configured.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([500, 470]);
 
     const configuredSpent = fakeNode(() => {
       now += 600;
@@ -1549,8 +1549,12 @@ describe('review fixes (M139b)', () => {
     );
     expect(configuredSpent.built[0]!.calls).toHaveLength(1);
 
-    // timeoutMs <= 0 is Connect's "no deadline": retried with none, however long it took.
-    for (const none of [0, -1]) {
+    // Zero is "no limit": sent again with none, however long it took. A negative
+    // time is one that is over: sent once, with the shortest limit there is.
+    for (const [given, sent] of [
+      [0, [0, 0]],
+      [-1, [1]],
+    ] as const) {
       const noDeadline = fakeNode(() =>
         results.length > 0 ? results.shift()!() : Promise.resolve('ok'),
       );
@@ -1559,8 +1563,12 @@ describe('review fixes (M139b)', () => {
         return Promise.reject(nodeRefusal());
       });
       const { clients: h } = clients({ clock: () => now }, noDeadline);
-      expect(await call(h.client(BILLING, 'http://h:1'), undefined, none)).toBe('ok');
-      expect(noDeadline.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([none, none]);
+      const outcome = await call(h.client(BILLING, 'http://h:1'), undefined, given).catch(
+        (error: unknown) => error,
+      );
+      if (given === 0) expect(outcome).toBe('ok');
+      else expect(outcome).toBeInstanceOf(FakeUnavailableError);
+      expect(noDeadline.built[0]!.calls.map((x) => x.timeoutMs)).toEqual(sent);
     }
   });
 });

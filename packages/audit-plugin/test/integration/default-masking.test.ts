@@ -92,13 +92,11 @@ describe('masking without configuration', () => {
       born = new Date(0);
       home = new URL('https://example.com/a');
     }
-    const broken = Object.assign(new User(), { prefs: undefined });
-    Object.defineProperty(broken, 'extra', {
-      enumerable: true,
-      get: () => {
+    class Unreadable extends User {
+      get toJSON(): never {
         throw new Error('unreadable');
-      },
-    });
+      }
+    }
     const { app, lines, audit } = await start({ storage: 'log' });
     const write = (before: unknown) =>
       audit.log({ action: 'a', resource: 'r', result: 'success', before: { user: before } });
@@ -109,7 +107,7 @@ describe('masking without configuration', () => {
       expect(line).toContain('"roles":["admin"]');
       expect(line).toContain('"born":"1970-01-01T00:00:00.000Z"');
       expect(line).toContain('"home":"https://example.com/a"');
-      await write(broken);
+      await write(new Unreadable());
       expect(lines.join('\n')).not.toContain(SECRET);
       expect(lines).toHaveLength(2);
     } finally {

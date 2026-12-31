@@ -44,8 +44,7 @@ describe('Counter', () => {
     };
     const counter = new Counter('test_counter', config);
 
-    counter.observe(10);
-    expect(counter.getValue()).toEqual(10);
+    expect(() => counter.observe(10)).toThrow('requires labels: method');
 
     counter.observe(5, { method: 'GET' });
     expect(counter.getValue({ method: 'GET' })).toEqual(5);

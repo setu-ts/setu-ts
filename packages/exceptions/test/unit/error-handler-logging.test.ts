@@ -287,6 +287,7 @@ describe('errorHandler logging and pure status prediction', () => {
         path: '/',
         status: 404,
         error: expect.stringContaining('missing'),
+        classifiers: { statusCode: 404 },
       });
     });
   });

@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { ILogger, IPlugin, LogMetadata } from '@setu-ts/common';
+import { RuntimePlugin } from '@setu-ts/runtime';
 import { createApplication } from '../../src/index.ts';
 import type { ApplicationOptions } from '../../src/index.ts';
 import { recordingLogger, withMessage } from '../fixtures/recording-logger.ts';
@@ -9,9 +10,13 @@ import type { LogCall } from '../fixtures/recording-logger.ts';
 import { runtimePlugin } from '../fixtures/runtime-plugin.ts';
 
 /** An application whose handlers keep the id they saw. */
-async function start(options: ApplicationOptions = {}, plugins: IPlugin[] = []) {
+async function start(
+  options: ApplicationOptions = {},
+  plugins: IPlugin[] = [],
+  runtime: IPlugin = runtimePlugin(),
+) {
   const seen: string[] = [];
-  const app = createApplication({ ...options, plugins: [runtimePlugin(), ...plugins] });
+  const app = createApplication({ ...options, plugins: [runtime, ...plugins] });
   app.router.get('/json', (ctx) => {
     seen.push(ctx.id);
     return ctx.response.json({ ok: true });
@@ -51,7 +56,7 @@ async function start(options: ApplicationOptions = {}, plugins: IPlugin[] = []) 
 
 describe('the X-Request-Id header', () => {
   it('carries ctx.id on every kind of answer', async () => {
-    const { app, seen, get } = await start();
+    const { app, seen, get } = await start({}, [], RuntimePlugin());
     try {
       for (const path of ['/json', '/headers', '/stream', '/empty', '/boom']) {
         const answer = await app.fetch(new Request(`http://localhost${path}`));
