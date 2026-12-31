@@ -22,6 +22,7 @@
  */
 import type {
   HandlerResult,
+  IErrorResponder,
   ILogger,
   IRequestContext,
   IRuntimeServices,
@@ -133,13 +134,25 @@ export interface ErrorHandlerOptions {
    *
    * The hook owns its returned response's status, headers, and body; that
    * application-owned result is not masked. It is
-   * called only for errors caught by this middleware, not responder-based
-   * terminals such as an unmatched-path `404`.
+   * called for errors caught by this middleware, and for an address without a
+   * route when {@linkcode ErrorHandlerOptions.respondToUnmatched} is `true`;
+   * not for another refusal a middleware writes itself.
    */
   readonly respond?: (
     error: HttpError,
     ctx: IRequestContext,
   ) => HandlerResult | undefined | Promise<HandlerResult | undefined>;
+  /**
+   * A boolean. When `true`, `respond` also answers an address no route
+   * matches, with a `404` error, so an application can show its own page
+   * there. A plain `404` that global middleware answers through the configured
+   * format counts as such, as routes are matched after it. A page that a
+   * middleware writes after `next()` stays. Nothing is logged for it. Defaults
+   * to `false`: the configured format answers. Needs `respond`.
+   *
+   * @since 0.15.0
+   */
+  readonly respondToUnmatched?: boolean;
 }
 
 /** The `application/problem+json` content type for Problem Details responses. */
@@ -162,6 +175,11 @@ const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ErrorHandlerFormatter> = new Set([
   rfc9457Formatter,
   rfc7807Formatter,
 ]);
+
+/** The body a response holds now, to see whether something replaced it. */
+function bodyOf(target: object): unknown {
+  return (target as IRequestContext).response.snapshot().body;
+}
 
 /**
  * Creates a global error-handler middleware.
@@ -186,8 +204,9 @@ const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ErrorHandlerFormatter> = new Set([
  * @param options - Error handler configuration
  * @returns A middleware function
  * @throws {TypeError} When `options` is not an object, `includeStackTrace`, `maskInternalErrors` or
- *   `logErrors` is not a boolean, `respond` is not a function, or `format` is
- *   neither a built-in format name nor a function
+ *   `logErrors` is not a boolean, `respond` is not a function, `format` is
+ *   neither a built-in format name nor a function, or `respondToUnmatched` is
+ *   not a boolean or is `true` without `respond`
  * @since 0.1.0
  */
 export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction {
@@ -201,11 +220,32 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
     checks.boolean('maskInternalErrors', options?.maskInternalErrors) ?? true;
   const logErrors = checks.boolean('logErrors', options?.logErrors) ?? true;
   const respond = checks.func('respond', options?.respond);
+  const respondToUnmatched =
+    checks.boolean('respondToUnmatched', options?.respondToUnmatched) ?? false;
+  if (respondToUnmatched && respond === undefined) {
+    throw new TypeError(
+      "exceptions: 'respondToUnmatched' needs 'respond', the function that writes the answer.",
+    );
+  }
   const contentType = PROBLEM_DETAILS_FORMATTERS.has(formatter) ? PROBLEM_JSON : JSON_CONTENT_TYPE;
   // The responder is built ONCE at factory time from the formatter and content
   // type already resolved above, and published per request below: one
   // `Map.set` of a pre-built object, not a re-resolution (AI_GUIDELINES §14).
-  const responder = createErrorResponder(formatter, contentType);
+  const formatted = createErrorResponder(formatter, contentType);
+  // The kernel answers an address without a route through the responder, with a
+  // bare 404. A 404 that says more (an unknown tenant) is another refusal.
+  const unmatched = new WeakMap<object, unknown>();
+  const responder: IErrorResponder = respondToUnmatched
+    ? {
+        ...formatted,
+        respond(target, init) {
+          formatted.respond(target, init);
+          if (init.status === 404 && init.detail === undefined && init.problem === undefined) {
+            unmatched.set(target, bodyOf(target));
+          }
+        },
+      }
+    : formatted;
 
   const handleError = async (
     ctx: IRequestContext,
@@ -217,7 +257,6 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
     ctx.state.set(ERROR_RESPONDER_STATE_KEY, responder);
     try {
       await next();
-      return;
     } catch (rawError) {
       // Normalize: HttpError passes through, anything else becomes a 500.
       const isHttpError = rawError instanceof HttpError;
@@ -353,6 +392,22 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
       ctx.response.status(responseError.statusCode);
       return output;
     }
+    if (
+      respond === undefined ||
+      !unmatched.has(ctx) ||
+      ctx.route !== undefined ||
+      ctx.response.snapshot().status !== 404 ||
+      // A middleware that ran after `next()` has written its own page.
+      bodyOf(ctx) !== unmatched.get(ctx)
+    ) {
+      return;
+    }
+    (ctx.response as { dropBodyHeaders?: () => void }).dropBodyHeaders?.();
+    const page = await respond(new HttpError(404, statusTitle(404)), ctx);
+    if (page === undefined) {
+      formatted.respond(ctx, { status: 404, title: statusTitle(404) });
+    }
+    return page;
   };
 
   // Brand the middleware with the SAME responder it publishes into `ctx.state`
