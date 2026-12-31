@@ -375,8 +375,6 @@ describe('TelemetryService', () => {
   // - "should skip parentContext when parentSpan bridge has no _context"
   // - "should not set parentContext when only parentSpan is provided (F5)"
 
-  // F7 regression: OtelSpan.spanContext() normalizes numeric traceFlags to
-  // 2-hex string. This test verifies that a fake OTel span returning
   it('gives the caller its own error when that error cannot be read', async () => {
     const ended = vi.fn();
     const span = {
@@ -399,6 +397,8 @@ describe('TelemetryService', () => {
     expect(ended).toHaveBeenCalledOnce();
   });
 
+  // F7 regression: OtelSpan.spanContext() normalizes numeric traceFlags to
+  // 2-hex string. This test verifies that a fake OTel span returning
   // `traceFlags: 1` (number) gets normalized to `"01"` (string).
   it('should normalize numeric traceFlags to 2-hex string in spanContext (F7)', async () => {
     const fakeHost = {

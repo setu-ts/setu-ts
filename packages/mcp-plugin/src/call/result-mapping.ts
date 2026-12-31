@@ -10,7 +10,7 @@ export function toolError(text: string): CallToolResult {
 
 /** Header the idempotency plugin sets on a stored answer replayed to the caller. */
 const REPLAYED_HEADER = 'Idempotent-Replayed';
-/** Text appended to a successful result whose answer was replayed. */
+/** Text appended to a result whose answer was replayed. */
 const REPLAYED_TEXT =
   'This is the stored answer of an earlier identical call. Nothing ran this time.';
 /** Result `_meta` key marking a replayed answer. */

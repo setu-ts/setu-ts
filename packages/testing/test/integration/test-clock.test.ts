@@ -105,6 +105,19 @@ describe('createTestClock', () => {
     }
   });
 
+  it('moves on after a timer between two milliseconds has thrown', async () => {
+    const { app, clock, runtime } = await started();
+    try {
+      runtime.setTimeout(() => {
+        throw new Error('boom');
+      }, 1.5);
+      await expect(clock.advance(5)).rejects.toThrow('boom');
+      await expect(clock.advance(5)).resolves.toBeUndefined();
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('refuses a time it cannot read, a move it cannot make, and a clock nobody uses', async () => {
     expect(() => createTestClock('tomorrow')).toThrow(RangeError);
     const clock = createTestClock(new Date(5));

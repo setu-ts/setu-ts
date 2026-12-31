@@ -4,8 +4,7 @@
  * that register via `defineWorkerTask`.
  */
 import { execFile } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
@@ -248,7 +247,7 @@ describe('WorkerPoolPlugin — e2e on real worker threads', () => {
         '--import',
         new URL('../../../../scripts/lib/source-register.ts', import.meta.url).href,
         '--import',
-        pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href,
+        new URL('../../../cli/node_modules/tsx/dist/esm/index.mjs', import.meta.url).href,
         fileURLToPath(new URL('../fixtures/memory-limit-process.ts', import.meta.url)),
       ],
       { env, timeout: 30_000 },

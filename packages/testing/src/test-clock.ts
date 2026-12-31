@@ -134,7 +134,7 @@ export function createTestClock(start: Date | number | string): TestClock {
       const runtime = base;
       const turn = (): Promise<void> => new Promise((resolve) => runtime.setTimeout(resolve, 0));
       const until = elapsed + ms;
-      if (!Number.isSafeInteger(until)) {
+      if (until > Number.MAX_SAFE_INTEGER) {
         throw new RangeError('TestClock.advance: the clock cannot go that far.');
       }
       advancing = true;
