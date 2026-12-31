@@ -15462,7 +15462,7 @@ Ingress routes nothing.
 | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `generate app` outside a workspace                               | No `setu.workspace.json` in the target directory. Exits `1` naming `setu new <name> --workspace`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A member name already in use                                     | Exits `1` naming the directory it already has. The `managed` exemption covers regenerated modules only, never a member's own source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `--runtime cloudflare-workers`                                   | `deno`, `node` and `bun` all host a workspace; Workers does not, and that is a topology difference rather than a missing profile — each Worker is its own deploy unit with its own `wrangler.toml`, so several in one repository are several deployments, not members sharing a root manifest and a lockfile. Exits `1` naming `setu new <name> --runtime <target>` for a standalone project.                                                                                                                                                                                                                         |
+| `--runtime cloudflare-workers`                                   | `deno`, `node` and `bun` all host a workspace; Workers does not, and that is a topology difference rather than a missing profile — each Worker is its own deploy unit with its own `wrangler.toml`, so several in one repository are several deployments, not members sharing a root manifest and a lockfile. `generate app` exits `1` and `new --workspace` exits `2`, both naming `setu new <name> --runtime <target>` for a standalone project.                                                                                                                                                                    |
 | `--template full-stack` on a broker transport                    | That template composes its curated plugin set through a starter factory, so a broker's `MessagingPlugin` rewrite cannot be applied without silently leaving the starter default in place. The command refuses it rather than scaffolding a member that reaches nobody. `grpc` is supported: its `GrpcPlugin()` contribution is registered after the starter factory returns, with no `basePath`, and the generated form-CSRF policy exempts the member's proto package, health and reflection paths only. `http`, `grpc`, and `memory` are allowed; the root gains `nodeModulesDir` when the frontend member arrives. |
 | `generate app --port` on a taken port                            | Two members on one port cannot both bind, while every sibling's map names both — so one name would resolve to the other service. Exits `1` naming the member that holds it. A free port is honoured, and allocation still derives from the highest in use, so a hand-picked port moves the ceiling rather than being reused.                                                                                                                                                                                                                                                                                          |
 | `new --workspace --di`                                           | The independent DI switch is retired. Exits `2` directing the caller to `--style class-based` (with `--template rest` or `microservice`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -15834,9 +15834,10 @@ src/modules/<name>/<name>.e2e.test.ts       real-HTTP contract test
 src/modules/index.ts                        the aggregate barrel  (managed — regenerated)
 ```
 
-The aggregate barrel exports `MODULES` and `registerModules`, and the `class-based` template's
-`setu.config.ts` imports both. It also exports `MODULE_CONTROLLERS` and `MODULE_SERVICES` while a
-module has no `@Module` declaration. `MODULES` goes to `DecoratorPlugin`:
+The aggregate barrel exports `MODULES` and `registerModules`. A new class-based project has no
+barrel; its first `setu g module` writes it and changes `setu.config.ts` to import both. It also
+exports `MODULE_CONTROLLERS` and `MODULE_SERVICES` while a module has no `@Module` declaration.
+`MODULES` goes to `DecoratorPlugin`:
 
 ```typescript
 import { MODULES } from './src/modules/index.ts';
@@ -15844,8 +15845,9 @@ import { MODULES } from './src/modules/index.ts';
 DecoratorPlugin({ modules: [...MODULES] });
 ```
 
-So generating a module changes only files the CLI owns. Regenerating over an existing module still
-refuses on that module's own files; the barrel is rewritten either way and lists each module once.
+After that, generating a module changes only files the CLI owns. Regenerating over an existing
+module still refuses on that module's own files; the barrel is rewritten either way and lists each
+module once.
 
 A project scaffolded before this schematic existed has no barrel import: in class mode, add the two
 lines above to `setu.config.ts` once; in functional mode, `setu g module` prints the
@@ -15856,10 +15858,10 @@ already there, and `setu g module` adds request-bound modules beside it.
 `--module <name>` places a `service`, `route` (functional only), `controller` or `schema` inside an
 admitted module: in functional mode the file lands in `src/modules/<name>/` and the module's
 CLI-owned `index.ts` is regenerated to register it, with a module-scoped route or controller
-mounting at `/<module>/<name>`; in class-based mode the file is written and the
-`@Module({ providers | controllers })` line to add is printed — the declaration is never edited —
-and a module-scoped service registers under the token `<module>.<name>-service` (for example
-`billing.invoice-service`).
+mounting at `/<module>/<name>`; in class-based mode the class is added to the `@Module`
+declaration's `providers` or `controllers` array when that is a plain array literal, otherwise the
+line to add is printed, and a module-scoped service registers under the token
+`<module>.<name>-service` (for example `billing.invoice-service`).
 
 A host template declares `@std/testing` and `@std/expect` so the emitted test runs with no further
 setup — as a `deno.json` import on Deno. Node, Bun and Cloudflare Workers declare neither: their

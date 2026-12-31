@@ -305,10 +305,10 @@ command that writes a member's custom dotenv file, such as `setu add auth`, stop
 A real run prints the notes below. `--dry-run` lists only the files, and what stays at the root.
 
 - After a killed run, delete `.setu-ts/write.lock/` and run `setu adopt` again before you edit the
-  moved files: it puts the project back, then converts it. If you edited a file after the kill,
-  `adopt` stops, names the file and says what to do; files Git brought back unchanged do not stop
-  it. After Ctrl+C at the very end the exit code is `130`, but the conversion is complete: run
-  `setu check`.
+  moved files: it puts the project back, then converts it. An edit made after the kill is kept when
+  the file only moves. When putting the project back would lose the edit, `adopt` stops, names the
+  file and says what to do; files Git brought back unchanged do not stop it. After Ctrl+C at the
+  very end the exit code is `130`, but the conversion is complete: run `setu check`.
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
   `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`
