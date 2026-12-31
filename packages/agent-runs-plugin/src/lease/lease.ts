@@ -80,7 +80,13 @@ export async function claim(
     return undefined;
   const held = await store.update(
     row.id,
-    { status: row.status, leaseVersion: row.leaseVersion, leaseUntil: row.leaseUntil },
+    {
+      status: row.status,
+      leaseVersion: row.leaseVersion,
+      leaseUntil: row.leaseUntil,
+      // A late holder can still reset the count; one read before that is not written back.
+      crashes: row.crashes,
+    },
     {
       status: 'running',
       leaseVersion: row.leaseVersion + 1,

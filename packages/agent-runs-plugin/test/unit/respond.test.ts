@@ -8,6 +8,20 @@ import { setTimeout as nextTurn } from 'node:timers/promises';
 async function read(ctx: ReturnType<Awaited<ReturnType<typeof harness>>['ctx']>): Promise<string> {
   return new Response(ctx.response.snapshot().body as ReadableStream<Uint8Array>).text();
 }
+/** Collects a response while it streams, so a test can look at it between two events. */
+function collect(ctx: ReturnType<Awaited<ReturnType<typeof harness>>['ctx']>): {
+  readonly text: () => string;
+  readonly done: Promise<string>;
+} {
+  let text = '';
+  const stream = ctx.response.snapshot().body as ReadableStream<Uint8Array>;
+  const done = (async () => {
+    const decoder = new TextDecoder();
+    for await (const part of stream) text += decoder.decode(part, { stream: true });
+    return text;
+  })();
+  return { text: () => text, done };
+}
 describe('stream replay', () => {
   it('cancel during the poll wait starts no further get or chunks read', async () => {
     const h = await harness();
@@ -514,11 +528,14 @@ describe('stream replay', () => {
         pollIntervalMs: 1,
         local: log,
       });
-      for (let i = 0; i < 30; i++) await Promise.resolve();
+      const response = collect(ctx);
+      await nextTurn(0);
+      expect(response.text()).toContain('"type":"start"');
+      expect(response.text()).not.toContain('"type":"error"');
       await lease.write({ status: 'failed' });
-      for (let i = 0; i < 30; i++) await Promise.resolve();
+      await nextTurn(0);
       h.fire(1);
-      const text = await read(ctx);
+      const text = await response.done;
       expect(text.match(/"type":"error"/g)).toHaveLength(1);
       expect(text).toContain(`id: 0.1.${epoch}\n`);
       expect(text.indexOf('"type":"error"')).toBeLessThan(text.indexOf('[DONE]'));
@@ -550,10 +567,14 @@ describe('stream replay', () => {
         headers: {},
         pollIntervalMs: 1,
       });
+      const response = collect(ctx);
+      await nextTurn(0);
+      expect(response.text()).toContain('"type":"start"');
+      expect(response.text()).not.toContain('"type":"error"');
       await h.store.update('run', { leaseVersion: 0 }, { status: 'failed' });
-      for (let i = 0; i < 30; i++) await Promise.resolve();
+      await nextTurn(0);
       h.fire(1);
-      const text = await read(ctx);
+      const text = await response.done;
       expect(text.match(/"type":"error"/g)).toHaveLength(1);
       expect(text).toContain('id: 0.1.0\n');
       expect(text.indexOf('"type":"error"')).toBeLessThan(text.indexOf('[DONE]'));

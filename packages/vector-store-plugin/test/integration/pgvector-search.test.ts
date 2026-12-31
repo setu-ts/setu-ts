@@ -72,10 +72,10 @@ it.skipIf(!PGVECTOR_URL)(
     const memoryAdapter = new MemoryVectorStore();
     const exactAdapter = new PgVectorStore({ db: drizzle(pool) });
     const indexAdapter = new PgVectorStore({ db: drizzle(pool), exactSearchLimit: 0 });
-    const oracle = await storeFor(memoryAdapter);
-    const exact = await storeFor(exactAdapter);
-    const indexed = await storeFor(indexAdapter);
     try {
+      const oracle = await storeFor(memoryAdapter);
+      const exact = await storeFor(exactAdapter);
+      const indexed = await storeFor(indexAdapter);
       for (const store of [oracle, exact, indexed]) {
         await store.upsert(COLLECTION, SMALL, SMALL_RECORDS);
         await store.upsert(COLLECTION, LARGE, LARGE_RECORDS);
@@ -123,11 +123,12 @@ it.skipIf(!PGVECTOR_URL)(
         });
       }
     } finally {
-      await memoryAdapter.close();
-      await exactAdapter.close();
-      await indexAdapter.close();
-      await pool.query(`DROP TABLE IF EXISTS "vs_${COLLECTION}"`);
-      await pool.end();
+      try {
+        await Promise.allSettled([memoryAdapter, exactAdapter, indexAdapter].map((a) => a.close()));
+        await pool.query(`DROP TABLE IF EXISTS "vs_${COLLECTION}"`);
+      } finally {
+        await pool.end();
+      }
     }
   },
 );
