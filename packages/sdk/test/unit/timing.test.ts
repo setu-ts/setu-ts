@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { createDefaultClientTiming } from '../../src/http/timing.ts';
+import { createAttemptTimeout, createDefaultClientTiming } from '../../src/http/timing.ts';
 
 describe('createDefaultClientTiming', () => {
   it('now() returns a positive number', () => {
@@ -183,5 +183,84 @@ describe('createDefaultClientTiming', () => {
     const sleepPromise = timing.sleep(100, fakeSignal);
 
     await expect(sleepPromise).rejects.toThrow();
+  });
+});
+
+describe('createAttemptTimeout', () => {
+  it('rejects the deadline with TimeoutError and aborts the attempt signal', async () => {
+    const attempt = createAttemptTimeout(20);
+    const failure = attempt.deadline.catch((error: unknown) => error);
+    void attempt.signal.addEventListener('abort', () => {}, { once: true });
+    const reason = await failure;
+    expect((reason as DOMException).name).toBe('TimeoutError');
+    expect((reason as DOMException).message).toBe('No answer within 20 ms.');
+    expect(attempt.signal.aborted).toBe(true);
+    expect(attempt.signal.reason).toBe(reason);
+  });
+
+  it('stops the deadline at arrived(), and detaches the caller on dispose', async () => {
+    const controller = new AbortController();
+    const attempt = createAttemptTimeout(20, controller.signal);
+    attempt.arrived();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // The deadline never fired; a pending deadline with no listener is inert.
+    let rejected = false;
+    void attempt.deadline.catch(() => {
+      rejected = true;
+    });
+    attempt.dispose();
+    controller.abort();
+    expect(attempt.signal.aborted).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(rejected).toBe(false);
+  });
+
+  it('mirrors a mid-flight caller abort with the caller reason', () => {
+    const controller = new AbortController();
+    const attempt = createAttemptTimeout(10_000, controller.signal);
+    controller.abort(new Error('caller left'));
+    expect(attempt.signal.aborted).toBe(true);
+    expect(attempt.signal.reason).toBe(controller.signal.reason);
+    // The deadline still runs; dispose clears it.
+    attempt.dispose();
+  });
+
+  it('aborts at once for an already-aborted caller signal', () => {
+    const controller = new AbortController();
+    controller.abort(new Error('left before'));
+    const attempt = createAttemptTimeout(10_000, controller.signal);
+    expect(attempt.signal.aborted).toBe(true);
+    expect(attempt.signal.reason).toBe(controller.signal.reason);
+    attempt.dispose();
+  });
+
+  it('leaves no listener behind after dispose (counting signal)', () => {
+    let added = 0;
+    let removed = 0;
+    const counting = {
+      get aborted(): boolean {
+        return false;
+      },
+      get reason(): undefined {
+        return undefined;
+      },
+      addEventListener(): void {
+        added += 1;
+      },
+      removeEventListener(): void {
+        removed += 1;
+      },
+    } as unknown as AbortSignal;
+    const attempt = createAttemptTimeout(10, counting);
+    expect(added).toBe(1);
+    attempt.dispose();
+    expect(removed).toBe(1);
+  });
+
+  it('disposes cleanly without a caller signal', () => {
+    const attempt = createAttemptTimeout(10);
+    attempt.arrived();
+    attempt.dispose();
+    expect(attempt.signal.aborted).toBe(false);
   });
 });

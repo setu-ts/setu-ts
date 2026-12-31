@@ -47,7 +47,7 @@ app.register(
       // Omit `allowedHeaders` and an allowed origin's preflight echoes whatever
       // the browser asked for. List them here to allow only those.
       allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-csrf-token'],
-      exposedHeaders: ['idempotent-replayed'],
+      exposedHeaders: ['idempotent-replayed', 'idempotent-body-omitted', 'retry-after'],
       maxAge: 86400,
     },
     // Security headers — ON by default; customize here
@@ -77,7 +77,8 @@ app.register(
 ```
 
 A keyed SDK request carries a non-safelisted header, so the preflight must allow `idempotency-key`.
-The page can read `Idempotent-Replayed` only when it is exposed through `exposedHeaders`.
+The page can read `Idempotent-Replayed`, `Idempotent-Body-Omitted` and `Retry-After` only when they
+are exposed through `exposedHeaders`.
 
 ### Per-Route Middleware
 
@@ -106,16 +107,18 @@ app.router.post('/api/data', {
 | Concern          | Priority | Description                                         |
 | ---------------- | -------- | --------------------------------------------------- |
 | Security Headers | 10       | Sets response headers before every later middleware |
-| IP Security      | 120      | Resolves client IP early for downstream stages      |
-| CORS             | 125      | Standard CORS handling + preflight short-circuit    |
+| IP Security      | 35       | Resolves client IP early for downstream stages      |
+| CORS             | 38       | Standard CORS handling + preflight short-circuit    |
 | Request Size     | 180      | Rejects oversized bodies before other processing    |
 | CSRF             | 270      | Validates CSRF after headers, before auth (300)     |
 
 Security headers and CORS set their headers before calling `next()`, so every response produced
 after them carries those headers, including the request-size 400 and 413. CORS runs after IP
-security because an origin matcher may read the resolved client address or public origin. Security
-headers at 10 also cover the tenant (40) and locale (45) refusals and every error response the error
-handler (0) builds from a throw after priority 10.
+security because an origin matcher may read the resolved client address or public origin. It runs
+before tenant (40) and locale (45) resolution and request logging (100): a preflight is answered
+without a tenant, a tenant refusal carries the CORS headers, an `origin` function sees no tenant or
+locale, and an answered preflight is not in the request log. Security headers at 10 also cover every
+error response the error handler (0) builds from a throw after priority 10.
 
 ## Defaults
 
@@ -153,9 +156,12 @@ handler (0) builds from a throw after priority 10.
 | `exposedHeaders?` | `string[]`                            | `[]`                 | Exposed response headers                                                                                  |
 | `maxAge?`         | `number`                              | —                    | Preflight cache max age (seconds); a whole number of at least `-1`; `-1` switches the preflight cache off |
 
-`origin: true` reflects the request origin. A text or list entry that holds `*` or `,` is refused. A
-matcher function may be asynchronous: `true` reflects the request origin and a non-empty text allows
-that origin; `false` denies it.
+`origin: true` reflects the request origin. A text or list entry is compared exactly, so write it as
+a browser sends it: a web origin in lower case, without a default port, path or final slash, such as
+`https://app.example.com`. An app or extension origin keeps the letter case the browser sends.
+Another spelling, and an entry that holds `*` or `,`, is refused at start. `csrf.trustedOrigins`
+follows the same rule. A matcher function may be asynchronous: `true` reflects the request origin
+and a non-empty text allows that origin; `false` denies it.
 
 **`allowedHeaders` omitted vs `[]`.** Omitting it echoes the preflight's own
 `Access-Control-Request-Headers` back and adds `Vary: Access-Control-Request-Headers`; an explicit
@@ -182,8 +188,9 @@ Browsers that do not send `Sec-Fetch-Site` fall back to the URL and published or
 whose `Sec-Fetch-Site` is present and anything but `same-origin` is checked against the URL origin
 and `trustedOrigins` only: a browser cannot send the target's real public origin cross-site, and a
 trusted proxy that passes a client's `X-Forwarded-Host` through would otherwise publish a host the
-attacker then matches. This comparison grants no proxy trust to IP resolution, cookies or public
-URLs.
+attacker then matches. A request with neither `Origin` nor `Referer` passes, as non-browser clients
+send none, unless its `Sec-Fetch-Site` is `cross-site`. This comparison grants no proxy trust to IP
+resolution, cookies or public URLs.
 
 <!-- version:history -->
 
@@ -192,10 +199,12 @@ URLs.
 before 0.11.0 every such form answered 403 unless `referrerPolicy` was changed. The browser also
 sends `Sec-Fetch-Site: same-origin`, which page script cannot set, so that pair is accepted — the
 Fetch Metadata rule Go's `CrossOriginProtection` and Hono's `secFetchSite` use. A `null` origin with
-any other `Sec-Fetch-Site` value, or without the header (older browsers), is still refused: a
-sandboxed frame, a `data:` or `file:` page and a cross-site redirect all report `cross-site`.
-`trustedOrigins: ['null']` is never implied. To refuse every `null` origin as before 0.11.0, set
-`csrf: { acceptNullOriginSameOrigin: false }` (and send a real origin with
+any other `Sec-Fetch-Site` value, or without the header, is still refused: a sandboxed frame, a
+`data:` or `file:` page and a cross-site redirect all report `cross-site`. The header is missing in
+older browsers, and in every browser on a plain-HTTP address other than `localhost`, such as
+`http://192.168.1.20:3000`. To test on such an address, use HTTPS, or send a real origin with the
+`referrerPolicy` below. `trustedOrigins: ['null']` is never implied. To refuse every `null` origin
+as before 0.11.0, set `csrf: { acceptNullOriginSameOrigin: false }` (and send a real origin with
 `headers: { referrerPolicy: 'same-origin' }`).
 
 <!-- version:history -->

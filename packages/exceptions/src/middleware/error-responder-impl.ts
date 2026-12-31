@@ -148,8 +148,8 @@ export function buildErrorFromInit(init: ErrorResponseInit): HttpError {
  * owns it: it builds an `HttpError` from the init (so `buildProblemDetails` sees
  * a real `statusCode` and the validation `errors` extension, and
  * `maskInternalErrors` would never mask a deliberately 4xx), runs the resolved
- * formatter over it, and writes status, `content-type` and the serialized body
- * — the same three-step tail `errorHandler`'s catch path performs.
+ * formatter over it, writes status, `content-type` and the serialized body, and
+ * claims that content type — the same tail `errorHandler`'s catch path performs.
  *
  * @param formatter - The resolved error formatter
  * @param contentType - The resolved response content type
@@ -167,7 +167,10 @@ export function createErrorResponder(
       // written, so the formatted body's `status` member agrees with the status
       // actually written. Idempotent, so the common path through
       // `respondWithError` — which already sanitized — reports nothing twice.
-      const status = resolveResponseStatus(init.status, target);
+      // A status below 400 is no error status, so the answer is a 500, as for a
+      // status that cannot be served: only the number is wrong.
+      const served = resolveResponseStatus(init.status, target);
+      const status = served < 400 ? 500 : served;
       const error = buildErrorFromInit(status === init.status ? init : { ...init, status });
       // The formatter's `ctx` parameter is a FULL `IRequestContext` by its
       // contract (M70f re-review round 2, finding 2). The target is a full
@@ -200,6 +203,8 @@ export function createErrorResponder(
       }
       const bytes = new TextEncoder().encode(stringifyMasked(body));
       target.response.header('content-type', contentType).send(bytes);
+      // A later answer that replaces this one brings its own content type.
+      (target.response as { claimContentType?: () => void }).claimContentType?.();
       target.response.status(status);
     },
   };

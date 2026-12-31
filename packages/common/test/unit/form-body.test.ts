@@ -210,3 +210,81 @@ describe('parseFormBody — the R5 collision arithmetic (M95c §3.5)', () => {
     expect(form.getAll('unknown')).toEqual(['legit']);
   });
 });
+
+describe('parseFormBody — urlencoded pairs', () => {
+  const URLENCODED = 'application/x-www-form-urlencoded';
+  const utf8 = new TextEncoder();
+
+  /** Checks one body against the platform's own parser, through every accessor. */
+  function expectPlatformResult(body: Uint8Array): void {
+    const expected = new URLSearchParams(new TextDecoder().decode(body));
+    const form = parseFormBody(body, URLENCODED);
+    const label = `body ${body.join(' ')}`;
+    expect([...form.entries()], label).toEqual([...expected]);
+    for (const name of new Set(expected.keys())) {
+      expect(form.get(name), label).toBe(expected.get(name));
+      expect(form.getAll(name), label).toEqual(expected.getAll(name));
+    }
+  }
+
+  it.each([
+    '',
+    '&',
+    '?',
+    '?&a',
+    '?a',
+    '&?a',
+    '=',
+    'a',
+    'a&b',
+    'a&b=1&c',
+    'a=1&b&&c&',
+    'a==b=&c',
+    'a&a=1&a',
+    '%&%5&%5f+&=',
+    '\ufeffa&\ufeffb',
+  ])('reads %j as URLSearchParams does', (body) => {
+    expectPlatformResult(utf8.encode(body));
+  });
+
+  it('reads generated bodies as URLSearchParams does', () => {
+    const parts = [
+      ...['&', '&', '&', '=', '=', '?', '+', '%', '%5', '%5f', 'a', 'b', '%C3%A9', '%26', '%3D'],
+      ...['\u00e9', '\ufeff', '\0', ';'],
+    ].map((part) => [...utf8.encode(part)]);
+    parts.push([0xc3], [0xa9], [0xef, 0xbb], [0xff]);
+    let seed = 7;
+    const next = (limit: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return (seed >> 8) % limit;
+    };
+    for (let run = 0; run < 4000; run++) {
+      expectPlatformResult(
+        Uint8Array.from(
+          Array.from({ length: 1 + next(9) }, () => parts[next(parts.length)]!).flat(),
+        ),
+      );
+    }
+  });
+
+  it('hands the platform parser an equals sign in every later pair', () => {
+    const Original = globalThis.URLSearchParams;
+    const parsed: unknown[] = [];
+    globalThis.URLSearchParams = class extends Original {
+      constructor(...args: ConstructorParameters<typeof Original>) {
+        super(...args);
+        parsed.push(args[0]);
+      }
+    };
+    try {
+      const pairs = 1000;
+      const form = parseFormBody(utf8.encode('a&'.repeat(pairs)), URLENCODED);
+      parseFormBody(utf8.encode('a=1&b=2'), URLENCODED);
+      parseFormBody(utf8.encode('a&b&c=1&d&&e'), URLENCODED);
+      expect(form.getAll('a')).toHaveLength(pairs);
+      expect(parsed).toEqual([`a${'&a='.repeat(pairs - 1)}&`, 'a=1&b=2', 'a&b=&c=1&d=&&e=']);
+    } finally {
+      globalThis.URLSearchParams = Original;
+    }
+  });
+});

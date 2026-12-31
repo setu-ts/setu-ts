@@ -344,8 +344,9 @@ export const FULL_STACK_TEMPLATE: TemplateDefinition = {
 ## Behind a TLS proxy
 
 React Router actions answer 400 behind TLS termination unless the proxy is trusted. Set
-TRUSTED_PROXIES to a comma-separated list of your proxies (for example, 10.0.0.0/8). This trusts
-their forwarded client IP and protocol headers. The public host stays the Host header the proxy
+TRUSTED_PROXIES to a comma-separated list of your proxies' own addresses (for example, 10.0.0.5).
+This trusts their forwarded client IP and protocol headers. A wide range such as 10.0.0.0/8 also
+trusts every other machine in that network. The public host stays the Host header the proxy
 sends; if your proxy rewrites Host and writes X-Forwarded-Host itself, also set
 TRUST_FORWARDED_HOST=true (keep it off behind a proxy that passes a
 client's X-Forwarded-Host through), as the deployment guide describes:

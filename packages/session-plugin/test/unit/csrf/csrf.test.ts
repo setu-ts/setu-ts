@@ -538,6 +538,13 @@ describe('the published token accessor', () => {
     expect(access.headerName).toBe('x-form-token');
   });
 
+  it('carries the default and a configured form field name', async () => {
+    expect((await accessorFor(false)).access.fieldName).toBe('_csrf');
+    expect((await accessorFor(false, { fieldName: 'form_token' })).access.fieldName).toBe(
+      'form_token',
+    );
+  });
+
   it('mints and returns the token of a restored session', async () => {
     const { access, session } = await accessorFor(false);
     const token = access.tokenForExistingSession();

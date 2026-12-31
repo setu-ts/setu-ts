@@ -57,6 +57,9 @@ Register a GET route handler through the router.
 Routes support static segments, `:name` parameters, `*` segments and a final `prefix*`. A final
 `:name?` is allowed unless it directly follows `*`. Use `/files/*` in place of `/files/*/:name?`.
 
+A path without a route for the request's method answers 404, not 405. `*` adds nothing to
+`ctx.params`; read the rest of the path from `ctx.request.url`.
+
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
@@ -398,12 +401,17 @@ ctx.lifecycle.onError((error, ctx) => {
 Shutdown lifecycle hooks. The kernel owns the guard, drain, and socket close. The actual shutdown
 order is: **stopping hooks while requests are still accepted → new requests refused with `503` and
 in-flight requests draining, up to `drainTimeoutMs` → the server close starts (new connections
-refused at once) → shutdown hooks (LIFO) and close hooks (registration order), while the close is in
-progress → `stop()` waits for the server to finish closing**. A rejecting stopping hook is reported
-only after the remaining shutdown phases finish. Refused requests carry the reserved
+refused; on Node, once the answers still being sent are out) → shutdown hooks (LIFO) and close hooks
+(LIFO), while the close is in progress → `stop()` waits for the server to finish closing**. An
+answer still being sent gets what is left of `drainTimeoutMs`. Each hook may take up to
+`hookTimeoutMs` (30 seconds by default). A hook that rejects or runs out of time is reported only
+after the remaining shutdown phases finish. Refused requests carry the reserved
 `x-setu-unprocessed: shutdown` marker, independent of the error responder's status, before any
 request lifecycle hook, middleware or handler ran. An application setting that header makes the same
 not-processed claim and a client that honours the marker may send that request again.
+
+These hooks also run after a failed or cancelled start, in the same order. Register a hook inside
+`onBootstrap` when it must only run once the start got that far.
 
 ```typescript
 ctx.lifecycle.onStopping(() => {
@@ -411,8 +419,8 @@ ctx.lifecycle.onStopping(() => {
 });
 
 ctx.lifecycle.onShutdown(() => {
-  // Flush buffers and close resources after the kernel drains; the server has stopped accepting
-  // connections and its close is in progress.
+  // Flush buffers and finish work after the kernel drains; new requests are refused and the
+  // server's close is in progress.
 });
 
 ctx.lifecycle.onClose(() => {
@@ -469,7 +477,9 @@ interface IRequestContext<Params = Readonly<Record<string, string>>> {
   readonly response: IResponse;
   readonly services: IServiceRegistry;
   readonly params: Params;
-  readonly query: Readonly<Record<string, string>>;
+  // The last value of each name; undefined for a name the request does not have.
+  readonly query: Readonly<Record<string, string | undefined>>;
+  queries?(name: string): readonly string[]; // every value sent under one name
   readonly state: Map<string, unknown>;
   readonly startTime: number;
   readonly signal: AbortSignal;

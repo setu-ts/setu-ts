@@ -140,6 +140,13 @@ export const IDEMPOTENT_REPLAYED_HEADER: DerivedHeader = Object.freeze({
 /**
  * The RFC 9457 Problem Details object (§3.1): every member optional, extension
  * members allowed — so no `required` list and no `additionalProperties: false`.
+ *
+ * `errors` and `omittedErrors` are extension members (§3.2) a validation
+ * failure fills: `errors` lists the failed checks, each item carrying the
+ * required `field` and `message` strings beside an optional `code` and an
+ * optional `location` naming the request part the failed input came from
+ * (body, query, params, headers or cookies); `omittedErrors` counts the
+ * failures a body left out, at least one.
  */
 export const PROBLEM_DETAILS_SCHEMA: Readonly<Record<string, unknown>> = Object.freeze({
   type: 'object',
@@ -149,6 +156,23 @@ export const PROBLEM_DETAILS_SCHEMA: Readonly<Record<string, unknown>> = Object.
     status: Object.freeze({ type: 'integer', minimum: 100, maximum: 599 }),
     detail: Object.freeze({ type: 'string' }),
     instance: Object.freeze({ type: 'string', format: 'uri-reference' }),
+    errors: Object.freeze({
+      type: 'array',
+      items: Object.freeze({
+        type: 'object',
+        properties: Object.freeze({
+          field: Object.freeze({ type: 'string' }),
+          message: Object.freeze({ type: 'string' }),
+          code: Object.freeze({ type: 'string' }),
+          location: Object.freeze({
+            type: 'string',
+            enum: Object.freeze(['body', 'query', 'params', 'headers', 'cookies']),
+          }),
+        }),
+        required: Object.freeze(['field', 'message']),
+      }),
+    }),
+    omittedErrors: Object.freeze({ type: 'integer', minimum: 1 }),
   }),
 });
 

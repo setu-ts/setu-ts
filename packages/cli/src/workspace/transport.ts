@@ -18,6 +18,7 @@
  * @module
  */
 
+import { createHash } from 'node:crypto';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import type { WorkspaceRuntimeProfile } from './runtime-profile.ts';
 import { nodeRedisClientCall } from '../templates/node-redis.ts';
@@ -181,7 +182,7 @@ export interface ComposeBacking {
  *
  * @param connection - Source for the connection value
  * @param admin - The conditional spread, when the arm has an option-carrying emulator entry
- * @param projectName - Name used to scope the scheduler lock keys. @since 0.15.0
+ * @param projectName - Name used to scope the scheduler lock and idempotency keys. @since 0.15.0
  * @returns The argument list, without the enclosing parentheses
  */
 export type ArmArgsBuilder = (connection: string, admin?: string, projectName?: string) => string;
@@ -221,7 +222,7 @@ export interface BrokerSpec {
    *
    * @param connection - Source for the connection value
    * @param admin - The conditional spread for the option-carrying emulator entry, when the arm has one
-   * @param projectName - Name used to scope the scheduler lock keys. @since 0.15.0
+   * @param projectName - Name used to scope the scheduler lock and idempotency keys. @since 0.15.0
    * @returns The argument list, without the enclosing parentheses
    */
   readonly messagingArgs?: ArmArgsBuilder;
@@ -241,7 +242,7 @@ export interface BrokerSpec {
    * was explicitly pointed at. Everything needed was already known to the CLI.
    *
    * @param connection - Source for the connection value
-   * @param projectName - Name used to scope the scheduler lock keys. @since 0.15.0
+   * @param projectName - Name used to scope the scheduler lock and idempotency keys. @since 0.15.0
    * @returns The argument list, without the enclosing parentheses
    */
   readonly queueArgs?: ArmArgsBuilder;
@@ -359,6 +360,32 @@ function schedulerPrefix(projectName: string | undefined): string {
   return quote(`${projectName}:`);
 }
 
+/** The longest `namespace` the Redis idempotency store accepts. */
+const MAX_IDEMPOTENCY_NAMESPACE = 64;
+
+/**
+ * The Redis idempotency store's `namespace`: the project's own name, so two
+ * applications on one Redis keep their keys apart. The store accepts lower-case
+ * letters, digits, `.`, `_` and `-`, starting with a letter or digit, up to 64
+ * characters. A name changed to fit also carries a hash of the original, so two
+ * projects never get the same one.
+ */
+function idempotencyNamespace(projectName: string | undefined): string {
+  if (projectName === undefined) throw new TypeError('The idempotency arm needs a project name');
+  const plain = projectName.replaceAll(':', '.');
+  if (/^[a-z0-9][a-z0-9._-]*$/.test(plain) && plain.length <= MAX_IDEMPOTENCY_NAMESPACE) {
+    return quote(plain);
+  }
+  const hash = createHash('sha256').update(projectName).digest('hex').slice(0, 8);
+  const readable = plain
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[._-]+/, '')
+    .slice(0, MAX_IDEMPOTENCY_NAMESPACE - hash.length - 1)
+    .replace(/[._-]+$/, '');
+  return quote(readable === '' ? hash : `${readable}-${hash}`);
+}
+
 const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
   ['memory']: {
     name: 'memory',
@@ -373,8 +400,8 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     messagingArgs: (connection) => `{ broker: 'redis-streams', url: ${connection} }`,
     queueArgs: (connection) => `{ adapter: 'redis', url: ${connection} }`,
     cacheArgs: (connection) => `{ store: 'redis', options: { url: ${connection} } }`,
-    idempotencyArgs: (connection) =>
-      `{ store: { type: 'redis', namespace: 'setu', url: ${connection} } }`,
+    idempotencyArgs: (connection, _admin, projectName) =>
+      `{ store: { type: 'redis', namespace: ${idempotencyNamespace(projectName)}, url: ${connection} } }`,
     schedulerArgs: (connection, _admin, projectName) =>
       `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: ${schedulerPrefix(projectName)}, url: ${connection} } }`,
     backplaneArgs: (connection) => `{ transport: 'redis', url: ${connection} }`,
@@ -857,8 +884,8 @@ export function brokerSpec(name: BrokerName, redisClient: RedisClient = 'ioredis
     messagingArgs: (connection) => `{ broker: 'redis-streams', client: ${client(connection)} }`,
     queueArgs: (connection) => `{ adapter: 'redis', client: ${client(connection)} }`,
     cacheArgs: (connection) => `{ store: 'redis', options: { client: ${client(connection)} } }`,
-    idempotencyArgs: (connection) =>
-      `{ store: { type: 'redis', namespace: 'setu', client: ${client(connection)} } }`,
+    idempotencyArgs: (connection, _admin, projectName) =>
+      `{ store: { type: 'redis', namespace: ${idempotencyNamespace(projectName)}, client: ${client(connection)} } }`,
     schedulerArgs: (connection, _admin, projectName) =>
       `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: ${schedulerPrefix(projectName)}, client: ${client(connection)} } }`,
     backplaneArgs: (connection) =>

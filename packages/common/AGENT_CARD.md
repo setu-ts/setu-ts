@@ -1,7 +1,7 @@
 # @setu-ts/common — routes, context and service contracts
 
-**Add it:** Scaffolds install this package. `setu add common` adds it elsewhere. Import interfaces
-and `CAPABILITIES` here.
+**Add it:** scaffolds install it; elsewhere `setu add common`. Import interfaces and `CAPABILITIES`
+here.
 
 ## Register a module route
 
@@ -27,7 +27,7 @@ Needs ConfigPlugin.
 
 ## Add middleware around a route
 
-List it in the route's `middleware` array:
+In the route's `middleware` array:
 
 ```ts
 import type { MiddlewareFunction } from "@setu-ts/common";
@@ -41,27 +41,26 @@ export const audit: MiddlewareFunction = async (ctx, next) => {
 
 ## Behaviour the types do not show
 
-- Resolve capabilities in handlers through `ctx.services`. Application services become available at
-  startup.
-- Path and query values are strings. `ctx.request.json<T>()` parses JSON but its type argument does
-  not validate the result.
-- `ctx.state` belongs to one request and carries values between middleware and handlers.
-- Middleware continues with `await next()`. Return a response to refuse. Code after next runs as the
-  chain unwinds.
+- Resolve capabilities in handlers through `ctx.services`; they exist from startup.
+- Path and query values are strings; a missing query value is `undefined`. `ctx.request.json<T>()`
+  parses JSON without validating it.
+- `ctx.state` carries values between one request's middleware and handlers.
+- Middleware continues with `await next()`, or returns a response to refuse. Code after next runs as
+  the chain unwinds.
 - `ctx.route` holds the matched pattern, absent before matching or on a miss. Use `ctx.defer` for
-  cleanup and `ctx.slot` for request-local resources when available.
+  cleanup and `ctx.slot` for request resources when available.
 
 ## Other options
 
-- Set `RouteDefinition.name` for `router.urlFor(name, params, query)`. Set `version` separately from
-  the route path. `IRouteUrls` exposes URL generation. `setu types` generates `AppRoutes`, which
-  types them. `ctx.params` is typed from a literal path.
-- `respondByAccept` and `negotiateMediaType` negotiate responses. `parseAcceptHeader` drops a range
-  whose q is malformed.
-- New service contracts include `ICacheService` (getOrSet), `ITransactionRunner`,
-  `IAuthEventSource`, `IDataChangeSource` and `INotificationInbox`.
-- Use optional `IRuntimeServices.createGuardedFetch` for user-supplied URLs.
-- A Zod response schema in `RouteDefinition.schema` is enforced; without a response-schema provider
-  the app refuses to start.
-- `IPrincipal` may also carry `scopes` (OAuth 2.0 scopes, not tenant grants) and `actor` (the
-  outermost RFC 8693 `act`); `RouteSecurityMetadata.scopes` holds a guard's required scopes.
+- Set `RouteDefinition.name` for `router.urlFor(name, params, query)`, and `version` apart from the
+  path. `IRouteUrls` exposes URL generation; `setu types` types it through `AppRoutes`. `ctx.params`
+  is typed from a literal path.
+- `respondByAccept` and `negotiateMediaType` negotiate; `parseAcceptHeader` drops a range with a
+  malformed q.
+- Service contracts include `ICacheService` (getOrSet), `ITransactionRunner`, `IAuthEventSource`,
+  `IDataChangeSource` and `INotificationInbox`.
+- For user-supplied URLs use the optional `IRuntimeServices.createGuardedFetch`.
+- A Zod response schema in `RouteDefinition.schema` is enforced: declare every 2xx status sent as
+  JSON. Without a response-schema provider the app refuses to start.
+- `IPrincipal` may carry `scopes` (OAuth 2.0, not tenant grants) and `actor` (the outermost RFC 8693
+  `act`); `RouteSecurityMetadata.scopes` holds a guard's required scopes.

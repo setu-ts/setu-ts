@@ -163,10 +163,14 @@ export function isMarkedSourceError(error: unknown): boolean {
  * `Error` so it can be recorded.
  *
  * @param body - The response body
+ * @param onEnd - Called when the body ends, fails or is cancelled
  * @returns The wrapping stream
  * @internal - Not exported from package index
  */
-export function markSourceErrors(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+export function markSourceErrors(
+  body: ReadableStream<Uint8Array>,
+  onEnd: () => void = () => {},
+): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   return new ReadableStream<Uint8Array>(
     {
@@ -178,13 +182,17 @@ export function markSourceErrors(body: ReadableStream<Uint8Array>): ReadableStre
           const marked =
             typeof error === 'object' && error !== null ? error : new Error(String(error));
           sourceErrors.add(marked);
+          onEnd();
           controller.error(marked);
           return;
         }
-        if (next.done) controller.close();
-        else controller.enqueue(next.value);
+        if (next.done) {
+          onEnd();
+          controller.close();
+        } else controller.enqueue(next.value);
       },
       cancel(reason) {
+        onEnd();
         return reader.cancel(reason);
       },
     },
@@ -208,6 +216,8 @@ export class DenoHttpServerHandle {
 
   readonly #ceiling: WebSocketCeilingReport;
   #draining = false;
+  /** Streamed responses whose body has not ended. */
+  #openStreams = 0;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
 
   constructor(
@@ -265,6 +275,23 @@ export class DenoHttpServerHandle {
     this.#server = value;
   }
 
+  /** Streamed responses whose body has not ended. */
+  get openStreams(): number {
+    return this.#openStreams;
+  }
+
+  /** Counts one streamed response as open until its body ends. */
+  #countStream(body: ReadableStream<Uint8Array>, method: string): ReadableStream<Uint8Array> {
+    // The body of a HEAD answer is never read, so its end would not be seen.
+    if (method === 'HEAD') return markSourceErrors(body);
+    let open = true;
+    this.#openStreams++;
+    return markSourceErrors(body, () => {
+      if (open) this.#openStreams--;
+      open = false;
+    });
+  }
+
   /**
    * Creates the web-standard fetch handler for Deno.serve.
    *
@@ -315,7 +342,12 @@ export class DenoHttpServerHandle {
         }
         const snapshot = frameworkResponse.snapshot();
         const response = snapshot.streaming
-          ? mapSnapshotToWebResponse(snapshot, markSourceErrors(snapshot.body))
+          ? mapSnapshotToWebResponse(
+              snapshot,
+              info === undefined
+                ? markSourceErrors(snapshot.body)
+                : this.#countStream(snapshot.body, request.method),
+            )
           : mapSnapshotToWebResponse(snapshot);
         // Deno sends the header and leaves closing to the client, so a client
         // still sending its body loses nothing.
@@ -495,28 +527,41 @@ export class DenoHttpAdapter implements IHttpAdapter {
     handle.beginDrain();
   }
 
-  async close(handle: ServerHandle): Promise<void> {
+  /** Closes the listener, giving buffered responses their remaining grace. */
+  async close(handle: ServerHandle, options?: { readonly graceMs?: number }): Promise<void> {
     if (!isDenoHttpServerHandle(handle)) {
       throw new Error('Invalid server handle for DenoHttpAdapter');
     }
 
-    if (handle.server !== null) {
+    const server = handle.server;
+    if (server !== null) {
+      // Deno stops accepting at once and lets the requests in flight finish.
+      const shutdown = server.shutdown().catch(() => {});
       // Yield until the listener is released, but never let an in-flight
       // request block the lifecycle hooks that can terminate its work.
-      const shutdown = handle.server.shutdown().catch(() => {});
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          shutdown,
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, 1000);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
+      const closed = await settlesWithin(shutdown, 1_000);
+      // Deno only tells when everything is out, streams included, so an answer
+      // still being sent gets its time as long as no stream is open.
+      if (!closed && options?.graceMs && handle.openStreams === 0) {
+        await settlesWithin(shutdown, options.graceMs);
       }
       handle.server = null;
     }
     return Promise.resolve();
+  }
+}
+
+/** Waits for completion up to the supplied bound. */
+async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }

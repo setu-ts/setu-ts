@@ -29,7 +29,7 @@ describe('request completion status', () => {
           409,
           409,
         ],
-        ['/clamp', new HttpError(4004, 'typo'), 500, 500],
+        ['/clamp', Object.assign(new HttpError(500, 'typo'), { statusCode: 4004 }), 500, 500],
       ] as const;
       for (const [path, error] of cases)
         app.router.get(path, () => {

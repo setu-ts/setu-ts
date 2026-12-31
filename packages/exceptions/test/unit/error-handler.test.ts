@@ -603,4 +603,56 @@ describe('errorHandler middleware', () => {
       expect('message' in body).toBe(false);
     }
   });
+
+  describe('dropping the replaced body headers', () => {
+    /** A spy standing in for the kernel builder's internal drop member. */
+    function spyDrop(response: { dropBodyHeaders?: () => void }): { calls: () => number } {
+      let calls = 0;
+      response.dropBodyHeaders = () => {
+        calls++;
+      };
+      return { calls: () => calls };
+    }
+
+    it('drops once before the respond hook runs', async () => {
+      const { ctx } = createFakeContext();
+      const drop = spyDrop(ctx.response as { dropBodyHeaders?: () => void });
+      const order: string[] = [];
+      const mw = errorHandler({
+        format: () => ({ ok: true }),
+        logErrors: false,
+        respond: () => {
+          order.push('respond');
+          return undefined;
+        },
+      });
+
+      await mw(ctx, nextThrows(internalServerError('boom')));
+
+      expect(order).toEqual(['respond']);
+      expect(drop.calls()).toBe(1);
+    });
+
+    it('drops before the formatter write when there is no respond hook', async () => {
+      const { ctx } = createFakeContext();
+      const drop = spyDrop(ctx.response as { dropBodyHeaders?: () => void });
+      const mw = errorHandler({ logErrors: false });
+
+      await mw(ctx, nextThrows(badRequest('no')));
+
+      expect(drop.calls()).toBe(1);
+    });
+
+    it('leaves a response without the member answering as before', async () => {
+      const { ctx, responseSnapshot } = createFakeContext();
+      const mw = errorHandler({ logErrors: false });
+
+      await mw(ctx, nextThrows(notFound('gone')));
+
+      expect(responseSnapshot().status).toBe(404);
+      expect(responseSnapshot().headers.get('content-type')).toBe(
+        'application/json; charset=utf-8',
+      );
+    });
+  });
 });

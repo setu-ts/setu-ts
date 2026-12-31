@@ -549,3 +549,172 @@ describe('ResponseBuilder.redirect location encoding', () => {
     expect(snapshot.headers.has('x-injected')).toBe(false);
   });
 });
+
+describe('ResponseBuilder status range', () => {
+  const refused: readonly [string, number][] = [
+    ['below the range', 199],
+    ['zero', 0],
+    ['a negative status', -1],
+    ['above the range', 600],
+    ['a fractional status', 200.5],
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+  ];
+
+  it.each(refused)('refuses status() with %s', (_label, code) => {
+    const response = new ResponseBuilder();
+    expect(() => response.status(code)).toThrow(RangeError);
+    expect(
+      (() => {
+        try {
+          response.status(code);
+        } catch (error) {
+          return (error as RangeError).message;
+        }
+        return '';
+      })(),
+    ).toBe(
+      `response.status(): the status must be a whole number from 200 to 599; received ${code}.`,
+    );
+  });
+
+  it('leaves the builder unchanged when status() is refused', () => {
+    const response = new ResponseBuilder();
+    response.status(201).header('x-kept', '1');
+    expect(() => response.status(999)).toThrow(RangeError);
+    expect(response.snapshot().status).toBe(201);
+    expect(response.snapshot().headers.get('x-kept')).toBe('1');
+    expect(response.ended).toBe(false);
+  });
+
+  it('accepts every whole number from 200 to 599', () => {
+    const response = new ResponseBuilder();
+    for (let code = 200; code <= 599; code++) {
+      expect(() => response.status(code)).not.toThrow();
+    }
+    expect(response.snapshot().status).toBe(599);
+  });
+
+  it.each(refused)('refuses redirect() with %s before anything is written', (_label, status) => {
+    const response = new ResponseBuilder();
+    response.header('x-kept', '1');
+    expect(() => response.redirect('/next', status)).toThrow(RangeError);
+    expect(response.snapshot().status).toBe(200);
+    expect(response.snapshot().headers.get('location')).toBeNull();
+    expect(response.snapshot().headers.get('x-kept')).toBe('1');
+    expect(response.ended).toBe(false);
+  });
+
+  it('still writes a redirect for a serveable status', () => {
+    const response = new ResponseBuilder();
+    response.redirect('/next', 307);
+    expect(response.snapshot().status).toBe(307);
+    expect(response.ended).toBe(true);
+  });
+});
+
+describe('ResponseBuilder.dropBodyHeaders', () => {
+  /** Every header name an error answer removes, one value each. */
+  const DROPPED: readonly (readonly [string, string])[] = [
+    ['content-type', 'text/csv'],
+    ['content-length', '12'],
+    ['content-encoding', 'gzip'],
+    ['content-language', 'de'],
+    ['content-location', '/sources/en.csv'],
+    ['content-disposition', 'attachment'],
+    ['content-range', 'bytes 0-1/12'],
+    ['content-digest', 'sha-256=AAAA'],
+    ['repr-digest', 'sha-256=AAAA'],
+    ['digest', 'sha-256=AAAA'],
+    ['content-md5', 'AAAAAAAAAA=='],
+    ['accept-ranges', 'bytes'],
+    ['etag', '"v1"'],
+    ['last-modified', 'Wed, 21 Oct 2015 07:28:00 GMT'],
+    ['expires', 'Wed, 21 Oct 2015 07:28:00 GMT'],
+    ['age', '3600'],
+    ['cache-control', 'public, max-age=60'],
+    ['x-cache-control', 'public'],
+    ['CACHE-CONTROL', 'max-age=60'],
+  ];
+
+  it.each(DROPPED)('removes %s (materialized headers)', (name, value) => {
+    const response = new ResponseBuilder();
+    response.header('vary', 'Origin').header(name, value).header('x-kept', '1');
+    response.dropBodyHeaders();
+    const headers = response.snapshot().headers;
+    expect(headers.has(name)).toBe(false);
+    expect(headers.get('vary')).toBe('Origin');
+    expect(headers.get('x-kept')).toBe('1');
+  });
+
+  it.each(DROPPED)('removes %s (fast-path initializer)', (name, value) => {
+    const response = new ResponseBuilder();
+    response.header(name, value);
+    response.dropBodyHeaders();
+    expect(response.responseInitForSnapshot()).toBeUndefined();
+    expect(response.snapshot().headers.has(name)).toBe(false);
+  });
+
+  it('keeps a cache policy that carries no-store', () => {
+    for (const value of ['no-store', 'private, no-store', 'no-store, max-age=0']) {
+      const response = new ResponseBuilder();
+      response.header('cache-control', value);
+      response.dropBodyHeaders();
+      expect(response.snapshot().headers.get('cache-control')).toBe(value);
+    }
+  });
+
+  it.each([
+    ['cache-control', 'private, max-age=600'],
+    ['Cache-Control', 'max-age=600, PRIVATE'],
+    ['cdn-cache-control', 'private'],
+    ['x-cache-control', 'private="set-cookie", max-age=60'],
+  ])('reduces %s: %s to plain private', (name, value) => {
+    const before = new ResponseBuilder();
+    before.header(name, value);
+    before.json({});
+    const after = new ResponseBuilder();
+    after.json({});
+    after.header(name, value);
+    for (const response of [before, after]) {
+      response.dropBodyHeaders();
+      expect([...response.snapshot().headers]).toEqual([[name.toLowerCase(), 'private']]);
+    }
+  });
+
+  it.each(['private, x="unclosed', 'x="a, private", max-age=60'])(
+    'removes %s, which names no readable private',
+    (value) => {
+      const response = new ResponseBuilder();
+      response.header('cache-control', value);
+      response.dropBodyHeaders();
+      expect(response.snapshot().headers.has('cache-control')).toBe(false);
+    },
+  );
+
+  it('removes a malformed cache policy, and keeps the headers an error may carry', () => {
+    const response = new ResponseBuilder();
+    response
+      .header('cache-control', 'public, x="unclosed')
+      .header('retry-after', '30')
+      .header('www-authenticate', 'Bearer')
+      .header('content-security-policy', "default-src 'none'")
+      .header('set-cookie', 'a=1')
+      .header('vary', 'Origin');
+    response.dropBodyHeaders();
+    const headers = response.snapshot().headers;
+    expect(headers.has('cache-control')).toBe(false);
+    expect(headers.get('retry-after')).toBe('30');
+    expect(headers.get('www-authenticate')).toBe('Bearer');
+    expect(headers.get('content-security-policy')).toBe("default-src 'none'");
+    expect(headers.getSetCookie()).toEqual(['a=1']);
+    expect(headers.get('vary')).toBe('Origin');
+  });
+
+  it('leaves an empty builder unchanged', () => {
+    const response = new ResponseBuilder();
+    expect(() => response.dropBodyHeaders()).not.toThrow();
+    expect([...response.snapshot().headers.entries()]).toEqual([]);
+    expect(response.responseInitForSnapshot()).toBeUndefined();
+  });
+});

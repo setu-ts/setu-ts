@@ -14,6 +14,7 @@ import type { HttpMethod } from '@setu-ts/common';
 import type { IPrincipal } from '@setu-ts/common';
 import type { ITenant } from '@setu-ts/common';
 import {
+  cacheControlDirectives,
   encodeRedirectLocation,
   installRequestIdentityGuard,
   parseFormBody,
@@ -23,6 +24,34 @@ import {
 
 import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
 import { MockServiceRegistry } from './mock-registry.ts';
+
+/** The headers an error answer drops; `mock-response-parity.test.ts` holds it to the kernel's set. */
+const BODY_HEADER_NAMES: ReadonlySet<string> = new Set([
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'content-disposition',
+  'content-range',
+  'content-digest',
+  'repr-digest',
+  'digest',
+  'content-md5',
+  'accept-ranges',
+  'etag',
+  'last-modified',
+  'expires',
+  'age',
+]);
+
+/** What an error answer keeps of a header (lowercase name); `undefined` removes it. */
+function keptOnError(name: string, value: string): string | undefined {
+  if (!name.endsWith('cache-control')) return BODY_HEADER_NAMES.has(name) ? undefined : value;
+  const directives = cacheControlDirectives(value);
+  if (directives?.includes('no-store')) return value;
+  return directives?.includes('private') ? 'private' : undefined;
+}
 
 // ---------------------------------------------------------------------------
 // Internal default fake runtime (monotonic, never wall-clock time)
@@ -299,6 +328,15 @@ class MockRequest implements IRequest {
 // MockResponse — internal IResponse double
 // ---------------------------------------------------------------------------
 
+/** Refuses the statuses the kernel's builder refuses. */
+function assertStatusCode(code: number): void {
+  if (!Number.isInteger(code) || code < 200 || code > 599) {
+    throw new RangeError(
+      `response.status(): the status must be a whole number from 200 to 599; received ${code}.`,
+    );
+  }
+}
+
 /**
  * In-memory `IResponse` double with `snapshot()` and `ended` getter.
  *
@@ -313,6 +351,8 @@ class MockRequest implements IRequest {
 export class MockResponse implements IResponse {
   #status = 200;
   #headers = new Headers();
+  /** The content type a terminal method wrote or an error writer claimed; it may be replaced. */
+  #ownContentType: string | undefined;
   #body: Uint8Array | string | null = null;
   #streaming = false;
   #streamBody: ReadableStream<Uint8Array> | null = null;
@@ -324,17 +364,20 @@ export class MockResponse implements IResponse {
   }
 
   status(code: number): IResponse {
+    assertStatusCode(code);
     this.#status = code;
     return this;
   }
 
   header(name: string, value: string): IResponse {
     this.#headers.set(name, value);
+    if (name.toLowerCase() === 'content-type') this.#ownContentType = undefined;
     return this;
   }
 
   appendHeader(name: string, value: string): IResponse {
     this.#headers.append(name, value);
+    if (name.toLowerCase() === 'content-type') this.#ownContentType = undefined;
     return this;
   }
 
@@ -355,7 +398,7 @@ export class MockResponse implements IResponse {
   json<T>(_body: T): HandlerResult {
     this.#replaceStream();
     this.#body = JSON.stringify(_body);
-    this.#headers.set('content-type', 'application/json; charset=utf-8');
+    this.#writeContentType('application/json; charset=utf-8');
     this.#ended = true;
     return { __handlerResult: true };
   }
@@ -364,7 +407,7 @@ export class MockResponse implements IResponse {
   text(_body: string): HandlerResult {
     this.#replaceStream();
     this.#body = _body;
-    this.#headers.set('content-type', 'text/plain; charset=utf-8');
+    this.#writeContentType('text/plain; charset=utf-8');
     this.#ended = true;
     return { __handlerResult: true };
   }
@@ -379,7 +422,7 @@ export class MockResponse implements IResponse {
   html(_body: string): HandlerResult {
     this.#replaceStream();
     this.#body = _body;
-    this.#headers.set('content-type', 'text/html; charset=utf-8');
+    this.#writeContentType('text/html; charset=utf-8');
     this.#ended = true;
     return { __handlerResult: true };
   }
@@ -389,7 +432,7 @@ export class MockResponse implements IResponse {
     this.#replaceStream();
     this.#body = _body ?? null;
     if (_body !== undefined && !this.#headers.has('content-type')) {
-      this.#headers.set('content-type', 'application/octet-stream');
+      this.#writeContentType('application/octet-stream');
     }
     this.#ended = true;
     return { __handlerResult: true };
@@ -398,8 +441,10 @@ export class MockResponse implements IResponse {
   /** Replaces the response body with a redirect, cancelling any prior stream. */
   redirect(url: string, _status?: number): HandlerResult {
     const location = encodeRedirectLocation(url);
+    const status = _status ?? 302;
+    assertStatusCode(status);
     this.#replaceStream();
-    this.#status = _status ?? 302;
+    this.#status = status;
     this.header('Location', location);
     this.#body = null;
     this.#ended = true;
@@ -434,6 +479,52 @@ export class MockResponse implements IResponse {
       headers: this.#headers,
       body: this.#body,
     };
+  }
+
+  /**
+   * Writes an error body, as the kernel's builder does: its JSON content type
+   * replaces any other.
+   *
+   * @internal Called by `writeUnshapedJson` in `@setu-ts/common`.
+   */
+  writeUnshapedJson(body: unknown, status: number = this.#status): HandlerResult {
+    this.#headers.delete('content-type');
+    const result = this.json(body);
+    this.#status = status;
+    return result;
+  }
+
+  /**
+   * Removes the headers that describe the body an error answer replaces, as
+   * the kernel's builder does.
+   *
+   * @internal Called by the error writers only.
+   */
+  dropBodyHeaders(): void {
+    for (const [name, value] of [...this.#headers]) {
+      const kept = keptOnError(name, value);
+      if (kept === undefined) this.#headers.delete(name);
+      else if (kept !== value) this.#headers.set(name, kept);
+    }
+    if (!this.#headers.has('content-type')) this.#ownContentType = undefined;
+  }
+
+  /**
+   * Counts the current content type as written by a terminal method, as the
+   * kernel's builder does.
+   *
+   * @internal Called by the error writers only.
+   */
+  claimContentType(): void {
+    this.#ownContentType = this.#headers.get('content-type') ?? undefined;
+  }
+
+  /** Writes a content type unless the test set another, as the kernel's builder does. */
+  #writeContentType(value: string): void {
+    const present = this.#headers.get('content-type');
+    if (present !== null && present !== this.#ownContentType) return;
+    this.#headers.set('content-type', value);
+    this.#ownContentType = value;
   }
 
   /** Cancels a stream replaced by a buffered terminal call without waiting. */
@@ -508,10 +599,8 @@ export function createTestContext(options?: TestContextOptions): IRequestContext
 
   // Parse query from URL when not provided
   let query = options?.query;
-  if (query === undefined) {
-    const urlObj = new URL(url);
-    query = Object.fromEntries(urlObj.searchParams.entries());
-  }
+  const search = query === undefined ? new URL(url).searchParams : new URLSearchParams(query);
+  query ??= Object.fromEntries(search.entries());
 
   const state = options?.state ?? new Map();
   const services = options?.services ?? new MockServiceRegistry();
@@ -527,6 +616,7 @@ export function createTestContext(options?: TestContextOptions): IRequestContext
     services,
     params: options?.params ?? {},
     query,
+    queries: (name) => search.getAll(name),
     state,
     startTime,
     signal,

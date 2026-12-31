@@ -72,15 +72,16 @@ const COMPOSITIONS: Readonly<Record<string, () => readonly IPlugin[]>> = {
   'security headers': () => [HttpSecurityPlugin()],
   metrics: () => [MetricsPlugin()],
   telemetry: () => [TelemetryPlugin()],
-  'tenant resolution': () => [MultiTenancyPlugin({ resolver: 'header' })],
+  'client address, CORS and tenant resolution': () => [
+    HttpSecurityPlugin({ cors: { origin: ['https://example.test'] }, ipSecurity: {} }),
+    MultiTenancyPlugin({ resolver: 'header' }),
+  ],
   'request logging': () => [LoggerPlugin({ requestLogging: true })],
   // Every optional concern switched on, so the band's ends are both observed.
-  'HTTP security, session, authentication and form CSRF': () => [
+  'request size, session, CSRF and authentication': () => [
     HttpSecurityPlugin({
-      cors: { origin: ['https://example.test'] },
       csrf: {},
       requestSize: {},
-      ipSecurity: {},
     }),
     SessionPlugin({ secret: 'a-test-secret-that-is-at-least-32-bytes-long', csrf: {} }),
     AuthPlugin({ jwt: { secret: 'a-test-jwt-secret-that-is-at-least-32-bytes' } }),
@@ -92,7 +93,8 @@ const COMPOSITIONS: Readonly<Record<string, () => readonly IPlugin[]>> = {
  * registers its security headers, which have their own band at 10.
  */
 const SKIPPED: Readonly<Record<string, ReadonlySet<number>>> = {
-  'HTTP security, session, authentication and form CSRF': new Set([band('security headers').from]),
+  'client address, CORS and tenant resolution': new Set([band('security headers').from]),
+  'request size, session, CSRF and authentication': new Set([band('security headers').from]),
 };
 
 describe('the generated middleware priority comment', () => {

@@ -328,8 +328,7 @@ export function versionedRoutes(
  * Refuses a document that would hold two routes for one operation.
  *
  * The generator keys operations by `paths[path][method]`
- * (`openapi-generator.ts:1036-1050`), so the second route would silently
- * replace the first. Two entries collide when they differ in version
+ * and keeps the first route, so the second would be missing from the document. Two entries collide when they differ in version
  * (a neutral entry counts as its own version). Within one `apiVersion`
  * document the filter has already shadowed neutral siblings, so it never
  * refuses; two routes of the same version are refused by the kernel at

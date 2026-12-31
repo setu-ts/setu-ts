@@ -245,7 +245,14 @@ export interface ITransactionalIdempotencyStore {
  */
 export type IdempotencyKeySource =
   | { readonly header: string }
-  | { readonly bodyField: string }
+  | {
+      /**
+       * Reads the key from this field of the request body: a JSON object member,
+       * or a text field of a urlencoded or multipart form body. A file part is
+       * invalid.
+       */
+      readonly bodyField: string;
+    }
   | ((ctx: IRequestContext) => string | undefined | Promise<string | undefined>);
 
 /**
@@ -291,6 +298,17 @@ export interface IdempotentRouteOptions {
   readonly replayHeaders?: readonly string[];
   /** Redacts a JSON-object body before it is stored. Default: none. */
   readonly redaction?: RedactionPolicy | IRedactionService;
+  /**
+   * Default `'record'`. `'record'` stores the 504 that answers a thrown error,
+   * also when a time limit throws it and the handler ends later. A repeat of
+   * the key gets the same 504 and the handler does not run again. It applies to
+   * a call that only read, too, because a timeout does not say which call was
+   * lost. `'release'` frees the key as for any other thrown error; with a time
+   * limit outside `idempotent()`, the handler's late answer settles the key.
+   *
+   * @since 0.15.0
+   */
+  readonly onUnknownOutcome?: 'record' | 'release';
 }
 
 // ── Ingress options ─────────────────────────────────────────────────────────

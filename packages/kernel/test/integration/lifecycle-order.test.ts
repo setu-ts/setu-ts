@@ -60,7 +60,7 @@ describe('lifecycle hook ordering', () => {
       ['bootstrap', ['first', 'second', 'third']],
       ['stopping', ['third', 'second', 'first']],
       ['shutdown', ['third', 'second', 'first']],
-      ['close', ['first', 'second', 'third']],
+      ['close', ['third', 'second', 'first']],
     ] as const;
     for (const [phase, expected] of phases) {
       expect(
@@ -72,3 +72,61 @@ describe('lifecycle hook ordering', () => {
     }
   });
 });
+
+it.each(['stop', 'failed start', 'cancelled start'] as const)(
+  'runs every close hook newest first after %s',
+  async (exit) => {
+    const events: string[] = [];
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const failure = new Error('bootstrap failed');
+    const closeFailure = new Error('close failed');
+    const app = createApplication({
+      plugins: [
+        runtimePlugin(),
+        lifecyclePlugin('first', events),
+        {
+          name: 'exit-probe',
+          version: '1.0.0',
+          register(ctx) {
+            ctx.lifecycle.onClose(() => {
+              events.push('close:middle');
+              throw closeFailure;
+            });
+            ctx.lifecycle.onBootstrap(async () => {
+              if (exit === 'failed start') throw failure;
+              if (exit === 'cancelled start') {
+                entered.resolve();
+                await resume.promise;
+              }
+            });
+          },
+        },
+        lifecyclePlugin('last', events),
+      ],
+    });
+
+    const starting = app.start();
+    if (exit === 'stop') {
+      await starting;
+      await expect(app.stop()).rejects.toBe(closeFailure);
+    } else if (exit === 'failed start') {
+      await expect(starting).rejects.toBe(failure);
+    } else {
+      const cancelled = expect(starting).rejects.toMatchObject({ name: 'StartCancelledError' });
+      await entered.promise;
+      try {
+        await app.stop();
+      } finally {
+        resume.resolve();
+        await cancelled;
+      }
+    }
+
+    expect(events.filter((event) => event.startsWith('close:'))).toEqual([
+      'close:last',
+      'close:middle',
+      'close:first',
+    ]);
+  },
+);

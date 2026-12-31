@@ -2,8 +2,19 @@ import { describe, expect, it } from 'vitest';
 
 import { Controller } from '../../src/decorators/controller.ts';
 import { Get, Post } from '../../src/decorators/http.ts';
-import { Body, Ctx, Custom, Param, Params, Query } from '../../src/decorators/params.ts';
+import {
+  Body,
+  Ctx,
+  CurrentUser,
+  Custom,
+  Header,
+  Param,
+  Params,
+  Query,
+} from '../../src/decorators/params.ts';
 import type { IRequestContext } from '@setu-ts/common';
+import { createToken } from '@setu-ts/common';
+import { Inject, Optional } from '../../src/decorators/injection.ts';
 
 /**
  * The legacy parameter decorators type-checked NOTHING about the handler they
@@ -28,7 +39,7 @@ describe('@Params type checking', () => {
 
       @Get('/')
       @Params(Query(), Custom<{ id: string }>('tenant'))
-      list(all: Readonly<Record<string, string>>, tenant: { id: string }): string {
+      list(all: Readonly<Record<string, string | undefined>>, tenant: { id: string }): string {
         return `${Object.keys(all).length}${tenant.id}`;
       }
     }
@@ -92,7 +103,7 @@ describe('@Params type checking', () => {
       @Get('/:id')
       // @ts-expect-error one source declared, two parameters to bind.
       @Params(Param('id'))
-      show(_id: string, _page: string): void {}
+      show(_id: string, _page: string | undefined): void {}
     }
     expect(typeof C).toBe('function');
   });
@@ -107,4 +118,82 @@ describe('@Params type checking', () => {
     }
     expect(typeof C).toBe('function');
   });
+});
+
+describe('request source types', () => {
+  it('accepts wider parameters, caller-declared types and concrete parameters for unknown sources', () => {
+    @Controller('/sources')
+    class Sources {
+      @Params(Param('id'), Header('h'))
+      wider(_id: string | number, _header?: string | number): void {}
+
+      @Params(Query<number>('page'), Query('limit'))
+      query(_page: number, _limit = '10'): void {}
+
+      @Params(Body(), CurrentUser())
+      declared(_body: { id: string }, _user: { name: string }): void {}
+
+      @Params(Body(), CurrentUser())
+      unknown(_body: unknown, _user: unknown): void {}
+    }
+    expect(typeof Sources).toBe('function');
+  });
+
+  it('accepts rest parameters, type parameters and members of any visibility', () => {
+    class Sources<T> {
+      @Params(Param('a'), Param('b'))
+      rest(..._names: string[]): void {}
+
+      @Params(Param('id'), Param('b'))
+      firstAndRest(_id: string, ..._names: string[]): void {}
+
+      @Params(Param('id'))
+      generic<U extends string>(id: U): U {
+        return id;
+      }
+
+      @Params(Body())
+      body(_body: T): void {}
+
+      @Params(Param('id'))
+      protected hidden(_id: string): void {}
+    }
+    expect(typeof Sources).toBe('function');
+  });
+
+  it('refuses a rest parameter that is narrower than a source', () => {
+    class Sources {
+      // @ts-expect-error Query can return undefined.
+      @Params(Param('a'), Query('b'))
+      rest(..._names: string[]): void {}
+    }
+    expect(typeof Sources).toBe('function');
+  });
+
+  it('rejects narrower parameters, including required strings for optional sources', () => {
+    @Controller('/sources')
+    class Sources {
+      // @ts-expect-error Header can return undefined.
+      @Params(Header('h'))
+      header(_header: string): void {}
+
+      // @ts-expect-error Query can return undefined.
+      @Params(Query('page'))
+      query(_page: string): void {}
+
+      // @ts-expect-error A shorter list still leaves a declared parameter unbound.
+      @Params(Param('id'))
+      short(_id: string, _page?: string): void {}
+    }
+    expect(typeof Sources).toBe('function');
+  });
+});
+
+it('accepts typed injection tokens and refuses classes', () => {
+  const token = createToken<string>('value');
+  @Inject(token, Optional(token))
+  class Consumer {}
+
+  expect(() => Inject(Consumer)).toThrow(TypeError);
+  expect(() => Optional(Consumer)).toThrow(TypeError);
 });

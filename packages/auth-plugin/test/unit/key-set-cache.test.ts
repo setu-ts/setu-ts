@@ -1136,7 +1136,7 @@ describe('keys while discovery fails and the key-set address still answers', () 
       const keySet = new IssuerKeySet(
         issuer({
           keys: { discovery: true },
-          keySet: { ttlMs: 10_000, minRefreshIntervalMs: 60_000, maxStaleMs: 30_000 },
+          keySet: { ttlMs: 10_000, minRefreshIntervalMs: 30_000, maxStaleMs: 30_000 },
         }),
         runtime,
         getOnly((url) => Promise.resolve(url === JWKS ? KEY_RESPONSE : DOCUMENT_RESPONSE)),
@@ -1160,10 +1160,16 @@ describe('keys while discovery fails and the key-set address still answers', () 
       let at = 0;
       let reads = 0;
       const keySet = new IssuerKeySet(
-        issuer({
-          keys: { discovery: true },
-          keySet: { ttlMs: 300, minRefreshIntervalMs: 60_000, maxStaleMs: 300 },
-        }),
+        {
+          ...issuer({ keys: { discovery: true } }),
+          // The options refuse this pair; the cache itself still limits the reads.
+          timings: {
+            ttlMs: 300,
+            minRefreshIntervalMs: 60_000,
+            fetchTimeoutMs: 5_000,
+            maxStaleMs: 300,
+          },
+        },
         runtime,
         getOnly(() => {
           reads++;

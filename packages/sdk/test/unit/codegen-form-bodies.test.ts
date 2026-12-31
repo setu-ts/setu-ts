@@ -73,8 +73,8 @@ describe('codegen form bodies', () => {
       }
     }
   });
-  it('keeps bodies without content and supported media without a schema bodiless', () => {
-    for (const body of [undefined, {}, { content: { 'application/json': {} } }]) {
+  it('keeps bodies without content bodiless', () => {
+    for (const body of [undefined, {}]) {
       const source = generateOpenApiClient(doc(body));
       expect(source).not.toContain('json:');
       expect(source).not.toContain('multipart:');
@@ -286,8 +286,8 @@ describe('codegen form bodies', () => {
     expect(source.match(/function toJsonPart\(/g)).toHaveLength(1);
     expect(source).toContain('toJsonPart: _toJsonPart,');
     expect(source).toContain('globalThis: _globalThis,');
-    expect(source).toContain('encodeURIComponent(_toJsonPart)');
-    expect(source).toContain('encodeURIComponent(_globalThis)');
+    expect(source).toContain("encodePathArgument(_toJsonPart, 'toJsonPart')");
+    expect(source).toContain("encodePathArgument(_globalThis, 'globalThis')");
     expect(source.match(/toJsonPart\(opts.body.a, 'application\/json'\)/g)).toHaveLength(2);
   });
 
@@ -329,6 +329,17 @@ describe('codegen form bodies', () => {
       expected: '(globalThis.Blob | null)[]',
     },
     {
+      name: 'a tuple of binary strings',
+      field: 'files',
+      schema: {
+        type: 'array',
+        prefixItems: [{ type: 'string', format: 'binary' }],
+        minItems: 1,
+        items: false,
+      },
+      expected: '[globalThis.Blob]',
+    },
+    {
       name: 'a nullable binary string',
       field: 'file',
       schema: { type: ['string', 'null'], format: 'binary' },
@@ -354,6 +365,22 @@ describe('codegen form bodies', () => {
     expect(source).toContain(`'${field}'?: ${expected};`);
   });
 
+  it('ignores tuple positions that maxItems rules out', () => {
+    const field: SdkOpenApiSchema = {
+      type: 'array',
+      prefixItems: [{ type: 'string' }, { type: 'object' }],
+      minItems: 1,
+      maxItems: 1,
+    };
+    const source = generateOpenApiClient(
+      doc({
+        required: true,
+        content: { 'multipart/form-data': { schema: { type: 'object', properties: { field } } } },
+      }),
+    );
+    expect(source).toContain('multipart: opts.body,');
+  });
+
   it('accepts a multipart body with a single-entry object type array', () => {
     const source = generateOpenApiClient(
       doc({
@@ -375,6 +402,15 @@ describe('codegen form bodies', () => {
     {
       name: 'a nullable array of objects',
       schema: { type: ['array', 'null'], items: { type: 'object' } },
+    },
+    {
+      name: 'a tuple holding an object',
+      schema: {
+        type: 'array',
+        prefixItems: [{ type: 'string' }, { type: 'object' }],
+        minItems: 2,
+        items: false,
+      },
     },
   ])('refuses $name as an unencoded multipart field', ({ schema }) => {
     const generate = () =>

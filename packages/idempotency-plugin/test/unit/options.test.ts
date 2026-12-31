@@ -15,6 +15,7 @@ import {
   validateRouteOptionShape,
 } from '../../src/core/options.ts';
 import { IdempotencyConfigurationError } from '../../src/errors.ts';
+import { idempotent } from '../../src/middleware/idempotent.ts';
 
 /** Runs `fn` and returns the thrown configuration error's option path. */
 function optionOf(fn: () => unknown): string {
@@ -63,6 +64,16 @@ describe('validateRouteOptionShape (M109a §3.13)', () => {
     expect(
       optionOf(() => validateRouteOptionShape({ response: 'body' as unknown as 'full' })),
     ).toBe('response');
+    for (const value of ['x', null, true]) {
+      expect(
+        optionOf(() =>
+          validateRouteOptionShape({ onUnknownOutcome: value as unknown as 'record' }),
+        ),
+      ).toBe('onUnknownOutcome');
+    }
+    expect(validateRouteOptionShape({ onUnknownOutcome: 'release' }).onUnknownOutcome).toBe(
+      'release',
+    );
     expect(optionOf(() => validateRouteOptionShape({ namespace: '' }))).toBe('namespace');
     expect(optionOf(() => validateRouteOptionShape({ namespace: 'a\u0000b' }))).toBe('namespace');
   });
@@ -90,11 +101,25 @@ describe('validateRouteOptionShape (M109a §3.13)', () => {
     expect(() => validateRouteOptionShape({ replayHeaders: ['x-custom'] })).not.toThrow();
   });
 
-  it('accepts a redaction policy object and refuses a non-object', () => {
-    expect(() => validateRouteOptionShape({ redaction: { fields: {} } } as never)).not.toThrow();
-    expect(optionOf(() => validateRouteOptionShape({ redaction: 'nope' as never }))).toBe(
-      'redaction',
-    );
+  it('builds a redaction policy at validation and refuses an unusable one', () => {
+    const checked = validateRouteOptionShape({ redaction: { fields: { message: 'secret' } } });
+    expect(checked.redaction).toBeDefined();
+    expect(typeof checked.redaction?.redactRecord).toBe('function');
+    const service = {
+      redactValue: (_path: string, value: unknown) => value,
+      redactRecord: (record: Readonly<Record<string, unknown>>) => record,
+    };
+    expect(validateRouteOptionShape({ redaction: service }).redaction).toBe(service);
+    for (const value of [{}, [], null, 'x', { fields: 1 }]) {
+      expect(optionOf(() => validateRouteOptionShape({ redaction: value as never }))).toBe(
+        'redaction',
+      );
+    }
+    for (const value of [{}, [], null, 'x', { fields: 1 }]) {
+      expect(optionOf(() => idempotent({ redaction: value as never }))).toBe('redaction');
+    }
+    expect(() => idempotent({ redaction: { fields: {} } })).not.toThrow();
+    expect(() => idempotent({ redaction: service })).not.toThrow();
   });
 
   it('does NOT check ttlMs >= leaseMs; resolution does', () => {
@@ -118,6 +143,7 @@ describe('resolveRouteOptions (M109a §3.2, §3.9)', () => {
     expect(resolved.maxResponseBytes).toBe(262_144);
     expect(resolved.replayHeaders).toEqual([]);
     expect(resolved.redaction).toBeUndefined();
+    expect(resolved.onUnknownOutcome).toBe('record');
   });
 
   it('lower-cases replayHeaders', () => {

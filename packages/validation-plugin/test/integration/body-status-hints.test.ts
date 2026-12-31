@@ -5,6 +5,69 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 import { errorHandler } from '@setu-ts/exceptions';
 import { ValidationPlugin, validateBody } from '../../src/index.ts';
 
+it.each(['default', 'rfc9457'] as const)(
+  'a refused body drops the headers of the answer it replaces (%s)',
+  async (errorFormat) => {
+    const app = createApplication({
+      plugins: [RuntimePlugin(), ValidationPlugin({ errorFormat })],
+    });
+    app.router.post('/body', {
+      middleware: [
+        (ctx, next) => {
+          ctx.response
+            .header('etag', '"v1"')
+            .header('cache-control', 'public, max-age=60')
+            .header('content-type', 'text/csv')
+            .header('vary', 'Origin');
+          return next();
+        },
+        validateBody(z.object({ name: z.string() })),
+      ],
+      handler: (ctx) => ctx.response.text('unreached'),
+    });
+    await app.start();
+    try {
+      const { statusCode, headers } = await app.inject({ method: 'POST', url: '/body', body: {} });
+      expect(statusCode).toBe(400);
+      expect([headers.get('etag'), headers.get('cache-control')]).toEqual([null, null]);
+      expect(headers.get('vary')).toBe('Origin');
+      expect(headers.get('content-type')).toMatch(
+        errorFormat === 'default' ? /^application\/json/ : /^application\/problem\+json/,
+      );
+    } finally {
+      await app.stop();
+    }
+  },
+);
+
+it.each([
+  ['its own type', undefined, 'application/json; charset=utf-8'],
+  ['a type the middleware set', 'application/problem+json', 'application/problem+json'],
+])('json() over a refused body sends %s', async (_name, set, expected) => {
+  const app = createApplication({
+    plugins: [RuntimePlugin(), ValidationPlugin({ errorFormat: 'rfc9457' })],
+  });
+  app.router.post('/body', {
+    middleware: [
+      async (ctx, next) => {
+        await next();
+        if (set !== undefined) ctx.response.header('content-type', set);
+        ctx.response.json({ replaced: true });
+      },
+      validateBody(z.object({ name: z.string() })),
+    ],
+    handler: (ctx) => ctx.response.text('unreached'),
+  });
+  await app.start();
+  try {
+    const res = await app.inject({ method: 'POST', url: '/body', body: {} });
+    expect(res.body).toBe('{"replaced":true}');
+    expect(res.headers.get('content-type')).toBe(expected);
+  } finally {
+    await app.stop();
+  }
+});
+
 describe('body validation preserves runtime status hints', () => {
   for (const [encoding, payload, status] of [
     ['application/json', JSON.stringify({ name: 'too large for the limit' }), 413],

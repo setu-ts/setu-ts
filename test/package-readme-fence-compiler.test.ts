@@ -112,7 +112,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M94c: +1 for the escaping Hono-template `raw(csrfTokenField(ctx))` example.
   // M101c: +1 for the Tenant binding opt-out example.
   // M147: +1 for the remember-me example.
-  'packages/session-plugin/README.md': 14,
+  // Outages: +2 for the cache command bound and the Retry-After example.
+  'packages/session-plugin/README.md': 17,
   // M148: +1 for the verifyAuditEntries example in the tamper-evidence section.
   // Recording authentication events: +1 for the AuditPlugin registration example.
   // Attribution: +1 for the record.dataChanges.attribute example.
@@ -199,7 +200,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/runtime/README.md': 7,
   // M98n: +1 for the devtool-gated observed-fetch composition.
   // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
-  'packages/sdk/README.md': 16,
+  'packages/sdk/README.md': 17,
   'packages/telemetry-plugin/README.md': 3,
   // Recording fakes: +1 for the capability override example.
   'packages/testing/README.md': 11,
@@ -229,7 +230,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/openapi-plugin/README.md': 9,
   // M147: +2 for the credentials-file option and the editing script.
   'packages/secrets-plugin/README.md': 9,
-  'packages/service-discovery-plugin/README.md': 6,
+  // Shutdown hooks: +1 for the hookTimeoutMs example.
+  'packages/service-discovery-plugin/README.md': 7,
 };
 
 /**

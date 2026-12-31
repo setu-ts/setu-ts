@@ -117,6 +117,16 @@ describe('createRequestContext — the rest of the context', () => {
   });
 });
 
+it('reads every query value under one name, while the query record holds the last', () => {
+  const { runtime } = createFakeRuntime();
+  const url = 'https://example.test/things?tag=a&page=2&tag=b%20c&tag=';
+  const { ctx } = createRequestContext({ ...request(), url }, new ServiceRegistry(), runtime);
+  expect(ctx.queries?.('tag')).toEqual(['a', 'b c', '']);
+  expect(ctx.queries?.('page')).toEqual(['2']);
+  expect(ctx.queries?.('none')).toEqual([]);
+  expect(ctx.query).toEqual({ tag: '', page: '2' });
+});
+
 it('caches the parsed query record while keeping different requests independent', () => {
   const first = contextFor();
   const second = contextFor();

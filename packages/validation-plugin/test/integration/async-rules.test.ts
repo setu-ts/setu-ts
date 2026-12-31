@@ -99,7 +99,9 @@ describe('async refinement on the body through the real kernel', () => {
         errors: Array<{ field: string; message: string }>;
       }>();
       expect(body.message).toContain('Validation failed');
-      expect(body.errors).toEqual([{ field: 'email', message: 'taken', code: 'custom' }]);
+      expect(body.errors).toEqual([
+        { field: 'email', message: 'taken', code: 'custom', location: 'body' },
+      ]);
       expect(handlerRan).toBe(false);
 
       handlerRan = false;

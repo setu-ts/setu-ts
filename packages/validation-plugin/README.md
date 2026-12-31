@@ -11,6 +11,10 @@ applications install their own supported version. The optional `/zod` subpath im
 
 ## Installation
 
+```bash
+npm install @setu-ts/validation-plugin zod
+```
+
 ```typescript
 import { validatedStateKey } from '@setu-ts/common';
 import { validateBody, ValidationPlugin } from '@setu-ts/validation-plugin';
@@ -90,17 +94,22 @@ schema a JSON client passes, and reads back through `value(ctx)`.
 
 The first-party validation service accepts `application/json` and any `application/*+json` media
 type (case-insensitive, parameters ignored). Unsupported types, including `text/plain` and an absent
-`Content-Type`, answer `415` before any body read, in the application's configured error format.
-Send `Content-Type: application/json` when posting JSON; this also applies to an empty request on a
-body-validated route. Routes that call `ctx.request.json()` themselves are unchanged, and
-replacement `IValidationService` implementations own their media-type handling. Cookie-authenticated
-routes still need `csrfMiddleware` or `csrfFormMiddleware`. The 415 takes the error responder's
-format, while a `400` validation failure takes `ValidationPlugin({ errorFormat })`, so set both to
-the same format; the CLI templates set both to `'rfc9457'`.
+`Content-Type`, answer `415`, in the application's configured error format. Send
+`Content-Type: application/json` when posting JSON. A request without a body and without a
+`Content-Type` also answers `415`, unless the schema is optional or has a default: with
+`.optional()`, `.default()`, `.prefault()` or `.catch()` as its outermost part, it validates
+`undefined`. Routes that call `ctx.request.json()` themselves are unchanged, and replacement
+`IValidationService` implementations own their media-type handling. Cookie-authenticated routes
+still need `csrfMiddleware` or `csrfFormMiddleware`. The 415 takes the error responder's format,
+while a `400` validation failure takes `ValidationPlugin({ errorFormat })`, so set both to the same
+format; the CLI templates set both to `'rfc9457'`.
+
+A JSON body or `formJson` part nested too deeply for its schema answers `400`.
 
 The form is converted to a record before validation:
 
-- a field sent once is a single value; a repeated field becomes an array of its values in wire
+- a field sent once is a single value, or a list of one when the schema declares a
+  [list](#lists-in-a-query-or-a-form); a repeated field becomes an array of its values in wire
   order;
 - a name ending `[]` is always an array, kept under the name as written;
 - values are strings or the framework's `FormFile` — NOT a web `File`, so `z.instanceof(File)`
@@ -108,6 +117,19 @@ The form is converted to a record before validation:
 - numbers and booleans arrive as strings — use `z.coerce` in the schema for them.
 
 The document lists form media types only when every body validator on the route has `forms: true`.
+
+### Lists in a query or a form
+
+A field that the schema declares as an array or a tuple gets a list, also when it is sent once:
+`?tag=a` gives `['a']` to `z.object({ tag: z.array(z.string()) })`. A union of a list and something
+else, such as `z.union([z.string(), z.array(z.string())])`, gets the list when the field is
+repeated. The options of a top-level union of objects are read too. This holds for Zod 4 and Zod
+Mini schemas, also through `.optional()`, `.default()` and similar wrappers, and for a JSON Schema
+marked with `withJsonSchema`.
+
+`z.preprocess(…, z.array(…))` hides the list, so its function gets what was sent: one text, or the
+last value of a query. Declare the array directly. `ctx.query` does not change; it holds the last
+value of each name, and `ctx.queries?.(name)` returns all of them.
 
 ### File fields
 
@@ -151,8 +173,7 @@ back as a `Content-Type`. The `filename` is client-supplied too: never use it as
 claimed type for a security decision. `maxBytes` runs after the whole body is parsed, so it is not a
 DoS control; use the request-size bound `RuntimePlugin({ maxBodyBytes })`.
 
-For an array of files, a single file arrives as a scalar unless the field name ends `[]`. Use a name
-such as `files[]` and the matching schema key, since the form record preserves that name as written.
+For several files, declare a list: `files: z.array(formFile())`. One file arrives as a list of one.
 
 Stated limits: the session plugin's `_csrf` field reaches the schema, where a Zod object strips the
 unknown key by default and `forbidNonWhitelisted` (or the schema's own `.strict()`) refuses it; and
@@ -197,11 +218,17 @@ reads the brand to document the part as the inner schema (not the wrapper's stri
 (OpenAPI 3.1.1: `encoding` applies to both), so the wire and the document agree. A non-Zod argument
 throws `TypeError` when `formJson` is called. A route that parses the string by hand keeps working.
 
+## Headers
+
+`validateHeaders` compares header names without regard to case: a schema key such as `X-Trace` gets
+the value of `x-trace`, under the name you wrote.
+
 ## Options
 
 | Option                 | Type                                                            | Default     | Description                                                     |
 | ---------------------- | --------------------------------------------------------------- | ----------- | --------------------------------------------------------------- |
 | `errorFormat`          | `'default' \| 'rfc9457' \| 'rfc7807' \| 'nestjs'` or a function | `'default'` | Shape of the error response. A formatter may return a promise.  |
+| `maxErrors`            | `number`                                                        | `100`       | How many errors one answer lists; a whole number from 1.        |
 | `whitelist`            | `boolean`                                                       | `false`     | Strip properties the schema does not declare (`.strip()`).      |
 | `forbidNonWhitelisted` | `boolean`                                                       | `false`     | Reject unknown properties (`.strict()`); wins over `whitelist`. |
 
@@ -213,10 +240,17 @@ request.
 `rfc9457Formatter` emits [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457.html) Problem Details
 (carrying `detail`, never `message`); `nestjsFormatter` emits the `'nestjs'` shape
 (`{ statusCode, message: string[], error, errors }`, where `errors` lists each issue as
-`{ field, message, code? }`). The middleware helpers and the service both honour the plugin's
-configured `errorFormat` — there is one implementation behind both entry points. A custom formatter
-may return a promise; the middleware awaits it. `BuiltInErrorFormatter` names a formatter that
-answers at once.
+`{ field, message, code?, location }`). The middleware helpers and the service both honour the
+plugin's configured `errorFormat` — there is one implementation behind both entry points. A custom
+formatter may return a promise; the middleware awaits it. `BuiltInErrorFormatter` names a formatter
+that answers at once.
+
+Every entry of `errors` in the built-in formats carries `location`, the part of the request it is
+about: `body`, `query`, `params`, `headers` or `cookies`. An answer lists the first 100 errors, or
+`maxErrors`; the count in its text is the total, and `omittedErrors` says how many it leaves out. A
+`field` longer than 1,000 characters is cut. A formatter of your own gets the same list, and both
+values as its third argument, `ValidationErrorInfo` (`{ location, omitted }`). `service.validate()`
+returns every error.
 
 A validation failure carries an `errors` extension member, so it is a distinct problem type with a
 concrete `type` URI rather than the `about:blank` that `@setu-ts/exceptions` emits for status-only
@@ -243,7 +277,8 @@ identity and behaviour are unchanged, and removing it would change nothing this 
 
 This plugin also provides `CAPABILITIES.RESPONSE_SCHEMA`. The kernel refuses a parseable response
 declaration without a provider. The plugin uses the parsed value for JSON at the declared status. A
-schema mismatch becomes a server error.
+schema mismatch becomes a server error. When the route declares a 2xx status and has an enforced
+schema, declare every 2xx status the route serves with `json()`.
 
 Top-level objects with a supported strip operation lose extra fields. Nested schemas keep their own
 policy, and a top-level union or transform can retain extra fields. Framework error JSON bypasses
@@ -273,6 +308,7 @@ the shaper. For documentation alone use a branded JSON Schema or documentation m
 | `FormattedError`             | interface |
 | `FormatValidationErrors`     | interface |
 | `SanitizationRules`          | interface |
+| `ValidationErrorInfo`        | interface |
 | `ValidationPluginOptions`    | interface |
 | `BuiltInErrorFormatter`      | type      |
 | `ErrorFormat`                | type      |

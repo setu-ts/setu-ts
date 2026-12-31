@@ -6,14 +6,20 @@
  * @module
  */
 import type {
+  ICsrfTokenAccess,
   IdempotencyFingerprintSource,
   IngressContext,
   IngressIdempotencyFingerprintSource,
   IRequestContext,
 } from '@setu-ts/common';
-import { describeValueKind } from '@setu-ts/common';
+import { CSRF_TOKEN_ACCESS_STATE_KEY, describeValueKind, formEncodingOf } from '@setu-ts/common';
 import { MAX_CANONICAL_DEPTH } from '../constants.ts';
+import { readRequestForm } from './form.ts';
 import { deriveHash, lengthPrefixed, sha256Hex } from './hash.ts';
+
+const decoder = new TextDecoder();
+/** Keeps a byte order mark, which only the start of a body drops. */
+const pairDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
 /**
  * Thrown by {@linkcode canonicalJson} when a value cannot be serialised
@@ -143,13 +149,147 @@ export async function requestFingerprint(
   if (typeof source === 'function') {
     return deriveHash(subtle, [answeredText(await source(ctx))]);
   }
+  const rawContentType = ctx.request.headers.get('content-type');
+  const encoding = formEncodingOf(rawContentType);
+  const fieldName = publishedFormField(ctx);
+  if (encoding === 'multipart') {
+    return multipartFingerprint(subtle, ctx, rawContentType, fieldName);
+  }
   const body = await ctx.request.bytes();
-  const contentType = (ctx.request.headers.get('content-type') ?? '').toLowerCase();
+  if (encoding === 'urlencoded' && fieldName !== undefined) {
+    return legacyFingerprint(subtle, ctx, withoutFormField(body, fieldName), rawContentType);
+  }
+  return legacyFingerprint(subtle, ctx, body, rawContentType);
+}
+
+/** The form-token field name published on this request, if any. */
+function publishedFormField(ctx: IRequestContext): string | undefined {
+  const value: unknown = ctx.state.get(CSRF_TOKEN_ACCESS_STATE_KEY);
+  if (typeof value !== 'object' || value === null) return undefined;
+  const access = value as Partial<ICsrfTokenAccess>;
+  return typeof access.fieldName === 'string' ? access.fieldName : undefined;
+}
+
+/** Hashes the request prelude followed by raw body bytes. */
+function legacyFingerprint(
+  subtle: SubtleCrypto,
+  ctx: IRequestContext,
+  body: Uint8Array,
+  rawContentType: string | null,
+): Promise<string> {
+  const contentType = (rawContentType ?? '').toLowerCase();
   return sha256Hex(
     subtle,
     lengthPrefixed([ctx.request.method, ctx.request.path, queryOf(ctx.request.url), contentType]),
     body,
   );
+}
+
+/** Fingerprints a multipart form by its ordered fields and files. */
+async function multipartFingerprint(
+  subtle: SubtleCrypto,
+  ctx: IRequestContext,
+  rawContentType: string | null,
+  fieldName: string | undefined,
+): Promise<string> {
+  const form = await readRequestForm(ctx, rawContentType);
+  const entries = [...form.entries()];
+  if (entries.length === 0) {
+    return legacyFingerprint(subtle, ctx, await ctx.request.bytes(), rawContentType);
+  }
+  const entryHashes: string[] = [];
+  for (const [name, value] of entries) {
+    if (typeof value === 'string') {
+      if (fieldName !== undefined && name === fieldName) continue;
+      entryHashes.push(await sha256Hex(subtle, lengthPrefixed(['field', name, value])));
+    } else {
+      entryHashes.push(
+        await sha256Hex(
+          subtle,
+          lengthPrefixed(['file', name, value.filename, value.mimeType]),
+          value.data,
+        ),
+      );
+    }
+  }
+  // The leading marker keeps this format apart from the raw-body one, which
+  // starts with the method.
+  return deriveHash(subtle, [
+    'form-entries',
+    ctx.request.method,
+    ctx.request.path,
+    queryOf(ctx.request.url),
+    ...entryHashes,
+  ]);
+}
+
+const AMPERSAND = 0x26;
+const EQUALS = 0x3d;
+
+/** The index of the `&` that ends the pair starting at `start`, or the length. */
+function endOfPair(bytes: Uint8Array, start: number): number {
+  const index = bytes.indexOf(AMPERSAND, start);
+  return index === -1 ? bytes.length : index;
+}
+
+/**
+ * Copies form bytes without the values: `&a=1&b` becomes `&a=&b=`. A name sent
+ * without `=` gets one, which means the same and is much faster to parse in
+ * large numbers on Node.
+ */
+function namesOnly(bytes: Uint8Array): Uint8Array {
+  const names = new Uint8Array(bytes.length * 2);
+  let length = 0;
+  for (let start = 0; start < bytes.length;) {
+    const end = endOfPair(bytes, start);
+    for (let index = start; index < end && bytes[index] !== EQUALS; index++) {
+      names[length++] = bytes[index]!;
+    }
+    if (end > start) names[length++] = EQUALS;
+    if (end < bytes.length) names[length++] = AMPERSAND;
+    start = end + 1;
+  }
+  return names.subarray(0, length);
+}
+
+/**
+ * Removes every urlencoded pair whose decoded name is `fieldName`, and returns
+ * the body itself when there is none. Names are decoded once for the whole
+ * body, so many small pairs stay cheap.
+ *
+ * @param bytes - The raw form body
+ * @param fieldName - The decoded field name
+ * @returns The remaining pairs, as they were sent
+ * @internal
+ */
+export function withoutFormField(bytes: Uint8Array, fieldName: string): Uint8Array {
+  const name = fieldName.toWellFormed();
+  const firstEnd = endOfPair(bytes, 0);
+  // Only the start of the body may lose a byte order mark or a leading '?'.
+  const firstPair = bytes.subarray(0, firstEnd);
+  const equals = firstPair.indexOf(EQUALS);
+  const first = decoder.decode(equals === -1 ? firstPair : firstPair.subarray(0, equals + 1));
+  const dropFirst = new URLSearchParams(first).has(name);
+  // The rest starts with '&', or is empty.
+  const rest = new URLSearchParams(pairDecoder.decode(namesOnly(bytes.subarray(firstEnd))));
+  if (!dropFirst && !rest.has(name)) return bytes;
+
+  // Every pair after the first that is not empty has one entry in `rest`.
+  const names = rest.keys();
+  const kept = new Uint8Array(bytes.length);
+  let length = 0;
+  let separate = false;
+  for (let start = 0; start <= bytes.length;) {
+    const end = endOfPair(bytes, start);
+    const drop = start === 0 ? dropFirst : end > start && names.next().value === name;
+    if (!drop) {
+      if (separate) kept[length++] = AMPERSAND;
+      for (let index = start; index < end; index++) kept[length++] = bytes[index]!;
+      separate = true;
+    }
+    start = end + 1;
+  }
+  return kept.subarray(0, length);
 }
 
 /**

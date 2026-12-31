@@ -186,6 +186,65 @@ export function wildcardSegmentCount(segments: readonly Segment[]): number {
   return count;
 }
 
+/** Characters the URL parser percent-encodes in a path, besides control and non-ASCII text. */
+const ENCODED_PATTERN_CHARS = new Set([' ', '"', '<', '>', '`', '{', '}', '^']);
+
+/**
+ * Whether a character is a hexadecimal digit.
+ *
+ * @param char - One code unit, or `undefined` past the end of the string
+ * @returns `true` for `0-9`, `a-f` and `A-F`
+ */
+function isHexDigit(char: string | undefined): boolean {
+  if (char === undefined) return false;
+  const code = char.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+/**
+ * Encodes the text of a route pattern the way a request path carries it.
+ *
+ * Percent-encodes, code point by code point, the characters a URL parser
+ * encodes in a path — space, `"`, `<`, `>`, `` ` ``, `{`, `}`, `^`, control
+ * characters and all non-ASCII text — and upper-cases the digits of existing
+ * `%xx` escapes. Every other character stays, including `%`, `/`, `:`, `*`,
+ * `?`, `\` and `|`, so parameter names and escape sequences keep their shape.
+ * A lone surrogate encodes as `%EF%BF%BD`. A pattern needing no change is
+ * returned as is.
+ *
+ * @param pattern - The route pattern as written
+ * @returns The pattern with its text percent-encoded
+ * @internal Registration and URL generation inside the router only.
+ */
+export function encodePatternText(pattern: string): string {
+  let result: string | undefined;
+  let index = 0;
+  while (index < pattern.length) {
+    const codePoint = pattern.codePointAt(index)!;
+    const char = String.fromCodePoint(codePoint);
+    if (char === '%' && isHexDigit(pattern[index + 1]) && isHexDigit(pattern[index + 2])) {
+      const digits = pattern.slice(index + 1, index + 3).toUpperCase();
+      if (digits !== pattern.slice(index + 1, index + 3)) {
+        result = (result ?? pattern.slice(0, index)) + `%${digits}`;
+      } else if (result !== undefined) {
+        result += `%${digits}`;
+      }
+      index += 3;
+      continue;
+    }
+    if (codePoint <= 0x1f || codePoint >= 0x7f || ENCODED_PATTERN_CHARS.has(char)) {
+      const encoded =
+        codePoint >= 0xd800 && codePoint <= 0xdfff ? '%EF%BF%BD' : encodeURIComponent(char);
+      result = (result ?? pattern.slice(0, index)) + encoded;
+      index += char.length;
+      continue;
+    }
+    if (result !== undefined) result += char;
+    index += char.length;
+  }
+  return result ?? pattern;
+}
+
 /**
  * Reports whether a path can be percent-decoded without error.
  *

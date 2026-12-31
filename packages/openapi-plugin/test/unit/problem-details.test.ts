@@ -68,6 +68,23 @@ describe("errorSchema: 'rfc9457'", () => {
         status: { type: 'integer', minimum: 100, maximum: 599 },
         detail: { type: 'string' },
         instance: { type: 'string', format: 'uri-reference' },
+        errors: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              field: { type: 'string' },
+              message: { type: 'string' },
+              code: { type: 'string' },
+              location: {
+                type: 'string',
+                enum: ['body', 'query', 'params', 'headers', 'cookies'],
+              },
+            },
+            required: ['field', 'message'],
+          },
+        },
+        omittedErrors: { type: 'integer', minimum: 1 },
       },
     });
     const shape = component as { properties: Record<string, unknown>; required?: unknown };
@@ -76,6 +93,25 @@ describe("errorSchema: 'rfc9457'", () => {
     expect(shape.required).toBeUndefined();
     expect('additionalProperties' in shape).toBe(false);
     expect('message' in shape.properties).toBe(false);
+    // The `errors` extension carries the check that failed: field and message
+    // are required, code and location are not.
+    const errors = shape.properties['errors'] as {
+      items: { properties: Record<string, unknown>; required: string[] };
+    };
+    expect(errors.items.required).toEqual(['field', 'message']);
+    expect(Object.keys(errors.items.properties).sort()).toEqual([
+      'code',
+      'field',
+      'location',
+      'message',
+    ]);
+    expect((errors.items.properties['location'] as { enum: string[] }).enum).toEqual([
+      'body',
+      'query',
+      'params',
+      'headers',
+      'cookies',
+    ]);
   });
 
   it('attaches it to every generated error response, including the validation 400', () => {
@@ -88,12 +124,121 @@ describe("errorSchema: 'rfc9457'", () => {
     expect(op.responses['200']?.content).toBeUndefined();
   });
 
-  it('leaves a declared error response untouched', () => {
+  it('gives a declared error response that names no body the Problem Details body', () => {
+    const doc = generate([
+      route('/a', [requireAuth()], {
+        200: z.object({}),
+        204: { description: 'Nothing' },
+        302: { description: 'Elsewhere' },
+        401: { description: 'Mine' },
+        404: { description: 'Missing', headers: { 'X-Reason': { schema: z.string() } } },
+        410: { description: 'Gone', content: {} },
+      }),
+    ]);
+    const { responses } = post(doc, '/a');
+    const content = {
+      'application/problem+json': { schema: { $ref: '#/components/schemas/ProblemDetails' } },
+    };
+    expect(responses['401']).toEqual({ description: 'Mine', content });
+    expect(responses['404']).toMatchObject({ description: 'Missing', content });
+    expect(Object.keys(responses['404']?.headers ?? {})).toEqual(['X-Reason']);
+    expect(responses['204']).not.toHaveProperty('content');
+    expect(responses['302']).not.toHaveProperty('content');
+    expect(responses['410']?.content ?? {}).toEqual({});
+    expect(doc.components?.schemas).toHaveProperty('ProblemDetails');
+  });
+
+  it('documents no body for a declared error response without the option', () => {
     const op = post(
-      generate([route('/a', [requireAuth()], { 200: z.object({}), 401: { description: 'Mine' } })]),
+      generate([route('/a', [], { 404: { description: 'Missing' } })], {
+        errorSchema: undefined,
+      } as never),
       '/a',
     );
-    expect(op.responses['401']).toEqual({ description: 'Mine' });
+    expect(op.responses['404']).toEqual({ description: 'Missing' });
+  });
+
+  it('documents a declared bare-schema error response under both media types', () => {
+    const schema = z.object({ missing: z.string() });
+    const op = post(generate([route('/a', [], { 404: schema })]), '/a');
+    const content = op.responses['404']?.content as Record<string, { schema: unknown }>;
+    expect(Object.keys(content)).toEqual(['application/problem+json', 'application/json']);
+    // Both keys carry the same schema — one resolved schema, two media types.
+    expect(content['application/problem+json']).toBe(content['application/json']);
+    expect(content['application/json'].schema).toEqual({
+      type: 'object',
+      properties: { missing: { type: 'string' } },
+      required: ['missing'],
+      additionalProperties: false,
+    });
+    expect(op.responses['404']?.description).toBe('Not found');
+  });
+
+  it('adds no ProblemDetails component for a declared schema alone', () => {
+    const doc = generate([route('/a', [], { 404: z.object({ missing: z.string() }) })]);
+    expect(doc.components?.schemas ?? {}).not.toHaveProperty('ProblemDetails');
+  });
+
+  it('documents a declared `{ schema, description }` error response under both media types', () => {
+    const op = post(
+      generate([
+        route('/a', [], { 422: { schema: z.object({ a: z.string() }), description: 'Mine' } }),
+      ]),
+      '/a',
+    );
+    const content = op.responses['422']?.content as Record<string, unknown>;
+    expect(Object.keys(content)).toEqual(['application/problem+json', 'application/json']);
+    expect(op.responses['422']?.description).toBe('Mine');
+  });
+
+  it('keeps a bare-schema response at `application/json` only without the option', () => {
+    const op = post(
+      generate([route('/a', [], { 404: z.object({}) })], { errorSchema: undefined } as never),
+      '/a',
+    );
+    expect(Object.keys(op.responses['404']?.content ?? {})).toEqual(['application/json']);
+  });
+
+  it('keeps a declared `content` response and every 2xx/3xx bare schema untouched', () => {
+    const declared = { content: { 'application/pdf': {} } };
+    const op = post(
+      generate([
+        route('/a', [], {
+          200: z.object({ ok: z.boolean() }),
+          302: z.object({ to: z.string() }),
+          404: declared,
+        }),
+      ]),
+      '/a',
+    );
+    expect(Object.keys(op.responses['200']?.content ?? {})).toEqual(['application/json']);
+    expect(Object.keys(op.responses['302']?.content ?? {})).toEqual(['application/json']);
+    expect(op.responses['404']?.content).toEqual({ 'application/pdf': {} });
+  });
+
+  it('survives a versioned document rewriting media types: both error keys stay', () => {
+    // `versionMediaTypes` rewrites the media types of the 2xx responses only,
+    // so a declared bare-schema error response keeps both keys.
+    const versioned: RouteInfo = {
+      method: 'POST',
+      path: '/a',
+      versionSelector: { in: 'media-type', parameter: 'v' },
+      definition: {
+        handler: () => undefined as never,
+        schema: { response: { 200: z.object({}), 404: z.object({ missing: z.string() }) } },
+      },
+    };
+    const doc = new OpenApiGenerator({
+      title: 'T',
+      version: '1',
+      errorSchema: 'rfc9457',
+    }).generate([versioned], '1');
+    const op = post(doc, '/a');
+    expect(Object.keys(op.responses['200']?.content ?? {})).toEqual(['application/json;v=1']);
+    expect(Object.keys(op.responses['404']?.content ?? {})).toEqual([
+      'application/problem+json',
+      'application/json',
+    ]);
   });
 
   it('adds no component when no generated error response exists', () => {

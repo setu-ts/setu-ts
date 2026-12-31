@@ -10,6 +10,21 @@ import type { IErrorResponder } from '@setu-ts/common';
 import { errorHandler, HttpError, notFound } from '../../src/index.ts';
 import { createFakeContext, FakeLogger } from '../fixtures/fake-runtime.ts';
 
+/**
+ * A second library's error class. The odd statuses an `HttpError` refuses —
+ * a typo like `4004`, a fraction — live here, where the status is a value the
+ * READER interprets: without a conforming hint the error is served as a
+ * masked `500`, exactly as an unserveable status always was.
+ */
+class OddStatusError extends Error {
+  readonly statusCode: number;
+  constructor(statusCode: number) {
+    super('bad status');
+    this.name = 'OddStatusError';
+    this.statusCode = statusCode;
+  }
+}
+
 describe('errorHandler logging and pure status prediction', () => {
   for (const [error, status] of [
     [notFound('missing'), 404],
@@ -20,7 +35,7 @@ describe('errorHandler logging and pure status prediction', () => {
       409,
     ],
     ...[4004, NaN, 199, 600, 204, 205, 304, 404.5].map(
-      (code) => [new HttpError(code, 'bad status'), 500] as const,
+      (code) => [new OddStatusError(code), 500] as const,
     ),
   ] as const) {
     it(`predicts and serves ${status} for ${String(error)}`, async () => {

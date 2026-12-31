@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { parseUrlPattern } from './route-matcher.ts';
+import { encodePatternText, parseUrlPattern } from './route-matcher.ts';
 
 /** Names the offending parameter in a refusal. */
 const DOT_SEGMENTS = new Set(['.', '..']);
@@ -36,7 +36,7 @@ export function buildRouteUrl(
   for (const segment of segments) {
     switch (segment.type) {
       case 'static':
-        path.push(segment.value);
+        path.push(encodePatternText(segment.value));
         break;
       case 'param': {
         consumed.add(segment.name);
@@ -67,7 +67,10 @@ export function buildRouteUrl(
             );
           }
         }
-        path.push(segment.prefix + parts.map((part) => encodeURIComponent(part)).join('/'));
+        path.push(
+          encodePatternText(segment.prefix) +
+            parts.map((part) => encodeURIComponent(part)).join('/'),
+        );
         break;
       }
     }

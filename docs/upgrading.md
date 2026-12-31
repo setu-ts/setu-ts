@@ -12,6 +12,299 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Check `DecoratorPlugin` classes that extend a decorated class
+
+**Who:** Apps with `DecoratorPlugin` whose controllers, services or ingress classes extend another
+decorated class.
+
+- Remove a guard, interceptor or middleware from the subclass when the base class has the same one;
+  it would run twice.
+- When both classes are listed, override each inherited `@RouteName` method and give it its own
+  name.
+- Move HTTP guards off a base class that ingress-only classes extend, unless the base is a listed
+  controller with routes; the start is refused.
+- Put `@Inject()` on a subclass whose own constructor takes no arguments when the base class has an
+  `@Inject` list.
+- Keep `@Controller` on every class that `autoDiscover` should find.
+
+### Correct the classes listed in `DecoratorPlugin`
+
+**Who:** Apps whose start is now refused.
+
+- **Two classes with one token** (without `DiPlugin`, only when one is a service): give one its own
+  `@Injectable({ token })`. The default token is the class name.
+- **A listed class or a `@Module` provider with `scope: 'scoped'`:** register `DiPlugin` before
+  `DecoratorPlugin`, or remove the scope.
+- **An `@Inject` list that is missing or shorter than the constructor:** name a token for each
+  required argument, or give the argument a default value.
+
+### Answer bytes and streams through `ctx.response`
+
+**Who:** Decorated controllers that return a web `Response`, bytes, a `Blob` or a `ReadableStream`.
+
+```typescript
+// Before
+@Get('/report')
+report() { return new Response(bytes); }
+// After
+@Get('/report')
+@Params(Ctx())
+report(ctx: IRequestContext) { return ctx.response.send(bytes); }
+```
+
+For a stream, return `ctx.response.stream(body)`.
+
+### Handle a missing `ctx.query` value
+
+**Who:** Code that reads `ctx.query`, and controllers that use `Query('name')`, `Header('name')` or
+`Cookie('name')`.
+
+```typescript
+// Before
+@Params(Query('page'))
+list(page: string) { … }
+// After
+@Params(Query('page'))
+list(page = '1') { … }
+```
+
+On a validated route, name the schema's type: `Query<number>('page')`.
+
+### Check `onStopping`, `onShutdown` and `onClose` hooks
+
+**Who:** Apps and plugins that register these hooks.
+
+- Hooks now also run after a start that failed. Register a hook that needs the finished start inside
+  `onBootstrap`.
+- `onClose` hooks run newest first. Close a resource in the plugin that opens it, and list that
+  plugin in `dependencies` of the plugins that use it.
+
+### Answer every request and await `next()`
+
+**Who:** Apps with a handler or middleware that can finish without calling a response method, or
+that pass a computed status.
+
+- Await or return `next()` in every middleware.
+- For an empty answer, call `ctx.response.send()`.
+- Pass `status()` and `redirect()` a whole number from 200 to 599.
+- Catch the error when a global middleware or request hook passes `ctx.request.path` to
+  `decodeURIComponent`: paths with a malformed escape reach it now.
+
+### Declare every 2xx status sent with `json()`
+
+**Who:** Apps with routes that declare response schemas.
+
+- Add each 2xx status that the handler sends with `json()` to `schema.response`. A description
+  without a schema is enough, but then the body is sent as it is.
+- Call `status(201)` before `json()`; the body is checked at the status that is set at that moment.
+
+### Expect encoded paths from `urlFor()`
+
+**Who:** Apps whose route patterns hold spaces or non-ASCII text, such as `/café`.
+
+- Use the path `urlFor()` returns as it is; don't encode it again.
+- Remove the encoded copy, `/caf%C3%A9`, if you registered both.
+
+### Set the content type you want before `json()`
+
+**Who:** Apps that set a `content-type` before `json()`, `text()` or `html()`.
+
+- Remove the header, or correct it: it is sent now, where the method's own type replaced it before.
+
+### Raise `hookTimeoutMs` for slow shutdown hooks
+
+**Who:** Apps with a stopping, shutdown or close hook that can take longer than 30 seconds, such as
+a plugin's `drainTimeoutMs` or a `selfRegistration.drainDelayMs` above that.
+
+- A hook that takes longer is no longer waited for: the next hooks run, and `stop()` rejects.
+- Pass `app.start({ hookTimeoutMs })` with a higher number of milliseconds, or `0` for no limit.
+
+### Set caching headers for errors in `respond`
+
+**Who:** Apps that set `cache-control`, `etag` or another header about the body before an error is
+answered, and want it on the error.
+
+- Set the header in the `respond` hook of `errorHandler`. A `cache-control` with `no-store` stays on
+  the error without a change, and one with `private` becomes plain `private`.
+
+### Check middleware that runs around `cors` and `ipSecurity`
+
+**Who:** applications that register `HttpSecurityPlugin` with `cors` or `ipSecurity`.
+
+- Middleware of your own from 39 to 125 now runs after both and sees the resolved client address. At
+  36 to 38 it can run between the two. Give it a priority below 35 to keep it before both.
+- A `cors.origin` function can no longer read the tenant or the locale. Decide from the origin
+  itself.
+- An answered preflight no longer appears in the request log.
+
+### Write `cors.origin` and `csrf.trustedOrigins` as a browser sends them
+
+**Who:** applications that list origins for `HttpSecurityPlugin`.
+
+```typescript
+// Before
+const before = ['https://App.example.com:443/'];
+// After: lower case, no default port, no final slash
+const after = ['https://app.example.com'];
+```
+
+### Return `none()` from a tenant resolver instead of throwing
+
+**Who:** applications with their own `ITenantResolver` or `jwt.decode` for `MultiTenancyPlugin`.
+
+- Return `none()` when the request names no tenant. A throw now answers `503`.
+- Return `null` from `jwt.decode` for a token it cannot read.
+
+### Expect decoded ids from the `path` tenant resolver
+
+**Who:** applications that use `resolver: 'path'` with ids that hold encoded characters.
+
+`/acme%20west` now names the tenant `acme west`, not `acme%20west`. If you stored the encoded form
+as the tenant id, store the decoded one.
+
+### Correct `tenants` ids and header names that cannot work
+
+**Who:** applications with one schema per tenant and a fixed `tenants` list, or with their own
+`header.name` or `jwt.headerName`.
+
+- With one schema per tenant, use ids that can name a schema: `big_corp`, not `big-corp`.
+- Use header names without spaces or `:`.
+
+### Send `Origin` with cross-site requests that `csrf` checks
+
+**Who:** applications called by a client that sends `Sec-Fetch-Site: cross-site` itself.
+
+Browsers send `Origin` here and need no change. Another client must send an `Origin` listed in
+`csrf.trustedOrigins`, or leave `Sec-Fetch-Site` out.
+
+### Choose `onUnknownOutcome` for `idempotent()` routes
+
+**Who:** applications whose `idempotent()` routes call a database, a broker, a mail server or
+another service.
+
+When the handler throws an error that is answered with `504`, such as a call that timed out, a
+repeat of the key now gets the same `504` and the handler does not run again. A read that timed out
+counts too.
+
+- In the client, check whether the work was saved. If not, send the request with a new key.
+- For a handler that only reads or is safe to run twice, keep the former behaviour:
+
+```typescript
+idempotent({ onUnknownOutcome: 'release' });
+```
+
+### Pass `idempotent()` a `redaction` policy with `fields`
+
+**Who:** applications that pass `redaction` to `idempotent()`.
+
+Pass a policy with `fields`, or a redaction service. `{}` and `[]` now throw when `idempotent()` is
+called.
+
+### Correct `SessionPlugin` cookie settings that cannot work
+
+**Who:** applications that set `cookie`, `maxAge` or `csrf.headerName` on `SessionPlugin`.
+
+- Use a cookie name without spaces, `;`, `=` or accents, and a plain domain and path.
+- Give a `__Host-` name `secure`, the path `/` and no domain. Give a `__Secure-` name `secure`.
+- Use a header name without spaces or `:` for `csrf.headerName`.
+
+### Keep `keySet.minRefreshIntervalMs` within `maxStaleMs`
+
+**Who:** applications that set `keySet` on an `AuthPlugin` issuer.
+
+Set `minRefreshIntervalMs` to at most `maxStaleMs`. Its default is 60 seconds, so set it too when
+`maxStaleMs` is shorter than that.
+
+### Set `timeoutMs` for calls that take longer than 30 seconds
+
+**Who:** Apps whose SDK client calls an API that needs more than 30 seconds to begin its answer.
+
+Such a call now fails with a `DOMException` named `TimeoutError`, or is retried where the client
+retries. Set `timeoutMs` on the client or on the request, or `0` for no limit.
+
+### Keep the path of `baseUrl` out of request paths
+
+**Who:** Apps whose SDK `baseUrl` has a path and no final `/`, and apps that pass a `Date` in
+`query`.
+
+- With `https://api.example.com/v1`, `users` went to `/users`. It goes to `/v1/users` now. Remove
+  the path from `baseUrl`, or from the request paths that repeat it.
+- A `Date` arrives as `2026-01-02T03:04:05.000Z`. Read that form on the server.
+
+### Call the final address with `createApiKeyAuthInterceptor`
+
+**Who:** Apps that send an API key through the SDK to an address that redirects.
+
+A redirect to another origin, and any redirect in a browser, now throws an `HttpClientError`. Set
+`baseUrl` to the address the API answers on.
+
+### Retry without an error from `responseInterceptors`
+
+**Who:** Apps with `retry` and an entry in `responseInterceptors` that throws to have the call sent
+again.
+
+Call `request` again in the application instead. Failed statuses and connections are still retried.
+
+### Reopen `createSseClient` and `createRealtimeClient` after a refusal
+
+**Who:** Apps that rely on a realtime client to connect again after the server refused it.
+
+- The SSE client stops after a `204`, a `4xx` other than `408` and `429`, or an answer that is not
+  an event stream. The WebSocket client stops after close code `1008` or `4401`.
+- `onError` gets the reason and the state becomes `closed`. Create a new client to connect again.
+- For a token that expires, pass a function: `headers` for SSE, `url` for WebSocket. It runs before
+  every connection.
+
+### Regenerate a client made with `setu client`
+
+**Who:** Apps with a client from `setu client` or `generateOpenApiClient`.
+
+- Run `setu client`, or your own generation script, and compile.
+- `data` typed `void` may now be `unknown`. Document the answer, or check the value.
+- Pass path arguments that are not empty, `.` or `..`; the method throws a `TypeError` for them.
+- For an `OpenApiCodegenError`, change the parameter it names. The SDK README lists what is refused.
+
+### Compare the document of `OpenApiPlugin`
+
+**Who:** Apps whose OpenAPI document is stored, compared or used to generate code.
+
+- The derived id of `GET /files/*` is `get-files-by-wildcard`. Declare an `operationId` to choose
+  it.
+- `GET /users/:id` and `POST /users/:userId` share `/users/{id}`. Use one name to avoid the warning.
+- With `errorSchema`, a declared error schema is under `application/problem+json` as well as
+  `application/json`, and an error without a schema has the Problem Details body. Write
+  `content: {}` for an error without a body.
+
+### Expect `400` from `validationError()`
+
+**Who:** Apps that call `validationError()`, or create an `HttpError` with a status below 400 or
+above 599.
+
+- Change clients and tests that wait for `422`, or throw `new HttpError(422, message, { errors })`;
+  with `rfc9457` its `type` is then `about:blank`.
+- With `rfc7807`, the `type` ends in `validation`, not `422`. In GraphQL, a resolver's error has the
+  code `BAD_REQUEST`, not `BAD_USER_INPUT`.
+- `new HttpError(302, …)` throws a `RangeError`. Answer with `ctx.response` instead.
+- `respondWithError` with a status below 400 answers `500` when `errorHandler` is registered.
+
+### Set `maxErrors` to list more than 100 errors
+
+**Who:** Apps whose clients read more than 100 errors from one answer, and tests that compare whole
+errors.
+
+- Set `ValidationPlugin({ maxErrors: 500 })`, for example.
+- Add `location` to the errors your tests compare: `body`, `query`, `params`, `headers` or
+  `cookies`.
+
+### Handle lists and empty requests in `validateQuery` and `validateBody`
+
+**Who:** Routes with a query field such as `z.union([z.string(), z.array(z.string())])`, or an
+optional body.
+
+- Handle the list for a repeated name, or declare the field as `z.string()` to get the last value.
+- `z.object(…).optional()` answered `415` to a request without a body. Remove `.optional()` to keep
+  that.
+
 ### Choose `whenUnavailable` for cache reads
 
 **Who:** Apps using `getOrSet`, `@Cacheable` or `cacheMiddleware`.
@@ -1581,6 +1874,18 @@ RabbitMQ connection wrappers (`queue-plugin`, `common`).
 - `ScheduledJob` requires `signal`, the attempt's `AbortSignal`.
 - The channels of an injected RabbitMQ connection must also provide `assertExchange`, `bindQueue`,
   `bindExchange`, `checkQueue`, `nack` and `on`; a missing one is refused when the adapter connects.
+
+### Upgrade `ws` to 8.23.4 or later
+
+**Who:** Node applications with the optional `ws` package installed (`@setu-ts/runtime`,
+`@setu-ts/websocket-plugin`, `@setu-ts/cli`).
+
+- `ws` 8.x below 8.23.4 has High advisories (GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr,
+  GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525): the other side of a connection can use up memory or
+  processor time, or end the process.
+- Raise `ws` in your `package.json` to `^8.23.4` and install, so that an older lockfile moves too.
+- A Workers project still gets `ws` 8.23.1 through `wrangler`, in its local development server only,
+  until `wrangler` updates it.
 
 ## 0.14.1
 

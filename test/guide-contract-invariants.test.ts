@@ -113,12 +113,12 @@ describe('curated guide source-derived contracts', () => {
 
   it('pins the source shutdown phase order in the guide', async () => {
     const source = await readFile('packages/kernel/src/application/application.ts', 'utf8');
-    const guide = await readFile('docs/programmatic-api.md', 'utf8');
+    const guide = (await readFile('docs/programmatic-api.md', 'utf8')).replace(/\s+/g, ' ');
     const sequence = [
       'runStopping()',
       'this.#stopping = true',
-      'await this.#drainRequests()',
-      'adapter.close(handle).then(',
+      'await this.#drainRequests(',
+      'adapter.close(handle, { graceMs }).then(',
       'runShutdown()',
       'runClose()',
       'await closePromise',
@@ -131,7 +131,7 @@ describe('curated guide source-derived contracts', () => {
     }
     expect(guide).toContain('stopping hooks while requests are still accepted');
     expect(guide).toContain('the server close starts');
-    expect(guide).toContain('shutdown hooks (LIFO) and close hooks (registration order)');
+    expect(guide).toContain('shutdown hooks (LIFO) and close hooks (LIFO)');
     expect(guide).toContain('`stop()` waits for the server to finish closing');
   });
 

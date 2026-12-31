@@ -32,6 +32,26 @@ describe('path resolver', () => {
     expect(extractPathTenant(['acme', '', 'users'], 1)).toEqual(null);
   });
 
+  it.each([
+    ['/caf%C3%A9/x', 'café'],
+    ['/a%20b/x', 'a b'],
+    ['/%61cme/x', 'acme'],
+    ['/%2561/x', '%61'],
+    ['/a%2Fb/x', 'a/b'],
+  ])('PathResolver decodes %s to %s', async (path, expected) => {
+    const resolver = new PathResolver({ segment: 0 });
+    const result = await resolver.resolve(createFakeRequest({ path }));
+    assertSome(result);
+    expect(result.value.id).toEqual(expected);
+  });
+
+  it('PathResolver returns none for a segment that cannot be decoded', async () => {
+    const resolver = new PathResolver({ segment: 0 });
+    const result = await resolver.resolve(createFakeRequest({ path: '/%zz/x' }));
+    expect(result.present).toBe(false);
+    expect(extractPathTenant(['%zz'], 0)).toBe(null);
+  });
+
   it('PathResolver — segment 0', async () => {
     const resolver = new PathResolver({ segment: 0 });
     const result = await resolver.resolve(createFakeRequest({ path: '/acme/users' }));

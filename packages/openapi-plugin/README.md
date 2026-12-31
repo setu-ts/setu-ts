@@ -58,6 +58,10 @@ middleware guarding it, so a route already carrying `validateBody(...)` does not
 
 ## Installation
 
+```bash
+npm install @setu-ts/openapi-plugin
+```
+
 ```typescript
 import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
 ```
@@ -182,7 +186,7 @@ throw `TypeError` at construction. `SwaggerUiOptions.assets` selects the same mo
 | `excludeOwners`        | `readonly string[]`              | `['health-plugin', 'metrics-plugin']` | Plugin names whose routes are omitted, by `RouteInfo.owner`. |
 | `deriveRequestSchemas` | `boolean`                        | `true`                                | Fill `requestBody`/`parameters` from validation middleware.  |
 | `deriveErrorResponses` | `boolean`                        | `true`                                | Document the errors a route's own middleware answers with.   |
-| `errorSchema`          | `'rfc9457'`                      | —                                     | Give generated error responses an RFC 9457 body.             |
+| `errorSchema`          | `'rfc9457'`                      | —                                     | Give error responses an RFC 9457 body.                       |
 
 <!-- version:history -->
 
@@ -463,6 +467,20 @@ OpenAPI lists parameters one by one. Each field of a `query` or `headers` schema
 the header names that OpenAPI reserves, and each path parameter takes the field of its name from the
 `params` schema, or is a string when there is none or it is a plain `z.any()`.
 
+A `*` in a route's path is a parameter too: `/files/*` is documented as `/files/{wildcard}`, with
+`x-setu-wildcard: true` because its value may contain slashes. A `'*'` field of the `params` schema
+describes it. A second `*` is named `wildcard2`.
+
+Two routes whose paths differ only in parameter names, such as `GET /users/:id` and
+`POST /users/:userId`, share one path in the document, under the names of the route registered
+first. `onWarning` names both. When both have the same method, the first is documented.
+
+A wildcard route and a named one, such as `/files/*` and `/files/:id`, keep a path each. A strict
+OpenAPI validator can refuse two paths that differ only in the parameter name, so `onWarning` names
+both routes. To avoid it, set `excludeFromDocument` on every route of one of the two paths. A
+parameter named `wildcard` gives the same path as the `*`: they share it, and when both have the
+same method, the first is documented.
+
 An intersection is merged. A field is required when any part requires it, and must satisfy every
 part that defines it. Unknown fields are refused only when every part refuses them. What cannot be
 merged, such as a union or a record whose keys follow a pattern, is left out, and `onWarning` names
@@ -488,9 +506,10 @@ middleware answers with, read from the brands that middleware carries:
 `401` (and a scope guard's `403`) carries `WWW-Authenticate` only when `deriveSecurity` names an
 HTTP bearer, OAuth 2.0 or OpenID Connect scheme, because only bearer-token authentication sends that
 header; a session-cookie app's `401` lists none. A status the route **declares** in its `response`
-map is never changed. A derived success header joins a declared `2xx`, and a declared header of the
+map is never replaced. A derived success header joins a declared `2xx`, and a declared header of the
 same name (any case) wins. Statuses are listed in ascending order. `501` (no authorization service),
-`503` (idempotency store down) and the `signInPage` redirect are not documented.
+`503` (idempotency store down), `504` (a recorded timeout) and the `signInPage` redirect are not
+documented.
 
 Only the route's own `middleware` array is visible. Middleware added app-wide with
 `app.middleware.add(...)` — the usual home of `rateLimitMiddleware` — cannot be seen, so declare its
@@ -500,8 +519,16 @@ from `@setu-ts/common`. Quota refusals (`createQuota`) happen inside handlers an
 same way.
 
 `errorSchema: 'rfc9457'` adds one `ProblemDetails` component (`type`, `title`, `status`, `detail`,
-`instance`; all optional, extension members allowed) and points every generated error response at it
-under `application/problem+json`. Set it when the application answers errors in RFC 9457 format
+`instance`, `errors`, `omittedErrors`; all optional, extension members allowed) and points every
+generated error response at it under `application/problem+json`. A declared response from 400 to 599
+is documented like this:
+
+- with a schema: that schema, under `application/problem+json` (a thrown error) and
+  `application/json` (an answer of the handler);
+- without a schema or `content`: the `ProblemDetails` body;
+- with its own `content`: as declared; `content: {}` means no body.
+
+Set it when the application answers errors in RFC 9457 format
 (`ValidationPlugin({ errorFormat: 'rfc9457' })` and `errorHandler({ format: 'rfc9457' })`); the REST
 starter and the CLI templates set it. A schema the application registers as `ProblemDetails` keeps
 the name. Any other value throws `OpenApiDocumentOptionsError` with `reason: 'error-schema'`.

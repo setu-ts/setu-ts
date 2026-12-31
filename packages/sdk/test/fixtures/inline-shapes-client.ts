@@ -36,6 +36,7 @@ export function createApi(client: IHttpClient): Api {
       json: opts.body,
       ...(request?.idempotencyKey === undefined ? {} : { idempotencyKey: request.idempotencyKey }),
       ...(request?.signal === undefined ? {} : { signal: request.signal }),
+      ...(request?.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
     });
   }
 

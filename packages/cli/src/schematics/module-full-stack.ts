@@ -491,9 +491,12 @@ export function ${routeRegistrarSymbol(names)}(router: IRouterApi, services?: IS
 
 const INPUT_CLASS = 'h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs';
 
-/** A text input as both formatters lay it out: the class alone makes it too long for one line. */
+/**
+ * A text input as both formatters lay it out: the class alone makes it too long for one line.
+ * It takes no text while a create is being sent, because a successful one clears the form.
+ */
 function styledInput(...attributes: readonly string[]): string {
-  const lines = [...attributes, `className='${INPUT_CLASS}'`];
+  const lines = [...attributes, 'readOnly={submitting}', `className='${INPUT_CLASS}'`];
   return `<input\n${lines.map((line) => `              ${line}\n`).join('')}            />`;
 }
 const LABEL_CLASS = 'grid gap-2 text-sm font-medium';
@@ -508,7 +511,7 @@ function formInputs(fields?: readonly Field[]): string {
     .map((field) => {
       const label = field.name.charAt(0).toUpperCase() + field.name.slice(1);
       if (field.type === 'boolean') {
-        return `          <label className='${CHECKBOX_LABEL_CLASS}'>\n            ${label}\n            <input type='checkbox' name='${field.name}' />\n          </label>`;
+        return `          <label className='${CHECKBOX_LABEL_CLASS}'>\n            ${label}\n            <input type='checkbox' name='${field.name}' disabled={submitting} />\n          </label>`;
       }
       const required = field.optional ? [] : ['required'];
       const input =

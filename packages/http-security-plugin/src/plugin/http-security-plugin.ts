@@ -26,15 +26,17 @@ const checks = optionChecks('http-security-plugin');
 /**
  * Middleware execution priorities for each concern.
  *
- * Security headers (10) and CORS (125) set their headers before `next()` and run before every
- * refusal downstream, so a request-size 400 or 413 carries them like any other response. CORS stays
- * after IP resolution (120), because an origin matcher may read the resolved client address or
- * public origin.
+ * Security headers (10) and CORS (38) set their headers before `next()` and run before every
+ * refusal downstream, so a request-size 400 or 413 carries them like any other response. CORS runs
+ * after IP resolution (35), because an origin matcher may read the client address or public
+ * origin, and before tenant resolution (40), so a preflight (which carries no tenant header) is
+ * answered and a tenant refusal carries the CORS headers. An origin matcher runs before the tenant
+ * (40), the locale (45) and the request logger (100).
  */
 const MIDDLEWARE_PRIORITY = {
   SECURITY_HEADERS: 10,
-  IP_SECURITY: 120,
-  CORS: 125,
+  IP_SECURITY: 35,
+  CORS: 38,
   REQUEST_SIZE: 180,
   CSRF: 270,
 } as const;

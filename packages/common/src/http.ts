@@ -254,8 +254,9 @@ export interface IResponse {
   /**
    * Sets the response status code.
    *
-   * @param code - HTTP status code
+   * @param code - HTTP status code, a whole number from 200 to 599
    * @returns This response, for chaining
+   * @throws {RangeError} When `code` is any other value
    */
   status(code: number): IResponse;
   /**
@@ -305,6 +306,7 @@ export interface IResponse {
   setHeaders(headers: Readonly<Record<string, string>>): IResponse;
   /**
    * Sends a JSON response.
+   * Sets `content-type` to `application/json; charset=utf-8` unless you set one.
    *
    * @typeParam T - The body type
    * @param body - Value serialized to JSON
@@ -313,6 +315,7 @@ export interface IResponse {
   json<T>(body: T): HandlerResult;
   /**
    * Sends a plain-text response.
+   * Sets `content-type` to `text/plain; charset=utf-8` unless you set one.
    *
    * @param body - The response text
    * @returns The handler result
@@ -320,7 +323,7 @@ export interface IResponse {
   text(body: string): HandlerResult;
   /**
    * Sends an HTML response.
-   *
+   * Sets `content-type` to `text/html; charset=utf-8` unless you set one.
    * The `text/html; charset=utf-8` media type is set explicitly — a bare
    * `text/html` lets a browser sniff the encoding.
    *
@@ -349,6 +352,7 @@ export interface IResponse {
    * @param url - Redirect target
    * @param status - Redirect status code (defaults to 302)
    * @returns The handler result
+   * @throws {RangeError} When `status` is not a whole number from 200 to 599
    */
   redirect(url: string, status?: number): HandlerResult;
   /**
@@ -474,8 +478,21 @@ export interface IRequestContext<Params = Readonly<Record<string, string>>> {
    * @since 0.14.0
    */
   readonly route?: string | undefined;
-  /** Query string parameters. */
-  readonly query: Readonly<Record<string, string>>;
+  /** Query string parameters. A name the request does not have is `undefined`. */
+  readonly query: Readonly<Record<string, string | undefined>>;
+  /**
+   * Returns every value the query string sends under one name, in the order sent, and an empty
+   * list for a name it does not send. `query` holds the last of them.
+   *
+   * @param name - The query parameter's name
+   * @returns The values sent
+   * @example
+   * ```typescript
+   * ctx.queries?.('tag'); // ['a', 'b'] for ?tag=a&tag=b
+   * ```
+   * @since 0.15.0
+   */
+  queries?(name: string): readonly string[];
   /** Request-scoped state for passing data between middleware and handlers. */
   readonly state: Map<string, unknown>;
   /** High-resolution timestamp captured when the context was created. */
@@ -619,10 +636,11 @@ export interface RouteSchema {
   readonly headers?: unknown;
   /**
    * Response declarations keyed by status code. Parseable schemas require a
-   * response schema provider. `json()` shapes at the current status, and changing
-   * `status()` afterward to a status with an enforced schema re-checks the
-   * original JSON body against it; any other status leaves the body, and any
-   * failed re-check, as they were.
+   * response schema provider. If the route declares a 2xx status and has an
+   * enforced schema, declare every 2xx status it serves with `json()`.
+   * `json()` shapes at the current status. Changing `status()` afterward
+   * re-checks the original body at an enforced status and rejects a missing
+   * 2xx declaration when required.
    * A failed re-check surfaces when the handler, middleware, or `onResponse`
    * hook returns with the rejected body still in place. A new body replaces it.
    * Branded JSON Schema and metadata-only declarations document the response.

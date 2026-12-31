@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { CAPABILITIES, describeError } from '@setu-ts/common';
+import { CAPABILITIES, describeError, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { ILogger } from '@setu-ts/common';
 
 import { ServiceDiscoveryPlugin } from '../../src/index.ts';
@@ -68,6 +68,42 @@ function appWith(http: FakeHttp, extra: { drainDelayMs?: number } = {}) {
 }
 
 describe('Consul self-registration through the application lifecycle', () => {
+  it.each(['onInit', 'onBootstrap'] as const)(
+    'takes back only an announced instance when %s of another plugin fails',
+    async (phase) => {
+      const http = createFakeHttp();
+      const failure = new Error('startup did not complete');
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          ServiceDiscoveryPlugin({
+            provider: 'consul',
+            address: 'http://consul:8500',
+            http,
+            selfRegistration: SELF,
+          }),
+          {
+            name: 'failing',
+            version: '1.0.0',
+            priority: PLUGIN_PRIORITY.LOWEST,
+            register(ctx) {
+              ctx.lifecycle[phase](() => {
+                throw failure;
+              });
+            },
+          },
+        ],
+      });
+      await expect(app.start()).rejects.toBe(failure);
+      const calls = http.calls.map((call) => new URL(call.url).pathname);
+      expect(calls).toEqual(
+        phase === 'onInit'
+          ? []
+          : ['/v1/agent/service/register', '/v1/agent/service/deregister/orders-1'],
+      );
+    },
+  );
+
   it('V12-57 masks URL credentials in deregistration warnings', async () => {
     const error = new Error('failed http://user:pass@consul:8500/x');
     const http = createFakeHttp([{ text: '' }, { error }]);

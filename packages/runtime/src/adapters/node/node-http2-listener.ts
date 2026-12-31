@@ -253,11 +253,14 @@ export class CleartextHttp2Server {
 
   /**
    * Starts the drain while still accepting connections: sends GOAWAY to every
-   * HTTP/2 session (and to any that opens later) and closes idle HTTP/1.1
-   * keep-alive connections. Requests in flight continue.
+   * HTTP/2 session (and to any that opens later). Requests in flight continue.
    */
   drain(): void {
     this.#closeSessions();
+  }
+
+  /** Closes idle HTTP/1.1 keep-alive connections. */
+  closeIdleConnections(): void {
     this.#http1.closeIdleConnections();
   }
 

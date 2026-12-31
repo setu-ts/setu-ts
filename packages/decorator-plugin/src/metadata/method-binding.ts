@@ -28,10 +28,9 @@
 import type { Constructor, ILogger } from '@setu-ts/common';
 
 import { className } from '../internal.ts';
-import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
+import { CLASS_POSITION_KEY, constructorChain } from './pending.ts';
 import type { MethodMeta } from './metadata-store.ts';
-import { metadataStore } from './metadata-store.ts';
-import { carrierOwner } from './pending.ts';
+import { getOwnMethods, metadataStore } from './metadata-store.ts';
 
 /**
  * The error every replacement method rejects with on an instance
@@ -237,23 +236,16 @@ export type InterceptedMethod = {
  * A base's decorated method stays listed even when the subclass overrides it:
  * the override can reach the base's replacement through `super`, which needs
  * the instance bound and the base's capability checked like any other call.
- * Each class's records are read once, under the class that owns its metadata
- * (an undecorated subclass shares its base's). Reading the store drains each
- * class's deferred member-decorator writes, so a class decorated with one of
- * the three and no class decorator is still seen.
+ * The store drains each class's own deferred member writes, including classes
+ * that have no class decorator.
  *
  * @param target - The class being registered (or a factory product's class)
  * @returns The intercepted methods, nearest class first
  */
 export function interceptedMethodsOf(target: Constructor): InterceptedMethod[] {
   const out: InterceptedMethod[] = [];
-  const seen = new Set<Constructor>();
-  for (let c: unknown = target; typeof c === 'function'; c = Object.getPrototypeOf(c)) {
-    if (c === Function.prototype) break;
-    const owner = carrierOwner(c as Constructor);
-    if (seen.has(owner)) continue;
-    seen.add(owner);
-    for (const [name, meta] of metadataStore.getMethods(owner)) {
+  for (const owner of constructorChain(target)) {
+    for (const [name, meta] of getOwnMethods(metadataStore, owner)) {
       // The class-position record (`CLASS_POSITION_KEY`) is not a method:
       // a class-position `@Retryable` and friends were never resolvable on an
       // instance, and the reserved key names no member to resolve.

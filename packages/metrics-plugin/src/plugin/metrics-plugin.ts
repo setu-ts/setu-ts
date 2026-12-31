@@ -208,9 +208,8 @@ export function MetricsPlugin(options?: MetricsPluginOptions): IPlugin {
 
       // Register the /metrics route. Negotiation: the OpenMetrics
       // 1.0.0 exposition when `Accept` prefers it, the Prometheus `version=0.0.4`
-      // text otherwise — unchanged. The kernel's `text()` sets
-      // `content-type: text/plain; charset=utf-8` and clobbers any pre-set
-      // value, so the content type is applied AFTER `text()` or it is stripped.
+      // text otherwise. The content type is set after `text()`, which writes
+      // `text/plain; charset=utf-8` when none is set.
       // Both answers carry `Vary: Accept`: the body depends on the header.
       ctx.router.get(endpoint, (c) => {
         if (acceptsOpenMetrics(c.request.headers.get('accept'))) {

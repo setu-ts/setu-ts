@@ -199,11 +199,19 @@ ServiceDiscoveryPlugin({
 
 Registration runs at `onBootstrap` and deregistration at `onStopping` — the kernel hook that fires
 **before** the application starts refusing requests. Deregistering at `onShutdown` instead would
-leave callers routed at a closed port for up to one check interval on every rolling deploy.
-`drainDelayMs` then keeps serving normally for that long after deregistering, so callers holding a
-stale instance list are served rather than refused while the change propagates. Size the drain to
-cover a caller's `cacheTtlMs` (30 000 by default) plus one refresh: 35 000 keeps serving until every
-caller whose list predates the deregistration has made the warm call that refreshes past it.
+leave callers routed at an instance that refuses requests for up to one check interval on every
+rolling deploy. `drainDelayMs` then keeps serving normally for that long after deregistering, so
+callers holding a stale instance list are served rather than refused while the change propagates.
+Size the drain to cover a caller's `cacheTtlMs` (30 000 by default) plus one refresh: 35 000 keeps
+serving until every caller whose list predates the deregistration has made the warm call that
+refreshes past it.
+
+Above 30 seconds, as here, also give the hook that waits more time than the drain, and raise the
+time your platform gives the process:
+
+```ts
+await app.start({ port: 3000, hookTimeoutMs: 40_000 });
+```
 
 The default id is `<serviceName>@<address>:<port>`, stable across restarts, so a restarted process
 replaces its own orphan. `address` must be this instance's own address: a shared hostname gives two

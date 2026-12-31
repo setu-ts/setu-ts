@@ -250,10 +250,32 @@ function formBodyOf(acc: FormAccumulator): FormBody {
   };
 }
 
+/**
+ * Gives every pair after the first that has no `=` one at its end, which means
+ * the same: `&a&b=1` becomes `&a=&b=1`. Node parses many such pairs much faster.
+ * The first pair stays, because a lone leading `?` is no pair at all.
+ */
+function withEqualsSigns(text: string): string {
+  let result = '';
+  let copied = 0;
+  let equals = text.indexOf('=');
+  for (let separator = text.indexOf('&'); separator !== -1;) {
+    const start = separator + 1;
+    separator = text.indexOf('&', start);
+    const end = separator === -1 ? text.length : separator;
+    if (equals !== -1 && equals < start) equals = text.indexOf('=', start);
+    if (end > start && (equals === -1 || equals >= end)) {
+      result += `${text.slice(copied, end)}=`;
+      copied = end;
+    }
+  }
+  return copied === 0 ? text : result + text.slice(copied);
+}
+
 /** Builds a form from an `application/x-www-form-urlencoded` body. */
 function urlencodedForm(text: string): FormBody {
   const acc: FormAccumulator = { grouped: new Map(), flat: [] };
-  for (const [name, value] of new URLSearchParams(text)) {
+  for (const [name, value] of new URLSearchParams(withEqualsSigns(text))) {
     appendValue(acc, name, value);
   }
   return formBodyOf(acc);

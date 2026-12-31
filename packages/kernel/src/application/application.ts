@@ -24,6 +24,7 @@ import {
   maskUrlUserinfo,
   serializeError,
   setUpgradeIntent,
+  upgradeIntentOf,
   appendVary,
 } from '@setu-ts/common';
 import type {
@@ -70,6 +71,7 @@ import { Router } from '../router/router.ts';
 import type { RouteEntry } from '../router/router.ts';
 import { isPathDecodable } from '../router/route-matcher.ts';
 import { resolveVersioning, versionFromAccept, versionFromHeader } from '../router/versioning.ts';
+import { warnUnreachableRoutes } from '../router/unreachable-routes.ts';
 import type { ResolvedVersioning, VersioningStrategy } from '../router/versioning.ts';
 import { prepareRouteResponseSchemas } from './response-schemas.ts';
 import { LifecycleManager } from '../lifecycle/lifecycle-manager.ts';
@@ -109,6 +111,7 @@ interface ResolvedStartOptions {
   readonly port?: number;
   readonly hostname?: string;
   readonly drainTimeoutMs: number;
+  readonly hookTimeoutMs: number;
 }
 
 /**
@@ -116,9 +119,10 @@ interface ResolvedStartOptions {
  * wrong value is refused by name and a retry with a corrected value works.
  *
  * @param options - The options given to `start()`
- * @returns The port and hostname to listen on, when given, and the drain bound
- * @throws {TypeError} When a member has the wrong type
- * @throws {RangeError} When `port` or `drainTimeoutMs` is outside its range
+ * @returns The port and hostname to listen on, when given, and the stop bounds
+ * @throws {TypeError} When a member has the wrong type, or `drainTimeoutMs` or
+ *   `hookTimeoutMs` is outside its range
+ * @throws {RangeError} When `port` is outside its range
  */
 function resolveStartOptions(options?: StartOptions): ResolvedStartOptions {
   checks.object('options', options);
@@ -131,7 +135,16 @@ function resolveStartOptions(options?: StartOptions): ResolvedStartOptions {
   return {
     ...(port === undefined ? {} : { port }),
     ...(hostname === undefined ? {} : { hostname }),
-    drainTimeoutMs: resolveDrainTimeout(options?.drainTimeoutMs),
+    drainTimeoutMs: resolveShutdownTimeout(
+      'drainTimeoutMs',
+      options?.drainTimeoutMs,
+      DEFAULT_DRAIN_TIMEOUT_MS,
+    ),
+    hookTimeoutMs: resolveShutdownTimeout(
+      'hookTimeoutMs',
+      options?.hookTimeoutMs,
+      DEFAULT_HOOK_TIMEOUT_MS,
+    ),
   };
 }
 
@@ -215,28 +228,32 @@ export function collectorOf(app: IApplication): DiagnosticsCollector | undefined
 
 /** Drain bound when `start()` names none. */
 const DEFAULT_DRAIN_TIMEOUT_MS = 10_000;
-/** Largest drain bound a runtime timer can honour. */
-const MAX_DRAIN_TIMEOUT_MS = 2_147_483_647;
+/** Per-hook bound when `start()` names none. */
+const DEFAULT_HOOK_TIMEOUT_MS = 30_000;
+/** Largest shutdown bound a runtime timer can honour. */
+const MAX_SHUTDOWN_TIMEOUT_MS = 2_147_483_647;
 /** Interval between drain polls. */
 const DRAIN_POLL_MS = 50;
 
 /**
- * Validates `StartOptions.drainTimeoutMs`.
+ * Validates a shutdown timeout in `StartOptions`.
  *
+ * @param name - The option name
  * @param value - The supplied option
+ * @param defaultMs - The bound when omitted
  * @returns The bound to use
  * @throws {TypeError} When it is not a whole number from 0 to 2 147 483 647
  */
-function resolveDrainTimeout(value: unknown): number {
-  if (value === undefined) return DEFAULT_DRAIN_TIMEOUT_MS;
+function resolveShutdownTimeout(name: string, value: unknown, defaultMs: number): number {
+  if (value === undefined) return defaultMs;
   if (
     typeof value !== 'number' ||
     !Number.isInteger(value) ||
     value < 0 ||
-    value > MAX_DRAIN_TIMEOUT_MS
+    value > MAX_SHUTDOWN_TIMEOUT_MS
   ) {
     throw new TypeError(
-      `start(): drainTimeoutMs must be a whole number of milliseconds from 0 to ${MAX_DRAIN_TIMEOUT_MS}.`,
+      `start(): ${name} must be a whole number of milliseconds from 0 to ${MAX_SHUTDOWN_TIMEOUT_MS}.`,
     );
   }
   return value;
@@ -428,10 +445,27 @@ function schemaFailureMetadata(
   };
 }
 
+/**
+ * The error of a request that ran to completion without an answer. It names the
+ * route pattern, never the request path, which can carry user input.
+ */
+class UnansweredRequestError extends Error {
+  constructor(ctx: IRequestContext) {
+    super(
+      `${ctx.request.method} ${ctx.route ?? 'unmatched route'} ended without an answer. If a middleware calls next(), it must await or ` +
+        `return it; a handler or middleware that answers must call a response method. ` +
+        `For an empty answer call ctx.response.send().`,
+    );
+    this.name = 'UnansweredRequestError';
+  }
+}
+
 class Application implements IKernelApplication {
   readonly #registry = new ServiceRegistry();
   readonly #pipeline = new MiddlewarePipeline();
   #registeringPlugin: string | undefined;
+  /** Plugins whose `register()` has completed, for a lookup's explanation. */
+  readonly #finishedPlugins = new Set<IPlugin>();
   readonly #router: Router;
   #hasResponseShapers = false;
   readonly #versioning: ResolvedVersioning;
@@ -472,7 +506,7 @@ class Application implements IKernelApplication {
   /** Settles (rejecting) when `stop()` cancels the running start. */
   #startCancelled: Promise<never> | null = null;
   #cancelled = false;
-  /** Set while a start that already failed runs its close hooks. */
+  /** Set while a start that already failed runs its stopping, shutdown and close hooks. */
   #startFailing = false;
   /** Created on first read of `ctx.signal`, so an unread signal costs nothing. */
   #startAbort: AbortController | undefined;
@@ -480,6 +514,7 @@ class Application implements IKernelApplication {
   #unsubscribeFatal: (() => void) | undefined;
   /** The drain bound `start()` accepted, read by `stop()`. */
   #drainTimeoutMs = DEFAULT_DRAIN_TIMEOUT_MS;
+  #hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS;
   /** Set once startup passed its last cancellation check; a stop then shuts down normally. */
   #startCommitted = false;
   /** Requests whose streamed RPC reply holds the shutdown drain until it ends. */
@@ -669,7 +704,7 @@ class Application implements IKernelApplication {
   }
 
   /**
-   * Explains a lookup the registry could not satisfy, in the two cases where
+   * Explains a lookup the registry could not satisfy, in the cases where
    * the generic advice ("register a plugin that provides it") is wrong:
    *
    * - **Before any plugin has registered.** Plugins register their
@@ -677,6 +712,8 @@ class Application implements IKernelApplication {
    *   before `start()`, finds nothing even when the plugin is listed.
    * - **During a plugin's `register()`, for a token a later plugin provides.**
    *   The provider has not run yet; declaring the dependency orders it first.
+   * - **After the `register()` of the plugin that lists the token.** That plugin
+   *   did not register what it promises.
    *
    * Anything else keeps the generic advice: the capability really is absent.
    *
@@ -690,6 +727,12 @@ class Application implements IKernelApplication {
         'start(), so a lookup before then finds nothing. Resolve it inside a route handler or ' +
         'a lifecycle hook, or after `await app.start()`.'
       );
+    }
+    const silent = this.#ordered.find(
+      (plugin) => this.#finishedPlugins.has(plugin) && plugin.provides?.includes(token) === true,
+    );
+    if (silent !== undefined) {
+      return `Plugin '${silent.name}' lists '${token}' in provides but has not registered it.`;
     }
     const current = this.#registeringPlugin;
     if (current === undefined) {
@@ -740,6 +783,7 @@ class Application implements IKernelApplication {
     // Refused before any plugin runs, so a wrong value is retryable.
     const startOptions = resolveStartOptions(options);
     this.#drainTimeoutMs = startOptions.drainTimeoutMs;
+    this.#hookTimeoutMs = startOptions.hookTimeoutMs;
     // Mark as started up-front so plugins cannot register more plugins during
     // startup, but roll it back if any startup step throws (see the catch
     // below) so a start that failed before any plugin registered can be
@@ -767,18 +811,18 @@ class Application implements IKernelApplication {
       this.#collector?.markRunning();
     } catch (error) {
       if (!this.#cancelled) this.#startFailing = true;
-      // Plugins may have connected resources and registered their `onClose`
-      // hook before a later registration, environment validation, or `onInit`
-      // step fails. `stop()` deliberately no-ops after a failed start, so this
-      // is the only lifecycle path that can release those partial-start
-      // resources. Preserve the startup failure: it is the actionable error
-      // the caller needs to correct.
-      try {
-        await this.#lifecycle.runClose();
-      } catch {
-        // Best effort. A broken cleanup must not hide the startup failure, and
-        // later hooks cannot be reached once `runClose()` rejects.
-      }
+      // Plugins may have started work and connected resources before the step
+      // that failed. `stop()` does nothing after a failed start, so the hooks
+      // registered so far run here, in the order of a normal stop: work finishes
+      // before the resources it uses close. The caller gets the startup failure;
+      // a failing hook never replaces it or holds back the next phase.
+      const report = (failure: unknown): void =>
+        this.#logSafely('warn', 'A hook failed after a failed start', {
+          error: describeError(failure),
+        });
+      await this.#lifecycle.runStopping().catch(report);
+      await this.#lifecycle.runShutdown().catch(report);
+      await this.#lifecycle.runClose().catch(report);
       this.#unsubscribeFatalErrors();
       this.#started = false;
       // Terminal failure state: retained node/edge/event buffers are cleared
@@ -936,11 +980,13 @@ class Application implements IKernelApplication {
     // `environment.validate` to attribute each env-var declaration. `undefined`
     // outside the registration loop (e.g. a `validate` call from a lifecycle
     // hook), which the fallback message covers.
-    const base: Omit<IPluginContext, 'config' | 'logger' | 'metadata' | 'container' | 'runtime'> = {
+    const base: Omit<
+      IPluginContext,
+      'config' | 'logger' | 'metadata' | 'container' | 'runtime' | 'lifecycle'
+    > = {
       services: registry,
       middleware: this.#pipeline,
       router: this.#router,
-      lifecycle: this.#lifecycle,
       health: {
         register(
           name: string,
@@ -1010,9 +1056,8 @@ class Application implements IKernelApplication {
         validate(spec: Readonly<Record<string, EnvVarSpec>>): void {
           // Each specification is checked as it is declared, before it is kept.
           // Attribute the declaration to the plugin currently registering, so a
-          // violation message names the plugin that asked for the variable. One
-          // context object is shared by every plugin, so the declaring plugin is
-          // read from the registration cursor rather than captured per context.
+          // violation message names the plugin that asked for the variable.
+          // The registration cursor is shared by every plugin context.
           const given = checks.required.record('spec', spec);
           // Without a prototype, every name is a plain key.
           const checked: Record<string, EnvVarSpec> = Object.create(null);
@@ -1045,7 +1090,7 @@ class Application implements IKernelApplication {
       container: () => registry.has(CAPABILITIES.DI_CONTAINER),
     };
 
-    const ctx: IPluginContext = new Proxy(base as Record<string, unknown>, {
+    const contextTraps: ProxyHandler<Record<string, unknown>> = {
       get(target, prop: string, receiver) {
         if (prop in lazyGetters) {
           return lazyAvailable[prop]() ? lazyGetters[prop]() : undefined;
@@ -1081,7 +1126,7 @@ class Application implements IKernelApplication {
         }
         return Reflect.getOwnPropertyDescriptor(target, prop);
       },
-    }) as unknown as IPluginContext;
+    };
 
     // 3. Register each plugin in resolved order, then run the onRegister
     //    hooks it just added — these run "during the owning plugin's
@@ -1111,7 +1156,12 @@ class Application implements IKernelApplication {
         this.#continueStart();
         const registerOperation = collector?.beginOperation();
         try {
+          const lifecycle = this.#lifecycle.forPlugin((phase, hook) =>
+            this.#runShutdownHook(plugin.name, phase, hook),
+          );
+          const ctx = new Proxy({ ...base, lifecycle }, contextTraps) as unknown as IPluginContext;
           await this.#raceStart(Promise.resolve(plugin.register(ctx)));
+          this.#finishedPlugins.add(plugin);
           // The runtime provider registers first; observe fatal errors from
           // the moment it exists.
           this.#subscribeFatalErrors();
@@ -1207,6 +1257,7 @@ class Application implements IKernelApplication {
     });
     const routes = this.#router.getAll();
     prepareRouteResponseSchemas(routes, schemaService, responseLogger);
+    warnUnreachableRoutes(routes, responseLogger);
     this.#hasResponseShapers = routes.some((entry) => entry.shapeResponse !== undefined);
     registry.seal();
 
@@ -1271,7 +1322,7 @@ class Application implements IKernelApplication {
     // beside it: the shutdown used to run before a plugin still connecting had
     // registered its close hook, and the start then carried on to `listen`.
     // The returned promise settles once the start has unwound (its own catch
-    // runs the close hooks). A start that finished before the cancellation
+    // runs the stop hooks). A start that finished before the cancellation
     // reached it is stopped normally.
     if (this.#startPromise !== null) {
       // A start that has already failed is unwinding on its own: wait for it,
@@ -1336,7 +1387,7 @@ class Application implements IKernelApplication {
     this.#logSafely('info', 'Server stopping', { inFlight: this.#inFlight });
     let shutdownFailed = false;
     try {
-      await this.#runShutdownSequence();
+      await this.#runShutdownSequence(runtime);
       this.#logSafely('info', 'Server stopped', { durationMs: runtime.hrtime() - startedAt });
     } catch (error) {
       shutdownFailed = true;
@@ -1354,7 +1405,7 @@ class Application implements IKernelApplication {
     }
   }
 
-  async #runShutdownSequence(): Promise<void> {
+  async #runShutdownSequence(runtime: IRuntimeServices): Promise<void> {
     // Runs FIRST, while the application is still serving normally, so a hook
     // can tell the outside world to stop routing here before that becomes
     // true — deregistering from a service registry, for instance.
@@ -1389,7 +1440,7 @@ class Application implements IKernelApplication {
     // successfully-started application always has a runtime registered
     // (start() requires a runtime provider) and stop() short-circuits before
     // this when never started, so the runtime is always available here.
-    const drain = await this.#drainRequests();
+    const { deadline, ...drain } = await this.#drainRequests(runtime);
     this.#logSafely(drain.timedOut ? 'warn' : 'info', 'Shutdown drain finished', drain);
 
     // Start closing immediately, but observe its rejection before running
@@ -1400,7 +1451,8 @@ class Application implements IKernelApplication {
       const handle = this.#serverHandle;
       this.#serverHandle = null;
       try {
-        closePromise = adapter.close(handle).then(
+        const graceMs = Math.max(0, deadline - runtime.hrtime());
+        closePromise = adapter.close(handle, { graceMs }).then(
           () => null,
           (error: unknown) => ({ cause: error }),
         );
@@ -1434,6 +1486,32 @@ class Application implements IKernelApplication {
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) {
       throw new AggregateError(errors, 'One or more shutdown steps failed.');
+    }
+  }
+
+  async #runShutdownHook(
+    plugin: string,
+    phase: 'stopping' | 'shutdown' | 'close',
+    hook: () => void | Promise<void>,
+  ): Promise<void> {
+    const timeoutMs = this.#hookTimeoutMs;
+    if (timeoutMs === 0 || !this.#registry.has(CAPABILITIES.RUNTIME)) {
+      await hook();
+      return;
+    }
+
+    const runtime = this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
+    const deadline = Promise.withResolvers<never>();
+    const timer = runtime.setTimeout(() => {
+      const error = new Error(`Plugin '${plugin}' ${phase} hook timed out after ${timeoutMs} ms.`);
+      deadline.reject(error);
+      this.#logSafely('warn', 'Shutdown hook timed out', { plugin, phase, timeoutMs });
+    }, timeoutMs);
+    try {
+      const result = new Promise<void>((resolve) => resolve(hook()));
+      await Promise.race([result, deadline.promise]);
+    } finally {
+      runtime.clearTimeout(timer);
     }
   }
 
@@ -1644,28 +1722,18 @@ class Application implements IKernelApplication {
 
     const runtime = this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
 
-    // Build the per-request context and validate the request path BEFORE
-    // entering in-flight accounting. Two client errors are caught here:
-    //   1. A malformed request URL makes `new URL()` throw. The throw is
-    //      caught wherever it surfaces rather than at one assumed site: the
-    //      context resolves its query lazily (M87), so construction no longer
-    //      parses the URL, and for an `inject()`-built request `path` is itself
-    //      a lazy getter that parses. Reading `path` inside the `try` covers
-    //      both, and the adapter path throws earlier still, in its own mapping.
-    //   2. A malformed percent-escape in the path (e.g. `%zz`) would
-    //      otherwise surface as a 500 from the router's decodeURIComponent.
-    // Both are rejected as a 400. Because #inFlight is incremented only
-    // AFTER this succeeds, a rejected request can never leak the counter and
-    // stall shutdown drain (the throw would otherwise escape the finally).
+    // Build the per-request context BEFORE entering in-flight accounting, so a
+    // URL that cannot be parsed is refused here without leaking the counter and
+    // stalling the shutdown drain. Reading `path` belongs inside the `try`: an
+    // `inject()`-built request parses its URL lazily. A path that parses but
+    // cannot be decoded (`%zz`) is refused in `#dispatch`, after the global
+    // middleware.
     let handle: RequestContextHandle;
     let path: string;
     try {
       handle = createRequestContext(request, this.#registry, runtime, this.#onRequestAborted);
       path = handle.ctx.request.path;
     } catch {
-      return this.#badRequest(request);
-    }
-    if (!isPathDecodable(path)) {
       return this.#badRequest(request);
     }
     const ctx = handle.ctx;
@@ -1690,15 +1758,42 @@ class Application implements IKernelApplication {
     try {
       const pending = this.#runRequest(ctx, handle, path, request);
       if (pending === undefined) {
-        return this.#settleRequest(ctx, handle, 'ok');
+        return this.#settleAnswered(ctx, handle, request);
       }
       return pending.then(
-        () => this.#settleRequest(ctx, handle, 'ok'),
+        () => this.#settleAnswered(ctx, handle, request),
         (error: unknown) => this.#failRequest(error, ctx, handle),
       );
     } catch (error) {
       return this.#failRequest(error, ctx, handle);
     }
+  }
+
+  /**
+   * Settles a request that ran to completion without throwing. A request that
+   * no stage answered fails like a thrown error. This runs after the response
+   * hooks, so whatever runs after `next()` can still answer.
+   *
+   * Two requests need no answer here: an accepted WebSocket upgrade, whose
+   * handshake the adapter performs, and one whose client has already left.
+   *
+   * @param ctx - The live request context
+   * @param handle - The context handle, for cleanup and in-flight accounting
+   * @param request - The normalized request, for the upgrade intent
+   */
+  #settleAnswered(
+    ctx: IRequestContext,
+    handle: RequestContextHandle,
+    request: IRequest,
+  ): ResponseBuilder | Promise<ResponseBuilder> {
+    if (
+      !(ctx.response as ResponseBuilder).ended &&
+      upgradeIntentOf(request) === undefined &&
+      request.signal?.aborted !== true
+    ) {
+      return this.#failRequest(new UnansweredRequestError(ctx), ctx, handle);
+    }
+    return this.#settleRequest(ctx, handle, 'ok');
   }
 
   /**
@@ -1734,7 +1829,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    * @returns `undefined` when complete, else a promise that settles when it is
    */
@@ -1761,7 +1856,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    * @param requestHooks - Resolved `onRequest` hooks
    * @param responseHooks - Resolved `onResponse` hooks
@@ -1902,7 +1997,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    * @returns `undefined` when complete, else a promise that settles when it is
    */
@@ -1912,6 +2007,11 @@ class Application implements IKernelApplication {
     path: string,
     request: IRequest,
   ): undefined | Promise<unknown> {
+    // No route, upgrade or RPC can match a path that cannot be decoded.
+    if (!isPathDecodable(path)) {
+      respondWithError(ctx, { status: 400, title: 'Bad Request' });
+      return undefined;
+    }
     if (
       ctx.raw !== undefined &&
       (this.#registry.has(CAPABILITIES.WEBSOCKET) || this.#registry.has(CAPABILITIES.GRPC))
@@ -1927,7 +2027,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    */
   async #dispatchProtocol(
@@ -2010,7 +2110,7 @@ class Application implements IKernelApplication {
    *
    * @param ctx - The live request context
    * @param handle - The context handle, for installing matched route params
-   * @param path - The request path, already resolved and validated
+   * @param path - The request path, already resolved; its escapes are checked in `#dispatch`
    * @param request - The normalized request
    * @returns `undefined` when complete, else a promise that settles when it is
    */
@@ -2443,7 +2543,15 @@ class Application implements IKernelApplication {
       if (settled instanceof Promise) keepAlive(this.#registry, settled);
       throw failure;
     }
-    return this.#settleRequest(ctx, handle, 'error');
+    // A handler that nothing awaited, and that is still running, can write to
+    // `ctx.response`; its request is answered from a copy.
+    const response = ctx.response as ResponseBuilder;
+    const running = handle.pendingHandler !== undefined && !handle.handlerSettled;
+    const answer = running && response.streamingBody === undefined ? response.detach() : undefined;
+    const settled = this.#settleRequest(ctx, handle, 'error');
+    if (answer === undefined) return settled;
+    // Cleanups wait for the running handler, so nothing is left to wait for here.
+    return answer;
   }
 
   /** Retains selector and handler work without changing promises propagated to middleware. */
@@ -3053,11 +3161,8 @@ class Application implements IKernelApplication {
   }
 
   /**
-   * Builds a bare `400 Bad Request` response for a client error detected
-   * before request processing begins (a malformed request URL or a
-   * malformed percent-escape in the path). Kept as a helper so both
-   * rejection sites in {@linkcode Application.#handleRequest} produce an
-   * identical body.
+   * Builds a bare `400 Bad Request` response for a request URL that cannot be
+   * parsed, before the pipeline runs.
    *
    * Pre-pipeline: no request context exists yet, so the responder is seeded
    * from the startup cache ({@linkcode Application.#errorResponder}) into the
@@ -3473,8 +3578,12 @@ class Application implements IKernelApplication {
     }
   }
 
-  async #drainRequests(): Promise<{ durationMs: number; remaining: number; timedOut: boolean }> {
-    const runtime = this.#registry.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
+  async #drainRequests(runtime: IRuntimeServices): Promise<{
+    durationMs: number;
+    remaining: number;
+    timedOut: boolean;
+    deadline: number;
+  }> {
     // Monotonic clock: this is a duration budget, so it must not be measured
     // with `now()` (wall clock), which an NTP step can move backwards — cutting
     // the drain short or extending it past the configured bound.
@@ -3496,7 +3605,12 @@ class Application implements IKernelApplication {
       });
     }
     const remaining = this.#inFlight;
-    return { durationMs: runtime.hrtime() - startedAt, remaining, timedOut: remaining > 0 };
+    return {
+      durationMs: runtime.hrtime() - startedAt,
+      remaining,
+      timedOut: remaining > 0,
+      deadline,
+    };
   }
 }
 

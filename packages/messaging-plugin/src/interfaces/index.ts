@@ -389,6 +389,7 @@ export interface MessagingCommonOptions {
    * warning gives their number and the stop goes on.
    *
    * Add it to the time your platform gives the process before killing it.
+   * Above 30 seconds, also set `app.start({ hookTimeoutMs })` higher.
    *
    * @throws {RangeError} From `MessagingPlugin(...)` when it is not a whole
    *   number from 0 to 2147483647

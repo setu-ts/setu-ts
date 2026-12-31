@@ -27,6 +27,10 @@ describe('npm tooling files', () => {
     const eslint = contentsOf(npmToolingFiles([]), 'eslint.config.js');
     // The fixed ignores are still present; nothing else is.
     expect(eslint).toContain(`'node_modules/'`);
+    // The generated client disables every rule, and `eslint .` stays quiet about it.
+    expect(eslint).toContain(
+      `files: ['src/clientsdk/api.ts'],\n    linterOptions: { reportUnusedDisableDirectives: 'off' },`,
+    );
     expect(eslint).not.toContain('build/');
     const prettierignore = contentsOf(npmToolingFiles([]), '.prettierignore');
     expect(prettierignore).toContain('node_modules/');

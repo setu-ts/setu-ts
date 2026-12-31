@@ -39,7 +39,7 @@ export interface SubdomainResolverOptions {
 
 /** Options for {@linkcode HeaderResolver}. */
 export interface HeaderResolverOptions {
-  /** HTTP header name to read (default `'x-tenant-id'`). Clean text. */
+  /** HTTP header name to read (default `'x-tenant-id'`). No spaces or `:`. */
   name?: string;
 }
 
@@ -62,7 +62,7 @@ export type JwtDecode = (
 export interface JwtResolverOptions {
   /** JWT claim name that holds the tenant id (default `'tenant_id'`). Clean text. */
   claim?: string;
-  /** Authorization header name (default `'authorization'`). Clean text. */
+  /** Authorization header name (default `'authorization'`). An HTTP header name. */
   headerName?: string;
   /**
    * Custom JWT-decode function. When absent the plugin resolves

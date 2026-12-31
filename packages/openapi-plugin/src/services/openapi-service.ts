@@ -310,8 +310,8 @@ export class OpenApiService implements IOpenApiService {
 
     // Get routes from the application
     const routes = this.#options.app.router.listRoutes();
-    // The whole document holds every version; two routes of one operation
-    // would overwrite each other, so it refuses instead. Exclusions run
+    // The whole document holds every version; of two routes for one
+    // operation only the first would be in it, so it refuses instead. Exclusions run
     // first, with the generator's own rule, so `exclude` is a real way out.
     const excludedPaths = new Set(this.#options.exclude ?? []);
     const excludedOwners = new Set(this.#options.excludeOwners ?? DEFAULT_EXCLUDED_OWNERS);

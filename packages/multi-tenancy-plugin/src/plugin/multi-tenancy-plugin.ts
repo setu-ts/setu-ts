@@ -40,6 +40,7 @@ import {
 } from '../registry/caching-tenant-registry.ts';
 import { assertUsableRegistry, parseRegistryOptions } from '../registry/registry-options.ts';
 import { TenantCheck } from '../registry/tenant-check.ts';
+import { TenantSchemaNameRefusedError } from '../errors.ts';
 import { VERSION } from '../version.ts';
 import {
   checkIsolationStrategy,
@@ -303,6 +304,26 @@ export function MultiTenancyPlugin(options: MultiTenancyPluginOptions): IPlugin 
       // Parse the registry options (M127) once; every refusal names its option.
       const parsedRegistry = parseRegistryOptions(options);
       const registryConfig = parsedRegistry.registry;
+      // A static list whose ids cannot name schemas would fail one request at a
+      // time under the built-in schema strategy; refuse it at start instead.
+      if (registryConfig.kind === 'static' && strategy instanceof SchemaPerTenant) {
+        for (const [index, id] of registryConfig.registry.ids().entries()) {
+          try {
+            strategy.resolveSchema(id);
+          } catch (error) {
+            if (error instanceof TenantSchemaNameRefusedError) {
+              throw new Error(
+                `MultiTenancyPlugin: the \`tenants\` option entry ${index} has an id that cannot ` +
+                  'name a schema under the schema strategy; a schema name is a lowercase letter ' +
+                  'or underscore first, then lowercase letters, digits and underscores, at most ' +
+                  '63 characters.',
+                { cause: error },
+              );
+            }
+            throw error;
+          }
+        }
+      }
       // Instance and factory registries may do I/O, so they are cached unless
       // `tenantCache` turned it off; a static list is never wrapped.
       const withCache = (

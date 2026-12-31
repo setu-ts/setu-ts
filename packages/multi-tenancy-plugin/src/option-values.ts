@@ -21,6 +21,30 @@ import type {
 /** Every refusal names the package directory. @since 0.15.0 */
 export const checks: ReturnType<typeof optionChecks> = optionChecks('multi-tenancy-plugin');
 
+/** An HTTP header name: the token characters of RFC 9110. */
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/**
+ * Reads an HTTP header name: clean text of token characters only.
+ *
+ * @param name - The option, for the message
+ * @param value - The received value
+ * @returns The header name, or `undefined` when the option is absent
+ * @throws {TypeError} When the value is not text or holds a character outside the token set
+ */
+function readHeaderName(name: string, value: string | undefined): string | undefined {
+  const text = checks.text(name, value);
+  if (text !== undefined && !HEADER_NAME.test(text)) {
+    throw new TypeError(
+      "multi-tenancy-plugin: '" +
+        name +
+        "' must be an HTTP header name, its characters limited to letters, digits and " +
+        "!#$%&'*+-.^_`|~; received a string holding another character.",
+    );
+  }
+  return text;
+}
+
 /** The members of `SubdomainResolverOptions`, read once. */
 export interface SubdomainSettings {
   readonly baseDomain: string | undefined;
@@ -57,7 +81,7 @@ export function readSubdomainOptions(
  *
  * @param options - The options, or `undefined` when none were given
  * @returns The header name, or `undefined` when it is absent
- * @throws {TypeError} When the header name is not clean text
+ * @throws {TypeError} When the header name is not an HTTP header name
  * @since 0.15.0
  */
 export function readHeaderOptions(options: HeaderResolverOptions | undefined): {
@@ -65,7 +89,7 @@ export function readHeaderOptions(options: HeaderResolverOptions | undefined): {
 } {
   checks.object('header', options);
   return {
-    name: checks.text('header.name', options === undefined ? undefined : options.name),
+    name: readHeaderName('header.name', options === undefined ? undefined : options.name),
   };
 }
 
@@ -101,14 +125,15 @@ export interface JwtSettings {
  *
  * @param options - The options, or `undefined` when none were given
  * @returns The checked claim and header name, or `undefined` when no options were given
- * @throws {TypeError} When the claim or header name is not clean text, or `decode` is not a function
+ * @throws {TypeError} When the claim is not clean text, the header name is not an HTTP
+ *   header name, or `decode` is not a function
  * @since 0.15.0
  */
 export function readJwtOptions(options: JwtResolverOptions | undefined): JwtSettings | undefined {
   if (options === undefined) return undefined;
   checks.required.object('jwt', options);
   const claim = checks.text('jwt.claim', options.claim);
-  const headerName = checks.text('jwt.headerName', options.headerName);
+  const headerName = readHeaderName('jwt.headerName', options.headerName);
   checks.func('jwt.decode', options.decode);
   return { claim, headerName };
 }

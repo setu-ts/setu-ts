@@ -152,11 +152,11 @@ The default middleware priority order:
 | 15       | Audit attribution (when `record.dataChanges.attribute` is set) | `AuditPlugin`                                       |
 | 20       | Metrics collection                                             | `MetricsPlugin`                                     |
 | 30       | Request tracing                                                | `TelemetryPlugin`                                   |
+| 35       | Client address resolution                                      | `HttpSecurityPlugin`                                |
+| 38       | CORS                                                           | `HttpSecurityPlugin`                                |
 | 40       | Tenant resolution                                              | `MultiTenancyPlugin`                                |
 | 45       | Locale resolution                                              | `LocalizationPlugin`                                |
 | 100      | Request logging                                                | `LoggerPlugin`                                      |
-| 120      | Client address resolution                                      | `HttpSecurityPlugin`                                |
-| 125      | CORS                                                           | `HttpSecurityPlugin`                                |
 | 180      | Request size limit                                             | `HttpSecurityPlugin`                                |
 | 255      | Redirects for page-data requests                               | `ReactRouterPlugin`                                 |
 | 260      | Session load and commit                                        | `SessionPlugin`                                     |
@@ -215,9 +215,6 @@ interface IPluginContext {
   metadata?: IMetadataStore;
   container?: IContainer;
 
-  // Plugin-specific options
-  options: Readonly<Record<string, unknown>>;
-
   // Application instance
   app: IApplication;
 }
@@ -258,14 +255,14 @@ async function registerLifecycleHooks(ctx: IPluginContext) {
     // Stop new traffic arriving
   });
 
-  // The app now refuses requests and the server's close is in progress: close connections
+  // The app now refuses requests and the server's close is in progress: finish background work
   ctx.lifecycle.onShutdown(() => {
-    // Close connections, flush buffers
+    // Finish running jobs, flush buffers
   });
 
-  // After shutdown completes
+  // After shutdown completes, newest registration first
   ctx.lifecycle.onClose(() => {
-    // Release remaining resources
+    // Close database, broker and Redis connections
   });
 }
 ```

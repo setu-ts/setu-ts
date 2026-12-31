@@ -5,6 +5,7 @@
  * @module
  */
 
+import { EventEmitter } from 'node:events';
 import type { NodeServeHost, NodeServer } from '../../src/adapters/node/node-http-adapter.ts';
 import {
   isNodeHttpServerHandle,
@@ -531,5 +532,41 @@ describe('NodeHttpAdapter.close bound', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('closing with buffered responses', () => {
+  it.each(['sent', 'expiry'] as const)('keeps their connections until %s', async (outcome) => {
+    const calls: string[] = [];
+    let native: Parameters<NodeServeHost['serve']>[0] | undefined;
+    const adapter = new NodeHttpAdapter({
+      serve(options) {
+        native = options;
+        return Promise.resolve({
+          close(callback?: () => void) {
+            calls.push('close');
+            callback?.();
+          },
+          closeIdleConnections: () => calls.push('idle'),
+        });
+      },
+    });
+    adapter.setHandler(() => {
+      const response = createTestContext().response;
+      response.text('buffered');
+      return response;
+    });
+    const handle = await adapter.listen(0);
+    const outgoing = Object.assign(new EventEmitter(), { writeHead: vi.fn(), destroy: vi.fn() });
+    await native?.fetch(new Request('http://localhost'), { outgoing });
+    adapter.beginDrain(handle);
+    const stopping = adapter.close(handle, { graceMs: outcome === 'expiry' ? 300 : 5000 });
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    expect(calls).toEqual([]);
+    if (outcome === 'sent') outgoing.emit('close');
+    await stopping;
+    // Once sent, the drain start closes the idle connections it left open.
+    expect(calls).toEqual(outcome === 'sent' ? ['idle', 'close', 'idle'] : ['close', 'idle']);
+    expect(outgoing.destroy).not.toHaveBeenCalled();
   });
 });

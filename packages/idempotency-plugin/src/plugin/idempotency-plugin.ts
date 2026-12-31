@@ -8,6 +8,7 @@ import { CAPABILITIES, createConnectionErrorReporter, PLUGIN_PRIORITY } from '@s
 import { VERSION } from '../version.ts';
 import { PURGE_JOB_NAME } from '../constants.ts';
 import { resolveDefaults, validatePluginOptionShape } from '../core/options.ts';
+import { keepSentAnswer } from '../core/sent-answer.ts';
 import { createIdempotencyIndicator } from '../health/indicator.ts';
 import type { IdempotencyLifecycleState } from '../health/indicator.ts';
 import type { IdempotencyPluginOptions } from '../interfaces/index.ts';
@@ -92,6 +93,7 @@ export function IdempotencyPlugin(options?: IdempotencyPluginOptions): IPlugin {
         transactional: runtime.state,
       });
       ctx.services.register<IIdempotencyService>(CAPABILITIES.IDEMPOTENCY, service);
+      ctx.lifecycle.onResponse(keepSentAnswer);
       ctx.health.register(
         'idempotency',
         createIdempotencyIndicator(store, ctx.runtime, () => state, logger),

@@ -60,7 +60,7 @@ async function start(http2: true | typeof TLS): Promise<Running> {
           onError: () => undefined,
         },
       });
-      response.status(101).send();
+      response.send();
       return response;
     }
     if (request.path === '/bulk') {

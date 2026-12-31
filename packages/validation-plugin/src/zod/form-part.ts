@@ -1,7 +1,7 @@
 /**
  * Structural recognition of a parsed form file part, shared by the
- * `formFile` and `formJson` schemas. Internal to the zod schemas — not
- * exported from any index.
+ * `formFile` and `formJson` schemas, and the reading of a JSON part, which the
+ * validation middleware shares. Internal — not exported from any index.
  *
  * @module
  * @since 0.14.0
@@ -50,4 +50,21 @@ export function isFormFileShape(value: unknown): value is FormFile {
     'data' in value &&
     value.data instanceof Uint8Array
   );
+}
+
+/**
+ * Reads the JSON value of a form part: a text part, or the bytes of a file part
+ * as strict UTF-8. Anything else is returned as it is.
+ *
+ * @param part - The parsed form value
+ * @returns The JSON value the part holds
+ * @throws {SyntaxError | TypeError} When the text or the bytes are not JSON
+ * @since 0.15.0
+ */
+export function parseJsonPart(part: unknown): unknown {
+  if (typeof part === 'string') return JSON.parse(part);
+  if (isFormFileShape(part)) {
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(part.data));
+  }
+  return part;
 }

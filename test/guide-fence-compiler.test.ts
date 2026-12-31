@@ -108,9 +108,9 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // 23/20 until the cold-read pass: the sample README's outer fence closed
     // early, so its inner Usage block was counted as a top-level guide fence.
     // M119i: npm publishing adds a tsconfig JSON fence.
-    total: 23,
-    ts: 19,
-    compile: 19,
+    total: 24,
+    ts: 20,
+    compile: 20,
     external: 0,
     pseudocode: 0,
     skipped: 4,
@@ -463,9 +463,10 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // tsconfig's paths, the way the other third-party imports do).
   // Storing a page's records in PostgreSQL in docs/pages.md (+1 compiling).
   // The NATS client install command in the same guide (+1 skipped shell fence).
-  total: 543,
-  ts: 377,
-  compile: 335,
+  // The typed token example in docs/custom-plugins.md (+1 compiling).
+  total: 544,
+  ts: 378,
+  compile: 336,
   external: 33,
   pseudocode: 0,
   skipped: 166,

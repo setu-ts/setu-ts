@@ -14,6 +14,7 @@ import type {
   ICsrfTokenAccess,
   ILogger,
   IRequestContext,
+  ISession,
   MiddlewareFunction,
   NextFunction,
 } from '@setu-ts/common';
@@ -46,13 +47,20 @@ const URL_BASE = 'http://localhost';
 /** Makes the browser load the target with `GET`, whatever method sent the form. */
 const SEE_OTHER = 303;
 
+/** Whether the request restored no session, or authentication replaced it in this request. */
+function sessionNotRestored(session: ISession): boolean {
+  return session.isNew || (session instanceof Session && session.wasRegenerated);
+}
+
 /**
  * Whether the session the form was rendered in is over: the request restored
- * none, or authentication ended it in this request, which gives it a new id.
+ * none, authentication ended it in this request, or the restored session holds
+ * no application data (only reserved keys such as a form token).
  */
-function sessionEnded(ctx: IRequestContext): boolean {
-  const session = getSession(ctx);
-  return session.isNew || (session instanceof Session && session.wasRegenerated);
+function sessionEnded(session: ISession): boolean {
+  return (
+    sessionNotRestored(session) || (session instanceof Session && !session.holdsApplicationData)
+  );
 }
 
 /** Whether a browser sent a form, itself or through React Router's client. */
@@ -98,8 +106,8 @@ function isSignInForm(ctx: IRequestContext, signInPage: string): boolean {
  * session is new).
  *
  * On failure it answers `403`, or `303` to `signInPage` when the browser sent a
- * form without a live session, and does **not** call `next()`, so neither
- * downstream middleware nor the handler runs.
+ * form after its session ended or while it holds no application data, and does
+ * **not** call `next()`, so neither downstream middleware nor the handler runs.
  *
  * @param options - CSRF options; the plugin passes its own `csrf` block through
  * @returns The middleware function
@@ -139,6 +147,7 @@ export function csrfFormMiddleware(options: CsrfFormOptions = {}): MiddlewareFun
     // restored, and never starts a session.
     const access: ICsrfTokenAccess = Object.freeze({
       headerName: config.headerName,
+      fieldName: config.fieldName,
       tokenForExistingSession: (): string | undefined =>
         getSession(ctx).isNew ? undefined : getCsrfToken(ctx),
     });
@@ -156,10 +165,11 @@ export function csrfFormMiddleware(options: CsrfFormOptions = {}): MiddlewareFun
       await verifyWithConfig(ctx, config);
     } catch (error) {
       if (error instanceof CsrfTokenMismatchError) {
-        if (config.signInPage !== undefined && sessionEnded(ctx) && isBrowserForm(ctx)) {
+        const session = getSession(ctx);
+        if (config.signInPage !== undefined && sessionEnded(session) && isBrowserForm(ctx)) {
           // An expired sign-in form and a browser that keeps no cookie look the
           // same, and the second reloads the form forever. Once, as anyone can send it.
-          if (!warned && isSignInForm(ctx, config.signInPage)) {
+          if (!warned && sessionNotRestored(session) && isSignInForm(ctx, config.signInPage)) {
             warned = true;
             warnAboutSignInForm(ctx);
           }

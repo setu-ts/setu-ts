@@ -400,7 +400,7 @@ export class TenantDatabases {
     return group;
   }
 
-  /** Ends one waiter's wait for another request's build; the wait for a slot has its own deadline. */
+  /** Ends one waiter's wait when its time is up: for another request's build, or for a slot. */
   #endBuildWait(group: TenantGroup, waiter: Waiter): void {
     if (group.owner === waiter) return;
     if (group.build === undefined) {

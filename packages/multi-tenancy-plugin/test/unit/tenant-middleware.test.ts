@@ -52,12 +52,18 @@ function makeContext(opts?: { state?: Map<string, unknown>; tenant?: unknown; pa
     },
   };
   let nextCalled = false;
+  let status: number | undefined;
+  let body: unknown;
   const response = {
-    status: (_code: number) => ({
-      header: () => ({ json: () => undefined }),
-      json: () => undefined,
-    }),
-    json: () => undefined,
+    status: (code: number) => {
+      status = code;
+      return response;
+    },
+    header: () => response,
+    json: (value: unknown) => {
+      body = value;
+      return undefined;
+    },
     snapshot: () => ({ streaming: false, status: 200, headers: new Headers(), body: null }),
   };
   return {
@@ -77,6 +83,8 @@ function makeContext(opts?: { state?: Map<string, unknown>; tenant?: unknown; pa
       return Promise.resolve();
     },
     getNextCalled: () => nextCalled,
+    getStatus: () => status,
+    getBody: () => body,
     getState: () => state,
   };
 }
@@ -275,33 +283,43 @@ describe('tenant middleware', () => {
     expect(getTenantCachePrefix(ctx)).toEqual(undefined);
   });
 
-  it('middleware — resolver throw is caught and treated as none', async () => {
-    const { ctx, next, getNextCalled } = makeContext();
+  it('middleware — a throwing resolver answers 503 and stops the chain', async () => {
+    const { ctx, next, getNextCalled, getStatus, getBody } = makeContext();
+    let secondCalled = false;
     const throwingResolver: FakeResolver = {
       resolve(_request) {
-        throw new Error('boom');
+        throw new Error('resolver secret failure');
       },
     };
-    const continuingResolver: FakeResolver = {
+    const secondResolver: FakeResolver = {
       resolve(_request) {
+        secondCalled = true;
         return Promise.resolve({ present: true, value: { id: 'fallback' } });
       },
     };
-    const { logger } = makeLogger();
+    const { logger, warnCalls } = makeLogger();
     const mw = tenantMiddleware({
       service: makeService(),
-      resolvers: [toITenantResolver(throwingResolver), toITenantResolver(continuingResolver)],
-      options: {},
+      resolvers: [toITenantResolver(throwingResolver), toITenantResolver(secondResolver)],
+      options: { required: true },
       logger,
     });
     await mw(ctx as never, next);
-    expect(getNextCalled()).toBeTruthy();
-    const typedRequest = ctx.request as { tenant?: { id: string } };
-    expect(typedRequest.tenant!.id).toEqual('fallback');
+    expect(getNextCalled()).toBe(false);
+    expect(secondCalled).toBe(false);
+    expect(getStatus()).toBe(503);
+    expect(getBody()).toEqual({
+      error: 'Tenant Resolver Unavailable',
+      detail: 'The tenant could not be checked; try again later',
+    });
+    expect(JSON.stringify(getBody())).not.toContain('resolver secret failure');
+    expect((ctx.request as { tenant?: { id: string } }).tenant).toBeUndefined();
+    expect(warnCalls).toEqual(['Tenant resolver at index 0 failed']);
+    expect(warnCalls.join('\n')).not.toContain('treating as none');
   });
 
-  it('middleware — no logger: throw does not propagate', async () => {
-    const { ctx, next, getNextCalled } = makeContext();
+  it('middleware — required:false answers 503 on a resolver fault', async () => {
+    const { ctx, next, getNextCalled, getStatus, getBody } = makeContext();
     const throwingResolver: FakeResolver = {
       resolve(_request) {
         throw new Error('silent boom');
@@ -312,9 +330,91 @@ describe('tenant middleware', () => {
       resolvers: [toITenantResolver(throwingResolver)],
       options: { required: false },
     });
-    // Should not throw
     await mw(ctx as never, next);
-    expect(getNextCalled()).toBeTruthy();
+    expect(getNextCalled()).toBe(false);
+    expect(getStatus()).toBe(503);
+    expect(getBody()).toEqual({
+      error: 'Tenant Resolver Unavailable',
+      detail: 'The tenant could not be checked; try again later',
+    });
+  });
+
+  it('middleware — a rejecting resolver answers 503', async () => {
+    const { ctx, next, getNextCalled, getStatus, getBody } = makeContext();
+    const rejectingResolver: FakeResolver = {
+      resolve(_request) {
+        return Promise.reject(new Error('rejected'));
+      },
+    };
+    const mw = tenantMiddleware({
+      service: makeService(),
+      resolvers: [toITenantResolver(rejectingResolver)],
+      options: { required: false },
+    });
+    await mw(ctx as never, next);
+    expect(getNextCalled()).toBe(false);
+    expect(getStatus()).toBe(503);
+    expect(getBody()).toEqual({
+      error: 'Tenant Resolver Unavailable',
+      detail: 'The tenant could not be checked; try again later',
+    });
+  });
+
+  it('middleware — an excluded path skips a throwing resolver and calls next', async () => {
+    const { ctx, next, getNextCalled, getStatus, getBody } = makeContext({ path: '/health' });
+    let resolverCalls = 0;
+    const throwingResolver: FakeResolver = {
+      resolve(_request) {
+        resolverCalls += 1;
+        throw new Error('unused');
+      },
+    };
+    const mw = tenantMiddleware({
+      service: makeService(),
+      resolvers: [toITenantResolver(throwingResolver)],
+      options: { required: true },
+    });
+    await mw(ctx as never, next);
+    expect(getNextCalled()).toBe(true);
+    expect(resolverCalls).toBe(0);
+    expect(getStatus()).toBeUndefined();
+    expect(getBody()).toBeUndefined();
+  });
+
+  it('middleware — a logger whose warn throws does not replace the 503', async () => {
+    const { ctx, next, getNextCalled, getStatus, getBody } = makeContext();
+    const throwingResolver: FakeResolver = {
+      resolve(_request) {
+        throw new Error('resolver failed');
+      },
+    };
+    const throwingLogger = {
+      level: 'warn' as const,
+      warn(): void {
+        throw new Error('logger failed');
+      },
+      fatal(): void {},
+      error(): void {},
+      info(): void {},
+      debug(): void {},
+      trace(): void {},
+      child() {
+        return throwingLogger;
+      },
+    } as unknown as ILogger;
+    const mw = tenantMiddleware({
+      service: makeService(),
+      resolvers: [toITenantResolver(throwingResolver)],
+      options: { required: false },
+      logger: throwingLogger,
+    });
+    await mw(ctx as never, next);
+    expect(getNextCalled()).toBe(false);
+    expect(getStatus()).toBe(503);
+    expect(getBody()).toEqual({
+      error: 'Tenant Resolver Unavailable',
+      detail: 'The tenant could not be checked; try again later',
+    });
   });
 
   it('middleware — custom rejectionStatus honored', async () => {

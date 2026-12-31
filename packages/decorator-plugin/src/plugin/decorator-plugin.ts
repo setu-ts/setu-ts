@@ -64,7 +64,7 @@ import {
 import { validateResponseShaping } from '../decorators/response-status.ts';
 import type { ResponseShaping } from '../decorators/response-status.ts';
 
-import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
+import { CLASS_POSITION_KEY, constructorChain } from '../metadata/pending.ts';
 import {
   bindByRuntimeConstructor,
   bindIfDecoratedInstance,
@@ -132,8 +132,8 @@ export interface DecoratorPluginOptions {
    * filters. The middleware resolves `CAPABILITIES.AUTHORIZATION` per
    * request: with a provider registered it answers `401`/`403` exactly like
    * the equivalent `@UseGuards(requireRole(...))` spelling; with none, the
-   * route FAILS CLOSED — it answers `501` and is never served unguarded — and
-   * `register()` warns once per affected route.
+   * route is never served — it answers `401` to an anonymous caller and `501` to an
+   * authenticated one — and `register()` warns once per affected route.
    *
    * When `false`, role/permission metadata stays description-only (no
    * enforcement middleware is appended) and the absent-capability warning is
@@ -295,6 +295,7 @@ function registerFactory(
     );
   }
   if (ctx.services.has(provide)) return;
+  assertRegistryScope(`@Module provider '${provide}'`, scope);
   const deps = (inject ?? []).map((dependency) => {
     const marked = typeof dependency === 'object' && 'optional' in dependency;
     const optional = marked && dependency.optional === true;
@@ -374,7 +375,7 @@ function serviceToken(meta: ServiceMetadata | undefined, target: Constructor): s
  */
 function effectiveOptional(
   target: Constructor,
-  inject: readonly string[] | undefined,
+  inject: ServiceMetadata['inject'],
 ): ReadonlySet<number> {
   const optional = metadataStore.ctorOptional(target);
   for (const index of optional) {
@@ -390,28 +391,102 @@ function effectiveOptional(
   return optional;
 }
 
+function assertConstructorTokens(target: Constructor, inject: ServiceMetadata['inject']): void {
+  const named = inject?.length ?? 0;
+  // An inherited list belongs to the constructor of the class that declares it.
+  const required = Math.max(
+    target.length,
+    ...constructorChain(target)
+      .filter((owner) => inject !== undefined && metadataStore.getService(owner)?.inject === inject)
+      .map((owner) => owner.length),
+  );
+  if (required <= named) return;
+  const declaration =
+    inject === undefined ? 'no `@Inject(...)` declaration' : `@Inject names ${named}`;
+  throw new Error(
+    `${className(target)} has ${required} required constructor parameter(s) but ${declaration}. Name a token for each required argument.`,
+  );
+}
+
+function assertRegistryScope(label: string, scope: ServiceMetadata['scope']): void {
+  if (scope === 'scoped') {
+    throw new Error(
+      `${label} has scope 'scoped'; register DiPlugin before DecoratorPlugin, or remove the scope.`,
+    );
+  }
+}
+
 /**
- * Resolves constructor arguments from a token list, passing `undefined` for an
- * `@Optional` argument whose token has no provider.
- *
- * `has` is a faithful predicate for `get`/`resolve` on both sources: the
- * container's consults its parent chain and the auto-register external resolver
- * under the same conditions resolution does, and the registry's reports the same
- * map it reads from. A present token is therefore resolved directly, so an error
- * raised while BUILDING it propagates instead of being masked as absence.
+ * Refuses two classes that would resolve to one instance. The container
+ * registers every class under its token; the service registry holds only the
+ * services, so there the others may share a token among themselves.
  */
-function resolveDeps(
-  inject: readonly string[],
-  optional: ReadonlySet<number>,
-  has: (token: string) => boolean,
-  read: (token: string) => unknown,
-): unknown[] {
-  return inject.map((token, index) => {
-    if (optional.has(index) && !has(token)) {
-      return undefined;
+function assertUniqueClassTokens(
+  container: boolean,
+  services: readonly Constructor[],
+  others: readonly Constructor[],
+): void {
+  const listed = new Map<string, Constructor>();
+  const check = (target: Constructor, registered: boolean): void => {
+    const token = serviceToken(metadataStore.getService(target), target);
+    const previous = listed.get(token);
+    if (previous !== undefined && previous !== target) {
+      throw new Error(
+        `${className(previous)} and ${className(target)} are both listed for token '${token}'. The default token is the class name; give one its own @Injectable({ token }).`,
+      );
     }
-    return read(token);
-  });
+    if (registered) listed.set(token, target);
+  };
+  for (const target of services) check(target, true);
+  for (const target of others) check(target, container);
+}
+
+/** Describes a cycle through the class whose dependency could not be resolved. */
+function registryCycle(
+  ctx: IPluginContext,
+  classes: ReadonlyMap<string, Constructor>,
+  owner: string,
+  dependency: string,
+): readonly string[] | undefined {
+  const seen = new Set<string>();
+  const pending = [[owner, dependency]];
+  for (const path of pending) {
+    const current = path[path.length - 1];
+    if (current === owner) return path;
+    if (seen.has(current) || ctx.services.has(current)) continue;
+    seen.add(current);
+    const target = classes.get(current);
+    if (target === undefined) continue;
+    const optional = metadataStore.ctorOptional(target);
+    metadataStore.getService(target)?.inject?.forEach((token, index) => {
+      if (typeof token === 'string' && !optional.has(index)) pending.push([...path, token]);
+    });
+  }
+  return undefined;
+}
+
+function explainRegistryDependency(
+  ctx: IPluginContext,
+  classes: ReadonlyMap<string, Constructor> | undefined,
+  target: Constructor,
+  owner: string,
+  token: string,
+): void {
+  const provider = classes?.get(token);
+  if (classes === undefined || provider === undefined) return;
+  const cycle = registryCycle(ctx, classes, owner, token);
+  if (cycle !== undefined) {
+    const names = cycle.slice(0, -1).map((entry) => className(classes.get(entry) ?? target));
+    const subject =
+      names.length === 1 ? `${names[0]} needs itself` : `${names.join(' and ')} need each other`;
+    throw new Error(
+      `${subject}: ${cycle.join(' → ')}. Break the circle; DiPlugin refuses circular dependencies too.`,
+    );
+  }
+  const name = className(provider);
+  throw new Error(
+    `${className(target)} needs '${token}', which ${name} provides, but ${name} is listed after ${className(target)}. List ${name} first, or register DiPlugin, which finds the order itself.`,
+  );
 }
 
 /**
@@ -530,6 +605,7 @@ function registerInContainer(
     }
     return;
   }
+  assertConstructorTokens(target, inject);
   const injectEntries =
     inject === undefined
       ? undefined
@@ -576,7 +652,11 @@ function registerInContainer(
  * so construction failed outright. `serviceToken` already defaults to the class
  * name, which is the token `registerInContainer` registered it under.
  */
-function resolveClassInstance(target: Constructor, ctx: IPluginContext): unknown {
+function resolveClassInstance(
+  target: Constructor,
+  ctx: IPluginContext,
+  listed?: ReadonlyMap<string, Constructor>,
+): unknown {
   const meta = metadataStore.getService(target);
   const token = serviceToken(meta, target);
   const container = ctx.container;
@@ -587,21 +667,33 @@ function resolveClassInstance(target: Constructor, ctx: IPluginContext): unknown
     return ctx.services.get<object>(token);
   }
   const inject = meta?.inject;
-  if (inject === undefined || inject.length === 0) return new (target as new () => unknown)();
-  const deps = resolveDeps(
-    inject,
-    effectiveOptional(target, inject),
-    (t) => ctx.services.has(t),
-    (t) => ctx.services.get<object>(t),
-  );
+  assertConstructorTokens(target, inject);
+  const optional = effectiveOptional(target, inject);
+  const deps = (inject ?? []).map((dependency, index) => {
+    if (typeof dependency !== 'string') {
+      throw new TypeError(
+        `${className(target)} injects '${providedName(dependency)}', a typed token which only a DI container resolves; register DiPlugin before DecoratorPlugin`,
+      );
+    }
+    if (!ctx.services.has(dependency)) {
+      if (optional.has(index)) return undefined;
+      explainRegistryDependency(ctx, listed, target, token, dependency);
+    }
+    return ctx.services.get<object>(dependency);
+  });
   return new (target as new (...args: unknown[]) => unknown)(...deps);
 }
 
-function instantiate(target: Constructor, ctx: IPluginContext, resolver: BindingResolver): unknown {
+function instantiate(
+  target: Constructor,
+  ctx: IPluginContext,
+  resolver: BindingResolver,
+  listed?: ReadonlyMap<string, Constructor>,
+): unknown {
   // A registry instance an application registered itself, and every instance
   // the plugin constructs, is bound here; a container-resolved instance
   // arrives already bound by its provider factory and the bind is a no-op.
-  return bindIfDecoratedInstance(resolveClassInstance(target, ctx), target, resolver);
+  return bindIfDecoratedInstance(resolveClassInstance(target, ctx, listed), target, resolver);
 }
 
 /**
@@ -614,16 +706,13 @@ function registerService(
   resolver: BindingResolver,
   deferredBindings: DeferredBinding[],
   registryBindings: Map<Constructor, DeferredBinding>,
+  listed: ReadonlyMap<string, Constructor>,
   controller = false,
 ): void {
   const meta = metadataStore.getService(target);
-  if (meta?.inject === undefined && target.length > 0) {
-    throw new Error(
-      `${className(target)} has ${target.length} required constructor parameter(s) but no ` +
-        '`@Inject(...)` declaration. Setu-TS cannot infer dependency tokens; name one token per ' +
-        'constructor argument.',
-    );
-  }
+  // Preserve the existing requirement for services with no @Inject list,
+  // including services backed by an override.
+  if (meta?.inject === undefined) assertConstructorTokens(target, undefined);
   const token = serviceToken(meta, target);
   if (ctx.container !== undefined) {
     registerInContainer(ctx, target, meta, resolver, deferredBindings, controller);
@@ -640,7 +729,8 @@ function registerService(
     bindIfDecoratedInstance(instance, target, resolver);
     return;
   }
-  const instance = instantiate(target, ctx, resolver);
+  assertRegistryScope(className(target), meta?.scope);
+  const instance = instantiate(target, ctx, resolver, listed);
   ctx.services.register<object>(token, instance as object);
 }
 
@@ -654,7 +744,7 @@ function registerService(
  * `500` on every request to the route.
  *
  * The writes are not undone if the handler then THROWS: the error response
- * keeps the declared headers (and a `@Redirect` route's `Location`, which no
+ * keeps the declared headers that do not describe the body (and a `@Redirect` route's `Location`, which no
  * client follows at a `5xx`) while `errorHandler` replaces the status. That is
  * deliberate rather than overlooked — `IResponse` offers no way to remove a
  * header, and buffering the writes until the handler returned would put them
@@ -693,10 +783,40 @@ function bindControllerMethod(
   return fn.bind(instance) as (...args: unknown[]) => unknown;
 }
 
+class UnsupportedReturnValueError extends Error {
+  override name = 'UnsupportedReturnValueError';
+}
+
+/** Also recognizes Response implementations from another realm. */
+function isWebResponse(value: object): boolean {
+  return (
+    value instanceof Response ||
+    ('status' in value &&
+      typeof value.status === 'number' &&
+      'headers' in value &&
+      typeof value.headers === 'object' &&
+      'arrayBuffer' in value &&
+      typeof value.arrayBuffer === 'function' &&
+      'text' in value &&
+      typeof value.text === 'function')
+  );
+}
+
+function unsupportedReturnKind(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  if (isWebResponse(value)) return 'Response';
+  if (ArrayBuffer.isView(value)) return value.constructor.name;
+  if (value instanceof ArrayBuffer) return 'ArrayBuffer';
+  if (value instanceof Blob) return 'Blob';
+  if (value instanceof ReadableStream) return 'ReadableStream';
+  return undefined;
+}
+
 /**
  * Builds the route handler wrapper: resolves decorator parameters, applies the
  * declared response shaping, calls the controller method, and serializes the
- * return value (unless the method already returned a `HandlerResult`).
+ * return value (unless the method already returned a `HandlerResult`). A method
+ * that returns nothing answers with an empty body and no media type.
  *
  * The shaping is written BEFORE the method is invoked, and both halves of that
  * position are load-bearing. Writing before the `isHandlerResult` test is what
@@ -716,6 +836,7 @@ function createHandler(
   render?: RenderRoute,
   shaping?: ResponseShaping,
   resolveInstance?: () => unknown,
+  declaresResponse = false,
 ): RouteHandler {
   let deferredMethod: ((...args: unknown[]) => unknown) | undefined;
   const method =
@@ -734,7 +855,16 @@ function createHandler(
     if (isHandlerResult(result)) {
       return result;
     }
+    const unsupported = unsupportedReturnKind(result);
+    if (unsupported !== undefined) {
+      throw new UnsupportedReturnValueError(
+        `${memberLabel(target, handlerName)} returned ${unsupported}. Take the context with @Params(Ctx()) and return ctx.response.send(bytes) with a Uint8Array or ctx.response.stream(body) with a ReadableStream<Uint8Array>.`,
+      );
+    }
     if (render === undefined) {
+      // Nothing to serialize: an empty body, without a JSON media type. A
+      // declared response still goes through `json()`, which checks it.
+      if (result === undefined && !declaresResponse) return ctx.response.send();
       return ctx.response.json(result);
     }
     // The render branch: the engine is resolved per request through the same
@@ -1224,6 +1354,14 @@ function buildResponseSchemas(route: RouteMetadata): Record<number, unknown> | u
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** Whether a route declares a schema for one of its successful answers. */
+function declaresResponseSchema(route: RouteMetadata): boolean {
+  return Object.entries(route.openapi?.responses ?? {}).some(
+    ([status, response]) =>
+      status.startsWith('2') && (response as { readonly schema?: unknown }).schema !== undefined,
+  );
+}
+
 /**
  * Builds the {@linkcode RouteSchema} from validation and OpenAPI metadata.
  * Returns `undefined` when no schema-relevant metadata is present.
@@ -1328,7 +1466,7 @@ function enforcedTargets(route: RouteMetadata): SchemaTarget[] {
 /**
  * Warns that a route carries `@Roles`/`@Permissions` restrictions but no
  * `CAPABILITIES.AUTHORIZATION` provider is registered. The route still fails
- * CLOSED — its middleware answers `501` per request — so this is a signal
+ * CLOSED — its middleware answers `401` or `501` per request — so this is a signal
  * about availability, never a notice that the route is unguarded. One warning
  * per affected route, naming the restriction and both remedies.
  */
@@ -1343,7 +1481,7 @@ function warnUnenforcedRestrictions(
     return;
   }
   ctx.logger.warn(
-    'Route declares @Roles/@Permissions restrictions but no authorization capability is registered; the route fails closed and answers 501',
+    'Route declares @Roles/@Permissions restrictions but no authorization capability is registered; the route answers 401 to an anonymous caller and 501 to an authenticated one',
     {
       controller: className(controller),
       handler: route.handler,
@@ -1537,42 +1675,37 @@ function warnControllersWithoutMetadata(
   }
 }
 
-/**
- * Warns about a class listed in one option that carries the OTHER family's
- * metadata, because the list it was given registers only that one family and
- * the rest is ignored without a word.
- *
- * A class in `controllers` with ingress decorators answers its routes and
- * never fires its processors; a class in `ingress` with route decorators fires
- * its processors and answers its routes 404. Both are measured, not inferred
- * (M99d §1). "Registered as a controller" means the merged controller list —
- * `controllers`, every `@Module`'s `controllers`, and auto-discovered classes —
- * because all three register routes identically. The `controllers`-side
- * warning cannot come from
- * `warnControllersWithoutMetadata`: the class legitimately HAS `@Controller`
- * metadata, so that reader sees nothing wrong. A class in BOTH lists is the
- * correct composition — both families register — so it is skipped, and the
- * warning, not a refusal, is the remedy, matching M64.
- */
+/** Warns when declared handlers have no matching registration list. */
 function warnCrossFamilyMisregistration(
   ctx: IPluginContext,
   controllers: readonly Constructor[],
+  services: readonly Constructor[],
+  policies: readonly Constructor[],
   ingress: readonly Constructor[],
 ): void {
-  if (ctx.logger === undefined) {
-    return;
-  }
-  const inControllers = new Set<Constructor>(controllers);
-  const inIngress = new Set<Constructor>(ingress);
-  for (const target of controllers) {
-    if (inIngress.has(target)) {
-      continue;
-    }
-    if (metadataStore.getIngress(target).length > 0) {
+  if (ctx.logger === undefined) return;
+  const inControllers = new Set(controllers);
+  const inIngress = new Set(ingress);
+  const reported = new Set<Constructor>();
+  const groups = [
+    ['controller', controllers],
+    ['service', services],
+    ['policy', policies],
+  ] as const;
+  for (const [kind, targets] of groups) {
+    for (const target of targets) {
+      if (
+        reported.has(target) ||
+        inIngress.has(target) ||
+        metadataStore.getIngress(target).length === 0
+      ) {
+        continue;
+      }
+      reported.add(target);
       ctx.logger.warn(
-        'Class is registered as a controller but carries non-HTTP ingress metadata; its ingress decorators are ignored',
+        `Class is registered as a ${kind} but carries non-HTTP ingress metadata; its ingress decorators are ignored`,
         {
-          controller: className(target),
+          [kind]: className(target),
           hint:
             'List the class in `ingress` as well (or instead) to register its non-HTTP ingress ' +
             'handlers, or remove the ingress decorators.',
@@ -1666,6 +1799,7 @@ function registerController(
   const token = serviceToken(meta, target);
   const container = ctx.container;
   const overridden = container === undefined ? ctx.services.has(token) : container.has(token);
+  if (container === undefined && !overridden) assertRegistryScope(className(target), meta?.scope);
   registerInContainer(ctx, target, meta, resolver, deferredBindings, true);
   let instance: unknown;
   let resolveInstance: (() => unknown) | undefined;
@@ -1746,6 +1880,7 @@ function registerController(
       render,
       shaping,
       resolveInstance,
+      declaresResponseSchema(route),
     );
     // D14: function entries pass through unchanged; a capability token entry
     // becomes a slot resolved once per application at `onInit`. The label is
@@ -1999,23 +2134,27 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
         ...fromModules.controllers,
         ...discoveredControllers,
       ]);
-      // Against the MERGED list, never `opts.controllers` alone: a controller
-      // contributed by `@Module` or `autoDiscover` is registered exactly like a
-      // listed one, so reading only the option both missed its ignored ingress
-      // half and warned "routes are not registered" for an `ingress` class whose
-      // routes a module had registered.
-      warnCrossFamilyMisregistration(ctx, controllers, ingress);
-
-      for (const entry of fromModules.factories) {
-        registerFactory(ctx, entry, bindingResolver);
-      }
-
       const services = dedup([
         ...fromModules.providers,
         ...(opts.services ?? []),
         ...discoveredServices,
       ]);
+      const policies = dedup(opts.policies ?? []);
+      warnCrossFamilyMisregistration(ctx, controllers, services, policies, ingress);
 
+      assertUniqueClassTokens(ctx.container !== undefined, services, [
+        ...policies,
+        ...controllers.filter((target) => metadataStore.getController(target) !== undefined),
+        ...ingress,
+      ]);
+
+      for (const entry of fromModules.factories) {
+        registerFactory(ctx, entry, bindingResolver);
+      }
+
+      const listed = new Map(
+        services.map((target) => [serviceToken(metadataStore.getService(target), target), target]),
+      );
       for (const svc of services) {
         registerService(
           ctx,
@@ -2023,6 +2162,7 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
           bindingResolver,
           deferredBindings,
           registryBindings,
+          listed,
           controllers.includes(svc),
         );
       }
@@ -2044,14 +2184,12 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       };
       // Policy classes AFTER the service loop (a policy may inject a service
       // registered there) and BEFORE controllers (a route's `@RequirePolicy` names them).
-      registerPolicyClasses(metadataStore, dedup(opts.policies ?? []), policyService, (policy) => {
-        registerInContainer(
-          ctx,
-          policy,
-          metadataStore.getService(policy),
-          bindingResolver,
-          deferredBindings,
-        );
+      registerPolicyClasses(metadataStore, policies, policyService, (policy) => {
+        const meta = metadataStore.getService(policy);
+        if (ctx.container === undefined && !ctx.services.has(serviceToken(meta, policy))) {
+          assertRegistryScope(className(policy), meta?.scope);
+        }
+        registerInContainer(ctx, policy, meta, bindingResolver, deferredBindings);
         return instantiate(policy, ctx, bindingResolver);
       });
       // D14: every capability token a registered route declares as middleware
@@ -2091,7 +2229,7 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       // `@Module` factory product, an override's runtime class) are included:
       // they are bound like services, and their decorated methods read the
       // same capabilities. The hook is registered only when there is
-      // something for it to do — a registered class carrying one of the three
+      // something for it to do — a registered class carrying one of the four
       // decorators, a deferred override bind, a class already bound, or a DI
       // container that may bind one later: a lazy factory product, or an
       // override resolved through a class alias (a class bound after the hook
@@ -2163,29 +2301,19 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       if (!needsCheckHook) boundWalk.started = true;
 
       if (ingress.length > 0) {
-        // `refuseHttpGuards` accepts a class-level declaration on a class
-        // LISTED in the merged `controllers` list — options, `@Module`s,
-        // discovery — with HTTP routes whose ingress is queue, scheduler,
-        // event, messaging or CQRS; a gateway class and a gRPC class are
-        // refused. For an inherited declaration, the declaring class is the
-        // one that must be listed with HTTP routes. Listing and routes are
-        // both required: an ingress-only class with @Get methods has route
-        // metadata but registers no routes, and a listed class with no route
-        // methods registers none either, so either way its class-level
-        // declaration enforces nothing.
+        // Inherited class-level HTTP declarations can apply through the
+        // listed ingress class's routes or through the declaring class's routes.
         const inControllers = new Set<Constructor>(controllers);
         ctx.lifecycle.onInit(async () => {
           // Ingress classes register here, after the hook above, so their
           // deferred override binds get their own final retry.
           const ingressDeferred: DeferredBinding[] = [];
           await registerIngresses(ctx, ingress, inControllers, (target) => {
-            registerInContainer(
-              ctx,
-              target,
-              metadataStore.getService(target),
-              bindingResolver,
-              ingressDeferred,
-            );
+            const meta = metadataStore.getService(target);
+            if (ctx.container === undefined && !ctx.services.has(serviceToken(meta, target))) {
+              assertRegistryScope(className(target), meta?.scope);
+            }
+            registerInContainer(ctx, target, meta, bindingResolver, ingressDeferred);
             return instantiate(target, ctx, bindingResolver);
           });
           retryDeferredBindings(ctx, ingressDeferred, bindingResolver);

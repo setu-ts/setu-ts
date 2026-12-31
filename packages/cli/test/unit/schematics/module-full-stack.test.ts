@@ -741,12 +741,12 @@ describe('full-stack module --fields', () => {
     const page = byPath(files, modulePagePath(names));
     const flat = page.replace(/\s+/g, ' ');
     expect(flat).toContain(
-      "<input name='title' required maxLength={200} className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
+      "<input name='title' required maxLength={200} readOnly={submitting} className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
     );
     expect(flat).toContain(
-      "<input type='number' name='price' required step='any' className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
+      "<input type='number' name='price' required step='any' readOnly={submitting} className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
     );
-    expect(page).toContain("<input type='checkbox' name='active' />");
+    expect(page).toContain("<input type='checkbox' name='active' disabled={submitting} />");
     expect(page).toContain("<label className='flex items-center gap-2 text-sm font-medium'>");
     expect(page).toContain(
       "service.parse({ title: form.get('title'), price: form.get('price'), active: form.get('active') ?? undefined })",
@@ -1165,7 +1165,7 @@ describe('full-stack module --fields rendering arms', () => {
     expect(page).toContain("{String(item.so ?? '')}");
     const flat = page.replace(/\s+/g, ' ');
     expect(flat).toContain(
-      "<input name='so' maxLength={200} className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
+      "<input name='so' maxLength={200} readOnly={submitting} className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs' />",
     );
     expect(flat).not.toContain("<input name='so' required");
     const e2e = byPath(files, 'src/modules/items/items.e2e.test.ts');

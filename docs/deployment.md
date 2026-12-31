@@ -524,9 +524,9 @@ wrote yourself, needs the handler below.
 
 The default action for `SIGTERM` ends the process immediately: measured in a container,
 `docker stop` returned in 144 ms with exit code 143, meaning `app.stop()` never ran. In that state
-`terminationGracePeriodSeconds` is decorative, in-flight requests are cut, and every
-`onStopping`/`onShutdown` hook — service-discovery deregistration, database and broker disconnects —
-is skipped. A generated project reproduced that exactly until the CLI began emitting the listener.
+`terminationGracePeriodSeconds` is decorative, in-flight requests are cut, and every `onStopping`,
+`onShutdown` and `onClose` hook — service-discovery deregistration, database and broker disconnects
+— is skipped. A generated project reproduced that exactly until the CLI began emitting the listener.
 
 The framework itself still does not install it: a library that grabs process signals has a side
 effect at import time. The handler goes through `IRuntimeServices.onSignal`, which is absent where
@@ -625,27 +625,32 @@ its deadline. An ordinary application 503 has no such guarantee.
    notices — without it, traffic still arrives at a pod that is shutting down.
 3. `SIGTERM` is delivered; your handler calls `app.stop()`.
 4. `stop()` runs `onStopping` hooks **before** closing the socket, so a service deregisters while it
-   can still be reached, then drains, then runs `onShutdown`. The queue, messaging and scheduler
-   plugins first wait for the work they are running. Add up every wait your application can have:
+   can still be reached, then drains, then runs `onShutdown` and `onClose`. The queue, messaging and
+   scheduler plugins first wait for the work they are running. Add up every wait your application
+   can have:
 
-   | Wait                     | Option                                | Default   |
-   | ------------------------ | ------------------------------------- | --------- |
-   | running jobs             | `QueuePlugin({ drainTimeoutMs })`     | 10,000 ms |
-   | running message handlers | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms  |
-   | running scheduled jobs   | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms  |
-   | open HTTP requests       | `app.start({ drainTimeoutMs })`       | 10,000 ms |
+   | Wait                                  | Option                                | Default   |
+   | ------------------------------------- | ------------------------------------- | --------- |
+   | running jobs                          | `QueuePlugin({ drainTimeoutMs })`     | 10,000 ms |
+   | running message handlers              | `MessagingPlugin({ drainTimeoutMs })` | 5,000 ms  |
+   | running scheduled jobs                | `SchedulerPlugin({ drainTimeoutMs })` | 5,000 ms  |
+   | open HTTP requests                    | `app.start({ drainTimeoutMs })`       | 10,000 ms |
+   | each stopping, shutdown or close hook | `app.start({ hookTimeoutMs })`        | 30,000 ms |
 
    The waits run one after another, and every named instance has its own. The generated manifests
    give 45 s: 5 s before the signal, 30 s for these four, and 10 s for the shutdown and close hooks.
-   On Node, up to 2 s of those 10 s go to a slow log reader, which the generated entry waits for
-   last. With more instances or longer waits, raise `terminationGracePeriodSeconds` or
-   `stop_grace_period`. When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in
-   its close hook for a connection it opened; count it under hooks. Other plugins can wait in their
-   hooks too, and those waits add up. For example: a Kafka server that stops answering (about a
-   minute), an OTLP collector that does not answer (up to 10 s for traces and 20 s for metrics;
-   `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an authentication event
-   listener that hangs (twice `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each
-   by default), and a password reset whose account lookup or mail hangs (10 s).
+   Several hooks reaching their 30 s limits in a row exceed the 40 s after pre-stop. If a plugin's
+   drain or `selfRegistration.drainDelayMs` is above 30 s, set `hookTimeoutMs` higher than it and
+   raise the platform grace period to fit. On Node, up to 2 s of the 10 s budget go to a slow log
+   reader, which the generated entry waits for last. With more instances or longer waits, raise
+   `terminationGracePeriodSeconds` or `stop_grace_period`. When RabbitMQ does not answer, the
+   RabbitMQ queue adapter adds up to 10 s in its close hook for a connection it opened; count it
+   under hooks. Other plugins can wait in their hooks too, and those waits add up. For example: a
+   Kafka server that stops answering (cut at the 30 s hook limit), an OTLP collector that does not
+   answer (up to 10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both),
+   a mail event listener or an authentication event listener that hangs (twice
+   `events.drainTimeoutMs` or `signIn.events.drainTimeoutMs`, 10 s each by default), and a password
+   reset whose account lookup or mail hangs (10 s).
 
 5. If the process has not exited after `terminationGracePeriodSeconds` (45 in the generated
    manifests; Kubernetes' own default is 30), it is killed.
@@ -656,23 +661,24 @@ Keep `preStopSleepSeconds` comfortably below `terminationGracePeriodSeconds`.
 
 Node, Deno and Bun report the socket peer in `IRequest.ip`. Behind a proxy this is the proxy; read
 `ctx.state.get(CLIENT_IP_STATE_KEY)` for the resolved client. Mapped IPv4 peers are normalized
-(`::ffff:10.1.2.3` becomes `10.1.2.3`). Register IP security at its default priority 120:
+(`::ffff:10.1.2.3` becomes `10.1.2.3`). Register IP security at its default priority 35:
 
 ```typescript
 app.register(HttpSecurityPlugin({
-  ipSecurity: { trustProxy: true, trustedProxies: ['10.0.0.0/8'] },
+  ipSecurity: { trustProxy: true, trustedProxies: ['10.0.0.5'] }, // your proxy's own address
   csrf: {},
 }));
 app.register(SessionPlugin({ secret, cookie: { secure: 'auto' } }));
 ```
 
-List only your actual proxies. With `trustedProxies`, the walk starts at the peer: an unlisted
-direct caller's forged headers cannot choose its client IP or public origin. The header-only path is
-retained when no peer is available. IPv4 and IPv6 CIDRs are supported. `proxyHops` and the leftmost
-default retain header-only selection and never check the peer; use `trustedProxies` when proxy
-addresses are stable; only `trustedProxies` mode with a trusted socket peer publishes a forwarded
-origin. Configure the proxy to overwrite `X-Forwarded-Proto` rather than pass a client's copy
-through, and restrict direct access to the application where possible.
+List only the addresses of your own proxies. A wide range such as `10.0.0.0/8` also trusts every
+other machine in that network to say who its client is. With `trustedProxies`, the walk starts at
+the peer: an unlisted direct caller's forged headers cannot choose its client IP or public origin.
+The header-only path is retained when no peer is available. IPv4 and IPv6 CIDRs are supported.
+`proxyHops` and the leftmost default retain header-only selection and never check the peer; use
+`trustedProxies` when proxy addresses are stable; only `trustedProxies` mode with a trusted socket
+peer publishes a forwarded origin. Configure the proxy to overwrite `X-Forwarded-Proto` rather than
+pass a client's copy through, and restrict direct access to the application where possible.
 
 <!-- version:history -->
 
@@ -744,8 +750,9 @@ CORS request the server admits, and cannot set `Sec-Fetch-Site`. It grants no pr
 consumers. A request whose `Sec-Fetch-Site` is present and anything but `same-origin` is checked
 against the URL origin and `trustedOrigins` only: a browser cannot send the target's real public
 origin cross-site, and a trusted proxy that passes a client's `X-Forwarded-Host` through would
-otherwise publish a host the attacker then matches. Cross-site origins still fail; `trustedOrigins`
-adds explicit application origins.
+otherwise publish a host the attacker then matches. A request with `Sec-Fetch-Site: cross-site` and
+neither `Origin` nor `Referer` is refused. Cross-site origins still fail; `trustedOrigins` adds
+explicit application origins.
 
 Cloudflare Workers and plain `adapter.fetch()` calls have no socket peer. On Workers use
 `ipSecurity: { trustProxy: true, ipHeader: 'CF-Connecting-IP' }`; Cloudflare overwrites that header.

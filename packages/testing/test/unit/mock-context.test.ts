@@ -52,6 +52,15 @@ describe('createTestContext', () => {
     }).toThrow('ctx.request.locale has already been set');
   });
 
+  it('reads every query value under one name, from the URL or the given query', () => {
+    const fromUrl = createTestContext({ request: { url: 'http://localhost/x?tag=a&tag=b' } });
+    expect(fromUrl.queries?.('tag')).toEqual(['a', 'b']);
+    expect(fromUrl.query).toEqual({ tag: 'b' });
+    expect(fromUrl.queries?.('none')).toEqual([]);
+    const given = createTestContext({ query: { tag: 'c' } });
+    expect(given.queries?.('tag')).toEqual(['c']);
+  });
+
   it('default startTime is 0 (not Date.now())', () => {
     const ctx = createTestContext();
     expect(ctx.startTime).toBe(0);

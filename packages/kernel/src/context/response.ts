@@ -11,7 +11,7 @@ import type {
   ResponseSnapshotInit,
   StreamOptions,
 } from '@setu-ts/common';
-import { encodeRedirectLocation } from '@setu-ts/common';
+import { cacheControlDirectives, encodeRedirectLocation } from '@setu-ts/common';
 
 /** Opaque brand — only the kernel constructs values of this type. */
 const HANDLER_RESULT: HandlerResult = { __handlerResult: true };
@@ -91,12 +91,77 @@ function headerTemplate(record: Readonly<Record<string, string>>): Headers | und
 }
 
 /**
+ * Refuses a status no response can carry, before anything on the builder
+ * changes. The web `Response` constructor rejects the same numbers later, so
+ * refusing here names the call that wrote it instead of failing the serve.
+ *
+ * @param code - The status a caller asked for
+ * @throws {RangeError} When `code` is not a whole number from 200 to 599
+ */
+function assertStatusCode(code: number): void {
+  if (!Number.isInteger(code) || code < 200 || code > 599) {
+    throw new RangeError(
+      `response.status(): the status must be a whole number from 200 to 599; received ${code}.`,
+    );
+  }
+}
+
+/**
+ * The headers that describe a response body, lowercased. An error answer
+ * replaces the body, so the error writers remove these before writing: a
+ * stale `content-type`, an `etag` naming bytes that never reach the client,
+ * or a cache policy meant for the replaced representation would misdescribe
+ * the error. Everything else stays — CORS headers, cookies, `vary`, security
+ * headers, `retry-after`, `www-authenticate`.
+ */
+const BODY_HEADER_NAMES: ReadonlySet<string> = new Set([
+  'content-type',
+  'content-length',
+  'content-encoding',
+  'content-language',
+  'content-location',
+  'content-disposition',
+  'content-range',
+  'content-digest',
+  'repr-digest',
+  'digest',
+  'content-md5',
+  'accept-ranges',
+  'etag',
+  'last-modified',
+  'expires',
+  'age',
+]);
+
+/**
+ * What an error answer keeps of one header set for the body it replaces. A
+ * cache policy (any name ending in `cache-control`) stays when it carries
+ * `no-store`, which describes the answer itself rather than its body. One with
+ * `private` becomes plain `private`: the answer can carry the same visitor's
+ * cookies, and a lifetime was meant for the replaced body. A malformed value
+ * is removed.
+ *
+ * @param name - The header name as set
+ * @param value - The header value
+ * @returns The value the error answer keeps, or `undefined` to remove the header
+ */
+function keptOnError(name: string, value: string): string | undefined {
+  const lower = name.toLowerCase();
+  if (!lower.endsWith('cache-control')) return BODY_HEADER_NAMES.has(lower) ? undefined : value;
+  const directives = cacheControlDirectives(value);
+  if (directives?.includes('no-store')) return value;
+  return directives?.includes('private') ? 'private' : undefined;
+}
+
+/**
  * Default implementation of {@linkcode IResponse}. Configuration methods
  * chain; terminal methods mark the builder as ended and return the brand.
  */
 export class ResponseBuilder implements IResponse {
   #status = 200;
   #headers: Headers | undefined;
+  /** The framework's own content type, which a later body write replaces; `undefined` for none. */
+  #builderContentType: string | undefined;
   #responseInit: TerminalResponseInit | undefined;
   #initHeaderName: string | undefined;
   #body: Uint8Array | string | ReadableStream<Uint8Array> | null = null;
@@ -123,7 +188,16 @@ export class ResponseBuilder implements IResponse {
     }
   }
 
+  /**
+   * Sets the response status.
+   *
+   * @param code - A whole number from 200 to 599
+   * @returns This response, for chaining
+   * @throws {RangeError} When `code` is not a whole number from 200 to 599;
+   *   the builder is left unchanged
+   */
   status(code: number): IResponse {
+    assertStatusCode(code);
     const pending = this.#pendingJson;
     // A status with no enforced schema leaves the body (and any failed re-check)
     // as they were, so a field an earlier schema removed never reaches the client.
@@ -153,11 +227,13 @@ export class ResponseBuilder implements IResponse {
 
   header(name: string, value: string): IResponse {
     this.#materializeHeaders().set(name, value);
+    if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
     return this;
   }
 
   appendHeader(name: string, value: string): IResponse {
     this.#materializeHeaders().append(name, value);
+    if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
     return this;
   }
 
@@ -174,6 +250,7 @@ export class ResponseBuilder implements IResponse {
     if (template !== undefined && this.#headers === undefined && this.#responseInit === undefined) {
       // Each response gets its own copy; the template itself is never exposed.
       this.#headers = new Headers(template);
+      if (template.has('content-type')) this.#builderContentType = undefined;
       return this;
     }
     const staged = template ?? new Headers();
@@ -183,15 +260,20 @@ export class ResponseBuilder implements IResponse {
       // headers, so the common call allocates one Headers, as it did before.
       if (this.#headers === undefined && this.#responseInit === undefined) {
         this.#headers = staged;
+        if (staged.has('content-type')) this.#builderContentType = undefined;
         return this;
       }
     }
     const destination = this.#materializeHeaders();
     staged.forEach((value, name) => destination.set(name, value));
+    if (staged.has('content-type')) this.#builderContentType = undefined;
     return this;
   }
 
-  /** Replaces the response body with JSON, cancelling any prior stream. */
+  /**
+   * Replaces the response body with JSON, cancelling any prior stream.
+   * Sets `content-type` to `application/json; charset=utf-8` unless you set one.
+   */
   json<T>(body: T): HandlerResult {
     return this.#writeJson(body, true);
   }
@@ -215,6 +297,78 @@ export class ResponseBuilder implements IResponse {
     return result;
   }
 
+  /**
+   * Removes the headers that describe the body this builder was holding, so an
+   * error answer written over an earlier (or attempted) body cannot keep them.
+   * A `private` cache policy is reduced to plain `private`.
+   * Kernel-internal: not on `IResponse`; the error writers reach it duck-typed,
+   * exactly as they reach {@linkcode ResponseBuilder.writeUnshapedJson}.
+   *
+   * @since 0.15.0
+   * @internal Called by the error writers only.
+   */
+  dropBodyHeaders(): void {
+    if (this.#headers !== undefined) {
+      const held: [string, string][] = [];
+      this.#headers.forEach((value, name) => held.push([name, value]));
+      for (const [name, value] of held) {
+        const kept = keptOnError(name, value);
+        if (kept === undefined) {
+          if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
+          this.#headers.delete(name);
+        } else if (kept !== value) {
+          this.#headers.set(name, kept);
+        }
+      }
+      return;
+    }
+    const init = this.#responseInit;
+    if (init === undefined) return;
+    for (const [name, value] of Object.entries(init.headers)) {
+      // The builder writes only a content type or a location here, never a cache policy.
+      if (keptOnError(name, value) === undefined) {
+        if (name.toLowerCase() === 'content-type') this.#builderContentType = undefined;
+        this.#responseInit = undefined;
+        this.#initHeaderName = undefined;
+        return;
+      }
+    }
+  }
+
+  /**
+   * Counts the current content type as the builder's own, so a later `json()`,
+   * `text()` or `html()` replaces it. The error writers set theirs through
+   * `header()`, which marks a type as the application's, and call this after.
+   * To set a type that a later body write must keep, use `header()`: an equal
+   * type set through a snapshot's live headers still counts as the framework's.
+   * Kernel-internal and duck-typed, like {@linkcode ResponseBuilder.dropBodyHeaders}.
+   *
+   * @since 0.15.0
+   * @internal Called by the error writers only.
+   */
+  claimContentType(): void {
+    this.#builderContentType = this.#presentContentType();
+  }
+
+  /**
+   * Hands this buffered answer to a separate builder, so work that is still
+   * running cannot change it through `ctx.response`.
+   *
+   * @returns A builder holding the same status, headers and body
+   * @internal Called by the kernel for a request that failed.
+   */
+  detach(): ResponseBuilder {
+    const answer = new ResponseBuilder();
+    answer.#status = this.#status;
+    answer.#headers = this.#headers === undefined ? undefined : new Headers(this.#headers);
+    answer.#builderContentType = this.#builderContentType;
+    answer.#responseInit = this.#responseInit;
+    answer.#initHeaderName = this.#initHeaderName;
+    answer.#body = this.#body;
+    answer.#ended = this.#ended;
+    return answer;
+  }
+
   /** Shapes and serializes before replacing the existing response. */
   #writeJson(body: unknown, shape: boolean): HandlerResult {
     const shaper = shape ? this.#shapeResponse : undefined;
@@ -222,22 +376,27 @@ export class ResponseBuilder implements IResponse {
     this.#replaceStream();
     this.#pendingJson = shaper === undefined ? undefined : { body, shape: shaper };
     this.#body = serialized;
-    this.#setBuiltInHeader('content-type', 'application/json; charset=utf-8', JSON_INIT);
-    this.#ended = true;
-    return HANDLER_RESULT;
-  }
-
-  /** Replaces the response body with text, cancelling any prior stream. */
-  text(body: string): HandlerResult {
-    this.#replaceStream();
-    this.#body = body;
-    this.#setBuiltInHeader('content-type', 'text/plain; charset=utf-8', TEXT_INIT);
+    // An unshaped write is an error body: it always writes the JSON content type.
+    this.#writeContentType('application/json; charset=utf-8', JSON_INIT, !shape);
     this.#ended = true;
     return HANDLER_RESULT;
   }
 
   /**
-   * Sends an HTML response with the `text/html; charset=utf-8` media type.
+   * Replaces the response body with text, cancelling any prior stream.
+   * Sets `content-type` to `text/plain; charset=utf-8` unless you set one.
+   */
+  text(body: string): HandlerResult {
+    this.#replaceStream();
+    this.#body = body;
+    this.#writeContentType('text/plain; charset=utf-8', TEXT_INIT);
+    this.#ended = true;
+    return HANDLER_RESULT;
+  }
+
+  /**
+   * Sends an HTML response.
+   * Sets `content-type` to `text/html; charset=utf-8` unless you set one.
    *
    * @param body - The HTML document text
    * @returns The handler result
@@ -245,7 +404,7 @@ export class ResponseBuilder implements IResponse {
   html(body: string): HandlerResult {
     this.#replaceStream();
     this.#body = body;
-    this.#setBuiltInHeader('content-type', 'text/html; charset=utf-8', HTML_INIT);
+    this.#writeContentType('text/html; charset=utf-8', HTML_INIT);
     this.#ended = true;
     return HANDLER_RESULT;
   }
@@ -256,6 +415,7 @@ export class ResponseBuilder implements IResponse {
     this.#body = body ?? null;
     if (body !== undefined && !this.#hasHeader('content-type')) {
       this.#setBuiltInHeader('content-type', 'application/octet-stream', BINARY_INIT);
+      this.#builderContentType = 'application/octet-stream';
     }
     this.#ended = true;
     return HANDLER_RESULT;
@@ -266,8 +426,15 @@ export class ResponseBuilder implements IResponse {
    * The URL is percent-encoded first (`encodeRedirectLocation`), so any string
    * whose encoded form fits in a JavaScript string is accepted and the value
    * written is always a legal header value.
+   *
+   * @param url - The redirect target
+   * @param status - A whole number from 200 to 599, defaulting to 302
+   * @returns The handler result
+   * @throws {RangeError} When `status` is not a whole number from 200 to 599;
+   *   the builder is left unchanged
    */
   redirect(url: string, status: number = 302): HandlerResult {
+    assertStatusCode(status);
     const location = encodeRedirectLocation(url);
     this.#setBuiltInHeader('location', location, responseInit({ location }));
     this.#replaceStream();
@@ -403,6 +570,24 @@ export class ResponseBuilder implements IResponse {
     // Content-Length) to their response initializer. Keep the shared internal
     // source immutable, but give each snapshot consumer a mutable copy.
     return { headers: { ...init.headers } };
+  }
+
+  /** The content type currently held, without materializing native Headers. */
+  #presentContentType(): string | undefined {
+    if (this.#headers !== undefined) return this.#headers.get('content-type') ?? undefined;
+    return this.#responseInit?.headers['content-type'];
+  }
+
+  /**
+   * Writes a content type unless an application set one. A present value equal
+   * to the framework's own, written here or claimed, is replaced; `force` always
+   * writes. A write records the value as the builder's own.
+   */
+  #writeContentType(value: string, init: TerminalResponseInit, force = false): void {
+    const present = this.#presentContentType();
+    if (!force && present !== undefined && present !== this.#builderContentType) return;
+    this.#setBuiltInHeader('content-type', value, init);
+    this.#builderContentType = value;
   }
 
   /** Writes one built-in header without materializing native Headers where possible. */

@@ -49,8 +49,8 @@ export class HeaderResolver implements ITenantResolver {
   readonly varyHeaders: readonly string[];
 
   /**
-   * @param options - The header name to read; refused unless it is clean text
-   * @throws {TypeError} When the header name is not clean text
+   * @param options - The header name to read; refused unless it is an HTTP header name
+   * @throws {TypeError} When the header name is not an HTTP header name
    */
   constructor(options?: HeaderResolverOptions) {
     this.headerName = readHeaderOptions(options).name ?? 'x-tenant-id';

@@ -17,6 +17,7 @@ import type {
   SdkOpenApiParameter,
   SdkOpenApiPathItem,
   SdkOpenApiRequestBody,
+  SdkOpenApiResponse,
   SdkOpenApiSchema,
 } from './openapi-types.ts';
 
@@ -57,18 +58,12 @@ function resolveOptions(options?: OpenApiCodegenOptions): ResolvedOptions {
   };
 }
 
-/**
- * Claims each emitted TYPE name exactly once — component schemas, `*Args`
- * interfaces, `*Error` unions and the `Api` interface all draw from here.
- *
- * Two names that sanitize onto one identifier would emit two declarations of
- * it, a syntax error in the generated file, from a generator whose stated
- * contract is that it throws rather than emit source that does not compile.
- * The registry previously covered component schemas alone, so a component
- * named `ListUsersArgs` beside an operation `listUsers` already collided.
- */
+const GENERATED_TYPE_GLOBALS: ReadonlySet<string> = new Set(['Promise', 'Record', 'PropertyKey']);
+
+/** Registry for the generated module's imports, types, functions and helpers. */
 class TypeNameRegistry {
   readonly #claimed = new Map<string, string>();
+  readonly components = new Map<string, string>();
 
   /**
    * Claims `name` on behalf of `origin`.
@@ -90,36 +85,12 @@ class TypeNameRegistry {
   }
 
   /**
-   * Allocates a HOISTED alias's name: the preferred name first, then one
-   * alternate, then a numeric suffix `2`, `3`, … on the last candidate until
-   * one is free.
+   * Allocates a generated name using its preferred spelling, an alternate, then a numeric suffix.
    *
-   * A hoisted alias names an anonymous inline schema the document never
-   * named, so a collision is the generator's problem to solve — the generator
-   * may pick any identifier for it, and renaming it costs no consumer because
-   * the preferred name is what every document that generates today already
-   * emits. That is why this path ALLOCATES where {@linkcode claim} throws:
-   * every name derived from something the caller wrote — a component schema,
-   * an `operationId`, an option — keeps the hard throw, because silently
-   * renaming caller-written surface hides a real problem.
-   *
-   * The numeric fallback is allocated rather than assumed free because a
-   * suffix is not a namespace: a document may legally declare the suffixed
-   * name too, and `claim` throwing there would move the abort rather than
-   * remove it.
-   *
-   * {@linkcode hoistMultiline} is the ONLY caller, deliberately: hoisting is
-   * what makes a name the generator's own to choose, so the two belong
-   * together and a new hoist site cannot reach `claim` by accident.
-   *
-   * @param preferred - Today's name, tried first so no alias that generates
-   *   today is renamed
-   * @param origin - What the name was derived from, for the diagnostic
-   * @param alternate - Second candidate; only the success-response arm passes
-   *   one (`…Response<status>Body`), where it reads correctly beside a
-   *   component of the same name — the numeric form on that arm
-   *   (`…Response2002`) reads as a status code
-   * @returns The claimed name — `preferred` whenever it was free
+   * @param preferred - Preferred generated name
+   * @param origin - Source of the generated declaration
+   * @param alternate - Optional second spelling
+   * @returns An available name claimed by this declaration
    */
   claimHoisted(preferred: string, origin: string, alternate?: string): string {
     if (!this.#claimed.has(preferred)) return this.claim(preferred, origin);
@@ -152,6 +123,7 @@ const RESERVED = new Set([
   'do',
   'else',
   'enum',
+  'eval',
   'export',
   'extends',
   'false',
@@ -186,6 +158,7 @@ const RESERVED = new Set([
   'true',
   'try',
   'typeof',
+  'undefined',
   'var',
   'void',
   'volatile',
@@ -296,7 +269,7 @@ function escapeBlockComment(text: string): string {
 function renderLiteral(value: unknown): string {
   if (value === null || value === undefined) return 'null';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
-  if (typeof value === 'number') return String(value);
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
   if (typeof value === 'string') return `'${escapeSingleQuote(value)}'`;
   return 'unknown';
 }
@@ -356,77 +329,132 @@ function renderSignature(
 }
 
 /**
- * Renders `additionalProperties` for an object with no own declared properties.
- *
- * Shared by the two sites that reach it — `properties` absent, and `properties`
- * present but EMPTY — because reading an empty map as a closed object made two
- * spellings of one schema contradict each other.
- *
- * @param ap - The schema's `additionalProperties`
- * @param seen - Cycle guard carried through the recursion
- * @param path - Path, for diagnostics
- * @param method - Method, for diagnostics
- * @param depth - Current indentation depth
- * @returns The rendered index-signature type
+ * Renders an object index signature. A declared value type is written as one
+ * rather than as `Record`, because only an index signature may refer back to
+ * the type that contains it.
  */
 function renderAdditional(
   ap: boolean | SdkOpenApiSchema,
-  seen: Set<SdkOpenApiSchema>,
-  path: string | undefined,
-  method: string | undefined,
+  context: SchemaContext,
   depth: number,
 ): string {
   if (typeof ap === 'boolean') return ap ? 'Record<string, unknown>' : EMPTY_OBJECT_TYPE;
-  return `Record<string, ${renderSchema(ap, seen, path, method, depth)}>`;
+  // A one-line value does not depend on the depth; a longer one starts a line of its own.
+  const value = renderSchema(ap, context, depth + 1);
+  if (!value.includes('\n')) return `{ [key: string]: ${value} }`;
+  return `{\n${INDENT.repeat(depth + 1)}[key: string]: ${value};\n${INDENT.repeat(depth)}}`;
+}
+
+interface SchemaContext {
+  readonly types: TypeNameRegistry;
+  readonly location: string;
+  readonly path?: string;
+  readonly method?: string;
+  readonly seen?: ReadonlySet<SdkOpenApiSchema>;
+  readonly parameterTypes?: ReadonlyMap<SdkOpenApiSchema, string>;
+  readonly inlinedRefs?: ReadonlyMap<SdkOpenApiSchema, SdkOpenApiSchema>;
+  /** Finished types of one parameter, by schema and then by depth. */
+  readonly rendered?: Map<SdkOpenApiSchema, Map<number, string>>;
+}
+
+function schemaError(context: SchemaContext, message: string): OpenApiCodegenError {
+  return new OpenApiCodegenError(`${context.location}: ${message}`, context.path, context.method);
+}
+
+function schemaTypes(schema: SdkOpenApiSchema): readonly string[] {
+  if (schema.type !== undefined)
+    return typeof schema.type === 'string' ? [schema.type] : schema.type;
+  if (
+    schema.properties !== undefined ||
+    schema.required?.length ||
+    schema.additionalProperties !== undefined
+  ) {
+    return ['object'];
+  }
+  if (schema.prefixItems !== undefined || schema.items !== undefined) return ['array'];
+  return [];
 }
 
 function renderSchema(
   schema: SdkOpenApiSchema | undefined,
-  seen: Set<SdkOpenApiSchema> = new Set(),
-  path?: string,
-  method?: string,
+  context: SchemaContext,
   depth = 0,
 ): string {
-  if (!schema) return 'unknown';
-  if (seen.has(schema)) return 'unknown';
-  const next = new Set(seen);
-  next.add(schema);
+  if (schema === undefined) return 'unknown';
+  const parameterType = context.parameterTypes?.get(schema);
+  if (parameterType !== undefined) return parameterType;
+  const finished = context.rendered?.get(schema)?.get(depth);
+  if (finished !== undefined) return finished;
+  if (context.seen?.has(schema)) throw schemaError(context, 'Circular inline schema');
+  const type = renderSchemaParts(schema, context, depth);
+  if (context.rendered !== undefined) {
+    const byDepth = context.rendered.get(schema) ?? new Map<number, string>();
+    context.rendered.set(schema, byDepth.set(depth, type));
+  }
+  return type;
+}
 
-  if (schema.$ref) {
-    const name = schema.$ref.split('/').pop();
-    if (!name) throw new OpenApiCodegenError(`Invalid $ref: ${schema.$ref}`, path, method);
-    return sanitizeTypeName(name);
-  }
-  if (schema.enum) return schema.enum.map(renderLiteral).join(' | ') || 'unknown';
-  if (schema.const !== undefined) return renderLiteral(schema.const);
-  if (schema.anyOf) {
-    return (
-      schema.anyOf.map((s) => renderSchema(s, next, path, method, depth)).join(' | ') || 'unknown'
-    );
-  }
-  if (schema.oneOf) {
-    return (
-      schema.oneOf.map((s) => renderSchema(s, next, path, method, depth)).join(' | ') || 'unknown'
-    );
-  }
-  if (schema.allOf) {
-    return (
-      schema.allOf.map((s) => renderSchema(s, next, path, method, depth)).join(' & ') || 'unknown'
-    );
+function renderSchemaParts(
+  schema: SdkOpenApiSchema,
+  context: SchemaContext,
+  depth: number,
+): string {
+  const next = { ...context, seen: new Set([...(context.seen ?? []), schema]) };
+
+  const parts: string[] = [];
+  if (schema.$ref !== undefined) {
+    const name = componentKey(schema.$ref, 'schemas');
+    const type = name === undefined ? undefined : context.types.components.get(name);
+    if (type === undefined) throw schemaError(context, `Invalid $ref: ${schema.$ref}`);
+    const inline = context.inlinedRefs?.get(schema);
+    parts.push(inline === undefined ? type : renderSchema(inline, next, depth));
   }
 
-  const types = Array.isArray(schema.type) ? schema.type : [schema.type];
-  if (types.length > 1) {
-    return types
-      .filter(Boolean)
-      .map((t) => rtp(t!, schema, next, path, method, depth))
-      .join(' | ');
+  if (schema.enum !== undefined || schema.const !== undefined) {
+    const literal = (value: unknown): string => {
+      const rendered = renderLiteral(value);
+      if (rendered === 'unknown') throw schemaError(context, 'Unsupported enum or const value');
+      return rendered;
+    };
+    if (schema.enum !== undefined) {
+      parts.push([...new Set(schema.enum.map(literal))].join(' | ') || 'never');
+    }
+    if (schema.const !== undefined) parts.push(literal(schema.const));
+  } else {
+    const types = schemaTypes(schema);
+    const base = types.map((type) => rtp(type, schema, next, depth));
+    if (base.length > 0) parts.push(base.join(' | '));
   }
-  return types[0] ? rtp(types[0], schema, next, path, method, depth) : 'unknown';
+
+  for (const union of [schema.anyOf, schema.oneOf]) {
+    if (union !== undefined) {
+      const arms = new Set(union.map((arm) => renderSchema(arm, next, depth)));
+      parts.push(arms.has('unknown') ? 'unknown' : [...arms].join(' | ') || 'never');
+    }
+  }
+  if (schema.allOf !== undefined) {
+    parts.push(...schema.allOf.map((arm) => renderSchema(arm, next, depth)));
+  }
+
+  const constraints = [...new Set(parts)].filter((part) => part !== 'unknown');
+  if (constraints.length > 1 && schema.allOf !== undefined) {
+    // An unconstrained object base adds nothing when allOf already provides an object.
+    const hasObject = schema.allOf.some(
+      (arm) => arm.type === 'object' || arm.properties !== undefined || arm.required !== undefined,
+    );
+    if (hasObject) {
+      const index = constraints.indexOf('Record<string, unknown>');
+      if (index !== -1) constraints.splice(index, 1);
+    }
+  }
+  if (constraints.length <= 1) return constraints[0] ?? 'unknown';
+  return constraints
+    .map((part) => (hasTopLevelTypeOperator(part, '|') ? `(${part})` : part))
+    .join(' & ');
 }
 
 /** Whether an array suffix needs parentheses around this rendered item type. */
-function hasTopLevelTypeOperator(type: string): boolean {
+function hasTopLevelTypeOperator(type: string, operators = '|&'): boolean {
   let depth = 0;
   let quote: string | undefined;
   for (let index = 0; index < type.length; index++) {
@@ -439,52 +467,78 @@ function hasTopLevelTypeOperator(type: string): boolean {
     if (char === "'" || char === '"') quote = char;
     else if ('{([<'.includes(char)) depth++;
     else if ('})]>'.includes(char)) depth--;
-    else if (depth === 0 && (char === '|' || char === '&')) return true;
+    else if (depth === 0 && operators.includes(char)) return true;
   }
   return false;
+}
+
+function arrayOf(item: string): string {
+  return hasTopLevelTypeOperator(item) ? `(${item})[]` : `${item}[]`;
+}
+
+function renderArray(schema: SdkOpenApiSchema, context: SchemaContext, depth: number): string {
+  const items = schema.items;
+  const item =
+    items === false
+      ? 'never'
+      : typeof items === 'object'
+        ? renderSchema(items, context, schema.prefixItems === undefined ? depth : depth + 1)
+        : context.parameterTypes === undefined
+          ? 'unknown'
+          : QUERY_VALUE_TYPE;
+  if (schema.prefixItems === undefined) return arrayOf(item);
+  const prefix = schema.prefixItems.slice(0, schema.maxItems);
+  const parts = prefix.map((entry, index) => {
+    const type = renderSchema(entry, context, depth + 1);
+    if (index < (schema.minItems ?? 0)) return type;
+    return hasTopLevelTypeOperator(type) ? `(${type})?` : `${type}?`;
+  });
+  if (items !== false && (schema.maxItems === undefined || schema.maxItems > prefix.length)) {
+    parts.push(`...${arrayOf(item)}`);
+  }
+  const tuple = `[${parts.join(', ')}]`;
+  if (!tuple.includes('\n') && tuple.length + depth * INDENT.length <= LINE_WIDTH) return tuple;
+  const inner = INDENT.repeat(depth + 1);
+  return `[\n${parts.map((part) => `${inner}${part},`).join('\n')}\n${INDENT.repeat(depth)}]`;
 }
 
 function rtp(
   type: string,
   schema: SdkOpenApiSchema,
-  seen: Set<SdkOpenApiSchema>,
-  path?: string,
-  method?: string,
-  depth = 0,
+  context: SchemaContext,
+  depth: number,
 ): string {
   switch (type) {
     case 'string':
-      // Qualified, so a component schema named `Blob` cannot capture it.
       return schema.format === 'binary' ? 'globalThis.Blob' : 'string';
-    case 'number':
-      return 'number';
     case 'integer':
       return 'number';
+    case 'number':
     case 'boolean':
-      return 'boolean';
     case 'null':
-      return 'null';
-    case 'array': {
-      const item = renderSchema(schema.items, seen, path, method, depth);
-      return hasTopLevelTypeOperator(item) ? `(${item})[]` : `${item}[]`;
-    }
+      return type;
+    case 'array':
+      return renderArray(schema, context, depth);
     case 'object':
-      return ros(schema, seen, path, method, depth);
+      return ros(schema, context, depth);
     default:
-      return 'unknown';
+      throw schemaError(context, `Unsupported schema type '${type}'`);
   }
 }
 
 function ros(
   schema: SdkOpenApiSchema,
-  seen: Set<SdkOpenApiSchema>,
-  path?: string,
-  method?: string,
+  context: SchemaContext,
   depth = 0,
   jsonParts?: ReadonlyMap<string, string>,
 ): string {
-  if (schema.properties) {
-    const keys = Object.entries(schema.properties);
+  if (schema.properties || schema.required?.length) {
+    const properties = schema.properties ?? {};
+    const keys = Object.entries(properties);
+    const required = schema.required ?? [];
+    for (const key of required) {
+      if (!Object.hasOwn(properties, key)) keys.push([key, {}]);
+    }
     // An object type that declares no properties is the empty object, and
     // emitting `{\n\n}` for it is both `ban-types` and a lie about its meaning.
     //
@@ -496,7 +550,7 @@ function ros(
     // accepts, while without it the branch below rendered `Record<string, …>`.
     if (keys.length === 0) {
       if (schema.additionalProperties === undefined) return EMPTY_OBJECT_TYPE;
-      return renderAdditional(schema.additionalProperties, seen, path, method, depth);
+      return renderAdditional(schema.additionalProperties, context, depth);
     }
 
     const req = new Set(schema.required ?? []);
@@ -508,7 +562,7 @@ function ros(
     const propLines: string[] = [];
     for (const [key, val] of keys) {
       const opt = req.has(key) ? '' : '?';
-      const rendered = renderSchema(val, seen, path, method, depth + 1);
+      const rendered = renderSchema(val, { ...context, location: `property '${key}'` }, depth + 1);
       const type = jsonParts?.has(key) ? `${rendered} | globalThis.Blob` : rendered;
       propLines.push(`${inner}'${escapeSingleQuote(key)}'${opt}: ${type};`);
     }
@@ -518,21 +572,25 @@ function ros(
         if (schema.additionalProperties) return `${body} & Record<string, unknown>`;
         return body;
       }
-      const ap = renderSchema(schema.additionalProperties, seen, path, method, depth);
-      return `${body} & Record<string, ${ap}>`;
+      return `${body} & ${renderAdditional(schema.additionalProperties, context, depth)}`;
     }
     return body;
   }
   if (schema.additionalProperties !== undefined) {
-    return renderAdditional(schema.additionalProperties, seen, path, method, depth);
+    return renderAdditional(schema.additionalProperties, context, depth);
   }
   return 'Record<string, unknown>';
+}
+
+interface ResolvedOperation extends Omit<SdkOpenApiOperation, 'requestBody' | 'responses'> {
+  readonly requestBody?: SdkOpenApiRequestBody;
+  readonly responses?: Record<string, SdkOpenApiResponse>;
 }
 
 interface OpEntry {
   readonly path: string;
   readonly method: string;
-  readonly operation: SdkOpenApiOperation;
+  readonly operation: ResolvedOperation;
   /** Path-item-level parameters merged with the operation's own (§`mergeParameters`). */
   readonly parameters: SdkOpenApiParameter[];
   readonly operationId: string;
@@ -542,32 +600,107 @@ interface OpEntry {
 // Every operation slot declared on `SdkOpenApiPathItem`. `trace` belongs here:
 // omitting it silently dropped a declared operation — no method emitted and no
 // diagnostic — rather than generating it or rejecting it.
-const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'];
+const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'options', 'head', 'patch', 'trace'] as const;
 
-/**
- * Merge path-item-level parameters with an operation's own.
- *
- * OpenAPI lets a path item declare parameters shared by all its operations, with
- * the operation's own entry overriding one that has the same `name` AND `in`.
- * `SdkOpenApiPathItem.parameters` was declared but never read, so shared
- * parameters were silently discarded — which, for a shared PATH parameter, then
- * emitted source referencing an undeclared identifier.
- */
-function mergeParameters(item: SdkOpenApiPathItem, op: SdkOpenApiOperation): SdkOpenApiParameter[] {
-  const shared = item.parameters ?? [];
-  if (shared.length === 0) return [...(op.parameters ?? [])];
+/** Decodes a local component reference's URI fragment and JSON Pointer token. */
+function componentKey(ref: string, section: string): string | undefined {
+  const prefix = `#/components/${section}/`;
+  if (!ref.startsWith(prefix)) return undefined;
+  let key: string;
+  try {
+    key = decodeURIComponent(ref.slice(prefix.length));
+  } catch {
+    return undefined;
+  }
+  if (key === '' || key.includes('/') || /~(?![01])/.test(key)) return undefined;
+  return key.replace(/~1/g, '/').replace(/~0/g, '~');
+}
 
-  const own = op.parameters ?? [];
+function resolveReference<T extends object>(
+  value: T | { readonly $ref: string },
+  section: string,
+  components: Readonly<Record<string, T | { readonly $ref: string }>> | undefined,
+  path: string,
+  method: string,
+): T {
+  const seen = new Set<string>();
+  let current = value;
+  while ('$ref' in current && typeof current.$ref === 'string') {
+    const ref = current.$ref;
+    const key = componentKey(ref, section);
+    if (key === undefined || components === undefined || !Object.hasOwn(components, key)) {
+      throw new OpenApiCodegenError(`Invalid ${section} $ref: ${ref}`, path, method);
+    }
+    if (seen.has(key)) {
+      throw new OpenApiCodegenError(`Circular ${section} $ref: ${ref}`, path, method);
+    }
+    seen.add(key);
+    current = components[key]!;
+  }
+  return current as T;
+}
+
+/** Merges parameters by location and name, with operation parameters taking precedence. */
+function mergeParameters(
+  shared: readonly SdkOpenApiParameter[],
+  own: readonly SdkOpenApiParameter[],
+): SdkOpenApiParameter[] {
   const ownKeys = new Set(own.map((p) => `${p.in}:${p.name}`));
   return [...shared.filter((p) => !ownKeys.has(`${p.in}:${p.name}`)), ...own];
+}
+
+function resolveOperation(
+  op: SdkOpenApiOperation,
+  components: SdkOpenApiDocument['components'],
+  path: string,
+  method: string,
+): ResolvedOperation {
+  const { requestBody, responses, ...fields } = op;
+  return {
+    ...fields,
+    ...(requestBody === undefined
+      ? {}
+      : {
+          requestBody: resolveReference<SdkOpenApiRequestBody>(
+            requestBody,
+            'requestBodies',
+            components?.requestBodies,
+            path,
+            method,
+          ),
+        }),
+    ...(responses === undefined
+      ? {}
+      : {
+          responses: Object.fromEntries(
+            Object.entries(responses).map(([status, response]) => [
+              status,
+              resolveReference<SdkOpenApiResponse>(
+                response,
+                'responses',
+                components?.responses,
+                path,
+                method,
+              ),
+            ]),
+          ),
+        }),
+  };
 }
 
 function collectOperations(doc: SdkOpenApiDocument): OpEntry[] {
   const entries: OpEntry[] = [];
   const used = new Map<string, { orig: string; path: string; method: string }>();
   for (const [path, item] of Object.entries(doc.paths)) {
+    if (item.$ref !== undefined) {
+      throw new OpenApiCodegenError(
+        `Unsupported path item $ref: ${item.$ref}`,
+        path,
+        HTTP_METHODS.find((method) => item[method]),
+      );
+    }
     for (const method of HTTP_METHODS) {
-      const op = (item as Record<string, SdkOpenApiOperation | undefined>)[method];
+      const op = item[method];
       if (!op) continue;
       if (!op.operationId) {
         throw new OpenApiCodegenError('Missing operationId', path, method);
@@ -585,11 +718,22 @@ function collectOperations(doc: SdkOpenApiDocument): OpEntry[] {
         );
       }
       used.set(safeName, { orig: op.operationId, path, method });
+      const resolve = (parameter: NonNullable<SdkOpenApiPathItem['parameters']>[number]) =>
+        resolveReference<SdkOpenApiParameter>(
+          parameter,
+          'parameters',
+          doc.components?.parameters,
+          path,
+          method,
+        );
       entries.push({
         path,
         method,
-        operation: op,
-        parameters: mergeParameters(item, op),
+        operation: resolveOperation(op, doc.components, path, method),
+        parameters: mergeParameters(
+          (item.parameters ?? []).map(resolve),
+          (op.parameters ?? []).map(resolve),
+        ),
         operationId: op.operationId,
         safeName,
       });
@@ -602,6 +746,7 @@ function splitParams(
   parameters: readonly SdkOpenApiParameter[],
   path: string,
   method: string,
+  schemas: NonNullable<SdkOpenApiDocument['components']>['schemas'],
 ): {
   pathParams: SdkOpenApiParameter[];
   queryParams: SdkOpenApiParameter[];
@@ -646,7 +791,8 @@ function splitParams(
           continue;
         }
       }
-      const values = p['x-setu-api-version'] === true ? p.schema?.enum : undefined;
+      const values =
+        p['x-setu-api-version'] === true ? enumThroughRefs(p.schema, schemas) : undefined;
       if (values?.length === 1 && typeof values[0] === 'string') {
         fixedHeaders.push([p.name, values[0]]);
         continue;
@@ -671,14 +817,48 @@ function resolveComponentRef(
 ): SdkOpenApiSchema | undefined {
   const seen = new Set<SdkOpenApiSchema>();
   let current = schema;
-  while (current?.$ref !== undefined && !seen.has(current)) {
+  while (current?.$ref !== undefined) {
+    if (seen.has(current)) return undefined;
     seen.add(current);
-    const name = current.$ref.startsWith('#/components/schemas/')
-      ? current.$ref.slice('#/components/schemas/'.length)
-      : undefined;
-    current = name === undefined ? undefined : schemas?.[name];
+    current = componentSchema(current.$ref, schemas);
   }
   return current;
+}
+
+/** The component schema a local reference names, or `undefined`. */
+function componentSchema(
+  ref: string,
+  schemas: Readonly<Record<string, SdkOpenApiSchema>> | undefined,
+): SdkOpenApiSchema | undefined {
+  const name = componentKey(ref, 'schemas');
+  return name !== undefined && schemas !== undefined && Object.hasOwn(schemas, name)
+    ? schemas[name]
+    : undefined;
+}
+
+/**
+ * The values allowed by every `enum` of a schema and of the schemas its
+ * `$ref`s lead to: an `enum` beside a `$ref` applies together with the target's.
+ */
+function enumThroughRefs(
+  schema: SdkOpenApiSchema | undefined,
+  schemas: Readonly<Record<string, SdkOpenApiSchema>> | undefined,
+): readonly unknown[] | undefined {
+  const seen = new Set<SdkOpenApiSchema>();
+  let values: readonly unknown[] | undefined;
+  let current = schema;
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const own: readonly unknown[] | undefined = current.enum;
+    if (values === undefined) {
+      values = own;
+    } else if (own !== undefined) {
+      const allowed = new Set(own);
+      values = values.filter((value) => allowed.has(value));
+    }
+    current = current.$ref === undefined ? undefined : componentSchema(current.$ref, schemas);
+  }
+  return values;
 }
 
 /**
@@ -737,16 +917,17 @@ type BodySchema =
     };
 
 function getBodySchema(
-  op: SdkOpenApiOperation,
+  op: ResolvedOperation,
   path: string,
   method: string,
   schemas: Readonly<Record<string, SdkOpenApiSchema>> | undefined,
 ): BodySchema | undefined {
   if (!op.requestBody) return undefined;
-  const rb = op.requestBody as SdkOpenApiRequestBody;
+  const rb = op.requestBody;
   if (!rb.content) return undefined;
   if (rb.content['application/json'] !== undefined) {
-    return { schema: rb.content['application/json'].schema, encoding: 'json' };
+    // A body documented without a schema takes any JSON value.
+    return { schema: rb.content['application/json'].schema ?? {}, encoding: 'json' };
   }
   const multipart = rb.content['multipart/form-data'];
   if (multipart !== undefined) {
@@ -778,21 +959,25 @@ function getBodySchema(
     for (const [field, raw] of Object.entries(resolved.properties ?? {})) {
       const value = resolveComponentRef(raw, schemas);
       const valueType = multipartType(value);
-      const items = valueType === 'array' ? resolveComponentRef(value?.items, schemas) : undefined;
+      // What the array can hold: its tuple positions and its `items`.
+      const elements =
+        valueType === 'array'
+          ? [...(value?.prefixItems?.slice(0, value.maxItems) ?? []), value?.items].map(
+              (element) =>
+                typeof element === 'object' ? resolveComponentRef(element, schemas) : undefined,
+            )
+          : [];
       const contentType = selectJsonPartType(multipart.encoding?.[field]?.contentType);
-      if (contentType !== undefined && !isBinaryString(value) && !isBinaryString(items)) {
+      if (contentType !== undefined && !isBinaryString(value) && !elements.some(isBinaryString)) {
         jsonParts.set(field, contentType);
         continue;
       }
       // Without a JSON wrapper these shapes can never reach the wire.
       // Composed, enum and untyped fields can still hold a flat value.
-      const itemType = multipartType(items);
       if (
         valueType === 'object' ||
         valueType === 'null' ||
-        itemType === 'object' ||
-        itemType === 'array' ||
-        itemType === 'null'
+        elements.some((element) => ['object', 'array', 'null'].includes(multipartType(element)!))
       ) {
         throw new OpenApiCodegenError(
           `multipart/form-data request body field '${sanitizeFieldForMessage(field)}' is not a flat form value: the generated method could not send it`,
@@ -816,20 +1001,184 @@ function getBodySchema(
 }
 
 /** Whether the operation's request body is declared required. */
-function isBodyRequired(op: SdkOpenApiOperation): boolean {
-  if (!op.requestBody) return false;
-  return (op.requestBody as SdkOpenApiRequestBody).required === true;
+function isBodyRequired(op: ResolvedOperation): boolean {
+  return op.requestBody?.required === true;
+}
+
+const HEADER_VALUE_TYPE = 'string | number | boolean | bigint';
+const QUERY_VALUE_TYPE = `${HEADER_VALUE_TYPE} | globalThis.Date`;
+const WIRE_SCALARS = new Set(['string', 'number', 'integer', 'boolean']);
+
+/** What a parameter schema holds: whether it is a list, and whether its type is inlined. */
+interface Inspection {
+  readonly list: boolean;
+  readonly changed: boolean;
+}
+
+function renderParameterType(
+  parameter: SdkOpenApiParameter,
+  context: SchemaContext,
+  schemas: NonNullable<SdkOpenApiDocument['components']>['schemas'],
+): { type: string; list: boolean; nullable: boolean } {
+  const { in: location, schema, content, style } = parameter;
+  const refuse = (reason: string): never => {
+    throw schemaError(context, reason);
+  };
+  if (content !== undefined) refuse('Parameter content is unsupported');
+  if (location === 'query' && style !== undefined && style !== 'form') {
+    refuse(`Unsupported query style '${style}'`);
+  }
+  if (location !== 'query' && style !== undefined && style !== 'simple') {
+    refuse(`Unsupported ${location} style '${style}'`);
+  }
+  if (schema === undefined) return { type: 'string', list: false, nullable: false };
+
+  let nullable = false;
+  const parameterTypes = new Map<SdkOpenApiSchema, string>();
+  const inlinedRefs = new Map<SdkOpenApiSchema, SdkOpenApiSchema>();
+  // Schemas can share parts, so each finished result is kept. A finished schema
+  // reached no circular reference, or the parameter would have been refused.
+  const inspected = {
+    value: new Map<SdkOpenApiSchema, Inspection>(),
+    item: new Map<SdkOpenApiSchema, Inspection>(),
+  };
+  const inspect = (
+    node: SdkOpenApiSchema,
+    item: boolean,
+    ancestors: ReadonlySet<SdkOpenApiSchema>,
+  ): Inspection => {
+    const results = item ? inspected.item : inspected.value;
+    const finished = results.get(node);
+    if (finished !== undefined) return finished;
+    if (ancestors.has(node)) refuse('Circular parameter schema');
+    const result = inspectParts(node, item, ancestors);
+    results.set(node, result);
+    return result;
+  };
+  const inspectParts = (
+    node: SdkOpenApiSchema,
+    item: boolean,
+    ancestors: ReadonlySet<SdkOpenApiSchema>,
+  ): Inspection => {
+    const seen = new Set(ancestors).add(node);
+    let changed = false;
+    let list = false;
+    const accepts = (type: string) => {
+      if (type !== 'null') return WIRE_SCALARS.has(type);
+      if (location === 'path' || item) return false;
+      nullable = true;
+      return true;
+    };
+
+    if (node.$ref !== undefined) {
+      const key = componentKey(node.$ref, 'schemas');
+      const target =
+        key !== undefined && schemas !== undefined && Object.hasOwn(schemas, key)
+          ? schemas[key]
+          : undefined;
+      if (target === undefined) throw schemaError(context, `Invalid $ref: ${node.$ref}`);
+      const resolved = inspect(target, item, seen);
+      list = resolved.list;
+      changed = resolved.changed;
+      if (changed) inlinedRefs.set(node, target);
+    }
+
+    const arms = [...(node.anyOf ?? []), ...(node.oneOf ?? []), ...(node.allOf ?? [])];
+    for (const arm of arms) {
+      const result = inspect(arm, item, seen);
+      changed ||= result.changed;
+      list ||= result.list;
+    }
+
+    if (node.enum !== undefined || node.const !== undefined) {
+      for (const value of node.enum ?? [node.const]) {
+        if (!accepts(value === null ? 'null' : typeof value)) {
+          refuse('Parameter literal cannot be sent');
+        }
+      }
+      return { changed, list };
+    }
+
+    if (
+      node.properties !== undefined ||
+      node.required?.length ||
+      node.additionalProperties !== undefined
+    ) {
+      refuse('Object parameter schemas cannot be sent');
+    }
+    const types = schemaTypes(node);
+    for (const type of types) {
+      if (type === 'array' && location === 'query' && !item) {
+        list = true;
+        if (node.prefixItems !== undefined && (node.minItems ?? 0) < node.prefixItems.length) {
+          refuse('Optional tuple positions cannot be sent as query items');
+        }
+        for (const entry of node.prefixItems ?? [])
+          changed = inspect(entry, true, seen).changed || changed;
+        if (typeof node.items === 'object')
+          changed = inspect(node.items, true, seen).changed || changed;
+        else if (node.items !== false) changed = true;
+      } else if (!accepts(type) || (type === 'string' && node.format === 'binary')) {
+        refuse(`Unsupported ${location} parameter type '${type}'`);
+      }
+    }
+
+    if (
+      types.length === 0 &&
+      node.$ref === undefined &&
+      node.anyOf === undefined &&
+      node.oneOf === undefined &&
+      node.allOf === undefined
+    ) {
+      const fallback =
+        node.format === 'date-time'
+          ? location === 'path'
+            ? 'string | globalThis.Date'
+            : 'string'
+          : location === 'path'
+            ? 'string'
+            : location === 'query'
+              ? QUERY_VALUE_TYPE
+              : HEADER_VALUE_TYPE;
+      parameterTypes.set(node, fallback);
+      changed = true;
+    } else if (
+      location === 'path' &&
+      node.format === 'date-time' &&
+      types.length === 1 &&
+      types[0] === 'string' &&
+      arms.length === 0 &&
+      node.$ref === undefined
+    ) {
+      parameterTypes.set(node, 'string | globalThis.Date');
+      changed = true;
+    }
+    return { changed, list };
+  };
+
+  const { list } = inspect(schema, false, new Set());
+  const type = renderSchema(schema, {
+    ...context,
+    parameterTypes,
+    inlinedRefs,
+    rendered: new Map(),
+  });
+  return { type, list, nullable };
 }
 
 /** A parameter reduced to the two facts the emitter needs. */
 interface RenderedParam {
-  /** Sanitized identifier used for the arg field and the request key. */
+  /** Sanitized identifier used in the generated signature or argument interface. */
   readonly name: string;
   /** Original wire name, preserved for the query key / header name. */
   readonly wireName: string;
   /** Rendered TypeScript type. */
   readonly type: string;
   readonly required: boolean;
+  readonly joined: boolean;
+  /** Whether the type admits `null`, which a header leaves out. */
+  readonly nullable: boolean;
+  readonly wildcard: boolean;
 }
 
 /**
@@ -981,7 +1330,7 @@ function hoistMultiline(
  * @returns One arm per declared non-2xx status, in ascending order
  */
 function getErrorArms(
-  op: SdkOpenApiOperation,
+  op: ResolvedOperation,
   path: string,
   method: string,
   operationId: string,
@@ -999,10 +1348,14 @@ function getErrorArms(
     // `unknown` success type.
     const status = parseStatusCode(code);
     if (status === undefined || (status >= 200 && status < 300)) continue;
-    const media = resp.content?.['application/json'];
-    const rendered = media?.schema
-      ? renderSchema(media.schema, new Set(), path, method)
-      : 'unknown';
+    const bodies = new Set(
+      Object.entries(resp.content ?? {})
+        .filter(([media]) => isJsonEssence(mediaTypeEssence(media)))
+        .map(([, media]) =>
+          renderSchema(media.schema, { types, path, method, location: `response ${code}` }),
+        ),
+    );
+    const rendered = bodies.has('unknown') ? 'unknown' : [...bodies].join(' | ') || 'unknown';
 
     // A multi-line body must be hoisted, or `deno fmt` reformats the union arm's
     // intersection into a leading-`&` block. `hoistMultiline` owns that rule for
@@ -1021,23 +1374,20 @@ function getErrorArms(
   return arms.sort((a, b) => a.status - b.status);
 }
 
-/**
- * Names an emitted operation function may not take: inside the factory, a function named `client`
- * redeclares the factory parameter (TS2300), and one named `encodeURIComponent` shadows the global
- * every generated path calls.
- */
+/** Operation names with a reserved generated spelling. */
 const SHADOWING_OPERATION_NAMES: ReadonlySet<string> = new Set(['client', 'encodeURIComponent']);
 const JSON_MULTIPART_BINDINGS = new Set(['globalThis', 'toJsonPart']);
+const PATH_HELPER = 'encodePathArgument';
+const QUERY_HELPER = 'joinQueryList';
 
-/**
- * Names a positional path argument may not take: the factory's `client`, the method locals `opts`
- * and `request`, and the global `encodeURIComponent` its own path expression calls.
- */
+/** Local bindings a positional path argument must leave available. */
 const SHADOWING_PATH_ARGUMENT_NAMES: ReadonlySet<string> = new Set([
   'client',
   'opts',
   'request',
   'encodeURIComponent',
+  PATH_HELPER,
+  QUERY_HELPER,
 ]);
 
 /** Keep positional path arguments clear of the generated factory and method locals. */
@@ -1070,6 +1420,7 @@ function assertPathParamsMatchTemplate(
   path: string,
   method: string,
   pathParams: readonly SdkOpenApiParameter[],
+  wrapsJsonParts: boolean,
 ): void {
   const placeholders = pathPlaceholders(path);
 
@@ -1077,11 +1428,22 @@ function assertPathParamsMatchTemplate(
   // placeholder, so `user-id` in the template is satisfied by a `user-id`
   // parameter, and two placeholders deriving onto one identifier are a
   // duplicate-argument defect of their own.
-  const derivedDeclared = new Set(pathParams.map((p) => pathArgumentName(p.name)));
+  const derivedDeclared = new Set<string>();
+  for (const parameter of pathParams) {
+    const name = pathArgumentName(parameter.name, wrapsJsonParts);
+    if (derivedDeclared.has(name)) {
+      throw new OpenApiCodegenError(
+        `Path parameter '${parameter.name}' duplicates argument '${name}'`,
+        path,
+        method,
+      );
+    }
+    derivedDeclared.add(name);
+  }
   const seen = new Set<string>();
 
   for (const raw of placeholders) {
-    const derived = pathArgumentName(raw);
+    const derived = pathArgumentName(raw, wrapsJsonParts);
     if (!derivedDeclared.has(derived)) {
       throw new OpenApiCodegenError(
         `Path template declares placeholder '{${raw}}' with no matching ` +
@@ -1101,7 +1463,7 @@ function assertPathParamsMatchTemplate(
   }
 
   for (const p of pathParams) {
-    if (!seen.has(pathArgumentName(p.name))) {
+    if (!seen.has(pathArgumentName(p.name, wrapsJsonParts))) {
       throw new OpenApiCodegenError(
         `Parameter '${p.name}' is declared 'in: path' but does not appear in the path ` +
           `template; its value would be silently dropped`,
@@ -1118,36 +1480,41 @@ function buildOpShape(
   schemas: Readonly<Record<string, SdkOpenApiSchema>> | undefined,
 ): OpShape {
   const { path, method } = entry;
-  const split = splitParams(entry.parameters, path, method);
-  assertPathParamsMatchTemplate(path, method, split.pathParams);
+  const split = splitParams(entry.parameters, path, method, schemas);
 
   const aliases: HoistedAlias[] = [];
   const body = getBodySchema(entry.operation, path, method, schemas);
   const bodySchema = body?.schema;
   const multipartFields = body?.encoding === 'multipart' ? body.jsonParts : undefined;
   const jsonParts = multipartFields?.size ? multipartFields : undefined;
+  assertPathParamsMatchTemplate(path, method, split.pathParams, jsonParts !== undefined);
 
-  const render = (p: SdkOpenApiParameter, forcedRequired?: boolean): RenderedParam => ({
-    name:
-      p.in === 'path'
-        ? pathArgumentName(p.name, jsonParts !== undefined)
-        : sanitizeIdentifier(p.name),
-    wireName: p.name,
-    // A parameter with no `schema` is treated as a string: that is the only
-    // shape that can be serialized into a URL or a header without guessing.
-    // `hoistMultiline` allocates the name rather than claiming it outright:
-    // it is the generator's choice for a schema the document never named, so
-    // a collision there is solved, not aborted. The `*Args`/`*Error`/guard
-    // names below keep the hard `claim` throw, because the caller wrote them.
-    type: hoistMultiline(
-      renderSchema(p.schema ?? { type: 'string' }, new Set(), path, method),
-      types,
-      `${sanitizeTypeName(entry.operationId)}${sanitizeTypeName(p.name)}Param`,
-      `the '${p.name}' parameter of operation '${entry.operationId}'`,
-      aliases,
-    ),
-    required: forcedRequired ?? p.required === true,
-  });
+  const render = (p: SdkOpenApiParameter, forcedRequired?: boolean): RenderedParam => {
+    const location = `parameter '${p.name}'`;
+    const { type, list, nullable } = renderParameterType(
+      p,
+      { types, path, method, location },
+      schemas,
+    );
+    return {
+      name:
+        p.in === 'path'
+          ? pathArgumentName(p.name, jsonParts !== undefined)
+          : sanitizeIdentifier(p.name),
+      wireName: p.name,
+      type: hoistMultiline(
+        type,
+        types,
+        `${sanitizeTypeName(entry.operationId)}${sanitizeTypeName(p.name)}Param`,
+        `the '${p.name}' parameter of operation '${entry.operationId}'`,
+        aliases,
+      ),
+      required: forcedRequired ?? p.required === true,
+      joined: list && p.explode === false,
+      nullable,
+      wildcard: p['x-setu-wildcard'] === true,
+    };
+  };
 
   // OpenAPI requires `required: true` on a path parameter. Forcing it here also
   // prevents emitting `a?: string, b: string`, which is a TypeScript error
@@ -1156,11 +1523,12 @@ function buildOpShape(
   const queryParams = split.queryParams.map((p) => render(p));
   const headerParams = split.headerParams.map((p) => render(p));
 
+  const bodyContext = { types, path, method, location: 'request body' };
   const bodyType = bodySchema
     ? hoistMultiline(
         jsonParts
-          ? ros(bodySchema, new Set([bodySchema]), path, method, 0, jsonParts)
-          : renderSchema(bodySchema, new Set(), path, method),
+          ? ros(bodySchema, { ...bodyContext, seen: new Set([bodySchema]) }, 0, jsonParts)
+          : renderSchema(bodySchema, bodyContext),
         types,
         `${sanitizeTypeName(entry.operationId)}Body`,
         `the request body of operation '${entry.operationId}'`,
@@ -1250,12 +1618,11 @@ function buildOpShape(
 function renderSuccessMediaType(
   mediaType: string,
   schema: SdkOpenApiSchema | undefined,
-  path: string,
-  method: string,
+  context: SchemaContext,
 ): { type: string; binary: boolean } {
   const essence = mediaTypeEssence(mediaType);
   if (isJsonEssence(essence)) {
-    return { type: schema ? renderSchema(schema, new Set(), path, method) : 'void', binary: false };
+    return { type: renderSchema(schema, context), binary: false };
   }
   if (essence === '*/*' || essence === 'application/*') return { type: 'unknown', binary: false };
   if (essence === 'text/event-stream') return { type: 'void', binary: false };
@@ -1263,22 +1630,32 @@ function renderSuccessMediaType(
 }
 
 function getSuccessResponse(
-  op: SdkOpenApiOperation,
+  op: ResolvedOperation,
   path: string,
   method: string,
   operationId: string,
   types: TypeNameRegistry,
   aliases: HoistedAlias[],
 ): Pick<OpShape, 'returnType' | 'binaryResponse'> {
+  if (method === 'head') return { returnType: 'void', binaryResponse: false };
   const responses = op.responses ?? {};
   const rendered = new Map<string, string>();
   let binaryResponse = false;
   for (const [code, response] of Object.entries(responses)) {
     if (!/^2(?:[0-9]{2}|XX)$/.test(code)) continue;
     const media = Object.entries(response.content ?? {});
-    if (media.length === 0) rendered.set('void', code);
+    if (code === '204' || code === '205') {
+      rendered.set('void', code);
+      continue;
+    }
+    if (media.length === 0) rendered.set('unknown', code);
     for (const [mediaType, value] of media) {
-      const arm = renderSuccessMediaType(mediaType, value.schema, path, method);
+      const arm = renderSuccessMediaType(mediaType, value.schema, {
+        types,
+        path,
+        method,
+        location: `response ${code}`,
+      });
       if (!rendered.has(arm.type)) rendered.set(arm.type, code);
       binaryResponse ||= arm.binary;
     }
@@ -1303,7 +1680,7 @@ function getSuccessResponse(
       `${typeName}Response${code}Body`,
     ),
   );
-  return { returnType: union.join(' | ') || 'void', binaryResponse };
+  return { returnType: union.join(' | ') || 'unknown', binaryResponse };
 }
 
 /**
@@ -1319,21 +1696,30 @@ function buildPathLiteral(
   path: string,
   indent: string,
   prefix: string,
-  wrapsJsonParts: boolean,
+  parameters: readonly RenderedParam[],
 ): string[] {
-  const normalized = path.replace(/^\/+/, '');
+  const relative = path.replace(/^\/+/, '');
+  // A colon in the first segment would otherwise read as an address scheme.
+  const normalized = /^[^/]*:/.test(relative) ? `./${relative}` : relative;
   // `[^}]*` is non-greedy by construction, so `{a}x{b}` yields TWO placeholders
   // rather than one spanning the interior brace.
   const placeholder = /\{([^}]*)\}/g;
   // Literal chunks and substitutions in source order. Both forms below are
   // rendered from this ONE list, so they cannot describe different paths.
   const parts: { literal: boolean; text: string }[] = [];
+  const argumentsByName = new Map(parameters.map((p) => [pathArgumentName(p.wireName), p]));
   let cursor = 0;
   for (let m = placeholder.exec(normalized); m !== null; m = placeholder.exec(normalized)) {
     if (m.index > cursor) {
       parts.push({ literal: true, text: normalized.slice(cursor, m.index) });
     }
-    parts.push({ literal: false, text: pathArgumentName(m[1]!, wrapsJsonParts) });
+    const raw = m[1]!;
+    const parameter = argumentsByName.get(pathArgumentName(raw))!;
+    const label = escapeSingleQuote(parameter.wireName);
+    parts.push({
+      literal: false,
+      text: `${PATH_HELPER}(${parameter.name}, '${label}'${parameter.wildcard ? ', true' : ''})`,
+    });
     cursor = m.index + m[0].length;
   }
 
@@ -1345,9 +1731,7 @@ function buildPathLiteral(
   }
 
   const template = parts
-    .map((part) =>
-      part.literal ? escapeTemplateLiteral(part.text) : `\${encodeURIComponent(${part.text})}`,
-    )
+    .map((part) => (part.literal ? escapeTemplateLiteral(part.text) : `\${${part.text}}`))
     .join('');
   const single = `${indent}${prefix}\`${template}\`,`;
   if (single.length <= LINE_WIDTH) return [single];
@@ -1363,7 +1747,7 @@ function buildPathLiteral(
     ...parts.map((part) =>
       part.literal
         ? `${indent}${INDENT}'${escapeSingleQuote(part.text)}',`
-        : `${indent}${INDENT}encodeURIComponent(${part.text}),`,
+        : `${indent}${INDENT}${part.text},`,
     ),
     `${indent}].join(''),`,
   ];
@@ -1460,22 +1844,57 @@ export function generateOpenApiClient(
   // sanitizing here would reserve `CreateApi` while emitting `createApi`.
   types.claim(opts.factoryName, 'the `factoryName` option');
 
-  const componentLines: string[] = [];
-  if (schemas) {
-    for (const [name, schema] of Object.entries(schemas)) {
-      const typeName = types.claim(sanitizeTypeName(name), `component schema '${name}'`);
-      componentLines.push(`export type ${typeName} = ${renderSchema(schema)};`);
+  const definitions = Object.entries(schemas ?? {});
+  for (const [name] of definitions) {
+    const identifier = sanitizeTypeName(name);
+    if (!GENERATED_TYPE_GLOBALS.has(identifier)) {
+      types.components.set(name, types.claim(identifier, `component schema '${name}'`));
     }
   }
+  for (const [name] of definitions) {
+    const identifier = sanitizeTypeName(name);
+    if (GENERATED_TYPE_GLOBALS.has(identifier)) {
+      types.components.set(
+        name,
+        types.claimHoisted(`${identifier}Schema`, `component schema '${name}'`),
+      );
+    }
+  }
+  const componentLines = definitions.map(([name, schema]) => {
+    const location = `component schema '${name}'`;
+    const body = renderSchema(schema, { types, location });
+    return `export type ${types.components.get(name)} = ${body};`;
+  });
 
   const shapes = operations.map((entry) => buildOpShape(entry, types, schemas));
   const hasJsonParts = shapes.some((shape) => shape.jsonParts !== undefined);
-  // Rename only the local function binding. The operation keeps its public name.
-  const operationBinding = (name: string): string =>
-    hasJsonParts && JSON_MULTIPART_BINDINGS.has(name) ? `_${name}` : name;
-  if (hasJsonParts) {
-    types.claim('toJsonPart', 'the generated multipart helper');
-    types.claim('globalThis', 'the global scope used by the multipart helper');
+  const hasPaths = shapes.some((shape) => shape.pathParams.length > 0);
+  const hasWildcard = shapes.some((shape) =>
+    shape.pathParams.some((parameter) => parameter.wildcard),
+  );
+  const hasJoinedQuery = shapes.some((shape) =>
+    shape.queryParams.some((parameter) => parameter.joined),
+  );
+  const reservedBindings = new Set(operations.map((op) => op.safeName));
+  const bindings = new Map<string, string>();
+  for (const { safeName } of operations) {
+    if (
+      (hasJsonParts && JSON_MULTIPART_BINDINGS.has(safeName)) ||
+      (hasPaths && safeName === PATH_HELPER) ||
+      (hasJoinedQuery && safeName === QUERY_HELPER)
+    ) {
+      let binding = `_${safeName}`;
+      while (reservedBindings.has(binding)) binding = `_${binding}`;
+      reservedBindings.add(binding);
+      bindings.set(safeName, binding);
+    }
+  }
+  const operationBinding = (name: string): string => bindings.get(name) ?? name;
+  if (hasPaths) types.claim(PATH_HELPER, 'the generated path helper');
+  if (hasJoinedQuery) types.claim(QUERY_HELPER, 'the generated query helper');
+  if (hasJsonParts) types.claim('toJsonPart', 'the generated multipart helper');
+  if (hasPaths || hasJoinedQuery || hasJsonParts) {
+    types.claim('globalThis', 'the global scope used by generated helpers');
   }
   const anyErrors = shapes.some((shape) => shape.errorArms.length > 0);
   const hasRedirects = operations.some((entry) =>
@@ -1504,6 +1923,50 @@ export function generateOpenApiClient(
     L(`import { HttpClientError } from '${opts.sdkImport}';`);
   }
   L('');
+
+  if (hasPaths) {
+    const signature = hasWildcard ? ', wildcard = false' : '';
+    L(`function ${PATH_HELPER}(value: unknown, name: string${signature}): string {`);
+    L(`${INDENT}const { Date, String } = globalThis;`);
+    L(`${INDENT}const text = value instanceof Date ? value.toISOString() : String(value ?? '');`);
+    if (hasWildcard) {
+      L(`${INDENT}if (wildcard) {`);
+      L(`${INDENT.repeat(2)}return text`);
+      L(`${INDENT.repeat(3)}.split('/')`);
+      L(`${INDENT.repeat(3)}.map((part) => ${PATH_HELPER}(part, name))`);
+      L(`${INDENT.repeat(3)}.join('/');`);
+      L(`${INDENT}}`);
+    }
+    L(`${INDENT}if (text === '' || text === '.' || text === '..') {`);
+    L(
+      `${INDENT.repeat(2)}throw new globalThis.TypeError(\`Path argument '\${name}' ` +
+        "must not be empty, '.' or '..'.`);",
+    );
+    L(`${INDENT}}`);
+    L(`${INDENT}return globalThis.encodeURIComponent(text);`);
+    L('}');
+    L('');
+  }
+
+  if (hasJoinedQuery) {
+    const scalar = types.claimHoisted('QueryListValue', 'the generated query helper value type');
+    L(`type ${scalar} = ${QUERY_VALUE_TYPE};`);
+    L('');
+    L(`function ${QUERY_HELPER}(`);
+    L(`${INDENT}value: ${scalar} | ${scalar}[] | null | undefined,`);
+    L(`): ${scalar} | null | undefined {`);
+    L(`${INDENT}if (!globalThis.Array.isArray(value)) return value;`);
+    L(`${INDENT}if (value.length === 0) return undefined;`);
+    L(`${INDENT}const { Date, String } = globalThis;`);
+    L(`${INDENT}return value`);
+    L(
+      `${INDENT.repeat(2)}.map((item: ${scalar}) => ` +
+        '(item instanceof Date ? item.toISOString() : String(item)))',
+    );
+    L(`${INDENT.repeat(2)}.join(',');`);
+    L('}');
+    L('');
+  }
 
   if (hasJsonParts) {
     L('function toJsonPart(value: unknown, type: string): globalThis.Blob {');
@@ -1689,15 +2152,16 @@ export function generateOpenApiClient(
     paramList.push('request?: OperationRequestOptions');
     for (const line of renderSignature(
       i1,
-      `function ${operationBinding(entry.safeName)}`,
+      `${shape.pathParams.length ? 'async ' : ''}function ${operationBinding(entry.safeName)}`,
       paramList,
       `: Promise<ClientResponse<${returnType}>> {`,
     ))
       L(line);
 
-    L(`${i2}return client.request<${returnType}>({`);
+    const awaitRequest = shape.pathParams.length ? 'await ' : '';
+    L(`${i2}return ${awaitRequest}client.request<${returnType}>({`);
     L(`${i3}method: '${entry.method.toUpperCase()}',`);
-    for (const line of buildPathLiteral(entry.path, i3, 'path: ', shape.jsonParts !== undefined)) {
+    for (const line of buildPathLiteral(entry.path, i3, 'path: ', shape.pathParams)) {
       L(line);
     }
 
@@ -1705,10 +2169,26 @@ export function generateOpenApiClient(
       // No cast: the arg field is already declared with this parameter's rendered
       // type, so it assigns to `ClientRequest.query` directly. A cast here would
       // silence nothing and would hide a genuinely unassignable query type.
-      const qParts = shape.queryParams.map(
-        (p) => `'${escapeSingleQuote(p.wireName)}': ${optsRef}.${p.name}`,
-      );
-      L(`${i3}query: { ${qParts.join(', ')} },`);
+      const qParts = shape.queryParams.map((p) => {
+        const wireName = escapeSingleQuote(p.wireName);
+        const value = `${optsRef}.${p.name}`;
+        return {
+          key: wireName === '__proto__' ? `['${wireName}']` : `'${wireName}'`,
+          name: wireName,
+          value: p.joined ? `${QUERY_HELPER}(${value})` : value,
+        };
+      });
+      const query = `${i3}query: { ${qParts.map((p) => `${p.key}: ${p.value}`).join(', ')} },`;
+      if (query.length <= LINE_WIDTH) L(query);
+      else {
+        L(`${i3}query: {`);
+        for (const p of qParts) {
+          const key =
+            /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(p.name) && p.name !== '__proto__' ? p.name : p.key;
+          L(`${i4}${key}: ${p.value},`);
+        }
+        L(`${i3}},`);
+      }
     }
     const fixed = shape.fixedHeaders.map(
       ([name, value]) => `'${escapeSingleQuote(name)}': '${escapeSingleQuote(value)}'`,
@@ -1726,7 +2206,8 @@ export function generateOpenApiClient(
         }};`,
       );
       for (const p of shape.headerParams) {
-        L(`${i4}if (${optsRef}.${p.name} !== undefined) {`);
+        const present = `${optsRef}.${p.name} !== undefined`;
+        L(`${i4}if (${present}${p.nullable ? ` && ${optsRef}.${p.name} !== null` : ''}) {`);
         L(
           `${i4}${INDENT}headers['${escapeSingleQuote(
             p.wireName,
@@ -1753,7 +2234,7 @@ export function generateOpenApiClient(
       }
     }
 
-    for (const field of ['idempotencyKey', 'signal']) {
+    for (const field of ['idempotencyKey', 'signal', 'timeoutMs']) {
       L(`${i3}...(request?.${field} === undefined ? {} : { ${field}: request.${field} }),`);
     }
     L(`${i2}});`);

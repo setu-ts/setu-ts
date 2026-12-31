@@ -775,9 +775,9 @@ await startup;
  * a project generated before this exited with **code 143 after 1 ms**, so
  * `app.stop()` never ran. Everything that makes a rolling deploy safe is in that
  * call: the in-flight drain, `onStopping` (where a service deregisters from
- * discovery — M50), and `onShutdown` (where a database and a broker
- * disconnect). `terminationGracePeriodSeconds` and `stop_grace_period` are
- * decorative without it.
+ * discovery), and `onClose` (where the database and broker disconnect).
+ * `terminationGracePeriodSeconds` and `stop_grace_period` are decorative
+ * without it.
  *
  * The socket entry sets `StartOptions.drainTimeoutMs` to 10 000 ms. The generated
  * grace period is 45 s: 5 s pre-stop, then queue 10 s, messaging 5 s, scheduler
@@ -1961,7 +1961,7 @@ function runtimeDevDependencies(runtime: TargetRuntime): Readonly<Record<string,
   // this pin. The guarded `npm install` in `workers-install-e2e.test.ts` is what
   // fails first when an upstream release breaks the set. 4.172.1's
   // miniflare pins ws 8.23.1, undici 7.30.2 and sharp 0.35.5: older
-  // pins carry High advisories that land in every generated project.
+  // pins carry more High advisories that land in every generated project.
   if (runtime === 'cloudflare-workers') {
     return {
       wrangler: WRANGLER_PIN,

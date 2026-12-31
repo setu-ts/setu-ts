@@ -109,7 +109,9 @@ describe('helper middleware cache through the real kernel', () => {
     try {
       await app.start();
       const primary = app.services.get<IValidationService>(CAPABILITIES.VALIDATION);
-      const errors = [{ field: 'name', message: 'Name is required', code: 'too_small' }];
+      const errors = [
+        { field: 'name', message: 'Name is required', code: 'too_small', location: 'body' },
+      ];
       for (const useAlternate of [false, true, false, true, true, false]) {
         const response = await app.inject({
           method: 'POST',
@@ -227,7 +229,14 @@ describe('helper middleware cache through the real kernel', () => {
           name === ''
             ? {
                 message: 'Validation failed with 1 issue(s).',
-                errors: [{ field: 'name', message: 'Name is required', code: 'too_small' }],
+                errors: [
+                  {
+                    field: 'name',
+                    message: 'Name is required',
+                    code: 'too_small',
+                    location: 'body',
+                  },
+                ],
               }
             : { name },
         );

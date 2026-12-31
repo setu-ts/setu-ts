@@ -77,6 +77,7 @@ const http = {
   },
   fetch: fn,
   timing: { skip: 'Injected clock and sleep seam.' },
+  timeoutMs: { kind: 'timerMs', accept: [...optional, 'zero'], control: 0 },
   retry: { kind: 'object', accept: optional, control: { limit: 1, delay: 0 } },
   circuitBreaker: {
     skip: 'The existing shared breaker-policy check covers both policy forms and absence values.',
@@ -119,7 +120,7 @@ const url = { ...http.baseUrl, message: 'url' } as const;
 const reconnectCase = { kind: 'object', accept: optional, control: {} } as const;
 const sse = {
   url,
-  headers: http.headers,
+  headers: { ...http.headers, accept: [...http.headers.accept, 'function'] },
   fetch: fn,
   timing: http.timing,
   signal: { skip: 'Injected abort signal.' },
@@ -131,7 +132,7 @@ const sse = {
 } satisfies Record<keyof Required<SseClientOptions>, Case>;
 const text = { kind: 'text', accept: optional, control: 'room' } as const;
 const realtime = {
-  url: { ...url, control: 'wss://example.test/live' },
+  url: { ...url, accept: ['function'], control: 'wss://example.test/live' },
   room: text,
   roomParameter: text,
   heartbeatPayload: text,
@@ -359,7 +360,7 @@ it.each(['https://example.test/socket', 'wss://user:pass@example.test/socket'])(
   },
 );
 
-it('serializes bigint and date query values', async () => {
+it('serializes bigint query values and dates as ISO-8601 instants', async () => {
   const date = new Date('2026-01-01T12:00:00.000Z');
   const transport = vi.fn((_url: RequestInfo) =>
     Promise.resolve(new Response(null, { status: 204 })),
@@ -371,8 +372,22 @@ it('serializes bigint and date query values', async () => {
   });
   expect(new URL(String(transport.mock.calls[0]?.[0])).searchParams.getAll('value')).toEqual([
     '12',
-    String(date),
+    '2026-01-01T12:00:00.000Z',
   ]);
+});
+
+it('refuses an invalid Date query entry before any request', async () => {
+  const transport = vi.fn(() => Promise.resolve(new Response(null, { status: 204 })));
+  await expect(
+    createClient({ baseUrl, fetch: transport }).request({
+      path: 'items',
+      method: 'GET',
+      query: { value: new Date('not a date') },
+    }),
+  ).rejects.toThrow(
+    'ClientRequest.query entries must be strings, numbers, booleans, bigints or dates.',
+  );
+  expect(transport).not.toHaveBeenCalled();
 });
 
 it.each([{}, () => 'value', Symbol('value')])(
@@ -420,7 +435,8 @@ it('calls SSE callbacks on the supplied options', async () => {
     fetch(this: unknown): Promise<Response> {
       expect(this).toBeUndefined();
       calls.add('fetch');
-      return Promise.resolve(new Response('data: value\n\n'));
+      const headers = { 'content-type': 'text/event-stream' };
+      return Promise.resolve(new Response('data: value\n\n', { headers }));
     }
     parse(): string {
       this.#calls.add('parse');

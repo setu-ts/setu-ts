@@ -619,3 +619,80 @@ describe('CORS origin', () => {
     },
   );
 });
+
+describe('browser origin validation', () => {
+  const ACCEPTED = [
+    'null',
+    'https://a.test',
+    'http://a.test',
+    'http://localhost:3000',
+    'https://a.test:8443',
+    'capacitor://localhost',
+    'capacitor://localhost:8080',
+    'tauri://localhost',
+    'chrome-extension://abcdefghijklmnop',
+    'app://-',
+    'safari-web-extension://E4F5C1B1-AAAA',
+  ];
+  const REFUSED = [
+    'https://a.test/',
+    'https://A.test',
+    'a.test',
+    'https://a.test:443',
+    'http://a.test:80',
+    'https://a.test/app',
+    'https://user@a.test',
+    'https://bücher.example',
+    'capacitor://localhost/',
+    'http://',
+    'Tauri://localhost',
+  ];
+  const MESSAGE = (option: string): string =>
+    `http-security-plugin: '${option}' must be an origin as a browser sends it: scheme and ` +
+    'host, lower case, without a default port, path or final slash.';
+
+  const corsText = (origin: string): Array<() => unknown> => [
+    () => corsMiddleware({ origin }),
+    () => HttpSecurityPlugin({ cors: { origin } }),
+  ];
+  const corsList = (origin: string): Array<() => unknown> => [
+    () => corsMiddleware({ origin: [origin] }),
+    () => HttpSecurityPlugin({ cors: { origin: [origin] } }),
+  ];
+  const csrfTrusted = (origin: string): Array<() => unknown> => [
+    () => csrfMiddleware({ trustedOrigins: [origin] }),
+    () => HttpSecurityPlugin({ csrf: { trustedOrigins: [origin] } }),
+  ];
+
+  it.each(ACCEPTED)('accepts %j through cors text, cors list and csrf trustedOrigins', (origin) => {
+    for (const build of [...corsText(origin), ...corsList(origin), ...csrfTrusted(origin)]) {
+      expect(build).not.toThrow();
+    }
+  });
+
+  it.each(REFUSED)('refuses %j through cors text, cors list and csrf trustedOrigins', (origin) => {
+    for (const build of corsText(origin)) expect(refusal(build)).toBe(MESSAGE('cors.origin'));
+    for (const build of corsList(origin)) expect(refusal(build)).toBe(MESSAGE('cors.origin'));
+    for (const build of csrfTrusted(origin)) {
+      expect(refusal(build)).toBe(MESSAGE('csrf.trustedOrigins'));
+    }
+  });
+
+  it.each(['*', ','])('refuses %j in csrf.trustedOrigins with the origin message', (origin) => {
+    for (const build of csrfTrusted(origin)) {
+      expect(refusal(build)).toBe(MESSAGE('csrf.trustedOrigins'));
+    }
+  });
+
+  it('does not check origins of disabled cors and csrf blocks', () => {
+    const invalid = 'https://a.test/';
+    for (const build of [
+      () => corsMiddleware({ enabled: false, origin: invalid }),
+      () => HttpSecurityPlugin({ cors: { enabled: false, origin: invalid } }),
+      () => csrfMiddleware({ enabled: false, trustedOrigins: [invalid] }),
+      () => HttpSecurityPlugin({ csrf: { enabled: false, trustedOrigins: [invalid] } }),
+    ]) {
+      expect(build).not.toThrow();
+    }
+  });
+});

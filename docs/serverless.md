@@ -86,9 +86,9 @@ npx esbuild server.ts --bundle --platform=node --format=esm --target=node24 --ou
 
 **Shutdown.** Lambda stops routing to an environment and lets in-flight requests finish, on a
 best-effort basis, before it sends `SIGTERM`; then it allows one second. `app.stop()` waits only
-while requests are still in flight, so with none left it goes straight to your `onStopping` and
-`onShutdown` hooks; those are what must fit in the second. In the probe, `stop()` with no hooks
-returned in under a millisecond.
+while requests are still in flight, so with none left it goes straight to your `onStopping`,
+`onShutdown` and `onClose` hooks; those are what must fit in the second. In the probe, `stop()` with
+no hooks returned in under a millisecond.
 
 **Client address.** The socket peer is Lambda's own forwarder, so `IRequest.ip` is not the client.
 Lambda appends the connecting client's address as the last `X-Forwarded-For` value and does not

@@ -254,11 +254,12 @@ describe('Node drain start (V13-23)', () => {
     return { adapter, handle: await adapter.listen(0) };
   }
 
-  it('calls the listener drain where it has one, else closes idle connections', async () => {
+  it('calls the listener drain where it has one, and closes idle connections', async () => {
     const calls: string[] = [];
     const h2 = await listening({
       close: (callback?: (error?: Error) => void) => callback?.(),
       drain: () => calls.push('drain'),
+      closeIdleConnections: () => calls.push('idle of h2'),
     });
     h2.adapter.beginDrain(h2.handle);
     const h1 = await listening({
@@ -268,7 +269,7 @@ describe('Node drain start (V13-23)', () => {
     h1.adapter.beginDrain(h1.handle);
     const bare = await listening({ close: (callback?: (error?: Error) => void) => callback?.() });
     expect(() => bare.adapter.beginDrain(bare.handle)).not.toThrow();
-    expect(calls).toEqual(['drain', 'idle']);
+    expect(calls).toEqual(['drain', 'idle of h2', 'idle']);
   });
 
   it('refuses a foreign handle and ignores a closed one', async () => {

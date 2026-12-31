@@ -16,21 +16,9 @@
  * That is what keeps a class carrying member decorators but no class decorator
  * recorded at all.
  *
- * **One case differs from the legacy form, and it cannot be closed by this
- * design.** Draining needs a constructor, and a carrier holds no reference back
- * to its class, so only a TARGETED read can drain — `getController`,
- * `hasController`, `getService`, `ctorOptional`, `getMethods`, `getRoutesFor`.
- * The target-less reads (`IMetadataStore`'s `controllers`/`services`/`routes`
- * getters and `getCustomDecorators`) therefore do not see a class carrying
- * member decorators and NO class decorator until something has read it by
- * target, where the legacy form recorded it eagerly. Every class the plugin
- * registers carries `@Controller` or `@Injectable`, and a class decorator
- * flushes eagerly below, so the gap is confined to a class no class decorator
- * marks — which the plugin never registers either.
- *
- * The store's write API is unchanged, and `IMetadataStore` (`@setu-ts/common`)
- * stays keyed by `Constructor` exactly as it is committed — this milestone
- * widens no contract in `common`.
+ * A targeted read drains deferred writes for each class whose records it
+ * needs. The raw metadata maps and `getCustomDecorators` see member records
+ * after a class decorator or a targeted read has applied those writes.
  *
  * Not exported from the package barrel: this is the mechanism, not the surface.
  *
@@ -38,24 +26,10 @@
  */
 import type { Constructor } from '@setu-ts/common';
 
-/**
- * The methods-map key a method-only decorator applied at CLASS position stores
- * under, instead of `String(context.name)` — the class's own name, which a
- * route METHOD may also be named (`class Chat` with a `@Get() Chat()` method
- * would collide, and its method record would be misread as the class-position
- * record). The key is RESERVED, not unreachable: a quoted member name can
- * carry a NUL character (`'\0class-position'() {}` is legal), so a class
- * declaring a member with exactly this name collides with it — that class is
- * not supported. Internal only — never re-exported from `src/index.ts`;
- * readers are `methodDecorator`'s write and `classLevelRecords`'s read of the
- * class-position record.
- */
-export const CLASS_POSITION_KEY = '\u0000class-position';
-
 import { metadataStore } from './metadata-store.ts';
 import { requireDecoratorMetadata } from './symbol-metadata.ts';
 import type { MetadataStore } from './metadata-store.ts';
-import { defer, takePendingFrom } from './pending.ts';
+import { CLASS_POSITION_KEY, defer, takePendingFrom } from './pending.ts';
 
 /**
  * A standard class decorator that records metadata and leaves the class as it

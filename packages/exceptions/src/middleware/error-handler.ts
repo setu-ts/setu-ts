@@ -269,15 +269,15 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         );
       }
 
-      // An `HttpError` carries whatever status its thrower passed: the
-      // constructor validates nothing, and its own JSDoc says the factory
-      // functions are what "guarantee a correct status code". So
-      // `throw new HttpError(4004, ...)` — a typo for `404` — reached
-      // `response.status()` and threw `RangeError` out of the one `catch` that
-      // exists to contain throws. The status is clamped BEFORE the log and the
-      // body are built, so the logged status, the body's own status member and
-      // the written status are one number. Rebuilding rather than clamping at
-      // the write also makes `responseError === error` false, which suppresses
+      // An `HttpError`'s status is a whole number from 400 to 599 by
+      // construction (the constructor refuses anything else), and so is the
+      // status of every conforming hint — the remaining source of
+      // `requested`. `resolveResponseStatus` passes every such number through
+      // unchanged, so the status is clamped BEFORE the log and the body are
+      // built only when a value outside those ranges somehow arrives. The
+      // clamp keeps the logged status, the body's own status member and the
+      // written status one number. Rebuilding rather than clamping at the
+      // write also makes `responseError === error` false, which suppresses
       // the stack — correct by that check's own stated invariant, since the
       // error being SERVED is no longer the error that was LOGGED.
       const servedStatus = resolveResponseStatus(thrownErrorStatus(rawError).requested, ctx);
@@ -289,6 +289,10 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
           responseError.cause instanceof Error ? responseError.cause : undefined,
         );
       }
+
+      // Headers of the replaced body go before `respond` runs, so that the hook
+      // can set caching headers for the error answer itself.
+      (ctx.response as { dropBodyHeaders?: () => void }).dropBodyHeaders?.();
 
       // The hook sees the same safe error and served status that the formatter
       // would receive. It can perform asynchronous view rendering; only
@@ -340,11 +344,12 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
         body.stack = error.stack;
       }
 
-      // Serialize and send via `.send(bytes)` rather than `.json(body)` so
-      // the content-type header we set is not overwritten by json()'s own
-      // `application/json` default — RFC 9457 requires `application/problem+json`.
+      // The body is already serialized (masked), so it is sent as bytes with
+      // its own content type — RFC 9457 requires `application/problem+json`.
       const bytes = new TextEncoder().encode(stringifyMasked(body));
       const output = ctx.response.header('content-type', contentType).send(bytes);
+      // A later answer that replaces this one brings its own content type.
+      (ctx.response as { claimContentType?: () => void }).claimContentType?.();
       ctx.response.status(responseError.statusCode);
       return output;
     }

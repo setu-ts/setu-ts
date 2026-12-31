@@ -319,16 +319,45 @@ When `csrf` is enabled, this `POST` is itself an unsafe method and needs the for
 can run — a bare `POST /login` is refused `403` before it can mint a session. See the sequence in
 [Form CSRF](#form-csrf): a safe request first, then the mutation carrying the token.
 
+### Start again with `clear()` and `regenerate()`
+
+When you set new values after `clear()`, also call `regenerate()`. `clear()` keeps the session id,
+so requests that are already running can still save to the same session. This matters with and
+without tenants.
+
+```typescript
+app.router.post('/start-again', (ctx) => {
+  const session = getSession(ctx);
+  session.clear();
+  session.regenerate(); // new id: with a `store`, a save to the old one is refused
+  session.set('step', 1);
+  return ctx.response.json({ ok: true });
+});
+```
+
+This is not a sign-out: a value is left. With a `store`, a running request that itself calls
+`regenerate()` or `setPersistence()` keeps its own separate session. The cookie strategy has no
+stored session: the last response's cookie wins.
+
 ## Tenant binding
 
 When the application is multi-tenant, a session should stay bound to the tenant it was minted under.
 `tenantBinding` (default `true`) does that:
 
-- **Seal.** When a tenant is resolved for the request and the session carries no binding yet, the
-  tenant id is written into the session on commit. A session is sealed exactly once — a session
-  already bound to a tenant is never re-bound, even if a later request resolves a different one.
+- **Seal.** When a tenant is resolved for the request, the session holds application data and it
+  carries no binding yet, the tenant id is written into the session on commit. A sign-in and any
+  value you or a plugin store count as application data. An empty session, or one holding only the
+  form-CSRF token, is not tied to a tenant, so a visitor can open several tenants' public pages. A
+  session is sealed exactly once: a bound session is never re-bound, even if a later request
+  resolves a different tenant or its last value is deleted.
 - **Compare.** On a later request, the session's tenant is compared with the tenant resolved for
   that request. A mismatch is refused with `403` (`Tenant Mismatch`) before the handler runs.
+- **Parallel requests.** With a `store`, a request that finds at commit that another request has
+  tied the session to a different tenant does not save its changes and sends no session cookie. A
+  sign-out still ends the session, and so does a `regenerate()`, `setPersistence()` or `clear()` in
+  a request refused this way. A request without a tenant that loaded a session tied to none keeps
+  the tenant another request tied it to meanwhile, also when it calls `regenerate()` itself, unless
+  it signs out. Two saves in the same instant can still cross.
 
 The compare runs on **whichever side sees the tenant second**, so the middleware priority the tenant
 resolver runs at does not matter: when the tenant is resolved before the session loads (the shipped
@@ -339,9 +368,10 @@ one implementation and answer the identical `403`.
 
 One case stays at commit: a tenant written by application code **inside** a handler is seen by
 neither middleware before the handler runs. On an unbound session the seal records it and the NEXT
-request compares; on a bound session it is not re-sealed, so the next request under the handler's
-tenant is refused. No middleware can precede the handler's own write, so this is documented rather
-than fixed.
+request compares (with a `store`, that commit is refused if another request tied the session to a
+different tenant meanwhile); on a bound session it is not re-sealed, so the next request under the
+handler's tenant is refused. No middleware can precede the handler's own write, so this is
+documented rather than fixed.
 
 When either the session or the request carries no tenant, nothing is compared, so an application
 without tenancy is inert. A cookie whose session is gone has no binding to compare either: a
@@ -349,7 +379,7 @@ sign-out with a cookie that a `regenerate()` replaced ends the renewed session w
 request's tenant. `false` restores the previous behaviour (no seal, no compare).
 
 ```typescript
-SessionPlugin({ secret, tenantBinding: true }); // default: seal the tenant on commit
+SessionPlugin({ secret, tenantBinding: true }); // default: tie a session with data to its tenant
 SessionPlugin({ secret, tenantBinding: false }); // opt out: no seal, no compare
 ```
 
@@ -441,13 +471,14 @@ export const sessions = SessionPlugin({ secret, csrf: { signInPage: '/login' } }
 ```
 
 It applies when a browser sent the form, with or without React Router's client, and its session
-expired or was ended, for example by a password reset. What the visitor typed is lost. A wrong token
-in a live session, a `fetch` call and an API client's JSON request keep the `403`. If the sign-in
-page only reloads when you submit it, the browser keeps no session cookie: it blocks cookies, or the
-site is on plain HTTP while `cookie.secure` is `true`. When the form posts to the sign-in page's own
-address, the plugin logs one `warn` that says so. The value is a same-origin absolute path of at
-most 256 characters; anything else is refused when the plugin is built. The redirect shows that the
-session was missing, which the `403` hides.
+expired or was ended, for example by a password reset. A visitor who has opened another page since,
+and so has a new anonymous session, is sent there too. What the visitor typed is lost. A wrong token
+in a session that holds application data, a `fetch` call and an API client's JSON request keep the
+`403`. If the sign-in page only reloads when you submit it, the browser keeps no session cookie: it
+blocks cookies, or the site is on plain HTTP while `cookie.secure` is `true`. When the form posts to
+the sign-in page's own address, the plugin logs one `warn` that says so. The value is a same-origin
+absolute path of at most 256 characters; anything else is refused when the plugin is built. The
+redirect shows that the session was missing, which the `403` hides.
 
 <!-- version:history -->
 
@@ -605,8 +636,8 @@ directive can make a session cookie safe to share:
 - a commit that writes application data, regenerates or destroys turns a shared-cacheable directive
   into `private, no-store`;
 - on a shared-cacheable response, a commit that would only refresh the expiry (`rolling`,
-  `idleTimeoutMs`) or store a new session's reserved keys (a CSRF mint, a tenant binding) is
-  skipped, so a public asset stays public;
+  `idleTimeoutMs`) or store a new session's reserved keys (a CSRF mint) is skipped, so a public
+  asset stays public;
 - a public asset fetched by a signed-in visitor keeps the directive its handler sets and gets no
   `Vary: Cookie`. A directive set by an outer middleware (below priority 260) before `next()` is a
   default for every visitor and is replaced by `private, no-store` for a signed-in one before the
@@ -639,16 +670,17 @@ a `404` to a request that is not a document navigation (`Sec-Fetch-Dest: documen
 written during the request still commits.
 
 **Other packages reading the token.** The form-CSRF middleware publishes a frozen `ICsrfTokenAccess`
-(`@setu-ts/common`) under `CSRF_TOKEN_ACCESS_STATE_KEY`: the configured `headerName`, and
-`tokenForExistingSession()`, which returns the token of a session the request restored (minting it
-if absent) and `undefined` otherwise, so it never starts a session. Swagger UI's token route in
-`@setu-ts/openapi-plugin` reads it.
+(`@setu-ts/common`) under `CSRF_TOKEN_ACCESS_STATE_KEY`: the configured `headerName` and
+`fieldName`, and `tokenForExistingSession()`, which returns the token of a session the request
+restored (minting it if absent) and `undefined` otherwise, so it never starts a session. Swagger
+UI's token route in `@setu-ts/openapi-plugin` reads it, and `idempotent()` leaves the field out when
+it compares forms.
 
 ## Middleware priorities
 
 | Priority | Middleware           | Why there                                                                                                                                                                    |
 | -------- | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 260      | `sessionMiddleware`  | After CORS (125) and request size (180), before auth (300)                                                                                                                   |
+| 260      | `sessionMiddleware`  | After CORS (38) and request size (180), before auth (300)                                                                                                                    |
 | 325      | `csrfFormMiddleware` | After the session loads (260) and after authentication (300), before authorization (350): the bearer exemption reads the credential source recorded and the session it parks |
 
 Session sits below authentication so an auth strategy can read it. Anything that reads the session
@@ -676,9 +708,14 @@ must run at a priority **above** 260, or `getSession` throws `SessionMiddlewareM
 | `csrf`                   | —                | Presence enables form CSRF                                                                                                                                                                                                                                                                 |
 | `csrf.exemptBearer`      | `true`           | Only header credentials (Bearer or X-API-Key) with no non-Bearer Authorization that a header-credential strategy authenticated AND that restored no session (a new session) skips form CSRF; a valid session cookie still needs a token even with a valid bearer token; `Basic` never does |
 | `csrf.signInPage`        | —                | Page a browser is sent to, with `303`, when it submits a form without a live session (0.15.0)                                                                                                                                                                                              |
-| `tenantBinding`          | `true`           | Seal the tenant on commit and refuse a session presented under another                                                                                                                                                                                                                     |
+| `tenantBinding`          | `true`           | Tie a session that holds application data to its tenant, and refuse it under another                                                                                                                                                                                                       |
 | `storeCommit`            | `'changes'`      | Store strategy only: `'changes'` writes this request's changes onto the current row; `'snapshot'` writes its whole payload. A `TypeError` without `store`                                                                                                                                  |
 | `restoreRevocationCheck` | `false`          | Store strategy only: read the revocation markers on every store-held restore, closing the one-round-trip window. A `TypeError` without `store`                                                                                                                                             |
+
+Cookie settings that cannot work are refused at start: a name, domain or path a cookie cannot carry,
+a `__Host-` name without `Secure`, with a domain or with a path other than `/`, and a `__Secure-`
+name without `Secure`. So are a `csrf.headerName` that is not an HTTP header name and a `maxAge` too
+large to count in milliseconds.
 
 ## Health
 
@@ -741,3 +778,29 @@ A cache-backed session inherits `CacheStoreUnavailableError` from Redis cache op
 `errorHandler`, an outage answers 503 with value-free cache detail; the original driver failure
 stays in `cause`. A connection failure in your own `ISessionStore` answers `503` when it was refused
 and `504` when the call may have been applied. Cookie-only sessions are unchanged.
+
+A Redis that stops answering holds every request with a session cookie, public pages included, until
+the cache's `commandTimeoutMs` ends the call: 15 seconds by default. Lower it on the `CachePlugin`
+that holds the sessions, for example to 2 seconds:
+
+```typescript
+import { CachePlugin } from '@setu-ts/cache-plugin';
+
+export const cache = CachePlugin({
+  store: 'redis',
+  options: { url: 'redis://localhost:6379', commandTimeoutMs: 2_000 },
+});
+```
+
+The `503` has no `Retry-After` of its own. To send one, set it in the error handler:
+
+```typescript
+import { errorHandler } from '@setu-ts/exceptions';
+
+export const errors = errorHandler({
+  respond(error, ctx) {
+    if (error.statusCode === 503) ctx.response.header('Retry-After', '5');
+    return undefined; // the configured format writes the body
+  },
+});
+```

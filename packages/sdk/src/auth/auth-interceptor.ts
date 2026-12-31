@@ -15,6 +15,29 @@ import type { ClientRequestContext, ClientRequestInterceptor } from '../http/con
 const checks = optionChecks('sdk');
 
 /**
+ * The request contexts whose API key {@linkcode createApiKeyAuthInterceptor}
+ * set. Module-level and keyed weakly, so a context lives only as long as its
+ * request. The HTTP client reads it through
+ * {@linkcode requestCarriesApiKey}; nothing here is exported from the package
+ * barrel.
+ */
+const API_KEY_CONTEXTS = new WeakSet<object>();
+
+/**
+ * Whether the API-key interceptor set its key on this request context.
+ *
+ * The client follows the redirects of such a request itself, on the same
+ * origin only.
+ *
+ * @param ctx - The request context the interceptor received
+ * @returns `true` when the interceptor set the key on it
+ * @since 0.15.0
+ */
+export function requestCarriesApiKey(ctx: ClientRequestContext): boolean {
+  return API_KEY_CONTEXTS.has(ctx);
+}
+
+/**
  * Create a request interceptor that sets `Authorization: Bearer <token>`.
  *
  * Accepts a static token or an async provider. The header is only set when the
@@ -66,5 +89,8 @@ export function createApiKeyAuthInterceptor(
     if (ctx.headers.has(header)) return;
     const value = typeof provider === 'function' ? answers.text(await provider()) : provider;
     ctx.headers.set(header, value);
+    // Only a key THIS interceptor set marks the request: a caller-supplied
+    // key header is the caller's own redirect decision.
+    API_KEY_CONTEXTS.add(ctx);
   };
 }

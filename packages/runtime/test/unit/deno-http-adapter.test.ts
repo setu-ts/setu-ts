@@ -170,6 +170,39 @@ describe('deno-http-adapter | close', () => {
     }
   });
 
+  for (const { name, stream, graceMs, min, max } of [
+    { name: 'gives an answer its grace', stream: false, graceMs: 5_000, min: 1_300, max: 3_000 },
+    { name: 'stops waiting after the grace', stream: false, graceMs: 50, min: 1_000, max: 1_300 },
+    { name: 'gives an open stream no grace', stream: true, graceMs: 5_000, min: 950, max: 1_300 },
+    { name: 'does not wait longer without one', stream: false, graceMs: 0, min: 950, max: 1_300 },
+  ]) {
+    it(name, async () => {
+      let native: Parameters<DenoServeHost['serve']>[0] | undefined;
+      const sent = Promise.withResolvers<void>();
+      const adapter = new DenoHttpAdapter({
+        serve(options) {
+          native = options;
+          return { shutdown: () => sent.promise };
+        },
+      });
+      adapter.setHandler(() => {
+        const response = createTestContext().response;
+        if (stream) response.stream(new ReadableStream());
+        else response.text('buffered');
+        return response;
+      });
+      const handle = await adapter.listen(0);
+      await native?.fetch(new Request('http://localhost/'), {});
+      const timer = setTimeout(sent.resolve, 1_500);
+      const from = performance.now();
+      await adapter.close(handle, { graceMs });
+      const ms = performance.now() - from;
+      clearTimeout(timer);
+      expect(ms).toBeGreaterThan(min);
+      expect(ms).toBeLessThan(max);
+    });
+  }
+
   it('calls server.shutdown on valid handle', async () => {
     let shutdownCalled = false;
     const { host } = createFakeHost();

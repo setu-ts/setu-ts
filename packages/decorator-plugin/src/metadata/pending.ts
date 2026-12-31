@@ -16,6 +16,20 @@ import type { Constructor } from '@setu-ts/common';
 import type { MetadataStore } from './metadata-store.ts';
 
 /**
+ * The methods-map key a method-only decorator applied at CLASS position stores
+ * under, instead of `String(context.name)` — the class's own name, which a
+ * route METHOD may also be named (`class Chat` with a `@Get() Chat()` method
+ * would collide, and its method record would be misread as the class-position
+ * record). The key is RESERVED, not unreachable: a quoted member name can
+ * carry a NUL character (`'\0class-position'() {}` is legal), so a class
+ * declaring a member with exactly this name collides with it — that class is
+ * not supported. Internal only — never re-exported from `src/index.ts`;
+ * readers are `methodDecorator`'s write and `classLevelRecords`'s read of the
+ * class-position record.
+ */
+export const CLASS_POSITION_KEY = '\u0000class-position';
+
+/**
  * A store write captured by a member decorator and replayed once the class is
  * read.
  *
@@ -141,30 +155,21 @@ export function defer(metadata: MetadataCarrier, write: PendingWrite): void {
  * @since 0.2.0
  */
 export function takePending(target: Constructor): readonly PendingWrite[] {
-  return takePendingFrom((target as unknown as Record<symbol, unknown>)[METADATA_SYMBOL]);
+  const own = Object.getOwnPropertyDescriptor(target, METADATA_SYMBOL);
+  return takePendingFrom(own?.value);
 }
 
-/**
- * Returns the class that OWNS the metadata carrier `target[Symbol.metadata]`
- * reads.
- *
- * A subclass with no decorators of its own has no own `Symbol.metadata`: the
- * read reaches its base's carrier through the constructor chain. Draining that
- * carrier under the subclass would file the base's records on whichever class
- * the plugin happened to read first, leaving the other with none. The drain
- * therefore files writes under the class whose own property holds the carrier.
- *
- * @param target - The class being read
- * @returns The nearest class in `target`'s chain with an OWN `Symbol.metadata`,
- *   or `target` itself when none has one
- */
-export function carrierOwner(target: Constructor): Constructor {
-  for (let c: unknown = target; typeof c === 'function'; c = Object.getPrototypeOf(c)) {
-    if (Object.hasOwn(c, METADATA_SYMBOL)) {
-      return c as Constructor;
-    }
+/** Returns the constructor chain, nearest class first. */
+export function constructorChain(target: Constructor): Constructor[] {
+  const chain: Constructor[] = [];
+  for (
+    let c: unknown = target;
+    typeof c === 'function' && c !== Function.prototype;
+    c = Object.getPrototypeOf(c)
+  ) {
+    chain.push(c as Constructor);
   }
-  return target;
+  return chain;
 }
 
 /**

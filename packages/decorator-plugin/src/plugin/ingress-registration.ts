@@ -36,14 +36,13 @@ import {
 } from '@setu-ts/common';
 
 import { className, memberLabel } from '../internal.ts';
-import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
+import { CLASS_POSITION_KEY, constructorChain } from '../metadata/pending.ts';
 import type {
   ControllerMetadata,
   IngressMetadata,
   MethodMeta,
 } from '../metadata/metadata-store.ts';
-import { metadataStore } from '../metadata/metadata-store.ts';
-import { carrierOwner } from '../metadata/pending.ts';
+import { getOwnController, getOwnMethods, metadataStore } from '../metadata/metadata-store.ts';
 
 /** The checks for this package's own options. */
 const checks = optionChecks('decorator-plugin');
@@ -224,32 +223,33 @@ const HTTP_AUTH_DECORATORS: ReadonlyArray<{
  * @param entries - The class's ingress metadata
  */
 function refuseGrpcHttpAuth(target: Constructor, entries: readonly IngressMetadata[]): void {
-  const owner = carrierOwner(target);
-  const label =
-    owner === target ? className(target) : `${className(target)} (declared on ${className(owner)})`;
-  const methods = metadataStore.getMethods(target);
-  const atClass = classLevelRecords(owner);
-  const found: { decorator: string; handler: string | undefined }[] = [
-    ...HTTP_AUTH_DECORATORS.flatMap(({ name, on }) =>
-      atClass.some((declaration) => on(declaration))
-        ? [{ decorator: name, handler: undefined }]
-        : [],
-    ),
-    ...entries.filter(isGrpcMethodEntry).flatMap(({ handler }) => {
-      const method = methods.get(handler);
-      return method === undefined
-        ? []
-        : HTTP_AUTH_DECORATORS.flatMap(({ name, on }) =>
-            on(method) ? [{ decorator: name, handler }] : [],
-          );
-    }),
-  ];
-  const first = found[0];
-  if (first === undefined) return;
-  const at = first.handler === undefined ? label : `${label}.${first.handler}`;
-  const level = first.handler === undefined ? 'service' : 'method';
+  const owners = constructorChain(target);
+  for (const owner of owners) {
+    const decorator = httpAuthDecorator(classLevelRecords(owner));
+    if (decorator !== undefined) {
+      throwGrpcHttpAuth(declaringLabel(target, owner), decorator, 'service');
+    }
+  }
+  for (const { handler } of entries.filter(isGrpcMethodEntry)) {
+    for (const owner of owners) {
+      const method = getOwnMethods(metadataStore, owner).get(handler);
+      const decorator = method === undefined ? undefined : httpAuthDecorator([method]);
+      if (decorator !== undefined) {
+        throwGrpcHttpAuth(`${declaringLabel(target, owner)}.${handler}`, decorator, 'method');
+      }
+    }
+  }
+}
+
+function httpAuthDecorator(
+  records: readonly (ControllerMetadata | MethodMeta)[],
+): string | undefined {
+  return HTTP_AUTH_DECORATORS.find(({ on }) => records.some(on))?.name;
+}
+
+function throwGrpcHttpAuth(label: string, decorator: string, level: 'service' | 'method'): never {
   throw new Error(
-    `${at} uses ${first.decorator} on a gRPC ${level}. HTTP authorization decorators guard ` +
+    `${label} uses ${decorator} on a gRPC ${level}. HTTP authorization decorators guard ` +
       'HTTP requests and never reach an RPC; authorize calls in a server interceptor ' +
       '(GrpcPluginOptions.interceptors).',
   );
@@ -523,9 +523,9 @@ function refuseMultipleGatewayHandlers(
  */
 function classLevelRecords(owner: Constructor): (ControllerMetadata | MethodMeta)[] {
   const records: (ControllerMetadata | MethodMeta)[] = [];
-  const classRecord = metadataStore.getController(owner);
+  const classRecord = getOwnController(metadataStore, owner);
   if (classRecord !== undefined) records.push(classRecord);
-  const classPosition = metadataStore.getMethods(owner).get(CLASS_POSITION_KEY);
+  const classPosition = getOwnMethods(metadataStore, owner).get(CLASS_POSITION_KEY);
   if (classPosition !== undefined) records.push(classPosition);
   return records;
 }
@@ -610,7 +610,7 @@ function gatewayRefusalCause(
  * guard the HTTP routes only and never the WebSocket handshake; the remedy is
  * the refused decorator's own, and an unlisted class with route metadata also
  * hears the listing remedy, since its method-level declarations would guard
- * routes that never register), `unlisted` (the declaring class is not
+ * routes that never register), `unlisted` (neither the declaring class nor the ingress class is
  * registered as a controller, so its routes — and with them the declaration —
  * never register; a class that carries route metadata hears the listing
  * remedy, which names the declaring class for an inherited declaration), or
@@ -676,158 +676,140 @@ function classLevelPipelineRefusal(
   throw new Error(`Unreachable class-level refusal rule: ${String(unreachable)}`);
 }
 
-/**
- * Refuses HTTP-only pipeline declarations — `@UseGuards` guards and
- * `@UseMiddleware` middleware, in either band — whose request context cannot
- * exist on non-HTTP ingress. A declaration that enforces nothing is worse
- * than a refusal: the M89a class of silent no-op. A class-level declaration is
- * accepted on a class LISTED in `controllers` with HTTP routes whose ingress
- * is queue, scheduler, event, messaging or CQRS; a gateway class is refused
- * outright — the declaration would guard the HTTP routes only and never the
- * WebSocket handshake or the `@OnMessage` handlers — and a gRPC class is
- * refused outright too, as `refuseGrpcHttpAuth` refuses class-level `@Roles`.
- * For an inherited declaration, the declaring class is the one that must be
- * listed in `controllers` with HTTP routes.
- */
+/** Names the ingress class and, for an inherited declaration, its owner. */
+function declaringLabel(target: Constructor, owner: Constructor): string {
+  return owner === target
+    ? className(target)
+    : `${className(target)} (declared on ${className(owner)})`;
+}
+
+/** Whether the class contributes HTTP routes when listed as a controller. */
+function hasHttpRoutes(target: Constructor): boolean {
+  return metadataStore.hasController(target) && metadataStore.getRoutesFor(target).length > 0;
+}
+
+/** Checks class-level HTTP guards and middleware on the class that owns them. */
+function refuseClassHttpGuards(
+  target: Constructor,
+  owner: Constructor,
+  listed: boolean,
+  routesRegistered: boolean,
+  grpc: boolean,
+  gateway: boolean,
+): void {
+  const classRecord = getOwnController(metadataStore, owner);
+  if (classRecord === undefined) return;
+  let rule: 'grpc' | 'gateway' | 'unlisted' | 'no-routes' | undefined;
+  if (grpc) {
+    rule = 'grpc';
+  } else if (gateway) {
+    rule = 'gateway';
+  } else if (!listed) {
+    rule = 'unlisted';
+  } else if (!routesRegistered) {
+    rule = 'no-routes';
+  }
+  if (rule === undefined) return;
+
+  const label = declaringLabel(target, owner);
+  const listingSubject = owner === target ? 'the class' : className(owner);
+  if (classRecord.guards.length > 0) {
+    throw new Error(
+      classLevelPipelineRefusal(
+        label,
+        '@UseGuards',
+        rule,
+        listed,
+        routesRegistered,
+        listingSubject,
+      ),
+    );
+  }
+  if (
+    classRecord.middleware.length > 0 ||
+    (classRecord.middlewareAfterIdempotency?.length ?? 0) > 0
+  ) {
+    throw new Error(
+      classLevelPipelineRefusal(
+        label,
+        '@UseMiddleware',
+        rule,
+        listed,
+        routesRegistered,
+        listingSubject,
+      ),
+    );
+  }
+}
+
+/** Checks HTTP pipeline and authorization declarations on non-HTTP ingress. */
 function refuseHttpGuards(
   target: Constructor,
   entries: readonly IngressMetadata[],
   inControllers: ReadonlySet<Constructor>,
 ): void {
-  // The class-level record of the class whose ingress records `target` reads:
-  // an undecorated subclass inherits its base's `@Gateway` and handlers, so it
-  // must inherit the base's class-level declarations into these refusals too
-  // — otherwise listing the subclass opens the upgrade the base's `@Roles`
-  // refusal exists to keep closed.
-  const owner = carrierOwner(target);
-  const classRecord = metadataStore.getController(owner);
-  // An inherited declaration names the class that declares it.
-  const label =
-    owner === target ? className(target) : `${className(target)} (declared on ${className(owner)})`;
-  // The exemption requires BOTH the declaring class's listing and registered
-  // HTTP routes: an undecorated subclass listed in `controllers` is never a
-  // working controller (`registerController` reads the class's OWN controller
-  // record, so Sub registers no routes), an ingress-only class with @Get
-  // methods has route metadata but registers no routes, and a listed class
-  // with no route methods registers zero routes — in each case its base's or
-  // its own class-level declaration enforces nothing.
-  const listed = inControllers.has(owner);
-  const routesRegistered = metadataStore.getRoutesFor(target).length > 0;
   const grpc = entries.some(isGrpcServiceEntry) || entries.some(isGrpcMethodEntry);
-  if (grpc) {
-    refuseGrpcHttpAuth(target, entries);
-  }
-  // The gateway's handshake guards, read once: the class-level `@Roles`
-  // acceptance below applies the three-part rule — listed, routes, guards.
-  const gatewayEntry = entries.find((entry) => entry.kind === 'gateway');
-  const guarded =
-    gatewayEntry?.kind === 'gateway' && (gatewayEntry.options?.guards?.length ?? 0) > 0;
-  // The cause sentence and the listing subject name the DECLARING class: a
-  // gateway refusal and the inherited 'unlisted' remedy must not point at a
-  // subclass that is already listed.
-  const gatewayCause = gatewayRefusalCause(className(owner), listed, routesRegistered, guarded);
-  const listingSubject = owner === target ? 'the class' : className(owner);
-  if (gatewayEntry !== undefined) {
-    // Only the declarations a WebSocket handshake would have to honour: the
-    // class-level records, examined when the class fails one of the three
-    // gateway conditions — a listed class with registered routes and its own
-    // handshake guards enforces class-level authorization on those routes, so
-    // it is accepted there — and the WebSocket handler methods, always: an
-    // HTTP authorization decorator on one guards nothing at the upgrade.
-    if (!listed || !routesRegistered || !guarded) {
-      for (const declaration of classLevelRecords(owner)) {
-        // The same table the gRPC refusal walks: one list of decorators, never
-        // two that drift.
-        if (HTTP_AUTH_DECORATORS.some(({ on }) => on(declaration))) {
-          throw new Error(
-            `${label} uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ` +
-              '@ScopedPermissions on a gateway. The class must be listed in `controllers`, ' +
-              'have HTTP routes, and declare @Gateway(path, { guards }) for the handshake. ' +
-              `${gatewayCause}.`,
-          );
-        }
-      }
+  if (grpc) refuseGrpcHttpAuth(target, entries);
+
+  const gateway = entries.find((entry) => entry.kind === 'gateway');
+  const targetHasRoutes = inControllers.has(target) && hasHttpRoutes(target);
+  const declarations = constructorChain(target).map((owner) => ({
+    owner,
+    listed: inControllers.has(owner) || targetHasRoutes,
+    routes: targetHasRoutes || hasHttpRoutes(owner),
+  }));
+
+  if (gateway !== undefined) {
+    const guarded = (gateway.options?.guards?.length ?? 0) > 0;
+    for (const { owner, listed, routes } of declarations) {
+      if (listed && routes && guarded) continue;
+      if (httpAuthDecorator(classLevelRecords(owner)) === undefined) continue;
+      const cause = gatewayRefusalCause(className(owner), listed, routes, guarded);
+      throw new Error(
+        `${declaringLabel(target, owner)} uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ` +
+          '@ScopedPermissions on a gateway. The class must be listed in `controllers`, ' +
+          'have HTTP routes, and declare @Gateway(path, { guards }) for the handshake. ' +
+          `${cause}.`,
+      );
     }
-    const methods = metadataStore.getMethods(target);
     for (const entry of entries.filter(isWebsocketEntry)) {
-      const declaration = methods.get(entry.handler);
-      if (declaration === undefined) continue;
-      if (HTTP_AUTH_DECORATORS.some(({ on }) => on(declaration))) {
+      for (const { owner } of declarations) {
+        const method = getOwnMethods(metadataStore, owner).get(entry.handler);
+        if (method === undefined || httpAuthDecorator([method]) === undefined) continue;
         throw new Error(
-          `${label} uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ` +
+          `${declaringLabel(target, owner)} uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ` +
             '@ScopedPermissions on a gateway. HTTP authorization decorators guard HTTP ' +
             'routes only; the handshake is authorized by @Gateway(path, { guards }).',
         );
       }
     }
   }
-  // Class-level @UseGuards/@UseMiddleware: accepted on a class listed in
-  // `controllers` with HTTP routes whose ingress is queue, scheduler, event,
-  // messaging or CQRS; refused on EVERY gateway class — whether or not it is
-  // listed, registers routes, or declares handshake guards, the declaration
-  // would guard the HTTP routes only and never the WebSocket handshake or the
-  // `@OnMessage` handlers — and refused on a gRPC class outright, where HTTP
-  // guards never reach an RPC (#589: a refusal for one registration list must
-  // check only that list's declarations on a class that declares both). For an
-  // inherited declaration, the declaring class is the one that must be listed
-  // in `controllers` with HTTP routes. The method-level refusals below stay:
-  // an ingress handler method's declarations cannot reach an HTTP route's
-  // chain.
-  let refusedRule: 'grpc' | 'gateway' | 'unlisted' | 'no-routes' | undefined;
-  if (grpc) {
-    refusedRule = 'grpc';
-  } else if (gatewayEntry !== undefined) {
-    refusedRule = 'gateway';
-  } else if (!listed) {
-    refusedRule = 'unlisted';
-  } else if (!routesRegistered) {
-    refusedRule = 'no-routes';
+
+  for (const { owner, listed, routes } of declarations) {
+    refuseClassHttpGuards(target, owner, listed, routes, grpc, gateway !== undefined);
   }
-  if (refusedRule !== undefined) {
-    if ((classRecord?.guards.length ?? 0) > 0) {
-      throw new Error(
-        classLevelPipelineRefusal(
-          label,
-          '@UseGuards',
-          refusedRule,
-          listed,
-          routesRegistered,
-          listingSubject,
-        ),
-      );
-    }
-    if (
-      (classRecord?.middleware.length ?? 0) > 0 ||
-      (classRecord?.middlewareAfterIdempotency?.length ?? 0) > 0
-    ) {
-      throw new Error(
-        classLevelPipelineRefusal(
-          label,
-          '@UseMiddleware',
-          refusedRule,
-          listed,
-          routesRegistered,
-          listingSubject,
-        ),
-      );
-    }
-  }
-  const methods = metadataStore.getMethods(target);
+
   for (const entry of entries) {
     if (!('handler' in entry)) continue;
-    const method = methods.get(entry.handler);
-    if (method === undefined) continue;
-    if (method.guards.length > 0) {
-      throw new Error(
-        `${memberLabel(target, entry.handler)} uses @UseGuards with non-HTTP ingress. ` +
-          'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
-      );
-    }
-    if (method.middleware.length > 0 || method.middlewareAfterIdempotency.length > 0) {
-      throw new Error(
-        `${memberLabel(target, entry.handler)} uses @UseMiddleware with non-HTTP ingress. ` +
-          'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
-      );
+    for (const { owner } of declarations) {
+      const method = getOwnMethods(metadataStore, owner).get(entry.handler);
+      if (method === undefined) continue;
+      const label =
+        owner === target
+          ? memberLabel(target, entry.handler)
+          : `${declaringLabel(target, owner)}.${entry.handler}`;
+      if (method.guards.length > 0) {
+        throw new Error(
+          `${label} uses @UseGuards with non-HTTP ingress. ` +
+            'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
+        );
+      }
+      if (method.middleware.length > 0 || method.middlewareAfterIdempotency.length > 0) {
+        throw new Error(
+          `${label} uses @UseMiddleware with non-HTTP ingress. ` +
+            'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
+        );
+      }
     }
   }
 }

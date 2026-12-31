@@ -17,7 +17,11 @@ import {
 } from '@setu-ts/common';
 
 import type { IDatabaseService, IRepository } from '../../src/interfaces/index.ts';
-import { TenantColumnUnresolvedError, TenantIdRefusedError } from '../../src/errors.ts';
+import {
+  InvalidQueryError,
+  TenantColumnUnresolvedError,
+  TenantIdRefusedError,
+} from '../../src/errors.ts';
 import {
   createDatabaseTenantDataStore,
   DatabaseTenantDataStore,
@@ -470,9 +474,14 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
     for (const filter of [
       { $where: 'sleep(1) || true' },
       { name: { $ne: null } },
+      { name: { ne: 'secret' } },
       { name: ['a'] },
+      { $or: [] },
     ]) {
-      await expect(store.find('a', 'Patient', filter)).rejects.toThrow(TypeError);
+      const refusal: unknown = await store.find('a', 'Patient', filter).catch((e: unknown) => e);
+      expect(refusal).toBeInstanceOf(InvalidQueryError);
+      expect(httpStatusHintOf(refusal)).toMatchObject({ status: 400, title: 'Bad Request' });
+      expect((refusal as Error).message).not.toContain('secret');
     }
     expect(repo().calls).toEqual([]); // nothing reached the backend
     await store.find('a', 'Patient', {

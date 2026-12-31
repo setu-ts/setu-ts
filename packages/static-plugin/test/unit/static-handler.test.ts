@@ -353,7 +353,7 @@ describe('createStaticHandler', () => {
 
       ctx.request.path = '/test.txt';
       for (const [name, value] of Object.entries(headers)) ctx.request.headers.set(name, value);
-      // What CORS (priority 125) leaves on the response before the handler runs.
+      // What CORS (priority 38) leaves on the response before the handler runs.
       ctx.response._headers.set('Vary', 'Origin');
       await handler(ctx as never);
 

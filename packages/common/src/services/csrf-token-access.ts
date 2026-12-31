@@ -28,6 +28,13 @@ export interface ICsrfTokenAccess {
   /** The request header the verifier reads the token from (default `x-csrf-token`). */
   readonly headerName: string;
   /**
+   * The form field the verifier reads the token from (default `_csrf`). `idempotency-plugin` leaves
+   * this field out when it compares form requests, because the token can change between two sends.
+   *
+   * @since 0.15.0
+   */
+  readonly fieldName?: string;
+  /**
    * The token of a session this request restored, minted when it has none yet. `undefined` for a
    * request that restored no session, so a call never starts one.
    */

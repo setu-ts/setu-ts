@@ -751,7 +751,7 @@ does not hold up the scheduler's wait for running jobs. The rows left stay `pend
 drains in an `onShutdown` hook, before any `onClose` hook closes the broker or the database: the
 jobs are removed, `dispatch()` becomes a no-op, and the in-flight sweep finishes within its deadline
 plus, when a pause made it overrun, one `storeTimeoutMs`. A failure caused by the application
-stopping is never counted against `maxAttempts`.
+stopping is never counted against `maxAttempts`. The same happens after a failed or cancelled start.
 
 <!-- version:history -->
 
@@ -1074,9 +1074,10 @@ and at the limit the delivery is PARKED and acknowledged: its marker becomes `pa
 envelope (up to `maxParkedEnvelopeBytes`), so the partition moves on and every redelivery is
 skipped. A parse rejection parks at once — redelivery cannot fix it.
 
-The count is a lower bound (failures at the same moment can count as one), so parking can come late,
-never early. On every external broker (Pub/Sub: with a `deadLetterTopic`) `consumerRetry` (default 5
-attempts) also applies, and whichever budget runs out first wins: set `maxAttempts` below
+The count is a lower bound (failures at the same moment can count as one, and a failure whose write
+to the inbox store is refused or times out is not counted), so parking can come late, never early.
+On every external broker (Pub/Sub: with a `deadLetterTopic`) `consumerRetry` (default 5 attempts)
+also applies, and whichever budget runs out first wins: set `maxAttempts` below
 `consumerRetry.maxAttempts`, to leave room for uncounted failures, or the broker dead-letters the
 delivery before it is ever parked. `consumerRetry: false` works too on Kafka, NATS, Pub/Sub and
 Service Bus, which deliver the message again. Do not set it on RabbitMQ with an inbox `maxAttempts`:

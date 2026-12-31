@@ -18,7 +18,7 @@ import { withHttpStatusHint } from '@setu-ts/common';
 import { statusTitle } from './exceptions.ts';
 
 /**
- * A single validation failure carried by a `422` error.
+ * A single validation failure carried by a `400` error.
  *
  * Mirrors the shape used by `@setu-ts/validation-plugin` so error
  * payloads are consistent across the validation and exceptions packages.
@@ -32,6 +32,13 @@ export interface ValidationError {
   readonly message: string;
   /** Optional machine-readable failure code. */
   readonly code?: string;
+  /**
+   * Where the value came from: `'body'`, `'query'`, `'params'`, `'headers'`
+   * or `'cookies'`, as the validation middleware reports it.
+   *
+   * @since 0.15.0
+   */
+  readonly location?: string;
 }
 
 /**
@@ -74,11 +81,16 @@ export interface HttpErrorInit {
  * package — the GraphQL masker, the kernel's fallback when no `errorHandler`
  * is registered — recognises it as a caller error by its own constructor's
  * brand rather than by a `statusCode` shape an HTTP client's error also has.
- * A `5xx` (or out-of-range) status is not branded: a hint promises a
- * caller-safe `detail`, and a server fault's message makes no such promise.
- * The hint is taken when the error is constructed, so assigning to `message`
- * afterwards changes what `errorHandler` serves but not what those readers do —
- * build a new error instead of rewriting one.
+ * A `5xx` status is not branded: a hint promises a caller-safe `detail`, and
+ * a server fault's message makes no such promise. The hint is taken when the
+ * error is constructed, so assigning to `message` afterwards changes what
+ * `errorHandler` serves but not what those readers do — build a new error
+ * instead of rewriting one.
+ *
+ * @throws {RangeError} When `statusCode` is not a whole number from 400 to
+ *   599. Every status this error can carry is an HTTP error status, so a
+ *   miswritten one is refused where the error is built rather than served
+ *   into the response writer.
  *
  * @since 0.1.0
  */
@@ -101,10 +113,11 @@ export class HttpError extends Error {
    * Prefer the factory functions in `exceptions.ts` over calling this
    * constructor directly — they guarantee a correct status code.
    *
-   * @param statusCode - HTTP status code (e.g. `404`)
+   * @param statusCode - HTTP status code, a whole number from 400 to 599
    * @param message - Human-readable error message
    * @param details - Optional structured details; omitted when absent
    * @param cause - Optional underlying error; forwarded to the ES2022 cause chain
+   * @throws {RangeError} When `statusCode` is not a whole number from 400 to 599
    *
    * @example
    * ```typescript
@@ -119,6 +132,9 @@ export class HttpError extends Error {
     details?: Readonly<Record<string, unknown>>,
     cause?: Error,
   ) {
+    if (!Number.isInteger(statusCode) || statusCode < 400 || statusCode > 599) {
+      throw new RangeError('HttpError status must be a whole number from 400 to 599.');
+    }
     // Forward `cause` to the ES2022 Error cause chain when present. Under
     // `exactOptionalPropertyTypes`, passing `{ cause: undefined }` would
     // violate the option, so the options object is built conditionally.
@@ -128,7 +144,7 @@ export class HttpError extends Error {
     if (details !== undefined) {
       this.details = details;
     }
-    if (Number.isInteger(statusCode) && statusCode >= 400 && statusCode <= 499) {
+    if (statusCode <= 499) {
       withHttpStatusHint(this, {
         status: statusCode,
         title: statusTitle(statusCode),

@@ -1,6 +1,6 @@
 /**
  * Lifecycle manager — registers and executes lifecycle hooks in the correct
- * ordering. Shutdown hooks run in reverse (LIFO) for proper cleanup.
+ * ordering. Stopping, shutdown and close hooks run in reverse (LIFO).
  *
  * @module
  */
@@ -15,6 +15,8 @@ const checks = optionChecks('kernel');
 type VoidHook = () => void | Promise<void>;
 type RequestHook = (ctx: IRequestContext) => void | Promise<void>;
 type ErrorHook = (error: Error, ctx: IRequestContext) => void | Promise<void>;
+type ShutdownPhase = 'stopping' | 'shutdown' | 'close';
+type ShutdownHookRunner = (phase: ShutdownPhase, hook: VoidHook) => void | Promise<void>;
 
 /**
  * The lifecycle phases the manager itself drains, named exactly as the
@@ -38,7 +40,7 @@ export interface LifecycleHookObservation {
   readonly phase: LifecycleHookPhase;
   /**
    * 1-based EXECUTION order within the phase: the first hook run is `1`. In
-   * the LIFO phases (`stopping`, `shutdown`) that first hook is the one
+   * the LIFO phases (`stopping`, `shutdown`, `close`) that first hook is the one
    * registered last, so the ordinal counts runs, not registrations.
    */
   readonly ordinal: number;
@@ -81,8 +83,10 @@ export class LifecycleManager implements ILifecycleApi {
   readonly #shutdown: VoidHook[] = [];
   readonly #close: VoidHook[] = [];
   #observer: LifecycleObserver | undefined;
-  /** Set once a start was cancelled: late close hooks go here, every other registration is dropped. */
+  /** Set once a start was cancelled: late close hooks go here, other registrations are dropped. */
   #lateClose: ((fn: VoidHook) => void) | undefined;
+  /** Set once the close phase began: a later close hook can no longer join it. */
+  #closeStarted = false;
 
   /**
    * Installs the diagnostics observer for hook invocations. Pass `undefined`
@@ -97,15 +101,30 @@ export class LifecycleManager implements ILifecycleApi {
 
   /**
    * Switches the manager into its post-cancellation mode, after `stop()`
-   * cancelled a `start()` whose plugin work may still be running. From now on
-   * a close hook is handed to `runLateClose` at once, so a resource that work
-   * connects late is still released; every other registration is ignored,
-   * because the phase it belongs to will never run.
+   * cancelled a `start()` whose plugin work may still be running. A close hook
+   * registered after the close phase began is handed to `runLateClose` at once,
+   * so a resource that work connects late is still released; an earlier one
+   * joins the phase. Every other registration is ignored.
    *
    * @param runLateClose - Runs one late close hook
    */
   cancelRegistrations(runLateClose: (fn: VoidHook) => void): void {
     this.#lateClose = runLateClose;
+  }
+
+  /** Binds shutdown hook registration to the plugin's hook runner. */
+  forPlugin(run: ShutdownHookRunner): ILifecycleApi {
+    return {
+      onRegister: this.onRegister.bind(this),
+      onInit: this.onInit.bind(this),
+      onBootstrap: this.onBootstrap.bind(this),
+      onRequest: this.onRequest.bind(this),
+      onResponse: this.onResponse.bind(this),
+      onError: this.onError.bind(this),
+      onStopping: (fn) => this.onStopping(fn, run),
+      onShutdown: (fn) => this.onShutdown(fn, run),
+      onClose: (fn) => this.onClose(fn, run),
+    };
   }
 
   onRegister(fn: () => void | Promise<void>): void {
@@ -144,25 +163,26 @@ export class LifecycleManager implements ILifecycleApi {
     this.#error.push(fn);
   }
 
-  onStopping(fn: () => void | Promise<void>): void {
+  onStopping(fn: VoidHook, run?: ShutdownHookRunner): void {
     checks.required.func('onStopping', fn);
     if (this.#lateClose !== undefined) return;
-    this.#stopping.push(fn);
+    this.#stopping.push(run === undefined ? fn : () => run('stopping', fn));
   }
 
-  onShutdown(fn: () => void | Promise<void>): void {
+  onShutdown(fn: VoidHook, run?: ShutdownHookRunner): void {
     checks.required.func('onShutdown', fn);
     if (this.#lateClose !== undefined) return;
-    this.#shutdown.push(fn);
+    this.#shutdown.push(run === undefined ? fn : () => run('shutdown', fn));
   }
 
-  onClose(fn: () => void | Promise<void>): void {
+  onClose(fn: VoidHook, run?: ShutdownHookRunner): void {
     checks.required.func('onClose', fn);
-    if (this.#lateClose !== undefined) {
-      this.#lateClose(fn);
+    const hook = run === undefined ? fn : (): void | Promise<void> => run('close', fn);
+    if (this.#lateClose !== undefined && this.#closeStarted) {
+      this.#lateClose(hook);
       return;
     }
-    this.#close.push(fn);
+    this.#close.push(hook);
   }
 
   /**
@@ -224,7 +244,7 @@ export class LifecycleManager implements ILifecycleApi {
    * @throws {AggregateError} When more than one hook rejected
    */
   async runStopping(): Promise<void> {
-    await this.#runHooks('stopping', this.#stopping, true);
+    await this.#runHooks('stopping', this.#stopping);
   }
 
   /**
@@ -234,37 +254,25 @@ export class LifecycleManager implements ILifecycleApi {
    * @throws {AggregateError} When more than one hook rejected
    */
   async runShutdown(): Promise<void> {
-    await this.#runHooks('shutdown', this.#shutdown, true);
+    await this.#runHooks('shutdown', this.#shutdown);
   }
 
   /**
-   * Runs every close hook in registration order (after shutdown completes).
-   *
-   * EVERY hook runs, even when an earlier one rejects: a close hook releases
-   * one plugin's resources, and letting the first failure abort the loop meant
-   * one plugin that could not disconnect kept every later plugin from
-   * releasing anything — the M50 `onStopping` defect in a second place. The
-   * caller still learns about the failures, from an `AggregateError` raised
-   * once the whole list has run; a single failure is rethrown as itself, so an
-   * existing `instanceof` check on the hook's own error still matches.
+   * Runs every close hook in reverse registration order (LIFO).
+   * Reports failures after all hooks run, preserving a single failure as itself.
    *
    * @throws {AggregateError} When more than one hook rejected
    */
   async runClose(): Promise<void> {
-    await this.#runHooks('close', this.#close, false);
+    this.#closeStarted = true;
+    await this.#runHooks('close', this.#close);
   }
 
   /** Runs every hook in its phase order and reports all failures after the phase drains. */
-  async #runHooks(
-    phase: 'stopping' | 'shutdown' | 'close',
-    hooks: readonly VoidHook[],
-    reverse: boolean,
-  ): Promise<void> {
+  async #runHooks(phase: ShutdownPhase, hooks: readonly VoidHook[]): Promise<void> {
     const errors: unknown[] = [];
-    // Every phase runs the hooks registered when it starts (newest first when
-    // reversed): a hook registered during the phase is not run, so a hook that
-    // registers another cannot make the loop repeat or never end.
-    const order = reverse ? [...hooks].reverse() : [...hooks];
+    // Snapshot the hooks so registrations during the phase cannot extend it.
+    const order = [...hooks].reverse();
     for (let ordinal = 0; ordinal < order.length; ordinal++) {
       try {
         await this.#runObserved(phase, ordinal + 1, order[ordinal]!);

@@ -63,9 +63,10 @@ console.log(res.data); // User
 | `requestInterceptors`  | `ClientRequestInterceptor[]`  | `[]`                                    | Run in order before the request.                                        |
 | `responseInterceptors` | `ClientResponseInterceptor[]` | `[]`                                    | Run in order after the response.                                        |
 
-`fetch` and `timing` are the two seams that keep the client testable without a network or real time
-— `Date.now()` appears nowhere in this package. See [Resilience](#resilience) for the three policy
-shapes and [Authentication](#authentication) for the bundled interceptors.
+`fetch` and `timing` are the two seams that keep the client testable without a network or real time.
+Two things still use the platform's clock: `timeoutMs`, and a `Retry-After` date without a `Date`
+header beside it. See [Resilience](#resilience) for the three policy shapes and
+[Authentication](#authentication) for the bundled interceptors.
 
 The `fetch` default needs no browser-specific value: it resolves `globalThis.fetch` **at call
 time**, with the global as its receiver, so the default transport works in a browser unchanged. (An
@@ -84,6 +85,7 @@ injected `fetch` is called without a receiver.)
 | `headers`              | `HeadersInit`                 | Default headers cloned into each request                                                               |
 | `fetch`                | `Function`                    | Injectable fetch seam (default bound to the global realm)                                              |
 | `timing`               | `IClientTiming`               | Injectable timing seam (defaults to `createDefaultClientTiming()`)                                     |
+| `timeoutMs`            | `number`                      | Time limit of one attempt in ms (default 30,000; `0` turns it off)                                     |
 | `retry`                | `ClientRetryPolicy`           | Retry policy (transport failures + 408/425/429/5xx on safe methods; any method, and `409`, when keyed) |
 | `circuitBreaker`       | `CircuitBreakerPolicy`        | Per-origin circuit breaker policy: count arm or rate arm                                               |
 | `rateLimit`            | `ClientRateLimitPolicy`       | Per-origin sliding-window rate limiter                                                                 |
@@ -115,14 +117,17 @@ interface ClientRequest<TBody = never> {
   idempotencyHeader?: string;
   binaryResponse?: boolean;
   signal?: AbortSignal;
+  timeoutMs?: number;
 }
 ```
 
 - `path` must be relative. A leading slash, a scheme-relative `//host/x`, and a fully absolute
   `https://host/x` are all rejected — otherwise a request could leave `baseUrl`'s origin and bypass
   the per-origin circuit breaker and rate limiter.
-- Query values are text, numbers, booleans, bigints or dates, or lists of them. `undefined` and
-  `null` entries are left out; arrays repeat the key.
+- `path` is added to the path of `baseUrl`: with `https://host/v1` or `https://host/v1/`, `items`
+  goes to `https://host/v1/items`.
+- Query values are text, numbers, booleans, bigints or dates, or lists of them. A date is sent as
+  ISO text. `undefined` and `null` entries are left out; arrays repeat the key.
 - `json` is serialized with `JSON.stringify`; `Content-Type: application/json` is set automatically.
 - `multipart` accepts a `FormData`, sent as given, or a plain object of flat fields — any other body
   (`URLSearchParams`, `Map`, a class instance) throws `TypeError`. In a plain object, `undefined` is
@@ -134,6 +139,11 @@ interface ClientRequest<TBody = never> {
   removes any `Content-Type` — merged, or set by a request interceptor — so the runtime sets the
   multipart boundary, and re-sends the same `FormData` on a retry.
 - `signal` aborts fetches, queued waits, and retry attempts.
+- `timeoutMs` limits one attempt, from the request until the headers of the answer arrive, redirects
+  included: 30 seconds by default, `0` for no limit. It never stops the reading of a body, and waits
+  for the rate limiter or a retry do not count. An attempt that takes longer fails with a
+  `DOMException` named `TimeoutError`, is retried like a connection failure, and counts as a failure
+  for the circuit breaker. `signal` ends the whole call at any time.
 
 ### Response
 
@@ -192,6 +202,11 @@ const client = createClient({
 Both factories accept a literal string or a value provider that may be asynchronous. The header is
 only set when the request has not already supplied that header.
 
+A request with a key from `createApiKeyAuthInterceptor` follows redirects within the same origin. A
+redirect to another address throws an `HttpClientError` with the redirect's status: call the final
+address directly. In a browser every redirect of such a request does, because the page cannot see
+its address; the status is then `0`.
+
 ## Resilience
 
 ### Retry
@@ -213,13 +228,15 @@ Retries transport rejections and statuses 408, 425, 429, 500-599. By default, on
 methods (GET, HEAD, OPTIONS, PUT, DELETE). A refusal from a guarded outbound request — the
 `OutboundRequestRefusedError` a `fetch` from `runtime.createGuardedFetch` rejects with — is never
 retried, whatever its reason and method: the guard refuses the same request again. When a retryable
-response carries a `Retry-After` header with delta-seconds, that delay replaces the computed backoff
-only when it is within the policy cap. Set `maxRetryAfterMs` explicitly, or omit it to use the
-policy's largest backoff after applying `maxDelay` and before jitter. A larger hint surfaces the
-original `HttpClientError` immediately, with its headers intact.
+response carries a `Retry-After` header, in seconds or as an HTTP date, that delay replaces the
+computed backoff only when it is within the policy cap. Set `maxRetryAfterMs` explicitly, or omit it
+to use the policy's largest backoff after applying `maxDelay` and before jitter. A larger hint
+surfaces the original `HttpClientError` immediately, with its headers intact.
 
-A supplied `backoff` must be `'fixed'` or `'exponential'`. An unknown value raises `RangeError` at
-construction.
+A response interceptor that throws ends the call; it is not retried on any method.
+
+`backoff` is `'fixed'` or `'exponential'`, and `'fixed'` when left out. An unknown value raises
+`RangeError` at construction.
 
 At construction, `limit` must be a positive safe integer, `delay` must be finite and non-negative,
 and every explicit or derived delay must be at most `2_147_483_647` ms, the portable JavaScript
@@ -250,7 +267,8 @@ Keyed `POST`/`PATCH` retries are safe ONLY when the server de-duplicates on that
 with `idempotent()` or `within`. Against a server that does not, a retried `POST` can execute twice.
 A keyed request carries a non-safelisted header, so a cross-origin browser call triggers a CORS
 preflight; the server must list that header in `Access-Control-Allow-Headers`. For the page to read
-the replay response, `Access-Control-Expose-Headers` must list `Idempotent-Replayed`.
+the replay response, `Access-Control-Expose-Headers` must list `Idempotent-Replayed`, and
+`Idempotent-Body-Omitted` and `Retry-After` if the page uses them.
 
 A generated operation takes the same key per call in its trailing `request` parameter
 (`request?: OperationRequestOptions`): `api.createOrder({ body }, { idempotencyKey })` — or without
@@ -258,9 +276,9 @@ it, `api.createOrder({ body })`, because a generated client supplies a key when 
 A document's required `x-setu-idempotency-key` header is not an `opts` field: the generated method
 passes `idempotencyHeader` with the header's wire name. The API version of an operation is no
 argument either, unless the route declares the version header itself: the method sends the version
-header or `Accept` value the document names. The `idempotencyKey` and `signal` fields carry the same
-meaning as the same-named fields of `ClientRequest`, and the generated code forwards only those two
-fields.
+header or `Accept` value the document names. The `idempotencyKey`, `signal` and `timeoutMs` fields
+carry the same meaning as the same-named fields of `ClientRequest`, and the generated code forwards
+only those fields.
 
 ### Circuit Breaker
 
@@ -428,9 +446,9 @@ otherwise `multipart` when it lists `multipart/form-data`, regardless of map ord
 multipart bodies omit the request key when no body is supplied. A multipart field whose `encoding`
 names a JSON content type is sent as a JSON part — a `Blob` typed with the first concrete JSON type
 in the encoding, or `application/json` when only a `+json` range such as `application/*+json` is
-listed — through a generated `toJsonPart` helper, unless its schema, or an array's items, is a
-binary string (nullable included); a value that is already a `Blob` is sent as is, with its own
-type, and a `FormData` body passes through untouched.
+listed — through a generated `toJsonPart` helper, unless its schema, or an item of its array or
+tuple, is a binary string (nullable included); a value that is already a `Blob` is sent as is, with
+its own type, and a `FormData` body passes through untouched.
 
 A 2xx response's type follows its media types: JSON (`application/json`, any `+json`) renders its
 schema, `*/*` and `application/*` render `unknown`, `text/event-stream` stays `void`, and every
@@ -521,12 +539,12 @@ publish or format it has nowhere to go.
   literal text (`/files/{id}.json`).
 - **Every operation ends with an optional trailing `request` parameter** —
   `request?: OperationRequestOptions`, after the path parameters and after `opts` — whose
-  `idempotencyKey` and `signal` fields carry the same meaning as the same-named fields of
-  `ClientRequest`; the generated code forwards only those two fields, and existing calls are
-  unaffected. A path parameter whose identifier is `client`, `opts`, `request` or
-  `encodeURIComponent` is emitted with a `_` prefix, so it cannot shadow the factory's `client`, the
-  method's locals or the global its path expression calls; path parameters are positional, so no
-  caller changes. An operation whose method name is `client` or `encodeURIComponent` is emitted as
+  `idempotencyKey`, `signal` and `timeoutMs` fields carry the same meaning as the same-named fields
+  of `ClientRequest`; the generated code forwards only those fields. A path parameter whose
+  identifier is `client`, `opts`, `request`, `encodeURIComponent`, `encodePathArgument` or
+  `joinQueryList` is emitted with a `_` prefix, so it cannot shadow the factory's `client`, the
+  method's locals or the functions the file calls; path parameters are positional, so no caller
+  changes. An operation whose method name is `client` or `encodeURIComponent` is emitted as
   `_client` or `_encodeURIComponent` — a renamed method, but before, `client` never compiled and
   `encodeURIComponent` broke every generated path that encodes a parameter. A document component
   named `OperationRequestOptions` is refused like `ClientResponse`, rather than shadowing the import
@@ -543,6 +561,28 @@ publish or format it has nowhere to go.
 - **Document text can never escape into code.** Text emitted into a comment (the `operationId` on
   each generated method) has comment terminators escaped and line breaks collapsed, and every
   emitted string literal and path template is escaped for its own context.
+
+### Requests a generated client sends
+
+- A path argument that is empty, `.` or `..` throws a `TypeError` that names it, before anything is
+  sent. A parameter marked `x-setu-wildcard` keeps its slashes, and each part between them follows
+  the same rule.
+- Dates in paths and queries are sent as ISO text. A header that is `null` is left out.
+- A query list repeats its name; with `explode: false` it is joined with commas, and an empty list
+  sends nothing.
+- `$ref`s to shared parameters, request bodies and responses are read.
+- An operation without a documented answer body returns `data` typed `unknown`; one that answers
+  only `204` or `205`, a `HEAD` and an event stream return `void`.
+- An error body is read from every JSON media type, `application/problem+json` included.
+- These are refused with an `OpenApiCodegenError` whose `path`, and `method` where there is one,
+  name the operation:
+  - a `$ref` as a whole path item;
+  - a parameter that is an object, a list of objects, or described by `content`;
+  - a list in a path or a header, and a path parameter that may be `null`;
+  - a query tuple with optional positions, and a parameter schema that contains itself;
+  - a query style other than `form`, and a path or header style other than `simple`.
+- A component named like a type the file uses (`Promise`, `Record`, `PropertyKey`) is emitted as
+  `<Name>Schema`.
 
 ### Codegen diagnostics
 
@@ -686,8 +726,8 @@ default and are never replayed on reconnect. A late acknowledgement is discarded
 no event listener goes to `onMessage`.
 
 Exponential HTTP retry defaults to full jitter. Use `jitter: 'none'` for deterministic waits and
-`maxDelay` to cap the calculated schedule. The default delta-seconds `Retry-After` limit follows the
-policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
+`maxDelay` to cap the calculated schedule. The default `Retry-After` limit, for seconds and dates,
+follows the policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
 
 ## Realtime clients
 
@@ -730,6 +770,36 @@ later frames still arrive; a frame of any other type is reported through `onErro
 heartbeat reply whose send fails. While a Blob frame is read, or an asynchronous `parse` is pending,
 later messages, pushes and binary frames wait, so they stay in arrival order. A heartbeat and a
 reply to `request` are answered at once.
+
+When the server refuses a connection, the client stops: `onError` gets the reason and the state
+becomes `closed`. Create a new client to connect again.
+
+- `createSseClient` stops after a `204`, a `4xx` other than `408` and `429`, or an answer that is
+  not `text/event-stream`. Network errors, `5xx`, `408` and `429` connect again.
+- `createRealtimeClient` stops after close code `1008` or `4401`. Every other close connects again.
+
+For a token that expires, pass a function. It runs before every connection and may be asynchronous;
+one that fails counts as a failed connection.
+
+```typescript
+import { createRealtimeClient, createSseClient } from '@setu-ts/sdk';
+
+declare function freshToken(): Promise<string>;
+
+const events = createSseClient({
+  url: 'https://api.example.com/sse/scores',
+  headers: async () => ({ Authorization: `Bearer ${await freshToken()}` }),
+  onEvent: ({ data }) => console.log(data),
+});
+const board = createRealtimeClient({
+  url: async () => `wss://api.example.com/ws/board?ticket=${await freshToken()}`,
+  onMessage: ({ data }) => console.log(data),
+});
+```
+
+An SSE event that cannot be parsed, or one over 10,485,760 characters, is reported through `onError`
+and skipped. A server's `retry:` below 100 ms counts as 100 ms. Each wait of either client is
+shortened by a random part of up to half, so that many clients do not return at the same moment.
 
 Both realtime clients reset their reconnect budget after a connection that stays open at least 5
 seconds, so `maxAttempts` caps consecutive failed or short-lived connections: a healthy session does

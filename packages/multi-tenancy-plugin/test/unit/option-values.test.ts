@@ -334,7 +334,12 @@ describe('resolver options', () => {
   declareOptions(
     'HeaderResolverOptions',
     {
-      name: { kind: 'text', accept: ['undefined'], controls: ['x-org'] },
+      name: {
+        kind: 'text',
+        accept: ['undefined'],
+        controls: ['x-org', 'X-Tenant-Id', 'x_tenant'],
+        refused: ['X-Tenant\nId', 'X Tenant', 'a:b', 'X-Tenant-É'],
+      },
     } satisfies Record<keyof Required<HeaderResolverOptions>, Entry>,
     nested(
       'header',
@@ -356,7 +361,12 @@ describe('resolver options', () => {
     'JwtResolverOptions',
     {
       claim: { kind: 'text', accept: ['undefined'], controls: ['org'] },
-      headerName: { kind: 'text', accept: ['undefined'], controls: ['x-auth'] },
+      headerName: {
+        kind: 'text',
+        accept: ['undefined'],
+        controls: ['x-auth', 'X-Tenant-Id', 'x_tenant'],
+        refused: ['X-Tenant\nId', 'X Tenant', 'a:b', 'X-Tenant-É'],
+      },
       decode: { kind: 'func', accept: ['undefined'], controls: [(): null => null] },
     } satisfies Record<keyof Required<JwtResolverOptions>, Entry>,
     nested(
@@ -366,6 +376,29 @@ describe('resolver options', () => {
       { resolver: 'jwt' },
     ),
   );
+
+  it('names the header-name grammar without echoing the value through every entry point', () => {
+    const bad = 'X-Tenant\nId';
+    const expected = (name: string): string =>
+      "multi-tenancy-plugin: '" +
+      name +
+      "' must be an HTTP header name, its characters limited to letters, digits and " +
+      "!#$%&'*+-.^_`|~; received a string holding another character.";
+
+    expect(refusal((): unknown => new HeaderResolver({ name: bad }))).toBe(expected('header.name'));
+    expect(
+      refusal((): unknown => MultiTenancyPlugin({ resolver: 'header', header: { name: bad } })),
+    ).toBe(expected('header.name'));
+
+    expect(refusal((): unknown => new JwtResolver({ headerName: bad, decode: () => null }))).toBe(
+      expected('jwt.headerName'),
+    );
+    expect(
+      refusal((): unknown =>
+        MultiTenancyPlugin({ resolver: 'jwt', jwt: { headerName: bad, decode: () => null } }),
+      ),
+    ).toBe(expected('jwt.headerName'));
+  });
 });
 
 describe('TenantCacheOptions', () => {

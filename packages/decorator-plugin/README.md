@@ -56,6 +56,18 @@ class UsersController {
 app.register(DecoratorPlugin({ controllers: [UsersController] }));
 ```
 
+## Constructor injection
+
+List constructor dependencies in argument order with `@Inject(...)`. Name each required argument up
+to the first default or rest parameter. Use string tokens with either composition. Register
+`DiPlugin` before `DecoratorPlugin` to use tokens from `createToken()` or scope `'scoped'`.
+`Optional(token)` also accepts typed tokens.
+
+The default token is the class name. If two listed classes supply the same token, give one a
+distinct `@Injectable({ token })`. An existing provider can supply the token for one listed class.
+Without a container, list services before their dependents. Break dependency cycles in either
+composition.
+
 ## Route middleware
 
 `@UseMiddleware(...)` attaches middleware to a controller or route, in the band between interceptors
@@ -67,8 +79,8 @@ moves those entries after the idempotency middleware — and on a route without 
 same point (after validation, before the handler) — so a middleware that must not run on a REPLAYED
 request (a per-key quota, say) sits behind the replay check. A refusal the band answers is recorded
 and replayed for that idempotency key — unless it answers below 200, 408, 425, 429 or 5xx, or
-throws, all of which release the key so a later attempt with the same key runs afresh; a quota
-middleware should answer 429.
+throws, all of which release the key so a later attempt with the same key runs afresh. A thrown
+error answered with 504 is recorded instead. A quota middleware should answer 429.
 
 ```typescript
 import type { MiddlewareFunction } from '@setu-ts/common';
@@ -258,25 +270,25 @@ handlers), and behaviour factory failures. Anything a provider's own registratio
 example a gRPC service's declaration errors, scheduler values, queue options or a duplicate gateway
 path) and anything the class's construction or a `@Subscription` method refuses fires only when that
 class registers, after earlier classes may already be live. A failed `start()` then runs the
-provider plugins' close hooks, and the first-party providers release what earlier classes
-registered. One caveat the consumer contract states: a queue-less subscription's consumer id is
-unique per process, so idempotency records survive a restart only when the subscription declares a
-`queue`.
+provider plugins' stopping, shutdown and close hooks, and the first-party providers release what
+earlier classes registered. One caveat the consumer contract states: a queue-less subscription's
+consumer id is unique per process, so idempotency records survive a restart only when the
+subscription declares a `queue`.
 
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
-`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
-`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
-`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always. A
-class-level declaration is accepted on a class listed in `controllers` with HTTP routes whose
-ingress is queue, scheduler, event, messaging or CQRS; a gateway class is refused — the declaration
-would guard the HTTP routes only, never the handshake, so put the same decorator on each HTTP route
-method instead and guard the upgrade with `@Gateway(path, { guards })` — and a gRPC class is
-refused. A listed class with no HTTP routes is refused too: the declaration would guard nothing. For
-an inherited declaration, the declaring class is the one that must be listed with HTTP routes.
-Class-level HTTP authorization on a gateway is accepted only when the class is listed in
-`controllers`, has HTTP routes and handshake guards; it guards the HTTP routes only, never the
-handshake. The WebSocket handler methods are always checked.
+`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and `@Public` on
+WebSocket handler methods fail registration. `@UseGuards` and `@UseMiddleware` (both bands) are
+refused on non-HTTP ingress: a method-level declaration always. A class-level declaration is
+accepted on a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler,
+event, messaging or CQRS; a gateway class is refused — the declaration would guard the HTTP routes
+only, never the handshake, so put the same decorator on each HTTP route method instead and guard the
+upgrade with `@Gateway(path, { guards })` — and a gRPC class is refused. A listed class with no HTTP
+routes is refused too: the declaration would guard nothing. For an inherited declaration, list
+either the ingress class or the declaring class in `controllers` with HTTP routes. For class-level
+HTTP authorization on a gateway, list either the gateway class or the declaring class in
+`controllers` with HTTP routes and configure handshake guards on the gateway. The declaration guards
+the HTTP routes only, never the handshake. The WebSocket handler methods are always checked.
 
 ### Job event handlers
 
@@ -514,12 +526,18 @@ package imports no rendering runtime.
 
 ## Response shaping
 
-A decorated handler returning a plain value is answered with `ctx.response.json(result)`. Left
-undecorated that is the DEFAULT — `200`, JSON, no headers — and the three decorators below change
-it, each writing to the response builder before the handler runs. `@HttpCode(status)`,
+A decorated handler returning a plain value is answered with `ctx.response.json(result)`. One that
+returns nothing answers an empty body, unless the route declares a schema for a successful response.
+Left undecorated that is the DEFAULT — `200`, JSON, no headers — and the three decorators below
+change it, each writing to the response builder before the handler runs. `@HttpCode(status)`,
 `@ResponseHeader(name, value)` (repeatable, for distinct names) and `@Redirect(url, status?)` let a
 route state something FIXED about its response in its declaration, instead of accepting a request
 context purely to say it.
+
+For bytes or a stream, take the context with `@Params(Ctx())`. Return `ctx.response.send(bytes)`
+with a `Uint8Array` or `ctx.response.stream(body)` with a `ReadableStream<Uint8Array>`. Returning a
+web `Response`, `ArrayBuffer`, array-buffer view, `Blob`, or `ReadableStream` directly logs
+`UnsupportedReturnValueError` and answers `500`, including on a rendered route.
 
 ```typescript
 import {
@@ -731,10 +749,27 @@ class ReportService {
 }
 ```
 
-**Inheritance.** An undecorated subclass inherits its base's decorated methods; a subclass override
-WITHOUT the decorator is not intercepted (the base's replacement stays reachable through `super`). A
-subclass listed in `ingress` inherits the base's handlers and its class-level `@Roles`/ `@UseGuards`
-refusals.
+## Inheritance
+
+List a subclass to register its effective decorators. Class and method pipeline entries run base
+first. Class tags are combined without duplicates. The nearest declaration of each path, version,
+role or permission field wins; roles and permissions on a method, inherited or not, win over those
+on a class.
+
+An undecorated override keeps the base route and runs the override. Declare an HTTP verb to replace
+that method's bindings, or declare a primary ingress decorator to replace its ingress bindings.
+Method tags are combined too, `@ApiResponse` declarations merge by status, and `@Redirect` and
+`@HttpCode` replace each other. Ingress behaviors and gateway handshake guards run base first. Data
+decorators wrap the method that declares them, and an override can call a wrapped base method
+through `super`.
+
+A subclass with no constructor parameters can inherit the nearest `@Inject` list with its optional
+indices, unless a class in between has required constructor parameters of its own. Give such a
+subclass its own `@Inject` list; without one, its arguments are `undefined`. When its own
+constructor takes no arguments, declare `@Inject()` to leave out the inherited list. A
+`createDecorator` handler is called for the class that declares the decorator, not again for a
+subclass. Service tokens and `@Module` declarations belong to the declaring class. Auto-discovery
+finds classes with their own `@Controller`.
 
 ## What it exports
 
@@ -793,7 +828,7 @@ OpenAPI metadata.
 | `ingress`         | `Constructor[]` | `[]`    | Classes carrying non-HTTP ingress decorators (`@Processor`, `@Cron`, `@OnEvent`, …); registered during `onInit`. Independent of `controllers` — see Non-HTTP ingress.                              |
 | `services`        | `Constructor[]` | `[]`    | Service classes to register explicitly.                                                                                                                                                            |
 | `modules`         | `Constructor[]` | `[]`    | Root `@Module` classes to flatten depth-first; imported module providers register before controllers.                                                                                              |
-| `autoDiscover`    | `boolean`       | `false` | Scan `controllersPath` for decorated classes.                                                                                                                                                      |
+| `autoDiscover`    | `boolean`       | `false` | Scan `controllersPath` for decorated classes; a controller needs its own `@Controller`.                                                                                                            |
 | `controllersPath` | `string`        | —       | Glob path used when `autoDiscover` is `true`.                                                                                                                                                      |
 | `enforceSchemas`  | `boolean`       | `true`  | Append the validation capability's middleware for each present `@ValidateXxx` target. `false` keeps schemas description-only (OpenAPI) and silences the missing-provider warning.                  |
 | `enforceRoles`    | `boolean`       | `true`  | Append enforcing authorization middleware for each route carrying `@Roles`/`@Permissions`. `false` keeps the metadata description-only and silences the missing-provider warning.                  |
@@ -820,10 +855,9 @@ principal and `403` when the check fails — the same statuses and bodies the eq
 `@UseGuards(requireRole(...))` spelling produces. A route carrying both decorators requires any of
 the roles AND any of the permissions; method-level declarations override class-level ones.
 
-When **no authorization provider is registered**, a decorated route **fails closed**: it answers
-`501` and the handler never runs — it is never served unguarded — and `register()` warns once per
-affected route naming both remedies (register a provider under `CAPABILITIES.AUTHORIZATION`, or set
-`enforceRoles: false`).
+Without an authorization provider, a restricted route answers `401` to anonymous callers and `501`
+to authenticated callers. The plugin warns once per affected route. Register a provider under
+`CAPABILITIES.AUTHORIZATION` or set `enforceRoles: false`.
 
 `@Public` contributes `security: []` to the OpenAPI document only when the route has no enforced
 `@Roles`/`@Permissions` restriction. It does **not** exempt a route from a guard or from that

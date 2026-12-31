@@ -302,3 +302,19 @@ describe('discovery failure isolation', () => {
     expect(await walkDirectory('/d', fs, ['.ts'], [])).toEqual([]);
   });
 });
+
+it('discovers only classes that declare a controller path', async () => {
+  const result = await discoverControllers(
+    { path: '/d' },
+    createFakeRuntime({ fs: createFakeFileSystem({ '/d/inherited.ts': '' }) }),
+    metadataStore,
+    () => {
+      class Base {}
+      class Child extends Base {}
+      metadataStore.mergeController(Base, { guards: [() => {}] });
+      metadataStore.mergeController(Child, { path: '' });
+      return Promise.resolve({ Base, Child });
+    },
+  );
+  expect(result.controllers.map((target) => target.name)).toEqual(['Child']);
+});

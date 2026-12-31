@@ -78,3 +78,13 @@ These types and extensions apply with `errorHandler({ format: 'rfc9457' })` or `
   formatter lists the offers in `details.detail`.
 - **400 `unsupported-api-version`.** Use a value from the `versions` extension in the configured
   header or Accept parameter.
+
+## Idempotency problem types
+
+`idempotent()` from `@setu-ts/idempotency-plugin` writes these with `format: 'rfc9457'` or
+`'rfc7807'`.
+
+- **409 `idempotency-key-in-use`.** A request with the same key is still running. Wait for the
+  `Retry-After` header, then send the same request with the same key.
+- **422 `idempotency-key-reused`.** The key was already used with a different request. Check what
+  the first request saved, then use a new key for the changed request.

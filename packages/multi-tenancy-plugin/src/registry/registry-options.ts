@@ -21,7 +21,7 @@ export const DEFAULT_UNKNOWN_TENANT_STATUS = 404;
 /** The parsed registry configuration. */
 export type ParsedTenantRegistry =
   | { readonly kind: 'none' }
-  | { readonly kind: 'static'; readonly registry: ITenantRegistry }
+  | { readonly kind: 'static'; readonly registry: StaticTenantRegistry }
   | {
       readonly kind: 'custom';
       readonly registry: ITenantRegistry;

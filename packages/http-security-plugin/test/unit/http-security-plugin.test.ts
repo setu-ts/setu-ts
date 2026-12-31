@@ -141,7 +141,7 @@ describe('HttpSecurityPlugin', () => {
 
       const corsEntry = middlewareAdded.find((m) => m.options.name === 'CorsMiddleware');
       expect(corsEntry).toBeDefined();
-      expect(corsEntry!.options.priority).toBe(125);
+      expect(corsEntry!.options.priority).toBe(38);
     });
 
     it('registers CSRF when csrf option present', () => {
@@ -171,7 +171,7 @@ describe('HttpSecurityPlugin', () => {
 
       const ipEntry = middlewareAdded.find((m) => m.options.name === 'IpSecurityMiddleware');
       expect(ipEntry).toBeDefined();
-      expect(ipEntry!.options.priority).toBe(120);
+      expect(ipEntry!.options.priority).toBe(35);
     });
   });
 
@@ -218,9 +218,9 @@ describe('HttpSecurityPlugin', () => {
       plugin.register(ctx);
 
       const byName = new Map(middlewareAdded.map((m) => [m.options.name, m.options.priority]));
-      expect(byName.get('IpSecurityMiddleware')).toBe(120);
+      expect(byName.get('IpSecurityMiddleware')).toBe(35);
       expect(byName.get('RequestSizeMiddleware')).toBe(180);
-      expect(byName.get('CorsMiddleware')).toBe(125);
+      expect(byName.get('CorsMiddleware')).toBe(38);
       expect(byName.get('SecurityHeadersMiddleware')).toBe(10);
       expect(byName.get('CsrfMiddleware')).toBe(270);
     });
