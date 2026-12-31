@@ -55,7 +55,8 @@ const PLUGIN_NAME = 'worker-pool-plugin';
  *   `defaultPoolSize` or a pool `size` is not a whole number of at least 1, a
  *   `maxMemoryMb` is not one of at least 16, or a `maxQueue` is not one of at
  *   least 0
- * @throws {TypeError} When `pools` is not a plain object with text keys, or
+ * @throws {TypeError} When `options` or a pool entry is not an object, `pools`
+ *   is not a plain object with text keys, or
  *   `defaultPoolSize`, a `maxQueue`, a `maxMemoryMb` or a pool `size` is not a
  *   number
  * @since 0.1.0

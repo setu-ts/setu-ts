@@ -103,8 +103,9 @@ export interface WorkerPoolPluginOptions {
    * Memory limit of each worker, in megabytes; no limit by default. It covers
    * the worker's JavaScript heap, not the bytes of buffers. A worker that
    * needs more ends, its task rejects with `WorkerTaskError` and the pool
-   * replaces it. Applied on Node; Deno and Bun have no such limit, and the
-   * plugin warns at start there. One very large allocation can still end the
+   * replaces it. Applied on Node, unless Node was started with a heap size
+   * flag such as `--max-old-space-size`; Deno and Bun have no such limit. The
+   * plugin warns at start when it is not applied. One very large allocation can still end the
    * whole process, so this is no protection against untrusted input. A whole
    * number of at least 16; anything else throws at construction.
    * @since 0.15.0
