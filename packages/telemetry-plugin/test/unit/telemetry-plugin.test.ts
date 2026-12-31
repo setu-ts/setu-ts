@@ -132,10 +132,10 @@ describe('TelemetryPlugin', () => {
   it('describes the service with OTEL_RESOURCE_ATTRIBUTES, below its own options', async () => {
     const env = {
       OTEL_RESOURCE_ATTRIBUTES:
-        'service.name=env,service.version=2.1.0,service.instance.id=pod%201,broken',
+        'service.name=env;blue,service.version=2.1.0,service.instance.id=pod%201,broken',
     };
     for (const [options, expected] of [
-      [{}, { 'service.name': 'env', 'service.version': '2.1.0' }],
+      [{}, { 'service.name': 'env;blue', 'service.version': '2.1.0' }],
       [
         { serviceName: 'orders', serviceVersion: '3.0.0' },
         { 'service.name': 'orders', 'service.version': '3.0.0' },
@@ -176,6 +176,10 @@ describe('TelemetryPlugin', () => {
       ],
     ]);
     expect(JSON.stringify(warn.mock.calls)).not.toContain('hunter2');
+    const logged = warn.mock.calls[0]![1] as object;
+    expect(logged).not.toBeInstanceOf(Error);
+    expect(logged).not.toHaveProperty('message');
+    expect(logged).not.toHaveProperty('stack');
   });
 
   it("leaves the name of an application's own tracer provider out unless given", async () => {

@@ -308,7 +308,8 @@ export function wrapOtelProvider(
       }
       return {};
     },
-    shutdown: () => provider.shutdown?.() ?? Promise.resolve(),
+    // Without a shutdown of its own, the provider still sends its last spans.
+    shutdown: () => provider.shutdown?.() ?? provider.forceFlush?.() ?? Promise.resolve(),
     forceFlush: () => provider.forceFlush?.() ?? Promise.resolve(),
     get otelProvider() {
       return provider;

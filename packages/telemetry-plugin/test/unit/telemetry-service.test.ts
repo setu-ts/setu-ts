@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NoopTelemetryService, TelemetryService } from '../../src/services/telemetry-service.ts';
 import type { ISpan, ITelemetryService, SpanOptions } from '@setu-ts/common';
 import { TELEMETRY_CONTEXT_OPAQUE } from '@setu-ts/common';
@@ -377,6 +377,28 @@ describe('TelemetryService', () => {
 
   // F7 regression: OtelSpan.spanContext() normalizes numeric traceFlags to
   // 2-hex string. This test verifies that a fake OTel span returning
+  it('gives the caller its own error when that error cannot be read', async () => {
+    const ended = vi.fn();
+    const span = {
+      setAttribute() {},
+      setStatus() {},
+      recordException() {},
+      end: ended,
+      spanContext: () => ({ traceId: 'a'.repeat(32), spanId: 'b'.repeat(16), traceFlags: 1 }),
+    };
+    const service = new TelemetryService({ startSpan: () => span } as never);
+    const thrown = Object.defineProperty(new Error('own'), 'message', {
+      get(): never {
+        throw new TypeError('unreadable');
+      },
+    });
+    const caught = await service
+      .withSpan('work', () => Promise.reject(thrown))
+      .catch((error: unknown) => error);
+    expect(caught === thrown).toBe(true);
+    expect(ended).toHaveBeenCalledOnce();
+  });
+
   // `traceFlags: 1` (number) gets normalized to `"01"` (string).
   it('should normalize numeric traceFlags to 2-hex string in spanContext (F7)', async () => {
     const fakeHost = {

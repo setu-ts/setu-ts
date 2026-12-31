@@ -679,8 +679,8 @@ ${
 
 // drizzle-kit has already read .env. Its values are taken out again, so the files
 // below decide in the order the application reads them. A shell value stays, unless it
-// equals the one in .env: the two cannot be told apart. test/support/migrate.ts passes
-// the test database's address and asks to keep it.
+// equals the one in .env: the two cannot be told apart. SETU_KEEP_DATABASE_URL=1 keeps
+// the shell's DATABASE_URL in that case too, as test/support/migrate.ts does.
 const preloaded = existsSync('.env') ? parseEnv(readFileSync('.env', 'utf8')) : {};
 for (const [name, value] of Object.entries(preloaded)) {
   if (name === 'DATABASE_URL' && process.env.SETU_KEEP_DATABASE_URL) continue;

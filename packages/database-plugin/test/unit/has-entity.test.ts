@@ -13,7 +13,7 @@ it('answers for the tables of drizzle and for the models of prisma', async () =>
 
   const prisma = new PrismaAdapter({
     prismaClient: {
-      order: {},
+      order: { findMany: () => Promise.resolve([]) },
       $connect: async () => {},
       $disconnect: async () => {},
       $transaction: async () => {},
@@ -21,9 +21,9 @@ it('answers for the tables of drizzle and for the models of prisma', async () =>
   } as never);
   expect(prisma.hasEntity('Order')).toBe(false);
   await prisma.connect();
-  expect(['Order', 'order', 'Ordre'].map((name) => prisma.hasEntity(name))).toEqual([
-    true,
-    true,
-    false,
-  ]);
+  expect(
+    ['Order', 'order', 'Ordre', '$connect', 'toString', '__proto__'].map((name) =>
+      prisma.hasEntity(name),
+    ),
+  ).toEqual([true, true, false, false, false, false]);
 });

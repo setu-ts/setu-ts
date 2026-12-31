@@ -193,10 +193,11 @@ describe('onApprovalPending', () => {
   it('drain waits for the callback', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    const { h, service } = await waitingService(() => gate);
+    const callback = vi.fn(() => gate);
+    const { h, service } = await waitingService(callback);
     try {
       await service.start(h.ctx(), 'demo', { messages: MESSAGES });
-      await vi.waitFor(() => expect(service.work.size).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(callback).toHaveBeenCalledOnce());
       let drained = false;
       const draining = service.drain().then(() => {
         drained = true;

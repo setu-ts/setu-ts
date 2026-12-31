@@ -45,8 +45,9 @@ setu new my-app --template rest --dotenv config/local.env
   `test-only-` value that only tests load, so a fresh clone's tests run.
 - For Pub/Sub and Service Bus, `.env.test` also names the local emulator, so tests use it and not
   the real service. In a workspace where a member gains messaging later, or the broker changes, set
-  the address in that member's `.env` and `.env.test` yourself. On Node and Deno, also add
-  `--env-file-if-exists=.env.test` to its test scripts, and `!/.env.test` to its `.gitignore`.
+  the address in that member's `.env` and `.env.test` yourself. Also add
+  `--env-file-if-exists=.env.test` on Node or `--env-file=.env.test` on Deno to its test scripts,
+  and `!/.env.test` to its `.gitignore`.
 - Socket targets get `test/app.test.ts`, which starts the real app, checks `/health` (`/` on the
   minimal host) and stops it.
 - Every target gets a `README.md` and a `.gitignore`, and takes the framework from npm.

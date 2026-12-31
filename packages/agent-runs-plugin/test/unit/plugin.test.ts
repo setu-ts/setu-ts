@@ -230,9 +230,8 @@ describe('AgentRunsPlugin', () => {
     );
   });
   it('leaves a run ready when the app stops during a model call', async () => {
-    const model = new MockLanguageModelV4({
-      doStream: () => Promise.resolve({ stream: new ReadableStream() }),
-    });
+    const doStream = vi.fn(() => Promise.resolve({ stream: new ReadableStream() }));
+    const model = new MockLanguageModelV4({ doStream });
     let captured: IAgentRunStore | undefined;
     const app = createApplication({
       plugins: [
@@ -254,12 +253,7 @@ describe('AgentRunsPlugin', () => {
       const { runId } = await service.startAs({ tenantId: 'tenant', principalId: 'user' }, 'demo', {
         messages: [{ role: 'user', content: 'hi' }],
       });
-      let held = false;
-      for (let attempt = 0; attempt < 200 && !held; attempt++) {
-        held = (await captured?.get(runId))?.leaseOwner !== '';
-        if (!held) await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      expect(held).toBe(true);
+      await vi.waitFor(() => expect(doStream).toHaveBeenCalledOnce());
       // The database is closed after the stop, so read what the last write returned.
       const update = vi.spyOn(captured!, 'update');
       await app.stop();

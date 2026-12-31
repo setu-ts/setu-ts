@@ -241,7 +241,8 @@ export class DnsProvider implements DiscoveryProvider {
 
   /**
    * Looks up each SRV target once. A target that cannot be looked up is left
-   * out while another one can; when none can, the first failure is thrown.
+   * out while another one gives an address. When none does, a failure is thrown,
+   * so a failed lookup is not taken for an empty service.
    */
   async #resolveTargets(
     serviceName: string,
@@ -254,8 +255,10 @@ export class DnsProvider implements DiscoveryProvider {
     const failures = answers.flatMap((answer) =>
       answer.status === 'rejected' ? [answer.reason as unknown] : [],
     );
-    if (failures.length > 0 && failures.length === answers.length) {
-      throw failures.find((failure) => !isNameAbsent(failure)) ?? failures[0];
+    if (!answers.some((answer) => answer.status === 'fulfilled' && answer.value.length > 0)) {
+      const failure = failures.find((reason) => !isNameAbsent(reason));
+      if (failure !== undefined) throw failure;
+      if (failures.length > 0 && failures.length === answers.length) throw failures[0];
     }
     return records.flatMap((record) => {
       const answer = answers[targets.indexOf(record.host)]!;

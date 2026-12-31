@@ -120,8 +120,8 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   to 30 seconds after the response, and a call that runs longer keeps its slot. Without `waitUntil`,
   or after those 30 seconds, queued calls can also hang when other waiting clients have left. A call
   in the queue can then wait until the client leaves; `maxQueue: 0` or a `signal` ends that.
-- On Cloudflare Workers, more calls than `maxConcurrent` can run while calls are queued, with no
-  fixed upper bound. `maxQueue: 0` keeps the limit exact by refusing calls instead of queueing them.
+- On Cloudflare Workers, a queued call whose client left can hold its place in `maxQueue` until the
+  next slot is free.
 - Policies use the shared `breakerPolicyRangeError` validation: `threshold` and `minimumCalls` are
   positive safe integers, `failureRateThreshold` is finite from 1 to 100, `timeout` is finite and
   greater than 0 (count) or at least 10 (rate), at most 2147483647; `resetTimeout` is finite from 0

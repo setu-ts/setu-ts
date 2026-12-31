@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { AUTHENTICATION_FAILURE_STATE_KEY, httpStatusHintOf } from '@setu-ts/common';
 import { harness, definition, row, MESSAGES } from '../fixtures/harness.ts';
+import { AgentRunService } from '../../src/service/agent-run-service.ts';
 import type { AgentRunApprovalRow, AgentRunRow } from '@setu-ts/common';
 
 const LIST_TEXT =
@@ -85,6 +86,32 @@ describe('AgentRunService.list', () => {
         'updatedAt',
         'version',
       ]);
+    } finally {
+      await h.close();
+    }
+  });
+  it('leaves out a principal that differs only in case', async () => {
+    const h = await harness();
+    try {
+      await createRun(h, { id: 'lower', principalId: 'user', createdAt: 20 });
+      await createRun(h, { id: 'upper', principalId: 'USER', createdAt: 10 });
+      // A database that compares text without case returns both.
+      const service = new AgentRunService({
+        ...h.deps,
+        definitions: new Map([['demo', definition({ canAccess: () => true })]]),
+        store: {
+          ...h.store,
+          list: () =>
+            h.store.list({
+              tenantId: 'tenant',
+              limit: 10,
+              visibleTo: { principalId: 'user', definitions: ['demo'] },
+            }),
+        },
+      });
+      const { runs } = await service.list(h.ctx(), { principalId: 'user' });
+      expect(runs.map((run) => run.id)).toEqual(['lower']);
+      expect((await service.list(h.ctx())).runs).toHaveLength(2);
     } finally {
       await h.close();
     }

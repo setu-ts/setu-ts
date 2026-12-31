@@ -384,9 +384,10 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       let instrumentationHandle: { shutdown(): Promise<void> } | null = null;
       logger = () => ctx.logger;
       // An empty environment value names nothing, as an unset variable does.
-      // `OTEL_RESOURCE_ATTRIBUTES` is written like baggage: `key=value,key=value`.
+      // `OTEL_RESOURCE_ATTRIBUTES` is written like baggage, `key=value,key=value`, but a
+      // semicolon belongs to the value.
       const { env } = ctx.runtime;
-      const resourceAttributes = parseBaggage(env.OTEL_RESOURCE_ATTRIBUTES);
+      const resourceAttributes = parseBaggage(env.OTEL_RESOURCE_ATTRIBUTES?.replaceAll(';', '%3B'));
       const resolvedName =
         (serviceName ?? env.OTEL_SERVICE_NAME) ||
         resourceAttributes['service.name'] ||

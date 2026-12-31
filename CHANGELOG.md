@@ -2016,6 +2016,8 @@ All notable changes to this project are documented here. The format follows
   command is unknown, not only why the start failed.
 - **resilience-plugin** (PR pending) — On Workers without `waitUntil`, calls waiting in a bulkhead
   queue no longer hang behind clients that left.
+- **resilience-plugin** (PR pending) — On Workers, a bulkhead keeps to `maxConcurrent` and
+  `maxQueue` when new calls arrive while a waiting one is about to start.
 - **service-discovery-plugin** (PR pending) — A refused Kubernetes or Consul watch waits longer
   after each refusal, and an endpoint listed twice is picked as often as the others.
 - **service-discovery-plugin** (PR pending) — DNS mode `srv` uses the configured `servers` for the

@@ -3,6 +3,10 @@
  * (real Deno worker host) + WorkerPoolPlugin, running fixture task modules
  * that register via `defineWorkerTask`.
  */
+import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
 import { createApplication } from '@setu-ts/kernel';
@@ -235,18 +239,23 @@ describe('WorkerPoolPlugin — e2e on real worker threads', () => {
   });
 
   it('ends only the worker that needs more than maxMemoryMb', async () => {
-    const service = new WorkerPoolService(
-      { maxWorkers: 1, maxMemoryMb: 32 },
-      createRuntimeServices(),
+    // A process of its own: the suite's heap size flag makes Node ignore the limit.
+    const { NODE_OPTIONS: _flags, ...env } = process.env;
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        '--no-warnings',
+        '--import',
+        new URL('../../../../scripts/lib/source-register.ts', import.meta.url).href,
+        '--import',
+        pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm')).href,
+        fileURLToPath(new URL('../fixtures/memory-limit-process.ts', import.meta.url)),
+      ],
+      { env, timeout: 30_000 },
     );
-    try {
-      const error = await service.run(failureTaskUrl, 'memory').catch((caught: unknown) => caught);
-      expect(error).toBeInstanceOf(WorkerTaskError);
-      expect(error).toMatchObject({ remoteCode: 'ERR_WORKER_OUT_OF_MEMORY' });
-      await expect(service.run(echoTaskUrl, { n: 1 })).resolves.toBeDefined();
-    } finally {
-      await service.shutdown();
-    }
+    const { peakMb, ...result } = JSON.parse(stdout) as { peakMb: number };
+    expect(result).toEqual({ remoteCode: 'ERR_WORKER_OUT_OF_MEMORY', next: 'answered' });
+    expect(peakMb).toBeLessThan(1000);
   });
 
   it('should time out (not hang) a real module that never registers a handler', async () => {

@@ -147,7 +147,8 @@ describe('wireWorkerTask', () => {
   ] as const) {
     it(`${sent ? 'sends' : 'leaves out'} an error code of ${JSON.stringify(code)}`, async () => {
       const error = await errorReplyFor(Object.assign(new Error('x'), { code }));
-      expect(error !== undefined && 'code' in error).toBe(sent);
+      expect(error).toMatchObject({ name: 'Error', message: 'x' });
+      expect('code' in error!).toBe(sent);
       if (sent) expect(error?.code).toBe(code);
     });
   }

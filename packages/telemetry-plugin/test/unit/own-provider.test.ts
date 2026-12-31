@@ -61,10 +61,13 @@ describe('tracerProviderFactory', () => {
     const host = wrapOtelProvider(provider, 'scope', undefined, false);
     await expect(host.forceFlush()).resolves.toBeUndefined();
     await expect(host.shutdown()).resolves.toBeUndefined();
-    expect(provider.forceFlush.mock.contexts[0]).toBe(provider);
+    expect(provider.forceFlush.mock.contexts).toEqual([provider, provider]);
     expect(getTracer.mock.contexts[0]).toBe(provider);
     await expect(
       wrapOtelProvider({ getTracer }, 'scope', undefined, false).forceFlush(),
+    ).resolves.toBeUndefined();
+    await expect(
+      wrapOtelProvider({ getTracer }, 'scope', undefined, false).shutdown(),
     ).resolves.toBeUndefined();
   });
 

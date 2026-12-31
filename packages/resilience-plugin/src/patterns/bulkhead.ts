@@ -89,6 +89,12 @@ export class Bulkhead {
   #active = 0;
   /** FIFO queue of waiters awaiting an execution slot. */
   #queue: QueuedWaiter[] = [];
+  /**
+   * Waiters told of a free slot that have not looked at it yet. Filled on
+   * Cloudflare Workers only. They keep their place in `maxQueue` until they look or
+   * the next slot is free: one whose request has ended never looks.
+   */
+  #told = new Set<QueuedWaiter>();
 
   /**
    * @param policy - The concurrency limit and queue bound
@@ -119,9 +125,12 @@ export class Bulkhead {
     return this.#active;
   }
 
-  /** The current number of queued waiters. */
+  /**
+   * The current number of queued waiters. Those told of a free slot count too: they
+   * wait until they have taken it.
+   */
   get queued(): number {
-    return this.#queue.length;
+    return this.#queue.length + this.#told.size;
   }
 
   /**
@@ -154,7 +163,7 @@ export class Bulkhead {
     } catch (reason: unknown) {
       return Promise.reject(reason);
     }
-    if (this.#active >= this.#maxConcurrent && this.#queue.length >= this.#maxQueue) {
+    if (this.#active >= this.#maxConcurrent && this.queued >= this.#maxQueue) {
       return Promise.reject(new BulkheadFullError());
     }
     const work = this.#run(fn, signal);
@@ -205,7 +214,8 @@ export class Bulkhead {
    * @throws {Error} The abort reason when cancelled while queued
    */
   #waitForSlot(signal: AbortSignal | undefined): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+    let own: QueuedWaiter | undefined;
+    const slot = new Promise<void>((resolve, reject) => {
       let settled = false;
       // Replaced below only when there is a signal to detach from, which is
       // what keeps `signal` narrowed inside the listener instead of cast.
@@ -246,7 +256,12 @@ export class Bulkhead {
         };
       }
 
+      own = waiter;
       this.#queue.push(waiter);
+    });
+    if (this.#handsOver) return slot;
+    return slot.then(() => {
+      if (own !== undefined) this.#told.delete(own);
     });
   }
 
@@ -261,7 +276,8 @@ export class Bulkhead {
   #releaseSlot(): void {
     if (!this.#handsOver) {
       this.#active--;
-      for (const waiter of this.#queue.splice(0)) waiter.grant();
+      this.#told = new Set(this.#queue.splice(0));
+      for (const waiter of this.#told) waiter.grant();
       return;
     }
     const next = this.#queue.shift();

@@ -746,7 +746,9 @@ export class PrismaAdapter implements IDatabaseAdapter {
    */
   hasEntity(entity: string): boolean {
     const client = this._client as unknown as Record<string, unknown> | null;
-    return Boolean(client?.[prismaDelegateKey(entity)]);
+    // A model is an object with queries; `$connect` or `toString` is none.
+    const delegate = client?.[prismaDelegateKey(entity)] as Partial<ModelDelegate> | undefined;
+    return typeof delegate === 'object' && typeof delegate?.findMany === 'function';
   }
 
   /**

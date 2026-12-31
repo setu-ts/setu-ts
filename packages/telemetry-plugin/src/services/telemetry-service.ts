@@ -133,7 +133,11 @@ class OtelSpan implements ISpan {
   }
 
   recordException(error: Error): void {
-    this.#span.recordException(maskException(error));
+    try {
+      this.#span.recordException(maskException(error));
+    } catch {
+      // An error whose fields cannot be read; the caller still gets that error.
+    }
   }
 
   end(): void {

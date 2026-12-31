@@ -639,6 +639,13 @@ describe('DnsProvider — SRV targets looked up with the same resolver', () => {
     ).rejects.toThrow('ETIMEOUT');
   });
 
+  it('fails when one target cannot be looked up and the others have no address', async () => {
+    const one = (code: string) => (name: string) =>
+      name === 'a.internal' ? failing(code) : Promise.resolve([]);
+    await expect(provider(one('ETIMEOUT')).resolve('billing')).rejects.toThrow('ETIMEOUT');
+    expect(await provider(one('ENOTFOUND')).resolve('billing')).toEqual([]);
+  });
+
   it('answers with no instances when every target is absent', async () => {
     expect(await provider(() => failing('ENOTFOUND')).resolve('billing')).toEqual([]);
   });

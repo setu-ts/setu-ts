@@ -719,12 +719,14 @@ describe('getAs and cancelAs', () => {
     async (identity) => {
       const h = await harness();
       try {
-        await expect(h.service.getAs(identity as never, 'run')).rejects.toMatchObject({
-          name: 'AgentRunStateError',
-        });
-        await expect(h.service.cancelAs(identity as never, 'run')).rejects.toMatchObject({
-          name: 'AgentRunStateError',
-        });
+        for (const call of [
+          h.service.getAs(identity as never, 'run'),
+          h.service.cancelAs(identity as never, 'run'),
+        ]) {
+          const error: unknown = await call.catch((reason: unknown) => reason);
+          expect(error).toMatchObject({ name: 'AgentRunStateError' });
+          expect(httpStatusHintOf(error)).toMatchObject({ status: 409 });
+        }
       } finally {
         await h.close();
       }

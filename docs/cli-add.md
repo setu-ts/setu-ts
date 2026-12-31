@@ -386,8 +386,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   `out` that `setu` can read: a relative path inside the project, of ASCII letters, digits and
   `_./-`.
 - On Node, the generated `drizzle.config.ts` reads the dotenv files in the application's order, so a
-  `DATABASE_URL` in `.env.local` wins over the one in `.env`. On Bun and Deno `drizzle-kit` reads
-  `.env` first by itself, and the value there wins.
+  `DATABASE_URL` in `.env.local` wins over the one in `.env`. A `DATABASE_URL` from the shell wins
+  over both, unless it equals the one in `.env`; add `SETU_KEEP_DATABASE_URL=1` to keep it then too.
+  On Bun and Deno `drizzle-kit` reads `.env` first by itself, and the value there wins.
 - Without `--type`, a project that already has Drizzle or Prisma keeps it.
 - The generated `drizzle.config.ts` stops a connecting command that runs without `DATABASE_URL` and
   names the variable.

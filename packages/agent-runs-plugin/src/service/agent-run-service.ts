@@ -240,7 +240,6 @@ export class AgentRunService implements IAgentRunService {
         .finally(() => {
           if (this.active.get(run.id) === log) this.active.delete(run.id);
           this.#running.delete(run.id);
-          this.work.delete(work);
         })
         .then(async () => {
           if (this.#closed) return;
@@ -252,6 +251,8 @@ export class AgentRunService implements IAgentRunService {
           lease.stop(true);
         })
         .then(async () => {
+          // The store is no longer read; the callbacks are waited for separately.
+          this.work.delete(work);
           await Promise.all(callbacks);
         });
       this.work.add(work);
@@ -417,8 +418,11 @@ export class AgentRunService implements IAgentRunService {
         });
         return { rows: page.runs, ...(page.next === undefined ? {} : { next: page.next }) };
       },
-      // The tenant again: a database may compare text without case.
-      async (row) => row.tenantId === tenantId && (await this.#mayAccess(ctx, row)),
+      // The tenant and principal again: a database may compare text without case.
+      async (row) =>
+        row.tenantId === tenantId &&
+        (parsed.principalId === undefined || row.principalId === parsed.principalId) &&
+        (await this.#mayAccess(ctx, row)),
       (row) => ({ createdAt: row.createdAt, id: row.id }),
     );
     return {

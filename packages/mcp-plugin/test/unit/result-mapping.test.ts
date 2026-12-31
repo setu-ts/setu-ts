@@ -283,6 +283,9 @@ describe('result mapping table', () => {
   it.each([
     ['a refusal', 404, '{"title":"Not found"}', 'Not found'],
     ['a refusal without a title', 404, '{}', 'The request was refused (404).'],
+    ['a failure', 504, '{}', 'The tool failed.'],
+    ['a redirect', 302, '', 'The tool answered with a redirect, which is not followed.'],
+    ['a refusal over the byte bound', 404, 'x'.repeat(1025), 'The tool result is too large.'],
     ['a refusal with broken JSON', 404, '{', 'The request was refused (404).'],
     [
       'a success whose result was not kept',

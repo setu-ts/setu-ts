@@ -551,6 +551,129 @@ describe('Bulkhead slot hand-over', () => {
     expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
   });
 
+  describe('on Workers, calls told of a free slot', () => {
+    /** One slot and one place: A runs, B waits, and `told` runs once B is told. */
+    function toldCall(told: (bulkhead: Bulkhead) => void, signal?: AbortSignal) {
+      const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, onWorkers);
+      const gate = deferred<void>();
+      const a = bulkhead.run(() => gate.promise);
+      const b = bulkhead.run(() => Promise.resolve('b'), signal);
+      // Runs after the slot was freed and before B looks at it.
+      void gate.promise.then(() => told(bulkhead));
+      gate.resolve();
+      return { bulkhead, a, b };
+    }
+
+    it('keep their place when a new call takes the slot, and then queue again', async () => {
+      const seen: unknown[] = [];
+      const c = deferred<void>();
+      const { bulkhead, a, b } = toldCall((it) => {
+        seen.push([it.active, it.queued]);
+        void it.run(() => c.promise);
+        seen.push([it.active, it.queued]);
+        it.run(() => Promise.resolve()).catch((error: unknown) => seen.push(error));
+      });
+      await a;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(seen).toEqual([[0, 1], [1, 1], expect.any(BulkheadFullError)]);
+      expect([bulkhead.active, bulkhead.queued]).toEqual([1, 1]);
+      c.resolve();
+      expect(await b).toBe('b');
+      expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+    });
+
+    it('leave the count when they take the slot', async () => {
+      const { bulkhead, b } = toldCall(() => {});
+      expect(await b).toBe('b');
+      expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+    });
+
+    it.each([false, true])(
+      'leave the count when aborted before they look (slot taken: %s)',
+      async (taken) => {
+        const controller = new AbortController();
+        const c = deferred<void>();
+        const { bulkhead, b } = toldCall((it) => {
+          if (taken) void it.run(() => c.promise);
+          controller.abort(new Error('left'));
+        }, controller.signal);
+        await expect(b).rejects.toThrow('left');
+        expect([bulkhead.active, bulkhead.queued]).toEqual([taken ? 1 : 0, 0]);
+        const d = bulkhead.run(() => Promise.resolve('d'));
+        c.resolve();
+        expect(await d).toBe('d');
+        expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+      },
+    );
+
+    it('hold a place only until the next free slot when their request has ended', async () => {
+      const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, onWorkers);
+      const gate = deferred<void>();
+      const a = bulkhead.run(() => gate.promise);
+      // Workers drops the continuations of a request that has ended.
+      vi.stubGlobal(
+        'Promise',
+        class<T> extends Promise<T> {
+          constructor(executor: (resolve: () => void, reject: () => void) => void) {
+            super(() => {});
+            executor(
+              () => {},
+              () => {},
+            );
+          }
+        },
+      );
+      try {
+        void bulkhead.run(() => Promise.resolve('gone'));
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      gate.resolve();
+      await a;
+      expect([bulkhead.active, bulkhead.queued]).toEqual([0, 1]);
+      const c = deferred<string>();
+      const running = bulkhead.run(() => c.promise);
+      await expect(bulkhead.run(() => Promise.resolve('d'))).rejects.toThrow(BulkheadFullError);
+      c.resolve('c');
+      expect(await running).toBe('c');
+      expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+      const e = deferred<string>();
+      const next = [bulkhead.run(() => e.promise), bulkhead.run(() => Promise.resolve('f'))];
+      e.resolve('e');
+      expect(await Promise.all(next)).toEqual(['e', 'f']);
+    });
+
+    it('never pass maxQueue while calls keep arriving', async () => {
+      const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, onWorkers);
+      let left = 30;
+      let peak = 0;
+      let refused = 0;
+      const calls: Promise<unknown>[] = [];
+      const add = (): void => {
+        const gate = deferred<void>();
+        calls.push(
+          bulkhead
+            .run(() => {
+              setTimeout(gate.resolve, 0);
+              return gate.promise;
+            })
+            .catch(() => void refused++),
+        );
+        void gate.promise.then(() => {
+          if (left-- > 0) for (const next of [add, add]) next();
+          peak = Math.max(peak, bulkhead.queued);
+        });
+      };
+      add();
+      add();
+      await vi.waitFor(() => expect([left <= 0, bulkhead.active]).toEqual([true, 0]));
+      await Promise.all(calls);
+      expect(peak).toBe(1);
+      expect(refused).toBeGreaterThan(0);
+      expect(bulkhead.queued).toBe(0);
+    });
+  });
+
   it('on Workers a waiting call whose request has ended keeps no slot', async () => {
     const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, onWorkers);
     const gate = deferred<void>();

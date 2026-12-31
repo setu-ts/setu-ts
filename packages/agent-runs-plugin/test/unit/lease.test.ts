@@ -66,6 +66,7 @@ describe('fenced lease', () => {
         status: 'running',
         leaseOwner: '',
         leaseUntil: h.runtime.now() + 30000,
+        crashes: 3,
       });
       await h.store.update('run', { leaseVersion: 1 }, { leaseOwner: '', crashes: 3 });
       expect(

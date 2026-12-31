@@ -80,7 +80,7 @@ export async function mapResult(
           await reader.cancel();
           return response.ok
             ? undeliverable(response.status, replayed)
-            : toolError('The tool result is too large.');
+            : markReplayed(toolError('The tool result is too large.'), replayed);
         }
         chunks.push(chunk.value);
       }
@@ -98,9 +98,12 @@ export async function mapResult(
   }
   const text = new TextDecoder().decode(bytes);
   const status = response.status;
-  if (status >= 500) return toolError('The tool failed.');
+  if (status >= 500) return markReplayed(toolError('The tool failed.'), replayed);
   if (status >= 300 && status < 400)
-    return toolError('The tool answered with a redirect, which is not followed.');
+    return markReplayed(
+      toolError('The tool answered with a redirect, which is not followed.'),
+      replayed,
+    );
   const media = (response.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
   const json = media === 'application/json' || media.endsWith('+json');
   let value: unknown;
