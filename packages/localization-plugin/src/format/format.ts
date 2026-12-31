@@ -85,8 +85,13 @@ export function dateCacheSize(): number {
   return dateCache.size;
 }
 
-/** Renders one placeholder value as text. */
-function render(value: unknown, locale: string, timeZone: string | undefined): string {
+/** Renders one placeholder value as text; `plain` prints a number without grouping. */
+function render(
+  value: unknown,
+  locale: string,
+  timeZone: string | undefined,
+  plain: boolean,
+): string {
   if (value === null || value === undefined) {
     return '';
   }
@@ -94,7 +99,11 @@ function render(value: unknown, locale: string, timeZone: string | undefined): s
     return value;
   }
   if (typeof value === 'number' || typeof value === 'bigint') {
-    return cached(numberCache, locale, () => new Intl.NumberFormat(locale)).format(value);
+    return cached(
+      numberCache,
+      plain ? `${locale}|plain` : locale,
+      () => new Intl.NumberFormat(locale, plain ? { useGrouping: false } : undefined),
+    ).format(value);
   }
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) {
@@ -112,8 +121,11 @@ function render(value: unknown, locale: string, timeZone: string | undefined): s
   return String(value);
 }
 
-/** `{name}` — a placeholder name is letters, digits, `_`, `.` or `-`. */
-const PLACEHOLDER = /\{([A-Za-z0-9_.-]+)\}/g;
+/**
+ * `{name}` or `{name:plain}` — a placeholder name is letters, digits, `_`, `.`
+ * or `-`. Internal — the catalogue check reads names with the same rule.
+ */
+export const PLACEHOLDER: RegExp = /\{([A-Za-z0-9_.-]+)(:plain)?\}/g;
 
 /** Selects the plural form for `count`, falling back to `other`. */
 function selectForm(forms: PluralForms, count: number, locale: string): string {
@@ -128,7 +140,8 @@ function selectForm(forms: PluralForms, count: number, locale: string): string {
  *
  * A string message has each `{name}` replaced by `values[name]`, rendered per
  * {@linkcode FormatValues}; a placeholder whose name is absent from `values` is
- * left VERBATIM. A plural message selects its form with
+ * left VERBATIM. `{name:plain}` prints a number without grouping, for an order
+ * number or a year: `1234567`, not `1,234,567`. A plural message selects its form with
  * `Intl.PluralRules(locale).select(values.count)` — `other` when the locale's
  * rules pick a form the message lacks — then formats it the same way. In
  * English `count: 0` selects `other`, not `zero`.
@@ -164,7 +177,9 @@ export function format(
     }
     text = selectForm(message, count, locale);
   }
-  return text.replace(PLACEHOLDER, (whole, name: string) =>
-    Object.hasOwn(values, name) ? render(values[name], locale, options.timeZone) : whole,
+  return text.replace(PLACEHOLDER, (whole, name: string, plain?: string) =>
+    Object.hasOwn(values, name)
+      ? render(values[name], locale, options.timeZone, plain !== undefined)
+      : whole,
   );
 }

@@ -642,7 +642,7 @@ try {
     } catch { continue; }
     seen.rendered = true;
     if (out.includes(HOSTILE)) seen.raw = true;
-    if (out.includes(HOSTILE) || out.includes(ESCAPED_HOSTILE)) seen.delivered = true;
+    if (carriesPayload(out)) seen.delivered = true;
     try {
       urlRenders.push(await renderComponent(${c.name} as never, deliver(URL_PAYLOAD)));
     } catch { /* this shape does not fit; another mode covers it */ }
@@ -660,7 +660,7 @@ try {
     escaped: !seen.raw,
     urlRenders,
     delivered: seen.delivered,
-    reached: reach.includes(HOSTILE) || reach.includes(ESCAPED_HOSTILE),
+    reached: carriesPayload(reach),
   }));
 } catch (error) {
   console.log(JSON.stringify({ index: ${index}, ok: false, error: String(error) }));
@@ -671,12 +671,19 @@ try {
 
   return `/** @jsxImportSource hono/jsx */
 import { renderComponent } from '../../packages/view-plugin/src/render/normalize.ts';
+import { scriptData } from '../../packages/view-plugin/src/html.ts';
 import { html } from 'hono/html';
 
 const HOSTILE = ${JSON.stringify(HOSTILE)};
 const ESCAPED_HOSTILE = ${JSON.stringify(escapeHtml(HOSTILE))};
 const URL_PAYLOAD = ${JSON.stringify(URL_PAYLOAD)};
 const DEPTHS = ${JSON.stringify(DELIVERY_DEPTHS)};
+
+// The payload in the output, in any form a component may give it: as it is,
+// escaped by the renderer, or as the JSON that the real \`scriptData()\` writes.
+const JSON_HOSTILE = String(scriptData(HOSTILE));
+const carriesPayload = (out: string): boolean =>
+  [HOSTILE, ESCAPED_HOSTILE, JSON_HOSTILE].some((form) => out.includes(form));
 
 // Payload delivery in several MODES, because no single one is faithful for
 // every shape. hono escapes an attribute value only when it is

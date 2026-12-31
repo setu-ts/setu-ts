@@ -46,6 +46,7 @@ export function registerUserRoutes(router: IRouterApi): void {
   Without a logger, only 5xx reaches the runtime error sink.
 - `respond` sees the normalized, masked error and resolved status. A returned response owns its
   status, headers and body; `undefined` falls through to the configured formatter.
+- `respondToUnmatched: true` lets `respond` answer an address without a route too.
 
 ## Other options
 

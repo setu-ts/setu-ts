@@ -14,6 +14,7 @@ import type {
 import {
   CAPABILITIES,
   describeValueKind,
+  createRedactionService,
   PLUGIN_PRIORITY,
   resolveRegistryEntry,
   optionChecks,
@@ -37,6 +38,9 @@ import { VERSION } from '../version.ts';
 const PLUGIN_NAME = 'events-plugin';
 
 const checks = optionChecks(PLUGIN_NAME);
+
+/** Masks URL userinfo in a record written to the runtime's last-resort sink. */
+const URL_USERINFO_MASK = createRedactionService({ fields: {} });
 
 /**
  * Creates the EventsPlugin.
@@ -140,23 +144,29 @@ export function EventsPlugin(options?: EventsPluginOptions): IPlugin {
       const logger = ctx.services.has(CAPABILITIES.LOGGER)
         ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
         : undefined;
+      // Without a logger the line goes to `runtime.reportError`, as the kernel
+      // reports a failing route, with URL userinfo masked.
+      const report =
+        (level: 'error' | 'warn') =>
+        (msg: string, metadata?: Record<string, unknown>): void => {
+          if (logger !== undefined) return logger[level](msg, metadata);
+          ctx.runtime.reportError?.(URL_USERINFO_MASK.redactRecord({ level, msg, ...metadata }));
+        };
+      const output = { error: report('error'), warn: report('warn') };
 
       // Build default error handler if not provided.
       const defaultErrorHandler: (
         error: unknown,
         event: import('@setu-ts/common').IDomainEvent,
       ) => void = (error, event) => {
-        if (logger) {
-          // Serialize the raw `Error` (X2-5): a raw `Error` in log metadata
-          // renders as `{}` under `JSON.stringify`. Serialized explicitly so the
-          // line stays correct under a third-party `ILogger` that does not
-          // normalize metadata.
-          logger.error('Event handler failed', {
-            error: serializeError(error),
-            eventType: event.type,
-          });
-        }
-        // Silent no-op if no logger.
+        // Serialize the raw `Error` (X2-5): a raw `Error` in log metadata
+        // renders as `{}` under `JSON.stringify`. Serialized explicitly so the
+        // line stays correct under a third-party `ILogger` that does not
+        // normalize metadata.
+        output.error('Event handler failed', {
+          error: serializeError(error),
+          eventType: event.type,
+        });
       };
 
       // Use custom errorHandler if provided, otherwise use default.
@@ -169,7 +179,7 @@ export function EventsPlugin(options?: EventsPluginOptions): IPlugin {
       };
 
       // Create the bus.
-      const bus = new InMemoryEventBus(dispatchOptions, logger);
+      const bus = new InMemoryEventBus(dispatchOptions, output);
 
       // M98j: attach the collector ONLY when observation was opted in, with
       // the runtime's monotonic clock. Attachment goes through the internal
@@ -224,7 +234,19 @@ export function EventsPlugin(options?: EventsPluginOptions): IPlugin {
         data: { handlers: bus.subscriptionCount },
       }));
 
-      // Register shutdown hook. The collector closes FIRST — a late
+      // With `async: true` nobody awaits the handlers, so a stop waits for them
+      // here, after the running requests and before any plugin closes. The
+      // kernel ends the wait at `StartOptions.hookTimeoutMs`. Another plugin may
+      // finish its work, and publish, after this hook; those events are waited
+      // for again before the first close hook, unless the time already ran out.
+      ctx.lifecycle.onShutdown(async () => {
+        let idle = false;
+        ctx.lifecycle.onClose(() => (idle ? bus.whenIdle() : undefined));
+        await bus.whenIdle();
+        idle = true;
+      });
+
+      // Register close hook. The collector closes FIRST — a late
       // observation is discarded, then state is cleared — exactly the plan's
       // "close detaches first, then clears" order. Detaching the observer
       // makes the bus's hot path a single failing WeakMap probe again.
@@ -233,6 +255,11 @@ export function EventsPlugin(options?: EventsPluginOptions): IPlugin {
         attachEventObserver(bus, null);
         collector?.close();
         bus.clear();
+        if (bus.pendingCount > 0) {
+          output.warn('Event handling was unfinished when the application closed', {
+            unfinished: bus.pendingCount,
+          });
+        }
       });
     },
   };

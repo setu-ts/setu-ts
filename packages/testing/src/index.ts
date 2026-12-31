@@ -13,6 +13,12 @@ export type { TestAppFromApp, TestAppFromPlugins, TestAppOptions } from './test-
 export { overrideCapability } from './override-capability.ts';
 export { overrideProvider } from './override-provider.ts';
 
+export { createTestClock } from './test-clock.ts';
+export type { TestClock } from './test-clock.ts';
+
+export { createCookieJar } from './cookie-jar.ts';
+export type { CookieJar } from './cookie-jar.ts';
+
 export { createMockPlugin } from './mock-plugin.ts';
 export type { MockPluginOptions } from './mock-plugin.ts';
 

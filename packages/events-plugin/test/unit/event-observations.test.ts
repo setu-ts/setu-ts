@@ -520,6 +520,7 @@ describe('EventsPlugin diagnostics registration (M98j)', () => {
       },
       lifecycle: {
         onInit: (hook: () => void) => void hooks.push(hook),
+        onShutdown: () => {},
         onClose: (hook: () => void) => void hooks.push(hook),
       },
       health: { register: () => {} },
@@ -551,7 +552,7 @@ describe('EventsPlugin diagnostics registration (M98j)', () => {
           if (_key === CAPABILITIES.EVENTS_DIAGNOSTICS) registered = value;
         },
       },
-      lifecycle: { onInit: (_hook: () => void) => {}, onClose: (_hook: () => void) => {} },
+      lifecycle: { onInit: () => {}, onShutdown: () => {}, onClose: () => {} },
       health: { register: () => {} },
       runtime: clockRuntime(new MutableClock()),
       logger: undefined,
@@ -736,6 +737,7 @@ describe('Observation never changes dispatch (M98j review fixes)', () => {
       },
       lifecycle: {
         onInit: () => {},
+        onShutdown: () => {},
         onClose: (hook: () => Promise<void>) => void (closeHook = hook),
       },
       health: { register: () => {} },

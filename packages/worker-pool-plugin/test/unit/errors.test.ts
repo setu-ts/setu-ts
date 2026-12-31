@@ -3,6 +3,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
+import { httpStatusHintOf } from '@setu-ts/common';
+
 import {
   WorkerPoolUnavailableError,
   WorkerQueueFullError,
@@ -64,5 +66,49 @@ describe('WorkerQueueFullError', () => {
     expect(error.taskModule).toBe('file:///t.ts');
     expect(error.limit).toBe(10);
     expect(error.message).toBe('Worker pool queue is full (10 pending) for file:///t.ts');
+  });
+});
+
+describe('what an uncaught pool error answers', () => {
+  it('is 503 for a full pool and 504 for a task over its limit, without the module path', () => {
+    const full = httpStatusHintOf(new WorkerQueueFullError('file:///home/app/t.ts', 10));
+    const slow = httpStatusHintOf(new WorkerTaskTimeoutError('file:///home/app/t.ts', 50));
+    expect(full).toMatchObject({ status: 503, title: 'Service Unavailable' });
+    expect(slow).toMatchObject({ status: 504, title: 'Gateway Timeout' });
+    expect(JSON.stringify([full, slow])).not.toContain('app');
+  });
+});
+
+describe('what WorkerTaskError keeps of the remote error', () => {
+  it('has the code and the chain of causes', () => {
+    const error = new WorkerTaskError('file:///t.ts', {
+      name: 'ImportError',
+      message: 'could not read',
+      code: 'E_IMPORT',
+      cause: {
+        name: 'SystemError',
+        message: 'no such file',
+        stack: 'SystemError: no such file\n    at task.ts:1',
+        code: 'ENOENT',
+        cause: { name: 'Error', message: 'root' },
+      },
+    });
+    expect(error.remoteCode).toBe('E_IMPORT');
+    const cause = error.cause as Error & { readonly code?: unknown };
+    expect(cause).toBeInstanceOf(Error);
+    expect([cause.name, cause.message, cause.code]).toEqual([
+      'SystemError',
+      'no such file',
+      'ENOENT',
+    ]);
+    expect(cause.stack).toBe('SystemError: no such file\n    at task.ts:1');
+    expect(cause.cause).toMatchObject({ name: 'Error', message: 'root' });
+    expect(cause.cause).not.toHaveProperty('code');
+  });
+
+  it('has neither when the remote error had none', () => {
+    const error = new WorkerTaskError('file:///t.ts', { name: 'Error', message: 'x' });
+    expect(error.remoteCode).toBeUndefined();
+    expect('cause' in error).toBe(false);
   });
 });

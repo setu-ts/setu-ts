@@ -30,6 +30,8 @@ describe('preferredEncodings — the Accept-Encoding weight table', () => {
     // q=0 is never a candidate.
     ['br;q=0, gzip', ['gzip']],
     ['gzip;q=0', []],
+    // The parameter's name ignores case.
+    ['gzip;Q=0, br;Q=0.5', ['br']],
     ['br;q=0, gzip;q=0', []],
     // identity ranked above both compressed forms serves the plain file first.
     ['identity;q=1, br;q=0.8, gzip;q=0.5', ['identity', 'br', 'gzip']],

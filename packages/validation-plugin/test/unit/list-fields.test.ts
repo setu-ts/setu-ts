@@ -41,6 +41,17 @@ describe('listFieldsOf — list fields of a Zod object', () => {
     expect(kinds).toEqual({ values: 'list' });
   });
 
+  it('reads a wrapped list used twice in one union as list', () => {
+    const wrapped = z.array(z.string()).optional();
+    const kinds = kindsOf(
+      z.object({
+        same: z.union([wrapped, wrapped]),
+        inner: z.union([wrapped.nullable(), wrapped]),
+      }),
+    );
+    expect(kinds).toEqual({ same: 'list', inner: 'list' });
+  });
+
   it('reads a union of a list and something else as maybe', () => {
     const kinds = kindsOf(
       z.object({ values: z.union([z.array(z.string()), z.string(), z.number()]) }),

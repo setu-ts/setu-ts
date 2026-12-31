@@ -119,6 +119,38 @@ function checkHandlerEntry(
 }
 
 /**
+ * Refuses two declared handlers for one type: only one of them could ever run.
+ *
+ * @param entries - The checked entries
+ * @param option - Which list they were declared in
+ * @returns The name of the entry that handles each type
+ * @throws {TypeError} When two entries share a `type`; the message names both
+ */
+function refuseDuplicateTypes(
+  entries: readonly (CommandHandlerRegistration | QueryHandlerRegistration)[],
+  option: 'commandHandlers' | 'queryHandlers',
+): ReadonlyMap<string, string> {
+  const label = (index: number): string => {
+    const { handler } = entries[index];
+    const name = typeof handler === 'function' ? handler.name : handler.constructor?.name;
+    return `${option}[${index}]${name && name !== 'Object' && name !== 'handler' ? ` (${name})` : ''}`;
+  };
+  const seen = new Map<string, number>();
+  for (const [index, { type }] of entries.entries()) {
+    const first = seen.get(type);
+    if (first !== undefined) {
+      const kind = option === 'commandHandlers' ? 'command' : 'query';
+      throw new TypeError(
+        `cqrs-plugin: ${label(first)} and ${label(index)} both handle the ${kind} "${type}". ` +
+          `A ${kind} has one handler: remove one of them, or give it another type.`,
+      );
+    }
+    seen.set(type, index);
+  }
+  return new Map([...seen].map(([type, index]) => [type, label(index)]));
+}
+
+/**
  * Creates the CQRS plugin.
  *
  * Registers three services:
@@ -151,8 +183,9 @@ function checkHandlerEntry(
  * @param options - Plugin configuration
  * @returns The plugin instance
  * @throws {TypeError} When `behaviors`, `commandHandlers` or `queryHandlers`
- *   is not a list, or a declared entry is no object, has no text `type`, or
- *   carries no `handle` method where its shape requires one
+ *   is not a list, or a declared entry is no object, has no text `type`,
+ *   carries no `handle` method where its shape requires one, or shares its
+ *   `type` with another entry of the list
  * @since 0.1.0
  */
 export function CqrsPlugin(options?: CqrsPluginOptions): IPlugin {
@@ -174,6 +207,8 @@ export function CqrsPlugin(options?: CqrsPluginOptions): IPlugin {
   for (const [index, entry] of queryHandlers.entries()) {
     checkHandlerEntry(entry, index, 'queryHandlers');
   }
+  const declaredCommands = refuseDuplicateTypes(commandHandlers, 'commandHandlers');
+  const declaredQueries = refuseDuplicateTypes(queryHandlers, 'queryHandlers');
 
   // Split the two arms once, at plugin construction. Instances keep their
   // `register()` timing (byte-identical to the pre-factory behaviour);
@@ -231,6 +266,8 @@ export function CqrsPlugin(options?: CqrsPluginOptions): IPlugin {
       );
       const commandBus = new CommandBus(instanceBehaviors);
       const queryBus = new QueryBus(instanceBehaviors);
+      for (const [type, label] of declaredCommands) commandBus.declare(type, label);
+      for (const [type, label] of declaredQueries) queryBus.declare(type, label);
 
       // Register the declaratively-supplied handler INSTANCES. Done here rather
       // than left to the application because the buses do not exist until this

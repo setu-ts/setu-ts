@@ -9,15 +9,12 @@ decorators, database support, and authentication.
 ## Installation
 
 ```bash
-npm install @setu-ts/rest-starter
-# Deno: deno add npm:@setu-ts/rest-starter
+npm install @setu-ts/rest-starter swagger-ui-dist
+# Deno: deno add npm:@setu-ts/rest-starter npm:swagger-ui-dist
 ```
 
-Or via npm/yarn/pnpm when using the Node-compatible runtime:
-
-```bash
-npm install @setu-ts/rest-starter
-```
+`swagger-ui-dist` serves the API documentation page. Leave it out when you set `openapi: false` or
+choose the CDN assets described under [Options](#options).
 
 ## Usage
 
@@ -121,7 +118,7 @@ body. When `validation.errorFormat` names another format, such as `'nestjs'`, th
 `openapi: { errorSchema: 'rfc9457' }` to set it anyway.
 
 `RestStarterOptions` is one optional field per plugin. Every field is optional and `createRestApp()`
-with no arguments is valid.
+with no arguments is valid. A name that is not an option, such as `databse`, stops the start.
 
 Nine fields configure a plugin the starter **always** registers — omitting one takes that plugin's
 defaults, except `runtime` and `httpSecurity`, which carry the body bound below, and `openapi`,
@@ -138,6 +135,8 @@ whose error-body and bearer sign-in defaults are described above:
 | `metrics`      | `MetricsPluginOptions`      |
 | `openapi`      | `OpenApiPluginOptions`      |
 | `decorators`   | `DecoratorPluginOptions`    |
+
+`false` for `health`, `metrics` or `openapi` leaves that plugin and its routes out.
 
 <!-- version:history -->
 

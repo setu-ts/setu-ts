@@ -264,6 +264,7 @@ describe('ValidationPlugin E2E — with real application', () => {
     const resp = await kernelApp.inject({
       method: 'POST',
       url: 'http://localhost/data',
+      headers: { 'content-type': 'application/json' },
       body: '{bad json}',
     });
 

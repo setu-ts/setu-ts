@@ -5,6 +5,7 @@
  */
 
 import type { WorkerErrorShape } from '@setu-ts/common';
+import { withHttpStatusHint } from '@setu-ts/common';
 
 /**
  * Thrown by `run()` when the runtime provides no worker support (no
@@ -22,7 +23,8 @@ export class WorkerPoolUnavailableError extends Error {
 /**
  * Thrown by `run()` when the task handler threw on the worker, or when the
  * worker crashed while the task was in flight. Carries the remote error's
- * serialized shape.
+ * serialized shape; its `cause`, when the remote error had one, is an `Error`
+ * rebuilt from what the worker sent.
  *
  * @since 0.1.0
  */
@@ -33,21 +35,45 @@ export class WorkerTaskError extends Error {
   readonly remoteName: string;
   /** The remote error's `stack`, when the worker provided one. */
   readonly remoteStack?: string;
+  /**
+   * The remote error's `code`, such as `ENOENT`, when it had one.
+   *
+   * @since 0.15.0
+   */
+  readonly remoteCode?: string | number;
 
   constructor(taskModule: string, remote: WorkerErrorShape) {
-    super(`Worker task failed (${taskModule}): ${remote.name}: ${remote.message}`);
+    super(
+      `Worker task failed (${taskModule}): ${remote.name}: ${remote.message}`,
+      remote.cause === undefined ? undefined : { cause: rebuildError(remote.cause) },
+    );
     this.name = 'WorkerTaskError';
     this.taskModule = taskModule;
     this.remoteName = remote.name;
     if (remote.stack !== undefined) {
       this.remoteStack = remote.stack;
     }
+    if (remote.code !== undefined) {
+      this.remoteCode = remote.code;
+    }
   }
+}
+
+/** Rebuilds the `cause` chain a worker sent, so that loggers print it. */
+function rebuildError(shape: WorkerErrorShape): Error {
+  const error = new Error(
+    shape.message,
+    shape.cause === undefined ? undefined : { cause: rebuildError(shape.cause) },
+  );
+  error.name = shape.name;
+  if (shape.stack !== undefined) error.stack = shape.stack;
+  return shape.code === undefined ? error : Object.assign(error, { code: shape.code });
 }
 
 /**
  * Thrown by `run()` when a task exceeds its timeout. The worker running the
  * task is terminated and replaced — in-flight JavaScript cannot be cancelled.
+ * Uncaught in a request, it answers `504`.
  *
  * @since 0.1.0
  */
@@ -62,12 +88,18 @@ export class WorkerTaskTimeoutError extends Error {
     this.name = 'WorkerTaskTimeoutError';
     this.taskModule = taskModule;
     this.timeoutMs = timeoutMs;
+    withHttpStatusHint(this, {
+      status: 504,
+      title: 'Gateway Timeout',
+      detail: 'A background task did not finish within its time limit.',
+    });
   }
 }
 
 /**
  * Thrown by `run()` when the pool's pending queue is at its bound, shedding
- * the task instead of growing memory without limit.
+ * the task instead of growing memory without limit. Uncaught in a request, it
+ * answers `503`, so the client can try again.
  *
  * @since 0.1.0
  */
@@ -82,6 +114,11 @@ export class WorkerQueueFullError extends Error {
     this.name = 'WorkerQueueFullError';
     this.taskModule = taskModule;
     this.limit = limit;
+    withHttpStatusHint(this, {
+      status: 503,
+      title: 'Service Unavailable',
+      detail: 'The server is busy; the task was not started.',
+    });
   }
 }
 

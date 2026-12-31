@@ -353,6 +353,8 @@ export class MockResponse implements IResponse {
   #headers = new Headers();
   /** The content type a terminal method wrote or an error writer claimed; it may be replaced. */
   #ownContentType: string | undefined;
+  /** The target the last `redirect()` wrote; an error answer does not keep it. */
+  #redirectLocation: string | undefined;
   #body: Uint8Array | string | null = null;
   #streaming = false;
   #streamBody: ReadableStream<Uint8Array> | null = null;
@@ -372,12 +374,14 @@ export class MockResponse implements IResponse {
   header(name: string, value: string): IResponse {
     this.#headers.set(name, value);
     if (name.toLowerCase() === 'content-type') this.#ownContentType = undefined;
+    if (name.toLowerCase() === 'location') this.#redirectLocation = undefined;
     return this;
   }
 
   appendHeader(name: string, value: string): IResponse {
     this.#headers.append(name, value);
     if (name.toLowerCase() === 'content-type') this.#ownContentType = undefined;
+    if (name.toLowerCase() === 'location') this.#redirectLocation = undefined;
     return this;
   }
 
@@ -446,6 +450,7 @@ export class MockResponse implements IResponse {
     this.#replaceStream();
     this.#status = status;
     this.header('Location', location);
+    this.#redirectLocation = location;
     this.#body = null;
     this.#ended = true;
     return { __handlerResult: true };
@@ -502,7 +507,8 @@ export class MockResponse implements IResponse {
    */
   dropBodyHeaders(): void {
     for (const [name, value] of [...this.#headers]) {
-      const kept = keptOnError(name, value);
+      const redirected = name === 'location' && value === this.#redirectLocation;
+      const kept = redirected ? undefined : keptOnError(name, value);
       if (kept === undefined) this.#headers.delete(name);
       else if (kept !== value) this.#headers.set(name, kept);
     }

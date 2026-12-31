@@ -73,7 +73,7 @@ export interface CqrsPluginOptions {
    * The declarative alternative to resolving `CAPABILITIES.COMMAND_BUS` and calling
    * `register` imperatively — which application code has no phase to do, since
    * `IApplication` exposes no lifecycle hooks and the bus does not exist until the
-   * plugin has registered.
+   * plugin has registered. Two entries with one `type` are refused.
    *
    * Default: `[]` (no handlers).
    *
@@ -81,7 +81,8 @@ export interface CqrsPluginOptions {
    */
   commandHandlers?: readonly CommandHandlerRegistration[];
   /**
-   * Query handlers registered on the query bus at `register()` time.
+   * Query handlers registered on the query bus at `register()` time. Two
+   * entries with one `type` are refused.
    *
    * Default: `[]` (no handlers).
    *
@@ -94,6 +95,8 @@ export interface CqrsPluginOptions {
    * Behaviors are invoked in declared order. Each behavior receives the
    * request and a `next()` function; returning without calling `next()`
    * short-circuits the pipeline (the handler and later behaviors do not run).
+   * Each call of `next()` runs the rest of the pipeline, so calling it twice
+   * runs the handler twice. A third argument says `'command'` or `'query'`.
    *
    * An entry is either a behavior instance or a factory that builds one from
    * the service registry. At the `onInit` phase the WHOLE list is resolved in

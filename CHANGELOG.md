@@ -787,6 +787,32 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#correct-metric-names-and-labels-that-metricsplugin-refuses)).
 - **BREAKING — metrics-plugin** (PR pending) — `defaultMetrics` is gone; `httpMetrics` does the same
   ([upgrade step](docs/upgrading.md#replace-defaultmetrics-with-httpmetrics)).
+- **BREAKING — view-plugin** (PR pending) — A component that returns a list renders like the same
+  list inside `<>…</>`: its text is escaped and no commas are added; keep HTML you wrote with
+  `raw()`. A function, or an object without its own text, is refused
+  ([upgrade step](docs/upgrading.md#wrap-ready-made-html-in-a-returned-list-with-raw)).
+- **BREAKING — worker-pool-plugin** (PR pending) — A request that does not catch
+  `WorkerQueueFullError` answers 503, and one that does not catch `WorkerTaskTimeoutError` answers
+  504; both answered 500
+  ([upgrade step](docs/upgrading.md#expect-503-and-504-from-a-full-worker-pool-plugin-pool)).
+- **BREAKING — cqrs-plugin, decorator-plugin** (PR pending) — Two handlers for one command or one
+  query stop the start with both names; before, only the last one ran
+  ([upgrade step](docs/upgrading.md#give-each-command-and-query-of-cqrs-plugin-one-handler)).
+- **BREAKING — kernel, testing** (PR pending) — `inject()` sends a string body as
+  `text/plain;charset=UTF-8`, as `fetch()` does; before, as JSON
+  ([upgrade step](docs/upgrading.md#send-json-from-inject-as-an-object)).
+- **BREAKING — rest-starter, microservice-starter, full-stack-starter** (PR pending) — A name that
+  is not a starter option stops the start
+  ([upgrade step](docs/upgrading.md#correct-the-option-names-of-rest-starter-and-the-other-starters)).
+- **BREAKING — scheduler-plugin, testing** (PR pending) — Fake timers that leave the steady clock
+  standing still no longer run interval jobs; `createTestClock()` moves both
+  ([upgrade step](docs/upgrading.md#move-time-in-scheduler-tests-with-createtestclock)).
+- **BREAKING — idempotency-plugin** (PR pending) — Multipart forms are compared by their fields, so
+  a key stored before the update answers `422` for the same form until it expires
+  ([upgrade step](docs/upgrading.md#let-idempotency-plugin-keys-of-multipart-forms-run-out)).
+- **BREAKING — decorator-plugin** (PR pending) — The start is refused for a class decorated by
+  another installed copy of `@setu-ts/decorator-plugin`, with the class and version named
+  ([upgrade step](docs/upgrading.md#install-one-version-of-setu-tsdecorator-plugin)).
 
 ### Added
 
@@ -1116,6 +1142,22 @@ All notable changes to this project are documented here. The format follows
 - **telemetry-plugin** (PR pending) — `tracerProviderFactory` accepts a standard OpenTelemetry
   provider through the structural `OtelTracerProvider` type. The plugin wraps it for request and
   application spans.
+- **view-plugin** (PR pending) — `scriptData(value)` writes a value as JSON for the inside of a
+  `<script>` element.
+- **worker-pool-plugin, common, runtime** (PR pending) — `maxMemoryMb` limits the memory of each
+  worker on Node, through `WorkerSpawnOptions`. `WorkerTaskError` keeps the task error's code as
+  `remoteCode`, and its `cause`.
+- **common, cqrs-plugin, decorator-plugin** (PR pending) — A pipeline behavior receives `'command'`
+  or `'query'` as its third argument.
+- **testing** (PR pending) — `createTestClock()` moves wall time, steady time and timers together,
+  and `createCookieJar()` carries cookies between injected requests; their types are `TestClock` and
+  `CookieJar`.
+- **kernel, testing** (PR pending) — `InjectResponse.bytes` holds the answer's body undamaged.
+- **exceptions** (PR pending) — `respondToUnmatched: true` lets `respond` show your own page for an
+  address without a route.
+- **localization-plugin** (PR pending) — `{name:plain}` prints a number without grouping, and the
+  start warns about unknown placeholders and missing plural forms.
+- **rest-starter** (PR pending) — `false` leaves out `health`, `metrics` or `openapi`.
 
 ### Changed
 
@@ -1301,6 +1343,9 @@ All notable changes to this project are documented here. The format follows
   of an app no longer overwrite each other's values.
 - **grpc-plugin** (PR pending) — With a `basePath`, the health service answers at the root too,
   where a standard probe asks.
+- **localization-plugin** (PR pending) — A visitor gets an offered language of the same language and
+  script before the default: `en-GB` finds `en-US`, `zh-TW` finds `zh-Hant`.
+- **testing** (PR pending) — `fakeQueue()` stores payloads as JSON, as the real queue does.
 
 ### Fixed
 
@@ -1971,6 +2016,32 @@ All notable changes to this project are documented here. The format follows
 - **exceptions, kernel** (PR pending) — Error lines carry the trace id.
 - **diagnostics-plugin** (PR pending) — The devtool shows traces when `pg`, `mysql2` or `mongodb` is
   instrumented.
+- **worker-pool-plugin** (PR pending) — `maxQueue` counts only tasks that no worker is about to
+  take, so `maxQueue: 0` runs a task when a worker is free; it refused every task.
+- **events-plugin** (PR pending) — With `async: true`, a stop waits for running event handlers, at
+  most `hookTimeoutMs`, and logs how many events were cut off.
+- **events-plugin** (PR pending) — Without a logger, a failing event handler prints one error line.
+- **kernel, runtime** (PR pending) — `inject()` follows the server's body limit, fills in `host` and
+  `content-length`, and gives no body for `HEAD`, 204, 205 and 304.
+- **mail-plugin** (PR pending) — `ses` encodes names and domains outside ASCII in every address.
+- **common, static-plugin** (PR pending) — `Range: bytes=5-2` is ignored instead of answering 416,
+  and `gzip;Q=0` with a capital `Q` refuses gzip.
+- **sdk** (PR pending) — An SSE chunk's events before an oversized one are delivered first, and line
+  endings count toward the size limit.
+- **sdk** (PR pending) — The client generator ignores tuple items `maxItems` leaves no room for, and
+  the retry ignores a `Retry-After` date that does not exist, such as 30 February.
+- **kernel** (PR pending) — An error answer after `redirect()` drops its `location`, and a service
+  factory whose promise failed runs again on the next lookup.
+- **kernel** (PR pending) — The start also warns about a second wildcard route that ends in `/` when
+  only its parameter names differ.
+- **runtime** (PR pending) — A second `close()` of an HTTP server waits for the first one.
+- **websocket-plugin** (PR pending) — A route path outside ASCII, such as `/ws/ü`, is matched.
+- **validation-plugin** (PR pending) — A wrapped list schema used twice in one union accepts a
+  single value.
+- **openapi-plugin** (PR pending) — A body without a declared schema is documented as required when
+  any of its validators needs one, and a `format` of your own beside Zod's email pattern is kept.
+- **react-router-plugin** (PR pending) — A page form with thousands of names without a value is read
+  much faster.
 
 ## [0.14.1] — 2026-12-24
 

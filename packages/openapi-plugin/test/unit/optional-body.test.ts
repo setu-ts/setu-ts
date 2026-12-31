@@ -53,6 +53,24 @@ function generate(body: unknown, middleware: readonly MiddlewareFunction[] = [])
   return new OpenApiGenerator({ title: 'T', version: '1' }).generate([route(body, middleware)]);
 }
 
+describe('a request body checked by several validators', () => {
+  const needed = z.object({ a: z.string() });
+  it.each([
+    ['one validator needs it', [needed, needed.optional()], true],
+    ['every validator accepts none', [needed.optional(), needed.default({ a: '' })], false],
+  ] as const)('is required when %s', (_name, schemas, expected) => {
+    const entry = route(
+      undefined,
+      schemas.map((schema) => brand(schema)),
+    );
+    const { schema: _declared, ...definition } = entry.definition;
+    const doc = new OpenApiGenerator({ title: 'T', version: '1' }).generate([
+      { ...entry, definition },
+    ]);
+    expect(requiredOf(doc)).toBe(expected);
+  });
+});
+
 describe('a request body whose outermost zod wrapper accepts undefined', () => {
   it.each([
     ['optional', z.object({ a: z.string() }).optional()],

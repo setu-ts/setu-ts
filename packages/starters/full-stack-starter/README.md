@@ -92,6 +92,9 @@ const app = createApplication({
 });
 ```
 
+`false` for `health`, `metrics` or `openapi` leaves that plugin and its routes out. A name that is
+not an option is refused at the start.
+
 ## Included Plugins
 
 | Category         | Plugin             | Description                    |

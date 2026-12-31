@@ -198,7 +198,15 @@ function classifyField(
     const cached = cache.get(schema);
     return cached === IN_PROGRESS ? undefined : cached;
   }
-  return computeFieldKind(schema, cache);
+  const kind = computeFieldKind(schema, cache);
+  // The walk marks every wrapper it goes through; a wrapper used again reads
+  // the same answer.
+  let node: unknown = schema;
+  while (cache.get(node) === IN_PROGRESS) {
+    cache.set(node, kind);
+    node = unwrapOne(node);
+  }
+  return kind;
 }
 
 /** Records a finished classification and returns it. */

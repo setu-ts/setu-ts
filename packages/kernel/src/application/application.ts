@@ -322,7 +322,10 @@ export interface InjectRequest {
   method: string;
   /** Full request URL. */
   url: string;
-  /** Request headers. */
+  /**
+   * Request headers. `host` and, with a body, `content-length` are added from
+   * the request when they are missing, as a client sends them.
+   */
   headers?: Record<string, string> | Headers;
   /**
    * Abort signal exposed through `ctx.signal` and `ctx.request.raw.signal`.
@@ -339,7 +342,8 @@ export interface InjectRequest {
    * it when the blob has none. A `URLSearchParams` is serialised with its own
    * `toString()` and defaults the content type to
    * `application/x-www-form-urlencoded`; a plain object is JSON-serialised and
-   * a bare `string` is carried as-is, both defaulting to `application/json`.
+   * defaults to `application/json`; a bare `string` is carried as-is and
+   * defaults to `text/plain;charset=UTF-8`, as in a web `Request`.
    * An explicitly supplied content type always wins, and the default is
    * written onto a COPY of `headers`, so a `Headers` instance reused across
    * two injected requests is never mutated.
@@ -369,9 +373,16 @@ export interface InjectResponse {
   readonly headers: Headers;
   /**
    * Raw response body as text. A byte body (from `response.send(bytes)`) is
-   * UTF-8 decoded; `null` only when the response genuinely has no body.
+   * UTF-8 decoded; `null` only when the response genuinely has no body, as for
+   * a `HEAD` request and a 204, 205 or 304. Read a file from `bytes`.
    */
   readonly body: string | null;
+  /**
+   * The response body as it was sent; empty when there is none.
+   *
+   * @since 0.15.0
+   */
+  readonly bytes: Uint8Array;
   /**
    * Parses the response body as JSON.
    *
@@ -1571,6 +1582,15 @@ class Application implements IKernelApplication {
 
   /** Synthesizes an inject request and runs it through the full pipeline. */
   async inject(request: InjectRequest): Promise<InjectResponse> {
+    for (const name of ['method', 'url'] as const) {
+      if (typeof (request as Partial<InjectRequest> | undefined)?.[name] !== 'string') {
+        const example = name === 'method' ? "'GET'" : "'/users'";
+        throw new TypeError(
+          `inject() needs a '${name}', for example ${example}; received ` +
+            `${describeValueKind((request as Partial<InjectRequest> | undefined)?.[name])}.`,
+        );
+      }
+    }
     // Per-shape coercion (M95c §3.9): bytes verbatim, Blob awaited,
     // URLSearchParams through its own serialisation, JSON only for a plain
     // object — and a named refusal for anything else, since a JavaScript
@@ -1606,6 +1626,15 @@ class Application implements IKernelApplication {
     // arbitrary strings like `'not-a-valid-url'` should still reach
     // createRequestContext so its URL-parse failure is surfaced as a 400.
     const fullUrl = request.url.startsWith('/') ? `http://localhost${request.url}` : request.url;
+
+    if (!headers.has('host') && URL.canParse(fullUrl)) headers.set('host', new URL(fullUrl).host);
+    if (
+      bodyBytes !== undefined &&
+      !headers.has('content-length') &&
+      !headers.has('transfer-encoding')
+    ) {
+      headers.set('content-length', String(bodyBytes.byteLength));
+    }
 
     // An HTTP adapter attaches the undisturbed web `Request` as `IRequest.raw`,
     // and the terminal handler reads it to decide a WebSocket upgrade or gRPC
@@ -1645,15 +1674,17 @@ class Application implements IKernelApplication {
       request.ip,
       raw,
       request.signal,
+      this.#registry.has(CAPABILITIES.HTTP_ADAPTER)
+        ? this.#registry.get<IHttpAdapter>(CAPABILITIES.HTTP_ADAPTER).maxBodyBytes
+        : undefined,
     );
 
     const response = await this.#handleRequest(syntheticRequest);
     const snapshot = response.snapshot();
 
-    // A `HEAD` answer has the `GET`'s headers and no body (RFC 9110 §9.3.2):
-    // what a real server sends, including for a streamed `GET`, whose source
-    // is cancelled so its producer stops and its cleanups run.
-    if (request.method.toUpperCase() === 'HEAD') {
+    // What a real server sends: a `HEAD` answer has the `GET`'s headers and no
+    // body (RFC 9110 §9.3.2), and 204, 205 and 304 never have one.
+    if (request.method.toUpperCase() === 'HEAD' || [204, 205, 304].includes(snapshot.status)) {
       // Started, not awaited: a source whose cancel() never settles keeps its
       // request's resources, but must not keep this answer from returning.
       if (snapshot.streaming) void snapshot.body.cancel().catch(() => undefined);
@@ -1661,6 +1692,7 @@ class Application implements IKernelApplication {
         statusCode: snapshot.status,
         headers: snapshot.headers,
         body: null,
+        bytes: new Uint8Array(0),
         json<T>(): T {
           throw new Error('No JSON body available');
         },
@@ -1686,16 +1718,17 @@ class Application implements IKernelApplication {
     // throw "No JSON body available" for a perfectly valid JSON payload sent
     // as bytes.
     const body =
-      snapshot.body === null
-        ? null
-        : typeof snapshot.body === 'string'
-          ? snapshot.body
-          : new TextDecoder().decode(snapshot.body);
+      snapshot.body instanceof Uint8Array ? new TextDecoder().decode(snapshot.body) : snapshot.body;
+    const bytes =
+      snapshot.body instanceof Uint8Array
+        ? new Uint8Array(snapshot.body)
+        : new TextEncoder().encode(snapshot.body ?? '');
 
     return {
       statusCode: snapshot.status,
       headers: snapshot.headers,
       body,
+      bytes,
       json<T>(): T {
         if (body === null) {
           throw new Error('No JSON body available');

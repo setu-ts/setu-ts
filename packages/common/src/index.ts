@@ -353,6 +353,7 @@ export type {
   IRuntimeServices,
   IWorkerHandle,
   IWorkerHost,
+  WorkerSpawnOptions,
   LocalDiagnosticsListenerOptions,
   RuntimeSignal,
   ServerHandle,

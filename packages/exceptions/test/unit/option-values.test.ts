@@ -95,6 +95,7 @@ const handler = {
   maskInternalErrors: optional('boolean', false),
   logErrors: optional('boolean', false),
   respond: optional('func', () => undefined),
+  respondToUnmatched: optional('boolean', false),
 } satisfies Record<keyof Required<ErrorHandlerOptions>, Entry>;
 
 checkOptions('ErrorHandlerOptions', handler, (name, value) => {

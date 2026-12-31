@@ -72,7 +72,7 @@ needs a numeric `count`:
 - `zero` is selected only where the locale's rules produce it (Arabic, Latvian, …). In English,
   `count: 0` selects `other` — write `{ one: '{count} item', other: '{count} items' }`, not a `zero`
   form, unless you special-case zero yourself.
-- A form the message lacks falls back to `other`.
+- A form the message lacks falls back to `other`, and the start warns about it.
 
 Validation at `register()` refuses, by name: a malformed or unknown locale tag (`Intl` would
 otherwise silently format it in the runtime's default locale), a catalogue for a locale you did not
@@ -81,6 +81,10 @@ the default locale defines. Set `allowPartialCatalogues: true` to accept the las
 warning per locale; the default locale's message is then served for the missing keys — formatted in
 the REQUEST's locale, so its numbers and dates follow the reader's conventions, exactly as a browser
 formatting the served catalogue does.
+
+Two mistakes are logged as a warning at the start, with the keys: a placeholder the default locale's
+message does not have (`{nmae}`), and a plural form the language uses and the message lacks, such as
+`few` in Polish.
 
 Catalogues kept outside the code load once through a source, still validated the same way:
 
@@ -104,12 +108,23 @@ The middleware tries, in order, the first source that selects a supported locale
 
 1. the `locale` query parameter (`middleware.query`, `false` disables it);
 2. the `setu_locale` cookie (`middleware.cookie`, `false` disables it);
-3. `Accept-Language` — q-values honoured, `de-AT` falling back to `de`, and a `*` range selecting
-   the first supported locale the client did not exclude with `q=0` (so `en;q=0, *` never selects
-   `en`). When every locale is excluded the chain continues: the plugin never answers `406`;
+3. `Accept-Language` — q-values honoured, and a `*` range selecting the first supported locale the
+   client did not exclude with `q=0` (so `en;q=0, *` never selects `en`). When every locale is
+   excluded the chain continues: the plugin never answers `406`;
 4. `tenantLocale(tenant)`, when configured and a tenant is resolved — the tenancy middleware runs at
    40, before this one at 45;
 5. the default locale.
+
+Each source matches in this order:
+
+1. the exact tag;
+2. a shorter one in the same script (`de-AT` finds `de`);
+3. another supported locale of the same language and script: `en-GB` finds `en-US`, `pt` finds
+   `pt-BR`, and `zh-TW` finds `zh-Hant` but not `zh-Hans`. Of several, the one the visitor also
+   lists, then the one for the same region, then your first;
+4. a shorter one in another script.
+
+To choose otherwise, set the locale yourself with `replaceLocale`.
 
 A signed-in user's saved preference is not a source here, because session (260) and authentication
 (300) run later. Apply it with `replaceLocale(ctx.request, tag)` once you know the user;
@@ -211,6 +226,31 @@ custom `key` replaces that and must include `ctx.request.locale` itself: build i
 `cacheApiKey`, or responses with `Vary: Accept-Language` are not stored.
 
 `Vary` protects the caches you do not configure: browsers, proxies and CDNs that honour it.
+
+## The page's language and direction
+
+Write the resolved locale on the page, so browsers and screen readers read it correctly, and `dir`
+for a language written from right to left:
+
+```typescript
+import { html } from 'hono/html';
+import type { IRequestContext } from '@setu-ts/common';
+import { localizerFor } from '@setu-ts/localization-plugin';
+
+const RIGHT_TO_LEFT = new Set(['ar', 'fa', 'he', 'ur']);
+
+export function layout(ctx: IRequestContext, content: string) {
+  const { locale } = localizerFor(ctx);
+  const dir = RIGHT_TO_LEFT.has(new Intl.Locale(locale).language) ? 'rtl' : 'ltr';
+  return html`<html lang="${locale}" dir="${dir}"><body>${content}</body></html>`;
+}
+```
+
+## Translating validation errors
+
+The error texts of `ValidationPlugin` stay in the language of the schema. Its `errorFormat` option
+also takes a function, which receives the issues and the request context: build the answer there
+with `localizerFor(ctx).t(...)`.
 
 ## Rendering paths
 
@@ -326,7 +366,8 @@ array of non-empty strings; anything else throws when the plugin is created.
 ## Formatting
 
 Numbers use `Intl.NumberFormat(locale)` defaults; dates use `Intl.DateTimeFormat(locale)` defaults
-plus the configured `timeZone`. There is no currency, percent, `dateStyle` or per-placeholder
+plus the configured `timeZone`. `{id:plain}` prints a number without grouping, for an order number
+or a year: `Order 1234567`, not `Order 1,234,567`. There is no currency, percent or `dateStyle`
 option. Format those values with `Intl` yourself and pass the resulting string:
 
 ```typescript

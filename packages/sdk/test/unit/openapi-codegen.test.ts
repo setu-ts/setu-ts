@@ -1557,6 +1557,36 @@ describe('compile regression', () => {
   });
 });
 
+describe('a query parameter that holds a tuple', () => {
+  const generate = (schema: SdkOpenApiSchema) =>
+    generateOpenApiClient(
+      makeDoc({
+        '/find': {
+          get: makeOp('find', {
+            parameters: [{ name: 'q', in: 'query', schema }],
+            responses: { '204': { description: 'No Content' } },
+          }),
+        },
+      }),
+    );
+  const tuple: SdkOpenApiSchema = {
+    type: 'array',
+    prefixItems: [{ type: 'string' }],
+    items: { type: 'object' },
+    minItems: 1,
+  };
+
+  it('ignores the items maxItems leaves no room for', () => {
+    expect(generate({ ...tuple, maxItems: 1 })).toContain('q?: [string];');
+    expect(() => generate({ ...tuple, maxItems: 2 })).toThrow(/'object'/);
+  });
+
+  it('still refuses a plain array of objects, whatever its maxItems', () => {
+    const list: SdkOpenApiSchema = { type: 'array', items: { type: 'object' }, maxItems: 0 };
+    expect(() => generate(list)).toThrow(/'object'/);
+  });
+});
+
 describe('hostile path templates', () => {
   function pathLine(template: string, params: string[]): string {
     const out = generateOpenApiClient(

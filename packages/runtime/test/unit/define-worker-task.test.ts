@@ -127,6 +127,81 @@ describe('wireWorkerTask', () => {
     expect(typeof reply.error?.stack).toBe('string');
   });
 
+  /** Runs a handler that throws `thrown` and returns the error of its reply. */
+  async function errorReplyFor(thrown: unknown): Promise<WorkerTaskReply['error']> {
+    const port = new FakePort();
+    wireWorkerTask(() => {
+      throw thrown;
+    }, port);
+    port.deliver({ __hewp: 1, kind: 'task', id: 9, input: null });
+    await postedAtLeast(port, 2);
+    return (port.posted[1] as WorkerTaskReply).error;
+  }
+
+  for (const [code, sent] of [
+    ['ENOENT', true],
+    [23505, true],
+    [undefined, false],
+    [null, false],
+    [{ secret: 1 }, false],
+  ] as const) {
+    it(`${sent ? 'sends' : 'leaves out'} an error code of ${JSON.stringify(code)}`, async () => {
+      const error = await errorReplyFor(Object.assign(new Error('x'), { code }));
+      expect(error !== undefined && 'code' in error).toBe(sent);
+      if (sent) expect(error?.code).toBe(code);
+    });
+  }
+
+  it('sends the causes that are errors', async () => {
+    const root = Object.assign(new TypeError('root'), { code: 'EROOT' });
+    const error = await errorReplyFor(new Error('outer', { cause: root }));
+    expect(error?.cause).toMatchObject({ name: 'TypeError', message: 'root', code: 'EROOT' });
+    expect(error?.cause).not.toHaveProperty('cause');
+    const other = await errorReplyFor(new Error('outer', { cause: { any: 'object' } }));
+    expect(other).not.toHaveProperty('cause');
+  });
+
+  it.each([
+    ['name', { name: 'Error', message: 'outer' }],
+    ['message', { name: 'Error', message: '' }],
+    ['stack', { name: 'Error', message: 'outer' }],
+  ])('still replies when the getter of %s throws', async (key, expected) => {
+    const thrown = Object.defineProperty(new Error('outer'), key, {
+      get: () => {
+        throw new Error('getter');
+      },
+    });
+    expect(await errorReplyFor(thrown)).toMatchObject(expected);
+  });
+
+  it('still replies when the thrown value has no text', async () => {
+    expect(await errorReplyFor(Object.create(null))).toEqual({
+      name: 'Error',
+      message: 'A value without text',
+    });
+  });
+
+  it.each(['code', 'cause'])('leaves out a %s whose getter throws', async (key) => {
+    const thrown = Object.defineProperty(new Error('outer'), key, {
+      get: () => {
+        throw new Error('getter');
+      },
+    });
+    const error = await errorReplyFor(thrown);
+    expect(error).toMatchObject({ name: 'Error', message: 'outer' });
+    expect(error).not.toHaveProperty(key);
+  });
+
+  it('ends a chain of causes that comes back to itself after five errors', async () => {
+    const first = new Error('first');
+    first.cause = new Error('second', { cause: first });
+    const messages: string[] = [];
+    for (let at = await errorReplyFor(first); at !== undefined; at = at.cause) {
+      messages.push(at.message);
+    }
+    expect(messages).toEqual(['first', 'second', 'first', 'second', 'first']);
+  });
+
   it('should serialize non-Error throws with String()', async () => {
     const port = new FakePort();
     wireWorkerTask(() => {

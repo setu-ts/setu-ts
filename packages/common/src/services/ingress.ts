@@ -142,8 +142,9 @@ export interface BehaviorLike<TWork, TResult> {
    * @returns The chain result. Returning WITHOUT calling `next` short-circuits
    * the chain: downstream behaviours and the terminal are skipped and this
    * value becomes the result.
+   * @param kind - What the work is, when the caller of the chain says so
    */
-  handle(work: TWork, next: () => Promise<TResult>): TResult | Promise<TResult>;
+  handle(work: TWork, next: () => Promise<TResult>, kind?: string): TResult | Promise<TResult>;
 }
 
 /**
@@ -190,8 +191,10 @@ export interface IIngressBehavior {
  * @typeParam TResult - The chain result type
  * @param work - The work item being handled
  * @param behaviors - Behaviors to apply, in declared order
- * @param terminal - The terminal handler, invoked exactly once when no
- * behaviour short-circuits
+ * @param terminal - The terminal handler. It runs once for each time the last
+ * behaviour calls `next()`: calling it twice runs the handler twice, which is
+ * how a behaviour tries again
+ * @param kind - Handed to each behaviour as its third argument
  * @returns The result of the chain: the terminal's result, or the
  * short-circuiting behaviour's return value
  * @throws {Error} — as a REJECTION, never synchronously: a behaviour's throw
@@ -216,6 +219,7 @@ export function composeBehaviorChain<TWork, TResult>(
   work: TWork,
   behaviors: readonly BehaviorLike<TWork, TResult>[],
   terminal: () => Promise<TResult>,
+  kind?: string,
 ): Promise<TResult> {
   if (!Array.isArray(behaviors as unknown)) {
     return Promise.reject(
@@ -236,7 +240,7 @@ export function composeBehaviorChain<TWork, TResult>(
     // result existed.
     next = () => {
       try {
-        return Promise.resolve(behavior.handle(work, prev));
+        return Promise.resolve(behavior.handle(work, prev, kind));
       } catch (error) {
         return Promise.reject(error);
       }

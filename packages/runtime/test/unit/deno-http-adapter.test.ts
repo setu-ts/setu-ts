@@ -139,6 +139,42 @@ describe('deno-http-adapter | listen', () => {
 // ---------------------------------------------------------------------------
 
 describe('deno-http-adapter | close', () => {
+  it('a second close waits for the first one', async () => {
+    const { host } = createFakeHost();
+    const adapter = new DenoHttpAdapter(host);
+    adapter.setHandler(() => createTestContext().response);
+    const handle = await adapter.listen(8080);
+    const ended = Promise.withResolvers<void>();
+    let calls = 0;
+    (handle as DenoHttpServerHandle).server = {
+      shutdown: () => {
+        calls++;
+        return ended.promise;
+      },
+    } as unknown as DenoServer;
+
+    const first = adapter.close(handle);
+    let settled = false;
+    const second = adapter.close(handle).then(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    ended.resolve();
+    await Promise.all([first, second]);
+    await adapter.close(handle);
+    expect(calls).toBe(1);
+
+    // A server started again is closed again.
+    const again = await adapter.listen(8080);
+    (again as DenoHttpServerHandle).server = {
+      shutdown: () => {
+        calls++;
+        return Promise.resolve();
+      },
+    } as unknown as DenoServer;
+    await adapter.close(again);
+    expect(calls).toBe(2);
+  });
+
   it('waits for the 1000 ms grace while shutdown is pending and observes a later rejection', async () => {
     const shutdown = Promise.withResolvers<void>();
     const handle = new DenoHttpServerHandle({

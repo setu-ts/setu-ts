@@ -190,6 +190,7 @@ describe('isRangeUnsatisfiable', () => {
   it('should return false for an end before the start, which is not a range', () => {
     expect(isRangeUnsatisfiable('bytes=5-2', 1000)).toBe(false);
     expect(isRangeUnsatisfiable('bytes=2000-5', 1000)).toBe(false);
+    expect(isRangeUnsatisfiable('bytes=2000-1500', 1000)).toBe(false);
   });
 
   it('should return false for malformed header', () => {

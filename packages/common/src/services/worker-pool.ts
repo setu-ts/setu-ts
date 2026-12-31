@@ -184,8 +184,9 @@ export interface IWorkerPool {
    * @throws `WorkerTaskError` when the task handler throws or the worker
    * crashes
    * @throws `WorkerTaskTimeoutError` when the task exceeds its timeout
-   * @throws `WorkerQueueFullError` when the pool's pending queue is at its
-   * bound
+   * (uncaught in a request: `504`)
+   * @throws `WorkerQueueFullError` when no worker can take the task and the
+   * pool's pending queue is at its bound (uncaught in a request: `503`)
    */
   run<TInput, TOutput>(
     taskModule: string,
@@ -222,6 +223,16 @@ export interface WorkerErrorShape {
   readonly message: string;
   /** The remote error's `stack`, when available. */
   readonly stack?: string;
+  /**
+   * The remote error's `code`, when it is text or a number.
+   * @since 0.15.0
+   */
+  readonly code?: string | number;
+  /**
+   * The remote error's `cause`, when that is an `Error`; a longer chain is cut.
+   * @since 0.15.0
+   */
+  readonly cause?: WorkerErrorShape;
 }
 
 /**

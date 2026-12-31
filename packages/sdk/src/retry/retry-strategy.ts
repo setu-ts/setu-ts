@@ -147,7 +147,9 @@ const IMF_FIXDATE =
 function parseFixdate(value: string): number | null {
   if (!IMF_FIXDATE.test(value)) return null;
   const at = Date.parse(value);
-  return Number.isNaN(at) ? null : at;
+  // `30 Feb` parses as a day in March, so the date must come back as written.
+  // The weekday is not compared: the instant is clear without it.
+  return Number.isNaN(at) || new Date(at).toUTCString().slice(4) !== value.slice(4) ? null : at;
 }
 
 /**

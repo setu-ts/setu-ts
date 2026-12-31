@@ -53,6 +53,7 @@ lets request logging predict this middleware's status without reporting a clamp 
 | `maskInternalErrors` | `boolean`                                                                                                       | `true`      | Replace unhandled non-`HttpError` 5xx diagnostics with their status title. Other text passes through with only URL userinfo masked. |
 | `logErrors`          | `boolean`                                                                                                       | `true`      | Report handled errors to the resolved `ILogger`.                                                                                    |
 | `respond`            | `(error: HttpError, ctx: IRequestContext) => HandlerResult \| undefined \| Promise<HandlerResult \| undefined>` | —           | Write an application-owned caught-error response; return or resolve `undefined` to use the configured formatter instead.            |
+| `respondToUnmatched` | `boolean`                                                                                                       | `false`     | Let `respond` answer an address without a route too, with a `404` error. Needs `respond`; nothing is logged.                        |
 
 `format` accepts `'default'`, `'rfc9457'`, the deprecated `'rfc7807'`, or a function. Passing a
 formatter directly is equivalent to naming it — both paths select the same
@@ -64,8 +65,9 @@ custom formatter output and stacks, has URL userinfo masked (`scheme://user:pass
 resolve an HTML (or another application-owned) result through `ctx.response`; the callback owns that
 result's status, headers, and body, which is not masked. The log keeps the error's own message and
 cause, with URL userinfo masked as in every other sink, and records the status that result serves.
-It applies only to errors caught by `errorHandler`, not responder-based terminals such as an
-unmatched-path `404`.
+It applies to errors caught by `errorHandler`. With `respondToUnmatched: true` it also answers an
+address without a route, so visitors see your own page there. A plain `404` that global middleware
+answers through `respondWithError` counts as such; a page a middleware writes after `next()` stays.
 
 The natural spelling of the hook omits the one statement that matters and serves `200` for every
 branded error: `renderView(ctx, Component, props)` takes no status, and nothing else sets it. The
@@ -99,6 +101,7 @@ function wantsHtml(ctx: IRequestContext): boolean {
 app.middleware.add(
   errorHandler({
     format: 'rfc9457',
+    respondToUnmatched: true, // the same page for an unknown address
     async respond(error, ctx): Promise<HandlerResult | undefined> {
       if (!wantsHtml(ctx)) return undefined; // API clients keep Problem Details
       // The callback owns the result's status, and renderView takes none —
@@ -116,8 +119,9 @@ app.middleware.add(
 
 What the hook does NOT cover is stated by the rule in
 [docs/mvc.md](https://github.com/setu-ts/setu-ts/blob/main/docs/mvc.md#error-pages): every responder
-terminal — an unmatched-path `404`, a guard's `401`, the rate limiter's `429` — is emitted outside
-`errorHandler`, so each keeps its formatter's JSON no matter what this callback renders.
+terminal — a guard's `401`, the rate limiter's `429`, and an unmatched-path `404` unless
+`respondToUnmatched` is `true` — is emitted outside `errorHandler`, so each keeps its formatter's
+JSON no matter what this callback renders.
 
 ## What it exports
 

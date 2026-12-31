@@ -41,11 +41,13 @@ export function registerEchoRoutes(router: IRouterApi): void {
 ## Behaviour the types do not show
 
 - Routing uses the string `type`, not class identity; plain objects work.
-- Registering the same type again replaces its previous handler.
+- Two declared or decorated handlers for one type stop the start; `commandBus.register` in code
+  replaces.
 - An unregistered type rejects with `HandlerNotFoundError`; a non-string type rejects with
   TypeError.
 - `behaviors` run in declared order on both buses. Returning without calling the continuation skips
-  the remaining behaviors and handler.
+  the remaining behaviors and handler; calling it twice runs them twice. The third argument is
+  `'command'` or `'query'`.
 - Handler and behavior factories resolve at `onInit`, after capabilities are registered.
 
 ## Other options

@@ -38,8 +38,8 @@ function routeLabel(entry: RouteEntry): string {
 /**
  * Warns once, at start, about routes an earlier route always answers.
  *
- * One map lookup per route, against the first claimant for its method,
- * version and match pattern. A pattern ending in `/` looks up the pattern
+ * At most two map lookups per route, against the first claimant for its method,
+ * version and match pattern. A pattern ending in `/` also looks up the pattern
  * without that slash, so `/a/` finds an earlier `/a`; the reverse finds
  * nothing, and `/a` after `/a/` is not unreachable. Routes registered after
  * start are not checked: this runs once, over the routes registered so far.
@@ -56,19 +56,20 @@ export function warnUnreachableRoutes(
   const unreachable: UnreachableRoute[] = [];
   for (const entry of routes) {
     const { matchPattern } = entry;
-    const lookupPattern =
-      matchPattern.length > 1 && matchPattern.endsWith('/')
-        ? matchPattern.slice(0, -1)
-        : matchPattern;
-    const key = `${entry.method}\0${entry.definition.version ?? ''}\0${lookupPattern}`;
-    const earlier = seen.get(key);
+    const scope = `${entry.method}\0${entry.definition.version ?? ''}\0`;
+    // When both spellings are held, the one with the `/` was registered first.
+    const earlier =
+      seen.get(scope + matchPattern) ??
+      (matchPattern.length > 1 && matchPattern.endsWith('/')
+        ? seen.get(scope + matchPattern.slice(0, -1))
+        : undefined);
     if (earlier !== undefined) {
       unreachable.push({ route: routeLabel(entry), answeredBy: routeLabel(earlier), earlier });
       continue;
     }
     // The first claimant stays: a later route that also matches must be
     // reported against the earliest one, not against an unreachable route.
-    seen.set(`${entry.method}\0${entry.definition.version ?? ''}\0${matchPattern}`, entry);
+    seen.set(scope + matchPattern, entry);
   }
   if (unreachable.length === 0) return;
   const listed = unreachable.slice(0, WARN_CAP);

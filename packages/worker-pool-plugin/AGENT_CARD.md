@@ -29,8 +29,7 @@ export function registerThumbnailRoutes(router: IRouterApi): void {
 ## Inspect pool load
 
 ```ts
-import { CAPABILITIES } from '@setu-ts/common';
-import type { IWorkerPool } from '@setu-ts/common';
+import { CAPABILITIES, type IWorkerPool } from '@setu-ts/common';
 
 const pools = ctx.services.get<IWorkerPool>(CAPABILITIES.WORKER_POOL).stats();
 ctx.response.json(pools);
@@ -51,9 +50,10 @@ ctx.response.json(pools);
 ## Other options
 
 - `maxWorkers` caps all pools' slots (`Infinity`: no cap); threads may briefly exceed it.
-- `defaultPoolSize` sets per-module sizing; `pools` overrides `size`, `maxQueue` and `taskTimeoutMs`
-  by specifier.
-- `WorkerQueueFullError` and `WorkerTaskTimeoutError` mark overload and deadlines.
+- `defaultPoolSize` sets per-module sizing; `pools` overrides `size`, `maxQueue`, `taskTimeoutMs`
+  and `maxMemoryMb` by specifier.
+- `WorkerQueueFullError` answers 503, `WorkerTaskTimeoutError` 504.
+- `maxMemoryMb` limits a worker's heap (Node, without a heap size flag), best effort.
 
 <!-- card-allow: Infinity -->
 

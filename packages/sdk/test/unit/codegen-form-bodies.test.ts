@@ -381,6 +381,25 @@ describe('codegen form bodies', () => {
     expect(source).toContain('multipart: opts.body,');
   });
 
+  it('ignores the items of a tuple that maxItems leaves no room for', () => {
+    const field: SdkOpenApiSchema = {
+      type: 'array',
+      prefixItems: [{ type: 'string' }],
+      items: { type: 'object' },
+      minItems: 1,
+      maxItems: 1,
+    };
+    const body = (schema: SdkOpenApiSchema) =>
+      doc({
+        required: true,
+        content: {
+          'multipart/form-data': { schema: { type: 'object', properties: { field: schema } } },
+        },
+      });
+    expect(generateOpenApiClient(body(field))).toContain("'field'?: [string];");
+    expect(() => generateOpenApiClient(body({ ...field, maxItems: 2 }))).toThrow(/flat form value/);
+  });
+
   it('accepts a multipart body with a single-entry object type array', () => {
     const source = generateOpenApiClient(
       doc({

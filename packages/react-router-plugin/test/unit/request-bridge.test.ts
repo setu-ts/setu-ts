@@ -463,6 +463,111 @@ describe('request-bridge abort signal', () => {
 });
 
 /**
+ * The urlencoded body rewrite in the bridge (form-bytes.ts): a slow form body
+ * is handed to the runtime spelled out, with the declared length following the
+ * new bytes, and `ctx.request` is never touched.
+ */
+describe('request-bridge urlencoded body rewrite', () => {
+  const encoder = new TextEncoder();
+
+  /** `count` distinct bare pair names, joined with `&`. */
+  function barePad(count: number): string {
+    return Array.from({ length: count }, (_, index) => `b${index}`).join('&');
+  }
+
+  function buildPostCtx(body: Uint8Array): Parameters<typeof bridgeRequestToRR>[0] {
+    const handlerResult = { __handlerResult: true } as HandlerResult;
+    return {
+      id: 'r1',
+      request: {
+        method: 'POST' as const,
+        url: 'http://localhost/',
+        path: '/',
+        headers: new Headers(),
+        json: (): Promise<Record<string, unknown>> => Promise.resolve({}),
+        text: (): Promise<string> => Promise.resolve(''),
+        bytes: (): Promise<Uint8Array> => Promise.resolve(body),
+      },
+      response: {
+        status() {
+          return this;
+        },
+        header() {
+          return this;
+        },
+        appendHeader() {
+          return this;
+        },
+        send() {
+          return handlerResult;
+        },
+        stream() {
+          return handlerResult;
+        },
+        json() {
+          return handlerResult;
+        },
+        text() {
+          return handlerResult;
+        },
+        redirect() {
+          return handlerResult;
+        },
+        snapshot() {
+          return { streaming: false, body: null };
+        },
+      } as never,
+      services: {} as never,
+      params: {},
+      query: {},
+      state: new Map(),
+      startTime: 0,
+      signal: new AbortController().signal,
+    } as never;
+  }
+
+  it('rewrites 1001 bare pairs: the handler reads the same entries and the declared length follows the bytes', async () => {
+    const body = encoder.encode(`intent=save&${barePad(1001)}`);
+    const ctx = buildPostCtx(body);
+    ctx.request.headers.set('content-type', 'application/x-www-form-urlencoded');
+    ctx.request.headers.set('content-length', String(body.byteLength));
+
+    let entries: [string, FormDataEntryValue][] = [];
+    let declared = '';
+    let received = -1;
+    const handler: SsrRequestHandler = async (request) => {
+      entries = [...(await request.clone().formData())];
+      declared = request.headers.get('content-length') ?? '';
+      received = (await request.arrayBuffer()).byteLength;
+      return Promise.resolve(new Response('ok'));
+    };
+    await bridgeRequestToRR(ctx, handler, createFakeLoadContextFactory());
+
+    const original = await new Response(body, {
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    }).formData();
+    expect(entries).toEqual([...original]);
+    // One `=` for each name that had none.
+    expect(received).toBe(body.byteLength + 1001);
+    expect(declared).toBe(String(received));
+    // The original request's header is unchanged.
+    expect(ctx.request.headers.get('content-length')).toBe(String(body.byteLength));
+  });
+
+  it('hands a small form through byte for byte', async () => {
+    const ctx = buildPostCtx(encoder.encode('a=1&b=2'));
+    ctx.request.headers.set('content-type', 'application/x-www-form-urlencoded');
+    let text = '';
+    const handler: SsrRequestHandler = async (request) => {
+      text = await request.text();
+      return Promise.resolve(new Response('ok'));
+    };
+    await bridgeRequestToRR(ctx, handler, createFakeLoadContextFactory());
+    expect(text).toBe('a=1&b=2');
+  });
+});
+
+/**
  * Multi-value non-cookie header round-trip (A7).
  */
 describe('request-bridge multi-value headers', () => {

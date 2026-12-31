@@ -11,6 +11,7 @@ import type {
   RuntimePlatform,
   TimerHandle,
   WorkerErrorShape,
+  WorkerSpawnOptions,
   WorkerTaskRequest,
 } from '@setu-ts/common';
 import { isWorkerTaskRequest } from '@setu-ts/common';
@@ -32,6 +33,8 @@ export class FakeHandle implements IWorkerHandle {
    */
   readonly transfers: (readonly ArrayBuffer[] | undefined)[] = [];
   terminated = false;
+  /** How many requests a test has answered; kept by the test itself. */
+  answered?: number;
   private messageListener: ((message: unknown) => void) | null = null;
   private errorListener: ((error: Error) => void) | null = null;
   private exitListener: ((code: number | null) => void) | null = null;
@@ -148,6 +151,8 @@ export class FakeHandle implements IWorkerHandle {
 export class FakeHost implements IWorkerHost {
   readonly handles: FakeHandle[] = [];
   readonly spawnedSpecifiers: string[] = [];
+  /** The second argument of each spawn; `undefined` when there was none. */
+  readonly spawnOptions: (WorkerSpawnOptions | undefined)[] = [];
 
   /**
    * @param parallelism - Reported by `availableParallelism()`
@@ -177,7 +182,8 @@ export class FakeHost implements IWorkerHost {
    */
   declare reportsExit?: () => boolean;
 
-  spawn(specifier: string): IWorkerHandle {
+  spawn(specifier: string, options?: WorkerSpawnOptions): IWorkerHandle {
+    this.spawnOptions.push(options);
     const handle = new FakeHandle(this.onPostMessage, this.exitReporting);
     this.handles.push(handle);
     this.spawnedSpecifiers.push(specifier);

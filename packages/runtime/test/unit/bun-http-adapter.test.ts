@@ -160,6 +160,42 @@ describe('bun-http-adapter | listen', () => {
 // ---------------------------------------------------------------------------
 
 describe('bun-http-adapter | close', () => {
+  it('a second close waits for the first one', async () => {
+    const { host } = createFakeHost();
+    const adapter = new BunHttpAdapter(host);
+    adapter.setHandler(() => createTestContext().response);
+    const handle = await adapter.listen(8080);
+    const ended = Promise.withResolvers<void>();
+    let calls = 0;
+    (handle as BunHttpServerHandle).server = {
+      stop: () => {
+        calls++;
+        return ended.promise;
+      },
+    } as unknown as BunServer;
+
+    const first = adapter.close(handle);
+    let settled = false;
+    const second = adapter.close(handle).then(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    ended.resolve();
+    await Promise.all([first, second]);
+    await adapter.close(handle);
+    expect(calls).toBe(1);
+
+    // A server started again is closed again.
+    const again = await adapter.listen(8080);
+    (again as BunHttpServerHandle).server = {
+      stop: () => {
+        calls++;
+        return Promise.resolve();
+      },
+    } as unknown as BunServer;
+    await adapter.close(again);
+    expect(calls).toBe(2);
+  });
+
   it('calls server.stop on valid handle', async () => {
     let stopCalled = false;
     const { host } = createFakeHost();

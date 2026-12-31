@@ -233,6 +233,22 @@ export interface IWorkerHandle {
 }
 
 /**
+ * Limits for one worker, given to {@linkcode IWorkerHost.spawn}.
+ *
+ * @since 0.15.0
+ */
+export interface WorkerSpawnOptions {
+  /**
+   * The largest JavaScript heap of the worker, in megabytes. A worker that
+   * needs more ends with an error and the process goes on, unless one very large
+   * allocation passes the limit at once: that can end the process. A host that
+   * cannot apply it, such as Node started with a heap size flag, ignores it, and
+   * its {@linkcode IWorkerHost.limitsMemory} is absent or reports `false`.
+   */
+  readonly maxMemoryMb?: number;
+}
+
+/**
  * Thread-spawning primitive provided by runtimes that support worker threads.
  * Absent on runtimes without them (e.g. Cloudflare Workers) — consumers MUST
  * degrade gracefully when it is not provided (see the WorkerPoolPlugin, which
@@ -245,9 +261,10 @@ export interface IWorkerHost {
    * Spawns a module worker.
    *
    * @param specifier - Module specifier (URL string) of the worker module
+   * @param options - Limits for the worker (the parameter is since 0.15.0)
    * @returns A normalized handle to the worker
    */
-  spawn(specifier: string): IWorkerHandle;
+  spawn(specifier: string, options?: WorkerSpawnOptions): IWorkerHandle;
   /**
    * Number of threads the host can usefully run in parallel.
    *
@@ -270,6 +287,15 @@ export interface IWorkerHost {
    * @since 0.3.0
    */
   reportsExit?(): boolean;
+  /**
+   * Reports whether {@linkcode spawn} applies
+   * {@linkcode WorkerSpawnOptions.maxMemoryMb}. A host that omits it is treated
+   * as one that reports `false`.
+   *
+   * @returns `true` when a worker's memory can be limited on this runtime
+   * @since 0.15.0
+   */
+  limitsMemory?(): boolean;
 }
 
 /**
@@ -769,6 +795,14 @@ export interface IRuntimeServices {
  * @since 0.1.0
  */
 export interface IHttpAdapter {
+  /**
+   * The largest request body, in bytes, that this adapter's requests let a
+   * handler read. The kernel's `inject()` applies the same limit. Absent when
+   * the adapter has none.
+   *
+   * @since 0.15.0
+   */
+  readonly maxBodyBytes?: number;
   /**
    * Installs the framework request handler. Called once at `start()` time,
    * after the middleware pipeline compiles and before any `fetch` or `listen`.

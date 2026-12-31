@@ -104,6 +104,17 @@ describe('MockServiceRegistry', () => {
     expect(callCount).toBe(1);
   });
 
+  it('runs a factory again after its promise rejected, as the kernel does', async () => {
+    const registry = new MockServiceRegistry();
+    let calls = 0;
+    registry.registerFactory('t', () =>
+      ++calls === 1 ? Promise.reject(new Error('down')) : Promise.resolve({ calls }),
+    );
+    await expect(registry.get<Promise<object>>('t')).rejects.toThrow('down');
+    await expect(registry.get<Promise<object>>('t')).resolves.toEqual({ calls: 2 });
+    await expect(registry.get<Promise<object>>('t')).resolves.toEqual({ calls: 2 });
+  });
+
   it('unregister removes and reports correctly', () => {
     const registry = new MockServiceRegistry();
     registry.register('t', { v: 1 });

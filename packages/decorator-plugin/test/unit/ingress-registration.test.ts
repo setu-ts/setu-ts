@@ -5,6 +5,7 @@ import type {
   BatchMessage,
   BatchSubscribeOptions,
   Constructor,
+  CqrsRequest,
   IContainer,
   IEventBus,
   IGrpcService,
@@ -13,6 +14,7 @@ import type {
   ILogger,
   ICommandBus,
   IMessageBroker,
+  IPipelineBehavior,
   IQueryBus,
   IQueue,
   IScheduler,
@@ -41,6 +43,7 @@ import {
   OnMessage,
   OnOpen,
   Processor,
+  QueryHandler,
   Respond,
   Subscribe,
   SubscribeBatch,
@@ -619,6 +622,69 @@ describe('non-HTTP ingress registration', () => {
     await DecoratorPlugin({ ingress: [InvalidPipelineBehavior] }).register(second.ctx);
     const secondHook = second.lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
     await expect(secondHook?.fn()).rejects.toThrow(/UseIngressBehaviors.*does not support/);
+  });
+
+  it.each([
+    ['command', CommandHandler],
+    ['query', QueryHandler],
+  ])('refuses two handlers for one %s before anything registers', async (kind, decorator) => {
+    class First {
+      @decorator('do-thing')
+      run(): void {}
+    }
+    class Second {
+      @decorator('do-thing')
+      handle(): void {}
+    }
+    const registered: string[] = [];
+    const bus = { register: (type: string) => void registered.push(type) };
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.COMMAND_BUS, bus as never);
+    ctx.services.register(CAPABILITIES.QUERY_BUS, bus as never);
+    await DecoratorPlugin({ ingress: [First, Second] }).register(ctx);
+    const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
+    await expect(hook?.fn()).rejects.toThrow(
+      `First.run and Second.handle both handle the ${kind} "do-thing". ` +
+        `A ${kind} has one handler: remove one of them, or give it another type.`,
+    );
+    expect(registered).toEqual([]);
+  });
+
+  it('accepts one name for a command and a query, and tells each behavior which it wraps', async () => {
+    const kinds: (string | undefined)[] = [];
+    const seen: IPipelineBehavior = {
+      handle: (_request, next, kind) => {
+        kinds.push(kind);
+        return next();
+      },
+    };
+    class Both {
+      @CommandHandler('do-thing')
+      @UsePipelineBehaviors(seen)
+      command(): string {
+        return 'changed';
+      }
+      @QueryHandler('do-thing')
+      @UsePipelineBehaviors(seen)
+      query(): string {
+        return 'read';
+      }
+    }
+    const handlers: { handle(request: CqrsRequest): unknown }[] = [];
+    const bus = {
+      register: (_type: string, handler: (typeof handlers)[0]) => void handlers.push(handler),
+    };
+    const { ctx, lifecycleHooks } = createFakeContext();
+    ctx.services.register(CAPABILITIES.COMMAND_BUS, bus as never);
+    ctx.services.register(CAPABILITIES.QUERY_BUS, bus as never);
+    await DecoratorPlugin({ ingress: [Both] }).register(ctx);
+    await lifecycleHooks.find((candidate) => candidate.phase === 'onInit')?.fn();
+    const request = { type: 'do-thing', data: {} };
+    expect(await Promise.all(handlers.map((handler) => handler.handle(request)))).toEqual([
+      'changed',
+      'read',
+    ]);
+    expect(kinds).toEqual(['command', 'query']);
   });
 
   it('refuses multiple primary ingress decorators on one method', async () => {

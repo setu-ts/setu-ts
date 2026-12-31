@@ -151,6 +151,14 @@ const Banner = (props: { readonly show: boolean }) =>
 refused with `ViewRenderError` — it is almost always a missing `return`, so serving an empty page
 for it would hide the mistake.
 
+### Returning a list
+
+A component may return a list, for example `(p) => p.users.map((user) => <li>{user}</li>)`. It
+renders like the same list inside `<>…</>`: text is escaped, markup is kept, and nothing is put
+between the items. For ready-made HTML in the list, use `raw()`.
+
+A function, or an object without its own `toString()`, is refused with `ViewRenderError`.
+
 ## Escaping
 
 Escaping is ON through both default arms, and no escaping logic lives in this package — the JSX
@@ -170,6 +178,26 @@ import { raw } from '@setu-ts/view-plugin';
 // feature being shown, and the probe's raw() stub hides exactly what it must.
 const Snippet = (props: { readonly markup: string }) => html`<div>${raw(props.markup)}</div>`;
 ```
+
+### Data for a script
+
+`scriptData(value)` writes a value into a `<script>`. The script reads back the same value, whatever
+characters it holds:
+
+```typescript
+import { html } from 'hono/html';
+import { scriptData } from '@setu-ts/view-plugin';
+
+const Cart = (props: { readonly items: readonly string[] }) =>
+  html`<script>const items = ${scriptData(props.items)};</script>`;
+```
+
+- Use it only inside a `<script>`. In an attribute, write `JSON.stringify(value)` and let the view
+  escape it.
+- Use it instead of `raw(JSON.stringify(value))`, which does not fit data into a script safely.
+- `undefined`, a function and a symbol have no JSON form and throw a `TypeError`.
+
+### URL schemes
 
 The boundary has one exception-shaped hole worth naming: **escaping protects HTML structure, not URL
 schemes.** A `javascript:alert(1)` carries none of the characters the escape pass rewrites, so it
@@ -209,6 +237,7 @@ is stateless and touches no backend, and a probe must not fabricate reachability
 | Export                    | Kind     |
 | ------------------------- | -------- |
 | `renderView`              | function |
+| `scriptData`              | function |
 | `ViewPlugin`              | function |
 | `UnresolvedSuspenseError` | class    |
 | `ViewRenderError`         | class    |

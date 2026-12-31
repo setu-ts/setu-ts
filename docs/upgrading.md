@@ -2565,6 +2565,92 @@ sum by (method, status) (rate(http_requests_total[5m]))
 
 Remove it, or rename it to `httpMetrics`. Both did the same; `httpMetrics` is `true` by default.
 
+### Wrap ready-made HTML in a returned list with `raw()`
+
+**Who:** Views whose component returns a list directly, such as `(p) => p.items.map(…)`.
+
+```typescript
+// Before
+const Page = () => ['<h1>News</h1>', '<p>None yet.</p>'];
+// After
+const Page = () => [raw('<h1>News</h1>'), raw('<p>None yet.</p>')];
+```
+
+Import `raw` from `@setu-ts/view-plugin`, and use it only for HTML you wrote. JSX, `html` templates
+and plain text in the list need no change.
+
+### Expect 503 and 504 from a full `worker-pool-plugin` pool
+
+**Who:** Alarms and clients that look for a 500 when a worker pool is full or a task takes too long.
+
+- Look for `503` when the pool is full (`WorkerQueueFullError`) and `504` when a task takes too long
+  (`WorkerTaskTimeoutError`).
+- To answer otherwise, catch the error in the handler and send your own response.
+
+### Give each command and query of `cqrs-plugin` one handler
+
+**Who:** applications with two handlers for one command or query type, in `commandHandlers`,
+`queryHandlers`, or methods with `@CommandHandler` or `@QueryHandler`.
+
+Only the last of the two ran before. Now the start stops and names both:
+
+- Remove the handler you do not need, or give it another `type`.
+- To replace a handler on purpose, for example in a test, call `commandBus.register(type, handler)`.
+  It still replaces the earlier one.
+
+### Send JSON from `inject()` as an object
+
+**Who:** Tests that call `inject()` with a JSON string as `body` and no `content-type`.
+
+```typescript
+// Before
+await app.inject({ method: 'POST', url: '/users', body: '{"name":"Ada"}' });
+// After
+await app.inject({ method: 'POST', url: '/users', body: { name: 'Ada' } });
+```
+
+Or keep the string and add `headers: { 'content-type': 'application/json' }`.
+
+### Correct the option names of `rest-starter` and the other starters
+
+**Who:** Apps whose start is now refused with "is not an option of the starter".
+
+- Correct the spelling. The message lists the names of the REST options.
+- Remove a name the starter does not have, and register that plugin with `app.register(...)`.
+
+### Move time in scheduler tests with `createTestClock()`
+
+**Who:** Tests that use a runner's fake timers with the scheduler or other plugins.
+
+```typescript
+const clock = createTestClock('2026-01-01T00:00:00Z');
+const app = await createTestApp({ app: createApp(), overrides: [clock.plugin] });
+await clock.advance(60_000);
+```
+
+Fake timers that replace only `setTimeout` leave the steady clock standing still, so an interval job
+does not run.
+
+### Let `idempotency-plugin` keys of multipart forms run out
+
+**Who:** Apps with `idempotency-plugin` whose clients repeat multipart forms across the update.
+
+A form is now compared by its fields, not by its raw bytes. A key stored before the update answers
+`422` when its form is sent again.
+
+- Update when few repeats are expected. A new key runs the handler again, so a client should not
+  send one for a form that was already processed.
+- The answers end when the stored keys expire.
+
+### Install one version of `@setu-ts/decorator-plugin`
+
+**Who:** Apps whose start is refused with "another installed copy of @setu-ts/decorator-plugin".
+
+The application refuses to start when it can tell that a class was decorated by one installed copy
+of the package while `DecoratorPlugin` comes from another. Run `pnpm why @setu-ts/decorator-plugin`,
+point every package at the same version, and install again. With `autoDiscover`, a file that exports
+such a class is skipped with a warning.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

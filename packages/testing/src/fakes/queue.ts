@@ -1,4 +1,4 @@
-import { DuplicateProcessorError } from '@setu-ts/common';
+import { describeValueKind, DuplicateProcessorError } from '@setu-ts/common';
 import type {
   AddJobOptions,
   IJob,
@@ -26,8 +26,8 @@ export type FakeQueueEntry = {
 interface RecordedJob {
   /** The recorded entry, holding a copy of the payload. */
   readonly entry: FakeQueueEntry;
-  /** The payload as added, handed to the processor unchanged. */
-  readonly data: unknown;
+  /** The payload as JSON text; the processor gets a copy read from it. */
+  readonly text: string;
   record: JobStateRecord;
 }
 
@@ -58,23 +58,23 @@ export interface FakeQueue extends IQueue {
 }
 
 /**
- * Copies the top level of an array or plain-object payload for the recording.
- * Other values, and a payload whose keys cannot be read, are kept as given.
+ * The payload as the real queue stores it: JSON text. A `Date` arrives as text
+ * and a function not at all.
  */
-function shallowCopy(data: unknown): unknown {
-  try {
-    if (Array.isArray(data)) return [...data];
-    if (
-      data !== null &&
-      typeof data === 'object' &&
-      Object.getPrototypeOf(data) === Object.prototype
-    ) {
-      return { ...data };
-    }
-  } catch {
-    // A proxy or getter that throws: record the payload itself.
+function asStored(data: unknown): string {
+  const text = JSON.stringify({ data });
+  if (text === '{}') {
+    throw new TypeError(
+      `queue-plugin: 'data' must be a value JSON can write; received ${describeValueKind(data)}. ` +
+        'Use null for a job without data.',
+    );
   }
-  return data;
+  return text;
+}
+
+/** A copy of its own for each reader. */
+function read(text: string): unknown {
+  return (JSON.parse(text) as { readonly data: unknown }).data;
 }
 
 function describeJob(entry: FakeQueueEntry): string {
@@ -169,9 +169,10 @@ function snapshotProgress(progress: JobProgress): JobProgress {
  * Delay, retry, concurrency, timeoutMs, priority, limiter, cron scheduling,
  * and record retention are not simulated. The job signal stays unaborted.
  * A schedule's next time is the recording clock when its cron is set.
- * Options are recorded as given, without the real queue's checks. Each entry
- * holds a top-level copy of an array or plain-object payload; other payloads
- * are recorded as they are. A processor receives the payload as added.
+ * Options are recorded as given, without the real queue's checks. A payload is
+ * stored as JSON, as in the real queue: the entry and the processor each get a
+ * copy in which a `Date` is text and a function is missing, and `add` rejects a
+ * value JSON cannot write.
  *
  * @param now - Clock returning epoch milliseconds for job records, defaulting to a fixed Unix epoch.
  */
@@ -184,10 +185,11 @@ export function fakeQueue(now: () => number = () => 0): FakeQueue {
   let nextId = 0;
 
   function recordAdd(entry: FakeQueueEntry): void {
-    const { id, name, data } = entry;
+    const { id, name } = entry;
+    const text = asStored(entry.data);
     jobs.set(id, {
-      entry: { ...entry, data: shallowCopy(data) },
-      data,
+      entry: { ...entry, data: read(text) },
+      text,
       record: { id, name, state: 'waiting', attempts: 0, enqueuedAt: new Date(now()) },
     });
   }
@@ -198,7 +200,7 @@ export function fakeQueue(now: () => number = () => 0): FakeQueue {
 
   async function run({ processor, options }: Registration, stored: RecordedJob): Promise<void> {
     const { id, name } = stored.entry;
-    const { data } = stored;
+    const data = read(stored.text);
     const headers = stored.entry.kind === 'job' ? stored.entry.options?.headers : undefined;
     stored.record = { ...stored.record, state: 'active', attempts: 1 };
     const job: IJob = {
@@ -243,7 +245,8 @@ export function fakeQueue(now: () => number = () => 0): FakeQueue {
     get added() {
       return added();
     },
-    add(name, data, options) {
+    // eslint-disable-next-line require-await -- A payload JSON cannot write rejects, as in the real queue.
+    async add(name, data, options) {
       const id = String(++nextId);
       recordAdd({
         kind: 'job',
@@ -252,10 +255,11 @@ export function fakeQueue(now: () => number = () => 0): FakeQueue {
         data,
         options: options && { ...options },
       });
-      return Promise.resolve(id);
+      return id;
     },
     // eslint-disable-next-line require-await -- Recording changes are synchronous.
     async addRecurring(name, data, options) {
+      asStored(data);
       const id = options.id ?? name;
       if (options.id === undefined) {
         let raw: string;

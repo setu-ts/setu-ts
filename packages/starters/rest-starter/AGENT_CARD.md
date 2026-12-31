@@ -33,7 +33,8 @@ await app.start({ port: 3000 });
 - It adds the RFC 9457 error handler at priority 0; `buildRestPlugins` returns only plugins and does
   not add that middleware.
 - Omitted always-on arms use their plugin defaults. Gated arms register nothing until supplied;
-  `realtime: {}` adds nothing.
+  `realtime: {}` adds nothing. `false` for `health`, `metrics` or `openapi` leaves that part out.
+- An unknown option name throws.
 - Sessions require a secret; their cookies default to secure, so plain HTTP development needs
   `session.cookie: { secure: false }`.
 - OpenAPI self-hosts its UI unless CDN assets are selected; Workers select CDN automatically.
