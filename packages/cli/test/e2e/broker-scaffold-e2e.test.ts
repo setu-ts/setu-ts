@@ -563,7 +563,9 @@ describe('the generated files are byte-identical across the workspace runtimes',
     ).toBe(0);
     const denoConfig = await nodeFs.readFile(`${root}/d-svc/setu.config.ts`, 'utf8');
     const nodeConfig = await nodeFs.readFile(`${root}/n-svc/setu.config.ts`, 'utf8');
-    expect(denoConfig).toBe(nodeConfig);
+    // The OpenAPI title is the project's own name, the one expected difference.
+    expect(nodeConfig).toContain("title: 'n-svc'");
+    expect(denoConfig).toBe(nodeConfig.replace("title: 'n-svc'", "title: 'd-svc'"));
     expect(denoConfig).toContain("url: process.env.REDIS_URL || 'redis://127.0.0.1:6379',");
     const formatted = await denoRun(`${root}/d-svc`, ['fmt', '--check']);
     expect(formatted.code, formatted.output).toBe(0);

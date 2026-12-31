@@ -886,9 +886,9 @@ await app.stop();
 
       const out = await bootAndProbe(project, MODULE_PROBE);
 
-      expect(out['GET /orders']).toEqual({ status: 200, body: '{"items":[]}' });
+      expect(out['GET /orders']).toEqual({ status: 200, body: '{"items":[],"total":0}' });
       // The second module registered too, so the barrel wired both.
-      expect(out['GET /order-item']).toEqual({ status: 200, body: '{"items":[]}' });
+      expect(out['GET /order-item']).toEqual({ status: 200, body: '{"items":[],"total":0}' });
       expect(out['POST /orders'].status).toBe(201);
     });
   }

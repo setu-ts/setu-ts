@@ -177,7 +177,7 @@ it(
         const record = (await seeded.json()) as { id: string; name: string };
         // V12-90: application errors pass through the starter's RFC 9457 renderer.
         for (const [path, init, status, title, detail] of [
-          ['/api/notes/missing', { headers: { cookie } }, 404, 'Not Found', 'Notes not found.'],
+          ['/api/notes/missing', { headers: { cookie } }, 404, 'Not Found', 'Note not found.'],
           [
             '/api/notes',
             {

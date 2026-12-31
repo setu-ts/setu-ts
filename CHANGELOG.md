@@ -1062,7 +1062,8 @@ All notable changes to this project are documented here. The format follows
   `app.<project>.realtime`; a working call without a topic is kept. New and running instances must
   use one topic: older releases wrote none, which means `setu-ts.realtime`.
 - **cli** (PR pending) — New Workers projects read the visitor's address from `CF-Connecting-IP`,
-  and `g job` there describes `WorkersQueue` and the `queue` export.
+  and `g job` there describes `WorkersQueue` and the `queue` export, and writes `run<Name>Job`
+  without a processor factory. Existing job files stay as they are.
 - **cli** (PR pending) — `setu check` accepts a plugin registered in another file under `src/`, and
   warns when two workspace members share a port.
 - **cli** (PR pending) — `setu types`, `setu client` and plugin commands start a Workers project

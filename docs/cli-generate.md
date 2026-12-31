@@ -248,7 +248,8 @@ full file extensions, and define aliases in `deno.json`. Run it from inside the 
   `setu add queue` wires it later unchanged. Class-based jobs require queue and use the ingress
   barrel.
 - On Workers, where queue-plugin cannot run, `g job` prints that restriction instead of an
-  `add queue` command that would refuse.
+  `add queue` command that would refuse. The file exports `<NAME>_JOB` and `run<Name>Job`, with no
+  factory, and its comment shows how to run it from Cloudflare Queues.
 - `g subscription` writes a typed handler with its topic and a queue named after the service
   (`shop.order-placed`), so its replicas share the messages and another service gets its own copy.
   `g responder` does the same for request and reply. On NATS the topic must be inside the stream's

@@ -2278,7 +2278,7 @@ try {
           )
           .replace(
             CLOUDFLARE_IMPORT_ANCHOR,
-            `${CLOUDFLARE_IMPORT_ANCHOR}\nimport {\n  REPORT_JOB,\n  createReportJobProcessor,\n  type ReportJobData,\n} from './src/jobs/report.job.ts';`,
+            `${CLOUDFLARE_IMPORT_ANCHOR}\nimport {\n  REPORT_JOB,\n  runReportJob,\n  type ReportJobData,\n} from './src/jobs/report.job.ts';`,
           )
           .replace(
             GENERATED_PLUGINS_ANCHOR,
@@ -2289,9 +2289,8 @@ try {
           // The queue capability exists only from start(); onInit runs after it.
           ctx.lifecycle.onInit(() => {
             const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
-            const report = createReportJobProcessor(ctx.services);
-            queue.process<ReportJobData>(report.name, async (job) => {
-              await report.processor(job);
+            queue.process<ReportJobData>(REPORT_JOB, async (job) => {
+              await runReportJob(job);
               ran.push(String(job.id));
             });
           });
@@ -4473,12 +4472,14 @@ export default function IndexRoute() {
         expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'rest'])).toBe(0);
         const project = `${root}/shop`;
         expect(await run(['g', 'module', 'orders', '--dir', project])).toBe(0);
-        await edit(`${project}/src/modules/orders/orders.schemas.ts`, (text) =>
-          text.replace(
-            'z.object({ name: z.string().min(1).max(200) })',
-            'z.object({ name: z.string().min(1).max(200), price: z.number() })',
-          ),
-        );
+        await edit(`${project}/src/modules/orders/orders.schemas.ts`, (text) => {
+          const field = '.object({ name: z.string().min(1).max(200) })';
+          expect(text).toContain(field);
+          return text.replace(
+            field,
+            '.object({ name: z.string().min(1).max(200), price: z.number() })',
+          );
+        });
         const overlay = await startOverlay();
         try {
           const installed = await npmInstall(project, overlay);
