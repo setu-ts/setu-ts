@@ -11,17 +11,25 @@
  * @module
  */
 import type {
+  BreakerOutcome,
+  CallbackAnswers,
   CircuitBreakerPolicy,
   CircuitState,
   ICircuitBreaker,
   IBreakerWindow,
   ResilientCall,
 } from '@setu-ts/common';
-import { createBreakerWindow, optionChecks } from '@setu-ts/common';
+import {
+  breakerOutcomeOf,
+  callbackAnswers,
+  createBreakerWindow,
+  optionChecks,
+} from '@setu-ts/common';
 import { CircuitOpenError } from '../errors.ts';
 import { throwIfAborted } from './abort.ts';
 
 const checks = optionChecks('resilience-plugin');
+const defaultAnswers = callbackAnswers('resilience-plugin', 'isFailure');
 
 /**
  * Captures the breaker fields once for validation and use.
@@ -35,12 +43,14 @@ export function snapshotBreakerPolicy(
   const policy = checks.required.object(name, value);
   // One read of each field: the checked copy is the one used, so a getter
   // cannot pass the check and then hand the cooldown something else.
+  const isFailure = checks.func(`${name}.isFailure`, policy.isFailure);
   return {
     threshold: policy.threshold,
     failureRateThreshold: policy.failureRateThreshold,
     minimumCalls: policy.minimumCalls,
     timeout: policy.timeout,
     resetTimeout: policy.resetTimeout,
+    ...(isFailure === undefined ? {} : { isFailure: isFailure.bind(policy) }),
   } as CircuitBreakerPolicy;
 }
 
@@ -57,6 +67,9 @@ export class CircuitBreaker implements ICircuitBreaker {
   readonly #hrtime: () => number;
 
   readonly #window: IBreakerWindow;
+  /** The policy's own filter, absent for the default rule. */
+  readonly #isFailure: ((error: unknown) => boolean) | undefined;
+  readonly #answers: CallbackAnswers;
   /**
    * How old a half-open trial may grow before the next call becomes the new
    * trial: `resetTimeout`, or — when that is `0` — the rolling `timeout`,
@@ -77,14 +90,21 @@ export class CircuitBreaker implements ICircuitBreaker {
   /**
    * @param policy - The breaker thresholds and windows
    * @param hrtime - A monotonic clock (`runtime.hrtime()`)
+   * @param answers - Reads what the policy's `isFailure` returned
    * @throws {RangeError} When the policy fails breakerPolicyRangeError
    */
-  constructor(policy: CircuitBreakerPolicy, hrtime: () => number) {
+  constructor(
+    policy: CircuitBreakerPolicy,
+    hrtime: () => number,
+    answers: CallbackAnswers = defaultAnswers,
+  ) {
     const snapshot = snapshotBreakerPolicy('circuitBreaker', policy);
     this.#window = createBreakerWindow(snapshot, hrtime);
     this.#resetTimeout = snapshot.resetTimeout;
     this.#trialAgeMs = snapshot.resetTimeout > 0 ? snapshot.resetTimeout : snapshot.timeout;
     this.#hrtime = hrtime;
+    this.#isFailure = snapshot.isFailure;
+    this.#answers = answers;
   }
 
   /**
@@ -136,7 +156,9 @@ export class CircuitBreaker implements ICircuitBreaker {
       this.#window.recordSuccess();
       return result;
     } catch (error) {
-      this.#recordFailure();
+      const outcome = this.#outcomeOf(error, signal);
+      if (outcome === 'failure') this.#recordFailure();
+      else if (outcome === 'success') this.#window.recordSuccess();
       throw error;
     }
   }
@@ -167,13 +189,25 @@ export class CircuitBreaker implements ICircuitBreaker {
       return result;
     } catch (error) {
       if (trial === this.#trial) {
-        // Failure → re-open and reset the cooldown.
-        this.#state = 'open';
-        this.#openedAt = this.#hrtime();
         this.#probing = false;
+        // Failure → re-open and reset the cooldown. Any other rejection says
+        // nothing about recovery: the next call becomes the new trial.
+        if (this.#outcomeOf(error, signal) === 'failure') {
+          this.#state = 'open';
+          this.#openedAt = this.#hrtime();
+        }
       }
       throw error;
     }
+  }
+
+  /** How this breaker records a rejection, by the rule it shares with the SDK. */
+  #outcomeOf(error: unknown, signal: AbortSignal | undefined): BreakerOutcome {
+    return breakerOutcomeOf(error, {
+      signal,
+      isFailure: this.#isFailure,
+      answers: this.#answers,
+    });
   }
 
   /** Records a closed-state failure and trips open when the threshold is met. */

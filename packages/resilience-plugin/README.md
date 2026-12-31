@@ -92,6 +92,13 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
 ## Semantics
 
 - The circuit breaker uses a monotonic rolling failure window with an open → half-open cooldown.
+- An error with a 3xx or 4xx status, or the matching gRPC code such as `NotFound`, doesn't count as
+  a failure of the service. Neither does a request that the guarded `fetch` refused before sending,
+  or a call whose caller left. Every other rejection counts, also one that ran into a time limit. To
+  decide yourself, set `isFailure` on the breaker policy; `() => true` counts every rejection. The
+  SDK client's breaker follows the same rule.
+- An operation that ends itself with an `AbortError` looks like a caller that left. Use
+  `AbortSignal.timeout()` for its time limit, or count it with `isFailure`.
 - A count policy `{ threshold, timeout, resetTimeout }` trips at `threshold` failures within
   `timeout` ms. A rate policy `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` trips
   on a failure when at least `minimumCalls` calls are in the window and at least
@@ -129,6 +136,11 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   a `finally`. Forward the signal to your I/O (`fetch(url, { signal })`) and the call is genuinely
   cancelled. Work that ignores the signal keeps running in the background while the caller's `await`
   rejects — a property of the supplied function, not of the wrapper.
+- **`timeout` limits each try, not the whole call.** Retry delays and the time spent waiting in the
+  bulkhead queue are not part of it. To limit the whole call, pass a signal:
+  `policy.execute(fn, AbortSignal.timeout(5000))`, or give it to the function `wrap` returns. The
+  signal ends a call that waits in the queue or between two tries. A try that is already running
+  ends only when `fn` uses the signal it receives, or at its `timeout`.
 - The bulkhead is a bounded FIFO queue; overflow rejects with `BulkheadFullError`.
 
 ## Retry defaults and partial overrides
@@ -139,19 +151,16 @@ jitter and must be within the timer limit (2,147,483,647 ms). A full-jitter wait
 of milliseconds and never exceeds the cap.
 
 The default predicate reads a retry hint first (`retryHintOf` in `@setu-ts/common`): an error
-branded with one — `@setu-ts/grpc-plugin`'s clients brand a server's gRPC answer (a wire error) from
-its code and their own known-final refusals on a unary call, or the opening of a streaming call;
-resets, peer cancels, discovery failures and caller aborts stay unmarked — is retried exactly when
+branded with one — `@setu-ts/grpc-plugin`'s clients mark every `ConnectError`, and only
+`Unavailable` may be repeated; a call its caller cancelled is not marked — is retried exactly when
 its `retryable` says so, before any status field is read. Without a hint, the predicate skips 4xx
 failures except 408, 425 and 429, retries a 5xx, and retries anything carrying no status at all; the
 `common` status hint gets the same 4xx rule. Set `retryOn: () => true` to restore retrying those
 failures. A throwing predicate ends the sequence with its own error. A caller abort ends retries.
 `retryOn` may be asynchronous: `(error: unknown) => boolean | Promise<boolean>`. Invalid backoff,
 jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` or `policy` merges over
-`defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff then means fixed.
-Wire `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` from a gRPC call count as retryable
-but can arrive after the server ran the call, so wrap only idempotent calls in `retry`, or pass
-`retryOn` to narrow it.
+`defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff then means fixed. To
+repeat more codes of a gRPC call, pass `retryOn`, and wrap only calls that are safe to run twice.
 
 ## Exports
 

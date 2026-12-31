@@ -46,14 +46,21 @@ const COVERAGE: ReadonlySet<string> = new Set<TraceCoverage>([
   'noop-no-provider',
   'unknown',
 ]);
-const INSTRUMENTATION: ReadonlySet<string> = new Set<TraceInstrumentationKind>([
-  'http',
-  'fetch',
-  'ioredis',
-  'redis',
-  'amqplib',
-  'kafkajs',
-]);
+// A record, so that a kind added to the contract does not compile until it is
+// here: one unknown name makes the connector refuse the whole batch.
+const INSTRUMENTATION: ReadonlySet<string> = new Set(
+  Object.keys({
+    http: true,
+    fetch: true,
+    ioredis: true,
+    redis: true,
+    amqplib: true,
+    kafkajs: true,
+    pg: true,
+    mysql2: true,
+    mongodb: true,
+  } satisfies Record<TraceInstrumentationKind, true>),
+);
 const OUTCOMES: ReadonlySet<string> = new Set<TraceOutcome>(['ok', 'error', 'unset']);
 const VISIBILITIES: ReadonlySet<string> = new Set<TraceParentVisibility>([
   'observed',

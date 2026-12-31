@@ -26,6 +26,7 @@ import {
   createRedactionService,
   OptionalDependencyUnavailableError,
   optionChecks,
+  createPathMatcher,
 } from '@setu-ts/common';
 import type { TracerProvider } from '@opentelemetry/api';
 import type { RedactionPolicy } from '@setu-ts/common';
@@ -35,17 +36,20 @@ import type {
   SamplingConfig,
   BaggageConfig,
   TelemetryPluginOptions,
+  OtelTracerProvider,
   TracerHost,
 } from '../interfaces/index.ts';
 import { UNKNOWN_SERVICE_NAME } from '../interfaces/index.ts';
 import { NoopTelemetryService, TelemetryService } from '../services/telemetry-service.ts';
 import { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';
-import { contextToTraceparent, extractContextFromHeaders } from '@setu-ts/common';
+import { contextToTraceparent, extractContextFromHeaders, parseBaggage } from '@setu-ts/common';
+import { faultFields } from '../exporters/reporting-exporter.ts';
 import {
   buildInstrumentationRegistry,
   type InstrumentationReporter,
 } from '../instrumentation/instrumentation-registry.ts';
 import type { BuildTracerHostOptions, ContextActivationReporter } from '../tracing/tracer.ts';
+import { loadOtelContext, wrapOtelProvider } from '../tracing/provider-host.ts';
 import { resolveBatchConfig } from '../services/span-processor-factory.ts';
 import {
   compileTraceDiagnosticsPolicy,
@@ -248,7 +252,7 @@ function createActivationReporter(ctx: { logger?: ILogger }): ContextActivationR
  * Registers an `ITelemetryService` under `CAPABILITIES.TELEMETRY` and,
  * by default, adds request-span middleware at priority 30.
  *
- * When no `exporter` is configured, a `NoopTelemetryService` is registered
+ * Without an `exporter` or a `tracerProviderFactory`, a `NoopTelemetryService` is registered
  * (zero dependencies). When `exporter` is `'otlp'` or `'console'`, the
  * plugin lazy-loads the OTel SDK and registers a real `TelemetryService`.
  *
@@ -304,12 +308,17 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
     options.queryParameters,
     QUERY_PARAMETER_MODES,
   );
+  const isExcluded = createPathMatcher(
+    checks.pathPatterns('excludePaths', options.excludePaths) ?? [],
+    'excludePaths',
+  );
   const redaction = resolveRedaction(options.redaction);
   const givenBatch = checks.object('batch', options.batch);
   const batch = resolveBatchConfig({
     ...(givenBatch === undefined ? {} : { batch: givenBatch }),
     ...(spanProcessor === undefined ? {} : { spanProcessor }),
     ...(tracerProviderFactory === undefined ? {} : { tracerProviderFactory }),
+    ...(exporter === undefined ? {} : { exporter }),
   });
   // The logger is read through this accessor at call time, so an answer the
   // plugin cannot use is reported once the application has a logger.
@@ -375,8 +384,13 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       let instrumentationHandle: { shutdown(): Promise<void> } | null = null;
       logger = () => ctx.logger;
       // An empty environment value names nothing, as an unset variable does.
+      // `OTEL_RESOURCE_ATTRIBUTES` is written like baggage: `key=value,key=value`.
+      const { env } = ctx.runtime;
+      const resourceAttributes = parseBaggage(env.OTEL_RESOURCE_ATTRIBUTES);
       const resolvedName =
-        (serviceName ?? ctx.runtime.env.OTEL_SERVICE_NAME) || UNKNOWN_SERVICE_NAME;
+        (serviceName ?? env.OTEL_SERVICE_NAME) ||
+        resourceAttributes['service.name'] ||
+        UNKNOWN_SERVICE_NAME;
       // M98g — which Node-only instrumentations actually enabled is learned
       // from the registry outcomes and read through this set at READ time
       // (the M52b capture-too-early lesson), never guessed at construction.
@@ -393,7 +407,33 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       // provider, which brings its own exporter.
       if (exporter !== undefined || tracerProviderFactory !== undefined) {
         if (tracerProviderFactory !== undefined) {
-          tracerHost = await tracerProviderFactory();
+          const provider = await tracerProviderFactory();
+          if (
+            provider != null &&
+            (typeof provider === 'object' || typeof provider === 'function')
+          ) {
+            const has = (method: string): boolean =>
+              typeof (provider as unknown as Record<string, unknown>)[method] === 'function';
+            // A provider may have a `startSpan` of its own; only a host also
+            // reads the context of a request.
+            const isProvider = has('getTracer') && !(has('startSpan') && has('extractContext'));
+            if (isProvider) {
+              const active = await loadOtelContext(checked, createActivationReporter(ctx));
+              tracerHost = wrapOtelProvider(
+                provider as OtelTracerProvider,
+                resolvedName,
+                serviceVersion,
+                active,
+              );
+            } else if (has('startSpan')) {
+              tracerHost = provider as TracerHost;
+            }
+          }
+          if (tracerHost === undefined) {
+            throw new TypeError(
+              "TelemetryPlugin: 'tracerProviderFactory' must return a TracerHost with startSpan or an OpenTelemetry TracerProvider with getTracer.",
+            );
+          }
         } else {
           // The active collector exists only on the built-in provider with
           // the diagnostics option; the tracer appends its processor after
@@ -408,6 +448,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
               ? { policy: tracePolicy, collector: traceCollector }
               : undefined,
             { runtime: ctx.runtime, logger: () => ctx.logger },
+            resourceAttributes,
           );
         }
         // The one compiled filter, owned by the service: a host from the
@@ -431,7 +472,12 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
               cause,
             });
           }
-          if (!api.trace.setGlobalTracerProvider(tracerHost.otelProvider as TracerProvider)) {
+          // The API's own global provider is global already. Registered again, it
+          // would hand each call to itself without end.
+          if (
+            tracerHost.otelProvider !== api.trace.getTracerProvider() &&
+            !api.trace.setGlobalTracerProvider(tracerHost.otelProvider as TracerProvider)
+          ) {
             ctx.logger?.warn(
               "Global tracer provider registration refused: another provider is already global, so library spans traced through the OTel API do not reach this app's provider. Only this app's own spans use its private provider.",
             );
@@ -439,8 +485,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         }
 
         // Build instrumentation registry after the host is obtained.
-        // Only runs when all three conditions hold: instrumentations configured,
-        // real mode (exporter set), and host exposes otelProvider.
+        // Instrumentations need a host that exposes an OpenTelemetry provider.
         // Awaiting ensures all lazy loads complete BEFORE onShutdown is registered,
         // eliminating the shutdown-ordering race for the lazy path.
         if (instrumentations !== undefined && tracerHost.otelProvider) {
@@ -466,8 +511,14 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
           if (instrumentationHandle) {
             await instrumentationHandle.shutdown();
           }
-          if (tracerHost) {
-            await tracerHost.shutdown();
+          // The application itself stopped: a collector that is down costs the
+          // last traces, not a clean exit.
+          try {
+            await tracerHost?.shutdown();
+          } catch (error) {
+            ctx.logger?.warn('The last traces could not be sent before the stop', {
+              ...faultFields(error),
+            });
           }
         });
       } else {
@@ -516,7 +567,9 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
           baggage?.allowlist,
           copyBaggageToSpans && redaction !== undefined,
         );
-        ctx.middleware.add(middleware, {
+        const traced: MiddlewareFunction = (request, next) =>
+          isExcluded(request.request.path) ? next() : middleware(request, next);
+        ctx.middleware.add(traced, {
           priority: MIDDLEWARE_PRIORITY.TELEMETRY,
           name: 'telemetry-middleware',
         });
@@ -622,9 +675,10 @@ async function loadOtelTracerProvider(
   reportActivation?: ContextActivationReporter,
   diagnostics?: BuildTracerHostOptions['diagnostics'],
   environment?: BuildTracerHostOptions['environment'],
+  resourceAttributes?: Readonly<Record<string, string>>,
 ): Promise<TracerHost> {
   const { loadOtelTracerProvider: loader } = await import('../tracing/tracer.ts');
-  return loader(options, reportActivation, diagnostics, environment);
+  return loader(options, reportActivation, diagnostics, environment, resourceAttributes);
 }
 
 export { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';

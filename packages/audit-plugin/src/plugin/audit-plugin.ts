@@ -7,6 +7,7 @@
 import type {
   CapabilityToken,
   HealthCheckResult,
+  IAsyncContext,
   ILogger,
   IPlugin,
   IPluginContext,
@@ -17,7 +18,6 @@ import type {
 } from '@setu-ts/common';
 import {
   CAPABILITIES,
-  observeCallback,
   optionChecks,
   createCachedProbe,
   createCapabilityToken,
@@ -26,7 +26,6 @@ import {
   resolveProbeTiming,
 } from '@setu-ts/common';
 import type {
-  AuditAttribution,
   AuditIntegrityOptions,
   AuditPluginIntegrityOptions,
   AuditPluginOptions,
@@ -43,7 +42,6 @@ import { isSecretKeyRef, resolveIntegrityKeys } from '../integrity/secret-keys.t
 import {
   subscribeToAuthenticationEvents,
   subscribeToDataChanges,
-  type AuditAttributionCarrier,
 } from '../recording/auto-record.ts';
 import { MemoryAuditStorage } from '../storage/memory-audit.ts';
 import { LogAuditStorage } from '../storage/log-audit.ts';
@@ -51,17 +49,41 @@ import { DatabaseAuditStorage } from '../storage/database-audit.ts';
 import { FileAuditStorage } from '../storage/file-audit.ts';
 import { checks, readAuditLevel, readAuditPath, readAuditTable } from '../options.ts';
 import { VERSION } from '../version.ts';
+import { warnAtStart } from '../warn-at-start.ts';
 
 /** Plugin name — matches the package name without the scope. */
 const PLUGIN_NAME = 'audit-plugin';
+
+const storageChecks = optionChecks(PLUGIN_NAME, {
+  error: (message) =>
+    new TypeError(
+      `${message} You can also supply an IAuditStorage object or a synchronous registry factory.`,
+    ),
+});
+
+/** Refuses a store without the methods the plugin calls. */
+function checkStorage(value: unknown): asserts value is IAuditStorage {
+  if (typeof value !== 'object' || value === null) {
+    throw new TypeError("audit-plugin: 'storage' needs an IAuditStorage object.");
+  }
+  if ('then' in value && typeof value.then === 'function') {
+    void Promise.resolve(value).catch(() => {});
+    throw new TypeError("audit-plugin: 'storage' needs an IAuditStorage object, not a promise.");
+  }
+  const store = value as Record<string, unknown>;
+  for (const method of ['append', 'query', 'isReady', 'close']) {
+    checks.required.func(`storage.${method}`, store[method] as (() => unknown) | undefined);
+  }
+  for (const method of ['appendIn', 'isHealthy']) {
+    checks.func(`storage.${method}`, store[method] as (() => unknown) | undefined);
+  }
+}
 
 /** Default storage backend. */
 const DEFAULT_STORAGE: AuditStorageType = 'memory';
 
 /** The database storage's default table, mirrored here so the audit storage's own writes are not recorded. */
 const DEFAULT_AUDIT_TABLE = 'audit_logs';
-
-const LOG_PRIORITY = { trace: 0, debug: 1, info: 2, warn: 3, error: 4, fatal: 5 } as const;
 
 /**
  * Builds an {@linkcode IAuditStorage} for the configured backend.
@@ -82,27 +104,17 @@ export function createStorage(
       return new MemoryAuditStorage();
 
     case 'log': {
-      const registered =
-        options.logger === undefined && ctx.services.has(CAPABILITIES.LOGGER)
+      const logger =
+        options.logger ??
+        (ctx.services.has(CAPABILITIES.LOGGER)
           ? ctx.services.get<ILogger>(CAPABILITIES.LOGGER)
-          : undefined;
-      const logger = options.logger ?? registered;
+          : undefined);
       if (logger === undefined) {
         throw new Error(
           'LogAuditStorage requires the logger capability; register LoggerPlugin or choose another storage',
         );
       }
-      const level = options.level ?? 'info';
-      const threshold = registered?.level;
-      if (
-        logger === registered &&
-        threshold !== undefined &&
-        LOG_PRIORITY[threshold] > LOG_PRIORITY[level]
-      ) {
-        const message = `audit-plugin: logger level '${threshold}' must include audit level '${level}' to record entries.`;
-        warnAtStart(ctx, message);
-      }
-      return new LogAuditStorage({ logger, level });
+      return new LogAuditStorage({ logger, level: options.level ?? 'info' });
     }
 
     case 'database': {
@@ -139,30 +151,18 @@ export function createStorage(
     }
 
     default:
-      throw new Error(`Unknown audit storage type: ${type}`);
+      throw new Error(
+        `Unknown audit storage type: ${type}. Supply a listed name, an IAuditStorage object or a synchronous registry factory.`,
+      );
   }
-}
-
-/** Warns through the registered logger, or `reportError` when it drops warnings or is absent. */
-function warnAtStart(ctx: IPluginContext, msg: string): void {
-  observeCallback(
-    () => {
-      const logger = ctx.logger;
-      const dropped = logger?.level !== undefined && LOG_PRIORITY[logger.level] > LOG_PRIORITY.warn;
-      if (logger === undefined || (dropped && ctx.runtime.reportError !== undefined)) {
-        return ctx.runtime.reportError?.({ level: 'warn', msg });
-      }
-      return logger.warn(msg);
-    },
-    () => undefined,
-  );
 }
 
 /**
  * AuditPlugin factory — registers an `IAuditLogger` under `CAPABILITIES.AUDIT`.
  *
  * The default storage is `'memory'` (zero-dependency, non-durable). Explicitly
- * configure `'log'`, `'database'`, or `'file'` for other backends.
+ * configure `'log'`, `'database'`, or `'file'` for other backends, or pass your
+ * own `IAuditStorage` or a function that returns one.
  *
  * An integrity key entry may name a secret (`{ secretName }`) instead of
  * carrying its bytes: the name is resolved at start — the secrets manager,
@@ -195,9 +195,21 @@ function warnAtStart(ctx: IPluginContext, msg: string): void {
  */
 export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
   const checked = checks.object('options', options);
+  const supplied = checked?.storage;
+  const factory = typeof supplied === 'function' ? supplied : undefined;
+  let customStorage: IAuditStorage | undefined;
+  let namedStorage = DEFAULT_STORAGE;
+  if (typeof supplied === 'object' && supplied !== null) {
+    checkStorage(supplied);
+    customStorage = supplied;
+  } else if (factory === undefined) {
+    namedStorage =
+      storageChecks.oneOf('storage', supplied, ['memory', 'log', 'database', 'file']) ??
+      DEFAULT_STORAGE;
+  }
   const storageType =
-    checks.oneOf('storage', checked?.storage, ['memory', 'log', 'database', 'file']) ??
-    DEFAULT_STORAGE;
+    customStorage !== undefined || factory !== undefined ? 'custom' : namedStorage;
+  const requestId = checks.boolean('requestId', checked?.requestId) ?? true;
   const given = checks.object('options', checked?.options);
   const level = readAuditLevel(given?.level);
   const table = readAuditTable(given?.table);
@@ -244,8 +256,8 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
     name: PLUGIN_NAME,
     version: VERSION,
     // The DATA_CHANGES edge exists only with `record.dataChanges`: it orders
-    // DatabasePlugin — which registers the source — before this one. Without
-    // it no edge orders the two plugins. A named connection orders
+    // DatabasePlugin — which registers the source — before this one. A storage
+    // factory adds an edge to the default database. A named connection orders
     // the named instance: the edge names `data-changes.<connection>`, the
     // token that instance registers the source under.
     // The AUTH_EVENTS edge exists only with `record.authentication`,
@@ -256,7 +268,8 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
     // resolution reads — before this one. Without them no edge orders the
     // three plugins.
     optionalDependencies: [
-      'logger',
+      CAPABILITIES.LOGGER,
+      ...(factory === undefined ? [] : [CAPABILITIES.DATABASE]),
       ...(dataChanges === undefined ? [] : [dataChangesSource]),
       ...(authentication ? [CAPABILITIES.AUTH_EVENTS] : []),
       ...(namedKeys ? [CAPABILITIES.SECRETS, CAPABILITIES.CONFIG] : []),
@@ -266,17 +279,19 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
 
     register(ctx: IPluginContext): void | Promise<void> {
       const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
-      // Attribution is wired at registration or not at all: the carrier
-      // (hook + async context + middleware) exists exactly when
-      // `record.dataChanges.attribute` is configured, and a runtime without
-      // `createAsyncContext` refuses HERE, before anything starts or any
-      // named integrity key is resolved — never per request. Without
-      // `attribute` nothing is created: no middleware, no async context, and
-      // recorded entries keep their current shape.
+      if (supplied === undefined) warnAtStart(ctx, MEMORY_WARNING);
+      // The request is wired at registration or not at all. An `attribute`
+      // hook refuses a runtime without `createAsyncContext` HERE, before
+      // anything starts; the request id alone is left out there.
+      const attribute = dataChanges?.attribute;
+      const context =
+        attribute !== undefined || requestId
+          ? createRequestCarrier(ctx, attribute !== undefined)
+          : undefined;
       const attribution =
-        dataChanges?.attribute === undefined
-          ? undefined
-          : createAttributionCarrier(ctx, dataChanges.attribute);
+        attribute === undefined || context === undefined ? undefined : { attribute, context };
+      const currentRequestId =
+        requestId && context !== undefined ? () => context.get()?.id : undefined;
       // The service, the health indicator and the lifecycle hooks, once the
       // integrity keys are final — literal at the factory call, named ones
       // resolved at start. `CAPABILITIES.AUDIT` is registered ONLY here, so
@@ -285,18 +300,20 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
       // refused by a missing or short secret opens no storage, so nothing is
       // left without the close hook below.
       const complete = (keys: AuditIntegrityOptions | undefined): void => {
-        const storage = createStorage(storageType, backendOptions, ctx);
-        const service = new AuditService(storage, runtime, redaction, keys);
+        let storage: IAuditStorage;
+        if (factory !== undefined) {
+          const result = factory.call(checked, ctx.services);
+          checkStorage(result);
+          storage = result;
+        } else {
+          storage = customStorage ?? createStorage(namedStorage, backendOptions, ctx);
+        }
+        const service = new AuditService(storage, runtime, redaction, keys, currentRequestId);
         ctx.services.register(CAPABILITIES.AUDIT, service);
 
-        // H-70c-1: this reported `storage.isReady()` alone, which is a constant
-        // `true` for three of the four backends — so the indicator was in
-        // practice a literal `up`, and an audit sink that was configured but
-        // unreachable still read healthy while every record was being lost.
-        // It now reports BOTH signals: `isReady()` is lifecycle, the cached
-        // probe is reachability. A ready backend whose sink does not answer is
-        // `down`; a backend that cannot probe is `up` with
-        // `reachable: 'unknown'`, never a falsely affirmative `true`.
+        // Both signals: `isReady()` is lifecycle, the cached probe is
+        // reachability. A ready store whose sink does not answer is `down`; one
+        // that cannot probe is `up` with `reachable: 'unknown'`.
         ctx.health.register('audit', createAuditIndicator(storage, storageType, ctx));
 
         // The recording subscriptions open at `onInit` — the first
@@ -324,6 +341,7 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
                 ctx,
                 service,
                 storageType === 'log',
+                context,
               );
             }
           });
@@ -354,57 +372,53 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
 }
 
 /**
- * The `audit-attribution` middleware's priority: between security headers
- * (10) and metrics (20), so its `run` encloses every inner middleware and
- * the route handler — any watched write anywhere in the request is
- * attributed, including one whose principal authentication middleware (300)
- * sets long after this stage ran (the context OBJECT is installed, not a
- * snapshot). The boundary is this onion: middleware outside it — the
- * application's error handler at priority 0, both halves — and
- * `onRequest`/`onResponse`/`onError` hooks run outside the installed
- * context, so their writes reach the hook with `undefined`. It stays
- * outside the error-handler band (0), whose outermost position belongs to
- * the application.
+ * The `audit-request` middleware's priority: between security headers (10) and
+ * metrics (20), so its `run` encloses every inner middleware and the route
+ * handler — any entry written anywhere in the request belongs to it, including
+ * one whose principal authentication middleware (300) sets long after this
+ * stage ran (the context OBJECT is installed, not a snapshot). The boundary is
+ * this onion: middleware outside it — the application's error handler at
+ * priority 0, both halves — and `onRequest`/`onResponse`/`onError` hooks run
+ * outside the installed context. It stays outside the error-handler band (0),
+ * whose outermost position belongs to the application.
  */
-const ATTRIBUTION_MIDDLEWARE_PRIORITY = 15;
+const REQUEST_MIDDLEWARE_PRIORITY = 15;
+
+/** Said once at start when no `storage` was chosen. */
+const MEMORY_WARNING =
+  "audit-plugin: no storage was chosen, so the audit trail is kept in memory and is lost at each restart. Choose 'database', 'file' or 'log', or set storage: 'memory' to keep it so.";
 
 /**
- * Wires the attribution carrier for a configured
- * `record.dataChanges.attribute`: ONE async context per plugin instance,
- * ONE global middleware that installs the request context object into it
- * for the whole pipeline, and the hook itself. An internal seam rather than
- * an inline closure, so the refusal arm is driven directly by tests.
+ * Carries the running request to the entries written during it: ONE async
+ * context per plugin instance, and ONE global middleware that installs the
+ * request context object into it for the whole pipeline.
  *
  * @param ctx - The plugin context, for the runtime and the middleware pipeline
- * @param attribute - The validated application hook
- * @returns The carrier handed to the recording listener
- * @throws {AuditAttributionUnavailableError} When the runtime exposes no
- *   `createAsyncContext` (a runtime without `AsyncLocalStorage`): the
- *   middleware could not be installed and no write inside a request could
- *   ever be attributed, so attribution cannot silently degrade — the
- *   application asked for it by name
- * @since 0.14.0
+ * @param required - Whether an `attribute` hook was configured, which cannot
+ *   work without it
+ * @returns The context, or `undefined` when the runtime has none and nothing needs it
+ * @throws {AuditAttributionUnavailableError} When it is required and the
+ *   runtime exposes no `createAsyncContext` (no `AsyncLocalStorage`)
+ * @since 0.15.0
  */
-function createAttributionCarrier(
+function createRequestCarrier(
   ctx: IPluginContext,
-  attribute: AuditAttribution,
-): AuditAttributionCarrier {
-  const createAsyncContext = ctx.runtime.createAsyncContext;
-  if (createAsyncContext === undefined) {
+  required: boolean,
+): IAsyncContext<IRequestContext | undefined> | undefined {
+  // Called on the runtime: a detached call is the contract's own shape, but
+  // costs nothing to keep bound.
+  const context = ctx.runtime.createAsyncContext?.<IRequestContext | undefined>();
+  if (context === undefined) {
+    if (!required) return undefined;
     throw new AuditAttributionUnavailableError(
       'audit record.dataChanges.attribute needs a runtime with createAsyncContext (AsyncLocalStorage); register the @setu-ts/runtime plugin for this platform',
     );
   }
-  // ONE context per plugin instance: the middleware writes it per request,
-  // the recording listener reads it at write time. Called through the
-  // narrowed option — a property of function type on `IRuntimeServices`, so
-  // a detached call is the contract's own shape.
-  const context = createAsyncContext<IRequestContext>();
   ctx.middleware.add((rctx, next) => context.run(rctx, next), {
-    priority: ATTRIBUTION_MIDDLEWARE_PRIORITY,
-    name: 'audit-attribution',
+    priority: REQUEST_MIDDLEWARE_PRIORITY,
+    name: 'audit-request',
   });
-  return { attribute, context };
+  return context;
 }
 
 /**
@@ -645,16 +659,7 @@ function resolveRedaction(
 }
 
 /**
- * Builds the `audit` health indicator over a storage backend.
- *
- * An internal seam rather than an inline closure, so both of its refusal arms
- * can be driven directly. Through the plugin's own factory neither is
- * reachable — every backend `createStorage` builds implements `isHealthy`,
- * and each one's `isReady()` is a constant `true` once constructed (the log
- * backend's logger is asserted at construction) — but `IAuditStorage`
- * declares both members as contract, and an indicator that ignored a port
- * member because today's four implementations happen not to exercise it is
- * how the next backend ships broken.
+ * Builds the audit indicator from lifecycle readiness and sink reachability.
  *
  * @param storage - The configured storage backend
  * @param storageType - The configured backend's name, reported in the payload
@@ -664,17 +669,9 @@ function resolveRedaction(
  */
 export function createAuditIndicator(
   storage: IAuditStorage,
-  storageType: AuditStorageType,
+  storageType: AuditStorageType | 'custom',
   ctx: IPluginContext,
 ): () => Promise<HealthCheckResult> {
-  // H-70c-1: this reported `storage.isReady()` alone, which is a constant
-  // `true` for three of the four backends — so the indicator was in practice a
-  // literal `up`, and an audit sink that was configured but unreachable still
-  // read healthy while every record was being lost. It now reports BOTH
-  // signals: `isReady()` is lifecycle, the cached probe is reachability. A
-  // ready backend whose sink does not answer is `down`; a backend that cannot
-  // probe is `up` with `reachable: 'unknown'`, never a falsely affirmative
-  // `true`.
   const probe = buildReachabilityProbe(storage, ctx);
 
   return async (): Promise<HealthCheckResult> => {

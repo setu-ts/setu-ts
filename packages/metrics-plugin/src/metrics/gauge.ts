@@ -104,7 +104,7 @@ export class Gauge extends MetricBase {
    * @returns The current value
    */
   getValue(labels?: Readonly<Record<string, string>>): number {
-    const key = this.labelKey(labels);
+    const key = this.labelKey(this.snapshotLabels(labels));
     return this.#values.get(key)?.value ?? 0;
   }
 

@@ -69,6 +69,7 @@ describe('grpc-plugin barrel', () => {
       'adaptConnectModule',
       'grpcClient',
       'grpcClientProvider',
+      'grpcRequestContext',
     ]);
   });
 });

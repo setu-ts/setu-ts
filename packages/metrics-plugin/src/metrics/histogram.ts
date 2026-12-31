@@ -117,7 +117,7 @@ export class Histogram extends MetricBase {
    * @returns A map of bucket boundaries to counts
    */
   getBucketCounts(labels?: Readonly<Record<string, string>>): ReadonlyMap<number, number> {
-    const key = this.labelKey(labels);
+    const key = this.labelKey(this.snapshotLabels(labels));
     const data = this.#bucketCounts.get(key);
     if (!data) {
       return new Map();
@@ -174,7 +174,7 @@ export class Histogram extends MetricBase {
    * @returns The sum of all observations
    */
   getSum(labels?: Readonly<Record<string, string>>): number {
-    const key = this.labelKey(labels);
+    const key = this.labelKey(this.snapshotLabels(labels));
     const data = this.#bucketCounts.get(key);
     return data?.sum ?? 0;
   }
@@ -186,7 +186,7 @@ export class Histogram extends MetricBase {
    * @returns The count of all observations
    */
   getCount(labels?: Readonly<Record<string, string>>): number {
-    const key = this.labelKey(labels);
+    const key = this.labelKey(this.snapshotLabels(labels));
     const data = this.#bucketCounts.get(key);
     return data?.count ?? 0;
   }

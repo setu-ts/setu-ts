@@ -572,6 +572,22 @@ export class ResponseBuilder implements IResponse {
     return { headers: { ...init.headers } };
   }
 
+  /**
+   * Adds the request's id as the finished answer leaves the kernel, unless the
+   * application set that header.
+   *
+   * @internal
+   */
+  addRequestId(id: string): void {
+    if (this.#headers !== undefined) {
+      if (!this.#headers.has('x-request-id')) this.#headers.set('x-request-id', id);
+      return;
+    }
+    // Still the plain init a native server takes without a `Headers` object.
+    this.#responseInit = { headers: { ...this.#responseInit?.headers, 'x-request-id': id } };
+    this.#initHeaderName = undefined;
+  }
+
   /** The content type currently held, without materializing native Headers. */
   #presentContentType(): string | undefined {
     if (this.#headers !== undefined) return this.#headers.get('content-type') ?? undefined;

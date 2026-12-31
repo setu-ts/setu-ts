@@ -53,7 +53,10 @@ export interface SpanProcessorSdkModule {
  * @internal
  */
 export function resolveBatchConfig(
-  options: Pick<TelemetryPluginOptions, 'batch' | 'spanProcessor' | 'tracerProviderFactory'>,
+  options: Pick<
+    TelemetryPluginOptions,
+    'batch' | 'spanProcessor' | 'tracerProviderFactory' | 'exporter'
+  >,
 ): BatchSpanProcessorConfig | undefined {
   const { batch } = options;
   if (batch === undefined) return undefined;
@@ -62,7 +65,8 @@ export function resolveBatchConfig(
       "TelemetryPlugin: 'batch' has no effect with 'tracerProviderFactory', whose host brings its own span processors",
     );
   }
-  if (options.spanProcessor !== 'batch') {
+  const kind = options.spanProcessor ?? (options.exporter === 'console' ? 'simple' : 'batch');
+  if (kind !== 'batch') {
     throw new Error("TelemetryPlugin: 'batch' needs spanProcessor: 'batch'");
   }
   for (const [name, max] of [

@@ -18,6 +18,9 @@ import type { Histogram } from '../../src/metrics/histogram.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 import { createFakeContext } from '../fixtures/fake-request-context.ts';
 
+/** The route of a request that matched none, as in these contexts. */
+const ROUTE = 'unmatched';
+
 const BUCKETS = [0.1];
 
 /** Wires a collector with the given exclusion list and registers its metrics. */
@@ -53,7 +56,7 @@ describe('HttpCollector path exclusions (X10-7)', () => {
     await passThrough(collector, '/metrics');
 
     expect(requests.values.size).toBe(0);
-    expect(duration.getCount({ method: 'GET', status: '200' })).toBe(0);
+    expect(duration.getCount({ method: 'GET', status: '200', route: ROUTE })).toBe(0);
     expect(active.getValue()).toBe(0);
   });
 
@@ -66,7 +69,7 @@ describe('HttpCollector path exclusions (X10-7)', () => {
     await passThrough(collector, '/ready');
 
     expect(requests.values.size).toBe(0);
-    expect(duration.getCount({ method: 'GET', status: '200' })).toBe(0);
+    expect(duration.getCount({ method: 'GET', status: '200', route: ROUTE })).toBe(0);
     expect(active.getValue()).toBe(0);
   });
 
@@ -75,8 +78,8 @@ describe('HttpCollector path exclusions (X10-7)', () => {
 
     await passThrough(collector, '/orders');
 
-    expect(requests.getValue({ method: 'GET', status: '200' })).toBe(1);
-    expect(duration.getCount({ method: 'GET', status: '200' })).toBe(1);
+    expect(requests.getValue({ method: 'GET', status: '200', route: ROUTE })).toBe(1);
+    expect(duration.getCount({ method: 'GET', status: '200', route: ROUTE })).toBe(1);
   });
 
   it('excludePaths REPLACES the health defaults while the endpoint stays excluded', async () => {
@@ -87,7 +90,7 @@ describe('HttpCollector path exclusions (X10-7)', () => {
     await passThrough(collector, '/metrics'); // endpoint: always excluded
     await passThrough(collector, '/health'); // NO LONGER defaulted away
 
-    expect(requests.getValue({ method: 'GET', status: '200' })).toBe(1);
+    expect(requests.getValue({ method: 'GET', status: '200', route: ROUTE })).toBe(1);
     // The one recorded request is the /health hit.
     expect(requests.values.size).toBe(1);
   });

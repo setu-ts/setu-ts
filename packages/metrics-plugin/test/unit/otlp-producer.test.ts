@@ -301,7 +301,12 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
     const build = (sdk: SdkMetricsModule, resources: OtlpResourcesModule) => () =>
       buildOtlpMetricsExport(
         { snapshot: () => [] },
-        { endpoint: 'http://collector:4318/v1/metrics', serviceName: 'orders' },
+        {
+          endpoint: 'http://collector:4318/v1/metrics',
+          serviceName: 'orders',
+          instanceId: 'copy-1',
+          resourceAttributes: {},
+        },
         { startMs: 0, readNowMs: () => 0 },
         sdk,
         fakeExporter({}),
@@ -325,7 +330,12 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
     const captured: { reader?: unknown; provider?: unknown; exporter?: unknown } = {};
     buildOtlpMetricsExport(
       { snapshot: () => [] },
-      { endpoint: 'http://collector:4318/v1/metrics', serviceName: 'orders' },
+      {
+        endpoint: 'http://collector:4318/v1/metrics',
+        serviceName: 'orders',
+        instanceId: 'copy-1',
+        resourceAttributes: {},
+      },
       { startMs: 0, readNowMs: () => 0 },
       fakeSdk(captured),
       fakeExporter(captured),
@@ -363,6 +373,8 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
         headers: { authorization: 'Bearer t' },
         intervalMs: 5000,
         serviceName: 'orders',
+        instanceId: 'copy-1',
+        resourceAttributes: {},
       },
       { startMs: 0, readNowMs: () => 0 },
       fakeSdk(captured),
@@ -382,7 +394,12 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
       const { vi } = await import('vitest');
       const { createOtlpMetricsExport } = await import('../../src/export/otlp-producer.ts');
       const source = { snapshot: () => [] };
-      const options = { endpoint: 'http://collector:4318/v1/metrics', serviceName: 'orders' };
+      const options = {
+        endpoint: 'http://collector:4318/v1/metrics',
+        serviceName: 'orders',
+        instanceId: 'copy-1',
+        resourceAttributes: {},
+      };
 
       for (const specifier of [
         '@opentelemetry/sdk-metrics',

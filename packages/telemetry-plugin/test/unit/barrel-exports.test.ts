@@ -4,8 +4,10 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import { trace } from '@opentelemetry/api';
+import { TracerProvider } from '@opentelemetry/sdk-trace';
 import * as barrel from '../../src/index.ts';
-import type { TraceDiagnosticsOptions } from '../../src/index.ts';
+import type { OtelTracerProvider, TraceDiagnosticsOptions } from '../../src/index.ts';
 
 describe('barrel exports', () => {
   it('should export TelemetryPlugin as a function', () => {
@@ -33,6 +35,14 @@ describe('barrel exports', () => {
     // TracerHost is a type — it won't appear in the namespace at runtime.
     // The test here just verifies the barrel doesn't throw when imported.
     expect(barrel).toBeDefined();
+  });
+
+  it('accepts the SDK provider and API provider without casts', async () => {
+    const sdk: OtelTracerProvider = new TracerProvider();
+    const global: OtelTracerProvider = trace.getTracerProvider();
+    expect(sdk.getTracer('compile-sdk')).toBeDefined();
+    expect(global.getTracer('compile-api')).toBeDefined();
+    await sdk.shutdown?.();
   });
 
   it('should export SpanExporterKind type (compile-time only)', () => {

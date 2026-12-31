@@ -631,8 +631,16 @@ export type {
   WrapOptions,
 } from './services/resilience.ts';
 // Circuit-breaker trip rule (the SDK client's breaker runs on it)
-export { breakerPolicyRangeError, createBreakerWindow } from './services/breaker-window.ts';
-export type { IBreakerWindow } from './services/breaker-window.ts';
+export {
+  breakerOutcomeOf,
+  breakerPolicyRangeError,
+  createBreakerWindow,
+} from './services/breaker-window.ts';
+export type {
+  BreakerOutcome,
+  BreakerOutcomeContext,
+  IBreakerWindow,
+} from './services/breaker-window.ts';
 export type {
   ByteRange,
   IStorage,
@@ -789,6 +797,9 @@ export type {
 } from './services/telemetry.ts';
 export { TELEMETRY_CONTEXT_OPAQUE } from './services/telemetry.ts';
 export { TELEMETRY_SPAN_KEY } from './telemetry-span-key.ts';
+export { requestErrorFields, requestTraceFields } from './errors/request-error-fields.ts';
+export { onResponseEnd } from './http/response-end.ts';
+export type { ResponseEnd } from './http/response-end.ts';
 
 // Kernel diagnostics read contracts (M98a) — the pull-only DTO projection the
 // kernel's optional `IApplication.diagnostics` reader serves — plus the
@@ -948,7 +959,9 @@ export type {
 // gRPC contracts
 export type {
   GrpcClientOptions,
+  GrpcClientTlsOptions,
   GrpcServiceDefinition,
+  GrpcServiceRegistration,
   GrpcServingStatus,
   RpcCall,
   RpcReply,

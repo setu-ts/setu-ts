@@ -2171,6 +2171,9 @@ importers:
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel
+      '@setu-ts/logger-plugin':
+        specifier: workspace:^
+        version: link:../logger-plugin
       '@setu-ts/runtime':
         specifier: workspace:^
         version: link:../runtime

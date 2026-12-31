@@ -44,6 +44,27 @@ describe('MetricsRegistry', () => {
     );
   });
 
+  it.each([
+    ['histogram', 'gauge', 'latency_count'],
+    ['histogram', 'counter', 'latency_sum'],
+    ['histogram', 'gauge', 'latency_bucket'],
+    ['summary', 'gauge', 'latency_count'],
+    ['summary', 'histogram', 'latency_sum'],
+  ] as const)('refuses a %s and a %s that would both write %s', (own, other, name) => {
+    for (const names of [
+      ['latency', name],
+      [name, 'latency'],
+    ]) {
+      const registry = new MetricsRegistry();
+      const config = (metric: string): MetricConfig => ({
+        type: metric === 'latency' ? own : other,
+        help: 'Test',
+      });
+      registry.insert(names[0]!, config(names[0]!), {});
+      expect(() => registry.insert(names[1]!, config(names[1]!), {})).toThrow(name);
+    }
+  });
+
   it.each(['gauge', 'counter'] as const)(
     'refuses a counter whose normalized family collides with a %s',
     (type) => {

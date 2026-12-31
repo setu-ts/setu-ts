@@ -94,8 +94,8 @@ configured for the HTTP protocol on `:4318`.
 
 ### What reaches the collector
 
-The request-span `http.url` attribute contains the origin and path, with query strings and fragments
-removed by default. An application that needs retained query values can configure
+A request span has the address in parts, such as `server.address` and `url.path`, without the query
+string by default. An application that needs retained query values can configure
 `queryParameters: 'redact'` and pass a shared `redaction` policy; classified values are transformed
 before the trace reaches the collector. Redact mode without a policy fails closed to omission and
 logs one registration warning.

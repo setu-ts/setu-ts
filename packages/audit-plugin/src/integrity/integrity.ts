@@ -98,8 +98,11 @@ export function validateIntegrityOptions(integrity: AuditIntegrityOptions): Audi
 export function canonicalAuditJson(entry: StoredAuditEntry): string {
   // The stamp is NOT part of the signed content: verification re-signs a
   // read-back entry exactly as it was signed, its own `integrity` removed.
-  const { integrity: _integrity, ...rest } = entry;
-  return canonicalJson(rest);
+  const { integrity, ...rest } = entry;
+  // `previous` is reserved for linking an entry to the one before it. It is
+  // signed when present, so it can never be added to an entry afterwards.
+  const previous = integrity?.previous;
+  return canonicalJson(previous === undefined ? rest : { ...rest, integrity: { previous } });
 }
 
 /**
@@ -199,8 +202,11 @@ export interface AuditVerification {
   readonly failures: readonly {
     /** The failed entry's id. */
     readonly id: string;
-    /** Why it failed: edited body, key not supplied, or no stamp at all. */
-    readonly reason: 'mac-mismatch' | 'unknown-key' | 'missing';
+    /**
+     * Why it failed: edited or unreadable, key not supplied, no stamp at all,
+     * or (since 0.15.0) a copy of an entry that came before it.
+     */
+    readonly reason: 'mac-mismatch' | 'unknown-key' | 'missing' | 'repeated';
   }[];
 }
 
@@ -216,7 +222,9 @@ export interface AuditVerification {
  * shape an unreadable `integrity` column deserializes to — reports
  * `mac-mismatch` under every key set. A corrupted stamp or malformed stored
  * MAC is a reported failure, never a thrown error: verification must answer
- * for a corrupted trail, not die on it.
+ * for a corrupted trail, not die on it. An entry that verifies but has the id
+ * of an earlier one reports `repeated`, so pass entries of one trail, each
+ * read once. Deleted entries are not found.
  *
  * @param entries - The entries read back from storage, in any order
  * @param keys - The secret keys by key id, exactly as configured
@@ -232,8 +240,11 @@ export async function verifyAuditEntries(
   const crypto = subtle ?? globalThis.crypto.subtle;
   const failures: Array<{
     readonly id: string;
-    readonly reason: 'mac-mismatch' | 'unknown-key' | 'missing';
+    readonly reason: 'mac-mismatch' | 'unknown-key' | 'missing' | 'repeated';
   }> = [];
+  // Only entries that verified: a forged one must not make the real one count
+  // as the copy.
+  const verified = new Set<string>();
   for (const entry of entries) {
     // A corrupted stamp is a failed entry, never a thrown error: the trail
     // may have been hand-edited, truncated, or read back through a lossy
@@ -267,6 +278,10 @@ export async function verifyAuditEntries(
     const { mac } = await signAuditEntry(entry, stamp.keyId, keys[stamp.keyId], crypto);
     if (!macsEqual(mac, stamp.mac)) {
       failures.push({ id: entry.id, reason: 'mac-mismatch' });
+    } else if (verified.has(entry.id)) {
+      failures.push({ id: entry.id, reason: 'repeated' });
+    } else {
+      verified.add(entry.id);
     }
   }
   return { valid: failures.length === 0, failures };

@@ -149,7 +149,12 @@ describe('route response shaping', () => {
         });
         expect(response.statusCode).toBe(500);
         expect(records).toContainEqual(
-          expect.objectContaining({ route: 'GET ' + path, status: 201, issues: [] }),
+          expect.objectContaining({
+            route: 'GET ' + path,
+            status: 500,
+            responseStatus: 201,
+            issues: [],
+          }),
         );
         for (const text of [response.body ?? '', JSON.stringify(records)]) {
           expect(text).not.toContain('privateField');
@@ -442,7 +447,7 @@ describe('route response shaping', () => {
         expect(response.statusCode).toBe(500);
         expect(response.json()).toMatchObject({ status: 500, title: 'Internal Server Error' });
         expect(records).toContainEqual(
-          expect.objectContaining({ statusCode: 500, responseStatus: 404 }),
+          expect.objectContaining({ status: 500, responseStatus: 404 }),
         );
         if (diagnostics) {
           const events = application.diagnostics!.read(0).events;
@@ -500,7 +505,8 @@ describe('route response shaping', () => {
         expect.objectContaining({
           msg: 'Unhandled request error',
           route: 'GET /invalid-hook',
-          status: 404,
+          status: 500,
+          responseStatus: 404,
           issues: ['error'],
         }),
       );
@@ -650,12 +656,13 @@ describe('route response shaping', () => {
       expect(response.body).not.toContain('hunter2');
       const line = records.find((record) => record.msg === 'Unhandled request error');
       expect(line).toBeDefined();
-      expect(line?.message).toBe(
-        "Response schema validation failed for route 'GET /me' at status 200.",
+      expect(line?.error).toBe(
+        "ResponseSchemaError: Response schema validation failed for route 'GET /me' at status 200.",
       );
       expect(line).toMatchObject({
         route: 'GET /me',
-        status: 200,
+        status: 500,
+        responseStatus: 200,
         issues: ['passwordHash'],
       });
       expect(JSON.stringify(line)).not.toContain('hunter2');
@@ -690,7 +697,7 @@ describe('route response shaping', () => {
       expect(records).toContainEqual(
         expect.objectContaining({
           level: 'error',
-          statusCode: response.statusCode,
+          status: response.statusCode,
           responseStatus: 200,
           route: 'GET /me',
         }),

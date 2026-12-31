@@ -1,11 +1,11 @@
 /**
  * Drops every `stack` from a serialized error, for a log line that must not
- * carry one. Internal; not exported from src/index.ts.
+ * carry one. Internal; not exported from the package barrel.
  *
  * @module
  */
 
-import type { SerializedError } from '@setu-ts/common';
+import type { SerializedError } from './serialize-error.ts';
 
 /**
  * Returns a copy of a serialized error without any `stack`, at every depth of

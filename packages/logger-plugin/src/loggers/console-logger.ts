@@ -18,6 +18,7 @@ import type {
 
 import { LOG_LEVELS } from './levels.ts';
 import { normalizeMetadata, UNSERIALIZABLE_METADATA } from './normalize-metadata.ts';
+import { keepReservedFields } from './reserved-fields.ts';
 import { safeStringify } from './safe-stringify.ts';
 
 const checks = optionChecks('logger-plugin');
@@ -222,7 +223,7 @@ export class ConsoleLogger implements ILogger {
           level,
           time: this.#runtime.now(),
           msg: message,
-          ...redacted,
+          ...keepReservedFields(redacted),
         };
         // The entry is emitted WITHOUT its metadata rather than lost, because
         // the level, time and message are usually the half an operator is
@@ -249,7 +250,7 @@ export class ConsoleLogger implements ILogger {
   #emitUnserializable(level: LogLevel, message: string): void {
     if (this.#pretty) {
       const ts = new Date(this.#runtime.now()).toISOString();
-      console.log(`${ts} [${level.toUpperCase()}] ${message} ${UNSERIALIZABLE_METADATA}`);
+      console.log(`${ts} [${level.toUpperCase()}] ${oneLine(message)} ${UNSERIALIZABLE_METADATA}`);
     } else {
       console.log(this.#unserializableLine(level, message));
     }
@@ -287,6 +288,11 @@ export class ConsoleLogger implements ILogger {
       Object.keys(metadata).length > 0
         ? ` ${safeStringify(metadata) ?? UNSERIALIZABLE_METADATA}`
         : '';
-    console.log(`${ts} [${level.toUpperCase()}] ${message}${meta}`);
+    console.log(`${ts} [${level.toUpperCase()}] ${oneLine(message)}${meta}`);
   }
+}
+
+/** A pretty line's message without line breaks, so that no message can look like a second line. */
+function oneLine(message: string): string {
+  return message.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
 }

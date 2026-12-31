@@ -14,12 +14,15 @@ import {
   UNPROCESSED_SHUTDOWN,
   describeValueKind,
   retryHintOf,
+  optionChecks,
   traceHeaders,
   withDeadline,
+  withHttpStatusHint,
   withRetryHint,
 } from '@setu-ts/common';
 import type {
   GrpcClientOptions,
+  GrpcClientTlsOptions,
   GrpcServiceDefinition,
   IServiceDiscovery,
   ITelemetryService,
@@ -29,8 +32,14 @@ import type {
 
 import { DEFAULT_READ_MAX_BYTES } from '../interfaces/index.ts';
 import type { ClientTransportLike, ConnectRuntime } from '../interfaces/connect-runtime.ts';
+import {
+  contextValuesOf,
+  type CallContextKey,
+  type CallContextValues,
+} from '../interfaces/context-values.ts';
 import type { ConnectNodeModuleLike, Http2SessionLike } from './connect-node-loader.ts';
 import {
+  GRPC_CODE,
   callOutcome,
   isConnectFailure,
   isExcessiveLoadReset,
@@ -40,19 +49,10 @@ import {
 } from './call-outcome.ts';
 import { GrpcExcessiveLoadError } from '../errors/grpc-errors.ts';
 import { findPeerHeaderListLimitError, guardHeaderList } from './header-list-guard.ts';
+import { replaceSilentConnections } from './silent-connection.ts';
 import { TransportCalls } from './transport-calls.ts';
 
-/** Structural subset of the transport's context-values contract. */
-interface CallContextKey<T> {
-  readonly id: symbol;
-  readonly defaultValue: T;
-}
-
-interface CallContextValues {
-  get<T>(key: CallContextKey<T>): T;
-  set<T>(key: CallContextKey<T>, value: T): CallContextValues;
-  delete(key: CallContextKey<unknown>): CallContextValues;
-}
+const checks = optionChecks('grpc-plugin');
 
 const TRANSPORT_CALLS: CallContextKey<TransportCalls | undefined> = {
   id: Symbol('gRPC transport calls'),
@@ -61,26 +61,7 @@ const TRANSPORT_CALLS: CallContextKey<TransportCalls | undefined> = {
 
 /** Carries the attempt's call log while preserving caller-supplied context values. */
 function attemptContext(values: unknown, calls: TransportCalls): CallContextValues {
-  const caller = values as CallContextValues | undefined;
-  const local = new Map<symbol, unknown>();
-  const context: CallContextValues = {
-    get<T>(key: CallContextKey<T>): T {
-      if (key.id === TRANSPORT_CALLS.id) return calls as T;
-      if (caller !== undefined) return caller.get(key);
-      return local.has(key.id) ? (local.get(key.id) as T) : key.defaultValue;
-    },
-    set<T>(key: CallContextKey<T>, value: T): CallContextValues {
-      if (caller === undefined) local.set(key.id, value);
-      else caller.set(key, value);
-      return context;
-    },
-    delete(key: CallContextKey<unknown>): CallContextValues {
-      if (caller === undefined) local.delete(key.id);
-      else caller.delete(key);
-      return context;
-    },
-  };
-  return context;
+  return contextValuesOf(TRANSPORT_CALLS, calls, values as CallContextValues | undefined);
 }
 
 /** The innermost interceptor: records each request that enters the transport. */
@@ -94,8 +75,11 @@ function watchTransport<
   };
 }
 
-/** Every option, resolved. */
-type ResolvedClientOptions = Required<GrpcClientOptions>;
+/** Every option, resolved; one without a default stays absent. */
+type ResolvedClientOptions = Required<
+  Omit<GrpcClientOptions, 'timeoutMs' | 'pingIntervalMs' | 'tls'>
+> &
+  Pick<GrpcClientOptions, 'timeoutMs' | 'pingIntervalMs' | 'tls'>;
 
 /**
  * The resolved options of ONE client, carrying the interceptor list its
@@ -103,16 +87,44 @@ type ResolvedClientOptions = Required<GrpcClientOptions>;
  * that list hashes to — both computed once, when the client is created, and
  * passed down so no attempt recomputes them.
  */
-type ResolvedClient = ResolvedClientOptions & { readonly interceptorFragment: string };
+type ResolvedClient = ResolvedClientOptions & {
+  readonly interceptorFragment: string;
+  readonly tlsFragment: string;
+};
 
 /** The defaults §3.12 settles on. */
 export const CLIENT_DEFAULTS: ResolvedClientOptions = {
   basePath: '',
   protocol: 'connect',
   httpVersion: '2',
-  timeoutMs: 5000,
   interceptors: [],
 };
+
+/**
+ * The limit of a call that sets none, in milliseconds. Only for a call with
+ * one answer: a stream may stay open for hours on purpose.
+ */
+export const DEFAULT_CALL_TIMEOUT_MS = 5000;
+
+/** How often a call may ask discovery again for an instance other than the one that refused it. */
+const OTHER_INSTANCE_TRIES = 4;
+
+/** Every option there is, so that a misspelled one is refused. */
+const CLIENT_OPTION_NAMES: ReadonlySet<string> = new Set([
+  'basePath',
+  'protocol',
+  'httpVersion',
+  'timeoutMs',
+  'interceptors',
+  'pingIntervalMs',
+  'tls',
+] satisfies (keyof GrpcClientOptions)[]);
+const TLS_OPTION_NAMES: ReadonlySet<string> = new Set([
+  'ca',
+  'cert',
+  'key',
+  'serverName',
+] satisfies (keyof GrpcClientTlsOptions)[]);
 
 /**
  * How much one client HTTP/2 session may buffer, in megabytes (Node's
@@ -186,11 +198,15 @@ export function validateInterceptors(interceptors: readonly unknown[], path: str
  * @throws {TypeError} Naming the first option out of range
  */
 export function validateClientOptions(options: GrpcClientOptions, where: string): void {
-  const { basePath, protocol, httpVersion, timeoutMs, interceptors } = options;
+  checks.required.object(where, options);
+  refuseUnknown(options, CLIENT_OPTION_NAMES, where);
+  const { basePath, protocol, httpVersion, timeoutMs, interceptors, pingIntervalMs, tls } = options;
   if (
     basePath !== undefined &&
     (typeof basePath !== 'string' ||
-      (basePath !== '' && (!basePath.startsWith('/') || basePath.endsWith('/'))))
+      (basePath !== '' &&
+        basePath !== '/' &&
+        (!basePath.startsWith('/') || basePath.endsWith('/'))))
   ) {
     throw new TypeError(
       `${where}: basePath must be '' or start with '/' and not end with one, received ${JSON.stringify(basePath)}`,
@@ -208,16 +224,69 @@ export function validateClientOptions(options: GrpcClientOptions, where: string)
   }
   if (
     timeoutMs !== undefined &&
-    (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMER_MS)
+    (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMER_MS)
   ) {
     throw new TypeError(
-      `${where}: timeoutMs must be an integer from 1 to 2147483647, received ${String(timeoutMs)}`,
+      `${where}: timeoutMs must be an integer from 0 (no limit) to 2147483647, received ${String(timeoutMs)}`,
     );
   }
+  if (
+    pingIntervalMs !== undefined &&
+    (!Number.isInteger(pingIntervalMs) || pingIntervalMs < 1000 || pingIntervalMs > MAX_TIMER_MS)
+  ) {
+    throw new TypeError(
+      `${where}: pingIntervalMs must be an integer from 1000 to 2147483647, received ${String(pingIntervalMs)}`,
+    );
+  }
+  if (pingIntervalMs !== undefined && httpVersion === '1.1') {
+    throw new TypeError(`${where}: pingIntervalMs needs httpVersion '2'`);
+  }
+  if (tls !== undefined) validateTls(tls, `${where}: tls`);
   if (protocol === 'grpc' && httpVersion === '1.1') {
     throw new TypeError(`${where}: protocol 'grpc' needs httpVersion '2'`);
   }
   if (interceptors !== undefined) validateInterceptors(interceptors, `${where}: interceptors`);
+}
+
+/** Refuses a name that is no option, without its value. */
+function refuseUnknown(options: object, known: ReadonlySet<string>, where: string): void {
+  for (const name of Object.keys(options)) {
+    if (!known.has(name)) {
+      throw new TypeError(
+        `${where}: ${JSON.stringify(name)} is not an option; use one of ${[...known].join(', ')}`,
+      );
+    }
+  }
+}
+
+/** Checks the certificates. No message holds a value: one of them is a private key. */
+function validateTls(tls: GrpcClientTlsOptions, where: string): void {
+  checks.required.object(where, tls);
+  refuseUnknown(tls, TLS_OPTION_NAMES, where);
+  const isPem = (value: unknown): boolean =>
+    (typeof value === 'string' && value !== '') ||
+    (value instanceof Uint8Array && value.length > 0);
+  const { ca, cert, key, serverName } = tls;
+  const authorities: readonly unknown[] = ca === undefined ? [] : Array.isArray(ca) ? ca : [ca];
+  if ((Array.isArray(ca) && ca.length === 0) || !authorities.every(isPem)) {
+    throw new TypeError(`${where}.ca must be a PEM certificate, or a list of them`);
+  }
+  if ((cert === undefined) !== (key === undefined)) {
+    throw new TypeError(`${where}: cert and key belong together; set both or neither`);
+  }
+  if (cert !== undefined && !(isPem(cert) && isPem(key))) {
+    throw new TypeError(`${where}: cert and key must be PEM text or bytes`);
+  }
+  if (serverName !== undefined && (typeof serverName !== 'string' || serverName === '')) {
+    throw new TypeError(`${where}.serverName must be the name in the server's certificate`);
+  }
+}
+
+/** The certificates as Node's TLS options name them. */
+function tlsNodeOptions(tls: GrpcClientTlsOptions | undefined): Record<string, unknown> {
+  if (tls === undefined) return {};
+  const { serverName, ...certificates } = definedOptions(tls) as GrpcClientTlsOptions;
+  return { ...certificates, ...(serverName === undefined ? {} : { servername: serverName }) };
 }
 
 /**
@@ -228,10 +297,10 @@ export function validateClientOptions(options: GrpcClientOptions, where: string)
  * @param options - Per-target or per-call options
  * @returns A copy without `undefined` values
  */
-function definedOptions(options: GrpcClientOptions | undefined): GrpcClientOptions {
+function definedOptions<T extends object>(options: T | undefined): Partial<T> {
   return Object.fromEntries(
     Object.entries(options ?? {}).filter(([, value]) => value !== undefined),
-  );
+  ) as Partial<T>;
 }
 
 /** The refusal for a URL target with a query or fragment; it never echoes the target. */
@@ -313,8 +382,11 @@ class RefusedStream {
   // A field, not a parameter property: the sources run through type stripping,
   // which accepts only erasable syntax.
   readonly error: Error;
-  constructor(error: Error) {
+  /** The instance that did not process it. */
+  readonly instance: ServiceInstance | undefined;
+  constructor(error: Error, instance: ServiceInstance | undefined) {
     this.error = error;
+    this.instance = instance;
   }
 }
 
@@ -385,13 +457,67 @@ interface OriginEntry {
 }
 
 /**
- * The deadline Connect applies to a call: its own `timeoutMs`, or the
- * client's configured one when it sets none; a `timeoutMs` of zero or less is
- * Connect's "no deadline", so `undefined`.
+ * The time limit of a call: its own, else the client's, else the default of a
+ * call with one answer. Zero is Connect's "no limit".
+ *
+ * Connect reads a negative time as "no limit" too, but a handler that passes on
+ * what is left of its caller's time gets one when that time is over: it ends the
+ * call at once. A value that is no number counts as none given.
+ *
+ * @param timeoutMs - The call's own `timeoutMs`
+ * @param configured - The client's `timeoutMs`
+ * @param unary - Whether the call has one answer
+ * @returns The value for the transport; `0` for none
  */
-function effectiveDeadline(timeoutMs: number | undefined, configured: number): number | undefined {
-  if (timeoutMs === undefined) return configured;
-  return timeoutMs <= 0 ? undefined : timeoutMs;
+function limitOf(
+  timeoutMs: number | undefined,
+  configured: number | undefined,
+  unary: boolean,
+): number {
+  if (typeof timeoutMs === 'number' && !Number.isNaN(timeoutMs)) {
+    return timeoutMs < 0 ? 1 : timeoutMs;
+  }
+  return configured ?? (unary ? DEFAULT_CALL_TIMEOUT_MS : 0);
+}
+
+/** What a route answers when a call it made fails and it does not catch it. */
+const ROUTE_STATUS: ReadonlyMap<number, { status: number; title: string; detail: string }> =
+  new Map([
+    [
+      GRPC_CODE.Unavailable,
+      {
+        status: 503,
+        title: 'Service Unavailable',
+        detail: 'A service this request needs is unavailable.',
+      },
+    ],
+    [
+      GRPC_CODE.DeadlineExceeded,
+      {
+        status: 504,
+        title: 'Gateway Timeout',
+        detail: 'A service this request needs took too long to answer.',
+      },
+    ],
+  ]);
+
+/**
+ * Picks an instance, one other than `refusedBy` where discovery offers one:
+ * an instance that is shutting down refuses the second try as well.
+ */
+async function pickOther(
+  discovery: IServiceDiscovery,
+  target: string,
+  refusedBy: ServiceInstance | undefined,
+): Promise<ServiceInstance | null> {
+  let picked = await discovery.pick(target);
+  if (refusedBy === undefined) return picked;
+  const refused = instanceOrigin(refusedBy);
+  for (let tries = 1; tries < OTHER_INSTANCE_TRIES; tries++) {
+    if (picked === null || instanceOrigin(picked) !== refused) return picked;
+    picked = await discovery.pick(target);
+  }
+  return picked;
 }
 
 /** connect-node states in which a session holds no connection to close. */
@@ -456,6 +582,9 @@ export class GrpcClients {
    */
   readonly #interceptorIds = new WeakMap<object, number>();
   #interceptorSerial = 0;
+  readonly #tlsIds = new WeakMap<object, string>();
+  readonly #tlsContents = new Map<string, string>();
+  #tlsSerial = 0;
   /**
    * Evicted sessions, by when they were evicted (or last found still
    * connected). The client never closes one itself — a call may still be on
@@ -504,20 +633,34 @@ export class GrpcClients {
         `grpc client: "${target}" is a service name, but no service discovery is registered; register ServiceDiscoveryPlugin or pass a URL`,
       );
     }
-    const resolved: ResolvedClientOptions = {
+    // Read before the merge, which would hide a null or a misspelled name.
+    validateClientOptions(options, 'grpc client');
+    const merged: ResolvedClientOptions = {
       ...CLIENT_DEFAULTS,
       ...definedOptions(this.#deps.targets[target]),
       ...definedOptions(options),
     };
-    // Validated once, before the merge: the raw per-client shape (a non-array
-    // `interceptors`, an element that is not a function) must be refused as
-    // itself, not after a spread turned it into something else.
+    // The server writes the root as '/'; here it adds nothing to the origin.
+    const resolved = merged.basePath === '/' ? { ...merged, basePath: '' } : merged;
+    // Again as a whole: two entries can be right on their own and not together.
     validateClientOptions(resolved, 'grpc client');
+    if (resolved.tls !== undefined && base?.startsWith('http:') === true) {
+      throw new TypeError('grpc client: tls needs an https:// target');
+    }
     // The plugin-wide interceptors run first, then this client's own; the
     // merged list is the client's, and its fragment is the cache key's.
     const interceptors = [...(this.#deps.clientInterceptors ?? []), ...resolved.interceptors];
     const interceptorFragment = this.#interceptorFragment(interceptors);
-    const key = `${target}\u0000${resolved.basePath}\u0000${resolved.protocol}\u0000${resolved.httpVersion}\u0000${resolved.timeoutMs}${interceptorFragment}`;
+    const tlsFragment = this.#tlsFragment(resolved.tls);
+    const key = [
+      target,
+      resolved.basePath,
+      resolved.protocol,
+      resolved.httpVersion,
+      resolved.timeoutMs,
+      resolved.pingIntervalMs,
+      `${tlsFragment}${interceptorFragment}`,
+    ].join('\u0000');
     let byKey = this.#clients.get(definition);
     if (byKey === undefined) {
       byKey = new Map();
@@ -530,7 +673,12 @@ export class GrpcClients {
       byKey.set(key, cached);
       return cached;
     }
-    const resolvedClient: ResolvedClient = { ...resolved, interceptors, interceptorFragment };
+    const resolvedClient: ResolvedClient = {
+      ...resolved,
+      interceptors,
+      interceptorFragment,
+      tlsFragment,
+    };
     const created = this.#deps.runtime.createClient(
       definition,
       this.#delegate(target, base, resolvedClient),
@@ -587,7 +735,7 @@ export class GrpcClients {
                 input,
                 calls === undefined ? contextValues : attemptContext(contextValues, calls),
               ),
-            timeoutMs,
+            limitOf(timeoutMs, options.timeoutMs, true),
             signal,
           ),
           signal,
@@ -617,7 +765,7 @@ export class GrpcClients {
                 input,
                 calls === undefined ? contextValues : attemptContext(contextValues, calls),
               ),
-            timeoutMs,
+            limitOf(timeoutMs, options.timeoutMs, false),
             signal,
           ),
           signal,
@@ -634,63 +782,36 @@ export class GrpcClients {
    * (`runtime.unavailable(...)`, `runtime.resourceExhausted(...)`) as well as
    * ones that came back over the wire.
    *
-   * What is marked, and how:
+   * Only `Unavailable` says that trying again may help, so only it is marked
+   * `retryable: true`; any other code may belong to a call whose work was
+   * done. `Unavailable` and `DeadlineExceeded` also get the HTTP status a
+   * route answers with when it does not catch them: 503 and 504.
    *
-   * - An error already carrying a hint is rethrown unchanged: the code that
-   *   threw it decided, and this client — which only observed the
-   *   rejection — is not that code.
-   * - A wire error (`runtime.isWireError` — the server's own answer) is
-   *   branded from its code through {@linkcode retryableGrpcCode}. The code
-   *   table is about ANSWERS, so it decides only here: connect reuses codes
-   *   for local transport faults with other meanings — a connection reset
-   *   arrives as `Aborted`, a peer stream cancel as `Canceled` — and those
-   *   stay retryable.
-   * - A non-wire Connect error is branded `retryable: false` only when the
-   *   client itself knows the call can never succeed
-   *   ({@linkcode isFinalClientFault}). Every other non-wire fault — the
-   *   commonest being the reset connection above — is left UNMARKED, so a
-   *   retry predicate keeps the answer an unmarked error always got:
-   *   repeat it.
-   * - A call whose caller signal has aborted is left untouched entirely: the
-   *   caller stopped it, and nothing here decides a repeat.
-   *
-   * When the runtime reports no code for the rejection, the error is not a
-   * Connect error and passes through untouched. A frozen error cannot carry
-   * the brand, and marking must never replace or lose the call's own error:
-   * when branding throws, the original is rethrown unmarked.
-   *
-   * Server-streaming errors raised mid-iteration, after `stream()` resolved,
-   * are NOT in scope: only the rejection of the call's own promise is marked.
+   * An error that carries a hint keeps it: the code that threw it decided. A
+   * call its caller stopped is left alone, and so is an error with no gRPC
+   * code. A frozen error cannot be marked; the call's own error is never lost
+   * for that. An error raised in the middle of a stream is not marked: only
+   * the call's own promise is seen here.
    */
   #markRejection(pending: Promise<unknown>, signal: AbortSignal | undefined): Promise<unknown> {
     const { runtime } = this.#deps;
     return pending.catch((error: unknown) => {
       // The caller stopped the call: nothing here decides a repeat.
       if (signal?.aborted) throw error;
-      // Already hinted: the code that threw the error decided, and this
-      // client — which only observed the rejection — is not that code.
-      if (retryHintOf(error) !== undefined) throw error;
       const code = runtime.errorCode(error);
-      if (typeof code !== 'number') throw error;
-      // `errorCode` reports a number only for a Connect error, which is an
-      // `Error` — the same narrowing `#attempt` applies to `isUnavailable`'s
-      // answer before it casts.
+      if (code === undefined) throw error;
+      // Only a Connect error has a code, and it is an `Error`.
       const branded = error as Error;
       try {
-        if (runtime.isWireError(error)) {
-          // The server's own answer: the code table decides.
-          withRetryHint(branded, { retryable: retryableGrpcCode(code) });
-        } else if (isFinalClientFault(error, code)) {
-          // The client's own known-final refusals.
-          withRetryHint(branded, { retryable: false });
+        if (retryHintOf(error) === undefined) {
+          withRetryHint(branded, {
+            retryable: retryableGrpcCode(code) && !isFinalClientFault(error, code),
+          });
         }
-        // Any other non-wire fault — a connection reset arriving as `Aborted`,
-        // a peer stream cancel arriving as `Canceled`, an instance discovery
-        // could not find — stays unmarked, so a retry predicate keeps the
-        // answer an unmarked error always got: repeat it.
+        const status = ROUTE_STATUS.get(code);
+        if (status !== undefined) withHttpStatusHint(branded, status);
       } catch {
-        // The error is frozen and cannot carry the brand. The call's own
-        // error is the answer: rethrow it unmarked rather than losing it.
+        // Frozen: rethrown as it is.
       }
       throw branded;
     });
@@ -709,10 +830,10 @@ export class GrpcClients {
     unary: boolean,
     run: (
       transport: ClientTransportLike,
-      timeoutMs: number | undefined,
+      timeoutMs: number,
       calls?: TransportCalls,
     ) => Promise<unknown>,
-    timeoutMs: number | undefined,
+    timeoutMs: number,
     signal: AbortSignal | undefined,
   ): Promise<unknown> {
     const now = this.#deps.clock ?? (() => performance.now());
@@ -728,11 +849,10 @@ export class GrpcClients {
       );
     } catch (error) {
       if (!(error instanceof RefusedStream)) throw error;
-      // The retry gets what is left of the call's deadline — the call's own, or
-      // the client's configured one the transport applied — never a fresh one;
+      // The retry gets what is left of the call's deadline, never a fresh one;
       // with nothing left, the refusal is the answer.
       // A call with no deadline is retried with none.
-      const deadline = effectiveDeadline(timeoutMs, options.timeoutMs);
+      const deadline = timeoutMs <= 0 ? undefined : timeoutMs;
       const remaining = deadline === undefined ? undefined : deadline - Math.ceil(now() - started);
       if (!unary || signal?.aborted || (remaining !== undefined && remaining <= 0))
         throw error.error;
@@ -781,6 +901,7 @@ export class GrpcClients {
         },
         signal,
         setup,
+        error.instance,
       ).then(
         (result) => {
           if (result instanceof RefusedStream) throw result.error;
@@ -803,6 +924,7 @@ export class GrpcClients {
     run: (transport: ClientTransportLike, calls?: TransportCalls) => Promise<unknown>,
     signal: AbortSignal | undefined,
     setup?: <T>(pending: Promise<T>) => Promise<T>,
+    refusedBy?: ServiceInstance,
   ): Promise<unknown> {
     const { runtime } = this.#deps;
     // `close()` is final — the sessions are gone — so the refusal carries its
@@ -821,14 +943,16 @@ export class GrpcClients {
       }
       // A backend that fails (and has nothing cached) is an unreachable
       // dependency, reported the way every other one is: Unavailable.
-      const picked = discovery.pick(target).catch((cause: unknown) => {
+      const picked = pickOther(discovery, target, refusedBy).catch((cause: unknown) => {
         throw runtime.unavailable(`could not resolve "${target}"`, cause);
       });
       instance = (await (setup === undefined ? picked : setup(picked))) ?? undefined;
       if (instance === undefined) {
         throw runtime.unavailable(`no instance of "${target}" is available`);
       }
-      origin = instanceOrigin(instance);
+      // With certificates set, a call must not leave in plain text because an
+      // instance was registered without its scheme.
+      origin = instanceOrigin(options.tls === undefined ? instance : { ...instance, secure: true });
     }
     const pending = this.#transport(`${origin}${options.basePath}`, options);
     const transport =
@@ -882,7 +1006,7 @@ export class GrpcClients {
       if (calls?.unprocessed(error) === false) throw failure;
       // Only a unary call's first attempt is sent again.
       if (unary && setup === undefined) calls?.seal(failure);
-      throw new RefusedStream(failure);
+      throw new RefusedStream(failure, instance);
     }
   }
 
@@ -944,7 +1068,7 @@ export class GrpcClients {
       throw withRetryHint(this.#deps.runtime.unavailable(CLOSED_CLIENT_REFUSAL), {
         retryable: false,
       });
-    const key = `${options.protocol}|${options.httpVersion}|${options.timeoutMs}|${url}`;
+    const key = `${options.protocol}|${options.httpVersion}|${options.pingIntervalMs ?? ''}|${options.tlsFragment}|${url}`;
     const hit = this.#origins.get(key);
     if (hit !== undefined) {
       // Least recently used last out: move a hit to the end.
@@ -956,15 +1080,28 @@ export class GrpcClients {
       (options.httpVersion === '2'
         ? new node.Http2SessionManager(
             url,
-            { idleConnectionTimeoutMs: CLIENT_IDLE_TIMEOUT_MS },
-            { maxSessionMemory: CLIENT_MAX_SESSION_MEMORY_MB },
+            {
+              idleConnectionTimeoutMs: CLIENT_IDLE_TIMEOUT_MS,
+              ...(options.pingIntervalMs === undefined
+                ? {}
+                : { pingIntervalMs: options.pingIntervalMs }),
+            },
+            {
+              maxSessionMemory: CLIENT_MAX_SESSION_MEMORY_MB,
+              ...tlsNodeOptions(options.tls),
+            },
           )
         : undefined);
     // The shared transport: what a client with no interceptors rides, so the
     // origin keeps one transport and one session however many clients it has.
     let shared = hit?.transport;
     if (shared === undefined) {
-      if (session !== undefined) guardHeaderList(session);
+      if (session !== undefined) {
+        guardHeaderList(session);
+        replaceSilentConnections(session, () =>
+          this.#deps.runtime.unavailable('the connection stopped answering'),
+        );
+      }
       shared = this.#transportOf(node, url, options, undefined, session);
       this.#origins.set(key, { transport: shared, session });
       if (this.#origins.size > MAX_CLIENT_ORIGINS) {
@@ -1020,10 +1157,13 @@ export class GrpcClients {
       baseUrl: url,
       httpVersion: options.httpVersion,
       useBinaryFormat: true,
-      defaultTimeoutMs: options.timeoutMs,
       // connect-node's own default is 4 GiB; bound replies as requests are.
       readMaxBytes: this.#deps.readMaxBytes ?? DEFAULT_READ_MAX_BYTES,
-      ...(session === undefined ? {} : { sessionManager: session }),
+      ...(session === undefined
+        ? options.tls === undefined
+          ? {}
+          : { nodeOptions: tlsNodeOptions(options.tls) }
+        : { sessionManager: session }),
       ...(interceptors === undefined || interceptors.length === 0
         ? {}
         : { interceptors: [...interceptors, watchTransport] }),
@@ -1056,6 +1196,30 @@ export class GrpcClients {
       return String(id);
     });
     return `\u0000${parts.join('\u0002')}`;
+  }
+
+  /**
+   * The cache-key fragment for certificates: a number per distinct content.
+   * By content, so that options written inline at each call share one
+   * connection, and a renewed certificate opens a new one.
+   */
+  #tlsFragment(tls: GrpcClientTlsOptions | undefined): string {
+    if (tls === undefined) return '';
+    const known = this.#tlsIds.get(tls);
+    if (known !== undefined) return known;
+    const content = JSON.stringify([tls.ca, tls.cert, tls.key, tls.serverName], (_, value) =>
+      value instanceof Uint8Array ? [...value] : (value as unknown),
+    );
+    let id = this.#tlsContents.get(content);
+    if (id === undefined) {
+      id = String(++this.#tlsSerial);
+      this.#tlsContents.set(content, id);
+      if (this.#tlsContents.size > MAX_CLIENT_ORIGINS) {
+        this.#tlsContents.delete(this.#tlsContents.keys().next().value as string);
+      }
+    }
+    this.#tlsIds.set(tls, id);
+    return id;
   }
 
   /**

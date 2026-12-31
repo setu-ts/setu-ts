@@ -91,9 +91,12 @@ describe('metrics label the served status for a thrown error (M131b)', () => {
         const scrape = (await app.inject({ method: 'GET', url: 'http://localhost/metrics' })).body;
         for (const status of new Set(served.values())) {
           const count = [...served.values()].filter((value) => value === status).length;
-          expect(scrape).toMatch(
-            new RegExp(`http_requests_total\\{[^}]*status="${status}"[^}]*\\} ${count}\\b`),
+          // One series per route, each with one request.
+          const series = new RegExp(
+            `http_requests_total\\{[^}]*status="${status}"[^}]*\\} 1\\b`,
+            'g',
           );
+          expect(scrape?.match(series), String(status)).toHaveLength(count);
         }
         // Without errorHandler the kernel serves a 4xx hint — the 409 hint and a
         // 4xx HttpError, which carries one — and 500 for the rest.

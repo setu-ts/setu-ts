@@ -229,6 +229,7 @@ describe('mysql2 span processor', () => {
     const fake = {
       name: "select\n'private'",
       attributes: {},
+      events: [],
       instrumentationScope: { name: '@opentelemetry/instrumentation-mysql2' },
       status: { code: 2, message: "Duplicate entry 'private' for key 'probe'" },
       updateName,

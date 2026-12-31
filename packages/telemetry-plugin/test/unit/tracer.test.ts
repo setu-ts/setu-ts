@@ -69,7 +69,7 @@ describe('loadOtelTracerProvider', () => {
     }
   });
 
-  it('should default serviceVersion to 1.0.0', async () => {
+  it('should build without a serviceVersion', async () => {
     try {
       await loadOtelTracerProvider({
         exporter: 'console',
@@ -391,7 +391,7 @@ describe('buildTracerHost (via fake modules)', () => {
       pluginOptions: { exporter: 'console' },
       consoleExporterCtor: class {} as never,
     });
-    expect(named).toEqual({ 'service.name': 'unknown_service', 'service.version': '1.0.0' });
+    expect(named).toEqual({ 'service.name': 'unknown_service' });
   });
 
   it('should build a TracerHost with OTLP exporter (using fake ctor)', async () => {
@@ -562,7 +562,7 @@ describe('buildTracerHost (via fake modules)', () => {
     expect(capturedResource?.['service.version']).toBe('3.0.0');
   });
 
-  it('should default serviceVersion to 1.0.0 when not provided', async () => {
+  it('should leave service.version out when not provided', async () => {
     let capturedResource: Record<string, string> | null = null;
     const fakeResourcesMod = {
       resourceFromAttributes(attrs: Record<string, string>) {
@@ -585,7 +585,7 @@ describe('buildTracerHost (via fake modules)', () => {
     });
 
     expect(capturedResource?.['service.name']).toBe('my-service');
-    expect(capturedResource?.['service.version']).toBe('1.0.0');
+    expect(capturedResource).not.toHaveProperty(['service.version']);
   });
 
   it('extractContext should return TELEMETRY_CONTEXT_OPAQUE', async () => {
@@ -694,12 +694,12 @@ describe('buildTracerHost (via fake modules)', () => {
 
     host.startSpan('test-span', {
       kind: 2,
-      attributes: { 'http.method': 'GET' },
+      attributes: { 'http.request.method': 'GET' },
     });
 
     expect(capturedSpanOptions).not.toBeNull();
     const spanOpts = capturedSpanOptions as unknown as Record<string, unknown>;
-    expect(spanOpts.attributes).toEqual({ 'http.method': 'GET' });
+    expect(spanOpts.attributes).toEqual({ 'http.request.method': 'GET' });
     expect(spanOpts.kind).toBe(2);
   });
 
@@ -875,9 +875,9 @@ describe('buildTracerHost (via fake modules)', () => {
       ...createFakeSdkModule(),
       TracerProvider: class {
         constructor(config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
-          // With validated:true and no exporter kind, SimpleSpanProcessor is still created with null exporter.
+          // With validated:true and no exporter kind, a processor is still created with null exporter.
           providerConfigured = true;
-          expect(config.spanProcessors).toHaveLength(1);
+          expect(config.spanProcessors).toHaveLength(2);
         }
         getTracer() {
           return {
@@ -1072,8 +1072,8 @@ describe('buildTracerHost (via fake modules)', () => {
       ...createFakeSdkModule(),
       TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
-          // Processor is at index 0
-          capturedProcessorKind = (_config.spanProcessors[0] as { kind?: string }).kind;
+          // The masking processor comes first
+          capturedProcessorKind = (_config.spanProcessors[1] as { kind?: string }).kind;
         }
         getTracer() {
           return {
@@ -1113,7 +1113,7 @@ describe('buildTracerHost (via fake modules)', () => {
     expect(capturedProcessorKind).toBe('batch');
   });
 
-  it('should default to simple spanProcessor when not specified', async () => {
+  it('should send console spans one by one when no spanProcessor is given', async () => {
     let capturedProcessorKind: string | undefined;
     class FakeConsoleExporter {
       // no-op
@@ -1122,7 +1122,7 @@ describe('buildTracerHost (via fake modules)', () => {
       ...createFakeSdkModule(),
       TracerProvider: class {
         constructor(_config: { resource: unknown; spanProcessors: unknown[]; sampler: unknown }) {
-          capturedProcessorKind = (_config.spanProcessors[0] as { kind?: string }).kind;
+          capturedProcessorKind = (_config.spanProcessors[1] as { kind?: string }).kind;
         }
         getTracer() {
           return {
@@ -1214,7 +1214,7 @@ describe('buildTracerHost — M98g diagnostic processor composition', () => {
     };
   }
 
-  it('installs ONLY the exporter processor when diagnostics are absent', async () => {
+  it('installs only the masking and exporter processors when diagnostics are absent', async () => {
     const captured: { spanProcessors?: unknown[] } = {};
     const host = await buildTracerHost({
       sdkMod: capturingSdkModule(captured),
@@ -1223,7 +1223,7 @@ describe('buildTracerHost — M98g diagnostic processor composition', () => {
       consoleExporterCtor: class {} as never,
     });
     expect(host).toBeDefined();
-    expect(captured.spanProcessors).toHaveLength(1);
+    expect(captured.spanProcessors).toHaveLength(2);
   });
 
   it('appends the diagnostic processor AFTER the exporter processor exactly once', async () => {
@@ -1242,12 +1242,12 @@ describe('buildTracerHost — M98g diagnostic processor composition', () => {
       diagnostics: { policy, collector },
     });
     expect(host).toBeDefined();
-    expect(captured.spanProcessors).toHaveLength(2);
-    expect(captured.spanProcessors![1]).toBeInstanceOf(DiagnosticSpanProcessor);
-    // The exporter processor stays FIRST: the diagnostic processor observes
+    expect(captured.spanProcessors).toHaveLength(3);
+    expect(captured.spanProcessors![2]).toBeInstanceOf(DiagnosticSpanProcessor);
+    // The exporter processor stays ahead: the diagnostic processor observes
     // completions without ever wrapping or displacing it.
-    expect(captured.spanProcessors![0]).toBeInstanceOf(exporterProcessorClass);
-    expect(captured.spanProcessors![0]).not.toBeInstanceOf(DiagnosticSpanProcessor);
+    expect(captured.spanProcessors![1]).toBeInstanceOf(exporterProcessorClass);
+    expect(captured.spanProcessors![1]).not.toBeInstanceOf(DiagnosticSpanProcessor);
     void exporterProcessor;
   });
 

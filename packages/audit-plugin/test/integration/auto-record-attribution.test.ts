@@ -1,7 +1,7 @@
 /**
  * Attribution of recorded data changes (`record.dataChanges.attribute`)
  * through a REAL kernel app: the plugin installs one global
- * `audit-attribution` middleware that carries the request context object in
+ * `audit-request` middleware that carries the request context object in
  * an async context, and the recording listener calls the application's
  * synchronous hook once per recorded row — with that context object inside a
  * request (a principal set by later-running authentication middleware is
@@ -90,11 +90,12 @@ interface Harness {
 }
 
 interface HarnessOptions {
+  readonly requestId?: boolean;
   readonly attribute?: AuditAttribution;
   readonly integrity?: AuditIntegrityOptions;
   /**
    * Adds a global middleware at priority 5 — OUTSIDE the priority-15
-   * `audit-attribution` onion — that writes the order named by
+   * `audit-request` onion — that writes the order named by
    * `x-early-order` before calling `next()`.
    */
   readonly earlyWrites?: boolean;
@@ -135,6 +136,7 @@ async function startHarness(options: HarnessOptions): Promise<Harness> {
       AuditPlugin({
         storage: 'database',
         options: { client },
+        ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
         ...(options.integrity === undefined ? {} : { integrity: options.integrity }),
         record: {
           dataChanges: {
@@ -224,7 +226,7 @@ describe('AuditPlugin record.dataChanges.attribute — through a real kernel app
     const harness = await startHarness({ attribute: principalAttribution(seen) });
     try {
       // The middleware is registered, under its diagnostic name.
-      expect(compiledStageNames(harness.app)).toContain('audit-attribution');
+      expect(compiledStageNames(harness.app)).toContain('audit-request');
       const res = await harness.app.inject({
         method: 'POST',
         url: '/orders',
@@ -411,12 +413,12 @@ describe('AuditPlugin record.dataChanges.attribute — through a real kernel app
     }
   });
 
-  it('without attribute no middleware is registered and the entry shape is unchanged', async () => {
-    const harness = await startHarness({});
+  it('without attribute and request ids no middleware is registered and the entry shape is unchanged', async () => {
+    const harness = await startHarness({ requestId: false });
     try {
       // No middleware at all: the compiled pipeline holds no
-      // audit-attribution stage, and no async context was created.
-      expect(compiledStageNames(harness.app)).not.toContain('audit-attribution');
+      // audit-request stage, and no async context was created.
+      expect(compiledStageNames(harness.app)).not.toContain('audit-request');
       const res = await harness.app.inject({
         method: 'POST',
         url: '/orders',
@@ -769,7 +771,7 @@ describe('AuditPlugin record.dataChanges.attribute — refusals and wiring', () 
     ).toBe('audit-plugin');
   });
 
-  it('registers exactly one audit-attribution middleware at priority 15 only when configured', () => {
+  it('registers one audit-request middleware at priority 15, unless nothing needs the request', () => {
     // With `attribute`: ONE global middleware, named and banded.
     const withCarrier = makeRegisterContext(true);
     AuditPlugin({
@@ -778,12 +780,13 @@ describe('AuditPlugin record.dataChanges.attribute — refusals and wiring', () 
       record: { dataChanges: { entities: ['orders'], attribute: () => ({}) } },
     }).register(withCarrier.ctx);
     expect(withCarrier.middleware).toHaveLength(1);
-    expect(withCarrier.middleware[0]?.options).toEqual({ priority: 15, name: 'audit-attribution' });
+    expect(withCarrier.middleware[0]?.options).toEqual({ priority: 15, name: 'audit-request' });
     expect(typeof withCarrier.middleware[0]?.fn).toBe('function');
 
-    // Without `attribute`: no middleware, no async context — nothing created.
+    // Without `attribute` and request ids: no middleware, no async context.
     const withoutCarrier = makeRegisterContext(true);
     AuditPlugin({
+      requestId: false,
       storage: 'database',
       options: { client: stubClient() },
       record: { dataChanges: { entities: ['orders'] } },

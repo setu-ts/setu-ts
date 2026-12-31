@@ -73,6 +73,24 @@ interface Row {
 
 const CONSTRUCTIONS: readonly Row[] = [
   {
+    // Reports when a body ends. The report comes first and never waits; the
+    // cancel is the observed body's own.
+    file: 'packages/common/src/http/response-end.ts',
+    count: 1,
+    cancelSettles: 'as-its-source',
+    kind: 'forwards-cancel',
+    evidence: /report\('cancelled'\);\s*return reader\.cancel\(reason\);/,
+  },
+  {
+    // A request body that was refused: it fails on the first read.
+    file: 'packages/kernel/src/application/application.ts',
+    count: 1,
+    cancelSettles: 'always',
+    kind: 'push',
+    evidence:
+      /new ReadableStream<Uint8Array>\(\{ start: \(controller\) => controller\.error\(error\) \}\)/,
+  },
+  {
     // Cancellation waits for the replay pump's final store read to settle.
     file: 'packages/agent-runs-plugin/src/log/respond.ts',
     count: 1,
@@ -297,6 +315,14 @@ const CONSTRUCTIONS: readonly Row[] = [
 ];
 
 const HAND_OFFS: readonly Row[] = [
+  {
+    // The body the handler gave, wrapped by the observer above.
+    file: 'packages/common/src/http/response-end.ts',
+    count: 1,
+    cancelSettles: 'as-its-source',
+    kind: 'own-construction',
+    evidence: /const observed = observe\(snapshot\.body, listeners\);/,
+  },
   {
     file: 'packages/agent-runs-plugin/src/log/respond.ts',
     count: 1,

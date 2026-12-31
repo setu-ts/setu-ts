@@ -143,6 +143,18 @@ export interface CircuitBreakerCountPolicy {
    * succeeds and changes nothing when it fails.
    */
   readonly resetTimeout: number;
+  /**
+   * Decides which rejections count as failures of the service. Return `true`
+   * to count one and `false` to leave it out.
+   *
+   * Without it, every rejection counts except an error with a 4xx status (or
+   * the matching gRPC code, such as `NotFound`) and a call whose caller left.
+   * `() => true` counts every rejection. The breaker reads the answer at once,
+   * so a promise is refused with a warning and the default rule decides.
+   *
+   * @since 0.15.0
+   */
+  readonly isFailure?: (error: unknown) => boolean;
   /** Not part of the count arm: setting it with `threshold` is refused. */
   readonly failureRateThreshold?: never;
   /** Not part of the count arm: setting it with `threshold` is refused. */
@@ -182,6 +194,18 @@ export interface CircuitBreakerRatePolicy {
    * succeeds and changes nothing when it fails.
    */
   readonly resetTimeout: number;
+  /**
+   * Decides which rejections count as failures of the service. Return `true`
+   * to count one and `false` to leave it out.
+   *
+   * Without it, every rejection counts except an error with a 4xx status (or
+   * the matching gRPC code, such as `NotFound`) and a call whose caller left.
+   * `() => true` counts every rejection. The breaker reads the answer at once,
+   * so a promise is refused with a warning and the default rule decides.
+   *
+   * @since 0.15.0
+   */
+  readonly isFailure?: (error: unknown) => boolean;
   /** Not part of the rate arm: setting it with a rate field is refused. */
   readonly threshold?: never;
 }

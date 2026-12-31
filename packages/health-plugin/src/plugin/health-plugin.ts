@@ -7,6 +7,7 @@
  * @module
  */
 import type {
+  ILogger,
   HandlerResult,
   HealthDiagnosticsSnapshot,
   HealthReport,
@@ -19,7 +20,12 @@ import type {
   RegistryFactory,
   RouteHandler,
 } from '@setu-ts/common';
-import { CAPABILITIES, describeValueKind, resolveRegistryEntry } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  describeValueKind,
+  guardLogger,
+  resolveRegistryEntry,
+} from '@setu-ts/common';
 import type { HealthIndicatorEntry, HealthPluginOptions } from '../interfaces/index.ts';
 import { checks } from '../options.ts';
 import {
@@ -27,7 +33,9 @@ import {
   compileHealthDiagnosticsPolicy,
   HealthObservationCollector,
 } from '../diagnostics/health-observation-collector.ts';
+import { HealthLog } from '../services/health-log.ts';
 import {
+  attachHealthLog,
   attachHealthObservation,
   compileReadiness,
   HealthService,
@@ -221,6 +229,14 @@ export function HealthPlugin(options?: HealthPluginOptions): IPlugin {
         indicatorTimeoutMs,
         readiness: { include: [...readiness.include], exclude: [...readiness.exclude] },
       });
+      attachHealthLog(
+        service,
+        new HealthLog(() =>
+          ctx.services.has(CAPABILITIES.LOGGER)
+            ? guardLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER))
+            : undefined,
+        ),
+      );
 
       // Every source passes its declared membership; the service applies the
       // operator's include/exclude once, at registration.

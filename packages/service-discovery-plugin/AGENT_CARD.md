@@ -50,7 +50,8 @@ export function registerBillingRoutes(router: IRouterApi): void {
 - Consul, or a custom provider implementing `registerSelf`, supports `selfRegistration` with
   serviceName, address and port. static, kubernetes and dns refuse with
   `SelfRegistrationNotSupportedError`. A custom `registerSelf` must apply `registration.check`.
-- Use `report(instance, outcome)` with success or failure to feed outlier ejection. Tune
+- `await discoveryFetch(discovery, 'billing', '/invoices', init)` calls an instance once and reports
+  the outcome for ejection. Other clients: `report(instance, 'success' | 'failure')`. Tune
   failureThreshold, windowMs, durationMs and maxEjectionPercent in `ejection`.
 
 Providers: static/consul/kubernetes/dns/custom. `strategy` or a `pick` override selects round-robin,

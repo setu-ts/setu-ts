@@ -149,7 +149,8 @@ async function cutOff(
   if (cut === 'abort') controller.abort();
   expect(await outcome).toBe('failed');
   await finished;
-  return lines;
+  // The start names the methods this service leaves out; that is another line.
+  return lines.filter(({ message }) => message === 'gRPC handler failed');
 }
 
 /** An `AbortError` with a message and, for the platform's own, a code. */

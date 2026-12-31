@@ -111,6 +111,24 @@ async function drain(
   return { values, thrown };
 }
 
+describe('the time a handler has left', () => {
+  it('is never 0, which would mean no limit for a call made with it', () => {
+    const seen: unknown[] = [];
+    const runtime = buildStreamService({
+      serverStream: (_request: unknown, call: { timeoutMs(): number | undefined }) =>
+        void seen.push(call.timeoutMs()),
+    });
+    const wrapped = runtime.registered[0].implementation as Record<
+      string,
+      (request: unknown, call?: unknown) => unknown
+    >;
+    for (const left of [0, -0, -3, 250, undefined]) {
+      wrapped.serverStream({}, { timeoutMs: () => left });
+    }
+    expect(seen).toEqual([-1, -1, -3, 250, undefined]);
+  });
+});
+
 describe('gRPC handler wrapper — async-iterable (server-streaming / bidi) failures', () => {
   it('logs and rethrows a server-streaming failure after the first yielded item', async () => {
     const { logger, errors } = makeCapturingLogger();
@@ -662,7 +680,7 @@ describe('gRPC handler wrapper — what it wraps', () => {
     expect(errors[0].metadata?.procedure).toBe('example.Plain/Echo');
   });
 
-  it('hands over the same implementation object when there is nothing to wrap', () => {
+  it('hands over an equal implementation when there is nothing to wrap', () => {
     const { logger } = makeCapturingLogger();
     const file = fakeFile('example/empty.proto');
     const noMethods = { kind: 'service', typeName: 'example.NoMethods', file } as const;
@@ -684,7 +702,7 @@ describe('gRPC handler wrapper — what it wraps', () => {
       healthService: undefined,
       resolveLogger: () => logger,
     });
-    expect(runtime.registered[0].implementation).toBe(first);
-    expect(runtime.registered[1].implementation).toBe(second);
+    expect(runtime.registered[0].implementation).toEqual(first);
+    expect(runtime.registered[1].implementation).toEqual(second);
   });
 });

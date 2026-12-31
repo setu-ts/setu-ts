@@ -45,6 +45,15 @@ export type DnsProviderOptions =
   | (DnsProviderCommon & {
       /** Read SRV records, honoring RFC 2782 priority tiers. */
       readonly mode: 'srv';
+      /**
+       * Look up the SRV targets with the same resolver and return addresses, so
+       * a name only that resolver knows can be reached. Without it, and always
+       * with `secure`, an instance's host is the target's name: a certificate is
+       * checked against the name. The plugin sets it when `servers` is given.
+       *
+       * @since 0.15.0
+       */
+      readonly resolveTargets?: boolean;
     })
   | (DnsProviderCommon & {
       /** Read address records. */
@@ -116,7 +125,7 @@ export class DnsProvider implements DiscoveryProvider {
     this.#options =
       checked.mode === 'a'
         ? { ...common, mode: 'a', port: checked.port }
-        : { ...common, mode: 'srv' };
+        : { ...common, mode: 'srv', resolveTargets: readResolveTargets(options) };
   }
 
   /**
@@ -208,9 +217,15 @@ export class DnsProvider implements DiscoveryProvider {
       }));
     }
 
-    const records = await this.#resolver.resolveSrv(domain);
-    return lowestPriorityTier(records).map((record) => {
-      const host = record.host.replace(/\.$/, '');
+    const records = lowestPriorityTier(await this.#resolver.resolveSrv(domain)).map((record) => ({
+      ...record,
+      host: record.host.replace(/\.$/, ''),
+    }));
+    if (this.#options.resolveTargets === true && !secure) {
+      return await this.#resolveTargets(serviceName, records);
+    }
+    return records.map((record) => {
+      const { host } = record;
       return {
         id: `${host}:${record.port}`,
         serviceName,
@@ -221,6 +236,39 @@ export class DnsProvider implements DiscoveryProvider {
         // extra configuration surface.
         weight: record.weight,
       };
+    });
+  }
+
+  /**
+   * Looks up each SRV target once. A target that cannot be looked up is left
+   * out while another one can; when none can, the first failure is thrown.
+   */
+  async #resolveTargets(
+    serviceName: string,
+    records: readonly SrvRecord[],
+  ): Promise<readonly ServiceInstance[]> {
+    const targets = [...new Set(records.map((record) => record.host))];
+    const answers = await Promise.allSettled(
+      targets.map((target) => this.#resolver.resolveHost(target)),
+    );
+    const failures = answers.flatMap((answer) =>
+      answer.status === 'rejected' ? [answer.reason as unknown] : [],
+    );
+    if (failures.length > 0 && failures.length === answers.length) {
+      throw failures.find((failure) => !isNameAbsent(failure)) ?? failures[0];
+    }
+    return records.flatMap((record) => {
+      const answer = answers[targets.indexOf(record.host)]!;
+      if (answer.status === 'rejected') return [];
+      return answer.value.map((address) => ({
+        id: `${address}:${record.port}`,
+        serviceName,
+        host: address,
+        port: record.port,
+        secure: false,
+        // The record's weight belongs to the target, not to each of its addresses.
+        weight: record.weight / answer.value.length,
+      }));
     });
   }
 
@@ -285,6 +333,12 @@ export class DnsProvider implements DiscoveryProvider {
       active?.abort(WATCH_STOPPED);
     });
   }
+}
+
+/** Reads the SRV arm's `resolveTargets`, off when it is left out. */
+function readResolveTargets(options: DnsProviderOptions): boolean {
+  if (options.mode !== 'srv') return false;
+  return checks.boolean('resolveTargets', options.resolveTargets) ?? false;
 }
 
 /**

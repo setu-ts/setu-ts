@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { watchKubernetesService } from '../../src/providers/kubernetes-watch.ts';
+import { retryAfterMs, watchKubernetesService } from '../../src/providers/kubernetes-watch.ts';
 import type { ServiceInstance, Unsubscribe } from '@setu-ts/common';
 import {
   createFakeHttp,
@@ -217,6 +217,75 @@ describe('watchKubernetesService', () => {
     const seen = http.calls.length;
     await flush(20);
     expect(http.calls.length).toBe(seen);
+  });
+});
+
+describe('watchKubernetesService — a watch that is refused', () => {
+  /** Lists fine and refuses every watch the given way. */
+  function refusing(refusal: {
+    status?: number;
+    chunks?: string[] | null;
+    headers?: Record<string, string>;
+  }): FakeHttp {
+    const steps = Array.from({ length: 12 }, () => [listAt('100'), refusal]).flat();
+    return createFakeHttp(steps as Parameters<typeof createFakeHttp>[0]);
+  }
+
+  /** Runs `cycles` waits and returns how long each one was. */
+  async function waits(http: FakeHttp, cycles: number): Promise<number[]> {
+    const started = start(http);
+    const unsubscribe = await started.unsubscribe;
+    for (let i = 0; i < cycles; i++) {
+      await flush(60);
+      started.runtime.runTimeouts();
+    }
+    unsubscribe();
+    return started.runtime.timeouts.slice(0, cycles).map((timer) => timer.ms);
+  }
+
+  it('waits longer after each refusal, although every list works', async () => {
+    const http = refusing({ status: 403, chunks: null });
+    expect(await waits(http, 7)).toEqual([250, 500, 1000, 2000, 4000, 5000, 5000]);
+  });
+
+  it('waits as long as the server asks', async () => {
+    const http = refusing({ status: 429, chunks: null, headers: { 'Retry-After': '7' } });
+    expect(await waits(http, 3)).toEqual([7000, 7000, 7000]);
+  });
+
+  it('waits as long as the server asks when the list is refused', async () => {
+    const http = createFakeHttp([
+      { status: 429, text: '', headers: { 'Retry-After': '9' } },
+      listAt('100'),
+      { chunks: [] },
+    ]);
+    expect(await waits(http, 1)).toEqual([9000]);
+  });
+
+  it.each([
+    { name: '410', refusal: { status: 410, chunks: null } },
+    { name: 'an ERROR event', refusal: { chunks: ['{"type":"ERROR","object":{}}\n'] } },
+  ])('reads an expired version again at once only the first time, on $name', async (testCase) => {
+    expect(await waits(refusing(testCase.refusal), 3)).toEqual([250, 500, 1000]);
+  });
+});
+
+describe('retryAfterMs', () => {
+  it.each([
+    ['7', 7000],
+    ['0', 0],
+    ['999999', 60_000],
+    [' 3 ', 3000],
+    ['-1', 0],
+    ['1.5', 0],
+    ['Wed, 21 Oct 2026 07:28:00 GMT', 0],
+    ['', 0],
+  ])('reads %j as %d ms', (value, ms) => {
+    expect(retryAfterMs(new Headers({ 'Retry-After': value }))).toBe(ms);
+  });
+
+  it('is 0 without the header', () => {
+    expect(retryAfterMs(new Headers())).toBe(0);
   });
 });
 

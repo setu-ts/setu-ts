@@ -2407,6 +2407,164 @@ breaks at its ends.
 - To keep a key exactly as it is, commas and spaces included, pass it as `jwt.secret` in code, which
   is never split.
 
+### Count 4xx answers as failures with `isFailure`
+
+**Who:** Apps with a circuit breaker in `ResiliencePlugin`.
+
+A 4xx answer, its gRPC counterpart such as `NotFound`, and a call its caller cancelled no longer
+open the breaker. The error needs a `status`, a `statusCode` or a status hint to be recognised; any
+other error counts as a failure. To decide yourself:
+
+```typescript
+circuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 30_000, isFailure: () => true }
+```
+
+### Read errors of a `GrpcPlugin` service by their new code
+
+**Who:** Callers of a service with `GrpcPlugin`.
+
+- An `HttpError` in a handler reaches the caller with the code of its status and no longer as
+  `Internal`: 404 is `NotFound`, 403 is `PermissionDenied`, 409 is `Aborted`.
+- Its message is sent too when the status is below 500. Remove from it what a caller may not read.
+- A handler that throws a `ConnectError` is not affected.
+
+### Set `timeoutMs` for streaming gRPC calls
+
+**Who:** Apps that read a stream through `grpcClient()`.
+
+A streaming call no longer ends after 5 seconds. Set the limit you want on the client or on the
+call:
+
+```typescript
+grpcClient(services, OrderService, 'orders', { timeoutMs: 5000 });
+```
+
+Calls with one answer keep the 5 seconds. A misspelled option of `grpcClient()` or of `clients` now
+throws.
+
+### Pass `retryOn` to repeat more gRPC errors
+
+**Who:** Apps that wrap `grpcClient()` calls in `retry` of `ResiliencePlugin`.
+
+Only `Unavailable` is repeated by default. `Unknown`, `DeadlineExceeded`, `ResourceExhausted`,
+`Unimplemented`, `Internal`, `DataLoss` and a connection lost during the call no longer are, because
+the server may have done the work. For a call that is safe to run twice, name every code to repeat,
+`Unavailable` too:
+
+```typescript
+const codes = [Code.Unavailable, Code.Internal];
+const retry = {
+  limit: 3,
+  delay: 100,
+  retryOn: (error: unknown) => codes.includes(ConnectError.from(error).code),
+};
+```
+
+### Expect 503 and 504 from routes that call with `grpcClient()`
+
+**Who:** Apps whose route lets an error of `grpcClient()` pass.
+
+- `Unavailable` is answered with 503 and `DeadlineExceeded` with 504. Both were 500.
+- Update tests, alerts and clients that expect 500.
+
+### Switch on `reflection` in `GrpcPlugin` where you need it
+
+**Who:** Apps whose gRPC service is called with `grpcurl`, `grpcui` or another tool that reads
+reflection.
+
+```typescript
+GrpcPlugin({ reflection: true, services });
+```
+
+Or give the tool the `.proto` file. Reflection lists every service to anyone who can reach the port.
+
+### Check which fields `LoggerPlugin` and `AuditPlugin` mask
+
+**Who:** Apps with `LoggerPlugin` or `AuditPlugin` that set no list of their own.
+
+- The logger masks more names, such as `accessToken`, `client_secret` and `newPassword`.
+- The audit trail masks the same names; it masked none before.
+
+To keep a value, give your own list. It replaces ours:
+
+```typescript
+AuditPlugin({ storage: 'database', redaction: { fields: { '**.password': 'secret' } } });
+```
+
+`{ fields: {} }` masks nothing. To add names to ours, start from `DEFAULT_SECRET_FIELD_PATTERNS` of
+`@setu-ts/common`.
+
+### Correct the names in `record.dataChanges.entities`
+
+**Who:** Apps with `AuditPlugin` and `record.dataChanges`.
+
+With Prisma and Drizzle, a name the database does not have refuses the start. Use the name you pass
+to `getRepository()`. Other databases have no list of names: a warning at start asks you to check
+them.
+
+An app without a `storage` gets a warning too, because its trail is lost at each restart. Choose
+one, or set `storage: 'memory'`.
+
+### Read the `status` field of error log lines
+
+**Who:** Log searches and alerts on the error lines of `errorHandler()` and on
+`Unhandled request error`.
+
+- `statusCode` is now `status`, as in the request lines.
+- The error is one text in `error`, with its causes. `cause` no longer holds the thrown error.
+- `stack` is there from status 500 up.
+- Every error line has `requestId`, `method`, `path` and `status`, and the trace id when there is a
+  trace.
+
+### Set `spanProcessor: 'simple'` in tests that read spans at once
+
+**Who:** Tests and apps with `TelemetryPlugin`, an `otlp` or custom exporter and no `spanProcessor`.
+
+Spans are sent in batches by default. A test that reads its exporter right after a request finds
+nothing yet: set `spanProcessor: 'simple'` there. Production needs no change; a crash can lose the
+last few seconds. The console exporter still writes each span at once.
+
+### Rename the request span attributes such as `http.method`
+
+**Who:** Dashboards and alerts on the request spans of `TelemetryPlugin`.
+
+| Before             | Now                                                                    |
+| ------------------ | ---------------------------------------------------------------------- |
+| `http.method`      | `http.request.method`                                                  |
+| `http.status_code` | `http.response.status_code`                                            |
+| `http.url`         | `url.scheme`, `server.address`, `server.port`, `url.path`, `url.query` |
+
+`service.version` is sent only when you set `serviceVersion` or `OTEL_RESOURCE_ATTRIBUTES`.
+
+### Sum the new `route` label of the HTTP metrics
+
+**Who:** Queries and alerts on the HTTP metrics of `MetricsPlugin`.
+
+`http_requests_total` and the other HTTP metrics have a `route` label, such as `/users/:id`. Sum
+over it where you want one value:
+
+```text
+sum by (method, status) (rate(http_requests_total[5m]))
+```
+
+`MetricsPlugin({ routeLabel: false })` leaves it out.
+
+### Correct metric names and labels that `MetricsPlugin` refuses
+
+**Who:** Apps with metrics of their own.
+
+- A name or label that Prometheus cannot read throws where the metric is created: `my-metric`
+  becomes `my_metric`. A histogram has no label `le`, a summary no label `quantile`.
+- A metric created without `labels` refuses a label when it is recorded. Name it in `labels`.
+- A metric may not have the name of a line another one writes, such as `latency_count` beside a
+  histogram `latency`.
+
+### Replace `defaultMetrics` with `httpMetrics`
+
+**Who:** Apps that set `defaultMetrics` in `MetricsPlugin`.
+
+Remove it, or rename it to `httpMetrics`. Both did the same; `httpMetrics` is `true` by default.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

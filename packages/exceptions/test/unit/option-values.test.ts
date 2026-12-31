@@ -281,7 +281,7 @@ describe('errorHandler option values', () => {
         {
           level: 'warn',
           message: 'User 42 does not exist',
-          metadata: expect.objectContaining({ statusCode: 418 }),
+          metadata: expect.objectContaining({ status: 418 }),
         },
       ]);
     } finally {

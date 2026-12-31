@@ -158,10 +158,9 @@ how an error is ANSWERED, the retry hint how it may be REPEATED. The reader is n
 retry predicates and the gRPC client's preserve-existing-hint check (`@setu-ts/resilience-plugin`'s
 default reads it first, before any status field); the kernel fallback and `errorHandler` never look
 at it, so branding an error never changes the HTTP response a client sees. A malformed or hostile
-brand reads as absent, and the answer is a frozen snapshot. `@setu-ts/grpc-plugin`'s clients brand a
-server's gRPC answer (a wire error) from its code and their own known-final refusals on a unary
-call, or the opening of a streaming call; resets, peer cancels, discovery failures and caller aborts
-stay unmarked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
+brand reads as absent, and the answer is a frozen snapshot. `@setu-ts/grpc-plugin`'s clients mark
+every `ConnectError`, and only `Unavailable` may be repeated; a call its caller cancelled is not
+marked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
 `NOT_FOUND` without knowing gRPC's code table.
 
 <!-- version:history -->
@@ -310,7 +309,8 @@ two arms:
 
 A success never clears recorded failures. `now` is a monotonic millisecond clock. An invalid policy,
 or one mixing both arms, is refused by `breakerPolicyRangeError` (thrown by `createBreakerWindow`).
-The module imports nothing at run time and is also served alone as `@setu-ts/common/breaker-window`.
+`breakerOutcomeOf(error)` decides whether a rejection counts as a failure at all. The module imports
+nothing at run time and is also served alone as `@setu-ts/common/breaker-window`.
 
 ## Option and callback checks
 
@@ -459,6 +459,7 @@ allowlist for baggage before forwarding it.
 | `authenticationFailureInit`           | function  |
 | `authorizationFailureInit`            | function  |
 | `brandErrorResponder`                 | function  |
+| `breakerOutcomeOf`                    | function  |
 | `breakerPolicyRangeError`             | function  |
 | `cacheControlDirectives`              | function  |
 | `callbackAnswers`                     | function  |
@@ -552,6 +553,7 @@ allowlist for baggage before forwarding it.
 | `normalizeIp`                         | function  |
 | `observeCallback`                     | function  |
 | `ok`                                  | function  |
+| `onResponseEnd`                       | function  |
 | `openGivenRedisClient`                | function  |
 | `optionChecks`                        | function  |
 | `pageDataRequestOf`                   | function  |
@@ -577,9 +579,11 @@ allowlist for baggage before forwarding it.
 | `replaceLocale`                       | function  |
 | `replacePrincipal`                    | function  |
 | `replaceTenant`                       | function  |
+| `requestErrorFields`                  | function  |
 | `requestOriginOf`                     | function  |
 | `requestService`                      | function  |
 | `requestServiceToken`                 | function  |
+| `requestTraceFields`                  | function  |
 | `resolveKeysetSort`                   | function  |
 | `resolveProbeTiming`                  | function  |
 | `resolveRegistryEntry`                | function  |
@@ -775,6 +779,7 @@ allowlist for baggage before forwarding it.
 | `BatchMessage`                        | interface |
 | `BatchSubscribeOptions`               | interface |
 | `BehaviorLike`                        | interface |
+| `BreakerOutcomeContext`               | interface |
 | `BulkheadPolicy`                      | interface |
 | `ByteRange`                           | interface |
 | `CacheControlDirective`               | interface |
@@ -834,7 +839,9 @@ allowlist for baggage before forwarding it.
 | `GraphqlOperationContext`             | interface |
 | `GraphqlRequestParams`                | interface |
 | `GrpcClientOptions`                   | interface |
+| `GrpcClientTlsOptions`                | interface |
 | `GrpcServiceDefinition`               | interface |
+| `GrpcServiceRegistration`             | interface |
 | `GuardedFetchOptions`                 | interface |
 | `HandlerResult`                       | interface |
 | `HealthCheckResult`                   | interface |
@@ -1186,6 +1193,7 @@ allowlist for baggage before forwarding it.
 | `BackendFault`                        | type      |
 | `BackoffStrategy`                     | type      |
 | `BatchMessageHandler`                 | type      |
+| `BreakerOutcome`                      | type      |
 | `CacheDiagnosticsOperation`           | type      |
 | `CapabilityKey`                       | type      |
 | `CapabilityToken`                     | type      |
@@ -1309,6 +1317,7 @@ allowlist for baggage before forwarding it.
 | `RequestOrigin`                       | type      |
 | `RequestServiceToken`                 | type      |
 | `ResilientCall`                       | type      |
+| `ResponseEnd`                         | type      |
 | `ResponseSnapshot`                    | type      |
 | `ResponseSnapshotInit`                | type      |
 | `Result`                              | type      |
@@ -1381,9 +1390,12 @@ allowlist for baggage before forwarding it.
 
 | Export                    | Kind      |
 | ------------------------- | --------- |
+| `breakerOutcomeOf`        | function  |
 | `breakerPolicyRangeError` | function  |
 | `createBreakerWindow`     | function  |
+| `BreakerOutcomeContext`   | interface |
 | `IBreakerWindow`          | interface |
+| `BreakerOutcome`          | type      |
 
 ### `@setu-ts/common/checks`
 

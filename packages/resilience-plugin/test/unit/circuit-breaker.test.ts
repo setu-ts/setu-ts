@@ -499,7 +499,7 @@ describe('CircuitBreaker — the rate arm', () => {
     }
     expect(breaker.state).toBe('closed');
   });
-  it('does not record an already aborted call, but records a mid-flight abort', async () => {
+  it('records neither an already aborted call nor one its caller left mid-flight', async () => {
     const breaker = new CircuitBreaker({ ...rate, minimumCalls: 2 }, () => 0);
     const before = new AbortController();
     const reason = new Error('cancelled');
@@ -526,6 +526,9 @@ describe('CircuitBreaker — the rate arm', () => {
     );
     during.abort(reason);
     await expect(pending).rejects.toBe(reason);
+    expect(active.state).toBe('closed');
+    // One success and one failure: the call its caller left is not a third.
+    await expectReject(active.execute(boom));
     expect(active.state).toBe('open');
   });
 });
@@ -540,4 +543,77 @@ it('records success when a protected call ignores a mid-flight abort and resolve
     }, controller.signal),
   ).resolves.toBe('ok');
   expect(breaker.state).toBe('closed');
+});
+
+describe('what counts as a failure', () => {
+  const missing = (): Promise<never> =>
+    Promise.reject(Object.assign(new Error('no such record'), { status: 404 }));
+
+  it('stays closed however many calls are answered with a 4xx', async () => {
+    const breaker = new CircuitBreaker(POLICY, clock().hrtime);
+    for (let i = 0; i < 10; i++) await expectReject(breaker.execute(missing));
+    expect(breaker.state).toBe('closed');
+    expect(await breaker.execute(() => Promise.resolve('found'))).toBe('found');
+  });
+
+  it('stays closed however many callers leave, whatever their reason', async () => {
+    const breaker = new CircuitBreaker(POLICY, clock().hrtime);
+    for (let i = 0; i < 10; i++) {
+      const caller = new AbortController();
+      const call = breaker.execute(
+        (signal) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          }),
+        caller.signal,
+      );
+      caller.abort(new Error('tab closed'));
+      await expectReject(call);
+    }
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('counts a 4xx as an answered call on the rate arm', async () => {
+    const policy = {
+      failureRateThreshold: 50,
+      minimumCalls: 4,
+      timeout: 1000,
+      resetTimeout: 5000,
+    };
+    const breaker = new CircuitBreaker(policy, clock().hrtime);
+    for (let i = 0; i < 6; i++) await expectReject(breaker.execute(missing));
+    await expectReject(breaker.execute(boom));
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('lets the next call try again after a trial that says nothing about recovery', async () => {
+    const c = clock();
+    const breaker = new CircuitBreaker(POLICY, c.hrtime);
+    for (let i = 0; i < 3; i++) await expectReject(breaker.execute(boom));
+    c.now = 5000;
+    await expectReject(breaker.execute(missing));
+    expect(breaker.state).toBe('half-open');
+    expect(await breaker.execute(() => Promise.resolve('ok'))).toBe('ok');
+    expect(breaker.state).toBe('closed');
+  });
+
+  it('follows isFailure, called on the policy that supplied it', async () => {
+    const policy = {
+      ...POLICY,
+      counted: 404,
+      isFailure(error: unknown): boolean {
+        return (error as { status?: number }).status === this.counted;
+      },
+    };
+    const breaker = new CircuitBreaker(policy, clock().hrtime);
+    for (let i = 0; i < 5; i++) await expectReject(breaker.execute(boom));
+    expect(breaker.state).toBe('closed');
+    for (let i = 0; i < 3; i++) await expectReject(breaker.execute(missing));
+    expect(breaker.state).toBe('open');
+  });
+
+  it('refuses an isFailure that is no function', () => {
+    const policy = { ...POLICY, isFailure: true } as unknown as CircuitBreakerPolicy;
+    expect(() => new CircuitBreaker(policy, clock().hrtime)).toThrow(/isFailure/);
+  });
 });

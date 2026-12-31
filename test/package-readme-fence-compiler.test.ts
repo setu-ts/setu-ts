@@ -87,7 +87,7 @@ const READMES: Readonly<Record<string, number>> = {
   // really compile — it is the answer to "how do I keep this out of
   // production" and a broken one would be worse than none.
   'packages/diagnostics-plugin/README.md': 3,
-  'packages/grpc-plugin/README.md': 4,
+  'packages/grpc-plugin/README.md': 5,
   'packages/graphql-plugin/README.md': 7,
   // M70n: every README the documentation workstream touched, folded into this
   // gate rather than a second one (plan §3.16). Counts are pinned so a fence
@@ -119,7 +119,7 @@ const READMES: Readonly<Record<string, number>> = {
   // Recording authentication events: +1 for the AuditPlugin registration example.
   // Attribution: +1 for the record.dataChanges.attribute example.
   // Integrity secret names: +1 for the SecretsPlugin credentials-file registration example.
-  'packages/audit-plugin/README.md': 9,
+  'packages/audit-plugin/README.md': 11,
   // M101h: +1 for the Redaction policy-shape example.
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
   // devDependency `common` already carries, so the fence checks against node-redis's own types.
@@ -178,7 +178,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/exceptions/README.md': 3,
   'packages/feature-flags-plugin/README.md': 4,
   // M98d: +1 for the opt-in health-observations example.
-  'packages/health-plugin/README.md': 3,
+  'packages/health-plugin/README.md': 4,
   // M147: +1 for the edge-of-network client address check.
   'packages/http-security-plugin/README.md': 5,
   // M109a: the new package's README is born gated — the usage example and the
@@ -203,7 +203,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M98n: +1 for the devtool-gated observed-fetch composition.
   // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
   'packages/sdk/README.md': 17,
-  'packages/telemetry-plugin/README.md': 3,
+  'packages/telemetry-plugin/README.md': 4,
   // Recording fakes: +1 for the capability override example.
   'packages/testing/README.md': 11,
   // M111d: the npm create entry. Shell lines only, so it is gated at zero —
@@ -308,6 +308,15 @@ describe('package README fences compile (X8-8, X6-2/X7-1)', () => {
       appCounts[readme] = (await compilableFences(readme)).length;
     }
     expect(appCounts).toEqual(APP_READMES);
+  });
+
+  it('compiles the same audit storage example that the integration test runs', async () => {
+    const example = await readFile(
+      'packages/audit-plugin/test/fixtures/own-storage-example.ts',
+      'utf8',
+    );
+    const readme = await readFile('packages/audit-plugin/README.md', 'utf8');
+    expect(readme).toContain(example.trim());
   });
 
   it('carries no fence inside a blockquote, which the scanner cannot see', async () => {

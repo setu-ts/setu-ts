@@ -941,6 +941,17 @@ export class DrizzleAdapter implements IDatabaseAdapter {
   }
 
   /**
+   * Whether `drizzleTables` has this entity.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns `true` for a listed table
+   * @since 0.15.0
+   */
+  hasEntity(entity: string): boolean {
+    return Object.hasOwn(this.resolveTables(), entity);
+  }
+
+  /**
    * Resolve the application-configured Drizzle database instance.
    *
    * @returns Drizzle database instance

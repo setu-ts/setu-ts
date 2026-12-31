@@ -111,7 +111,7 @@ describe('TelemetryService', () => {
     const service = new TelemetryService(fakeHost);
 
     const result = await service.withSpan('my-span', async (span) => {
-      span.setAttribute('http.method', 'GET');
+      span.setAttribute('http.request.method', 'GET');
       span.setStatus('ok');
       return 'success';
     });
@@ -119,7 +119,7 @@ describe('TelemetryService', () => {
     expect(result).toBe('success');
     expect(fakeHost.recordedSpans).toHaveLength(1);
     expect(fakeHost.recordedSpans[0]!.name).toBe('my-span');
-    expect(fakeHost.recordedSpans[0]!.attributes).toEqual({ 'http.method': 'GET' });
+    expect(fakeHost.recordedSpans[0]!.attributes).toEqual({ 'http.request.method': 'GET' });
     expect(fakeHost.recordedSpans[0]!.status).toBe('ok');
     expect(fakeHost.recordedSpans[0]!.ended).toBe(true);
   });
@@ -291,12 +291,12 @@ describe('TelemetryService', () => {
     const service = new TelemetryService(fakeHost);
 
     await service.withSpan('attrs-span', () => Promise.resolve(), {
-      attributes: { 'http.method': 'GET', 'custom.tag': 'value' },
+      attributes: { 'http.request.method': 'GET', 'custom.tag': 'value' },
     });
 
     expect(fakeHost.recordedCalls).toHaveLength(1);
     const callArgs = fakeHost.recordedCalls[0]!.args[1] as Record<string, unknown> | undefined;
-    expect(callArgs?.attributes).toEqual({ 'http.method': 'GET', 'custom.tag': 'value' });
+    expect(callArgs?.attributes).toEqual({ 'http.request.method': 'GET', 'custom.tag': 'value' });
   });
 
   // F5: extractParentContextFromBridge deleted — parentSpan bridge no longer works.

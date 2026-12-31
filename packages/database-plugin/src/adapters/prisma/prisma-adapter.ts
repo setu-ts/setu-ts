@@ -738,6 +738,18 @@ export class PrismaAdapter implements IDatabaseAdapter {
   }
 
   /**
+   * Whether the generated client has this model.
+   *
+   * @param entity - The entity name passed to `getRepository()`
+   * @returns `true` for a model of the client; `false` before `connect()`
+   * @since 0.15.0
+   */
+  hasEntity(entity: string): boolean {
+    const client = this._client as unknown as Record<string, unknown> | null;
+    return Boolean(client?.[prismaDelegateKey(entity)]);
+  }
+
+  /**
    * Resolve the application-generated Prisma v7 client from options.
    *
    * @returns Prisma client instance

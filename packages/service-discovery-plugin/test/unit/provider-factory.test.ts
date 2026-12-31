@@ -75,6 +75,26 @@ describe('chosen DNS resolver', () => {
       await createProvider(options, resolveOptions(options), runtime).resolve('billing'),
     ).toEqual([]);
   });
+  it('looks up the SRV targets with the chosen servers', async () => {
+    const chosen = createFakeDns({
+      srv: [{ host: 'a.internal.', port: 8080, priority: 1, weight: 4 }],
+      a: ['10.0.0.7', '10.0.0.8'],
+    });
+    const runtime = { ...createFakeRuntime({ dns: chosen }), createDnsResolver: () => chosen };
+    const resolve = async (extra: object): Promise<unknown[]> => {
+      const options = { provider: 'dns', mode: 'srv', ...extra } as const;
+      const provider = createProvider(options, resolveOptions(options), runtime);
+      return (await provider.resolve('billing')).map(({ host, weight }) => [host, weight]);
+    };
+    expect(await resolve({ servers: ['::1'] })).toEqual([
+      ['10.0.0.7', 2],
+      ['10.0.0.8', 2],
+    ]);
+    // A certificate names the host, and without `servers` the host resolves the name itself.
+    expect(await resolve({ servers: ['::1'], secure: true })).toEqual([['a.internal', 4]]);
+    expect(await resolve({})).toEqual([['a.internal', 4]]);
+  });
+
   it('refuses servers without the runtime factory, even with a default resolver', () => {
     const options = { provider: 'dns', mode: 'srv', servers: ['::1'] } as const;
     const runtime = createFakeRuntime({ dns: createFakeDns({}) });

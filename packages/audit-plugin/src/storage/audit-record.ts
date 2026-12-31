@@ -146,6 +146,38 @@ const UNREADABLE_INTEGRITY: StoredAuditEntry['integrity'] = Object.freeze({
   mac: '',
 });
 
+/** What stands in for a stored body that is no JSON any more. */
+const UNREADABLE_BODY: Readonly<Record<string, unknown>> = Object.freeze({ unreadable: true });
+
+/**
+ * The entry of a stored record that cannot be read at all, such as a damaged
+ * line. It is part of the answer, with no `id` and the unreadable stamp, so
+ * that a reader sees it and `verifyAuditEntries` reports it.
+ *
+ * @param timestamp - The time of the record before it, so that it keeps its place
+ * @returns The entry
+ */
+export function unreadableEntry(timestamp: number): StoredAuditEntry {
+  return freezeAuditRecord({
+    id: '',
+    timestamp,
+    action: 'unreadable',
+    resource: 'unreadable',
+    result: 'failure',
+    integrity: UNREADABLE_INTEGRITY,
+  });
+}
+
+/** Reads a JSON body column; a damaged one is replaced by a marker, never thrown. */
+function parseBodyColumn(column: unknown): Readonly<Record<string, unknown>> | undefined {
+  if (typeof column !== 'string') return undefined;
+  try {
+    return JSON.parse(column);
+  } catch {
+    return UNREADABLE_BODY;
+  }
+}
+
 /**
  * Reads a row's `integrity` column.
  *
@@ -181,17 +213,27 @@ function parseIntegrityColumn(column: unknown): StoredAuditEntry['integrity'] {
  * {@linkcode freezeAuditRecord} so the returned record is immutable.
  */
 export function fromAuditRow(row: Record<string, unknown>): StoredAuditEntry {
+  const before = parseBodyColumn(row.before);
+  const after = parseBodyColumn(row.after);
+  const metadata = parseBodyColumn(row.metadata);
+  const integrity = parseIntegrityColumn(row.integrity);
+  // Neither can be told from a real value once it is read, so a signed row
+  // that holds one must not verify.
+  const damaged =
+    (row.result !== 'success' && row.result !== 'failure') ||
+    [before, after, metadata].includes(UNREADABLE_BODY);
   const entry: StoredAuditEntry = {
     action: String(row.action),
     resource: String(row.resource),
-    result: row.result === 'failure' ? 'failure' : 'success',
-    before: typeof row.before === 'string' ? JSON.parse(row.before) : undefined,
-    after: typeof row.after === 'string' ? JSON.parse(row.after) : undefined,
-    metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : undefined,
+    // An unknown result is never read as a success.
+    result: row.result === 'success' ? 'success' : 'failure',
+    before,
+    after,
+    metadata,
     // The `null`-column → absent-stamp behaviour lives in
     // `parseIntegrityColumn`, unchanged; a corrupt column comes back as the
     // unreadable stamp instead of throwing.
-    integrity: parseIntegrityColumn(row.integrity),
+    integrity: damaged && integrity !== undefined ? UNREADABLE_INTEGRITY : integrity,
     resourceId:
       row.resource_id !== null && row.resource_id !== undefined
         ? String(row.resource_id)

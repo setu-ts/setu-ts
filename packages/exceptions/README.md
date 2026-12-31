@@ -34,7 +34,8 @@ app.router.get('/users/:id', async (ctx) => {
 
 ## Options
 
-Caught errors produce one diagnostic: `warn` for a served status below 500, `error` otherwise. A
+Caught errors produce one diagnostic: `warn` for a served status below 500, `error` otherwise. It
+has `requestId`, `method`, `path`, `status`, the error, and the trace id when there is a trace. A
 `warn` line's `cause` carries no stack at any depth (its name, message and classifier fields stay);
 an `error` line's keeps them. The request logger records completion rather than a second failure
 diagnostic. With no registered logger, handled 5xx goes to `IRuntimeServices.reportError`, the

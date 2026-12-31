@@ -6,7 +6,6 @@ import { HttpError } from '../../src/errors/http-error.ts';
 import { selectFormatter } from '../../src/formatters/error-formatter.ts';
 import { errorHandler } from '../../src/middleware/error-handler.ts';
 import { createErrorResponder } from '../../src/middleware/error-responder-impl.ts';
-import { maskUrlUserinfoDeep } from '../../src/middleware/mask-url-userinfo-deep.ts';
 import { createFakeContext, createFakeResponse } from '../fixtures/fake-runtime.ts';
 
 const CONNECTION_URL = 'postgres://app:s3cretPW@db.internal:5432/app';
@@ -22,67 +21,6 @@ function expectMasked(text: string): void {
   expect(text).toContain('db.internal');
   expect(text).toContain(MASKED_URL);
 }
-
-describe('maskUrlUserinfoDeep', () => {
-  it('copies deeply frozen nested objects and arrays without mutating them', () => {
-    const nested = Object.freeze({ connection: CONNECTION_URL });
-    const innerArray = Object.freeze([CONNECTION_URL]);
-    const items = Object.freeze([CONNECTION_URL, nested, innerArray]);
-    const body = Object.freeze({ message: CONNECTION_URL, nested, items });
-
-    const masked = maskUrlUserinfoDeep(body);
-
-    expect(masked).toEqual({
-      message: MASKED_URL,
-      nested: { connection: MASKED_URL },
-      items: [MASKED_URL, { connection: MASKED_URL }, [MASKED_URL]],
-    });
-    expect(masked).not.toBe(body);
-    expect(masked.nested).not.toBe(nested);
-    expect(masked.items).not.toBe(items);
-    expect(body.message).toBe(CONNECTION_URL);
-    expect(body.nested.connection).toBe(CONNECTION_URL);
-    expect(body.items).toEqual([CONNECTION_URL, nested, [CONNECTION_URL]]);
-  });
-
-  it('preserves non-string scalars, Dates and class instances by identity', () => {
-    const date = new Date('2026-01-01T00:00:00.000Z');
-    const instance = new HttpError(400, CONNECTION_URL);
-    const body = { count: 42, enabled: false, empty: null, missing: undefined, date, instance };
-
-    const masked: Record<string, unknown> = maskUrlUserinfoDeep(body);
-
-    for (const [key, value] of Object.entries(body)) {
-      expect(masked[key]).toBe(value);
-    }
-    expect(instance.message).toBe(CONNECTION_URL);
-  });
-
-  it('walks null-prototype objects and preserves keys, including __proto__', () => {
-    const nested = Object.assign(Object.create(null) as Record<string, unknown>, {
-      connection: CONNECTION_URL,
-    });
-    const body = Object.fromEntries<unknown>([
-      [CONNECTION_URL, CONNECTION_URL],
-      ['__proto__', nested],
-    ]);
-
-    const masked = maskUrlUserinfoDeep(body);
-
-    expect(Object.keys(masked)).toEqual([CONNECTION_URL, '__proto__']);
-    expect(masked[CONNECTION_URL]).toBe(MASKED_URL);
-    expect(Object.hasOwn(masked, '__proto__')).toBe(true);
-    expect(masked.__proto__).toEqual({ connection: MASKED_URL });
-    expect(masked.__proto__).not.toBe(nested);
-    expect(nested.connection).toBe(CONNECTION_URL);
-  });
-
-  it('leaves plain text unchanged', () => {
-    expect(maskUrlUserinfoDeep({ message: 'Payment gateway timed out' })).toEqual({
-      message: 'Payment gateway timed out',
-    });
-  });
-});
 
 describe('served error bodies', () => {
   for (const format of ['default', 'rfc9457'] as const) {

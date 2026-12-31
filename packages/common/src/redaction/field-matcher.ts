@@ -67,18 +67,37 @@ export function createFieldMatcher(
         : { ...compiled, classification };
     },
   );
+  // A `**.name` pattern is found by the path's last segment, so a long list of
+  // names costs one lookup. Of two equal patterns the first declared wins.
+  const byName = new Map<string, Pattern>();
+  const others: Pattern[] = [];
+  const order = new Map<Pattern, number>();
+  for (const [index, pattern] of patterns.entries()) {
+    order.set(pattern, index);
+    if (pattern.kind !== 'suffix') others.push(pattern);
+    else if (!byName.has(pattern.segments[1]!)) byName.set(pattern.segments[1]!, pattern);
+  }
   const cache = createPathCache<Pattern | undefined>(PATH_CACHE_LIMIT, PATH_CACHE_MAX_KEY_LENGTH);
   return (path: string): CompiledFieldPattern | undefined => {
     if (cache.has(path)) return cache.get(path);
     const segments = path.split('.').map((segment) => (exact ? segment : segment.toLowerCase()));
+    const named = byName.get(segments[segments.length - 1]!);
     let selected: Pattern | undefined;
-    for (const pattern of patterns) {
+    for (const pattern of others) {
       if (
         matchesCompiled(pattern, segments) &&
         (selected === undefined || isMoreSpecific(pattern, selected))
       ) {
         selected = pattern;
       }
+    }
+    if (
+      named !== undefined &&
+      (selected === undefined ||
+        isMoreSpecific(named, selected) ||
+        (!isMoreSpecific(selected, named) && order.get(named)! < order.get(selected)!))
+    ) {
+      selected = named;
     }
     cache.set(path, selected);
     return selected;
@@ -110,9 +129,8 @@ function specificity(segments: readonly string[]): readonly number[] {
   return [literalCount, wildcardCount, -globstarCount, segments.length];
 }
 
-/** Common shapes need only segment comparisons, with no recursive matcher state. */
+/** A literal path needs only segment comparisons, with no recursive matcher state. */
 function matchesCompiled(pattern: Pattern, path: readonly string[]): boolean {
-  if (pattern.kind === 'suffix') return pattern.segments[1] === path[path.length - 1];
   if (pattern.kind === 'literal') {
     if (pattern.segments.length !== path.length) return false;
     for (let index = 0; index < path.length; index++) {

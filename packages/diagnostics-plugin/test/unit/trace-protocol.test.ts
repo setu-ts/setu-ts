@@ -1,3 +1,4 @@
+import type { TraceInstrumentationKind } from '@setu-ts/common';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -148,8 +149,18 @@ describe('readTraceSourceBatch — the exact source validator', () => {
 });
 
 describe('trace projection and the wire validator', () => {
-  it('accepts redis instrumentation in a source batch and its wire projection', () => {
-    const instrumentation = ['http', 'fetch', 'ioredis', 'redis', 'amqplib', 'kafkajs'];
+  it('accepts every instrumentation in a source batch and its wire projection', () => {
+    const instrumentation: TraceInstrumentationKind[] = [
+      'http',
+      'fetch',
+      'ioredis',
+      'redis',
+      'amqplib',
+      'kafkajs',
+      'pg',
+      'mysql2',
+      'mongodb',
+    ];
     const validated = readTraceSourceBatch(sourceBatch(0, { instrumentation }), INSTANCE, 0, 128);
     expect(validated).not.toBeNull();
     expect(validated!.instrumentation).toEqual(instrumentation);

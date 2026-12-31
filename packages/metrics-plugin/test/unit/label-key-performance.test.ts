@@ -25,7 +25,7 @@ describe('metric label key cache', () => {
       expect(metric.values.get(key)).toBe(1);
       expect(metric.getValue({ a: labels.a, z: labels.z })).toBe(1);
     }
-    const open = new Counter('open', { help: 'test', type: 'counter' });
+    const open = new Counter('open', { help: 'test', type: 'counter', labels: ['other'] });
     open.inc(2, { other: 'value' });
     expect([...open.values.keys()]).toEqual([JSON.stringify([['other', 'value']])]);
     const entries = vi.spyOn(Object, 'entries');

@@ -17,6 +17,13 @@ export interface RegisteredMetric {
   readonly instance: unknown;
 }
 
+/** The endings of the lines an instrument writes besides its own name. */
+const SAMPLE_SUFFIXES: Partial<Record<MetricConfig['type'], readonly string[]>> = {
+  counter: ['_total'],
+  histogram: ['_bucket', '_count', '_sum'],
+  summary: ['_count', '_sum'],
+};
+
 /**
  * The metrics registry — a name-keyed store for metric instances.
  *
@@ -47,7 +54,7 @@ export class MetricsRegistry {
       return;
     }
     const family = config.type === 'counter' ? counterFamilyOf(name) : name;
-    const names = config.type === 'counter' ? [family, `${family}_total`] : [family];
+    const names = [family, ...(SAMPLE_SUFFIXES[config.type] ?? []).map((end) => family + end)];
     for (const exportedName of names) {
       const owner = this.#families.get(exportedName);
       if (owner !== undefined) {

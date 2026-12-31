@@ -13,6 +13,7 @@ import type { ILogger, IRedactionService, LogLevel, LogMetadata } from '@setu-ts
 
 import { LOG_LEVELS } from './levels.ts';
 import { normalizeMetadata, UNSERIALIZABLE_METADATA } from './normalize-metadata.ts';
+import { keepReservedFields, withRenamedPaths } from './reserved-fields.ts';
 
 const checks = optionChecks('logger-plugin');
 
@@ -254,7 +255,7 @@ export class PinoLogger implements ILogger {
       base?: Record<string, unknown>;
     } = { level };
     if (redact !== undefined) {
-      pinoOptions.redact = redact;
+      pinoOptions.redact = withRenamedPaths(redact);
     }
     if (bindings !== undefined) {
       // Normalize the base bindings too, so an Error supplied as a base binding
@@ -352,7 +353,7 @@ function normalize(
   // throw there must not escape the log call, matching the console transport.
   try {
     const normalized = normalizeMetadata(metadata);
-    return redaction?.redactRecord(normalized) ?? normalized;
+    return keepReservedFields(redaction?.redactRecord(normalized) ?? normalized);
   } catch {
     return { metadata: UNSERIALIZABLE_METADATA };
   }
@@ -362,11 +363,11 @@ function normalize(
 function normalizeBindings(
   bindings: LogMetadata,
   redaction: IRedactionService | undefined,
-): Record<string, unknown> {
+): Readonly<Record<string, unknown>> {
   // Bindings that throw while being read are dropped, so `child()` never throws.
   try {
     const normalized = normalizeMetadata(bindings);
-    return redaction?.redactRecord(normalized) ?? normalized;
+    return keepReservedFields(redaction?.redactRecord(normalized) ?? normalized);
   } catch {
     return {};
   }

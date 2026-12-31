@@ -63,6 +63,7 @@ async function start(): Promise<{ port: number; base: string }> {
     plugins: [
       RuntimePlugin({ http2: true }),
       GrpcPlugin({
+        reflection: true,
         services: [
           {
             definition: echo,

@@ -169,7 +169,7 @@ describe('MetricsPlugin', () => {
   });
 
   it('middleware registered at priority 20', async () => {
-    const plugin = MetricsPlugin({ defaultMetrics: true, httpMetrics: true });
+    const plugin = MetricsPlugin({ httpMetrics: true });
     const ctx = createFakeContext();
 
     await plugin.register(ctx as unknown as Parameters<IPlugin['register']>[0]);
@@ -282,7 +282,7 @@ describe('MetricsPlugin', () => {
         logger: undefined,
       };
       const plugin = MetricsPlugin({
-        defaultMetrics: false,
+        httpMetrics: false,
         export: { otlp: { endpoint: `http://127.0.0.1:${receiverPort}/v1/metrics` } },
       });
       await plugin.register(ctx as unknown as Parameters<IPlugin['register']>[0]);
@@ -341,7 +341,7 @@ describe('MetricsPlugin', () => {
       },
       logger: undefined,
     };
-    const plugin = MetricsPlugin({ defaultMetrics: false, httpMetrics: false, exemplars: true });
+    const plugin = MetricsPlugin({ httpMetrics: false, exemplars: true });
     await plugin.register(ctx as unknown as Parameters<IPlugin['register']>[0]);
     for (const hook of lifecycleHooks.onInit) hook();
     const service = services.get<import('@setu-ts/common').IMetricsService>(CAPABILITIES.METRICS)!;
@@ -414,6 +414,7 @@ describe('MetricsPlugin', () => {
         },
         runtime: {
           platform: () => 'node' as const,
+          env: () => ({}),
           version: () => '22.0.0',
           hostname: () => 'test',
           uuid: () => 'test-uuid',
@@ -429,7 +430,7 @@ describe('MetricsPlugin', () => {
         logger: undefined,
       };
       const plugin = MetricsPlugin({
-        defaultMetrics: false,
+        httpMetrics: false,
         export: {
           otlp: {
             endpoint: `http://127.0.0.1:${receiverPort}/v1/metrics`,
@@ -501,7 +502,7 @@ describe('MetricsPlugin', () => {
   });
 
   it('httpMetrics disabled skips middleware', async () => {
-    const plugin = MetricsPlugin({ defaultMetrics: true, httpMetrics: false });
+    const plugin = MetricsPlugin({ httpMetrics: false });
     const ctx = createFakeContext();
 
     await plugin.register(ctx as unknown as Parameters<IPlugin['register']>[0]);
@@ -509,21 +510,7 @@ describe('MetricsPlugin', () => {
     // No middleware should be registered at priority 20
     const metricsMiddleware = ctx.middlewareList.find((m) => m.priority === 20);
     expect(metricsMiddleware).toEqual(undefined);
-  });
-
-  it('defaultMetrics disabled skips collectors + middleware but keeps the scrape route', async () => {
-    const plugin = MetricsPlugin({ defaultMetrics: false });
-    const ctx = createFakeContext();
-
-    await plugin.register(ctx as unknown as Parameters<IPlugin['register']>[0]);
-
-    // No metrics middleware registered.
-    const metricsMiddleware = ctx.middlewareList.find((m) => m.priority === 20);
-    expect(metricsMiddleware).toEqual(undefined);
-
-    // The scrape route is registered independently of defaultMetrics.
-    const metricsRoute = ctx.routeList.find((r) => r.path === '/metrics');
-    expect(metricsRoute !== undefined).toEqual(true);
+    expect(ctx.routeList.some((r) => r.path === '/metrics')).toEqual(true);
   });
 
   it('customQuantiles option is accepted', async () => {
@@ -540,7 +527,6 @@ describe('MetricsPlugin', () => {
 
   it('all options disabled still registers route', async () => {
     const plugin = MetricsPlugin({
-      defaultMetrics: false,
       httpMetrics: false,
       customMetrics: [],
     });

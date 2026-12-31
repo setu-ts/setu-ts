@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MiddlewareFunction } from '@setu-ts/common';
 import { createNoopTracerHost, TelemetryPlugin } from '../../src/plugin/telemetry-plugin.ts';
 import { TELEMETRY_BAGGAGE_STATE_KEY } from '../../src/interfaces/index.ts';
@@ -128,6 +128,55 @@ describe('TelemetryPlugin', () => {
       });
     }
   }
+
+  it('describes the service with OTEL_RESOURCE_ATTRIBUTES, below its own options', async () => {
+    const env = {
+      OTEL_RESOURCE_ATTRIBUTES:
+        'service.name=env,service.version=2.1.0,service.instance.id=pod%201,broken',
+    };
+    for (const [options, expected] of [
+      [{}, { 'service.name': 'env', 'service.version': '2.1.0' }],
+      [
+        { serviceName: 'orders', serviceVersion: '3.0.0' },
+        { 'service.name': 'orders', 'service.version': '3.0.0' },
+      ],
+    ] as const) {
+      const mock = createMockContext(env);
+      const seen: unknown[] = [];
+      vi.spyOn(console, 'dir').mockImplementation((value) => void seen.push(value));
+      await TelemetryPlugin({ ...options, exporter: 'console' }).register(mock.ctx);
+      expect(mock.service()?.serviceName).toBe(expected['service.name']);
+      await mock.service()!.withSpan('work', () => Promise.resolve());
+      for (const stop of mock.shutdownHooks) await stop();
+      vi.restoreAllMocks();
+      expect(seen).toEqual([
+        expect.objectContaining({
+          resource: { attributes: { ...expected, 'service.instance.id': 'pod 1' } },
+        }),
+      ]);
+    }
+  });
+
+  it('stops normally when the last traces cannot be sent, and says so once', async () => {
+    const mock = createMockContext({});
+    const warn = vi.fn();
+    Object.assign(mock.ctx, { logger: { warn, debug: vi.fn(), info: vi.fn(), error: vi.fn() } });
+    await TelemetryPlugin({
+      tracerProviderFactory: async () => ({
+        ...createRecordingTracerHost(),
+        shutdown: () =>
+          Promise.reject(Object.assign(new Error('key=hunter2'), { code: 'ECONNREFUSED' })),
+      }),
+    }).register(mock.ctx);
+    for (const stop of mock.shutdownHooks) await expect(stop()).resolves.toBeUndefined();
+    expect(warn.mock.calls).toEqual([
+      [
+        'The last traces could not be sent before the stop',
+        expect.objectContaining({ code: 'ECONNREFUSED' }),
+      ],
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('hunter2');
+  });
 
   it("leaves the name of an application's own tracer provider out unless given", async () => {
     for (const [options, expected] of [
@@ -278,7 +327,7 @@ describe('TelemetryPlugin', () => {
       exporter: 'console',
       tracerProviderFactory: () =>
         Promise.resolve({
-          ...createFakeTracerHost(),
+          ...createRecordingTracerHost(),
           shutdown: () => {
             shutdownCalled = true;
             return Promise.resolve();
@@ -413,7 +462,7 @@ describe('TelemetryPlugin', () => {
         url: 'http://localhost/invalid-version',
         path: '/invalid-version',
         headers: new Headers({
-          traceparent: '01-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+          traceparent: 'ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
         }),
         json: async () => ({}),
         text: async () => '',
@@ -606,7 +655,7 @@ describe('TelemetryPlugin with instrumentations (24b)', () => {
       serviceName: 'test',
       exporter: 'console',
       tracerProviderFactory: async () => ({
-        ...createFakeTracerHost(),
+        ...createRecordingTracerHost(),
         // Explicitly omit otelProvider
       }),
       instrumentations: { http: true },
@@ -636,7 +685,7 @@ describe('TelemetryPlugin with instrumentations (24b)', () => {
       serviceName: 'test',
       exporter: 'console',
       tracerProviderFactory: async () => ({
-        ...createFakeTracerHost(),
+        ...createRecordingTracerHost(),
         otelProvider: fakeProvider,
         shutdown: async () => {
           callOrder.push('tracerHost-shutdown');
@@ -679,7 +728,7 @@ describe('TelemetryPlugin with instrumentations (24b)', () => {
       serviceName: 'test',
       exporter: 'console',
       tracerProviderFactory: async () => ({
-        ...createFakeTracerHost(),
+        ...createRecordingTracerHost(),
         otelProvider: { id: 'fake-provider' },
         shutdown: async () => {},
       }),
@@ -706,7 +755,7 @@ describe('TelemetryPlugin with instrumentations (24b)', () => {
       serviceName: 'test',
       exporter: 'console',
       tracerProviderFactory: async () => ({
-        ...createFakeTracerHost(),
+        ...createRecordingTracerHost(),
         otelProvider: { id: 'fake-provider' },
         shutdown: async () => {},
       }),
@@ -778,7 +827,7 @@ describe('TelemetryPlugin with instrumentations (24b)', () => {
       serviceName: 'test',
       exporter: 'console',
       tracerProviderFactory: async () => ({
-        ...createFakeTracerHost(),
+        ...createRecordingTracerHost(),
         otelProvider: { id: 'fake-provider' },
         shutdown: async () => {},
       }),
@@ -808,7 +857,7 @@ describe('TelemetryPlugin with instrumentations (24b)', () => {
       serviceName: 'test',
       exporter: 'console',
       tracerProviderFactory: async () => ({
-        ...createFakeTracerHost(),
+        ...createRecordingTracerHost(),
         otelProvider: { id: 'fake-provider' },
         shutdown: async () => {},
       }),
@@ -837,7 +886,7 @@ describe('TelemetryPlugin with instrumentations (24b)', () => {
       serviceName: 'test',
       exporter: 'console',
       tracerProviderFactory: async () => ({
-        ...createFakeTracerHost(),
+        ...createRecordingTracerHost(),
         otelProvider: { id: 'fake-provider' },
         shutdown: async () => {},
       }),
@@ -1280,7 +1329,7 @@ describe('TelemetryPlugin — M98g trace diagnostics availability matrix', () =>
     await TelemetryPlugin({
       serviceName: 'test',
       exporter: 'console',
-      tracerProviderFactory: async () => createFakeTracerHost(),
+      tracerProviderFactory: async () => createRecordingTracerHost(),
       diagnostics: { enabled: true, serviceAlias: 'orders', operations: { span: 'op' } },
     }).register(mock.ctx);
     const source = mock.ctx.services.get<ITraceDiagnosticsSource>(CAPABILITIES.TRACE_DIAGNOSTICS);

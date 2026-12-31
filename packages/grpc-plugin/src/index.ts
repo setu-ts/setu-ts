@@ -38,6 +38,9 @@ export { GrpcService } from './services/grpc-service.ts';
 // The calling side (M139b §3.12)
 export { grpcClient, grpcClientProvider } from './client/grpc-client-helper.ts';
 
+// The request behind an RPC
+export { grpcRequestContext } from './transports/request-context.ts';
+
 // Re-export errors
 export {
   GrpcDescriptorError,
@@ -62,7 +65,9 @@ export type { GrpcPluginOptions } from './interfaces/index.ts';
 // Re-export common contracts for convenience
 export type {
   GrpcClientOptions,
+  GrpcClientTlsOptions,
   GrpcServiceDefinition,
+  GrpcServiceRegistration,
   GrpcServingStatus,
   IGrpcService,
   RpcFetchHandler,

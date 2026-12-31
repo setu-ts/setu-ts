@@ -11,6 +11,7 @@
  */
 
 import type { Buffer } from 'node:buffer';
+import { ignoreClosedOutput, type OutputStream } from './closed-output.ts';
 import { createNodeServerDnsResolver } from '../shared/node-server-dns-resolver.ts';
 import { createGuardedFetch as createSharedGuardedFetch } from '../shared/guarded-fetch.ts';
 import type {
@@ -91,6 +92,9 @@ export interface NodeModules {
     env: Record<string, string | undefined>;
     exit: (code?: number) => never;
     on: (event: RuntimeSignal, listener: () => void) => void;
+    /** The output streams, kept from ending the process when their reader leaves. */
+    readonly stdout?: OutputStream;
+    readonly stderr?: OutputStream;
   };
   /** Hostname function (from `node:os`). */
   hostname: () => string;
@@ -193,6 +197,8 @@ export function buildNodeHost(
     hostname: osHostname,
   },
 ): NodeHost {
+  if (mods.proc.stdout) ignoreClosedOutput(mods.proc.stdout);
+  if (mods.proc.stderr) ignoreClosedOutput(mods.proc.stderr);
   return {
     nodeVersion: mods.proc.version,
     hostname: mods.hostname(),

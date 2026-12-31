@@ -83,8 +83,12 @@ class Outage {
 /**
  * The class and code of an export failure. Never its message: an HTTP client
  * may quote a header value in it, and the headers carry the credential.
+ *
+ * @param error - What the export or the flush failed with
+ * @returns The fields to log
+ * @internal
  */
-function faultFields(error: unknown): Record<string, unknown> {
+export function faultFields(error: unknown): Record<string, unknown> {
   if (error === undefined) return {};
   const { name, classifiers, cause } = serializeError(error);
   const code = classifiers?.code ?? cause?.classifiers?.code;

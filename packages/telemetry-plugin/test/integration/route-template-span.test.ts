@@ -126,3 +126,29 @@ describe('request span named by the route template (real kernel app)', () => {
     expect(recorded[0]!.attributes['http.route']).toBeUndefined();
   });
 });
+
+describe('excluded paths', () => {
+  it('get no span, and every other path keeps its own', async () => {
+    const { host, recorded } = createRecordingHost();
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        TelemetryPlugin({
+          tracerProviderFactory: () => Promise.resolve(host),
+          excludePaths: ['/ready', /^\/probe\//],
+        }),
+      ],
+    });
+    const paths = ['/ready', '/probe/db', '/orders'];
+    for (const path of paths) app.router.get(path, (ctx) => ctx.response.text('ok'));
+    await app.start();
+    try {
+      for (const url of paths) {
+        expect((await app.inject({ method: 'GET', url })).body).toBe('ok');
+      }
+    } finally {
+      await app.stop();
+    }
+    expect(recorded.map((span) => span.finalName)).toEqual(['GET /orders']);
+  });
+});
