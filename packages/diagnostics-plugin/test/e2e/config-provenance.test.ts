@@ -78,6 +78,8 @@ async function startConfigProvenanceApplication(): Promise<Started> {
   const runtime = createRuntimeServices();
   const loaded = await loadConfig(runtime, {
     envFilePath: [CANARY_PATH],
+    // M98E_WS comes from the environment, which is expanded only on request.
+    expandVariables: 'all',
     diagnostics: {
       enabled: true,
       keys: diagnosticsKeys(),

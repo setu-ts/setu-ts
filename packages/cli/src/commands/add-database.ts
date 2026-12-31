@@ -269,6 +269,21 @@ export async function existingDrizzleDialect(
 export const DRIZZLE_SCHEMA_PATH = 'src/database/schema.ts';
 
 /**
+ * Whether a kept `drizzle.config.ts` names another schema than the CLI's, or names it in a
+ * way the CLI cannot read.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project directory
+ * @returns `false` when there is no config, or it names {@linkcode DRIZZLE_SCHEMA_PATH}
+ */
+export async function namesOtherDrizzleSchema(fs: IFileSystem, dir: string): Promise<boolean> {
+  const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
+  if (existing === undefined) return false;
+  const schema = await configString(existing, 'schema');
+  return schema === undefined || posix.normalize(schema) !== DRIZZLE_SCHEMA_PATH;
+}
+
+/**
  * The folder drizzle-kit writes migrations to: the one a kept `drizzle.config.ts` names, or
  * `drizzle`, which is the tool's default and the one the CLI's own config names.
  *
@@ -641,6 +656,7 @@ export function databaseConfig(
   // Deno's own loadEnvFile replaces a variable the shell set, so a migration would run
   // against the file's database instead: there the file fills only what is unset.
   const loaded = runtime === 'node' ? nodeDotenvFiles(envFiles) : envFiles;
+  const undoesDotenv = type === 'drizzle' && runtime === 'node' && loaded[0] !== '.env';
   const loadEnv =
     runtime === 'deno'
       ? `import { existsSync, readFileSync } from 'node:fs';
@@ -655,9 +671,21 @@ for (const file of ${JSON.stringify(loaded)}) {
   }
 }
 `
-      : `import { existsSync } from 'node:fs';
+      : `import { existsSync${undoesDotenv ? ', readFileSync' : ''} } from 'node:fs';
 import process from 'node:process';
+${
+  undoesDotenv
+    ? `import { parseEnv } from 'node:util';
 
+// drizzle-kit has already read .env. Its values are taken out again, so the files
+// below decide in the order the application reads them. A shell value stays.
+const preloaded = existsSync('.env') ? parseEnv(readFileSync('.env', 'utf8')) : {};
+for (const [name, value] of Object.entries(preloaded)) {
+  if (process.env[name] === value) delete process.env[name];
+}
+`
+    : ''
+}
 for (const file of ${JSON.stringify(loaded)}) {
   if (existsSync(file)) process.loadEnvFile(file);
 }

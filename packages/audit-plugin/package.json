@@ -1,7 +1,7 @@
 {
   "name": "@setu-ts/audit-plugin",
   "version": "0.14.1",
-  "description": "Immutable audit trail over memory, log, database, or file storage",
+  "description": "Audit trail over memory, log, database, file, or your own store",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/setu-ts/setu-ts.git",

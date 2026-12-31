@@ -66,7 +66,7 @@ succeed. `--yes`, or a run outside a terminal, takes the defaults.
 | `add mail --provider smtp`                            | `MailPlugin` reading `SMTP_HOST`, `SMTP_PORT` and `MAIL_FROM`, plus a local Mailpit (inbox at `http://localhost:8025`) |
 | `add mail --provider ses`                             | `MailPlugin` with empty SES options and a `MAIL_FROM` sender; the AWS SDK reads region and credentials itself          |
 | `add mail --provider sendgrid`                        | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                                        |
-| `add agent-runs`                                      | `src/agent-runs.ts` with one example run, and `AgentRunsPlugin(agentRuns())`; it needs `database-plugin`               |
+| `add agent-runs`                                      | `src/agent-runs.ts` with one example run, and `AgentRunsPlugin(agentRuns())` once `DatabasePlugin` is registered       |
 | `add audit`                                           | `AuditPlugin` writing each entry to the app's log; it needs `LoggerPlugin` (`setu add logger audit`)                   |
 | `add audit --storage file`                            | `AuditPlugin` writing `./audit.log`, which Git and the image leave out; one machine only                               |
 | `add storage --provider local`                        | `StoragePlugin` keeping files in `./uploads`, which Git and the image leave out; one machine only                      |
@@ -236,8 +236,8 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - `add websocket` says the idle timeout closes a connection that is gone; a connected browser
   answers the check by itself. On Workers the check is the text `ping`, and the client must send a
   message back, as `createRealtimeClient` does.
-- Beside `AgentRunsPlugin`, `add idempotency` writes the transactional option that a run definition
-  with `transactionalTools` needs —
+- Beside `AgentRunsPlugin` and `database-plugin`, `add idempotency` writes the transactional option
+  that a run definition with `transactionalTools` needs, except on Workers —
   `transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }` — beside
   the `store` that `--store` selects.
 - `--backplane redis` and `messaging` write `topic: 'app.<project>.realtime'`, so two applications
@@ -385,8 +385,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   `drizzle/` when it names none, is added to `fmt.exclude` in `deno.json` instead. That needs an
   `out` that `setu` can read: a relative path inside the project, of ASCII letters, digits and
   `_./-`.
-- With several dotenv files, `drizzle-kit` reads `.env` first by itself, so a `DATABASE_URL` there
-  wins over one in the other files.
+- On Node, the generated `drizzle.config.ts` reads the dotenv files in the application's order, so a
+  `DATABASE_URL` in `.env.local` wins over the one in `.env`. On Bun and Deno `drizzle-kit` reads
+  `.env` first by itself, and the value there wins.
 - Without `--type`, a project that already has Drizzle or Prisma keeps it.
 - The generated `drizzle.config.ts` stops a connecting command that runs without `DATABASE_URL` and
   names the variable.

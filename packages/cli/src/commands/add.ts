@@ -38,6 +38,7 @@ import {
   testDatabaseUrl,
   DRIZZLE_SCHEMA_PATH,
   existingDrizzleDialect,
+  namesOtherDrizzleSchema,
   existingSchemaTool,
   type ExistingSchemaTool,
   otherSchemaToolRefusal,
@@ -102,6 +103,7 @@ import {
 } from '../constants.ts';
 import {
   type GeneratedFile,
+  type ICliFileSystem,
   findExisting,
   joinPath,
   keptFileLines,
@@ -337,6 +339,8 @@ export interface AddCommandDependencies extends IProjectLockDependencies {
   readonly error: (message: string) => void;
   /** Cooperative interruption signal checked at write boundaries. */
   readonly interrupt?: AbortSignal;
+  /** Collects what a dry run would write, by path, for the next package of the batch. */
+  readonly planned?: Map<string, string>;
 }
 
 /** A package pin and the npm section that consumes it. */
@@ -3737,6 +3741,17 @@ function keepsDefaultTopic(bare: string, config: string): boolean {
   );
 }
 
+/** Whether the configuration's audit registration names another file than the CLI's. */
+function auditsElsewhere(config: string | undefined): boolean {
+  if (config === undefined) return false;
+  const options =
+    providerCallArguments(config, 'audit-plugin', 'AuditPlugin')[0] ??
+    starterOptionValue(config, 'audit') ??
+    '';
+  const path = /\bpath\s*:\s*([^\s,}]+)/.exec(options)?.[1];
+  return path !== undefined && path.slice(1, -1).replace(/^\.\//, '') !== AUDIT_FILE;
+}
+
 /** Whether the configuration keeps local files in another folder than the CLI's. */
 function storesElsewhere(config: string | undefined): boolean {
   return (
@@ -4409,8 +4424,9 @@ const MAX_PREFLIGHT_COMBINATIONS = 32;
 
 /**
  * Whether the project has a plugin another one needs: it is installed, is added by this
- * same batch (whose dry-run pass has written nothing yet), or is registered by the starter
- * the config composes through, without the package sitting in the manifest.
+ * same batch, or is registered by the starter the config composes through, without the
+ * package sitting in the manifest. A starter arm counts unless the options leave it off:
+ * a gated one by not setting it, any other one by `false`.
  *
  * @param fs - The filesystem
  * @param dir - The project directory
@@ -4426,11 +4442,67 @@ async function hasProvider(
   batch: readonly string[],
   needed: string,
 ): Promise<boolean> {
-  return (
-    batch.includes(needed) ||
-    (config !== undefined && composingStarter(config)?.arms.has(needed) === true) ||
-    (await detectPlugins(fs, dir)).has(needed)
-  );
+  if (batch.includes(needed)) return true;
+  const arm = config === undefined ? undefined : composingStarter(config)?.arms.get(needed);
+  if (config !== undefined && arm !== undefined) {
+    if (GATED_STARTER_ARMS.has(needed)) {
+      if (starterArmSet(config, arm) !== false) return true;
+    } else return starterOptionValue(config, arm) !== 'false';
+  }
+  return (await detectPlugins(fs, dir)).has(needed);
+}
+
+/** The packages that must be registered below another one of the same command. */
+const ADDED_AFTER: Readonly<Record<string, string>> = {
+  'agent-runs-plugin': 'database-plugin',
+  'audit-plugin': 'logger-plugin',
+};
+
+/** Moves a package in front of the one that needs it; every other place is kept. */
+function inRegistrationOrder(packages: readonly string[]): string[] {
+  const ordered = [...packages];
+  for (const [bare, needed] of Object.entries(ADDED_AFTER)) {
+    const from = ordered.indexOf(needed);
+    const to = ordered.indexOf(bare);
+    if (to >= 0 && from > to) ordered.splice(to, 0, ...ordered.splice(from, 1));
+  }
+  return ordered;
+}
+
+/**
+ * The project as it will be once the planned files are written, so each package of a dry run
+ * is planned over the ones before it, as the real run writes them.
+ */
+function withPlannedFiles(
+  fs: AddCommandDependencies['fs'],
+  planned: ReadonlyMap<string, string>,
+): AddCommandDependencies['fs'] {
+  const bytes = (path: string): Uint8Array | undefined => {
+    const contents = planned.get(path);
+    return contents === undefined ? undefined : new TextEncoder().encode(contents);
+  };
+  const { readRegularFile } = fs as ICliFileSystem;
+  const overlay: Partial<ICliFileSystem> = {
+    readFile: async (path) => bytes(path) ?? (await fs.readFile(path)),
+    ...(readRegularFile === undefined
+      ? {}
+      : {
+          readRegularFile: async (path, maxBytes) =>
+            bytes(path) ?? (await readRegularFile.call(fs, path, maxBytes)),
+        }),
+    stat: async (path) => {
+      const size = bytes(path)?.byteLength;
+      if (size === undefined) return await fs.stat(path);
+      return { isFile: true, isDirectory: false, size };
+    },
+  };
+  return new Proxy(fs, {
+    get(target, key) {
+      if (Object.hasOwn(overlay, key)) return Reflect.get(overlay, key);
+      const value: unknown = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 /**
@@ -4908,6 +4980,7 @@ export async function runAddCommand(
     }
     packages.push(bare);
   }
+  packages.splice(0, packages.length, ...inRegistrationOrder(packages));
   for (const [flag, applicable] of Object.entries(ADD_FLAG_PACKAGES)) {
     if (args.flags[flag] !== undefined && !packages.some((pkg) => applicable.includes(pkg))) {
       if (flag === 'module') {
@@ -5088,11 +5161,14 @@ async function addRequests(
   // `config` declares it in the write pass, and another package may create it.
   const dotenv = await readExistingText(deps.fs, joinPath(batchDir, '.env')).catch(() => null);
   if (dotenv === undefined) unhintedEnvFiles.add('.env');
+  const checked = new Map<string, string>();
   for (const request of requests) {
     const code = await addOne(
       { ...request, flags: { ...request.flags, 'dry-run': true } },
       {
         ...deps,
+        fs: withPlannedFiles(deps.fs, checked),
+        planned: checked,
         log: () => {},
         error: (line) => deps.error(`@setu-ts/${request.positionals[0]}: ${line}`),
       },
@@ -5105,12 +5181,17 @@ async function addRequests(
     if (code !== EXIT_OK) return code;
   }
   const added: string[] = [];
+  const shown = new Map<string, string>();
+  const run =
+    args.flags['dry-run'] === true
+      ? { ...deps, fs: withPlannedFiles(deps.fs, shown), planned: shown }
+      : deps;
   for (const [index, request] of requests.entries()) {
     deps.log(`@setu-ts/${packages[index]}:`);
     let timeout: ConfigParseTimeoutError | undefined;
     const code = await addOne(
       request,
-      deps,
+      run,
       false,
       reportWorkspaceWarnings,
       backings,
@@ -6715,6 +6796,21 @@ async function addOne(
       );
     const names = variables.map((row) => row.name);
     if (selected.connection.note !== undefined) deps.log(selected.connection.note);
+    // The tests read no other dotenv file, so without these they reach the real service.
+    const testRows = variables.filter((row) => row.inTests === true);
+    if (testRows.length > 0 && (installing || configWired)) {
+      const planned = await planTestSecrets(deps, {
+        dir,
+        runtime,
+        config: configText,
+        envFile,
+        names: [],
+        values: Object.fromEntries(testRows.map((row) => [row.name, row.develop ?? ''])),
+        secret: deps.secret ?? generateSecret,
+        edits,
+      });
+      if (planned === undefined) return EXIT_ERROR;
+    }
     if (updated.length > 0) {
       const verb = args.flags['dry-run'] === true ? 'Would add' : 'Added';
       deps.log(`  ${verb} ${[...addedVariables].join(', ')} to ${updated.join(' and ')}.`);
@@ -6885,7 +6981,8 @@ async function addOne(
         : undefined;
     const ignored = audit ? `${written}` : `${written}/`;
     const holds = audit ? 'it holds the audit trail' : 'it holds uploaded files';
-    const elsewhere = !audit && written !== undefined && storesElsewhere(configSource);
+    const elsewhere =
+      written !== undefined && (audit ? auditsElsewhere : storesElsewhere)(configSource);
     if (written !== undefined && !elsewhere) {
       for (const file of ['.gitignore', '.dockerignore'] as const)
         if (
@@ -6994,13 +7091,8 @@ async function addOne(
     }
     if (!databaseRegistered)
       deps.log('  Register it after DatabasePlugin: the app does not start without one.');
-    // A dry run of a batch that adds the database has no drizzle.config.ts yet.
-    const drizzle =
-      (await existingDrizzleDialect(deps.fs, dir)) === 'postgresql' ||
-      (batchPackages?.includes('database-plugin') === true &&
-        args.flags.type === 'drizzle' &&
-        (args.flags.dialect ?? 'postgresql') === 'postgresql');
-    if (drizzle) {
+    if ((await existingDrizzleDialect(deps.fs, dir)) === 'postgresql') {
+      const ownSchema = await namesOtherDrizzleSchema(deps.fs, dir);
       const schemaPath = joinPath(dir, DRIZZLE_SCHEMA_PATH);
       const schema = await readProjectText(deps, schemaPath, DRIZZLE_SCHEMA_PATH);
       if (schema === null) return EXIT_ERROR;
@@ -7011,7 +7103,11 @@ async function addOne(
       } else {
         deps.log(`left ${AGENT_RUN_TABLES_PATH} unchanged: already present.`);
       }
-      if (schema === undefined) {
+      if (ownSchema) {
+        deps.log(
+          `  drizzle.config.ts names a schema of its own: export the tables from it too (export * from '…/agent-run-tables.ts').`,
+        );
+      } else if (schema === undefined) {
         createOnlyPaths.add(schemaPath);
         edits.push({ path: schemaPath, contents: `${AGENT_RUN_TABLES_EXPORT}\n` });
       } else if (!schema.includes('./agent-run-tables')) {
@@ -8182,6 +8278,7 @@ async function addOne(
     const code = await reportDryRunPlan(deps, planned, writeRoot);
     // A refused plan prints no guidance, like the refused write below.
     if (code !== EXIT_OK) return code;
+    for (const file of planned) deps.planned?.set(file.path, file.contents);
     deps.log('');
     if (summary) {
       const manager = await detectPackageManager(deps.fs, dir);

@@ -621,8 +621,8 @@ carry no parameter type information).
 
 Persists model/tool runs with timed approvals, lists, retry and UI-message SSE replay. Provides
 `CAPABILITIES.AGENT_RUNS` (`IAgentRunService`); requires runtime, a supplied run store and the
-`ai@^7.0.159` peer, and `IdempotencyPlugin` when a tool needs a database transaction. Install
-manually and register `AgentRunsPlugin({ store, definitions })`. See
+`ai@^7.0.159` peer, and `IdempotencyPlugin` when a tool needs a database transaction.
+`setu add database agent-runs` installs it with one example run. See
 [durable runs](./durable-runs.md), the [README](../packages/agent-runs-plugin/README.md),
 [agent card](../packages/agent-runs-plugin/AGENT_CARD.md) and
 [API Reference](./api/modules/agent-runs-plugin_src.html).
@@ -946,7 +946,7 @@ rather than ignored.
 
 **Providers:**
 
-- Config (inline, immutable)
+- Static (inline, immutable)
 - Memory (mutable)
 - Database (polling)
 - LaunchDarkly (lazy-loads the Node server SDK)

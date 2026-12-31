@@ -183,7 +183,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#expect-a-tools-own-needsapproval-to-stop-the-run)).
 - **BREAKING — agent-runs-plugin** (PR pending) — A tool whose `inputSchema` cannot be described as
   JSON Schema, such as one with `z.date()`, is refused at start; its runs failed before
-  ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-agent-run-tools)).
+  ([upgrade step](docs/upgrading.md#describe-dates-as-text-in-agentrunsplugin-tools)).
 - **BREAKING — agent-runs-plugin** (PR pending) — A tool, its `needsApproval` and a function in
   `approval.tools` get the value the `inputSchema` produces; they got the model's raw input. A call
   that needs a decision fails when its value is not plain data
@@ -1166,7 +1166,8 @@ All notable changes to this project are documented here. The format follows
   start warns about unknown placeholders and missing plural forms.
 - **rest-starter** (PR pending) — `false` leaves out `health`, `metrics` or `openapi`.
 - **cli** (PR pending) — `setu add agent-runs` writes `src/agent-runs.ts` with one example run and
-  registers it. Drizzle on PostgreSQL also gets the four tables. It needs `database-plugin`.
+  registers it after `DatabasePlugin`, or prints the registration when that one is not in the
+  configuration yet. Drizzle on PostgreSQL also gets the four tables.
 - **cli** (PR pending) — `setu add audit --storage log|memory|file` chooses where the audit trail
   goes.
 - **cli** (PR pending) — `setu credentials set <NAME>` stores one value in the encrypted credentials
@@ -1367,8 +1368,8 @@ All notable changes to this project are documented here. The format follows
   `/live`, `/ready`, `/health` and `/metrics`.
 - **cli** (PR pending) — `setu add audit` now writes `storage: 'log'`, which needs `LoggerPlugin`.
   It wrote the memory store before.
-- **cli** (PR pending) — A new project's test scripts load only `.env.test`, on every runtime.
-  `ConfigPlugin` still reads `.env` during tests.
+- **cli** (PR pending) — A new project's test scripts no longer load `.env`; they load `.env.test`
+  when the project has one. `ConfigPlugin` still reads `.env` during tests.
 
 ### Fixed
 

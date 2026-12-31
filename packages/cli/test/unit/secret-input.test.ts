@@ -32,6 +32,44 @@ describe('readSecretValue in a terminal', () => {
     await expect(read).rejects.toThrow('several lines');
   });
 
+  it.each([
+    ['a last line without its line break', ['first\rsecond']],
+    ['a line that arrives in a later read', ['first\r', 'second\rthird\r']],
+    ['an empty first line', ['\rsecond\r']],
+  ])('refuses %s, and takes the whole paste before it answers', async (_name, chunks) => {
+    const s = streams();
+    const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');
+    const settled = read.then(
+      () => 'taken',
+      () => 'refused',
+    );
+    for (const chunk of chunks) {
+      s.input.write(chunk);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+    await expect(read).rejects.toThrow('several lines');
+    expect(await settled).toBe('refused');
+    expect(s.shown()).toBe('Value: \n');
+    expect(s.input.readableLength).toBe(0);
+  });
+
+  it('takes a line that ends in CR and LF as one', async () => {
+    const s = streams();
+    const read = readSecretValue({ ...s, terminal: true, onInterrupt: () => {} }, 'Value: ');
+    s.input.write('hush\r\n');
+    expect(await read).toBe('hush');
+  });
+
+  it('answers null when the run ends while the terminal is still watched', async () => {
+    const s = streams();
+    const run = new AbortController();
+    const options = { ...s, terminal: true, onInterrupt: () => {} };
+    const read = readSecretValue(options, 'Value: ', run.signal);
+    s.input.write('hush\r');
+    setTimeout(() => run.abort(), 20);
+    expect(await read).toBeNull();
+  });
+
   it('answers null and reports the interrupt on Ctrl+C', async () => {
     const s = streams();
     let interrupts = 0;

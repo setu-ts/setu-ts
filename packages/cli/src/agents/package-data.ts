@@ -26,14 +26,14 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'agent-runs-plugin',
     {
-      description: 'Durable agent runs with fenced leases, approvals and stream replay',
+      description: 'Durable agent runs with approvals and stream replay',
       tokens: ['AGENT_RUNS'],
     },
   ],
   [
     'vector-store-plugin',
     {
-      description: 'Tenant-scoped vector retrieval with filters that are refused, never ignored',
+      description: 'Tenant-scoped vector retrieval with metadata filters',
       tokens: ['VECTOR_STORE'],
     },
   ],
@@ -86,7 +86,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'audit-plugin',
     {
-      description: 'Immutable audit trail over memory, log, database, file, or your own store',
+      description: 'Audit trail over memory, log, database, file, or your own store',
       tokens: ['AUDIT'],
     },
   ],
@@ -175,7 +175,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'feature-flags-plugin',
     {
-      description: 'Feature flags with percentage rollout, user targeting, and pluggable providers',
+      description: 'Feature flags with percentage rollout and user targeting',
       tokens: ['FEATURE_FLAGS'],
     },
   ],
@@ -232,7 +232,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'mail-plugin',
     {
-      description: 'Email over log, SMTP, SES, or SendGrid, with a zero-dependency template engine',
+      description: 'Email over log, SMTP, SES, or SendGrid, with a template engine',
       tokens: ['MAIL'],
     },
   ],
@@ -284,7 +284,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'react-router-plugin',
     {
-      description: 'React Router 8 framework-mode SSR with file-based routing, as a plugin',
+      description: 'React Router 8 framework-mode SSR with file-based routing',
       tokens: ['SSR'],
     },
   ],
@@ -380,7 +380,7 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
   [
     'websocket-plugin',
     {
-      description: 'Full-duplex WebSocket on all four runtimes, with rooms, heartbeat, and limits',
+      description: 'Full-duplex WebSocket with rooms, heartbeat, and limits',
       tokens: ['WEBSOCKET', 'REALTIME_DIAGNOSTICS'],
     },
   ],

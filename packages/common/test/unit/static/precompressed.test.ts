@@ -41,6 +41,8 @@ describe('preferredEncodings — the Accept-Encoding weight table', () => {
     ['*', ['br', 'gzip', 'identity']],
     ['*;q=0', []],
     ['br;q=0, *', ['gzip', 'identity']],
+    // A parameter that is no quality leaves the encoding at full weight.
+    ['br;level=0', ['br']],
     ['br, *;q=0', ['br']],
     ['gzip;q=0.5, *', ['br', 'identity', 'gzip']],
     // A name with no sidecar support is never ordered.

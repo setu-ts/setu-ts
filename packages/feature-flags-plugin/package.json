@@ -1,7 +1,7 @@
 {
   "name": "@setu-ts/feature-flags-plugin",
   "version": "0.14.1",
-  "description": "Feature flags with percentage rollout, user targeting, and pluggable providers",
+  "description": "Feature flags with percentage rollout and user targeting",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/setu-ts/setu-ts.git",

@@ -264,6 +264,7 @@ export function brokerEnvVariables(spec: BrokerSpec): readonly EnvVariable[] {
       name: entry.variable,
       description: entry.description,
       develop: entry.localDefault,
+      inTests: true,
     })),
   ];
 }

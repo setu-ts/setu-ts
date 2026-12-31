@@ -186,7 +186,7 @@ const READMES: Readonly<Record<string, number>> = {
   // +1 for the @UseIngressBehaviors decorator-form example of idempotentIngress.
   'packages/idempotency-plugin/README.md': 4,
   'packages/mcp-plugin/README.md': 2,
-  'packages/vector-store-plugin/README.md': 8,
+  'packages/vector-store-plugin/README.md': 9,
   'packages/agent-runs-plugin/README.md': 1,
   // M98a: +1 for the kernel-diagnostics polling example.
   'packages/kernel/README.md': 3,

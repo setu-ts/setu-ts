@@ -6,7 +6,45 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { ClientCircuitOpenError, HttpClientError, OpenApiCodegenError } from '../../src/errors.ts';
+import {
+  ClientCircuitOpenError,
+  HttpClientError,
+  OpenApiCodegenError,
+  outboundRefusalReasonOf,
+} from '../../src/errors.ts';
+
+describe('outboundRefusalReasonOf', () => {
+  const name = 'OutboundRequestRefusedError';
+  it.each<[string, unknown, string | undefined]>([
+    ['text', 'refused', undefined],
+    ['null', null, undefined],
+    ['an object without a name', {}, undefined],
+    ['another error', new Error('x'), undefined],
+    ['a refusal', { name, reason: 'redirect' }, 'redirect'],
+    ['a refusal without a readable reason', { name, reason: 4 }, ''],
+    [
+      'a refusal whose reason throws',
+      {
+        name,
+        get reason(): string {
+          throw new Error('x');
+        },
+      },
+      '',
+    ],
+    [
+      'an object whose name throws',
+      {
+        get name(): string {
+          throw new Error('x');
+        },
+      },
+      undefined,
+    ],
+  ])('reads %s', (_label, thrown, expected) => {
+    expect(outboundRefusalReasonOf(thrown)).toBe(expected);
+  });
+});
 
 describe('HttpClientError', () => {
   it('has correct name', () => {

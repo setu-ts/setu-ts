@@ -42,3 +42,5 @@ named in `transactionalTools`. Handlers call `start`, `respond`, `get`, `list`, 
 
 Example: `setu new my-agent --example durable-agent`. See README for tables, limits and options.
 Edit loop: `pnpm test:coverage agent-runs-plugin --no-tooling`.
+
+<!-- card-allow: IdempotencyPlugin convertToModelMessages Last -->

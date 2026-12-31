@@ -136,12 +136,12 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   'docs/cli-build.md': {
     // Shell fences for build, client, credentials and plugin commands, and the compiling route-name and
     // plugin-command examples.
-    total: 7,
+    total: 8,
     ts: 2,
     compile: 2,
     external: 0,
     pseudocode: 0,
-    skipped: 5,
+    skipped: 6,
   },
   'docs/plugin-architecture.md': {
     total: 17,

@@ -55,6 +55,34 @@ describe('setu add audit', () => {
     expect(h.read('setu.config.ts')).toContain("AuditPlugin({ storage: 'log' }),");
   });
 
+  it('refuses the log storage where the starter turns its logger off', async () => {
+    const h = await project('--template', 'full-stack', '--runtime', 'node');
+    const config = h.read('setu.config.ts');
+    const off = config.replace(/^( +)logger: \{[\s\S]*?\n\1\},$/m, '$1logger: false,');
+    expect(off).not.toBe(config);
+    await h.write('setu.config.ts', off);
+    expect(await h.run(['add', 'audit'])).toBe(1);
+    expect(h.err.join('\n')).toContain('needs LoggerPlugin');
+    expect(h.read('setu.config.ts')).toBe(off);
+  });
+
+  it('puts the logger above the audit trail in either order', async () => {
+    const h = await project('--runtime', 'node');
+    expect(await h.run(['add', 'audit', 'logger']), h.err.join('\n')).toBe(0);
+    const config = h.read('setu.config.ts');
+    expect(config.indexOf('LoggerPlugin(')).toBeLessThan(config.indexOf('AuditPlugin('));
+  });
+
+  it('says nothing about its own file when the project keeps the trail in another', async () => {
+    const h = await project('--template', 'rest', '--runtime', 'node');
+    expect(await h.run(['add', 'audit', '--storage', 'file'])).toBe(0);
+    await h.write('setu.config.ts', h.read('setu.config.ts').replace('audit.log', 'var/a.log'));
+    const config = h.read('setu.config.ts');
+    expect(await h.run(['add', 'audit', '--storage', 'file']), h.err.join('\n')).toBe(0);
+    expect(h.read('setu.config.ts')).toBe(config);
+    expect(h.out.join('\n')).not.toContain('Entries are kept in ./audit.log');
+  });
+
   it('writes the memory storage and names what it loses', async () => {
     const h = await project('--runtime', 'node');
     expect(await h.run(['add', 'audit', '--storage', 'memory']), h.err.join('\n')).toBe(0);

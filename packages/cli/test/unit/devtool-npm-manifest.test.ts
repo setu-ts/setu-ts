@@ -33,8 +33,7 @@ describe('nodeDevtoolEnvFileFlag', () => {
 });
 
 describe('planNodeDevtool setu-shaped dev scripts', () => {
-  // Rows 1 and 4 are shapes git history shows the CLI writing (M126c: the bare
-  // tsx line; M140d: the preload and the dotenv flags). Rows 2-3 and 5 are
+  // Row 1 is a shape the CLI once wrote. The others are
   // hand-written lines in the same grammar, or the M140d shape checked against
   // a flag list this run does not compute: the shape alone does not say who
   // wrote it, which is the point.
@@ -42,10 +41,6 @@ describe('planNodeDevtool setu-shaped dev scripts', () => {
     { script: 'tsx main.dev.ts' },
     { script: 'tsx --import ./instrumentation.mjs main.dev.ts' },
     { script: 'tsx --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts' },
-    {
-      script:
-        'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts',
-    },
     {
       script:
         'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts',
@@ -69,6 +64,16 @@ describe('planNodeDevtool setu-shaped dev scripts', () => {
       expect(result.message).not.toContain('A script you wrote is yours');
     });
   }
+
+  it('keeps the script written before .env.local was loaded', () => {
+    const dev = 'tsx --import ./instrumentation.mjs --env-file-if-exists=.env main.dev.ts';
+    const result = planNodeDevtool(
+      JSON.stringify({ ...complete, scripts: { dev } }),
+      'package.json',
+      nodeDevtoolEnvFileFlag(),
+    );
+    expect(result).toEqual({ ok: true });
+  });
 
   it('refuses the current script when envFilePath changed since it was written', () => {
     // The current CLI wrote this line for `.env`; the config now lists two

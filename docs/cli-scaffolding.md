@@ -35,11 +35,16 @@ setu new my-app --template rest --dotenv config/local.env
 - On Node the start scripts also load `.env.local` when it exists, and its values win. Use it for
   what differs on your machine; Git and the image leave it out. A project made with `--dotenv` loads
   only the file you named.
-- The test scripts load only `.env.test`, on Bun also `.env.test.local`. Put a value your tests need
-  there or in the shell, as in CI. `ConfigPlugin` still reads the files in its `envFilePath` during
-  tests; a value from `.env.test` or the shell wins over them.
+- The test scripts never load `.env`. On Bun they load `.env.test` and `.env.test.local`. On Node
+  and Deno they load `.env.test` once `setu` has written it: in a template with a signing secret,
+  with the Pub/Sub or Service Bus emulator, or with `setu add auth`, `session`, `database` or
+  `messaging` for one of those emulators. Until then, set a value your tests need in the shell, as
+  in CI. `ConfigPlugin` still reads the files in its `envFilePath` during tests; a value from
+  `.env.test` or the shell wins over them.
 - A template with a signing secret also writes `.env.test`. Commit it: it holds a separate
   `test-only-` value that only tests load, so a fresh clone's tests run.
+- For Pub/Sub and Service Bus, `.env.test` also names the local emulator, so tests use it and not
+  the real service.
 - Socket targets get `test/app.test.ts`, which starts the real app, checks `/health` (`/` on the
   minimal host) and stops it.
 - Every target gets a `README.md` and a `.gitignore`, and takes the framework from npm.

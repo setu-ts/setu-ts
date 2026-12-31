@@ -502,7 +502,7 @@ response does. Keep internal text out of both.
 The run now waits for a decision through `decide()`. Remove `needsApproval` from a tool that should
 run without one, or give the tool an entry in `approval.tools`, which decides first.
 
-### Describe dates as text in agent-run tools
+### Describe dates as text in `AgentRunsPlugin` tools
 
 **Who:** apps with `AgentRunsPlugin` and a tool whose `inputSchema` uses `z.date()`,
 `z.coerce.date()`, `z.bigint()`, `z.map()` or `z.set()`.
@@ -1693,7 +1693,8 @@ with a call to the cache's `delete()` in the method, or `clear()` for `allEntrie
 **Who:** applications with alerts or dashboards on failed server spans
 (`@setu-ts/telemetry-plugin`).
 
-A 4xx no longer marks the span as an error. To count client errors, filter on `http.status_code`.
+A 4xx no longer marks the span as an error. To count client errors, filter on
+`http.response.status_code`.
 
 ### Watch `warn` for gRPC errors that callers cause
 
@@ -2653,18 +2654,20 @@ such a class is skipped with a warning.
 
 ### Load `.env.local` in a generated Node project
 
-**Who:** Node projects made with `setu new` or `setu generate app` whose configuration loads `.env`.
+**Who:** Node projects made with `setu new` or `setu generate app` whose configuration loads `.env`
+or names no file.
 
-Add the second flag to `start`, `start:dev` and `start:debug`, so they read the same files as plugin
-commands do now. A later flag wins:
+Add the second flag to `start`, `start:dev`, `start:debug` and any migration script, so they read
+the same files as plugin commands do now. A later flag wins:
 
 ```text
 --env-file-if-exists=.env --env-file-if-exists=.env.local
 ```
 
-With the devtool, change the `dev` script the same way; `setu devtool enable` refuses the old one
-and prints the new line. Delete a `.env.local` you do not want read. A project whose `envFilePath`
-names other files is unchanged.
+In `prisma.config.ts`, put `'.env.local'` before `'.env'` in the file list. For Drizzle, delete
+`drizzle.config.ts` and run `setu add database --type drizzle` again. With the devtool, change the
+`dev` script too; `setu devtool enable` prints the line. Delete a `.env.local` you do not want read.
+A project whose `envFilePath` names other files is unchanged.
 
 ### Exempt gRPC reflection from form CSRF yourself
 

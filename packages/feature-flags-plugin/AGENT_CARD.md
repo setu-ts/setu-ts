@@ -1,7 +1,7 @@
 # @setu-ts/feature-flags-plugin — control feature rollout and route access
 
-**Add it:** `setu add feature-flags` writes `FeatureFlagsPlugin({ provider: 'memory' })`, providing
-`CAPABILITIES.FEATURE_FLAGS` (`IFeatureFlags`).
+**Add it:** `setu add feature-flags` writes `FeatureFlagsPlugin` with one flag that is off,
+providing `CAPABILITIES.FEATURE_FLAGS` (`IFeatureFlags`).
 
 ## Define a targeted rollout
 

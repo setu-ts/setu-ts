@@ -2330,6 +2330,9 @@ importers:
         specifier: ^4.23.0
         version: 4.23.16
     devDependencies:
+      '@setu-ts/audit-plugin':
+        specifier: workspace:^
+        version: link:../audit-plugin
       '@setu-ts/auth-plugin':
         specifier: workspace:^
         version: link:../auth-plugin

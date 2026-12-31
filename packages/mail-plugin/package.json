@@ -1,7 +1,7 @@
 {
   "name": "@setu-ts/mail-plugin",
   "version": "0.14.1",
-  "description": "Email over log, SMTP, SES, or SendGrid, with a zero-dependency template engine",
+  "description": "Email over log, SMTP, SES, or SendGrid, with a template engine",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/setu-ts/setu-ts.git",

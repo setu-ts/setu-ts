@@ -46,12 +46,18 @@ async function project(...options: readonly string[]) {
 }
 
 describe('setu add agent-runs', () => {
-  it('names the database command and writes nothing without a database', async () => {
-    const h = await project('--runtime', 'node');
-    const before = h.read('package.json');
+  it.each([
+    [undefined, 'node'],
+    ['rest', 'bun'],
+    ['full-stack', 'node'],
+    ['full-stack', 'deno'],
+  ])('writes nothing in a %s project on %s without a database', async (template, runtime) => {
+    const h = await project(...(template ? ['--template', template] : []), '--runtime', runtime);
+    const manifest = runtime === 'deno' ? 'deno.json' : 'package.json';
+    const before = h.read(manifest);
     expect(await h.run(['add', 'agent-runs'])).toBe(1);
     expect(h.err.join('\n')).toContain('run setu add database first');
-    expect(h.read('package.json')).toBe(before);
+    expect(h.read(manifest)).toBe(before);
     expect(await h.has('src/agent-runs.ts')).toBe(false);
   });
 
@@ -95,7 +101,7 @@ describe('setu add agent-runs', () => {
     ).toBe(0);
     const tables = h.read(TABLES);
     expect(tables.match(/ pgTable\(/g)).toHaveLength(4);
-    expect(tables.match(/ index\(/g)).toHaveLength(7);
+    expect(tables.match(/\bindex\(/g)).toHaveLength(7);
     expect(h.read(SCHEMA)).toBe(EXPORT_LINE);
     expect(h.read('setu.config.ts')).not.toContain(CALL);
     const out = h.out.join('\n');
@@ -115,6 +121,43 @@ describe('setu add agent-runs', () => {
     expect(h.read(SCHEMA)).toBe(`export const mine = 1;\n${EXPORT_LINE}`);
     expect(h.read(TABLES)).toBe('// mine\n');
     expect(h.out).toContain(`left ${TABLES} unchanged: already present.`);
+  });
+
+  it('names the tables for a schema drizzle.config.ts keeps elsewhere', async () => {
+    const h = await project('--runtime', 'node');
+    expect(await h.run(['add', 'database', '--type', 'drizzle'])).toBe(0);
+    const config = h.read('drizzle.config.ts');
+    await h.write('drizzle.config.ts', config.replace(SCHEMA, 'src/db/tables.ts'));
+    expect(await h.run(['add', 'agent-runs']), h.err.join('\n')).toBe(0);
+    expect(await h.has(SCHEMA)).toBe(false);
+    expect(await h.has(TABLES)).toBe(true);
+    expect(h.out.join('\n')).toContain('drizzle.config.ts names a schema of its own');
+  });
+
+  it.each([
+    [undefined, ['--type', 'drizzle', '--dialect', 'postgresql']],
+    ['rest', ['--type', 'memory']],
+    ['full-stack', ['--type', 'memory']],
+  ])('plans in a dry run what a %s project then gets, in either order', async (template, flags) => {
+    const h = await project(...(template ? ['--template', template] : []), '--runtime', 'node');
+    const command = ['add', 'agent-runs', 'database', ...flags];
+    expect(await h.run([...command, '--dry-run']), h.err.join('\n')).toBe(0);
+    const files = (verb: RegExp) =>
+      h.out.flatMap((line) => {
+        const path = verb.exec(line)?.[1];
+        return path === undefined ? [] : [path];
+      });
+    const planned = files(/^would (?:create|update) (.+)$/);
+    const printed = h.out.filter((line) => /^ {2}(?:Register|Runs need|On a database)/.test(line));
+    expect(planned).toContain('/work/svc/src/agent-runs.ts');
+    expect(await h.has('src/agent-runs.ts')).toBe(false);
+    expect(await h.run(command), h.err.join('\n')).toBe(0);
+    expect(files(/^(?:created|updated) (.+)$/)).toEqual(planned);
+    expect(h.out.filter((line) => /^ {2}(?:Register|Runs need|On a database)/.test(line))).toEqual(
+      printed,
+    );
+    if (template === undefined) expect(h.read(SCHEMA)).toBe(EXPORT_LINE);
+    else expect(h.read('setu.config.ts')).toContain(CALL);
   });
 
   it('links to the tables for SQLite', async () => {

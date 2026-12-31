@@ -45,7 +45,7 @@ function assertTestDatabase(): void {
     : '';
   throw new Error(
     'DATABASE_URL is not the test database .env.test names. Unset it in this shell, ' +
-      'and run the tests through scripts that load .env.test after .env.' +
+      'and run the tests through scripts that load .env.test.' +
       literal,
   );
 }

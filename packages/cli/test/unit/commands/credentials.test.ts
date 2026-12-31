@@ -434,8 +434,7 @@ describe('setu credentials init', () => {
     const message = h.err.join('\n');
     expect(message).toContain('config/credentials.json');
     expect(message).toContain('never overwrites');
-    expect(message).toContain('editing script');
-    expect(message).toContain('secrets-plugin README');
+    expect(message).toContain('setu credentials set <NAME>');
     expect(message).toContain('delete the file and run this again');
     expect(h.out).toEqual([]);
     expect(h.fs.projectWrites).toEqual([]);
@@ -741,7 +740,7 @@ describe('setu credentials init', () => {
     const h = harness();
     for (const argv of [[], ['bogus'], ['INIT']]) {
       expect(await h.run(argv), argv.join(' ')).toBe(2);
-      expect(h.err.at(-1), argv.join(' ')).toContain('Usage: setu credentials init');
+      expect(h.err.join('\n'), argv.join(' ')).toContain('Usage: setu credentials init');
       expect(h.fs.writes).toEqual([]);
     }
     for (const flag of ['--file', '--key-name', '--dir']) {
@@ -862,7 +861,7 @@ describe('setu credentials init', () => {
     expect(await h.cli(['credentials', '--help'])).toBe(0);
     expect(h.out.join('\n')).toContain('Usage: setu credentials init');
     expect(await h.cli(['credentials'])).toBe(2);
-    expect(h.err.at(-1)).toContain('Usage: setu credentials init');
+    expect(h.err.join('\n')).toContain('Usage: setu credentials init');
     expect(await h.cli(['credentials', 'init'])).toBe(0);
     const key = assigned(h.fs, `${PROJECT}/.env`, 'SETU_CREDENTIALS_KEY');
     expect({ ...(await openCredentials(crypto.subtle, key, h.fs.read(TARGET))) }).toEqual({});

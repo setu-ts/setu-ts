@@ -209,6 +209,9 @@ export function planNodeDevtool(
   let devScript: string;
   if (typeof envFileFlag === 'string') {
     devScript = nodeDevtoolDevScript(envFileFlag);
+    // What `setu` wrote before the script also loaded `.env.local`: it still runs, so it stays.
+    const withoutLocal = devScript.replace(' --env-file-if-exists=.env.local', '');
+    if (existingDev === withoutLocal) devScript = existingDev;
   } else if (
     existingDev !== undefined &&
     SETU_DEV_SCRIPT_SHAPE.test(existingDev) &&

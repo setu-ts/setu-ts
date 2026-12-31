@@ -1252,8 +1252,10 @@ describe('M139d add request and backend contracts', () => {
         it(`records ${bare} ${arm} peers on ${deno ? 'Deno' : 'npm'}`, async () => {
           const file = deno ? 'deno.json' : 'package.json';
           const h = harness({ [`/app/${file}`]: '{}' });
+          // The log storage is refused in a project without the logger.
+          const first = bare === 'audit-plugin' && arm === 'log' ? ['logger'] : [];
           expect(
-            await runCli(['add', bare, `--${backend.flag}`, arm], {
+            await runCli(['add', ...first, bare, `--${backend.flag}`, arm], {
               fs: h.fs,
               cwd: '/app',
               now: () => 0,
@@ -3028,7 +3030,6 @@ describe('resolveAddablePackage', () => {
   const inserted = [
     ['worker-pool', 'WorkerPoolPlugin'],
     ['secrets', 'SecretsPlugin'],
-    ['audit', 'AuditPlugin'],
     ['resilience', 'ResiliencePlugin'],
     ['view', 'ViewPlugin'],
     ['idempotency', 'IdempotencyPlugin'],
@@ -5333,7 +5334,9 @@ describe('starter handler-arm wiring', () => {
     'mail-plugin':
       "{ provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
     'di-plugin': '{}',
-    'feature-flags-plugin': "{ provider: 'memory' }",
+    'feature-flags-plugin':
+      "{ provider: 'static', options: { flags: { example: { enabled: false } } } }",
+    'audit-plugin': "{ storage: 'log' }",
     'storage-plugin': "{ provider: 'memory' }",
   };
   const rules = Array.from(arms, ([bare, arm]) => {

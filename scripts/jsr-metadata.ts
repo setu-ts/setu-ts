@@ -166,11 +166,11 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'vector-store-plugin': {
-    description: 'Tenant-scoped vector retrieval with filters that are refused, never ignored',
+    description: 'Tenant-scoped vector retrieval with metadata filters',
     runtimeCompat: PORTABLE,
   },
   'agent-runs-plugin': {
-    description: 'Durable agent runs with fenced leases, approvals and stream replay',
+    description: 'Durable agent runs with approvals and stream replay',
     runtimeCompat: PORTABLE,
   },
   'idempotency-plugin': {
@@ -255,7 +255,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'audit-plugin': {
-    description: 'Immutable audit trail over memory, log, database, or file storage',
+    description: 'Audit trail over memory, log, database, file, or your own store',
     runtimeCompat: PORTABLE,
   },
   'resilience-plugin': {
@@ -270,7 +270,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
 
   // ── Features ──────────────────────────────────────────────────────────────
   'mail-plugin': {
-    description: 'Email over log, SMTP, SES, or SendGrid, with a zero-dependency template engine',
+    description: 'Email over log, SMTP, SES, or SendGrid, with a template engine',
     runtimeCompat: PORTABLE,
   },
   'notification-plugin': {
@@ -278,7 +278,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'feature-flags-plugin': {
-    description: 'Feature flags with percentage rollout, user targeting, and pluggable providers',
+    description: 'Feature flags with percentage rollout and user targeting',
     runtimeCompat: PORTABLE,
   },
   'multi-tenancy-plugin': {
@@ -293,7 +293,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'websocket-plugin': {
-    description: 'Full-duplex WebSocket on all four runtimes, with rooms, heartbeat, and limits',
+    description: 'Full-duplex WebSocket with rooms, heartbeat, and limits',
     runtimeCompat: PORTABLE,
   },
   'realtime-backplane-plugin': {
@@ -301,7 +301,7 @@ export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
     runtimeCompat: PORTABLE,
   },
   'react-router-plugin': {
-    description: 'React Router 8 framework-mode SSR with file-based routing, as a plugin',
+    description: 'React Router 8 framework-mode SSR with file-based routing',
     runtimeCompat: PORTABLE,
   },
   'worker-pool-plugin': {

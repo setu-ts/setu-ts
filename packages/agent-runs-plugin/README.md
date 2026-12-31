@@ -5,8 +5,9 @@ leases across instances, stores approvals with deadlines, and replays retained U
 The application supplies its model and database. This package owns persistence and recovery.
 
 `setu add database agent-runs` installs the packages, writes `src/agent-runs.ts` with one example
-run and registers it. Choose the run's model there. With `--type drizzle` on PostgreSQL it also
-writes the four [tables](#tables).
+run and registers it. Choose the run's model there. With `--type drizzle` it prints the two
+registrations for you to add, the database first; on PostgreSQL it also writes the four
+[tables](#tables).
 
 By hand, install `@setu-ts/agent-runs-plugin`, `ai@^7.0.159`, `@setu-ts/database-plugin` and
 `@setu-ts/idempotency-plugin` beside your other Setu packages. The SDK is a required peer, loaded

@@ -47,8 +47,8 @@ export function isCoveredDotenvName(name: string): boolean {
  *
  * A project that loads `.env` alone also loads `.env.local`, whose values win, so one
  * machine can differ without changing `.env`. A project that names other files loads
- * exactly those. The start scripts, the devtool script, plugin commands and the database
- * tools' configuration all ask here, so they agree on the files.
+ * exactly those. The start scripts, the devtool script, plugin commands and the
+ * configuration of the database tools all ask here, so they agree on the files.
  *
  * @param paths - The files the configuration declares, in ConfigPlugin's order
  * @returns The files to load, an earlier one overriding a later one
