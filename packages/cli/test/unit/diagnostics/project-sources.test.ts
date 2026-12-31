@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { describe, expect, it } from 'vitest';
 import { createConfigParseBudget } from '../../../src/diagnostics/config-ast.ts';
 import type { Finding } from '../../../src/diagnostics/diagnose.ts';
@@ -37,6 +41,20 @@ describe('readProjectSources', () => {
     const read = await readProjectSources({ ...fs, readdir }, '/p');
     expect([...read.files.keys()]).toEqual(['src/a.ts']);
     expect(read.complete).toBe(true);
+  });
+
+  it('does not enter a folder through a link, which could lead back up', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'project-sources-'));
+    try {
+      await mkdir(join(root, 'src'));
+      await writeFile(join(root, 'src/a.ts'), '1');
+      for (const name of ['one', 'two', 'three']) await symlink('.', join(root, 'src', name));
+      const read = await readProjectSources(createNodeRuntimeServices().fs!, root);
+      expect([...read.files.keys()]).toEqual(['src/a.ts']);
+      expect(read.complete).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('says when it stopped before the end', async () => {

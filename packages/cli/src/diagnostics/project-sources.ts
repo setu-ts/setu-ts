@@ -1,6 +1,6 @@
 /** What the project's own files under `src/` say about its registrations. @module */
 import type { IFileSystem } from '@setu-ts/common';
-import { joinPath } from '../utils/file-writer.ts';
+import { assertInsideProject, joinPath } from '../utils/file-writer.ts';
 import { identifierName, isNode, nodeList, type AstNode } from './ast.ts';
 import { readBarrel } from './barrel-drift.ts';
 import {
@@ -32,6 +32,16 @@ async function isDirectory(fs: IFileSystem, path: string): Promise<boolean> {
   }
 }
 
+/** Whether a path is reached through a link, or its real place cannot be told. */
+async function isLinked(fs: IFileSystem, dir: string, path: string): Promise<boolean> {
+  try {
+    await assertInsideProject(fs, dir, path);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Reads the TypeScript files under `src/`, tests and declarations left out.
  *
@@ -56,7 +66,8 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
       if (entry.startsWith('.') || entry === 'node_modules') continue;
       if (!/\.tsx?$/.test(entry)) {
         if (!(await isDirectory(fs, joinPath(dir, path)))) continue;
-        if (depth === MAX_DEPTH) complete = false;
+        // A folder reached through a link may lead back up, and would be read again each time.
+        if (depth === MAX_DEPTH || (await isLinked(fs, dir, joinPath(dir, path)))) complete = false;
         else await walk(path, depth + 1);
         continue;
       }
