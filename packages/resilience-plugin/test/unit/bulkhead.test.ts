@@ -606,7 +606,7 @@ describe('Bulkhead slot hand-over', () => {
       },
     );
 
-    it('hold a place only until the next free slot when their request has ended', async () => {
+    it('hold a place only for a while when their request has ended', async () => {
       const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, onWorkers);
       const gate = deferred<void>();
       const a = bulkhead.run(() => gate.promise);
@@ -673,6 +673,54 @@ describe('Bulkhead slot hand-over', () => {
       expect(bulkhead.queued).toBe(0);
     });
   });
+
+  it.each([
+    [1, 1],
+    [2, 3],
+    [4, 8],
+  ])(
+    'on Workers keeps to %i running and %i waiting calls whenever new calls arrive',
+    async (maxConcurrent, maxQueue) => {
+      const ticks = async (count: number): Promise<void> => {
+        for (let n = 0; n < count; n++) await tick();
+      };
+      for (let arrival = 0; arrival < 8; arrival++) {
+        const bulkhead = new Bulkhead({ maxConcurrent, maxQueue }, undefined, onWorkers);
+        const open: (() => void)[] = [];
+        // Accepted calls that have not finished, counted outside the bulkhead.
+        let held = 0;
+        const settled: Promise<unknown>[] = [];
+        const callAll = (): void => {
+          for (let n = 0; n < maxConcurrent + maxQueue; n++) {
+            held++;
+            // Every third call waits for its gate; the others end at once.
+            const body =
+              n % 3 === 0
+                ? () => new Promise<void>((resolve) => open.push(resolve))
+                : () => Promise.resolve();
+            const leave = (): void => void held--;
+            settled.push(bulkhead.run(body).then(leave, leave));
+          }
+        };
+        let peak = 0;
+        for (let round = 0; round < 60; round++) {
+          for (const resolve of open.splice(0)) resolve();
+          await ticks(arrival);
+          callAll();
+          peak = Math.max(peak, bulkhead.active + bulkhead.queued);
+          await ticks(20);
+          peak = Math.max(peak, held, bulkhead.active + bulkhead.queued);
+        }
+        expect([arrival, peak]).toEqual([arrival, maxConcurrent + maxQueue]);
+        while (held > 0) {
+          for (const resolve of open.splice(0)) resolve();
+          await tick();
+        }
+        await Promise.all(settled);
+        expect([bulkhead.active, bulkhead.queued]).toEqual([0, 0]);
+      }
+    },
+  );
 
   it('on Workers a waiting call whose request has ended keeps no slot', async () => {
     const bulkhead = new Bulkhead({ maxConcurrent: 1, maxQueue: 1 }, undefined, onWorkers);

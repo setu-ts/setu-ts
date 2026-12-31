@@ -90,11 +90,13 @@ export class Bulkhead {
   /** FIFO queue of waiters awaiting an execution slot. */
   #queue: QueuedWaiter[] = [];
   /**
-   * Waiters told of a free slot that have not looked at it yet. Filled on
-   * Cloudflare Workers only. They keep their place in `maxQueue` until they look or
-   * the next slot is free: one whose request has ended never looks.
+   * Waiters told of a free slot that have not looked at it yet, each with the
+   * number of slots freed since, that one included. Filled on Cloudflare Workers only. They keep their
+   * place in `maxQueue` until they look. One whose request has ended never looks and
+   * loses its place once `maxConcurrent` more slots have been freed; several slots can
+   * be freed before a live one looks.
    */
-  #told = new Set<QueuedWaiter>();
+  #told = new Map<QueuedWaiter, number>();
 
   /**
    * @param policy - The concurrency limit and queue bound
@@ -182,11 +184,13 @@ export class Bulkhead {
     if (this.#active >= this.#maxConcurrent) {
       const releaseRequest = this.#holdRequest?.();
       try {
-        await this.#waitForSlot(signal);
+        let told = await this.#waitForSlot(signal);
+        this.#told.delete(told);
         while (!this.#handsOver && this.#active >= this.#maxConcurrent) {
           // An earlier waiter, or a call that arrived just now, was first.
           throwIfAborted(signal);
-          await this.#waitForSlot(signal);
+          told = await this.#waitForSlot(signal);
+          this.#told.delete(told);
         }
       } finally {
         releaseRequest?.();
@@ -213,9 +217,8 @@ export class Bulkhead {
    * @returns A promise settling on admission
    * @throws {Error} The abort reason when cancelled while queued
    */
-  #waitForSlot(signal: AbortSignal | undefined): Promise<void> {
-    let own: QueuedWaiter | undefined;
-    const slot = new Promise<void>((resolve, reject) => {
+  #waitForSlot(signal: AbortSignal | undefined): Promise<QueuedWaiter> {
+    return new Promise<QueuedWaiter>((resolve, reject) => {
       let settled = false;
       // Replaced below only when there is a signal to detach from, which is
       // what keeps `signal` narrowed inside the listener instead of cast.
@@ -228,7 +231,7 @@ export class Bulkhead {
           }
           settled = true;
           detach();
-          resolve();
+          resolve(waiter);
         },
         cancel: (reason: Error): void => {
           if (settled) {
@@ -256,12 +259,7 @@ export class Bulkhead {
         };
       }
 
-      own = waiter;
       this.#queue.push(waiter);
-    });
-    if (this.#handsOver) return slot;
-    return slot.then(() => {
-      if (own !== undefined) this.#told.delete(own);
     });
   }
 
@@ -276,8 +274,14 @@ export class Bulkhead {
   #releaseSlot(): void {
     if (!this.#handsOver) {
       this.#active--;
-      this.#told = new Set(this.#queue.splice(0));
-      for (const waiter of this.#told) waiter.grant();
+      for (const [waiter, freed] of this.#told) {
+        if (freed >= this.#maxConcurrent) this.#told.delete(waiter);
+        else this.#told.set(waiter, freed + 1);
+      }
+      for (const waiter of this.#queue.splice(0)) {
+        this.#told.set(waiter, 1);
+        waiter.grant();
+      }
       return;
     }
     const next = this.#queue.shift();
