@@ -22,6 +22,7 @@ describe('readProjectSources', () => {
       'src/a.test.ts': '3',
       'src/types.d.ts': '4',
       'src/data.json': '5',
+      'src/LICENSE': '5',
       'src/.hidden/c.ts': '6',
       'src/node_modules/d.ts': '7',
       'setu.config.ts': '8',

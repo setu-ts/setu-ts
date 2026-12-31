@@ -46,7 +46,7 @@ setu add messaging --broker redis
 | realtime-backplane | `--backplane` | `memory`, `redis`, `messaging`                                             | `memory`                            |
 
 When `mail` and `storage` are added together, `--provider` goes to the package that has that value.
-The other keeps its default.
+The other keeps its default, and a terminal asks only about `mail`.
 
 At a terminal, `setu add` asks for any of these you leave out, and it only offers answers that would
 succeed. `--yes`, or a run outside a terminal, takes the defaults.

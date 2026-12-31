@@ -4284,7 +4284,7 @@ function openChoices(
     if (flags[choice.flag] !== undefined) continue;
     const listed = packages.filter((pkg) => choice.packages.includes(pkg));
     if (listed.length === 0) continue;
-    // One flag gives one answer: beside mail, storage keeps its default and says how to choose.
+    // One flag gives one answer: beside mail, storage keeps its default.
     if (open.some((earlier) => earlier.choice.flag === choice.flag)) continue;
     if (choice.standaloneOnly === true && !standalone) continue;
     if (choice.defaultOnWorkers === true && workers) continue;

@@ -14,8 +14,9 @@ describe('functional module registration', () => {
     const source = renderFunctionalModuleIndex(deriveNames('invoices'), {
       controller: ['billing', 'summary', 'invoices'],
     });
-    const calls = [...source.matchAll(/ {2}(register\w+)\(router, services\);/g)].map((m) => m[1]);
-    expect(calls).toEqual([
+    const list = /GENERATED_ROUTE_REGISTRARS[^=]*= \[([^\]]*)\]/.exec(source)?.[1] ?? '';
+    expect(source).toContain('register(router, services);');
+    expect(list.match(/\w+/g)).toEqual([
       'registerBillingRoutes',
       'registerInvoicesRoutes',
       'registerSummaryRoutes',

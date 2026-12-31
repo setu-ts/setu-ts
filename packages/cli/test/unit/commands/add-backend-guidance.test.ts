@@ -586,13 +586,15 @@ describe('setu add backend guidance', () => {
     expect(client).toBe(image);
   });
 
-  it('prints the service an existing Compose file lacks for the vector store', async () => {
+  it('adds the service an existing Compose file lacks for the vector store', async () => {
     const p = await project();
     expect(await p.run(['add', 'messaging', '--broker', 'nats']), p.err.text()).toBe(0);
     (p.out.lines as string[]).length = 0;
     expect(await p.run(['add', 'vector-store', '--adapter', 'qdrant']), p.err.text()).toBe(0);
-    expect(p.out.text()).toContain('docker/compose.yaml exists and has no qdrant service');
-    expect(p.read('docker/compose.yaml')).not.toContain('qdrant:');
+    expect(p.out.text()).toContain('docker/compose.yaml gains the qdrant service.');
+    const compose = p.read('docker/compose.yaml');
+    expect(compose).toContain('  nats:');
+    expect(compose).toContain('  qdrant:');
   });
 
   it('writes a created Compose file under the project name', async () => {
@@ -603,7 +605,7 @@ describe('setu add backend guidance', () => {
     expect(compose.indexOf('name: shop')).toBeLessThan(compose.indexOf('services:'));
   });
 
-  it('leaves a developer-owned Compose file byte for byte, and prints the name: line it lacks', async () => {
+  it('keeps every line of an existing Compose file, adds the service, and prints the name: line it lacks', async () => {
     const p = await project();
     const owned = [
       '# mine, keep it',
@@ -614,12 +616,12 @@ describe('setu add backend guidance', () => {
     ].join('\n');
     await p.fs.writeFile('/work/shop/docker/compose.yaml', new TextEncoder().encode(owned));
     expect(await p.run(['add', 'messaging', '--broker', 'redis']), p.err.text()).toBe(0);
-    expect(p.read('docker/compose.yaml')).toBe(owned);
-    // The file lacks both, so it is shown both: the one name: line to add, and the
-    // service block. Neither is written into the file.
+    const compose = p.read('docker/compose.yaml');
+    expect(compose.startsWith(owned)).toBe(true);
+    expect(compose).toContain('    image: redis:7');
+    // The name: line changes the names of running containers, so it is only printed.
     expect(p.out.text()).toContain('name: shop');
-    expect(p.out.text()).toContain('image: redis:7');
-    expect(p.read('docker/compose.yaml')).not.toContain('name:');
+    expect(compose).not.toContain('name:');
   });
 
   it('prints no name: line when the file already names its project', async () => {

@@ -23,12 +23,12 @@ interface ProjectSources {
   readonly complete: boolean;
 }
 
-/** Whether a path is a folder; one that cannot be inspected is not. */
+/** Whether a path is a folder. One that cannot be inspected is, unless its name has an extension. */
 async function isDirectory(fs: IFileSystem, path: string): Promise<boolean> {
   try {
     return (await fs.stat(path)).isDirectory;
   } catch {
-    return false;
+    return !path.slice(path.lastIndexOf('/')).includes('.');
   }
 }
 
@@ -55,7 +55,7 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
       const path = `${directory}/${entry}`;
       if (entry.startsWith('.') || entry === 'node_modules') continue;
       if (!/\.tsx?$/.test(entry)) {
-        if (entry.includes('.') && !(await isDirectory(fs, joinPath(dir, path)))) continue;
+        if (!(await isDirectory(fs, joinPath(dir, path)))) continue;
         if (depth === MAX_DEPTH) complete = false;
         else await walk(path, depth + 1);
         continue;
