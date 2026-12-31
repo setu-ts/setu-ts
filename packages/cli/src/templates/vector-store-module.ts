@@ -123,17 +123,17 @@ function envRead(runtime: TargetRuntime, variable: string, fallback: string): st
  * The factory's call, laid out the way `deno fmt` lays it out: a Deno project
  * is never formatted by the CLI, so the overflow layout is written here: the
  * object argument hugging its parentheses, one property per line. pgvector's URL
- * is a statement of its own, because the two formatters break it differently
- * inside the object. An npm target's Prettier pass keeps the same shapes.
+ * is a statement of its own that fits one line, because the two formatters break a
+ * longer one differently. An npm target's Prettier pass keeps the same shapes.
  */
 function factoryStatement(adapter: ModuleAdapter, url: string): string {
   return adapter === 'qdrant'
     ? `return new QdrantVectorStore({
     client: new QdrantClient({ url: ${url} }),
   });`
-    : `const connectionString = ${url};
+    : `const url = ${url};
   const db = drizzle({
-    connection: { connectionString, connectionTimeoutMillis: 5_000, query_timeout: 15_000 },
+    connection: { connectionString: url, connectionTimeoutMillis: 5_000, query_timeout: 15_000 },
   });`;
 }
 
