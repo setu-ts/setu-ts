@@ -8483,7 +8483,8 @@ resource_id and user_id. SQL adapters refuse unknown fields. With no scope, clie
 The scope is the unit of work the `transaction(...)` callback received: since 0.15.0 the database
 service rejects with a `TypeError` on every storage, before anything is written. Memory, log and
 file sinks reject a scope with the exported `AuditScopeUnsupportedError`, before writing. Use
-database storage to join the transaction or omit the scope for an independent write.
+database storage to join the transaction or omit the scope for an independent write. Your own store
+joins it when it has `appendIn`; without that method it rejects the scope in the same way.
 
 <!-- version:history -->
 

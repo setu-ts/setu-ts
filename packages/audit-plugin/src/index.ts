@@ -24,8 +24,10 @@ export { FileAuditStorage } from './storage/file-audit.ts';
 
 // ── Storage record / query types ────────────────────────────────────────────
 
-/** Types for application-owned audit storage. @since 0.15.0 */
-export type { AuditQuery, IAuditStorage, StoredAuditEntry } from './interfaces/index.ts';
+/** Stored entries and the criteria of `query`. */
+export type { AuditQuery, StoredAuditEntry } from './interfaces/index.ts';
+/** The contract of a storage of your own. @since 0.15.0 */
+export type { IAuditStorage } from './interfaces/index.ts';
 
 // ── Keyed integrity ───────────────────────────────────────────────
 

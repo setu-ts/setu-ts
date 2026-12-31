@@ -31,7 +31,7 @@ export function createAuditStorage(services: IServiceRegistry): IAuditStorage {
         bounds.push({ type: 'comparison', field: 'timestamp', operator: 'lte', value: to });
       }
       const rows = await repo.findAll({
-        where,
+        where: Object.fromEntries(Object.entries(where).filter(([, value]) => value !== undefined)),
         ...(bounds.length === 0 ? {} : { filter: { type: 'and', filters: bounds } }),
         orderBy: { timestamp: 'desc' },
         ...(limit === undefined ? {} : { limit }),

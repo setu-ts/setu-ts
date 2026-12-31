@@ -64,7 +64,6 @@ interface OtelApi {
  * Pass `null` to clear the handle in tests.
  *
  * @param api - The API handle, or `null` to clear it
- * @since 0.15.0
  * @internal
  */
 export function setOtelApi(api: OtelApi | null): void {
@@ -78,7 +77,6 @@ function getOtelApi(): OtelApi | null {
 /**
  * Receives the span-activation outcome so the plugin can report it through its
  * logger.
- * @since 0.15.0
  *
  * @internal
  */

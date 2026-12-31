@@ -139,6 +139,9 @@ start, after the default database registers. This example keeps entries in one e
 application owns its table, migration, indexes and retention. Leave that entity out of
 `record.dataChanges.entities`. Otherwise a plain `log()` adds one entry about the audit write.
 
+Entries of the same millisecond have no fixed order in this example, and `limit` can then leave out
+the newest one. If that matters, add an increasing column to your table and sort by it as well.
+
 The plugin calls `close` at stop. This store shares the database service, so its `close` does
 nothing.
 
@@ -176,7 +179,7 @@ export function createAuditStorage(services: IServiceRegistry): IAuditStorage {
         bounds.push({ type: 'comparison', field: 'timestamp', operator: 'lte', value: to });
       }
       const rows = await repo.findAll({
-        where,
+        where: Object.fromEntries(Object.entries(where).filter(([, value]) => value !== undefined)),
         ...(bounds.length === 0 ? {} : { filter: { type: 'and', filters: bounds } }),
         orderBy: { timestamp: 'desc' },
         ...(limit === undefined ? {} : { limit }),

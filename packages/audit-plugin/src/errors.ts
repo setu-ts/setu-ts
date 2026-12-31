@@ -8,7 +8,7 @@ export class AuditScopeUnsupportedError extends Error {
   /** Builds a value-free refusal before the storage writes anything. */
   constructor() {
     super(
-      'This audit storage does not support transactional scopes; use database storage or omit the scope.',
+      'This audit storage does not support transactional scopes; use database storage, give your own store an appendIn method, or omit the scope.',
     );
   }
 }

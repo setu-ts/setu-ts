@@ -28,9 +28,9 @@ import { DiagnosticSpanProcessor } from '../diagnostics/diagnostic-span-processo
 import { loadOtelContext, wrapOtelProvider } from './provider-host.ts';
 import type { ContextActivationReporter } from './provider-host.ts';
 
-/** Installs the OTel API handle for internal callers. @since 0.15.0 */
+/** Installs the OTel API handle for internal callers. */
 export { setOtelApi } from './provider-host.ts';
-/** Reports the context activation outcome. @since 0.15.0 */
+/** Reports the context activation outcome. */
 export type { ContextActivationReporter } from './provider-host.ts';
 
 /**

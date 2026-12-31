@@ -251,7 +251,7 @@ function createActivationReporter(ctx: { logger?: ILogger }): ContextActivationR
  * Registers an `ITelemetryService` under `CAPABILITIES.TELEMETRY` and,
  * by default, adds request-span middleware at priority 30.
  *
- * When no `exporter` is configured, a `NoopTelemetryService` is registered
+ * Without an `exporter` or a `tracerProviderFactory`, a `NoopTelemetryService` is registered
  * (zero dependencies). When `exporter` is `'otlp'` or `'console'`, the
  * plugin lazy-loads the OTel SDK and registers a real `TelemetryService`.
  *
@@ -461,7 +461,12 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
               cause,
             });
           }
-          if (!api.trace.setGlobalTracerProvider(tracerHost.otelProvider as TracerProvider)) {
+          // The API's own global provider is global already. Registered again, it
+          // would hand each call to itself without end.
+          if (
+            tracerHost.otelProvider !== api.trace.getTracerProvider() &&
+            !api.trace.setGlobalTracerProvider(tracerHost.otelProvider as TracerProvider)
+          ) {
             ctx.logger?.warn(
               "Global tracer provider registration refused: another provider is already global, so library spans traced through the OTel API do not reach this app's provider. Only this app's own spans use its private provider.",
             );

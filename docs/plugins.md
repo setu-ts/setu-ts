@@ -112,7 +112,7 @@ it imports.
 | `secrets-plugin`            | `@aws-sdk/client-secrets-manager`, `@google-cloud/secret-manager`, `@azure/identity`, `@azure/keyvault-secrets`                                                                            | the matching cloud provider                                                                                            |
 | `storage-plugin`            | `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`, `@google-cloud/storage`, `@azure/storage-blob`                                                                                      | the matching provider                                                                                                  |
 | `metrics-plugin`            | `@opentelemetry/{sdk-metrics,exporter-metrics-otlp-http,resources}`                                                                                                                        | optional OTLP/HTTP export                                                                                              |
-| `telemetry-plugin`          | `@opentelemetry/{api,resources,sdk-trace,exporter-trace-otlp-http,context-async-hooks}` and `@opentelemetry/instrumentation-{http,undici,ioredis,redis,amqplib,kafkajs,pg,mysql2,mongodb}` | any non-noop exporter, or `instrumentations`                                                                           |
+| `telemetry-plugin`          | `@opentelemetry/{api,resources,sdk-trace,exporter-trace-otlp-http,context-async-hooks}` and `@opentelemetry/instrumentation-{http,undici,ioredis,redis,amqplib,kafkajs,pg,mysql2,mongodb}` | any non-noop exporter, `instrumentations`, or your own OpenTelemetry provider                                          |
 
 The three `always` rows — `graphql-plugin`, `grpc-plugin` and `react-router-plugin` — have no
 zero-driver arm, and none of them claims one. Everything else here is genuinely optional: the arm
@@ -817,6 +817,7 @@ rather than ignored.
 - File (JSONL)
 - Database (an injected client)
 - Log (routes each entry to the logger; `query()` returns `[]`)
+- Your own store: an `IAuditStorage`, or a function that returns one
 
 **Links:**
 

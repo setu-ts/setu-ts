@@ -11,7 +11,7 @@ import {
   MemoryAuditStorage,
   verifyAuditEntries,
 } from '../../src/index.ts';
-import type { AuditPluginOptions, IAuditStorage } from '../../src/index.ts';
+import type { AuditPluginOptions, AuditQuery, IAuditStorage } from '../../src/index.ts';
 import { audit as examplePlugin, createAuditStorage } from '../fixtures/own-storage-example.ts';
 
 const entry = {
@@ -87,6 +87,7 @@ describe('application-owned audit storage', () => {
       expect(await store.query({ from: 200, to: 300 })).toEqual(rows.slice(1, 3));
       expect(await store.query({ from: 100, to: 300, limit: 2 })).toEqual(rows.slice(1, 3));
       expect(await store.query({ action: 'committed' })).toEqual(rows.slice(1, 2));
+      expect(await store.query({ userId: undefined } as unknown as AuditQuery)).toEqual(rows);
       expect(await store.isHealthy?.()).toBe(true);
     } finally {
       clock.mockRestore();

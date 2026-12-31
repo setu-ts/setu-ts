@@ -99,6 +99,27 @@ describe('application-owned OpenTelemetry provider', () => {
     expect(nested?.parentSpanContext?.spanId).toBe(request?.spanContext().spanId);
   });
 
+  it('keeps tracing usable when the global provider itself is supplied and registered', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        TelemetryPlugin({
+          tracerProviderFactory: () => Promise.resolve(trace.getTracerProvider()),
+          registerGlobal: true,
+        }),
+      ],
+    });
+    app.router.get('/orders', (ctx) => ctx.response.text('ok'));
+    await app.start();
+    try {
+      const response = await app.inject({ method: 'GET', url: 'http://localhost/orders' });
+      expect(response.statusCode).toBe(200);
+      expect(() => trace.getTracer('library').startSpan('work').end()).not.toThrow();
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('keeps a shared provider usable when the wrapper leaves shutdown to its owner', async () => {
     const exporter = new InMemorySpanExporter();
     const provider = new TracerProvider({

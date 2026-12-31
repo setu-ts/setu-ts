@@ -161,7 +161,8 @@ export function createStorage(
  * AuditPlugin factory — registers an `IAuditLogger` under `CAPABILITIES.AUDIT`.
  *
  * The default storage is `'memory'` (zero-dependency, non-durable). Explicitly
- * configure `'log'`, `'database'`, or `'file'` for other backends.
+ * configure `'log'`, `'database'`, or `'file'` for other backends, or pass your
+ * own `IAuditStorage` or a function that returns one.
  *
  * An integrity key entry may name a secret (`{ secretName }`) instead of
  * carrying its bytes: the name is resolved at start — the secrets manager,
