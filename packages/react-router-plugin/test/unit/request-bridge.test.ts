@@ -547,6 +547,8 @@ describe('request-bridge urlencoded body rewrite', () => {
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
     }).formData();
     expect(entries).toEqual([...original]);
+    // One `=` for each name that had none.
+    expect(received).toBe(body.byteLength + 1001);
     expect(declared).toBe(String(received));
     // The original request's header is unchanged.
     expect(ctx.request.headers.get('content-length')).toBe(String(body.byteLength));

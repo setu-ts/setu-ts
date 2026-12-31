@@ -72,17 +72,82 @@ describe('RabbitMqQueue at start, at preparation and at a probe', () => {
 
   it('closes a channel that opens after the time for the call is over', async () => {
     const client = new FakeAmqpQueueConnection();
-    const queue = new RabbitMqQueue(new FakeRuntimeServices(0), { client, publishTimeoutMs: 25 });
+    const runtime = new FakeRuntimeServices(0);
+    const queue = new RabbitMqQueue(runtime, { client, publishTimeoutMs: 200 });
     await queue.connect();
     const late = Promise.withResolvers<FakeAmqpQueueChannel>();
     const open = vi.spyOn(client, 'createChannel').mockReturnValue(late.promise);
-    await expect(queue.prepareConsumer('build')).rejects.toMatchObject({
-      cause: { message: 'RabbitMQ did not answer within 25 ms (publishTimeoutMs)' },
-    });
+    const refused = queue.prepareConsumer('build').then(
+      () => 'prepared',
+      (error: unknown) => String((error as Error).cause ?? error),
+    );
+    await runtime.advanceMs(300);
+    expect(await refused).toContain('RabbitMQ did not answer within 200 ms (publishTimeoutMs)');
     open.mockRestore();
-    const channel = new FakeAmqpQueueChannel();
+    const channel = new FakeAmqpQueueChannel({}, client.broker);
+    const closed = vi.spyOn(channel, 'close');
     late.resolve(channel);
-    await expect.poll(() => channel.calls.map(({ method }) => method)).toEqual(['close']);
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
     await queue.disconnect();
+  });
+
+  it.each([
+    { refusal: 'a missing resource', code: 404 },
+    { refusal: 'no permission', code: 403 },
+  ])('refuses a preparation the broker answers with $refusal', async ({ code }) => {
+    const client = new FakeAmqpQueueConnection();
+    const queue = new RabbitMqQueue(new FakeRuntimeServices(0), { client });
+    await queue.connect();
+    const bind = FakeAmqpQueueChannel.prototype.bindQueue;
+    const bound = vi
+      .spyOn(FakeAmqpQueueChannel.prototype, 'bindQueue')
+      .mockImplementation(function (this: FakeAmqpQueueChannel, queueName, ...rest) {
+        return queueName.includes('build')
+          ? Promise.reject(Object.assign(new Error('refused by the broker'), { code }))
+          : bind.call(this, queueName, ...rest);
+      });
+    try {
+      const error = await queue.prepareConsumer('build').then(
+        () => undefined,
+        (caught: unknown) => caught as Error,
+      );
+      expect(`${error?.message} ${String(error?.cause)}`).toContain('refused by the broker');
+    } finally {
+      bound.mockRestore();
+    }
+    // The next preparation declares it again.
+    await queue.prepareConsumer('build');
+    await queue.disconnect();
+  });
+
+  it('refuses a preparation that a disconnect overtakes', async () => {
+    const client = new FakeAmqpQueueConnection();
+    const queue = new RabbitMqQueue(new FakeRuntimeServices(0), { client });
+    await queue.connect();
+    const late = Promise.withResolvers<FakeAmqpQueueChannel>();
+    const open = vi.spyOn(client, 'createChannel').mockReturnValue(late.promise);
+    const refused = queue.prepareConsumer('build').then(
+      () => 'prepared',
+      (error: unknown) => String((error as Error).cause ?? error),
+    );
+    await queue.disconnect();
+    open.mockRestore();
+    late.resolve(new FakeAmqpQueueChannel({}, client.broker));
+    expect(await refused).toContain('RabbitMqQueue is not connected');
+  });
+
+  it('refuses to start when a disconnect overtakes the first channel', async () => {
+    const client = new FakeAmqpQueueConnection();
+    const queue = new RabbitMqQueue(new FakeRuntimeServices(0), { client });
+    const late = Promise.withResolvers<FakeAmqpQueueChannel>();
+    vi.spyOn(client, 'createChannel').mockReturnValueOnce(late.promise);
+    const started = queue.connect().then(
+      () => 'started',
+      (error: unknown) => String(error),
+    );
+    await Promise.resolve();
+    await queue.disconnect();
+    late.resolve(new FakeAmqpQueueChannel({}, client.broker));
+    expect(await started).toMatch(/disconnect/i);
   });
 });
