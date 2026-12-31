@@ -3026,7 +3026,6 @@ describe('resolveAddablePackage', () => {
   const inserted = [
     ['worker-pool', 'WorkerPoolPlugin'],
     ['secrets', 'SecretsPlugin'],
-    ['storage', 'StoragePlugin'],
     ['audit', 'AuditPlugin'],
     ['resilience', 'ResiliencePlugin'],
     ['view', 'ViewPlugin'],
@@ -3045,6 +3044,17 @@ describe('resolveAddablePackage', () => {
       expect(h.read('/app/setu.config.ts')).toBe(config);
     });
   }
+  it('inserts StoragePlugin with its provider once and a second add is idempotent', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['storage'])).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config.split("StoragePlugin({ provider: 'memory' })").length - 1).toBe(1);
+    expect(await h.run(['storage'])).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
   it('inserts MailPlugin with a sender once and a second add is idempotent', async () => {
     const h = harness({
       '/app/deno.json': DENO_MANIFEST,
@@ -5318,6 +5328,7 @@ describe('starter handler-arm wiring', () => {
       "{ provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
     'di-plugin': '{}',
     'feature-flags-plugin': "{ provider: 'memory' }",
+    'storage-plugin': "{ provider: 'memory' }",
   };
   const rules = Array.from(arms, ([bare, arm]) => {
     const seam = addSeam(bare, new Set([bare]));

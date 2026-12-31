@@ -247,7 +247,7 @@ describe('a suggested command never carries an unvalidated value', () => {
       [WORKSPACE],
       ['generate', 'app', 'orders', '--dir', '/work/acme', '--runtime', payload],
     );
-    expect(code).toBe(1);
+    expect(code).toBe(2);
     const suggested = [...text.matchAll(/`([^`]*)`/g)].map((match) => match[1]);
     expect(suggested.some((command) => command?.includes('--runtime <'))).toBe(true);
     expect(suggested.filter((command) => command?.includes('curl'))).toEqual([]);

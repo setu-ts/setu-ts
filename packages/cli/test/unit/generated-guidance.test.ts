@@ -138,7 +138,9 @@ describe('generated code and guidance', () => {
     const h = harness();
     expect(await h.run(['new', 'api'])).toBe(0);
     expect(await h.run(['add', 'validation'], '/work/api'), h.err.text()).toBe(0);
-    expect(h.fs.read('/work/api/setu.config.ts')).toContain('ValidationPlugin()');
+    expect(h.fs.read('/work/api/setu.config.ts')).toContain(
+      "ValidationPlugin({ errorFormat: 'rfc9457' })",
+    );
   });
 
   it('refuses populated bodies until schema fields exist and prints both bindings', async () => {
@@ -229,7 +231,7 @@ describe('generated code and guidance', () => {
     }
   });
 
-  it('qualifies the start line when an existing Compose file lacks redis', async () => {
+  it('adds redis to an existing Compose file that lacks it', async () => {
     const h = harness();
     expect(await h.run(['new', 'api', '--template', 'rest'])).toBe(0);
     await h.fs.mkdir('/work/api/docker', { recursive: true });
@@ -239,13 +241,11 @@ describe('generated code and guidance', () => {
     );
     expect(await h.run(['add', 'cache', '--store', 'redis'], '/work/api'), h.err.text()).toBe(0);
     const out = h.out.text();
-    expect(out).toContain('exists and has no redis service');
-    expect(out).toContain(
-      'After adding that service, start Redis: docker compose -f docker/compose.yaml up -d redis',
-    );
-    expect(out.indexOf('exists and has no redis service')).toBeLessThan(
-      out.indexOf('After adding that service'),
-    );
+    expect(out).toContain('docker/compose.yaml gains the redis service.');
+    expect(out).toContain('Start Redis: docker compose -f docker/compose.yaml up -d redis');
+    const compose = h.fs.read('/work/api/docker/compose.yaml');
+    expect(compose).toContain('  db:\n    image: postgres:17\n');
+    expect(compose).toMatch(/^ {2}redis:$/m);
   });
 
   it('writes database URLs per dialect without replacing an existing value', async () => {

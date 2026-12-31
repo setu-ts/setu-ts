@@ -50,7 +50,7 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
     expect(spec.schedulerArgs!(read, undefined, 'svc')).toBe(
       `{ distributedLock: { enabled: true, storage: 'redis', keyPrefix: 'svc:', client: nodeRedisClient(${read}) } }`,
     );
-    const backplane = spec.backplaneArgs!(read);
+    const backplane = spec.backplaneArgs!(read, undefined, 'svc');
     expect(backplane).toContain(`client: nodeRedisClient(${read})`);
     expect(backplane).toContain(`subscriber: nodeRedisClient(${read})`);
     // The node-redis arm records the `redis` package, never `ioredis`.

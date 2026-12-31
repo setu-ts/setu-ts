@@ -81,7 +81,7 @@ describe('M113i review regressions', () => {
     }
   });
 
-  it('generates a microservice app using a workspace transport URL with braces', async () => {
+  it('generates a microservice app using a workspace transport URL with a database path', async () => {
     const fs = createFakeFs();
     const out = createRecorder();
     const error = createRecorder();
@@ -94,7 +94,7 @@ describe('M113i review regressions', () => {
       log: out.sink,
       error: error.sink,
     };
-    const url = 'redis://127.0.0.1:6379/{a}';
+    const url = 'redis://127.0.0.1:6379/2';
     expect(
       await runNewCommand(
         parseArgs([

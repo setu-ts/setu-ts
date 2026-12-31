@@ -72,7 +72,7 @@ describe('the --module rules', () => {
       const controller = h.fs.read('/app/src/modules/shop/feed.controller.ts');
       if (style === 'functional') {
         expect(controller).toContain("router.get('/shop/sse/feed'");
-        expect(h.fs.read('/app/src/modules/shop/index.ts')).toContain('[registerFeedRoutes]');
+        expect(h.fs.read('/app/src/modules/shop/index.ts')).toContain('[\n  registerFeedRoutes,\n');
       } else {
         expect(controller).toContain("@Controller('/shop/sse/feed')");
         expect(h.fs.read('/app/src/modules/shop/shop.module.ts')).toContain('FeedController]');

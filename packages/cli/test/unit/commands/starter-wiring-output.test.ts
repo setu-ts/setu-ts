@@ -269,6 +269,7 @@ it('breaks the Redis backplane arm one object per line the way deno fmt does', a
       '          backplane: {\n' +
       "            transport: 'redis',\n" +
       "            url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379',\n" +
+      "            topic: 'app.shop.realtime',\n" +
       '          },\n' +
       '        },',
   );
@@ -284,6 +285,7 @@ it('breaks the Redis backplane arm one object per line on Node too', async () =>
       '          backplane: {\n' +
       "            transport: 'redis',\n" +
       "            url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379',\n" +
+      "            topic: 'app.shop.realtime',\n" +
       '          },\n' +
       '        },',
   );

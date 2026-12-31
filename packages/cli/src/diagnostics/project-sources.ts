@@ -23,6 +23,15 @@ interface ProjectSources {
   readonly complete: boolean;
 }
 
+/** Whether a path is a folder; one that cannot be inspected is not. */
+async function isDirectory(fs: IFileSystem, path: string): Promise<boolean> {
+  try {
+    return (await fs.stat(path)).isDirectory;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Reads the TypeScript files under `src/`, tests and declarations left out.
  *
@@ -38,15 +47,15 @@ export async function readProjectSources(fs: IFileSystem, dir: string): Promise<
     try {
       entries = await fs.readdir(joinPath(dir, directory));
     } catch {
-      // A name with a dot is a file here unless it can be listed.
-      if (depth > 0 && !/\.[^/]*$/.test(directory.slice(directory.lastIndexOf('/'))))
-        complete = false;
+      // A project without `src/` has nothing to read.
+      if (depth > 0) complete = false;
       return;
     }
     for (const entry of [...entries].sort()) {
       const path = `${directory}/${entry}`;
       if (entry.startsWith('.') || entry === 'node_modules') continue;
       if (!/\.tsx?$/.test(entry)) {
+        if (entry.includes('.') && !(await isDirectory(fs, joinPath(dir, path)))) continue;
         if (depth === MAX_DEPTH) complete = false;
         else await walk(path, depth + 1);
         continue;

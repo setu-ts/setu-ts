@@ -52,7 +52,7 @@ export function readWranglerEnv(source: string): WorkersEnv {
     const marks = raw.split(/"""|'''/).length - 1;
     const inside = multiline;
     if (marks % 2 === 1) multiline = !multiline;
-    if (inside) continue;
+    if (inside || marks % 2 === 1) continue;
     const header = /^\[\[?([^[\]]+)\]\]?$/.exec(line);
     if (header !== null) {
       table = header[1]!

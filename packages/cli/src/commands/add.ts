@@ -4214,16 +4214,30 @@ export const ADD_CHOICES: readonly AddChoice[] = [
   },
 ];
 
-/** The flags one package's request carries: package-specific flags only where they apply. */
+/**
+ * The flags one package's request carries: package-specific flags only where they apply.
+ * `--provider` belongs to mail and storage, whose values differ: in one batch the value
+ * goes to the package that has it, and the other keeps its default.
+ */
 function flagsFor(
   flags: Readonly<Record<string, string | boolean | readonly string[]>>,
   bare: string,
+  batch: readonly string[],
 ): Record<string, string | boolean | readonly string[]> {
   return Object.fromEntries(
     Object.entries(flags).filter(
-      ([flag]) => ADD_FLAG_PACKAGES[flag] === undefined || ADD_FLAG_PACKAGES[flag]!.includes(bare),
+      ([flag, value]) =>
+        (ADD_FLAG_PACKAGES[flag] === undefined || ADD_FLAG_PACKAGES[flag]!.includes(bare)) &&
+        (backendTakes(bare, flag, value) ||
+          !batch.some((other) => other !== bare && backendTakes(other, flag, value))),
     ),
   );
+}
+
+/** Whether a backend flag's value names one of a package's own backends. */
+function backendTakes(bare: string, flag: string, value: unknown): boolean {
+  const backend = Object.hasOwn(BACKEND_PEERS, bare) ? BACKEND_PEERS[bare] : undefined;
+  return backend?.flag === flag && typeof value === 'string' && Object.hasOwn(backend.arms, value);
 }
 
 /**
@@ -4270,6 +4284,8 @@ function openChoices(
     if (flags[choice.flag] !== undefined) continue;
     const listed = packages.filter((pkg) => choice.packages.includes(pkg));
     if (listed.length === 0) continue;
+    // One flag gives one answer: beside mail, storage keeps its default and says how to choose.
+    if (open.some((earlier) => earlier.choice.flag === choice.flag)) continue;
     if (choice.standaloneOnly === true && !standalone) continue;
     if (choice.defaultOnWorkers === true && workers) continue;
     if (offeredValues(choice, flags).length === 0) continue;
@@ -4424,7 +4440,10 @@ async function askOpenChoices(
     let succeeds = true;
     for (const bare of packages) {
       const preflight = await addOne(
-        { positionals: [bare], flags: { ...flagsFor(combination, bare), 'dry-run': true } },
+        {
+          positionals: [bare],
+          flags: { ...flagsFor(combination, bare, packages), 'dry-run': true },
+        },
         quiet,
         false,
         undefined,
@@ -4839,7 +4858,7 @@ export async function runAddCommand(
     if (type !== undefined && selectedFlags.type === undefined) selectedFlags.type = type;
     const requests = packages.map((bare) => ({
       positionals: [bare],
-      flags: flagsFor(selectedFlags, bare),
+      flags: flagsFor(selectedFlags, bare, packages),
     }));
     return addRequests(args, deps, packages, requests);
   });

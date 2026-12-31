@@ -1865,8 +1865,8 @@ describe('runAdoptCommand', () => {
       const crlf = `[install]\r\n${renderReleaseAgeBunInstall().replace(/\n/g, '\r\n')}`;
       const h = harness({ ...BUN_PROJECT, '/work/svc/bunfig.toml': crlf });
       expect(await h.run([]), h.err.text()).toBe(0);
-      // Recognised as Setu's own after normalising to LF, and replaced.
-      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG);
+      // Recognised as Setu's own after normalising to LF, replaced, and its line endings kept.
+      expect(h.fs.read('/work/svc/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG.replace(/\n/g, '\r\n'));
     });
 
     // Every refusal names what is wrong, so the developer's fix is obvious.
