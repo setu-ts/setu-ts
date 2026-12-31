@@ -2,7 +2,14 @@
 import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';
 import { registerNotesRoutes } from './notes.controller.ts';
 
+/** A generated registrar may predate the service-registry parameter. */
+type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;
+
+const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [registerNotesRoutes];
+
 /** Registers the feature routes. */
 export function registerNotesModule(router: IRouterApi, services?: IServiceRegistry): void {
-  registerNotesRoutes(router, services);
+  for (const register of GENERATED_ROUTE_REGISTRARS) {
+    register(router, services);
+  }
 }

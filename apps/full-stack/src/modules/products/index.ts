@@ -4,6 +4,11 @@ import { productsService } from './products.service.ts';
 import { PRODUCTS } from './products.token.ts';
 import { registerProductsRoutes } from './products.controller.ts';
 
+/** A generated registrar may predate the service-registry parameter. */
+type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;
+
+const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [registerProductsRoutes];
+
 /** Registers the feature's request-bound service and its routes. */
 export function registerProductsModule(router: IRouterApi, services?: IServiceRegistry): void {
   if (services === undefined) {
@@ -12,5 +17,7 @@ export function registerProductsModule(router: IRouterApi, services?: IServiceRe
     );
   }
   services.register(PRODUCTS, requestService(productsService));
-  registerProductsRoutes(router, services);
+  for (const register of GENERATED_ROUTE_REGISTRARS) {
+    register(router, services);
+  }
 }
