@@ -1933,7 +1933,7 @@ await app.inject({ method: 'POST', url: '/users', body: { name: 'Ada' } });
 
 Or keep the string and add `headers: { 'content-type': 'application/json' }`.
 
-### Correct the option names of a starter
+### Correct the option names of `rest-starter` and the other starters
 
 **Who:** Apps whose start is now refused with "is not an option of the starter".
 
@@ -1953,7 +1953,7 @@ await clock.advance(60_000);
 Fake timers that replace only `setTimeout` leave the steady clock standing still, so an interval job
 does not run.
 
-### Let idempotency keys of multipart forms run out
+### Let `idempotency-plugin` keys of multipart forms run out
 
 **Who:** Apps with `idempotency-plugin` whose clients repeat multipart forms across the update.
 

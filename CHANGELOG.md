@@ -586,13 +586,13 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#send-json-from-inject-as-an-object)).
 - **BREAKING — rest-starter, microservice-starter, full-stack-starter** (PR pending) — A name that
   is not a starter option stops the start
-  ([upgrade step](docs/upgrading.md#correct-the-option-names-of-a-starter)).
+  ([upgrade step](docs/upgrading.md#correct-the-option-names-of-rest-starter-and-the-other-starters)).
 - **BREAKING — scheduler-plugin, testing** (PR pending) — Fake timers that leave the steady clock
   standing still no longer run interval jobs; `createTestClock()` moves both
   ([upgrade step](docs/upgrading.md#move-time-in-scheduler-tests-with-createtestclock)).
 - **BREAKING — idempotency-plugin** (PR pending) — Multipart forms are compared by their fields, so
   a key stored before the update answers `422` for the same form until it expires
-  ([upgrade step](docs/upgrading.md#let-idempotency-keys-of-multipart-forms-run-out)).
+  ([upgrade step](docs/upgrading.md#let-idempotency-plugin-keys-of-multipart-forms-run-out)).
 - **BREAKING — decorator-plugin** (PR pending) — The start is refused for a class decorated by
   another installed copy of `@setu-ts/decorator-plugin`, with the class and version named
   ([upgrade step](docs/upgrading.md#install-one-version-of-setu-tsdecorator-plugin)).
