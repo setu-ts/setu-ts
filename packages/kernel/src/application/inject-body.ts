@@ -275,11 +275,13 @@ export class InjectedRequest implements IRequest {
           ? {}
           : { maxBytes: this.#effective, ...this.#namedLimit() };
     // After a buffered read the stream has that read's outcome, a refusal included.
-    const source = this.#taken ?? Promise.resolve(this.#bodyBytes);
-    const stream = boundedBodyStream(
-      source.then((bytes) => bytes ?? new Uint8Array(0)),
-      bound,
+    const source = (this.#taken ?? Promise.resolve(this.#bodyBytes)).then(
+      (bytes) => bytes ?? new Uint8Array(0),
     );
+    // The stream reports the refusal when it is read; on a stream nobody reads it
+    // would be an unhandled rejection.
+    source.catch(() => {});
+    const stream = boundedBodyStream(source, bound);
     this.#streamed = this.#taken === undefined;
     return stream;
   }

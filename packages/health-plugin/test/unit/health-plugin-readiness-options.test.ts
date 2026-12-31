@@ -162,8 +162,9 @@ describe('HealthPlugin readiness options', () => {
       const health = await app.inject({ method: 'GET', url: '/health' });
       expect(ready.statusCode).toBe(200);
       expect(health.statusCode).toBe(503);
-      // Registered from a LATER plugin's onInit: the name matches, so no warning.
-      expect(warn).not.toHaveBeenCalled();
+      // Registered from a LATER plugin's onInit: the name matches, so the only
+      // warning is the one for the check that fails.
+      expect(warn.mock.calls).toEqual([['health check failed', { check: 'dependency' }]]);
     } finally {
       await app.stop();
     }
