@@ -124,7 +124,7 @@ broker and discovery from the workspace.
 ### After a killed `setu adopt`
 
 Ctrl+C puts everything back. After `kill -9` or a power cut the project can be half moved. Delete
-`.setu-ts/write.lock/`, then run `setu adopt` again with the same `--name`. If it finishes, or says
+`.setu-ts/write.lock/`, then run the same `setu adopt` command again. If it finishes, or says
 `this IS a workspace`, you are done. If not, start again in this order:
 
 1. Copy the project folder to a safe place.
@@ -138,7 +138,7 @@ Ctrl+C puts everything back. After `kill -9` or a power cut the project can be h
 4. Run `git status -uall`. Restore each changed file that holds no work of yours with
    `git restore <file>`. Delete `apps/<member>/` and the untracked files `adopt` added, for example
    in `docker/`, `k8s/` and `scripts/`. Keep your own files in those folders.
-5. Run `setu adopt` again. Keep the copy until you have checked your work.
+5. Run the same command again. Keep the copy until you have checked your work.
 
 ## Workspace images (`setu workspace build` and `setu workspace deploy`)
 
