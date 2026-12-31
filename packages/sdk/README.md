@@ -446,9 +446,9 @@ otherwise `multipart` when it lists `multipart/form-data`, regardless of map ord
 multipart bodies omit the request key when no body is supplied. A multipart field whose `encoding`
 names a JSON content type is sent as a JSON part — a `Blob` typed with the first concrete JSON type
 in the encoding, or `application/json` when only a `+json` range such as `application/*+json` is
-listed — through a generated `toJsonPart` helper, unless its schema, or an array's items, is a
-binary string (nullable included); a value that is already a `Blob` is sent as is, with its own
-type, and a `FormData` body passes through untouched.
+listed — through a generated `toJsonPart` helper, unless its schema, or an item of its array or
+tuple, is a binary string (nullable included); a value that is already a `Blob` is sent as is, with
+its own type, and a `FormData` body passes through untouched.
 
 A 2xx response's type follows its media types: JSON (`application/json`, any `+json`) renders its
 schema, `*/*` and `application/*` render `unknown`, `text/event-stream` stays `void`, and every

@@ -791,11 +791,8 @@ function splitParams(
           continue;
         }
       }
-      // An `enum` written beside a `$ref` narrows the referenced schema.
       const values =
-        p['x-setu-api-version'] === true
-          ? (p.schema?.enum ?? resolveComponentRef(p.schema, schemas)?.enum)
-          : undefined;
+        p['x-setu-api-version'] === true ? enumThroughRefs(p.schema, schemas) : undefined;
       if (values?.length === 1 && typeof values[0] === 'string') {
         fixedHeaders.push([p.name, values[0]]);
         continue;
@@ -823,13 +820,40 @@ function resolveComponentRef(
   while (current?.$ref !== undefined) {
     if (seen.has(current)) return undefined;
     seen.add(current);
-    const name = componentKey(current.$ref, 'schemas');
-    current =
-      name !== undefined && schemas !== undefined && Object.hasOwn(schemas, name)
-        ? schemas[name]
-        : undefined;
+    current = componentSchema(current.$ref, schemas);
   }
   return current;
+}
+
+/** The component schema a local reference names, or `undefined`. */
+function componentSchema(
+  ref: string,
+  schemas: Readonly<Record<string, SdkOpenApiSchema>> | undefined,
+): SdkOpenApiSchema | undefined {
+  const name = componentKey(ref, 'schemas');
+  return name !== undefined && schemas !== undefined && Object.hasOwn(schemas, name)
+    ? schemas[name]
+    : undefined;
+}
+
+/**
+ * The values allowed by every `enum` of a schema and of the schemas its
+ * `$ref`s lead to: an `enum` beside a `$ref` applies together with the target's.
+ */
+function enumThroughRefs(
+  schema: SdkOpenApiSchema | undefined,
+  schemas: Readonly<Record<string, SdkOpenApiSchema>> | undefined,
+): readonly unknown[] | undefined {
+  const seen = new Set<SdkOpenApiSchema>();
+  let values: readonly unknown[] | undefined;
+  let current = schema;
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const own: readonly unknown[] | undefined = current.enum;
+    if (own !== undefined) values = values?.filter((value) => own.includes(value)) ?? own;
+    current = current.$ref === undefined ? undefined : componentSchema(current.$ref, schemas);
+  }
+  return values;
 }
 
 /**
@@ -933,8 +957,9 @@ function getBodySchema(
       // What the array can hold: its tuple positions and its `items`.
       const elements =
         valueType === 'array'
-          ? [...(value?.prefixItems ?? []), value?.items].map((element) =>
-              typeof element === 'object' ? resolveComponentRef(element, schemas) : undefined,
+          ? [...(value?.prefixItems?.slice(0, value.maxItems) ?? []), value?.items].map(
+              (element) =>
+                typeof element === 'object' ? resolveComponentRef(element, schemas) : undefined,
             )
           : [];
       const contentType = selectJsonPartType(multipart.encoding?.[field]?.contentType);
