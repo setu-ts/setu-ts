@@ -90,7 +90,9 @@ describe('HashiCorpVaultProvider', () => {
       http: fakeHttp(jsonResponse({ data: { data: {} } }), []),
     });
     await providerNoField.connect();
-    await expect(providerNoField.get('x')).rejects.toThrow('Vault read must return a string value');
+    await expect(providerNoField.get('x')).rejects.toThrow(
+      'Vault read for x: field value must be text',
+    );
   });
 
   it('throws on a non-404 read error', async () => {
@@ -106,16 +108,32 @@ describe('HashiCorpVaultProvider', () => {
     const calls: Call[] = [];
     const provider = new HashiCorpVaultProvider({
       ...base,
-      http: fakeHttp(jsonResponse({}, 200), calls),
+      http: (_url, init) => {
+        calls.push({ url: _url, ...(init ? { init } : {}) });
+        return Promise.resolve(
+          init?.method === 'POST'
+            ? jsonResponse({}, 200)
+            : jsonResponse({ data: { data: { value: 'old' }, metadata: { version: 3 } } }),
+        );
+      },
     });
     await provider.connect();
     await provider.set('a/b', 'v');
-    expect(calls[0].init?.method).toBe('POST');
-    expect(JSON.parse(calls[0].init?.body as string)).toEqual({ data: { value: 'v' } });
+    expect(calls[0].init?.method).toBe('GET');
+    expect(calls[1].init?.method).toBe('POST');
+    expect(JSON.parse(calls[1].init?.body as string)).toEqual({
+      options: { cas: 3 },
+      data: { value: 'v' },
+    });
 
     const failing = new HashiCorpVaultProvider({
       ...base,
-      http: fakeHttp(new Response(null, { status: 403 }), []),
+      http: (_url, init) =>
+        Promise.resolve(
+          init?.method === 'POST'
+            ? new Response(null, { status: 403 })
+            : jsonResponse({ data: { data: { value: 'old' }, metadata: { version: 1 } } }),
+        ),
     });
     await failing.connect();
     await expect(failing.set('a', 'v')).rejects.toThrow('Vault write failed');
@@ -387,7 +405,12 @@ describe('HashiCorpVaultProvider body bound and address validation (M101a)', () 
     const provider = new HashiCorpVaultProvider({
       ...base,
       timing: timers,
-      http: () => Promise.resolve(body()),
+      http: (_url, init) =>
+        Promise.resolve(
+          init?.method === 'POST' || _url.endsWith('/v1/sys/health')
+            ? body()
+            : jsonResponse({ data: { data: { value: 'old' }, metadata: { version: 1 } } }),
+        ),
     });
     await provider.connect();
 
@@ -397,7 +420,9 @@ describe('HashiCorpVaultProvider body bound and address validation (M101a)', () 
     expect(await health).toBe(false);
 
     const write = provider.set('a', 'b');
-    await flush();
+    // Let the read finish and the write reach its stalled body, then fire
+    // the write's bound while its body release is still pending.
+    for (let i = 0; i < 20 && cancelled < 2; i++) await flush();
     timers.fire();
     const error = await write.then(
       () => undefined,
@@ -457,9 +482,9 @@ describe('HashiCorpVaultProvider secret path and body size (M101a security audit
       },
     });
     await provider.connect();
-    await provider.get('app db/pass?x=1#f');
+    await provider.get('app db/pass?x=1');
     await provider.get('%2e%2e/a');
-    expect(calls[0].url).toBe('https://vault.example.com/v1/secret/data/app%20db/pass%3Fx%3D1%23f');
+    expect(calls[0].url).toBe('https://vault.example.com/v1/secret/data/app%20db/pass%3Fx%3D1');
     expect(calls[1].url).toBe('https://vault.example.com/v1/secret/data/%252e%252e/a');
   });
 
@@ -609,9 +634,18 @@ describe('HashiCorpVaultProvider secret path and body size (M101a security audit
   });
 
   it('escapes control characters in a name it quotes', async () => {
+    let reads = 0;
     const provider = new HashiCorpVaultProvider({
       ...base,
-      http: () => Promise.resolve(new Response('no', { status: 403 })),
+      http: (_url, init) => {
+        if (init?.method === 'POST') return Promise.resolve(new Response('no', { status: 403 }));
+        reads += 1;
+        return Promise.resolve(
+          reads === 1
+            ? new Response('no', { status: 403 })
+            : jsonResponse({ data: { data: { value: 'old' }, metadata: { version: 1 } } }),
+        );
+      },
     });
     await provider.connect();
     await expect(provider.get('a\r\nforged')).rejects.toThrow(
@@ -644,6 +678,20 @@ it('contains rejected body cancellation on oversized reads and bodyless writes',
   });
   await provider.connect();
   await expect(provider.get('password')).rejects.toThrow('exceeded');
-  await provider.set('password', 'new-value');
+  expect(cancellations).toBe(1);
+  // The write reads first; only a versioned read lets the write reach its
+  // own (oversized, bodyless) response.
+  const writer = new HashiCorpVaultProvider({
+    address: 'https://vault.test',
+    token: 'token',
+    http: (_url, init) =>
+      Promise.resolve(
+        init?.method === 'POST'
+          ? response()
+          : jsonResponse({ data: { data: { value: 'old' }, metadata: { version: 1 } } }),
+      ),
+  });
+  await writer.connect();
+  await writer.set('password', 'new-value');
   expect(cancellations).toBe(2);
 });

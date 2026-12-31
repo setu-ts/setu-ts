@@ -41,20 +41,21 @@ if (principal === null) {
 
 ## Behaviour
 
-- `signRoute` binds the method. Sign GET for HEAD.
+- `signRoute` binds the method; sign GET for HEAD.
 - Guards enforce authentication (401) or authorization (403, or 501 without RBAC).
 - Principal `id`: non-empty text, else `InvalidPrincipalError`.
-- API-key `validate`: null = bad; throw/>5s → 503. `toPrincipal`/stamp throw: guards 503.
-- `sign` default: 15m. Login: `hasher.verify(user?.passwordHash, pw)`.
-- JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
-- `requireAuth({ strategies: ['api-key'] })` selects strategies by name.
+- API-key `validate`: null = bad; throw/>5s → 503; `toPrincipal`/stamp throw → guards 503.
+- `sign` default: 15m; login: `hasher.verify(user?.passwordHash, pw)`.
+- jwt.secret: one key or a list (first signs, all verify), each ≥32 bytes. jwt.secretName
+  (JWT_SECRET) resolves option → secrets → config → env; commas split it, code keys never. RS256
+  skips lookup.
+- `requireAuth({ strategies })` picks by name. `signInPage` redirects navigations with `returnTo`;
+  else 401.
 - Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
   JWTs need `sub`; scoped tokens fail RBAC guards; `tenantClaim` binds tenants.
-- `requireAuth({ credentials: 'header' })` limits credentials. `signInPage` redirects browser
-  navigations with `returnTo`; else 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
-- `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
-  confineScopedTokens. `signIn` needs SessionPlugin, supplies `CAPABILITIES.AUTH_EVENTS`.
-- `RefreshTokenService` requires `resolvePrincipal`. Set sessionStamp for revocation,
-  refreshTokenFamilyMaxAge for lifetime. Production: `RedisRefreshTokenStore`.
+- `issuers` trusts external JWTs; `resourceServer`: resourceHosts; `confineScopedTokens`. `signIn`
+  needs SessionPlugin, supplies `CAPABILITIES.AUTH_EVENTS`.
+- `RefreshTokenService` requires `resolvePrincipal`. sessionStamp revokes; refreshTokenFamilyMaxAge
+  sets lifetime. Production: `RedisRefreshTokenStore`.
 - Links: `signedValues`/`requireSignedUrl`; `accounts` reset/verify; tenants: `{ tenant }`.

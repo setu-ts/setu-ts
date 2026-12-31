@@ -357,7 +357,7 @@ describe('createFlagGuard (kernel app)', () => {
   }> {
     const runtimePlugin = RuntimePlugin();
     const flagPlugin = FeatureFlagsPlugin({
-      provider: 'config',
+      provider: 'static',
       options: {
         flags: {
           guarded: { enabled: false },

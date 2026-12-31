@@ -79,13 +79,11 @@ describe('Config fallback through a real kernel and ConfigPlugin', () => {
     }
   });
 
-  it('returns an unexpanded environment value even when ConfigPlugin expanded its snapshot', async () => {
+  it('returns an environment value exactly as set, like ConfigPlugin does', async () => {
     const app = configApp('X=expanded', { DATABASE_PASSWORD: '${X}' });
     await app.start();
     try {
-      expect(app.services.get<IConfig>(CAPABILITIES.CONFIG).get('DATABASE_PASSWORD')).toBe(
-        'expanded',
-      );
+      expect(app.services.get<IConfig>(CAPABILITIES.CONFIG).get('DATABASE_PASSWORD')).toBe('${X}');
       expect(
         await app.services.get<ISecretManager>(CAPABILITIES.SECRETS).get('database/password'),
       ).toBe('${X}');

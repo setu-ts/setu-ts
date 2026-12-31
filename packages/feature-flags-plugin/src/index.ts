@@ -2,7 +2,7 @@
  * @module
  *
  * `@setu-ts/feature-flags-plugin` — feature flag evaluation with
- * pluggable backends (config, memory, database) and a free-function route
+ * pluggable backends (static, memory, database) and a free-function route
  * guard.
  *
  * Registers {@linkcode IFeatureFlags} under `CAPABILITIES.FEATURE_FLAGS`.
@@ -18,7 +18,7 @@ export { FeatureFlagService } from './services/feature-flags-service.ts';
 
 // ── Providers ───────────────────────────────────────────────────────────────
 
-export { ConfigProvider } from './providers/config-provider.ts';
+export { StaticProvider } from './providers/static-provider.ts';
 export { MemoryProvider } from './providers/memory-provider.ts';
 export { DatabaseProvider } from './providers/database-provider.ts';
 export { LaunchDarklyProvider, toLaunchDarklyContext } from './providers/launchdarkly-provider.ts';
@@ -35,7 +35,6 @@ export { createFlagGuard } from './middleware/feature-flag-middleware.ts';
 // ── Types ───────────────────────────────────────────────────────────────────
 
 export type {
-  ConfigProviderOptions,
   CustomProviderOptions,
   DatabaseProviderOptions,
   FeatureFlagsPluginOptions,
@@ -48,6 +47,7 @@ export type {
   LaunchDarklyProviderConfig,
   LaunchDarklyProviderOptions,
   MemoryProviderOptions,
+  StaticProviderOptions,
 } from './interfaces/index.ts';
 
 // ── LaunchDarkly injection facades ──────────────────────────────────────────

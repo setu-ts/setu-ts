@@ -1601,6 +1601,9 @@ app.router.get('/config', (ctx) => {
 The default applies only to an absent key: an empty value, such as `PORT=` in a dotenv file, is
 returned as `''`, so use `config.get(key) || fallback` for a string value where empty means unset.
 Do not use `||` on a validated boolean or number: it would also replace `false` or `0`.
+`{ default: null }` returns `null` when the key is absent. A name such as `toString` is absent
+unless it was set as its own key. Printing the configuration or turning it into JSON shows no
+values: the snapshot keeps values in a private field, so `JSON.stringify(config)` is `{}`.
 
 ### Config Interface
 
@@ -1621,7 +1624,7 @@ interface ConfigPluginOptions {
   readonly envFileOptional?: boolean;
   readonly validationSchema?: StructuralSchema<unknown>;
   readonly sections?: readonly ConfigSection<unknown>[];
-  readonly expandVariables?: boolean;
+  readonly expandVariables?: boolean | 'all';
   readonly instance?: IConfig;
   readonly diagnostics?: ConfigDiagnosticsOptions;
 }
@@ -1647,8 +1650,11 @@ interface ConfigDiagnosticsOptions {
 - **`sections`** — Typed sections validated after `validationSchema` has parsed the whole snapshot.
   Each section reads only its declared prefix-plus-key entries, parses them once at startup, and
   caches the output for `getConfigSection`. Sections validate even when `instance` is supplied.
-- **`expandVariables`** — When `true` (default), expand `${NAME}` references in values using the
-  final merged configuration.
+- **`expandVariables`** — When `true` (default), expand `${NAME}` references only in values whose
+  winning source is a file; a reference may name a real environment variable, and environment values
+  arrive exactly as set. `'all'` also expands references in environment values (without unescaping
+  them); `false` expands none and leaves backslashes unchanged. In a file value, `\$` keeps a dollar
+  sign.
 - **`instance`** — An already-loaded snapshot to register verbatim. Present → **nothing is read**
   from the environment or from disk and `envFilePath`, `envFileOptional`, `validationSchema`, and
   `expandVariables` are ignored; declared `sections` still validate it through named reads. Absent →
@@ -1726,8 +1732,11 @@ schema decides whether they are optional. A section schema is not reusable as `v
 the latter receives the entire flat snapshot and always runs first.
 
 `getConfigSection(config, section)` returns the exact schema output cached during startup. It throws
-when that configuration snapshot did not validate the given definition; it never parses a value at
-read time.
+when that configuration snapshot did not validate the given definition. A configuration object the
+loader never saw — for example a test's own configuration object — is checked on first use, and a
+successful result is kept for that object. With a `validationSchema`, a section sees a loaded value
+the schema dropped from its output; `config.get()` does not. A section failure names the setting and
+a code, never a value.
 
 ### Configuration Precedence
 
@@ -1739,19 +1748,23 @@ Values are merged in the following order (highest precedence first):
 
 `undefined` entries in `runtime.env` are filtered out.
 
-Variable references are expanded only after all sources have been merged, so file values may
-reference `runtime.env`, runtime values may reference files, and references may cross file
-boundaries. Cycles or missing references fail startup unless expansion is disabled.
+Variable references are expanded only after all sources have been merged. By default only
+file-sourced values are expanded, against the final merged configuration, so a file value may
+reference `runtime.env`; environment values arrive exactly as set unless `expandVariables: 'all'` is
+used. Cycles or missing references fail startup, naming the holding setting, unless expansion is
+disabled.
 
 ### Dotenv Parsing
 
 Configured files use strict parsing. Blank lines, comments, optional `export` prefixes, quoted and
 unquoted values, common double-quoted escapes, empty values, and inline comments are supported.
 Malformed entries, invalid keys, and unterminated quotes fail startup with a line number but do not
-include rejected values in the error message.
+include rejected values in the error message. `${X:-default}` is not supported: a reference names
+only `NAME`. A quoted value cannot span several lines — write `\n` in double quotes for a line
+break.
 
-Schema validation failures use a stable, value-free error message so validator diagnostics cannot
-leak configuration secrets.
+Schema validation failures name the setting and a code, never a value: up to ten issues, such as
+`Configuration validation failed: PORT (invalid_type).` Section failures use the same form.
 
 ### Edge Runtimes
 
@@ -4467,12 +4480,15 @@ registered method throws `TypeError`, as does signing a named HEAD route. Name a
 route for a link that also verifies on HEAD. With header or media-type versioning, the signature can
 verify for another version of the same method and path with the same bindings.
 
-With `jwt: {}`, registration resolves JWT_SECRET from the explicit secret option, then the secrets
-manager, then configuration, then the runtime environment. HS256 requires at least 32 UTF-8 bytes
-for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing, short or wrongly typed keys
-throw `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup; they are
-read, compared and tried at startup, and an unreadable key, one under 2048 bits or a pair that does
-not belong together throws `AuthPluginConfigurationError`. Configure `jwt` explicitly to enable
+With `jwt: {}`, registration resolves the key named `jwt.secretName` (`JWT_SECRET` by default) from
+the explicit `jwt.secret` option, then the secrets manager, then configuration, then the runtime
+environment. `jwt.secret` takes one HS256 key or a rotation list: the first key signs and every key
+verifies. A key is at least 32 UTF-8 bytes for a string or 32 raw bytes for a byte array (RFC 7518
+§3.2); a value found under the name is split on commas into such a list, with spaces around a part
+ignored, while a key passed in code is never split. Missing, short or wrongly typed keys throw
+`AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup; they are read,
+compared and tried at startup, and an unreadable key, one under 2048 bits or a pair that does not
+belong together throws `AuthPluginConfigurationError`. Configure `jwt` explicitly to enable
 self-issued tokens; RBAC alone supplies no passive authentication strategy.
 
 <!-- version:history -->
@@ -4938,12 +4954,12 @@ Both are inert until configured, and neither changes an existing option.
   is read under `secretName` (default `SIGNING_SECRET`) from the secrets manager, then
   configuration, then the environment, in that order. A value read under `secretName` that holds
   commas, or an array given as `secret`, is a rotation list whose first entry signs; a literal
-  `secret` string is one secret. Each entry is at least 32 bytes and must differ from the JWT
-  secret, else `AuthPluginConfigurationError`. A token is `sv1.<kid>.<payload>.<mac>`, with an
-  HMAC-SHA-256 key derived per purpose by HKDF, so a value signed for one purpose never verifies for
-  another and no JWT verifier parses it. Values are signed, not encrypted. `sign` refuses a purpose
-  outside `^[a-z0-9][a-z0-9.-]{0,63}$`, the reserved `setu.` prefix, a lifetime outside 400 days and
-  a payload above 4 KiB; `verify` answers
+  `secret` string is one secret. Each entry is at least 32 bytes and must differ from every JWT key,
+  else `AuthPluginConfigurationError`. A token is `sv1.<kid>.<payload>.<mac>`, with an HMAC-SHA-256
+  key derived per purpose by HKDF, so a value signed for one purpose never verifies for another and
+  no JWT verifier parses it. Values are signed, not encrypted. `sign` refuses a purpose outside
+  `^[a-z0-9][a-z0-9.-]{0,63}$`, the reserved `setu.` prefix, a lifetime outside 400 days and a
+  payload above 4 KiB; `verify` answers
   `{ ok: false, reason: 'malformed' | 'invalid' | 'expired' }`.
 - **`signUrl(target, { expiresIn, origin?, tenant?, method? })`** appends a `signature` query
   parameter covering the path and every other query parameter in order (a target that already has a
@@ -5139,7 +5155,7 @@ import { AuthPlugin } from '@setu-ts/auth-plugin';
 app.register(
   AuthPlugin({
     jwt: {
-      secret: config.get('JWT_SECRET'), // HS256; use privateKey/publicKey PEMs for RS256
+      // No `secret`: the HS256 key is looked up under `secretName`, by default JWT_SECRET.
       audience: 'my-app-users', // written as `aud`, and enforced on verify
       issuer: 'my-app', // written as `iss`, and enforced on verify
     },
@@ -5267,7 +5283,7 @@ const app = createApplication({
   plugins: [
     RuntimePlugin(),
     AuthPlugin({
-      jwt: { secret: config.get('JWT_SECRET'), accessTokenRevocationStore: accessTokenRevocations },
+      jwt: { accessTokenRevocationStore: accessTokenRevocations },
     }),
   ],
 });
@@ -8322,12 +8338,14 @@ app.register(
 );
 
 // AWS Secrets Manager (KMS-backed)
-app.register(SecretsPlugin({ provider: 'aws-kms', options: { region: 'us-east-1' } }));
+app.register(
+  SecretsPlugin({ provider: 'aws-secrets-manager', options: { region: 'us-east-1' } }),
+);
 ```
 
-> `provider: 'aws-kms'` retrieves named secrets from AWS Secrets Manager, which encrypts values with
-> AWS KMS. KMS alone cannot store/retrieve named secrets by path, so `get`/`rotate` go through
-> Secrets Manager.
+> `provider: 'aws-secrets-manager'` retrieves named secrets from AWS Secrets Manager, which encrypts
+> values with AWS KMS. KMS alone cannot store/retrieve named secrets by path, so `get`/`rotate` go
+> through Secrets Manager.
 
 ### Usage
 
@@ -8345,34 +8363,48 @@ await secrets.rotate('database/password', newPassword); // throws for the env pr
 
 <!-- version:history -->
 
-| Option                                               | Provider                                          | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| ---------------------------------------------------- | ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                                           | —                                                 | `'env'` (default), `'aws-kms'`, `'gcp'`, `'azure'`, `'vault'`, `'credentials-file'` (0.14.0).                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `options.cacheTtl`                                   | all                                               | Read-cache TTL in seconds; `0` disables. Default `300`.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `options.prefix`                                     | `env`                                             | Prefix prepended to the derived env key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `options.configFallback`                             | `env`                                             | Default `true`: fall back to string values from `CAPABILITIES.CONFIG` for missing environment keys. `false` reads env only. Non-booleans throw at plugin construction naming `options.configFallback`; other providers ignore it. Absent CONFIG is silent.                                                                                                                                                                                                                                                      |
-| `options.region` / `accessKeyId` / `secretAccessKey` | `aws-kms`                                         | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are set together or neither.                                                                                                                                                                                                                                                                                                                                                                                            |
-| `options.endpoint`                                   | `aws-kms`                                         | LocalStack / emulator / private endpoint for the lazy client (ignored when `client` injected).                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `options.projectId`                                  | `gcp`                                             | GCP project id for resource paths.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `options.endpoint`                                   | `gcp`                                             | Private/regional endpoint for the lazy client as `host` or `host:port`, no scheme; TLS only (ignored when `client` injected).                                                                                                                                                                                                                                                                                                                                                                                   |
-| `options.vaultUrl`                                   | `azure`                                           | Key Vault URL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `options.disableChallengeResourceVerification`       | `azure`                                           | Since 0.14.0. Passed to the SDK's `SecretClient`; turns off its check that the authentication challenge names the vault's own domain. For an emulator or a test vault at `localhost` only. Default `false`.                                                                                                                                                                                                                                                                                                     |
-| `options.address` / `token` / `mount`                | `vault`                                           | Vault server address, token, KV mount (default `secret`).                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `fieldKeys`                                          | all                                               | Since 0.14.0. `SecretsFieldKeysOptions` `{ current, keys: Record<keyId, secretName>, blindIndex? }`: also provides `CAPABILITIES.FIELD_KEYRING`, an `IFieldKeyring` with keys derived by `createFieldKeyring`. Since 0.15.0 the named secrets are read through this plugin during `start()`, which fails naming the key id and the secret name, never the value, when one is missing or shorter than 32 bytes. Key ids are checked at construction (`RangeError`). The blind-index secret has no rotation path. |
-| `options.client`                                     | `aws-kms`/`gcp`/`azure`                           | Injected structural client facade (bypasses lazy import).                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `options.http`                                       | `vault`                                           | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `options.requestTimeoutMs`                           | `vault`, and since 0.14.0 `aws-kms`/`gcp`/`azure` | Bound on one backend call in ms, an SDK's own retries included; `0` disables. Default `5000`. A value outside `0`–`2147483647` throws `RangeError` at startup.                                                                                                                                                                                                                                                                                                                                                  |
-| `options.credentialsFile`                            | `credentials-file`                                | Since 0.14.0. `CredentialsFileOptions` `{ path?, contents?, keyName? }`: exactly one of `path` (read once with `runtime.fs`) and `contents` (Workers); the key is read from `runtime.env[keyName]`, default `SETU_CREDENTIALS_KEY`. Invalid shapes throw `TypeError` at construction.                                                                                                                                                                                                                           |
+| Option                                               | Provider                                                      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                                           | —                                                             | `'env'` (default), `'aws-secrets-manager'`, `'gcp'`, `'azure'`, `'vault'`, `'credentials-file'` (0.14.0), `'custom'`.                                                                                                                                                                                                                                                                                                                                                                                           |
+| `instance`                                           | —                                                             | A manager from `loadSecrets`, in place of `provider` and `options`; giving both is refused.                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `options.cacheTtlSeconds`                            | all                                                           | Read-cache TTL in seconds; `0` disables. Default `300`.                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `options.staleOnOutage`                              | all                                                           | Serve the last cached value while the provider cannot be reached. Default `true`.                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `options.prefix`                                     | `env`                                                         | Prefix prepended to the derived env key.                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `options.configFallback`                             | `env`                                                         | Default `true`: fall back to string values from `CAPABILITIES.CONFIG` for missing environment keys. `false` reads env only. Non-booleans throw at plugin construction naming `options.configFallback`; other providers refuse the option. Absent CONFIG is silent.                                                                                                                                                                                                                                              |
+| `options.region` / `accessKeyId` / `secretAccessKey` | `aws-secrets-manager`                                         | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are set together or neither.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `options.endpoint`                                   | `aws-secrets-manager`                                         | LocalStack / emulator / private endpoint for the lazy client (ignored when `client` injected).                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `options.projectId`                                  | `gcp`                                                         | GCP project id for resource paths.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `options.endpoint`                                   | `gcp`                                                         | Private/regional endpoint for the lazy client as `host` or `host:port`, no scheme; TLS only (ignored when `client` injected).                                                                                                                                                                                                                                                                                                                                                                                   |
+| `options.vaultUrl`                                   | `azure`                                                       | Key Vault URL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `options.disableChallengeResourceVerification`       | `azure`                                                       | Since 0.14.0. Passed to the SDK's `SecretClient`; turns off its check that the authentication challenge names the vault's own domain. For an emulator or a test vault at `localhost` only. Default `false`.                                                                                                                                                                                                                                                                                                     |
+| `options.address` / `token` / `mount`                | `vault`                                                       | Vault server address, token, KV mount (default `secret`). The token is text or a function that supplies one.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `fieldKeys`                                          | all                                                           | Since 0.14.0. `SecretsFieldKeysOptions` `{ current, keys: Record<keyId, secretName>, blindIndex? }`: also provides `CAPABILITIES.FIELD_KEYRING`, an `IFieldKeyring` with keys derived by `createFieldKeyring`. Since 0.15.0 the named secrets are read through this plugin during `start()`, which fails naming the key id and the secret name, never the value, when one is missing or shorter than 32 bytes. Key ids are checked at construction (`RangeError`). The blind-index secret has no rotation path. |
+| `options.client`                                     | `aws-secrets-manager`/`gcp`/`azure`                           | Injected structural client facade (bypasses lazy import).                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `options.http`                                       | `vault`                                                       | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `options.requestTimeoutMs`                           | `vault`, and since 0.14.0 `aws-secrets-manager`/`gcp`/`azure` | Bound on one backend call in ms, an SDK's own retries included; `0` disables. Default `5000`. A value outside `0`–`2147483647` throws `RangeError` at startup.                                                                                                                                                                                                                                                                                                                                                  |
+| `options.credentialsFile`                            | `credentials-file`                                            | Since 0.14.0. `CredentialsFileOptions` `{ path?, contents?, keyName? }`: exactly one of `path` (read once with `runtime.fs`) and `contents` (Workers); the key is read from `runtime.env[keyName]`, default `SETU_CREDENTIALS_KEY`, and when it is not set there from the configuration under the same name. Invalid shapes throw `TypeError` at construction.                                                                                                                                                  |
+| `options.instance`                                   | `custom`                                                      | An application-supplied `SecretProvider` (`connect`, `disconnect`, `isReady`, optional `isHealthy`, `get`, `set`), validated at construction.                                                                                                                                                                                                                                                                                                                                                                   |
+
+Each provider takes only the rows named for it, and the plugin takes only `provider`, `options`,
+`fieldKeys` and `instance`; any other key is refused by name at construction, as are the old names
+`aws-kms` and `cacheTtl`, each refusal naming the current one. Concurrent reads of one secret share
+one provider read (on a request-bound runtime such as Workers each request reads for itself). While
+the provider cannot be reached, the last value of a secret stays in use and the provider is asked
+again every 10 seconds; an answer that the secret is not found, or a refusal, ends the stale value
+for that name. A secret that was never read, or `cacheTtlSeconds: 0`, leaves no value to keep.
+`staleOnOutage: false` turns that off, so a refresh that fails fails the read.
 
 <!-- version:history -->
 
-Since 0.14.0 the `aws-kms`, `gcp` and `azure` arms answer an outage — a refused or lost connection,
-an expired `requestTimeoutMs`, a `5xx`, a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED` — with
-`SecretProviderUnavailableError` (`503`), as Vault does; any other failure (a refused credential) is
-an `Error` whose message starts `<ProviderClass> <get|set> failed:`. Their lazily adapted clients
-carry a non-mutating readiness probe — `ListSecrets` (`MaxResults: 1`), `listSecrets`
-(`pageSize: 1`), `listPropertiesOfSecrets` (one page of one) — that reads reachable whenever the
-backend answers, a refused credential included.
+Since 0.14.0 the `aws-secrets-manager`, `gcp` and `azure` arms answer an outage — a refused or lost
+connection, an expired `requestTimeoutMs`, a `5xx`, a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED` —
+with `SecretProviderUnavailableError` (`503`), as Vault does; any other failure (a refused
+credential) is an `Error` whose message starts `<ProviderClass> <get|set> failed:`. Their lazily
+adapted clients carry a non-mutating readiness probe — `ListSecrets` (`MaxResults: 1`),
+`listSecrets` (`pageSize: 1`), `listPropertiesOfSecrets` (one page of one) — that reads reachable
+whenever the backend answers, a refused credential included. Since 0.15.0 a stored value that is not
+text — AWS `SecretBinary`, GCP bytes that are not valid UTF-8 — is refused by name, and an AWS
+secret marked for deletion reads as absent; the providers return text only.
 
 ### Exports
 
@@ -8381,7 +8413,7 @@ backend answers, a refused credential included.
 - `SecretsPlugin(options?)` — plugin factory.
 - `SecretsService` — the `ISecretManager` implementation (provider + read cache). Its `get` throws
   `SecretNotFoundError` from `@setu-ts/common` when a secret does not exist.
-- `EnvProvider`, `AwsKmsProvider`, `GcpSecretManagerProvider`, `AzureKeyVaultProvider`,
+- `EnvProvider`, `AwsSecretsManagerProvider`, `GcpSecretManagerProvider`, `AzureKeyVaultProvider`,
   `HashiCorpVaultProvider` — provider classes.
 - `SecretProviderUnavailableError` — **since 0.9.0**, a provider that cannot be reached, answered
   **`503 Service Unavailable`** through a status hint. `HashiCorpVaultProvider` rejects with it when
@@ -8406,23 +8438,44 @@ backend answers, a refused credential included.
   documented rather than removed: making `set()` mean one thing is a contract question deliberately
   ungrouped.
 
-| Provider        | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                        |
-| --------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `env`           | rejects                       | rejects                                                                                             | yes — `readonly-status.test.ts` pins the `501` refusal |
-| `vault` (KV v2) | writes a new version          | **creates** the secret                                                                              | yes — real HashiCorp Vault (X20)                       |
-| `aws-kms`       | writes a new version          | **refuses** — `PutSecretValueCommand` requires the secret to exist; the provider has no create path | yes — real LocalStack (X20 addendum)                   |
-| `gcp`           | adds a new version            | **refuses** — `addSecretVersion` requires the secret container to pre-exist                         | no — no local emulator; stated, not claimed            |
-| `azure`         | writes a new version          | **creates** the secret                                                                              | no — no local emulator; stated, not claimed            |
+| Provider              | `set()` on an existing secret | `set()` on a name that does not exist                                                               | Verified against a real backend                                     |
+| --------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `env`                 | rejects                       | rejects                                                                                             | yes — `readonly-status.test.ts` pins the `501` refusal              |
+| `vault` (KV v2)       | writes a new version          | **creates** the secret                                                                              | yes — real HashiCorp Vault (X20)                                    |
+| `aws-secrets-manager` | writes a new version          | **refuses** — `PutSecretValueCommand` requires the secret to exist; the provider has no create path | yes — real LocalStack (X20 addendum)                                |
+| `gcp`                 | adds a new version            | **refuses** — `addSecretVersion` requires the secret container to pre-exist                         | stand-in only — floci-gcp (X123), `5 NOT_FOUND`                     |
+| `azure`               | writes a new version          | **creates** the secret                                                                              | stand-in only — Lowkey Vault (X123 and this package's guarded test) |
 
-A bootstrap that assumes `set()` creates is correct for `vault` and `azure`, and wrong for `aws-kms`
-and `gcp`. On those two, create the secret out of band before the first `set()`.
+A bootstrap that assumes `set()` creates is correct for `vault` and `azure`, and wrong for
+`aws-secrets-manager` and `gcp`. On those two, create the secret out of band before the first
+`set()`.
+
+<!-- version:history -->
+
+**Vault fields and tokens (0.15.0).** A name without `#` reads and writes the KV item's `value`
+field; `db/main#password` addresses the `password` field of `db/main`. A write reads the item first,
+changes that one field and sends the version it read, keeping every other field: an item changed in
+between is read and tried again, up to three times, and a write is refused when another field holds
+a number that cannot be written back exactly, so the token needs read as well as create/update
+rights on the path. The `token` option takes a function, asked once at start and again only after
+Vault refuses the token with HTTP 403, which retries the request once; while a fresh token is
+refused as well, the function rests for 10 seconds. A token is visible ASCII characters without
+spaces. The client follows one redirect, and only to the configured address; a cluster that
+redirects elsewhere refuses the request with that reason, so set `address` to the active node or the
+load balancer.
 
 <!-- version:history -->
 
 - `SecretsServiceOptions`, `SecretsPluginOptions`, `SecretsFieldKeysOptions` (0.14.0),
-  `SecretsProviderType`, `SecretsProviderOptions`, `AwsKmsProviderOptions`,
-  `GcpSecretManagerProviderOptions`, `AzureKeyVaultProviderOptions`, `HashiCorpVaultProviderOptions`
-  — option types.
+  `SecretsProviderType`, `AwsSecretsManagerProviderOptions`, `GcpSecretManagerProviderOptions`,
+  `AzureKeyVaultProviderOptions`, `HashiCorpVaultProviderOptions` — option types. The per-provider
+  arms of `SecretsPluginOptions` are `EnvSecretsOptions`, `AwsSecretsOptions`, `GcpSecretsOptions`,
+  `AzureSecretsOptions`, `VaultSecretsOptions`, `CredentialsFileSecretsOptions` and
+  `CustomSecretsOptions`; `SecretProvider` is the contract a `'custom'` store implements.
+- `loadSecrets(runtime, options?)` — a ready `ISecretManager` built outside an application, from the
+  same options the plugin takes plus `config`. Hand the manager it returned to
+  `SecretsPlugin({ instance })`, which registers it unchanged, keeps its provider's reachability
+  check and disconnects the provider when the application closes.
 - `IAwsSecretsClient`, `IGcpSecretsClient`, `IAzureSecretsClient`, `IVaultHttp` — structural
   injection types.
 - `ISecretManager` — re-exported from `@setu-ts/common` (`get` / `has` / `rotate`).
@@ -8465,6 +8518,12 @@ capability. The probe is cached for 5 seconds and bounded at 2 seconds through `
 
 `data` reports `{ provider, reachable }`, where `reachable` is `true`, `false`, or `'unknown'`.
 
+Since 0.15.0 the indicator registers with `readiness: false`: it reports in `/health` and no longer
+takes the application out of `/ready`, because the last cached values keep serving during an outage.
+With `staleOnOutage: false` a value is not used past `cacheTtlSeconds`, and with
+`cacheTtlSeconds: 0` nothing is kept, so reads can fail while `/ready` stays up. Include it in
+readiness with `HealthPlugin({ readiness: { include: ['secrets'] } })`.
+
 ### Notes
 
 - `EnvProvider` is read-only: `rotate()` and provider `set` reject. It reads `IRuntimeServices.env`
@@ -8476,8 +8535,8 @@ capability. The probe is cached for 5 seconds and bounded at 2 seconds through `
 - Direct construction accepts `new EnvProvider(env, { prefix?, config? })`, where `config` is
   `Pick<IConfig, 'get'>` and is consulted only when the environment lacks a string at the derived
   key. On Node the environment map is live; Deno and Workers use copies. The service's normal
-  `options.cacheTtl` applies to found values from either source; misses are never cached. Provider
-  health remains lifecycle-only.
+  `options.cacheTtlSeconds` applies to found values from either source; misses are never cached.
+  Provider health remains lifecycle-only.
 - ConfigPlugin's `.env`-only keys now resolve through this fallback. A validation schema must
   declare the secret key or pass it through; a stripped key remains missing. `${NAME}` references in
   config-sourced secrets are expanded by default: use `ConfigPlugin({ expandVariables: false })` for
@@ -12867,11 +12926,11 @@ import { FeatureFlagsPlugin } from '@setu-ts/feature-flags-plugin';
 
 app.register(
   FeatureFlagsPlugin({
-    provider: 'config',
+    provider: 'static',
     options: {
       flags: {
         'new-dashboard': { enabled: true, percentage: 50 },
-        'beta-features': { enabled: false, users: ['user1', 'user2'] },
+        'beta-features': { enabled: true, users: ['user1', 'user2'], percentage: 0 },
         'dark-mode': { enabled: true },
       },
     },
@@ -12910,10 +12969,11 @@ app.router.get('/beta', {
 
 | Option                       | Provider(s)            | Required                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------- | ---------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                   | all                    | yes                     | Discriminant: `'config'`, `'memory'`, `'database'`, `'launchdarkly'`, or `'custom'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `options.flags`              | `'config'`, `'memory'` | config: yes, memory: no | Static `Readonly<Record<string, FlagDefinition>>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `provider`                   | all                    | yes                     | Discriminant: `'static'`, `'memory'`, `'database'`, `'launchdarkly'`, or `'custom'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `options.flags`              | `'static'`, `'memory'` | static: yes, memory: no | Static `Readonly<Record<string, FlagDefinition>>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `options.store`              | `'database'`           | yes                     | Injected `IFlagStore` providing `{ loadFlags(): Promise<...> }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `options.refreshIntervalMs`  | `'database'`           | no                      | Poll cadence; a whole number of milliseconds from 1 to 2147483647; defaults to `30000`                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `options.requestTimeoutMs`   | `'database'`           | no                      | Bounds one load of the store; a finite number from 0 to 2147483647, defaults to `5000`; `0` means no limit. A load past the bound is a failed load. Loads never overlap: a poll due while a load runs is skipped. A failed first load stops startup; a later poll failure keeps the last good snapshot                                                                                                                                                                                                                                                |
 | `options.sdkKey`             | `'launchdarkly'`       | unless `client`         | LaunchDarkly SDK key; a missing key with no `client` throws at `register()`                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `options.client`             | `'launchdarkly'`       | no                      | Prebuilt `ILaunchDarklyClient`; suppresses the lazy SDK import                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `options.module`             | `'launchdarkly'`       | no                      | SDK module to adapt instead of importing — the test seam                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -12923,6 +12983,10 @@ app.router.get('/beta', {
 | `maxCachedContexts`          | `'launchdarkly'`       | no                      | Wrapper option: LRU snapshot cap, default 10,000; positive integer or RangeError at provider construction. Hits refresh recency; evicted contexts return fallback while refilling                                                                                                                                                                                                                                                                                                                                                                     |
 | `options.instance`           | `'custom'`             | yes                     | Pre-built `FlagProvider` instance                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
+An unknown key in the plugin options or in a provider's `options` is refused with a `TypeError` for
+every provider; a key set to `undefined` counts as absent. `provider: 'config'` is refused: the arm
+is now `'static'`.
+
 ### Exports
 
 | Symbol                         | Kind             | Description                                                                                                                                                               |
@@ -12930,7 +12994,7 @@ app.router.get('/beta', {
 | `FeatureFlagsPlugin`           | function         | Plugin factory — registers `IFeatureFlags` under `CAPABILITIES.FEATURE_FLAGS`                                                                                             |
 | `FeatureFlagService`           | class            | Service implementing `IFeatureFlags`                                                                                                                                      |
 | `createProvider`               | function         | Provider factory dispatching on the `provider` discriminant                                                                                                               |
-| `ConfigProvider`               | class            | Immutable config-backed provider                                                                                                                                          |
+| `StaticProvider`               | class            | Immutable static flag provider                                                                                                                                            |
 | `MemoryProvider`               | class            | Mutable in-process provider with `setFlag`/`removeFlag`/`replaceFlags`                                                                                                    |
 | `DatabaseProvider`             | class            | Polled database-backed provider                                                                                                                                           |
 | `LaunchDarklyProvider`         | class            | LaunchDarkly-backed provider bridging its async SDK to the sync contract                                                                                                  |
@@ -12947,11 +13011,11 @@ app.router.get('/beta', {
 | `createFlagGuard`              | function         | Free-function route guard — short-circuits to a redirect or a titled refusal when the flag is off; `statusCode` must be an integer 400–599, else `RangeError` at creation |
 | `FlagProvider`                 | interface        | Port implemented by all providers, and by the `'custom'` arm's instance                                                                                                   |
 | `FlagProviderStatus`           | interface        | Health status shape (`{ healthy, detail? }`)                                                                                                                              |
-| `FlagProviderType`             | type             | `'config' \| 'memory' \| 'database' \| 'launchdarkly' \| 'custom'`                                                                                                        |
-| `FlagDefinition`               | interface        | `{ enabled, percentage?, users?, tenants? }`                                                                                                                              |
+| `FlagProviderType`             | type             | `'static' \| 'memory' \| 'database' \| 'launchdarkly' \| 'custom'`                                                                                                        |
+| `FlagDefinition`               | interface        | `{ enabled, percentage?, users?, tenants? }` — no other field                                                                                                             |
 | `IFlagStore`                   | interface        | Structural facade for `DatabaseProvider`                                                                                                                                  |
-| `FeatureFlagsPluginOptions`    | type             | Discriminated union of the four provider option shapes                                                                                                                    |
-| `ConfigProviderOptions`        | interface        | The `'config'` arm — requires `options.flags`                                                                                                                             |
+| `FeatureFlagsPluginOptions`    | type             | Discriminated union of the five provider option shapes                                                                                                                    |
+| `StaticProviderOptions`        | interface        | The `'static'` arm — requires `options.flags`                                                                                                                             |
 | `MemoryProviderOptions`        | interface        | The `'memory'` arm — `options.flags` optional                                                                                                                             |
 | `DatabaseProviderOptions`      | interface        | The `'database'` arm — requires `options.store`                                                                                                                           |
 | `LaunchDarklyProviderOptions`  | interface        | The `'launchdarkly'` arm                                                                                                                                                  |
@@ -12963,24 +13027,32 @@ app.router.get('/beta', {
 ### Notes
 
 - `IFeatureFlags.isEnabled` is **synchronous**; providers refresh their state out of band.
-- **Tenant restriction.** `FlagDefinition.tenants` is a restriction, not an allowlist: when present
-  and non-empty, the flag is `false` for any context whose `tenantId` is not in the list — including
-  a context with no tenant — and it is evaluated **ahead of every other rule**, so it cannot be
-  overridden by `users` or `enabled: true`. When absent, evaluation is unchanged.
-  `FlagContext.tenantId` is optional, so existing callers and implementors are source-compatible; a
-  context without a `tenantId` only matters against a flag that scopes itself. `createFlagGuard`
-  derives `tenantId` from `ctx.request.tenant?.id` (omitting it when absent) unless
-  `options.context` is supplied.
-- The allowlist (`users`) **overrides** `enabled: false` — `{ enabled: false, users: ['user1'] }`
-  evaluates to `true` for `userId: 'user1'`.
-- `enabled` is `true` or `false`. A definition of another form is refused in the options, and in a
-  database row it is off and logged once per load.
-
-- Percentage rollout uses deterministic FNV-1a 32-bit bucketing over `` `${flag}:${userId}` ``.
+- **Evaluation order.** `enabled: false` is off for everyone, listed users included. Then `tenants`,
+  when present, restricts the flag: the flag is `false` for any context whose `tenantId` is not in
+  the list — including a context with no tenant — so a non-matching tenant cannot be overridden by
+  `users`. Then a listed `users` entry is on. Then `percentage` decides. To open a flag for a few
+  users only, use `{ enabled: true, users: ['user1'], percentage: 0 }`. `FlagContext.tenantId` is
+  optional, so existing callers and implementors are source-compatible; a context without a
+  `tenantId` only matters against a flag that scopes itself. `createFlagGuard` derives `tenantId`
+  from `ctx.request.tenant?.id` (omitting it when absent) unless `options.context` is supplied.
+- A definition may carry only `enabled`, `percentage`, `users` and `tenants`. An unknown field, an
+  empty `users` or `tenants` list, or another malformed member is refused in code. From a store,
+  that flag is off for everyone, the other flags load, and the problem is logged once per flag until
+  the problem text changes or the flag loads cleanly. A store query should return only those four
+  fields and leave out an empty or null list.
+- The guard's `context` is a static object or a function called once per request; the function may
+  return a context, `undefined` (meaning no context, not the derived one), or a promise of either. A
+  throwing or rejecting function propagates and the handler does not run.
+- Percentage rollout uses deterministic MurmurHash3 x86 32-bit bucketing over 10,000 steps: the flag
+  seeds the hash of the `userId`, so two flags pick different users. The threshold is
+  `Math.round(percentage * 100)` steps of 0.01; `100` and above is on for everyone, `0` and below is
+  off, a percentage above 0 that rounds to 0 steps is off, and a partial rollout with no `userId` is
+  off. Without a `userId`, LaunchDarkly evaluates every visitor as the shared `__anonymous__` key,
+  so pass your own key, such as a cookie id, as `userId` to tell visitors apart.
 - `FlagContext.attributes` is accepted but not consumed by the built-in evaluators; the `'custom'`
   arm is its extension point.
 - `IFeatureFlags.isEnabledAsync` is **optional** and additive. Providers with a purely local
-  snapshot (config, memory, database) have nothing to await, so `FeatureFlagService` resolves the
+  snapshot (static, memory, database) have nothing to await, so `FeatureFlagService` resolves the
   synchronous evaluation for them. Both entry points funnel through one provider, so a configured
   option governs them identically.
 - **LaunchDarkly.** Every evaluation method on the Node server SDK is asynchronous, so it cannot
@@ -12995,14 +13067,18 @@ app.router.get('/beta', {
   `fallbackValue` and schedules a background refill; once that refill completes successfully, later
   reads for that context are real LaunchDarkly state (a read before it completes, or after it fails,
   also returns `fallbackValue`); a caller that varies an attribute per request gets one
-  `fallbackValue` per new attribute set on the sync path. `start()` prewarms the anonymous context
-  and an SDK `update` event drops the cache. Use `isEnabledAsync` wherever a wrong answer on a cold
-  context would matter — and wherever the attributes vary per request; it awaits `boolVariation` and
-  carries no such caveat. With a `tenantId`, LaunchDarkly receives a multi-context
-  `{ kind: 'multi', user, tenant }` — target tenants with the context kind `tenant`; the attributes
-  `key`, `kind`, `anonymous` and `_meta` are dropped from `FlagContext.attributes` (one warning per
-  name, naming the attribute never its value), `name` is an ordinary attribute, and an empty
-  `userId`/`tenantId` counts as absent. The provider is Node/Deno/Bun only (the SDK uses
+  `fallbackValue` per new attribute set on the sync path. `start()` prewarms the anonymous context.
+  An SDK `update` naming one flag makes only that flag fall back to `fallbackValue` until its refill
+  lands; other flags keep answering from their snapshot. An update without a flag key drops every
+  snapshot. `stop()` sends pending events with a bounded `flush()` before closing the client. Use
+  `isEnabledAsync` wherever a wrong answer on a cold context would matter — and wherever the
+  attributes vary per request; it awaits `boolVariation` and carries no such caveat. Once the client
+  is connected, `isEnabledAsync` answers `false` for an unknown flag, even when `fallbackValue` is
+  `true`; before connection it returns `fallbackValue`. With a `tenantId`, LaunchDarkly receives a
+  multi-context `{ kind: 'multi', user, tenant }` — target tenants with the context kind `tenant`;
+  the attributes `key`, `kind`, `anonymous` and `_meta` are dropped from `FlagContext.attributes`
+  (one warning per name, naming the attribute never its value), `name` is an ordinary attribute, and
+  an empty `userId`/`tenantId` counts as absent. The provider is Node/Deno/Bun only (the SDK uses
   `node:events` and Node HTTP), and the SDK is never a hard dependency.
 
 ---
@@ -17525,7 +17601,7 @@ app.register(ConfigPlugin({ validationSchema: AppConfigSchema }));
 app.register(DatabasePlugin());
 
 // Add auth
-app.register(AuthPlugin({ jwt: { secret: config.get('JWT_SECRET') } }));
+app.register(AuthPlugin({ jwt: {} })); // the key is JWT_SECRET
 
 // Add OpenAPI docs
 app.register(OpenApiPlugin({ title: 'My API', version: '1.0.0' }));

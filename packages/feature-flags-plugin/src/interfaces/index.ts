@@ -4,7 +4,7 @@
  * @module
  */
 
-import type { FlagContext } from '@setu-ts/common';
+import type { FlagContext, IRequestContext } from '@setu-ts/common';
 import type { ILaunchDarklyClient } from '../providers/launchdarkly-module.ts';
 
 // ── Flag definition ────────────────────────────────────────────────────────
@@ -22,17 +22,26 @@ export interface FlagDefinition {
   readonly enabled: boolean;
   /**
    * Optional percentage rollout (0-100): a finite number. 100 and above is on
-   * for everyone, 0 and below is off.
+   * for everyone, 0 and below is off. The threshold is taken in steps of
+   * 0.01 (`Math.round(percentage * 100)`), so a percentage above 0 that
+   * rounds to 0 steps is off.
    */
   readonly percentage?: number;
-  /** Optional user allowlist — overrides `enabled: false`. A list of strings. */
+  /**
+   * Optional user allowlist. When the flag is enabled and the tenant
+   * restriction passes, a listed user is on ahead of any percentage
+   * rollout. A list of strings naming at least one user; an empty list is
+   * refused.
+   */
   readonly users?: readonly string[];
   /**
-   * Optional tenant restriction. When present and non-empty, the flag is
-   * `false` for any context whose `tenantId` is not in this list — including a
-   * context with no tenant — and this restriction is evaluated ahead of every
-   * other rule (it is not an allowlist: it cannot be overridden by `users`).
-   * When absent, evaluation is unchanged. A list of strings.
+   * Optional tenant restriction. When present, the flag is `false` for any
+   * context whose `tenantId` is not in this list — including a context with
+   * no tenant — and this restriction is evaluated after `enabled: false`
+   * and ahead of `users` and `percentage` (it is not an allowlist: `users`
+   * cannot override it). When
+   * absent, evaluation is unchanged. A list of strings naming at least one
+   * tenant; an empty list is refused.
    *
    * @since 0.2.0
    */
@@ -49,7 +58,7 @@ export interface FlagDefinition {
  * can report its own identity honestly rather than masquerading as one of the
  * three built-ins — otherwise the health indicator would name the wrong provider.
  */
-export type FlagProviderType = 'config' | 'memory' | 'database' | 'launchdarkly' | 'custom';
+export type FlagProviderType = 'static' | 'memory' | 'database' | 'launchdarkly' | 'custom';
 
 /** Status reported by a flag provider. */
 export interface FlagProviderStatus {
@@ -116,10 +125,10 @@ export interface IFlagStore {
 
 // ── Plugin options ─────────────────────────────────────────────────────────
 
-/** Options for the `'config'` provider arm. */
-export interface ConfigProviderOptions {
+/** Options for the `'static'` provider arm. */
+export interface StaticProviderOptions {
   /** Provider type discriminant. */
-  provider: 'config';
+  provider: 'static';
   /** Static flag map. */
   options: { readonly flags: Readonly<Record<string, FlagDefinition>> };
 }
@@ -141,6 +150,13 @@ export interface DatabaseProviderOptions {
     readonly store: IFlagStore;
     /** Poll interval: a whole number of milliseconds from 1 to 2147483647 (default 30000). */
     readonly refreshIntervalMs?: number;
+    /**
+     * How long one load of the store may run, in milliseconds (default 5000);
+     * `0` means no limit. A load past it is a failed load.
+     *
+     * @since 0.15.0
+     */
+    readonly requestTimeoutMs?: number;
   };
 }
 
@@ -171,8 +187,9 @@ export interface LaunchDarklyProviderConfig {
   readonly module?: unknown;
   /**
    * Value returned by the synchronous `isEnabled` for a context whose snapshot
-   * has not loaded yet, and used as the SDK default in `isEnabledAsync`.
-   * Defaults to `false`. A boolean.
+   * has not loaded yet. It is also the SDK default in `isEnabledAsync` while
+   * the client has not completed initialization; once initialized, an unknown
+   * flag defaults to `false` there. Defaults to `false`. A boolean.
    */
   readonly fallbackValue?: boolean;
   /**
@@ -218,7 +235,7 @@ export interface CustomProviderOptions {
  * @since 0.1.0
  */
 export type FeatureFlagsPluginOptions =
-  | ConfigProviderOptions
+  | StaticProviderOptions
   | MemoryProviderOptions
   | DatabaseProviderOptions
   | LaunchDarklyProviderOptions
@@ -241,6 +258,13 @@ export interface FlagGuardOptions {
    * `fallback` is set.
    */
   statusCode?: number;
-  /** Static context override for the flag evaluation. */
-  context?: FlagContext;
+  /**
+   * Context override for the flag evaluation: a static context, or a function
+   * called once per request with the request context before the flag is read.
+   * The function may return a context, or `undefined` for no context, or a
+   * promise of either.
+   */
+  context?:
+    | FlagContext
+    | ((ctx: IRequestContext) => FlagContext | undefined | Promise<FlagContext | undefined>);
 }

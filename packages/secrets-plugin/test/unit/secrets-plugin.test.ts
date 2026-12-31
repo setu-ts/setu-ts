@@ -5,13 +5,14 @@ import type { ISecretManager } from '@setu-ts/common';
 
 import { createProvider, SecretsPlugin } from '../../src/plugin/secrets-plugin.ts';
 import { EnvProvider } from '../../src/providers/env-provider.ts';
-import { AwsKmsProvider } from '../../src/providers/aws-kms.ts';
+import { AwsSecretsManagerProvider } from '../../src/providers/aws-secrets-manager.ts';
 import { GcpSecretManagerProvider } from '../../src/providers/gcp-secret-manager.ts';
 import { AzureKeyVaultProvider } from '../../src/providers/azure-key-vault.ts';
 import { HashiCorpVaultProvider } from '../../src/providers/vault.ts';
 import type {
+  EnvSecretsOptions,
   IVaultHttp,
-  SecretsProviderOptions,
+  SecretsPluginOptions,
   SecretsProviderType,
 } from '../../src/interfaces/index.ts';
 import { createFakeContext } from '../fixtures/fake-context.ts';
@@ -31,25 +32,31 @@ describe('SecretsPlugin metadata', () => {
 
 describe('SecretsPlugin configFallback', () => {
   it.each(['false', 0, 1, null, {}, []])('rejects non-booleans at construction (%j)', (value) => {
-    const options = { configFallback: value } as unknown as SecretsProviderOptions;
+    const options = { configFallback: value } as unknown as EnvSecretsOptions;
     expect(() => SecretsPlugin({ options })).toThrow(TypeError);
     expect(() => SecretsPlugin({ provider: 'env', options })).toThrow('options.configFallback');
   });
 
-  it.each(['aws-kms', 'gcp', 'azure', 'vault'] as const)(
-    'ignores configFallback for %s',
+  it.each(['aws-secrets-manager', 'gcp', 'azure', 'vault'] as const)(
+    'refuses configFallback as a foreign key for %s',
     (provider) => {
       expect(() =>
         SecretsPlugin({
           provider,
-          options: { configFallback: 'ignored' } as unknown as SecretsProviderOptions,
+          options: { configFallback: true } as unknown as EnvSecretsOptions,
         }),
-      ).not.toThrow();
+      ).toThrow(TypeError);
+      expect(() =>
+        SecretsPlugin({
+          provider,
+          options: { configFallback: true } as unknown as EnvSecretsOptions,
+        }),
+      ).toThrow(/configFallback/);
     },
   );
 
-  it.each(['aws-kms', 'gcp', 'azure', 'vault'] as const)(
-    'never reads configFallback for %s',
+  it.each(['aws-secrets-manager', 'gcp', 'azure', 'vault'] as const)(
+    'reads configFallback once, to refuse it, for %s',
     (provider) => {
       let reads = 0;
       const options = {
@@ -58,8 +65,10 @@ describe('SecretsPlugin configFallback', () => {
           return true;
         },
       };
-      SecretsPlugin({ provider, options });
-      expect(reads).toBe(0);
+      expect(() => SecretsPlugin({ provider, options } as unknown as SecretsPluginOptions)).toThrow(
+        TypeError,
+      );
+      expect(reads).toBe(1);
     },
   );
 
@@ -97,7 +106,7 @@ describe('SecretsPlugin configFallback', () => {
     const config = createFakeConfig({ TOKEN: 'config-only' });
     const { ctx, logs } = createFakeContext({}, true, true, config);
     const options: { configFallback?: unknown } = { configFallback: false };
-    const plugin = SecretsPlugin({ options: options as SecretsProviderOptions });
+    const plugin = SecretsPlugin({ options: options as EnvSecretsOptions });
     // A string would have been refused at construction; it must not take effect now.
     options.configFallback = 'false';
     await plugin.register(ctx);
@@ -127,12 +136,11 @@ describe('SecretsPlugin configFallback', () => {
   it.each([
     [
       'an inherited value',
-      (): SecretsProviderOptions =>
-        Object.create({ configFallback: false }) as SecretsProviderOptions,
+      (): EnvSecretsOptions => Object.create({ configFallback: false }) as EnvSecretsOptions,
     ],
     [
       'a class accessor',
-      (): SecretsProviderOptions =>
+      (): EnvSecretsOptions =>
         new (class {
           get configFallback(): boolean {
             return false;
@@ -141,7 +149,7 @@ describe('SecretsPlugin configFallback', () => {
     ],
     [
       'a non-enumerable own value',
-      (): SecretsProviderOptions =>
+      (): EnvSecretsOptions =>
         Object.defineProperty({}, 'configFallback', { value: false, enumerable: false }),
     ],
   ])('honours configFallback false supplied as %s', async (_label, makeOptions) => {
@@ -156,7 +164,7 @@ describe('SecretsPlugin configFallback', () => {
   it('passes other options through untouched, including an inherited prefix', async () => {
     const config = createFakeConfig({ TOKEN: 'unprefixed-config' });
     const { ctx } = createFakeContext({ APP_TOKEN: 'prefixed-env' }, true, true, config);
-    const options = Object.create({ prefix: 'APP_' }) as SecretsProviderOptions;
+    const options = Object.create({ prefix: 'APP_' }) as EnvSecretsOptions;
     await SecretsPlugin({ options }).register(ctx);
     const service = ctx.services.get<ISecretManager>(CAPABILITIES.SECRETS);
     expect(await service.get('token')).toBe('prefixed-env');
@@ -184,10 +192,10 @@ describe('SecretsPlugin configFallback', () => {
       getSecretValue: (): Promise<string | null> => Promise.resolve(null),
       putSecretValue: (): Promise<void> => Promise.resolve(),
     };
-    await SecretsPlugin({ provider: 'aws-kms', options: { client } }).register(ctx);
+    await SecretsPlugin({ provider: 'aws-secrets-manager', options: { client } }).register(ctx);
     expect(await ctx.services.get<ISecretManager>(CAPABILITIES.SECRETS).has('token')).toBe(false);
     expect(get).not.toHaveBeenCalled();
-    expect(logs[0].meta).toEqual({ provider: 'aws-kms', configFallback: false });
+    expect(logs[0].meta).toEqual({ provider: 'aws-secrets-manager', configFallback: false });
   });
 
   it('does not cache misses and caches config values with the configured TTL', async () => {
@@ -195,7 +203,7 @@ describe('SecretsPlugin configFallback', () => {
     const { ctx } = createFakeContext({}, false, true, createFakeConfig(data));
     let now = 0;
     (ctx.runtime as { hrtime: () => number }).hrtime = () => now;
-    await SecretsPlugin({ options: { cacheTtl: 1 } }).register(ctx);
+    await SecretsPlugin({ options: { cacheTtlSeconds: 1 } }).register(ctx);
     const service = ctx.services.get<ISecretManager>(CAPABILITIES.SECRETS);
     expect(await service.has('token')).toBe(false);
     await expect(service.get('token')).rejects.toThrow('Secret not found');
@@ -218,7 +226,7 @@ describe('createProvider', () => {
   });
   it('builds the matching provider for each id', () => {
     expect(createProvider('env', {}, {})).toBeInstanceOf(EnvProvider);
-    expect(createProvider('aws-kms', {}, {})).toBeInstanceOf(AwsKmsProvider);
+    expect(createProvider('aws-secrets-manager', {}, {})).toBeInstanceOf(AwsSecretsManagerProvider);
     expect(createProvider('gcp', {}, {})).toBeInstanceOf(GcpSecretManagerProvider);
     expect(createProvider('azure', {}, {})).toBeInstanceOf(AzureKeyVaultProvider);
     expect(createProvider('vault', {}, {})).toBeInstanceOf(HashiCorpVaultProvider);
@@ -229,8 +237,8 @@ describe('createProvider', () => {
       getSecretValue: () => Promise.resolve(null),
       putSecretValue: () => Promise.resolve(),
     };
-    const provider = createProvider('aws-kms', { client }, {});
-    expect(provider).toBeInstanceOf(AwsKmsProvider);
+    const provider = createProvider('aws-secrets-manager', { client }, {});
+    expect(provider).toBeInstanceOf(AwsSecretsManagerProvider);
   });
 
   it('passes an injected GCP client through', () => {
@@ -296,7 +304,7 @@ describe('SecretsPlugin.register', () => {
     expect(JSON.stringify(logs[0])).not.toContain('do-not-log-me');
   });
 
-  it('threads cacheTtl through to the service', async () => {
+  it('threads cacheTtlSeconds through to the service', async () => {
     let calls = 0;
     const client = {
       getSecretValue: (_id: string): Promise<string | null> => {
@@ -306,8 +314,8 @@ describe('SecretsPlugin.register', () => {
       putSecretValue: (): Promise<void> => Promise.resolve(),
     };
     const plugin = SecretsPlugin({
-      provider: 'aws-kms',
-      options: { client, cacheTtl: 300 },
+      provider: 'aws-secrets-manager',
+      options: { client, cacheTtlSeconds: 300 },
     });
     const { ctx, registered } = createFakeContext();
     await plugin.register(ctx);
@@ -340,14 +348,14 @@ describe('SecretsPlugin.register', () => {
         getSecretValue: (_id: string): Promise<string | null> => Promise.resolve('v'),
         putSecretValue: (_id: string, _v: string): Promise<void> => Promise.resolve(),
       };
-      const plugin = SecretsPlugin({ provider: 'aws-kms', options: { client } });
+      const plugin = SecretsPlugin({ provider: 'aws-secrets-manager', options: { client } });
       const { ctx, healthIndicators } = createFakeContext();
       await plugin.register(ctx);
 
       const indicator = healthIndicators.get(CAPABILITIES.SECRETS) as HealthFn;
       const health = await indicator();
       expect(health.status).toBe('up');
-      expect(health.data).toEqual({ provider: 'aws-kms', reachable: 'unknown' });
+      expect(health.data).toEqual({ provider: 'aws-secrets-manager', reachable: 'unknown' });
     });
 
     it('reports down with reachable: false when the provider probe fails', async () => {
@@ -404,7 +412,7 @@ describe('SecretsPlugin.register', () => {
           return Promise.resolve(true);
         },
       };
-      const plugin = SecretsPlugin({ provider: 'aws-kms', options: { client } });
+      const plugin = SecretsPlugin({ provider: 'aws-secrets-manager', options: { client } });
       const { ctx, healthIndicators } = createFakeContext();
       // Controllable monotonic clock on the injected runtime. Set BEFORE
       // register(): resolveProbeTiming binds ctx.runtime's hrtime there.
@@ -432,7 +440,7 @@ describe('SecretsPlugin.register', () => {
         putSecretValue: (_id: string, _v: string): Promise<void> => Promise.resolve(),
         isHealthy: (): Promise<boolean> => Promise.resolve(true),
       };
-      const plugin = SecretsPlugin({ provider: 'aws-kms', options: { client } });
+      const plugin = SecretsPlugin({ provider: 'aws-secrets-manager', options: { client } });
       const { ctx, healthIndicators } = createFakeContext();
       (
         ctx.runtime as {

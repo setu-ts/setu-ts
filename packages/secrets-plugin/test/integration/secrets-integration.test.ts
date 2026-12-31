@@ -56,7 +56,7 @@ describe('Secrets integration (through a real kernel app)', () => {
     await app.stop();
   });
 
-  it('supports an injected cloud client end-to-end (aws-kms)', async () => {
+  it('supports an injected cloud client end-to-end (aws-secrets-manager)', async () => {
     const store = new Map<string, string>([['api/key', 'v1']]);
     const client = {
       getSecretValue: (id: string): Promise<string | null> =>
@@ -69,7 +69,7 @@ describe('Secrets integration (through a real kernel app)', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
-        SecretsPlugin({ provider: 'aws-kms', options: { client, cacheTtl: 0 } }),
+        SecretsPlugin({ provider: 'aws-secrets-manager', options: { client, cacheTtlSeconds: 0 } }),
       ],
     });
     await app.start();

@@ -86,10 +86,10 @@ describe('loadConfig | standalone loading', () => {
     expect(config.get<string>('MISSING')).toBeUndefined();
   });
 
-  it('expands ${NAME} references by default', async () => {
+  it("expands ${NAME} references in environment values with 'all'", async () => {
     const runtime = createRuntime({ env: { HOST: 'db.internal', URL: 'postgres://${HOST}/app' } });
 
-    const config = await loadConfig(runtime);
+    const config = await loadConfig(runtime, { expandVariables: 'all' });
 
     expect(config.get<string>('URL')).toBe('postgres://db.internal/app');
   });
@@ -428,7 +428,10 @@ describe('loadConfig | configuration provenance (M98e)', () => {
   it('carries expansion evidence only when both endpoints are approved', async () => {
     const source = await registerAndGetConfigSource(
       createRuntime({ env: { A: 'a', B: 'prefix-${A}' }, fs: createFakeFileSystem({}) }),
-      { diagnostics: { enabled: true, keys: { A: 'a', B: 'b', SECRET_X: 'sx' } } },
+      {
+        expandVariables: 'all',
+        diagnostics: { enabled: true, keys: { A: 'a', B: 'b', SECRET_X: 'sx' } },
+      },
     );
     const byAlias = new Map(source.snapshot('i').entries.map((e) => [e.keyAlias, e]));
     expect(byAlias.get('b')).toMatchObject({ expanded: true, referenceAliases: ['a'] });

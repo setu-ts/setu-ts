@@ -4,11 +4,11 @@ import { describe, expect, it } from 'vitest';
 
 import {
   adaptAwsModule,
-  AwsKmsProvider,
+  AwsSecretsManagerProvider,
   type AwsSdkModule,
   loadAwsModule,
   validateAwsClient,
-} from '../../src/providers/aws-kms.ts';
+} from '../../src/providers/aws-secrets-manager.ts';
 import type { IAwsSecretsClient } from '../../src/interfaces/index.ts';
 
 /** Fake AWS Secrets Manager facade over an in-memory store. */
@@ -104,11 +104,11 @@ describe('adaptAwsModule', () => {
   });
 });
 
-describe('AwsKmsProvider', () => {
+describe('AwsSecretsManagerProvider', () => {
   it('uses an injected client for get/set and reports readiness', async () => {
     const client = new FakeAwsClient();
     client.store.set('database/password', 's3cret');
-    const provider = new AwsKmsProvider({ client });
+    const provider = new AwsSecretsManagerProvider({ client });
 
     expect(provider.isReady()).toBe(false);
     await provider.connect();
@@ -123,12 +123,12 @@ describe('AwsKmsProvider', () => {
   });
 
   it('throws when the injected client is malformed', async () => {
-    const provider = new AwsKmsProvider({ client: {} as unknown as IAwsSecretsClient });
+    const provider = new AwsSecretsManagerProvider({ client: {} as unknown as IAwsSecretsClient });
     await expect(provider.connect()).rejects.toThrow('Injected AWS client is missing');
   });
 
   it('rejects when used before connect', async () => {
-    const provider = new AwsKmsProvider({ client: new FakeAwsClient() });
+    const provider = new AwsSecretsManagerProvider({ client: new FakeAwsClient() });
     await expect(provider.get('k')).rejects.toThrow('not connected');
     await expect(provider.set('k', 'v')).rejects.toThrow('not connected');
   });
@@ -148,7 +148,7 @@ describe('AwsKmsProvider', () => {
 it('reports only the backend missing answer as SecretNotFoundError at the service', async () => {
   async function service(error?: Error) {
     const client = adaptAwsModule(fakeAwsModule(new Map([['present', 'value']]), error), {});
-    const provider = new AwsKmsProvider({ client });
+    const provider = new AwsSecretsManagerProvider({ client });
     await provider.connect();
     return new SecretsService(provider, { cacheTtlSeconds: 0 });
   }

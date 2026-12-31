@@ -227,7 +227,7 @@ describe('JwtService', () => {
           new JwtService(runtime, {
             algorithm: 'HS256',
           }),
-      ).toThrow('JWT_SECRET');
+      ).toThrow('jwt.secret must supply at least 32 bytes');
     });
 
     it('throws when RS256 is selected without keys', () => {

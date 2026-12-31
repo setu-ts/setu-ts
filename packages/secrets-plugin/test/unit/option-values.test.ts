@@ -3,7 +3,7 @@ import { CAPABILITIES, SecretNotFoundError } from '@setu-ts/common';
 import type { ISecretManager } from '@setu-ts/common';
 import { refusedValues } from '../../../common/test/fixtures/odd-values.ts';
 import {
-  AwsKmsProvider,
+  AwsSecretsManagerProvider,
   AzureKeyVaultProvider,
   GcpSecretManagerProvider,
   HashiCorpVaultProvider,
@@ -11,14 +11,20 @@ import {
   SecretsService,
 } from '../../src/index.ts';
 import type {
-  AwsKmsProviderOptions,
+  AwsSecretsManagerProviderOptions,
   AzureKeyVaultProviderOptions,
   CredentialsFileOptions,
   GcpSecretManagerProviderOptions,
   HashiCorpVaultProviderOptions,
   SecretsFieldKeysOptions,
   SecretsPluginOptions,
-  SecretsProviderOptions,
+  AwsSecretsOptions,
+  AzureSecretsOptions,
+  CredentialsFileSecretsOptions,
+  CustomSecretsOptions,
+  EnvSecretsOptions,
+  GcpSecretsOptions,
+  VaultSecretsOptions,
   SecretsProviderType,
 } from '../../src/index.ts';
 import type { SecretsServiceOptions } from '../../src/services/secrets-service.ts';
@@ -56,8 +62,19 @@ const boolean = { kind: 'boolean', accept: ['undefined'], control: false } as co
 const record = { kind: 'record', accept: ['undefined'], control: {} } as const;
 const object = { kind: 'object', accept: ['undefined'], control: {} } as const;
 const func = { kind: 'func', accept: ['undefined'], control: () => new Response() } as const;
+
+/** A minimal valid `instance` manager for the control value. */
+const managerForOptionValues = {
+  get: (): Promise<string> => Promise.resolve('from-instance'),
+  has: (): Promise<boolean> => Promise.resolve(true),
+  rotate: (): Promise<void> => Promise.resolve(),
+};
 const client = { skip: 'Injected clients use each provider’s facade check.' } as const;
 const timing = { skip: 'Injected runtime timing surface.' } as const;
+const clock = { skip: 'Injected monotonic clock.' } as const;
+const vaultToken = {
+  skip: 'Vault token is a string or a function; covered by the vault token tests.',
+} as const;
 const ttl = { kind: 'number', accept: ['undefined'], control: 0.5 } as const;
 const timeout = { kind: 'number', accept: ['undefined'], control: 0.5 } as const;
 const aws = {
@@ -68,7 +85,7 @@ const aws = {
   requestTimeoutMs: timeout,
   client,
   timing,
-} satisfies Record<keyof Required<AwsKmsProviderOptions>, Case>;
+} satisfies Record<keyof Required<AwsSecretsManagerProviderOptions>, Case>;
 const gcp = {
   projectId: text,
   endpoint: text,
@@ -85,14 +102,16 @@ const azure = {
 } satisfies Record<keyof Required<AzureKeyVaultProviderOptions>, Case>;
 const vault = {
   address: text,
-  token: text,
+  token: vaultToken,
   mount: text,
   http: func,
   requestTimeoutMs: timeout,
   timing,
+  clock,
+  requestBound: boolean,
 } satisfies Record<keyof Required<HashiCorpVaultProviderOptions>, Case>;
 
-function awsOptions(key: string, value: unknown): AwsKmsProviderOptions {
+function awsOptions(key: string, value: unknown): AwsSecretsManagerProviderOptions {
   return {
     ...(value !== undefined && key === 'accessKeyId' && { secretAccessKey: 'other' }),
     ...(value !== undefined && key === 'secretAccessKey' && { accessKeyId: 'other' }),
@@ -100,10 +119,10 @@ function awsOptions(key: string, value: unknown): AwsKmsProviderOptions {
   };
 }
 
-cases<AwsKmsProviderOptions>(
+cases<AwsSecretsManagerProviderOptions>(
   'AWS constructor',
   aws,
-  (key, value) => new AwsKmsProvider(awsOptions(key, value)),
+  (key, value) => new AwsSecretsManagerProvider(awsOptions(key, value)),
 );
 cases<GcpSecretManagerProviderOptions>(
   'GCP constructor',
@@ -127,30 +146,54 @@ cases<SecretsPluginOptions>(
     provider: { kind: 'oneOf', accept: ['undefined'], control: 'vault' },
     options: object,
     fieldKeys: { ...object, control: { current: 'primary', keys: { primary: 'KEY' } } },
+    instance: { ...object, control: managerForOptionValues },
   },
-  (key, value) => SecretsPlugin({ [key]: value }),
+  (key, value) => SecretsPlugin({ [key]: value } as unknown as SecretsPluginOptions),
 );
 
-const providerTypes: Partial<Record<keyof Required<SecretsProviderOptions>, SecretsProviderType>> =
-  {
-    region: 'aws-kms',
-    accessKeyId: 'aws-kms',
-    secretAccessKey: 'aws-kms',
-    endpoint: 'aws-kms',
-    projectId: 'gcp',
-    vaultUrl: 'azure',
-    disableChallengeResourceVerification: 'azure',
-    address: 'vault',
-    token: 'vault',
-    mount: 'vault',
-    http: 'vault',
-    requestTimeoutMs: 'vault',
-    credentialsFile: 'credentials-file',
-  };
-cases<SecretsProviderOptions>(
+const providerTypes: Readonly<Record<string, SecretsProviderType>> = {
+  prefix: 'env',
+  configFallback: 'env',
+  region: 'aws-secrets-manager',
+  accessKeyId: 'aws-secrets-manager',
+  secretAccessKey: 'aws-secrets-manager',
+  endpoint: 'aws-secrets-manager',
+  projectId: 'gcp',
+  vaultUrl: 'azure',
+  disableChallengeResourceVerification: 'azure',
+  address: 'vault',
+  token: 'vault',
+  mount: 'vault',
+  http: 'vault',
+  requestTimeoutMs: 'vault',
+  credentialsFile: 'credentials-file',
+  instance: 'custom',
+};
+
+/** A minimal valid `'custom'` instance for the control value. */
+const customInstance = {
+  connect: (): Promise<void> => Promise.resolve(),
+  disconnect: (): Promise<void> => Promise.resolve(),
+  isReady: (): boolean => true,
+  get: (): Promise<string | null> => Promise.resolve(null),
+  set: (): Promise<void> => Promise.resolve(),
+};
+
+/** Every arm's option keys, as one table for the cases below. */
+type AnyProviderOptions =
+  | EnvSecretsOptions
+  | AwsSecretsOptions
+  | GcpSecretsOptions
+  | AzureSecretsOptions
+  | VaultSecretsOptions
+  | CredentialsFileSecretsOptions
+  | CustomSecretsOptions;
+
+cases<AnyProviderOptions>(
   'Provider options',
   {
-    cacheTtl: ttl,
+    cacheTtlSeconds: ttl,
+    staleOnOutage: boolean,
     prefix: { ...text, accept: ['undefined', 'empty text'] },
     configFallback: boolean,
     region: text,
@@ -161,21 +204,18 @@ cases<SecretsProviderOptions>(
     vaultUrl: text,
     disableChallengeResourceVerification: boolean,
     address: text,
-    token: text,
+    token: vaultToken,
     mount: text,
     client,
     http: func,
     requestTimeoutMs: timeout,
     credentialsFile: { kind: 'object', accept: [], control: { path: './keys' } },
-  },
+    instance: { kind: 'object', accept: [], control: customInstance },
+  } as Record<string, Case>,
   (key, value) => {
-    const provider = providerTypes[key as keyof SecretsProviderOptions] ?? 'env';
-    return SecretsPlugin({
-      provider,
-      options: (provider === 'aws-kms'
-        ? awsOptions(key, value)
-        : { [key]: value }) as SecretsProviderOptions,
-    });
+    const provider = providerTypes[key] ?? 'env';
+    const options = provider === 'aws-secrets-manager' ? awsOptions(key, value) : { [key]: value };
+    return SecretsPlugin({ provider, options } as unknown as SecretsPluginOptions);
   },
 );
 
@@ -214,6 +254,9 @@ cases<SecretsServiceOptions>(
   {
     cacheTtlSeconds: ttl,
     clock: { ...func, control: () => 0 },
+    staleOnOutage: boolean,
+    shareReads: boolean,
+    onStale: func,
   },
   (key, value) => new SecretsService(new EnvProvider({}), { [key]: value }),
 );
@@ -250,7 +293,7 @@ it('reports a Vault 404 as missing and preserves denied reads and invalid respon
       token: 'token',
       mount: 'nested/secret',
       http,
-      cacheTtl: 0,
+      cacheTtlSeconds: 0,
     },
   }).start();
   await expect(service.get('present')).resolves.toBe('value');
@@ -264,7 +307,7 @@ it('reports a Vault 404 as missing and preserves denied reads and invalid respon
 
 const clients = [
   [
-    'aws-kms',
+    'aws-secrets-manager',
     { getSecretValue: () => Promise.resolve('value'), putSecretValue: () => Promise.resolve() },
     'AWS',
   ],
@@ -286,11 +329,17 @@ const clients = [
 it.each(clients)(
   '%s accepts the matching facade and rejects every supplied wrong facade',
   async (provider, supplied, display) => {
-    const service = await setup({ provider, options: { client: supplied } }).start();
+    const service = await setup({
+      provider,
+      options: { client: supplied },
+    } as unknown as SecretsPluginOptions).start();
     await expect(service.get('present')).resolves.toBe('value');
     for (const value of [null, false, {}, 'value', 0]) {
       await expect(
-        setup({ provider, options: { client: value as never } }).start(),
+        setup({
+          provider,
+          options: { client: value as never },
+        } as unknown as SecretsPluginOptions).start(),
       ).rejects.toThrow(`Injected ${display} client`);
     }
   },
@@ -305,19 +354,21 @@ it.each(['accessKeyId', 'secretAccessKey'] as const)(
       putSecretValue: () => Promise.resolve(),
     };
     await expect(
-      setup({ provider: 'aws-kms', options: { ...pair, client: supplied } }).start(),
+      setup({ provider: 'aws-secrets-manager', options: { ...pair, client: supplied } }).start(),
     ).resolves.toBeDefined();
-    const options = { ...pair, client: supplied, [missing]: undefined } as SecretsProviderOptions;
-    expect(() => SecretsPlugin({ provider: 'aws-kms', options })).toThrow(missing);
-    expect(() => new AwsKmsProvider(options as AwsKmsProviderOptions)).toThrow(missing);
+    const options = { ...pair, client: supplied, [missing]: undefined } as AwsSecretsOptions;
+    expect(() => SecretsPlugin({ provider: 'aws-secrets-manager', options })).toThrow(missing);
+    expect(
+      () => new AwsSecretsManagerProvider(options as AwsSecretsManagerProviderOptions),
+    ).toThrow(missing);
   },
 );
 
 it('accepts zero and finite fractional cache TTL and refuses negative and infinite TTL', () => {
-  for (const cacheTtl of [0, 0.5])
-    expect(() => SecretsPlugin({ options: { cacheTtl } })).not.toThrow();
-  for (const cacheTtl of [-1, Infinity])
-    expect(() => SecretsPlugin({ options: { cacheTtl } })).toThrow('cacheTtl');
+  for (const cacheTtlSeconds of [0, 0.5])
+    expect(() => SecretsPlugin({ options: { cacheTtlSeconds } })).not.toThrow();
+  for (const cacheTtlSeconds of [-1, Infinity])
+    expect(() => SecretsPlugin({ options: { cacheTtlSeconds } })).toThrow('cacheTtlSeconds');
 });
 
 it('answers missing credentials only after the file has been opened', async () => {
@@ -365,7 +416,7 @@ it('calls the cache clock on the supplied options instance', async () => {
 });
 
 it('calls the Vault HTTP method on the supplied options instance', async () => {
-  class VaultOptions implements SecretsProviderOptions {
+  class VaultOptions implements VaultSecretsOptions {
     address = 'https://vault.example';
     token = 'token';
     #value = 'from-instance';

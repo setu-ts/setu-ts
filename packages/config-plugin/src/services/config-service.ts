@@ -12,12 +12,14 @@ import type { IConfig } from '@setu-ts/common';
 /**
  * Internal configuration service implementing the {@linkcode IConfig} contract.
  *
- * Values are stored in a plain record and treated as immutable after
+ * Values are stored in a private field and treated as immutable after
  * construction. `has()` and `getOrThrow()` treat `undefined` as absent.
  *
  * @since 0.1.0
  */
 export class ConfigService implements IConfig {
+  #data: Readonly<Record<string, unknown>>;
+
   /**
    * Creates an immutable configuration service from the provided data.
    *
@@ -27,10 +29,8 @@ export class ConfigService implements IConfig {
    * @param data - The configuration key-value pairs
    */
   constructor(data: Readonly<Record<string, unknown>>) {
-    this.data = { ...data };
+    this.#data = { ...data };
   }
-
-  private readonly data: Readonly<Record<string, unknown>>;
 
   /**
    * Reads a configuration value.
@@ -46,10 +46,10 @@ export class ConfigService implements IConfig {
   get<T>(key: string): T | undefined;
   get<T>(key: string, options: { readonly default: T }): T;
   get<T>(key: string, options?: { readonly default?: T }): T | undefined {
-    const value = this.data[key];
+    const value = Object.hasOwn(this.#data, key) ? this.#data[key] : undefined;
 
     if (value === undefined) {
-      return options?.default ?? undefined;
+      return options !== undefined && 'default' in options ? (options.default as T) : undefined;
     }
 
     return value as T;
@@ -64,7 +64,7 @@ export class ConfigService implements IConfig {
    * @throws {Error} If the key is absent (identifies the missing key)
    */
   getOrThrow<T>(key: string): T {
-    const value = this.data[key];
+    const value = Object.hasOwn(this.#data, key) ? this.#data[key] : undefined;
     if (value === undefined) {
       throw new Error(`Configuration key "${key}" is not set.`);
     }
@@ -81,6 +81,6 @@ export class ConfigService implements IConfig {
    * @returns `true` if the key has a non-undefined value
    */
   has(key: string): boolean {
-    return this.data[key] !== undefined;
+    return Object.hasOwn(this.#data, key) && this.#data[key] !== undefined;
   }
 }

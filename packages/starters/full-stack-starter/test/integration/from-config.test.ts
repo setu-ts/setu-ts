@@ -66,17 +66,17 @@ describe('createFullStackAppFromConfig | configuration drives composition', () =
             seen = config.get<string>('SETU_M36C_URL');
             return {};
           },
-          { config: { expandVariables: false } },
+          { config: { expandVariables: 'all' } },
         );
         await app.start();
 
-        // Non-default option honoured: the reference is left literal.
-        expect(seen).toBe('pg://${SETU_M36C_HOST}/x');
+        // Non-default option honoured: an environment value's reference is filled in.
+        expect(seen).toBe('pg://db.internal/x');
       },
     );
   });
 
-  it('expands references by default, so the option above is what changed it', async () => {
+  it('leaves environment values as set by default, so the option above is what changed it', async () => {
     await withEnv(
       { SETU_M36C_HOST: 'db.internal', SETU_M36C_URL: 'pg://${SETU_M36C_HOST}/x' },
       async () => {
@@ -87,7 +87,7 @@ describe('createFullStackAppFromConfig | configuration drives composition', () =
         });
         await app.start();
 
-        expect(seen).toBe('pg://db.internal/x');
+        expect(seen).toBe('pg://${SETU_M36C_HOST}/x');
       },
     );
   });

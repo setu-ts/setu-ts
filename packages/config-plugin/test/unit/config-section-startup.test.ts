@@ -19,7 +19,9 @@ describe('typed configuration sections | startup validation', () => {
     }).catch((reason: unknown) => reason);
 
     expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toBe('Configuration section "APP_" validation failed.');
+    expect((error as Error).message).toMatch(
+      /^Configuration section "APP_" validation failed: APP_MODE \([^)]+\)\.$/,
+    );
     expect((error as Error).message).not.toContain('secret-invalid-mode');
     expect((error as Error).cause).toBeUndefined();
   });
@@ -79,7 +81,7 @@ describe('typed configuration sections | startup validation', () => {
     values['APP_MODE'] = 'invalid';
     await expect(
       loadConfig(createRuntime({ env: {} }), { instance, sections: [application] }),
-    ).rejects.toThrow('Configuration section "APP_" validation failed.');
+    ).rejects.toThrow(/^Configuration section "APP_" validation failed: APP_MODE \([^)]+\)\.$/);
     expect(() => getConfigSection(instance, application)).toThrow(
       'Configuration section "APP_" was not validated at startup.',
     );

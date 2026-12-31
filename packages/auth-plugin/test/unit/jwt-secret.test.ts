@@ -4,7 +4,7 @@ import { CAPABILITIES, SecretNotFoundError } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { AuthPlugin, AuthPluginConfigurationError, requireAuth } from '../../src/index.ts';
-import { jwtAlgorithm, resolveJwtSecret, validateJwtSecret } from '../../src/secret/jwt-secret.ts';
+import { jwtAlgorithm, resolveJwtSecret, validateJwtSecrets } from '../../src/secret/jwt-secret.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { UNUSABLE_ANSWERS } from '../fixtures/secret-answers.ts';
@@ -22,7 +22,9 @@ describe('JWT_SECRET resolution', () => {
       has: () => Promise.resolve(true),
       rotate: async () => {},
     });
-    expect(await resolveJwtSecret({ secret: LONG }, services, { JWT_SECRET: OTHER })).toBe(LONG);
+    expect(await resolveJwtSecret({ secret: LONG }, services, { JWT_SECRET: OTHER })).toEqual([
+      LONG,
+    ]);
   });
 
   it.each(['secret', 'config', 'env'] as const)(
@@ -43,7 +45,7 @@ describe('JWT_SECRET resolution', () => {
         });
       expect(
         await resolveJwtSecret({}, services, { JWT_SECRET: source === 'env' ? LONG : OTHER }),
-      ).toBe(LONG);
+      ).toEqual([LONG]);
     },
   );
 
@@ -70,7 +72,7 @@ describe('JWT_SECRET resolution', () => {
   ] as const)('uses %s with one warning for a missing secret', async (source, config, env) => {
     const warnings: string[] = [];
     const logger = { warn: (message: string) => void warnings.push(message) };
-    expect(await resolveJwtSecret({}, withManager(missing, config), env, logger)).toBe(LONG);
+    expect(await resolveJwtSecret({}, withManager(missing, config), env, logger)).toEqual([LONG]);
     expect(warnings).toEqual([
       `auth-plugin: the secrets manager has no secret 'JWT_SECRET'. Using ${source}.`,
     ]);
@@ -78,13 +80,13 @@ describe('JWT_SECRET resolution', () => {
 
   it('needs no logger, and ignores one that throws', async () => {
     const services = withManager(missing, LONG);
-    expect(await resolveJwtSecret({}, services, {})).toBe(LONG);
+    expect(await resolveJwtSecret({}, services, {})).toEqual([LONG]);
     const logger = {
       warn: () => {
         throw new Error('closed');
       },
     };
-    expect(await resolveJwtSecret({}, services, {}, logger)).toBe(LONG);
+    expect(await resolveJwtSecret({}, services, {}, logger)).toEqual([LONG]);
   });
 
   it.each(UNUSABLE_ANSWERS)('stops for a manager that answers with %s', async (_name, get) => {
@@ -107,7 +109,7 @@ describe('JWT_SECRET resolution', () => {
       getOrThrow: <T>() => value as T,
       has: () => value !== undefined,
     });
-    expect(await resolveJwtSecret({}, services, { JWT_SECRET: LONG })).toBe(LONG);
+    expect(await resolveJwtSecret({}, services, { JWT_SECRET: LONG })).toEqual([LONG]);
   });
 
   it('never looks up a secret for RS256 keys or an explicit RS256 algorithm', async () => {
@@ -160,8 +162,10 @@ describe('JWT_SECRET resolution', () => {
   it.each([undefined, '', 'x'.repeat(31), new Uint8Array(31)])(
     'refuses missing and short keys',
     (secret) => {
-      expect(() => validateJwtSecret(secret)).toThrow(AuthPluginConfigurationError);
-      expect(() => validateJwtSecret(secret)).toThrow(/JWT_SECRET.*32 bytes.*RFC 7518/);
+      expect(() => validateJwtSecrets(secret, 'JWT_SECRET')).toThrow(AuthPluginConfigurationError);
+      expect(() => validateJwtSecrets(secret, 'JWT_SECRET')).toThrow(
+        /JWT_SECRET.*32 bytes.*RFC 7518/,
+      );
       expect(
         () =>
           new JwtService(createFakeRuntime(), {
@@ -175,7 +179,7 @@ describe('JWT_SECRET resolution', () => {
   it.each([LONG, new Uint8Array(32), 'é'.repeat(16)])(
     'accepts exactly 32 UTF-8 or raw bytes',
     (secret) => {
-      expect(validateJwtSecret(secret)).toBe(secret);
+      expect(validateJwtSecrets(secret, 'JWT_SECRET')).toEqual([secret]);
       expect(
         () => new JwtService(createFakeRuntime(), { algorithm: 'HS256', secret }),
       ).not.toThrow();
@@ -231,7 +235,7 @@ describe('JWT_SECRET resolution', () => {
       plugins: [RuntimePlugin(), AuthPlugin({ jwt: { secret: 'x'.repeat(31) } })],
     });
     try {
-      await expect(app.start()).rejects.toThrow(/JWT_SECRET/);
+      await expect(app.start()).rejects.toThrow(/jwt\.secret must supply/);
     } finally {
       await app.stop();
     }
@@ -250,12 +254,11 @@ describe('the type of jwt.secret', () => {
     ['a DataView', new DataView(bytes.buffer), 'an object'],
     ['another typed array', new Uint32Array(bytes.buffer), 'an object'],
     ['an object with only a byteLength', { byteLength: 64 }, 'an object'],
-    ['a list', Array.from(bytes), 'a list'],
     ['a number', 64, 'a number'],
     ['null', null, 'null'],
   ])('refuses %s at start and names the option', async (_label, secret, kind) => {
     const message = `auth-plugin: jwt.secret must be text or a Uint8Array, got ${kind}.`;
-    expect(() => validateJwtSecret(secret as never)).toThrow(
+    expect(() => validateJwtSecrets(secret as never, 'jwt.secret')).toThrow(
       new AuthPluginConfigurationError(message),
     );
     const app = secretApp(secret);

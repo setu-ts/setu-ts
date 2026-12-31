@@ -5,11 +5,17 @@
  *
  * @module
  */
-import { callbackAnswers, isSecretNotFound, SecretNotFoundError } from '@setu-ts/common';
+import {
+  callbackAnswers,
+  isSecretNotFound,
+  observeCallback,
+  SecretNotFoundError,
+} from '@setu-ts/common';
 import { checks } from '../providers/options.ts';
 import type { ISecretManager } from '@setu-ts/common';
 import { printableSecretName } from './secret-name.ts';
 import type { SecretProvider } from '../interfaces/index.ts';
+import { SecretProviderUnavailableError } from '../errors.ts';
 
 /** Default read-cache TTL in seconds. */
 const DEFAULT_CACHE_TTL_SECONDS = 300;
@@ -19,11 +25,18 @@ export function readCacheTtl(name: string, value: unknown): number | undefined {
   return checks.number(name, value, { min: 0 });
 }
 
+/** How long an outage suppresses fresh provider reads for one name. */
+const OUTAGE_RETRY_MS = 10_000;
+
 /** One cached secret entry. */
 interface CacheEntry {
   readonly value: string;
   /** Monotonic-clock expiry in milliseconds. */
   readonly expiresAt: number;
+  /** Set by an outage: until this monotonic-clock time the entry is served without a read. */
+  retryAt: number | undefined;
+  /** When the read that gave the value started, or its rotation ended. */
+  readonly order: number;
 }
 
 /** In-flight reads and rotations of one secret name, and its rotation epoch. */
@@ -167,6 +180,28 @@ export interface SecretsServiceOptions {
    * caching forever and never refreshing a rotated secret.
    */
   clock?: () => number;
+  /**
+   * Serve an expired cached value when a refresh fails because the provider
+   * is unreachable, instead of failing the read. Default `true`.
+   *
+   * @since 0.15.0
+   */
+  staleOnOutage?: boolean;
+  /**
+   * Share one running provider read between concurrent `get`/`has` calls for
+   * the same name. Default `true`; a request-bound runtime passes `false`,
+   * because a promise started by one request must never be awaited by another.
+   *
+   * @since 0.15.0
+   */
+  shareReads?: boolean;
+  /**
+   * Called once per outage per name when an expired value is served during a
+   * provider outage. Receives only the secret name, never the value.
+   *
+   * @since 0.15.0
+   */
+  onStale?: (name: string) => void;
 }
 
 /**
@@ -183,6 +218,10 @@ export interface SecretsServiceOptions {
  * leaves nothing cached for the name, because the provider may have applied
  * the value even though the write threw.
  *
+ * Concurrent reads of a name share one provider read, and an expired entry
+ * is kept, so it can still be served while the provider is unreachable
+ * (`SecretsServiceOptions.staleOnOutage`).
+ *
  * @since 0.1.0
  */
 export class SecretsService implements ISecretManager {
@@ -192,10 +231,16 @@ export class SecretsService implements ISecretManager {
   readonly #clockAnswers = callbackAnswers('secrets-plugin', 'clock');
   readonly #cache = new Map<string, CacheEntry>();
   readonly #ledger = new RotationLedger();
+  readonly #inflight = new Map<string, Promise<string | null>>();
+  /** Counts reads and rotations, in the order they started or ended. */
+  #order = 0;
+  readonly #staleOnOutage: boolean;
+  readonly #shareReads: boolean;
+  readonly #onStale: ((name: string) => void) | undefined;
 
   /**
    * @param provider - The backing provider adapter
-   * @param options - Cache TTL and clock
+   * @param options - Cache TTL, clock, and outage and read-sharing behaviour
    */
   constructor(provider: SecretProvider, options?: SecretsServiceOptions) {
     options = checks.object('options', options);
@@ -205,6 +250,9 @@ export class SecretsService implements ISecretManager {
     this.#cacheTtlMs = ttlSeconds * 1000;
     this.#clock =
       checks.func('clock', options?.clock)?.bind(options) ?? ((): number => performance.now());
+    this.#staleOnOutage = checks.boolean('staleOnOutage', options?.staleOnOutage) ?? true;
+    this.#shareReads = checks.boolean('shareReads', options?.shareReads) ?? true;
+    this.#onStale = checks.func('onStale', options?.onStale)?.bind(options);
   }
 
   /**
@@ -220,23 +268,11 @@ export class SecretsService implements ISecretManager {
    * @throws {SecretNotFoundError} When the provider reports the secret is missing
    */
   async get(name: string): Promise<string> {
-    const cached = this.#readCache(name);
-    if (cached !== null) {
-      return cached;
+    const value = await this.#lookup(name);
+    if (value === null) {
+      throw new SecretNotFoundError(printableSecretName(name));
     }
-    const read = this.#ledger.beginRead(name);
-    try {
-      const value = await this.#readProvider(name);
-      if (value === null) {
-        throw new SecretNotFoundError(printableSecretName(name));
-      }
-      if (read.mayCache()) {
-        this.#writeCache(name, value);
-      }
-      return value;
-    } finally {
-      read.done();
-    }
+    return value;
   }
 
   /**
@@ -250,25 +286,11 @@ export class SecretsService implements ISecretManager {
    * @returns `true` if the secret exists, or `false` when the provider reports it missing
    */
   async has(name: string): Promise<boolean> {
-    const cached = this.#readCache(name);
-    if (cached !== null) {
-      return true;
-    }
-    const read = this.#ledger.beginRead(name);
     try {
-      const value = await this.#readProvider(name);
-      if (value === null) {
-        return false;
-      }
-      if (read.mayCache()) {
-        this.#writeCache(name, value);
-      }
-      return true;
+      return (await this.#lookup(name)) !== null;
     } catch (error) {
       if (isSecretNotFound(error)) return false;
       throw error;
-    } finally {
-      read.done();
     }
   }
 
@@ -285,6 +307,9 @@ export class SecretsService implements ISecretManager {
    * @param value - The new secret value
    */
   async rotate(name: string, value: string): Promise<void> {
+    // A rotation may change the value, so callers after this point must not
+    // join a read started before it; already-joined callers keep its answer.
+    this.#inflight.delete(name);
     const rotation = this.#ledger.beginRotation(name);
     let applied = false;
     try {
@@ -294,8 +319,10 @@ export class SecretsService implements ISecretManager {
       try {
         // Dropped first, so a clock that throws leaves no older value cached.
         this.#cache.delete(name);
-        if (applied && rotation.wasSole()) this.#writeCache(name, value);
+        if (applied && rotation.wasSole()) this.#writeCache(name, value, ++this.#order);
       } finally {
+        // A read that started during the rotation may still give the older value.
+        this.#inflight.delete(name);
         rotation.done();
       }
     }
@@ -316,27 +343,121 @@ export class SecretsService implements ISecretManager {
     return value;
   }
 
-  /** Returns a live cached value, or `null` when missing/expired/disabled. */
-  #readCache(name: string): string | null {
-    if (this.#cacheTtlMs === 0) {
-      return null;
+  /**
+   * Returns the value for `name`, or `null` when the provider reports it
+   * missing. Serves a fresh entry, or an expired entry inside its outage
+   * retry window, without a provider read; otherwise reads the provider,
+   * joining the running read of the name when reads are shared.
+   */
+  #lookup(name: string): Promise<string | null> {
+    const captured = this.#cacheTtlMs === 0 ? undefined : this.#cache.get(name);
+    if (captured !== undefined) {
+      const now = this.#now();
+      if (now < captured.expiresAt) {
+        return Promise.resolve(captured.value);
+      }
+      if (this.#staleOnOutage && captured.retryAt !== undefined && now < captured.retryAt) {
+        return Promise.resolve(captured.value);
+      }
     }
-    const entry = this.#cache.get(name);
-    if (entry === undefined) {
-      return null;
+    if (this.#shareReads) {
+      const running = this.#inflight.get(name);
+      if (running !== undefined) {
+        return running;
+      }
     }
-    if (this.#now() >= entry.expiresAt) {
+    const promise = this.#fetch(name, captured);
+    if (this.#shareReads) {
+      this.#inflight.set(name, promise);
+      // Remove only this read's own entry: a rotation may have replaced it.
+      const cleanup = (): void => {
+        if (this.#inflight.get(name) === promise) {
+          this.#inflight.delete(name);
+        }
+      };
+      void promise.then(cleanup, cleanup);
+    }
+    return promise;
+  }
+
+  /**
+   * Reads the provider for `name`, caching a present value only when no
+   * rotation overlapped. On an outage with stale serving enabled, re-reads
+   * the cache: the entry present now is served, and the outage is recorded
+   * only on the entry the read started from, so a rotation's entry is never
+   * overwritten, revived or extended by a failed refresh.
+   */
+  async #fetch(name: string, captured: CacheEntry | undefined): Promise<string | null> {
+    const read = this.#ledger.beginRead(name);
+    const order = ++this.#order;
+    try {
+      let value: string | null;
+      try {
+        value = await this.#readProvider(name);
+      } catch (error) {
+        if (isSecretNotFound(error)) {
+          this.#dropIfCurrent(name, captured);
+          return null;
+        }
+        if (
+          error instanceof SecretProviderUnavailableError &&
+          this.#staleOnOutage &&
+          this.#cacheTtlMs !== 0
+        ) {
+          const current = this.#cache.get(name);
+          if (current !== undefined) {
+            if (current === captured) {
+              this.#markOutage(name, current);
+            }
+            return current.value;
+          }
+        }
+        this.#dropIfCurrent(name, captured);
+        throw error;
+      }
+      if (value === null) {
+        this.#dropIfCurrent(name, captured);
+        return null;
+      }
+      // Unshared reads may end out of order: the one started last is kept.
+      if (read.mayCache() && order > (this.#cache.get(name)?.order ?? 0)) {
+        this.#writeCache(name, value, order);
+      }
+      return value;
+    } finally {
+      read.done();
+    }
+  }
+
+  /** Deletes the cache entry only when it is still the one the read started from. */
+  #dropIfCurrent(name: string, captured: CacheEntry | undefined): void {
+    if (captured !== undefined && this.#cache.get(name) === captured) {
       this.#cache.delete(name);
-      return null;
     }
-    return entry.value;
+  }
+
+  /** Records a failed refresh on the entry it started from; the first of an outage is reported. */
+  #markOutage(name: string, entry: CacheEntry): void {
+    const first = entry.retryAt === undefined;
+    entry.retryAt = this.#now() + OUTAGE_RETRY_MS;
+    if (first) {
+      observeCallback(
+        () => this.#onStale?.(name),
+        () => undefined,
+      );
+    }
   }
 
   /** Stores a value with a fresh expiry, unless caching is disabled. */
-  #writeCache(name: string, value: string): void {
+  #writeCache(name: string, value: string, order: number): void {
     if (this.#cacheTtlMs === 0) {
       return;
     }
-    this.#cache.set(name, { value, expiresAt: this.#now() + this.#cacheTtlMs });
+    this.#cache.set(name, {
+      value,
+      order,
+      expiresAt: this.#now() + this.#cacheTtlMs,
+      retryAt: undefined,
+    });
   }
 }

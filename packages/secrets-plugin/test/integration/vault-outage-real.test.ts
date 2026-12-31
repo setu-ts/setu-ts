@@ -77,7 +77,7 @@ describe('REAL Vault outage (M101a V8-4)', { skip: skip }, () => {
         RuntimePlugin(),
         SecretsPlugin({
           provider: 'vault',
-          options: { address: base, token: token!, cacheTtl: 0, requestTimeoutMs: BOUND_MS },
+          options: { address: base, token: token!, cacheTtlSeconds: 0, requestTimeoutMs: BOUND_MS },
         }),
         HealthPlugin(),
       ],

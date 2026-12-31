@@ -49,14 +49,16 @@ describe('isSecretsOutage / toSecretsError (V13-217)', () => {
   for (const [name, error, outage] of TABLE) {
     it(`${name}: ${outage ? '503' : 'provider-named error'}`, () => {
       expect(isSecretsOutage(error)).toBe(outage);
-      const thrown = toSecretsError(error, 'AwsKmsProvider', 'get');
+      const thrown = toSecretsError(error, 'AwsSecretsManagerProvider', 'get');
       if (outage) {
         expect(thrown).toBeInstanceOf(SecretProviderUnavailableError);
         expect(httpStatusHintOf(thrown)?.status).toBe(503);
-        expect((thrown as SecretProviderUnavailableError).provider).toBe('AwsKmsProvider');
+        expect((thrown as SecretProviderUnavailableError).provider).toBe(
+          'AwsSecretsManagerProvider',
+        );
       } else {
         expect(thrown.constructor).toBe(Error);
-        expect(thrown.message.startsWith('AwsKmsProvider get failed: ')).toBe(true);
+        expect(thrown.message.startsWith('AwsSecretsManagerProvider get failed: ')).toBe(true);
         expect(httpStatusHintOf(thrown)).toBeUndefined();
       }
       expect(thrown.cause).toBe(error);
@@ -133,14 +135,16 @@ describe('a backend message cannot forge a log line', () => {
 describe('a rejection with no text form', () => {
   it('keeps its value as the cause instead of throwing a TypeError', () => {
     const value: unknown = Object.create(null);
-    const failure = toSecretsError(value, 'AwsKmsProvider', 'get');
-    expect(failure.message).toBe('AwsKmsProvider get failed: a value with no text form');
+    const failure = toSecretsError(value, 'AwsSecretsManagerProvider', 'get');
+    expect(failure.message).toBe('AwsSecretsManagerProvider get failed: a value with no text form');
     expect(failure.cause).toBe(value);
   });
   it('names an outage whose cause has no text form', () => {
     const value = Object.assign(Object.create(null) as object, { code: 'ECONNREFUSED' });
-    const failure = toSecretsError(value, 'AwsKmsProvider', 'get');
+    const failure = toSecretsError(value, 'AwsSecretsManagerProvider', 'get');
     expect(failure).toBeInstanceOf(SecretProviderUnavailableError);
-    expect(failure.message).toBe('AwsKmsProvider is unreachable: a value with no text form');
+    expect(failure.message).toBe(
+      'AwsSecretsManagerProvider is unreachable: a value with no text form',
+    );
   });
 });

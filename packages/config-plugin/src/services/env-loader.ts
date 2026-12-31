@@ -47,6 +47,11 @@ export interface EnvLoadResult {
   readonly values: Record<string, string>;
   /** Final per-key source observations, keyed by exact configuration key. */
   readonly sources: ReadonlyMap<string, EnvSourceObservation>;
+  /**
+   * The keys whose winning value came from a file. Always returned, with or
+   * without diagnostics: expansion needs it to leave environment values alone.
+   */
+  readonly fileKeys: ReadonlySet<string>;
 }
 
 /**
@@ -71,7 +76,8 @@ export async function loadEnv(
 /**
  * The one merge implementation, with optional provenance observation. When
  * `diagnostics` is absent the observations map is not built at all — the
- * disabled path does no new work — and the merge itself is byte-identical to
+ * disabled path does no new work — while `fileKeys` is always tracked, and
+ * the merge itself is byte-identical to
  * {@linkcode loadEnv} in both cases: the same loop order, the same
  * assignments, the same errors.
  *
@@ -103,12 +109,22 @@ export async function loadEnvWithProvenance(
   }
 
   const sources = new Map<string, EnvSourceObservation>();
+  const fileKeys = new Set<string>();
   const merged =
     fileSystem === undefined
       ? {}
-      : await loadFiles(fileSystem, paths, options.envFileOptional ?? false, diagnostics, sources);
+      : await loadFiles(
+          fileSystem,
+          paths,
+          options.envFileOptional ?? false,
+          diagnostics,
+          sources,
+          fileKeys,
+        );
   for (const [key, value] of Object.entries(runtime.env)) {
     if (value !== undefined) {
+      // The environment wins, so the key is no longer file-sourced.
+      fileKeys.delete(key);
       if (diagnostics !== undefined && diagnostics.approvedKeys.has(key)) {
         recordDisplacement(sources, key, { origin: 'environment' });
       }
@@ -116,8 +132,8 @@ export async function loadEnvWithProvenance(
     }
   }
   return diagnostics === undefined
-    ? { values: merged, sources: new Map() }
-    : { values: merged, sources };
+    ? { values: merged, sources: new Map(), fileKeys }
+    : { values: merged, sources, fileKeys };
 }
 
 /**
@@ -162,6 +178,7 @@ async function loadFiles(
   optional: boolean,
   diagnostics: EnvProvenanceOptions | undefined,
   sources: Map<string, EnvSourceObservation>,
+  fileKeys: Set<string>,
 ): Promise<Record<string, string>> {
   const merged: Record<string, string> = {};
 
@@ -172,7 +189,20 @@ async function loadFiles(
     const path = paths[index];
     const content = await readFile(fileSystem, path, optional);
     if (content === undefined) continue;
-    const parsed = parseEnv(content);
+    let parsed: Readonly<Record<string, string>>;
+    try {
+      parsed = parseEnv(content);
+    } catch (error) {
+      // parseEnv's messages name only a line number, never a value, so the
+      // parser's text is safe to carry into the load error.
+      const detail = error instanceof Error ? `: ${error.message}` : '.';
+      throw new Error(`ConfigPlugin: env file '${path}' failed to parse${detail}`, {
+        cause: error,
+      });
+    }
+    for (const key of Object.keys(parsed)) {
+      fileKeys.add(key);
+    }
     if (diagnostics !== undefined) {
       const sourceAlias = diagnostics.aliasByPath.get(path);
       for (const key of Object.keys(parsed)) {

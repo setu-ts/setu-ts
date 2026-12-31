@@ -212,6 +212,66 @@ All notable changes to this project are documented here. The format follows
 - **BREAKING — vector-store-plugin** (#PENDING) — An id, scope, filter value or filterable value
   with the character U+0000 is refused in every store, and it is removed from `content`
   ([upgrade step](docs/upgrading.md#remove-u0000-from-vector-ids-scopes-and-filterable-values)).
+- **BREAKING — config-plugin** (PR pending) — `${NAME}` references are filled only in values that
+  come from files, where `\$` now gives a plain `$`; a value from the real environment arrives as it
+  was set. Set `expandVariables: 'all'` to fill both
+  ([upgrade step](docs/upgrading.md#fill-name-references-in-environment-values-only-with-all)).
+- **BREAKING — config-plugin** (PR pending) — `JSON.stringify(config)` gives `{}`, `default: null`
+  is returned as `null`, and names such as `toString` read as missing
+  ([upgrade step](docs/upgrading.md#read-settings-with-get-not-by-printing-the-configuration)).
+- **BREAKING — feature-flags-plugin** (PR pending) — A flag load from a store ends after 5 seconds,
+  the first one at start included; `requestTimeoutMs` changes that
+  ([upgrade step](docs/upgrading.md#raise-requesttimeoutms-when-flags-take-over-five-seconds-to-load)).
+- **BREAKING — feature-flags-plugin** (PR pending) — A `percentage` rollout places users by a
+  MurmurHash3 hash over 10,000 steps, so shares down to 0.01% work and two flags place users
+  independently; the users a share holds change once on upgrade
+  ([upgrade step](docs/upgrading.md#expect-a-percentage-rollouts-membership-to-change-once)).
+- **BREAKING — feature-flags-plugin** (PR pending) — A flag with `enabled: false` is off for
+  everyone, listed `users` included; test with a few using `percentage: 0`
+  ([upgrade step](docs/upgrading.md#test-with-a-few-users-using-percentage-0)).
+- **BREAKING — feature-flags-plugin** (PR pending) — A flag with an unknown field or an empty list
+  is refused in code; loaded from a store it is off, the other flags still load, and the problem is
+  logged once instead of at every poll
+  ([upgrade step](docs/upgrading.md#remove-unknown-fields-and-empty-lists-from-a-featureflagsplugin-flag)).
+- **BREAKING — feature-flags-plugin** (PR pending) — The flags provider `config` is now `static`,
+  with class `StaticProvider` and options type `StaticProviderOptions`; the old names are refused
+  ([upgrade step](docs/upgrading.md#rename-the-config-flag-provider-to-static)).
+- **BREAKING — feature-flags-plugin** (PR pending) — `FeatureFlagsPlugin` refuses an unknown option,
+  in the plugin options and in a provider's, by name
+  ([upgrade step](docs/upgrading.md#remove-unknown-featureflagsplugin-options)).
+- **BREAKING — feature-flags-plugin** (PR pending) — Once connected to LaunchDarkly,
+  `isEnabledAsync` and the route guard answer `false` for an unknown flag, whatever `fallbackValue`
+  says
+  ([upgrade step](docs/upgrading.md#expect-false-from-isenabledasync-for-an-unknown-launchdarkly-flag)).
+- **BREAKING — secrets-plugin** (PR pending) — The provider `aws-kms` is now `aws-secrets-manager`,
+  with class `AwsSecretsManagerProvider` and options type `AwsSecretsManagerProviderOptions`, and
+  `cacheTtl` is now `cacheTtlSeconds`; the old names are refused with the new one
+  ([upgrade step](docs/upgrading.md#rename-aws-kms-to-aws-secrets-manager-and-cachettl-to-cachettlseconds)).
+- **BREAKING — secrets-plugin** (PR pending) — Each provider takes only its own options beside
+  `cacheTtlSeconds` and `staleOnOutage`; another provider's options and any unknown key are refused
+  by name, and the type `SecretsProviderOptions` is removed for one options type per provider
+  ([upgrade step](docs/upgrading.md#replace-secretsprovideroptions-with-the-per-provider-options-types)).
+- **BREAKING — secrets-plugin** (PR pending) — The `secrets` health check no longer takes the
+  application out of `/ready`; it stays in `/health`, where the last cached values keep serving
+  during an outage
+  ([upgrade step](docs/upgrading.md#include-secrets-in-readiness-when-an-outage-must-withdraw-a-replica)).
+- **BREAKING — secrets-plugin** (PR pending) — In a Vault secret name `#` names one field of the
+  item: `db/main#password` reads the field `password`, a name without `#` the field `value`; a path
+  that itself has a `#` needs the field added
+  ([upgrade step](docs/upgrading.md#name-one-vault-field-with-)).
+- **BREAKING — secrets-plugin** (PR pending) — A Vault write reads the item first and keeps its
+  other fields, so the token needs read as well as create/update rights
+  ([upgrade step](docs/upgrading.md#give-the-secrets-plugin-vault-token-read-as-well-as-write-rights)).
+- **BREAKING — secrets-plugin** (PR pending) — The Vault client follows one redirect, and only to
+  the configured `address`; a cluster that answers with a redirect to another address is refused
+  ([upgrade step](docs/upgrading.md#point-address-at-the-active-node-or-a-load-balancer)).
+- **BREAKING — secrets-plugin** (PR pending) — A Vault write is refused when a field it must keep
+  holds a number that cannot be written back exactly
+  ([upgrade step](docs/upgrading.md#store-large-secrets-plugin-vault-numbers-as-text)).
+- **BREAKING — auth-plugin** (PR pending) — A `JWT_SECRET` that holds commas resolves as a rotation
+  list, and spaces around a key are ignored; `jwt.secret` in code is never split
+  ([upgrade step](docs/upgrading.md#split-jwt_secret-on-commas-into-a-rotation-list)).
+
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -749,6 +809,19 @@ All notable changes to this project are documented here. The format follows
   `readOnly`, for a `POST` tool that only reads, and `destructive`.
 - **vector-store-plugin, common** (#PENDING) — A collection's `stored` declares up to 20 fields of
   up to 2,048 bytes that come back with a match and cannot be filtered on, such as a title.
+- **auth-plugin** (PR pending) — `jwt.secret` takes a list of keys: the first signs, all verify.
+  `jwt.secretName` changes the name `JWT_SECRET`.
+- **secrets-plugin** (PR pending) — `loadSecrets(runtime, options)` returns a ready manager built
+  outside an application, from the same options `SecretsPlugin` takes; `SecretsPlugin({ instance })`
+  registers it.
+- **secrets-plugin** (PR pending) — The `'custom'` provider serves secrets from your own store:
+  `options.instance` is a `SecretProvider` with `connect`, `disconnect`, `isReady`, `get` and `set`.
+- **secrets-plugin** (PR pending) — Each provider arm has its own options type: `EnvSecretsOptions`,
+  `AwsSecretsOptions`, `GcpSecretsOptions`, `AzureSecretsOptions`, `VaultSecretsOptions`,
+  `CredentialsFileSecretsOptions`, `CustomSecretsOptions`.
+- **feature-flags-plugin** (PR pending) — A store load never overlaps another and ends after
+  `requestTimeoutMs` (5,000 ms by default, `0` for no limit); a late answer changes nothing. The
+  guard's `context` may be a function, also asynchronous; if it fails, the route stays closed.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -1001,6 +1074,16 @@ All notable changes to this project are documented here. The format follows
   nothing ran this time, and carries `_meta: { 'setu-ts.dev/replayed': true }`.
 - **mcp-plugin** (#PENDING) — An argument that cannot be used is named with what was expected, never
   with its value, and start errors name the route and the tool.
+- **secrets-plugin** (PR pending) — Reads of one secret share one running provider read, except on
+  Workers where each request reads for itself. While the provider cannot be reached, the last value
+  stays in use and is asked again every 10 seconds; not found or denied ends it.
+  `staleOnOutage: false` turns that off.
+- **secrets-plugin** (PR pending) — The Vault token is visible ASCII characters without spaces,
+  supplied as text or by a function; the function is asked again only after Vault refuses a token.
+- **secrets-plugin** (PR pending) — An AWS secret marked for deletion reads as absent, and a stored
+  value that is not text — AWS `SecretBinary`, GCP bytes that are not UTF-8 — is refused by name.
+- **secrets-plugin** (PR pending) — The credentials file key is also read from the configuration
+  under `credentialsFile.keyName` when the environment has none.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -1223,6 +1306,10 @@ All notable changes to this project are documented here. The format follows
   direction in every store, although scores are rounded.
 - **vector-store-plugin** (#PENDING) — The error of a failed pgvector statement carries no values of
   the statement.
+- **feature-flags-plugin** (PR pending) — One edited LaunchDarkly flag falls back alone until its
+  refill; the other flags keep their values. Collected events are sent before the client closes.
+- **config-plugin** (PR pending) — A schema or section failure names up to ten settings with their
+  codes and never a value, and sections see values a schema dropped.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

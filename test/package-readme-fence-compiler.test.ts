@@ -173,10 +173,10 @@ const READMES: Readonly<Record<string, number>> = {
   // M101h: the events README is born gated — installation, usage, the
   // aggregate-local recorder and the new dispatch-diagnostics example.
   'packages/events-plugin/README.md': 4,
-  'packages/config-plugin/README.md': 7,
+  'packages/config-plugin/README.md': 8,
   'packages/di-plugin/README.md': 2,
   'packages/exceptions/README.md': 3,
-  'packages/feature-flags-plugin/README.md': 2,
+  'packages/feature-flags-plugin/README.md': 4,
   // M98d: +1 for the opt-in health-observations example.
   'packages/health-plugin/README.md': 3,
   // M147: +1 for the edge-of-network client address check.
@@ -231,7 +231,7 @@ const READMES: Readonly<Record<string, number>> = {
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
   'packages/openapi-plugin/README.md': 9,
   // M147: +2 for the credentials-file option and the editing script.
-  'packages/secrets-plugin/README.md': 9,
+  'packages/secrets-plugin/README.md': 12,
   // Shutdown hooks: +1 for the hookTimeoutMs example.
   'packages/service-discovery-plugin/README.md': 7,
 };

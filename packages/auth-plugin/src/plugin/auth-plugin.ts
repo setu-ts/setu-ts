@@ -232,7 +232,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
 
   function registerServices(
     ctx: IPluginContext,
-    secret?: string | Uint8Array,
+    secrets?: readonly (string | Uint8Array)[],
   ): void | Promise<void> {
     // Resolve runtime
     const runtime = ctx.services.get<IRuntimeServices>('runtime');
@@ -282,15 +282,15 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     if (options.jwt !== undefined && jwtAlgorithmInUse !== null) {
       const algorithm = jwtAlgorithmInUse;
       const jwtOptions: {
-        secret?: string | Uint8Array;
+        secret?: string | Uint8Array | readonly (string | Uint8Array)[];
         privateKey?: string;
         publicKey?: string;
         algorithm: 'HS256' | 'RS256';
         expectedAudience?: string;
         expectedIssuer?: string;
       } = { algorithm };
-      if (secret !== undefined) {
-        jwtOptions.secret = secret;
+      if (secrets !== undefined) {
+        jwtOptions.secret = secrets;
       }
       if (options.jwt.privateKey !== undefined) {
         jwtOptions.privateKey = options.jwt.privateKey;
@@ -910,7 +910,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         options.jwt === undefined
           ? undefined
           : resolveJwtSecret(options.jwt, ctx.services, runtime.env, ctx.logger);
-      const withJwt = (resolved: string | Uint8Array | undefined): void | Promise<void> => {
+      const withJwt = (
+        resolved: readonly (string | Uint8Array)[] | undefined,
+      ): void | Promise<void> => {
         const signedValues = options.signedValues;
         if (signedValues === undefined) return registerServices(ctx, resolved);
         const signing = resolveSigningSecrets(

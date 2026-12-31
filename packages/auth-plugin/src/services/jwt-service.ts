@@ -11,14 +11,15 @@ import { toBuffer } from '../utils/buffer.ts';
 import { pemToDer } from '../utils/pem.ts';
 import { parseDuration } from '../utils/duration.ts';
 import { MIN_RSA_BITS, rsaKeyBits } from '../utils/rsa-size.ts';
-import { validateJwtSecret } from '../secret/jwt-secret.ts';
+import { validateJwtSecrets } from '../secret/jwt-secret.ts';
+import type { JwtKey } from '../secret/jwt-secret.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
 
 /**
  * Internal options for JWT service construction.
  */
 interface JwtServiceOptions {
-  readonly secret?: string | Uint8Array;
+  readonly secret?: string | Uint8Array | readonly (string | Uint8Array)[];
   readonly privateKey?: string;
   readonly publicKey?: string;
   readonly algorithm: 'HS256' | 'RS256';
@@ -134,14 +135,21 @@ function lifetimeSeconds(
 export class JwtService implements IJwtService {
   private readonly runtime: IRuntimeServices;
   private readonly options: JwtServiceOptions;
+  /** HS256 keys, copied at construction: index 0 signs, every entry verifies. */
+  private readonly secrets: readonly JwtKey[];
   private cachedSignKey?: CryptoKey;
   private cachedVerifyKey?: CryptoKey;
+  private cachedHmacKeys?: readonly CryptoKey[];
 
   constructor(runtime: IRuntimeServices, options: JwtServiceOptions) {
     this.runtime = runtime;
     this.options = options;
 
-    if (options.algorithm === 'HS256') validateJwtSecret(options.secret);
+    if (options.algorithm === 'HS256') {
+      this.secrets = validateJwtSecrets(options.secret, 'jwt.secret');
+    } else {
+      this.secrets = [];
+    }
     if (options.algorithm === 'RS256' && (!options.privateKey || !options.publicKey)) {
       throw new Error('RS256 requires both private and public keys');
     }
@@ -202,7 +210,29 @@ export class JwtService implements IJwtService {
   }
 
   /**
-   * Get or cache the signing key (HS256: same for sign+verify; RS256: private key).
+   * Imports each HS256 key once and keeps the imported keys. Index 0 signs;
+   * verification tries every entry.
+   */
+  private async getHmacKeys(): Promise<readonly CryptoKey[]> {
+    if (this.cachedHmacKeys) return this.cachedHmacKeys;
+    const keys = await Promise.all(
+      this.secrets.map((secret) => {
+        const keyBytes = typeof secret === 'string' ? new TextEncoder().encode(secret) : secret;
+        return this.runtime.subtle.importKey(
+          'raw',
+          toBuffer(keyBytes),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign', 'verify'],
+        );
+      }),
+    );
+    this.cachedHmacKeys = keys;
+    return keys;
+  }
+
+  /**
+   * Get or cache the signing key (HS256: the first key; RS256: private key).
    */
   private async getSignKey(): Promise<CryptoKey> {
     if (this.cachedSignKey) {
@@ -210,22 +240,9 @@ export class JwtService implements IJwtService {
     }
 
     if (this.options.algorithm === 'HS256') {
-      const secret = this.options.secret!;
-      const keyBytes = typeof secret === 'string' ? new TextEncoder().encode(secret) : secret;
-
-      this.cachedSignKey = await this.runtime.subtle.importKey(
-        'raw',
-        toBuffer(keyBytes),
-        { name: 'HMAC', hash: 'SHA-256' },
-        false,
-        ['sign', 'verify'],
-      );
-      // For HS256, sign and verify use the same key
-      this.cachedVerifyKey = this.cachedSignKey;
-    } else {
-      this.cachedSignKey = await this.importRsaKey('privateKey');
+      return (await this.getHmacKeys())[0]!;
     }
-
+    this.cachedSignKey = await this.importRsaKey('privateKey');
     return this.cachedSignKey;
   }
 
@@ -235,11 +252,6 @@ export class JwtService implements IJwtService {
   private async getVerifyKey(): Promise<CryptoKey> {
     if (this.cachedVerifyKey) {
       return this.cachedVerifyKey;
-    }
-
-    if (this.options.algorithm === 'HS256') {
-      // Reuse the sign key (same key for HMAC)
-      return this.getSignKey();
     }
 
     this.cachedVerifyKey = await this.importRsaKey('publicKey');
@@ -334,13 +346,24 @@ export class JwtService implements IJwtService {
     const messageBytes = toBuffer(new TextEncoder().encode(message));
     const signatureBytes = toBuffer(decodeBase64Url(signatureB64));
 
-    const key = await this.getVerifyKey();
-    const isValid = await this.runtime.subtle.verify(
-      this.options.algorithm === 'HS256' ? { name: 'HMAC' } : { name: 'RSASSA-PKCS1-v1_5' },
-      key,
-      signatureBytes,
-      messageBytes,
-    );
+    // Every HS256 key is tried before the refusal, which names none of them;
+    // the claim checks below run once, after a signature has matched.
+    let isValid = false;
+    if (this.options.algorithm === 'HS256') {
+      for (const key of await this.getHmacKeys()) {
+        if (await this.runtime.subtle.verify({ name: 'HMAC' }, key, signatureBytes, messageBytes)) {
+          isValid = true;
+          break;
+        }
+      }
+    } else {
+      isValid = await this.runtime.subtle.verify(
+        { name: 'RSASSA-PKCS1-v1_5' },
+        await this.getVerifyKey(),
+        signatureBytes,
+        messageBytes,
+      );
+    }
 
     if (!isValid) {
       throw new Error('Invalid token signature');
