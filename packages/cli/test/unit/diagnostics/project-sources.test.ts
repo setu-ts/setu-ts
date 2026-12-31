@@ -154,6 +154,26 @@ describe('unlistedGateways', () => {
     expect(await run(files, config)).toEqual([]);
   });
 
+  it('compares whole names, in every alphabet', async () => {
+    const files = {
+      'src/a.ts': IMPORT + gateway('Feed') + gateway('Über') + gateway('$Live'),
+      'src/b.ts': 'export const X = [Feeds, MyFeed, $Feed, Über, $Live];',
+    };
+    expect((await run(files)).map((finding) => 'symbol' in finding && finding.symbol)).toEqual([
+      'Feed',
+    ]);
+  });
+
+  it('reports each of thousands of gateways', async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 20 }, (_, file) => [
+        `src/f${file}.ts`,
+        IMPORT + Array.from({ length: 500 }, (_, at) => gateway(`G${file}x${at}`)).join(''),
+      ]),
+    );
+    expect(await run(files)).toHaveLength(10_000);
+  });
+
   it('reports nothing when a source could not be read', async () => {
     const sources = await sourcesOf({ 'src/a.ts': IMPORT + gateway('Feed') });
     expect(

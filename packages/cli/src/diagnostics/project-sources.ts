@@ -129,6 +129,9 @@ function gatewayClasses(program: AstNode): readonly { name: string; line: number
 /** `import * as x from './a.ts'` and `import('./a.ts')`: they reach a class without its name. */
 const WHOLE_FILE = /(?:\*\s*as\s+[\w$]+\s+from\s*|\bimport\s*\(\s*)['"](\.[^'"]+)['"]/g;
 
+/** One name in a source, letters of every language included. */
+const IDENTIFIER = /[\p{ID_Continue}$\u200c\u200d]+/gu;
+
 /** The last part of a path, without its extension. */
 function stem(path: string): string {
   return path.slice(path.lastIndexOf('/') + 1).replace(/\.[cm]?[jt]sx?$/, '');
@@ -168,20 +171,28 @@ export async function unlistedGateways(
       referenceMask(source) ?? source,
     ]),
   );
-  const findings: Finding[] = [];
+  const gateways: { readonly path: string; readonly name: string; readonly line: number }[] = [];
   for (const [path, source] of candidates) {
     // An `index` file taken whole may pass on every file beside it.
     if (whole.has(stem(path)) || whole.has('index')) continue;
     if (!reserveConfigParseBytes(budget, source)) continue;
     const parsed = parseFile(parser, source, path.endsWith('x'), path);
     if (parsed === undefined) continue;
-    for (const { name, line } of gatewayClasses(parsed.program)) {
-      const mention = new RegExp(`(?<![\\w$])${name.replaceAll('$', '\\$')}(?![\\w$])`, 'g');
-      const named = [...code].some(
-        ([file, text]) => (text.match(mention)?.length ?? 0) > (file === path ? 1 : 0),
-      );
-      if (!named) findings.push({ kind: 'gateway-unlisted', path, symbol: name, line });
+    for (const { name, line } of gatewayClasses(parsed.program))
+      gateways.push({ path, name, line });
+  }
+  // How often each file names each class, counted in one pass over the sources.
+  const counts = new Map(gateways.map(({ name }) => [name, new Map<string, number>()]));
+  for (const [file, text] of code) {
+    for (const [word] of text.matchAll(IDENTIFIER)) {
+      const files = counts.get(word);
+      files?.set(file, (files.get(file) ?? 0) + 1);
     }
+  }
+  const findings: Finding[] = [];
+  for (const { path, name, line } of gateways) {
+    const named = [...counts.get(name)!].some(([file, times]) => times > (file === path ? 1 : 0));
+    if (!named) findings.push({ kind: 'gateway-unlisted', path, symbol: name, line });
   }
   return findings;
 }
