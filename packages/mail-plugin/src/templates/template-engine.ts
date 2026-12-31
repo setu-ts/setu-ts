@@ -69,6 +69,17 @@ export function isComponentTemplate(template: MailTemplate): template is MailCom
 }
 
 /**
+ * Renders a template's bodies and leaves its `subject` out: what
+ * `MailService.sendTemplate` uses when the message has a subject of its own.
+ * Set by the class, which alone reads the templates; not exported by the package.
+ */
+export let renderBodies: (
+  engine: TemplateEngine,
+  name: string,
+  data: Readonly<Record<string, unknown>>,
+) => Promise<RenderedTemplate>;
+
+/**
  * A registry of named body templates: `{{ variable }}` strings and view
  * components, rendered through one `render`.
  *
@@ -138,14 +149,31 @@ export class TemplateEngine {
    *   component that throws rejects with the engine's own error unwrapped
    */
   async render(name: string, data: Readonly<Record<string, unknown>>): Promise<RenderedTemplate> {
+    return await this.#render(name, data, true);
+  }
+
+  static {
+    renderBodies = (engine, name, data) => engine.#render(name, data, false);
+  }
+
+  async #render(
+    name: string,
+    data: Readonly<Record<string, unknown>>,
+    withSubject: boolean,
+  ): Promise<RenderedTemplate> {
     const template = this.#templates.get(name);
     if (template === undefined) {
       throw new Error(`Unknown mail template: ${name}`);
     }
-    if (isComponentTemplate(template)) {
-      return await this.#renderComponent(template, data, name);
+    const result = isComponentTemplate(template)
+      ? await this.#renderComponent(template, data)
+      : this.#renderString(template, data, name);
+    // A subject is a plain-text string template in both arms: it is
+    // interpolated like a text body, so a missing key refuses the send.
+    if (withSubject && template.subject !== undefined) {
+      result.subject = this.#interpolate(template.subject, data, name, false);
     }
-    return this.#renderString(template, data, name);
+    return result;
   }
 
   /** The string arm: `{{ key }}` substitution, escaping the html body. */
@@ -161,9 +189,6 @@ export class TemplateEngine {
     if (template.text !== undefined) {
       result.text = this.#interpolate(template.text, data, name, false);
     }
-    if (template.subject !== undefined) {
-      result.subject = this.#interpolate(template.subject, data, name, false);
-    }
     return result;
   }
 
@@ -176,7 +201,6 @@ export class TemplateEngine {
   async #renderComponent(
     template: MailComponentTemplate,
     data: Readonly<Record<string, unknown>>,
-    name: string,
   ): Promise<RenderedTemplate> {
     // `#viewEngine` is present whenever a component template exists: the
     // constructor refused the other combination, and the template map is a
@@ -190,11 +214,6 @@ export class TemplateEngine {
     const result: RenderedTemplate = { html: await engine.render(template.view, data as never) };
     if (template.text !== undefined) {
       result.text = await engine.render(template.text, data as never);
-    }
-    // A subject is a plain-text string template, not a component: it is
-    // interpolated like a text body, so a missing key refuses the send.
-    if (template.subject !== undefined) {
-      result.subject = this.#interpolate(template.subject, data, name, false);
     }
     return result;
   }

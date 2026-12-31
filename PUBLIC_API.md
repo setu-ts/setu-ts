@@ -895,6 +895,8 @@ app.router.post('/videos', {
 - Bun's server limit of 128 MiB stays. For Node, Deno and Workers, check the limit of your host.
 - Middleware reads the limit as `ctx.request.routeMaxBodyBytes`, `undefined` for a route without one
   and for a gRPC call. A custom `IRequest` that bounds its reads should honour it.
+- The limit applies when the body is read. If middleware reads the body and then changes the version
+  the request asks for, a buffered read gives the bytes already read, without a second check.
 
 A component that wraps its own body read in a `try` must honour that hint rather than reporting its
 own status: the read can now REJECT, and a `catch` that assumes a parse failure reports the wrong
@@ -12485,7 +12487,8 @@ filename, type and byte count only.
   mails on each. An injected `transport` is used as it is.
 - `sendTemplate`'s envelope is a `MailMessage` without `html` and `text`, and with an optional
   `subject` (since 0.15.0). The message's own subject wins and is never filled in; otherwise the
-  template's `subject` is, without HTML escaping. Neither present rejects.
+  template's `subject` is, without HTML escaping. Neither present rejects. A template subject the
+  message replaces is not filled in, so `data` need not hold its values.
 - `MailTemplate` is a union of two arms that never mix in one template (a template carrying both
   `view` and `html` is a compile error). **String arm** (`MailStringTemplate`): in an HTML template,
   interpolated `data` values are HTML-escaped (`& < > " '`); text templates substitute raw. A

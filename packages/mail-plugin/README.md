@@ -286,7 +286,7 @@ template, **throws** rather than rendering an empty string. `{{ user.name }}` re
 
 Either kind of template may carry a `subject` with the same placeholders. It is used when the
 message gives none, and it is not HTML-escaped. A subject on the message wins and is sent as
-written.
+written; the template's is then not filled in, so `data` need not hold its values.
 
 ```typescript
 import { MailPlugin } from '@setu-ts/mail-plugin';

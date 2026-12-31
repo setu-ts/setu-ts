@@ -263,6 +263,26 @@ describe('MailService.sendTemplate', () => {
     expect(provider.sent).toHaveLength(0);
   });
 
+  it('does not fill in a template subject the message replaces', async () => {
+    const provider = new RecordingProvider();
+    const engine = new TemplateEngine(
+      {
+        plain: { text: 'Hi', subject: 'Welcome, {{ name }}!' },
+        component: { view: () => 'Hi', subject: 'Welcome, {{ name }}!' },
+      },
+      { render: () => 'Hi' } as unknown as IViewEngine,
+    );
+    const svc = new MailService(provider, engine, { defaultFrom: 'x@x.com' });
+    for (const template of ['plain', 'component']) {
+      await svc.sendTemplate(template, { to: 'u@x.com', subject: 'Own' }, {});
+      await expect(svc.sendTemplate(template, { to: 'u@x.com' }, {})).rejects.toThrow(
+        'Unknown template variable',
+      );
+      await expect(engine.render(template, {})).rejects.toThrow('Unknown template variable');
+    }
+    expect(provider.sent.map((mail) => mail.subject)).toEqual(['Own', 'Own']);
+  });
+
   it('uses the template subject, filled in, when the message gives none', async () => {
     const provider = new RecordingProvider();
     const engine = new TemplateEngine({

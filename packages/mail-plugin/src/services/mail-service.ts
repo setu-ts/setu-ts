@@ -25,7 +25,11 @@ import type { MailProvider, OutgoingMail } from '../interfaces/index.ts';
 import { checks, readDefaultFrom } from '../option-checks.ts';
 import { readSendResult } from '../providers/send-result.ts';
 import { splitContentType } from '../providers/content-type.ts';
-import type { RenderedTemplate, TemplateEngine } from '../templates/template-engine.ts';
+import {
+  renderBodies,
+  type RenderedTemplate,
+  type TemplateEngine,
+} from '../templates/template-engine.ts';
 
 /**
  * Options for {@linkcode MailService}.
@@ -446,8 +450,15 @@ export class MailService implements IMailer {
     data: Readonly<Record<string, unknown>>,
   ): Promise<MailSendResult> {
     let rendered: RenderedTemplate;
+    let own: string | undefined;
     try {
-      rendered = await this.#templates.render(template, data);
+      own = message.subject;
+      // A subject the message replaces is not rendered: its placeholders may
+      // name values this call does not pass.
+      rendered =
+        own === undefined || own === null
+          ? await this.#templates.render(template, data)
+          : await renderBodies(this.#templates, template, data);
     } catch (error) {
       // A render failure is a send that never reached the provider, and the
       // lifecycle is still complete: emit `failed` with the caller's message
@@ -460,7 +471,7 @@ export class MailService implements IMailer {
     // The message's subject wins verbatim; the template's only fills in when
     // the message gives none. Neither present is the same refusal #resolve
     // gives a subject that is not a string.
-    const subject = message.subject ?? rendered.subject;
+    const subject = own ?? rendered.subject;
     if (subject === undefined) {
       const error = new TypeError('Mail subject must be a string; received undefined');
       await this.#emitFailed(message as MailMessage, error);
