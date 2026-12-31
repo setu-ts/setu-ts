@@ -38,6 +38,11 @@ describe('scriptData', () => {
     });
   }
 
+  it('refuses a member named __proto__, which a script reads as something else', () => {
+    const value: unknown = JSON.parse('{"list":[{"__proto__":{"a":1}}]}');
+    expect(() => scriptData(value)).toThrow("a member named '__proto__'");
+  });
+
   for (const [name, value] of [
     ['undefined', undefined],
     ['a function', () => 1],

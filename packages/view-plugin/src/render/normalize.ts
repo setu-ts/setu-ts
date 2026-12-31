@@ -39,14 +39,20 @@ import { UnresolvedSuspenseError, ViewRenderError } from '../errors.ts';
  * @param value - The awaited value to render
  * @param component - The component being rendered, for error naming
  * @param inList - Whether the value is a list item, whose text is escaped
+ * @param outer - The lists the value is in, to refuse one that contains itself
  * @returns The rendered HTML as a primitive string
  */
 async function renderValue(
   value: unknown,
   component: Component<never>,
   inList: boolean,
+  outer: readonly unknown[] = [],
 ): Promise<string> {
   if (Array.isArray(value)) {
+    if (outer.includes(value)) {
+      throw new ViewRenderError(component, 'returned a list that contains itself.');
+    }
+    const lists = [...outer, value];
     // Every item is awaited together: awaiting one at a time would leave the
     // rejection of a later item unhandled while an earlier one is pending.
     const parts = await Promise.all(
@@ -54,7 +60,7 @@ async function renderValue(
         const awaited: unknown = await item;
         return awaited === undefined || rendersNothing(awaited)
           ? ''
-          : await renderValue(awaited, component, true);
+          : await renderValue(awaited, component, true, lists);
       }),
     );
     return parts.join('');
@@ -72,8 +78,11 @@ async function renderValue(
   // array, and `html` with an async interpolation carries none — so `length
   // > 0` discriminates a pending `<Suspense>` boundary with no false
   // positive, which is what makes refusing safe.
-  const callbacks = (text as HtmlEscapedString).callbacks;
-  if (callbacks !== undefined && callbacks.length > 0) {
+  // An awaited `html` result keeps them on the value; its text does not.
+  const pending = [value, text].some(
+    (part) => ((part as HtmlEscapedString).callbacks?.length ?? 0) > 0,
+  );
+  if (pending) {
     throw new UnresolvedSuspenseError(component);
   }
   const isMarkup = (value as { readonly isEscaped?: unknown }).isEscaped === true;

@@ -27,7 +27,8 @@ const SCRIPT_CHARACTERS = /[<>&\u2028\u2029]/g;
  * @param value - Any value `JSON.stringify` can write
  * @returns The JSON text, already marked as safe for the view
  * @throws {TypeError} When the value has no JSON form: `undefined`, a function
- *   or a symbol, a `bigint`, or an object that contains itself
+ *   or a symbol, a `bigint`, or an object that contains itself; or a member is
+ *   named `__proto__`
  * @example
  * ```typescript
  * import { html } from 'hono/html';
@@ -39,7 +40,15 @@ const SCRIPT_CHARACTERS = /[<>&\u2028\u2029]/g;
  * @since 0.15.0
  */
 export function scriptData(value: unknown): ReturnType<typeof raw> {
-  const json: string | undefined = JSON.stringify(value);
+  const json: string | undefined = JSON.stringify(value, (key, member: unknown) => {
+    if (key === '__proto__') {
+      throw new TypeError(
+        "view-plugin: scriptData() cannot write a member named '__proto__', which a script does " +
+          'not read back as a member. Leave it out.',
+      );
+    }
+    return member;
+  });
   if (json === undefined) {
     throw new TypeError(
       `view-plugin: scriptData() needs a value with a JSON form; received ` +

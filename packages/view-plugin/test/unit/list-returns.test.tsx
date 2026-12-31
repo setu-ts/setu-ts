@@ -125,6 +125,29 @@ describe('a component that returns a list', () => {
     await expect(engine.render(Page, undefined)).rejects.toThrow(UnresolvedSuspenseError);
   });
 
+  it('refuses a pending <Suspense> boundary inside an html template of the list', async () => {
+    const Page: Component<undefined> = () => [
+      html`<p>${(
+        <Suspense fallback="wait">
+          <AsyncItem name="late" />
+        </Suspense>
+      )}</p>`,
+    ];
+    await expect(engine.render(Page, undefined)).rejects.toThrow(UnresolvedSuspenseError);
+  });
+
+  it('refuses a list that contains itself, and renders one list used twice', async () => {
+    const loop: unknown[] = ['a'];
+    loop.push([loop]);
+    await expect(engine.render((() => loop) as Component<undefined>, undefined)).rejects.toThrow(
+      'returned a list that contains itself',
+    );
+    const twice = ['a'];
+    expect(await engine.render((() => [twice, [twice]]) as Component<undefined>, undefined)).toBe(
+      'aa',
+    );
+  });
+
   it('reports a rejected item while an earlier one is still pending', async () => {
     const Page: Component<undefined> = () => [
       new Promise((resolve) => setTimeout(() => resolve('late'), 20)),
