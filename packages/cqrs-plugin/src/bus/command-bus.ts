@@ -20,7 +20,7 @@ export class CommandBus implements ICommandBus {
    * @param behaviors - Behaviors to apply to every command execution (default: `[]`)
    */
   constructor(behaviors: readonly IPipelineBehavior[] = []) {
-    this.bus = new RequestBus(behaviors);
+    this.bus = new RequestBus(behaviors, 'command');
   }
 
   /**
@@ -44,6 +44,31 @@ export class CommandBus implements ICommandBus {
    */
   execute<TResult = unknown>(command: CqrsCommand): Promise<TResult> {
     return this.bus.execute<TResult>(command);
+  }
+
+  /**
+   * Notes which plugin option declares the handler of a type.
+   *
+   * Internal (concrete class only, NOT on the bus interface).
+   *
+   * @param type - The command type name
+   * @param label - The name of the declared entry
+   */
+  declare(type: string, label: string): void {
+    this.bus.declared.set(type, label);
+  }
+
+  /**
+   * The declared entry of a type. The decorator plugin asks for it, to refuse a
+   * decorated second handler; a handler registered in code has none.
+   *
+   * Internal (concrete class only, NOT on the bus interface).
+   *
+   * @param type - The command type name
+   * @returns The name of the entry, or `undefined`
+   */
+  declaredBy(type: string): string | undefined {
+    return this.bus.declared.get(type);
   }
 
   /**

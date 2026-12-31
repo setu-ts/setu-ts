@@ -1207,7 +1207,8 @@ export async function registerIngresses(
   // ingress kind (Queue, Scheduler, Events, Cqrs, WebSocket, Grpc, and
   // Messaging for the messaging decorators), conflicting job-event options,
   // the metadata-only refusals (multiple primaries, HTTP guards on non-HTTP
-  // ingress, the gateway refusals, the behaviour-kind checks, the job-event
+  // ingress, the gateway refusals, the behaviour-kind checks, two handlers for
+  // one command or query, the job-event
   // bindings, orphan handlers), and behaviour factory failures — each
   // `@UseIngressBehaviors` factory resolved exactly once per method, cached
   // for the loop below. Anything a provider's own registration call refuses
@@ -1221,6 +1222,7 @@ export async function registerIngresses(
     ReadonlyMap<string, readonly IIngressBehavior[]>
   >();
   const jobEventBindingsByTarget = new Map<Constructor, ReadonlyMap<string, JobEventBinding>>();
+  const requestHandlers = new Map<string, string>();
   for (const target of targets) {
     const entries = metadataStore.getIngress(target);
     if (entries.length === 0) continue;
@@ -1327,6 +1329,27 @@ export async function registerIngresses(
           `${memberLabel(target, firstBatch.handler)} (@SubscribeBatch '${firstBatch.topic}')`,
         );
       }
+    }
+    // One command or query has one handler: with two, only the last would run.
+    for (const entry of entries) {
+      if (entry.kind !== 'command' && entry.kind !== 'query') continue;
+      const key = `${entry.kind}:${entry.type}`;
+      const label = memberLabel(target, entry.handler);
+      const token = entry.kind === 'command' ? CAPABILITIES.COMMAND_BUS : CAPABILITIES.QUERY_BUS;
+      // The bus of CqrsPlugin knows the handlers its options declare.
+      const bus:
+        | (Partial<ICommandBus & IQueryBus> & { declaredBy?(type: string): string | undefined })
+        | undefined = ctx.services.has(token)
+        ? ctx.services.get<ICommandBus | IQueryBus>(token)
+        : undefined;
+      const first = requestHandlers.get(key) ?? bus?.declaredBy?.(entry.type);
+      if (first !== undefined) {
+        throw new Error(
+          `${first} and ${label} both handle the ${entry.kind} "${entry.type}". ` +
+            `A ${entry.kind} has one handler: remove one of them, or give it another type.`,
+        );
+      }
+      requestHandlers.set(key, label);
     }
     // The per-kind provider checks: the capability table is complete at
     // `onInit`, so a class whose provider plugin is missing refuses here,
@@ -1724,7 +1747,12 @@ export async function registerIngresses(
           const behaviors = pipelineBehaviors(entries, target, entry.handler);
           bus.register(entry.type, {
             handle: async (command) =>
-              await composeBehaviorChain(command, behaviors, async () => await method(command)),
+              await composeBehaviorChain(
+                command,
+                behaviors,
+                async () => await method(command),
+                'command',
+              ),
           });
           break;
         }
@@ -1739,7 +1767,12 @@ export async function registerIngresses(
           const behaviors = pipelineBehaviors(entries, target, entry.handler);
           bus.register(entry.type, {
             handle: async (query) =>
-              await composeBehaviorChain(query, behaviors, async () => await method(query)),
+              await composeBehaviorChain(
+                query,
+                behaviors,
+                async () => await method(query),
+                'query',
+              ),
           });
           break;
         }

@@ -23,15 +23,20 @@ type ErasedHandler = (request: CqrsRequest) => Promise<unknown>;
  */
 export class RequestBus {
   private readonly handlers = new Map<string, ErasedHandler>();
+  /** The plugin option entry that declares each type's handler, for refusing a second one. */
+  readonly declared = new Map<string, string>();
   private behaviors: readonly IPipelineBehavior[];
+  private readonly kind: 'command' | 'query';
 
   /**
    * Creates a new request bus.
    *
    * @param behaviors - Behaviors to apply to every execution (default: `[]`)
+   * @param kind - Which bus this is, handed to every behavior
    */
-  constructor(behaviors: readonly IPipelineBehavior[] = []) {
+  constructor(behaviors: readonly IPipelineBehavior[] = [], kind: 'command' | 'query' = 'command') {
     this.behaviors = behaviors;
+    this.kind = kind;
   }
 
   /**
@@ -85,8 +90,12 @@ export class RequestBus {
       throw new HandlerNotFoundError(request.type);
     }
 
-    return await (composeBehaviorChain(request, this.behaviors, () =>
-      handler(request),
+    return await (composeBehaviorChain(
+      request,
+      this.behaviors,
+      // Async, so that a handler that throws at once still rejects `next()`.
+      async () => await handler(request),
+      this.kind,
     ) as Promise<TResult>);
   }
 
