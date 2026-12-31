@@ -7,10 +7,14 @@
  * @module
  */
 import type {
+  ByteRange,
   IRuntimeServices,
+  ListObjectsOptions,
+  ListObjectsResult,
   PutObjectOptions,
   SignedUpload,
   SignedUploadUrlOptions,
+  StorageObjectDetails,
 } from '@setu-ts/common';
 import type { IGcsClient, StorageProvider } from '../interfaces/index.ts';
 import {
@@ -20,24 +24,37 @@ import {
 } from './provider-stream.ts';
 import { hasMethods } from './shape.ts';
 import type { StorageDeadline, StorageOperation } from './fault.ts';
-import { answeredBelow500, resolveRequestTimeout, runBounded, toStorageError } from './fault.ts';
+import {
+  answeredBelow500,
+  answeredStatus,
+  resolveRequestTimeout,
+  runBounded,
+  removeMovedSource,
+  toStorageError,
+} from './fault.ts';
 import {
   BackendUnavailableError,
   describeValueKind,
+  InvalidCursorError,
   OptionalDependencyUnavailableError,
   optionChecks,
   storageKeyRefusal,
   StorageOperationUnsupportedError,
 } from '@setu-ts/common';
 import { signedUploadKeyRefusal } from '../services/storage-key.ts';
+import { assertDownloadName, contentDispositionHeader } from '../services/download-name.ts';
+import { assertListPrefix, resolveListLimit } from '../services/storage-list.ts';
+import { assertByteRange, rangeNotSatisfiableError } from '../services/storage-range.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
 import {
+  assertStorableMetadata,
   assertStreamOptions,
   assertUploadSigningOptions,
   readSignedExpiry,
   signedExpiryDate,
 } from './upload-options.ts';
 import type {
+  CreateReadStreamOptions,
   CreateWriteStreamOptions,
   File,
   GenerateSignedPostPolicyV4Options,
@@ -56,10 +73,24 @@ export interface GcsSdkModule {
   };
 }
 
+/** Query for {@linkcode GcsBucket.getFiles} (the SDK's `GetFilesOptions` subset used here). */
+export interface GcsGetFilesQuery {
+  prefix?: string;
+  maxResults?: number;
+  pageToken?: string;
+  autoPaginate?: boolean;
+}
+
+/** The next-page query {@linkcode GcsBucket.getFiles} hands back, when one follows. */
+export interface GcsNextQuery {
+  pageToken?: string;
+}
+
 /** Shape of a GCS bucket handle. */
 export interface GcsBucket {
   file(name: string): GcsFile;
   exists(): Promise<[boolean]>;
+  getFiles(query: GcsGetFilesQuery): Promise<[GcsFile[], GcsNextQuery | null]>;
 }
 
 /**
@@ -68,6 +99,8 @@ export interface GcsBucket {
  * This is what {@linkcode GcsProvider} operates against.
  */
 export interface GcsFacadeFile {
+  /** The object's key. */
+  readonly name: string;
   getMetadata(): Promise<[Record<string, unknown>]>;
   download(signal?: AbortSignal): Promise<{ body: Uint8Array | ArrayLike<number> }>;
   /**
@@ -83,6 +116,12 @@ export interface GcsFacadeFile {
   ): void;
   delete(): Promise<boolean>;
   getSignedUrl(config: GetSignedUrlConfig): Promise<[string]>;
+  /**
+   * Copies this object onto `destination`, keeping content type and metadata
+   * and replacing the target. Rejects with a `404` answer when the source is
+   * absent. @since 0.15.0
+   */
+  copy(destination: GcsFacadeFile): Promise<unknown>;
   /** Creates a signed form policy when available. @since 0.14.0 */
   generateSignedPostPolicyV4?(
     options: GenerateSignedPostPolicyV4Options,
@@ -104,12 +143,28 @@ export interface GcsFacadeFile {
    * that way, or one with no `destroy()`, holds the cancel until that read
    * settles: ending it is the source's job.
    */
-  createReadStream(): NodeJS.ReadableStream;
+  createReadStream(options?: CreateReadStreamOptions): NodeJS.ReadableStream;
+}
+
+/** One listed object, as {@linkcode GcsFacadeBucket.getFiles} hands it back. */
+export interface GcsListedFile {
+  /** The object's key. */
+  readonly name: string;
+  /** The object's resource metadata (`size` as a string, `updated`, …), when the server sent it. */
+  readonly metadata?: Record<string, unknown>;
 }
 
 /** Bucket handle exposed by the facade (its `file()` returns a promisified file). */
 export interface GcsFacadeBucket {
   file(name: string): GcsFacadeFile;
+  /**
+   * Lists one page of objects in key order, without auto-pagination. The
+   * second element carries the `pageToken` for the next page, or is `null`
+   * when this page is the last. @since 0.15.0
+   */
+  getFiles(
+    query: GcsGetFilesQuery,
+  ): Promise<[readonly GcsListedFile[], GcsNextQuery | null | undefined]>;
 }
 
 /** Shape of a GCS file handle. */
@@ -126,6 +181,10 @@ export interface GcsFacadeBucket {
  * methods use for `put`).
  */
 export interface GcsFile {
+  /** The object's key. */
+  readonly name: string;
+  /** The object's resource metadata, populated by `getFiles`. */
+  readonly metadata?: Record<string, unknown>;
   getMetadata(): Promise<[Record<string, unknown>]>;
   download(): Promise<{ body: Uint8Array | NodeJS.ReadableStream }>;
   save(
@@ -135,6 +194,8 @@ export interface GcsFile {
   ): void;
   delete(callback: (error: Error | null) => void): void;
   getSignedUrl(config: GetSignedUrlConfig): Promise<[string]>;
+  /** Copies onto a file of the destination, through a callback. @since 0.15.0 */
+  copy(destination: GcsFile, callback: (error: Error | null) => void): void;
   /** Creates a signed form policy when available. @since 0.14.0 */
   generateSignedPostPolicyV4?: NonNullable<GcsFacadeFile['generateSignedPostPolicyV4']>;
   /** Opens a resumable write stream when available. @since 0.14.0 */
@@ -148,7 +209,7 @@ export interface GcsFile {
    * that way, or one with no `destroy()`, holds the cancel until that read
    * settles: ending it is the source's job.
    */
-  createReadStream(): NodeJS.ReadableStream;
+  createReadStream(options?: CreateReadStreamOptions): NodeJS.ReadableStream;
 }
 
 // ── Options ───────────────────────────────────────────────────────────────
@@ -193,7 +254,8 @@ export interface GcsProviderOptions {
    * write stream accepts and each `progress` event it emits. A demanded
    * chunk the producer holds for the bound fails as a source stall
    * (`408`), not a backend fault. For `getStream`, it bounds each wait for the
-   * next chunk; the time the consumer takes between reads does not count.
+   * next chunk; the time the consumer takes between reads does not count. A
+   * stream of an injected client that only emits events is not bounded.
    *
    * @default 30000
    * @since 0.14.0
@@ -290,6 +352,7 @@ export function adaptGcsModule(
           const file = b.file(name);
           const { createWriteStream, generateSignedPostPolicyV4 } = file;
           return {
+            name,
             getMetadata() {
               return new Promise<[Record<string, unknown>]>((resolve, reject) => {
                 const fileHandle = file;
@@ -385,6 +448,28 @@ export function adaptGcsModule(
                 });
               });
             },
+            copy(destination: GcsFacadeFile) {
+              // The SDK reads a text destination as an address when it starts
+              // with `gs://`, so the target is handed over as a file of this
+              // bucket; the facade's destination carries its key as `name`.
+              const destinationName = (destination as { name?: unknown }).name;
+              if (typeof destinationName !== 'string') {
+                return Promise.reject(
+                  new Error('GcsProvider: a copy destination has no object name'),
+                );
+              }
+              return new Promise<unknown>((resolve, reject) => {
+                const fileHandle = file;
+                (
+                  fileHandle as {
+                    copy: (dest: GcsFile, cb: (err: Error | null) => void) => void;
+                  }
+                ).copy(b.file(destinationName), (err: Error | null) => {
+                  if (err) reject(err);
+                  else resolve(undefined);
+                });
+              });
+            },
             ...(typeof generateSignedPostPolicyV4 === 'function' && {
               generateSignedPostPolicyV4: generateSignedPostPolicyV4.bind(file),
             }),
@@ -397,11 +482,31 @@ export function adaptGcsModule(
                 return createWriteStream.call(file, streamOptions);
               },
             }),
-            createReadStream() {
+            createReadStream(options?: CreateReadStreamOptions) {
               readRequestTimeout(file, deadline);
-              return (file as { createReadStream(): NodeJS.ReadableStream }).createReadStream();
+              return (
+                file as {
+                  createReadStream: (options?: CreateReadStreamOptions) => NodeJS.ReadableStream;
+                }
+              ).createReadStream(options);
             },
           };
+        },
+        async getFiles(
+          query: GcsGetFilesQuery,
+        ): Promise<[readonly GcsListedFile[], GcsNextQuery | null | undefined]> {
+          const [files, nextQuery] = await (
+            b as {
+              getFiles: (query: GcsGetFilesQuery) => Promise<[GcsFile[], GcsNextQuery | null]>;
+            }
+          ).getFiles(query);
+          return [
+            files.map((listed) => ({
+              name: listed.name,
+              ...(listed.metadata === undefined ? {} : { metadata: listed.metadata }),
+            })),
+            nextQuery,
+          ];
         },
       };
     },
@@ -636,6 +741,14 @@ export class GcsProvider implements StorageProvider {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) return Promise.reject(refusal);
+    // A Promise-typed method rejects rather than throws synchronously, so a
+    // caller using `.catch()` reaches the refusal (the key refusal above does
+    // the same).
+    try {
+      assertStorableMetadata(options?.metadata);
+    } catch (error) {
+      return Promise.reject(error);
+    }
 
     // `save(data, opts, cb)` is the SDK's three-argument overload; the bag is
     // always passed (empty when the caller supplied nothing) so this package
@@ -745,19 +858,25 @@ export class GcsProvider implements StorageProvider {
   }
 
   /**
-   * Creates a signed GET URL for a GCS object.
+   * Creates a signed GET URL for a GCS object. A `downloadName` rides as
+   * `responseDisposition`, so the signed URL itself makes the browser save
+   * the object under that name.
    *
    * @param path - Object key
-   * @param options - Expiry in seconds
+   * @param options - Expiry in seconds, and the download name when any
    * @returns The signed URL
    * @throws {Error} (as a rejection) When the provider has no clock — construct
    *   it with `now`, or register it through `StoragePlugin`
    * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1
    */
-  async getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+  async getSignedUrl(
+    path: string,
+    options: { expiresIn: number; downloadName?: string },
+  ): Promise<string> {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
+    if (options.downloadName !== undefined) assertDownloadName(options.downloadName);
     const expiresIn = readSignedExpiry(options);
 
     if (this.#client === null) {
@@ -773,7 +892,13 @@ export class GcsProvider implements StorageProvider {
     // The SDK reads a numeric `expires` as epoch MILLISECONDS.
     const expires = signedExpiryDate(now(), expiresIn).getTime();
     return await this.#call('getSignedUrl', async () => {
-      const [url] = await this.#getFile(path).getSignedUrl({ action: 'read', expires });
+      const [url] = await this.#getFile(path).getSignedUrl({
+        action: 'read',
+        expires,
+        ...(options.downloadName === undefined
+          ? {}
+          : { responseDisposition: contentDispositionHeader(options.downloadName) }),
+      });
       return url;
     });
   }
@@ -797,19 +922,51 @@ export class GcsProvider implements StorageProvider {
     // Checked here too: the provider is exported and can be used directly.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
+    return this.#readStream(path, 'getStream');
+  }
 
+  /**
+   * Opens a read stream for `operation` and hands it back in the same
+   * bounded, pull-driven shape {@linkcode getStream} has always used.
+   * A `404` from opening it stands for a missing object (`null`); for
+   * `getRange`, a `416` from opening it is the shared range error.
+   *
+   * @param path - Object key
+   * @param operation - The call being served (`getStream` or `getRange`)
+   * @param options - The byte range, for `getRange` only
+   * @returns A `ReadableStream`, or `null` when absent
+   */
+  // eslint-disable-next-line require-await -- the not-connected refusal and the shape refusal must REJECT, not throw synchronously
+  async #readStream(
+    path: string,
+    operation: 'getStream' | 'getRange',
+    options?: CreateReadStreamOptions,
+  ): Promise<ReadableStream<Uint8Array> | null> {
     this.#assertConnected();
-    let readable: unknown;
+    let file: GcsFacadeFile;
     try {
-      readable = this.#getFile(path).createReadStream();
+      file = this.#getFile(path);
     } catch (error) {
       if (isGcsNotFound(error)) return null;
-      throw toStorageError(error, 'gcs', 'getStream');
+      throw toStorageError(error, 'gcs', operation);
+    }
+    if (typeof file.createReadStream !== 'function') {
+      throw new StorageOperationUnsupportedError('gcs', operation);
+    }
+    let readable: unknown;
+    try {
+      readable = file.createReadStream(options);
+    } catch (error) {
+      if (isGcsNotFound(error)) return null;
+      if (operation === 'getRange' && answeredStatus(error) === 416) {
+        throw rangeNotSatisfiableError();
+      }
+      throw toStorageError(error, 'gcs', operation);
     }
     // Shape-checked, never cast: `IGcsClient.bucket()` returns `unknown`, so an
     // injected client's stream is guaranteed nothing by the type system.
     if (looksLikeAsyncIterable(readable)) {
-      return this.#peekedStream(readable);
+      return this.#peekedStream(readable, operation);
     }
     if (looksLikeEventStream(readable)) {
       return createEagerEventStream(readable);
@@ -820,6 +977,184 @@ export class GcsProvider implements StorageProvider {
         `stream is a node Readable; an injected client must return one, or a value that ` +
         `emits 'data', 'end' and 'error'.`,
     );
+  }
+
+  /**
+   * Reports an object's details, or `null` when absent. An injected client
+   * without a `getMetadata` member is refused before any call.
+   *
+   * @param path - Object key
+   * @returns The object's details, or `null`
+   * @since 0.15.0
+   */
+  async stat(path: string): Promise<StorageObjectDetails | null> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    this.#assertConnected();
+    const file = this.#getFile(path);
+    if (typeof file.getMetadata !== 'function') {
+      throw new StorageOperationUnsupportedError('gcs', 'stat');
+    }
+    return await this.#call(
+      'stat',
+      async () => {
+        const [metadata] = await file.getMetadata();
+        return gcsObjectDetails(path, metadata);
+      },
+      { value: null },
+    );
+  }
+
+  /**
+   * Lists one page of objects in key order. An injected client without a
+   * `getFiles` member is refused before any call.
+   *
+   * @param options - Prefix, page size and the backend's own cursor
+   * @returns One page, with the backend's own cursor when more follow
+   * @since 0.15.0
+   */
+  async list(options?: ListObjectsOptions): Promise<ListObjectsResult> {
+    assertListPrefix(options?.prefix);
+    const limit = resolveListLimit(options?.limit);
+    if (
+      options?.cursor !== undefined &&
+      (typeof options.cursor !== 'string' || options.cursor === '')
+    ) {
+      throw new InvalidCursorError('storage-plugin: the list cursor is not valid for this query');
+    }
+    this.#assertConnected();
+    const bucket = this.#client!.bucket() as unknown;
+    if (!hasMethods(bucket, ['getFiles'])) {
+      throw new StorageOperationUnsupportedError('gcs', 'list');
+    }
+    const validated: ListObjectsOptions = {
+      limit,
+      ...(options?.prefix === undefined ? {} : { prefix: options.prefix }),
+      ...(options?.cursor === undefined ? {} : { cursor: options.cursor }),
+    };
+    try {
+      return await this.#call('list', async () => {
+        const [files, nextQuery] = await (bucket as GcsFacadeBucket).getFiles({
+          ...(validated.prefix === undefined ? {} : { prefix: validated.prefix }),
+          maxResults: limit,
+          ...(validated.cursor === undefined ? {} : { pageToken: validated.cursor }),
+          autoPaginate: false,
+        });
+        const objects = files.map((entry) => gcsListEntry(entry));
+        const pageToken = nextQuery?.pageToken;
+        if (typeof pageToken === 'string' && pageToken !== '') {
+          return { objects, cursor: pageToken };
+        }
+        return { objects };
+      });
+    } catch (error) {
+      // `#call` masks the backend's answer, so a 400 to a call carrying a
+      // cursor is read here from the cause: it refuses the cursor, not the
+      // query, and the caller gets the 400 cursor error (the service does
+      // the same for providers that surface the status).
+      if (
+        options?.cursor !== undefined &&
+        (answeredStatus(error) === 400 ||
+          (error instanceof Error && answeredStatus(error.cause) === 400))
+      ) {
+        throw new InvalidCursorError(
+          'storage-plugin: the list cursor is not valid for this query',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Streams only the given byte range, or `null` when absent. The server
+   * cuts an `end` past the object and answers `416` for a `start` at or
+   * past the size; an injected client without a `createReadStream` member
+   * is refused before any call.
+   *
+   * @param path - Object key
+   * @param range - Inclusive byte range
+   * @returns A stream of the ranged bytes, or `null`
+   * @since 0.15.0
+   */
+  // eslint-disable-next-line require-await -- a refused range must REJECT, not throw synchronously
+  async getRange(path: string, range: ByteRange): Promise<ReadableStream<Uint8Array> | null> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertByteRange(range);
+    return this.#readStream(path, 'getRange', {
+      start: range.start,
+      ...(range.end === undefined ? {} : { end: range.end }),
+    });
+  }
+
+  /**
+   * Copies an object, keeping content type and metadata and replacing the
+   * target. Copying onto itself checks that the object exists and changes
+   * nothing. An injected client
+   * without a `copy` member is refused before any call.
+   *
+   * @param from - Source object key
+   * @param to - Target object key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  async copy(from: string, to: string): Promise<boolean> {
+    const fromRefusal = storageKeyRefusal(from);
+    if (fromRefusal !== undefined) throw fromRefusal;
+    const toRefusal = storageKeyRefusal(to);
+    if (toRefusal !== undefined) throw toRefusal;
+    this.#assertConnected();
+    const file = this.#getFile(from);
+    if (typeof file.copy !== 'function') {
+      throw new StorageOperationUnsupportedError('gcs', 'copy');
+    }
+    if (from === to) return await this.exists(from);
+    return await this.#call(
+      'copy',
+      async () => {
+        await file.copy(this.#getFile(to));
+        return true;
+      },
+      { value: false },
+    );
+  }
+
+  /**
+   * Moves an object: copies it, then deletes the source, under one bound.
+   * Moving onto itself checks that the object exists and never deletes it. If the delete fails, this
+   * rejects and both objects exist: with that error, or with
+   * `BackendOutcomeUnknownError` for an outage. An injected client without a
+   * `copy` member is refused before any call.
+   *
+   * @param from - Source object key
+   * @param to - Target object key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  async move(from: string, to: string): Promise<boolean> {
+    const fromRefusal = storageKeyRefusal(from);
+    if (fromRefusal !== undefined) throw fromRefusal;
+    const toRefusal = storageKeyRefusal(to);
+    if (toRefusal !== undefined) throw toRefusal;
+    this.#assertConnected();
+    const file = this.#getFile(from);
+    if (typeof file.copy !== 'function') {
+      throw new StorageOperationUnsupportedError('gcs', 'move');
+    }
+    if (from === to) return await this.exists(from);
+    return await this.#call('move', async (signal) => {
+      try {
+        await file.copy(this.#getFile(to));
+      } catch (error) {
+        // Only the copy's own not-found stands for a missing source; a
+        // delete failure below must reject with its error instead.
+        if (isGcsNotFound(error)) return false;
+        throw error;
+      }
+      await removeMovedSource(signal, 'gcs', () => this.#getFile(from).delete());
+      return true;
+    });
   }
 
   /** Creates a V4 signed upload URL or policy. @since 0.14.0 */
@@ -890,6 +1225,7 @@ export class GcsProvider implements StorageProvider {
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
     assertStreamOptions(options);
+    assertStorableMetadata(options?.metadata);
     this.#assertConnected();
     const file = this.#uploadFile(path, 'putStream');
     if (typeof file.createWriteStream !== 'function') {
@@ -927,6 +1263,7 @@ export class GcsProvider implements StorageProvider {
   /** Waits for the first chunk, then hands back a pull stream over the rest. */
   async #peekedStream(
     readable: AsyncIterable<unknown>,
+    operation: 'getStream' | 'getRange',
   ): Promise<ReadableStream<Uint8Array> | null> {
     const deadline = this.#deadline;
     const release = releaseWhenAttached(readable);
@@ -942,11 +1279,14 @@ export class GcsProvider implements StorageProvider {
     };
     let first: IteratorResult<unknown>;
     try {
-      first = await runBounded(deadline, 'gcs', 'getStream', () => iterator.next());
+      first = await runBounded(deadline, 'gcs', operation, () => iterator.next());
     } catch (error) {
       abandon();
       if (isGcsNotFound(error)) return null;
-      throw toGcsReadError(error, 'getStream');
+      if (operation === 'getRange' && answeredStatus(error) === 416) {
+        throw rangeNotSatisfiableError();
+      }
+      throw toGcsReadError(error, operation);
     }
     const source: UnderlyingDefaultSource<Uint8Array> = {
       start(controller): void {
@@ -958,12 +1298,16 @@ export class GcsProvider implements StorageProvider {
           // The SDK reports nothing when a body with a `Content-Length` is cut
           // short, so each wait for a chunk is bounded. The time the consumer
           // takes between reads is not part of any wait.
-          const next = await runBounded(deadline, 'gcs', 'getStream', () => iterator.next());
+          const next = await runBounded(deadline, 'gcs', operation, () => iterator.next());
           if (next.done === true) controller.close();
           else controller.enqueue(toBytes(next.value));
         } catch (error) {
           abandon();
-          controller.error(toGcsReadError(error, 'getStream'));
+          controller.error(
+            operation === 'getRange' && answeredStatus(error) === 416
+              ? rangeNotSatisfiableError()
+              : toGcsReadError(error, operation),
+          );
         }
       },
       async cancel(): Promise<void> {
@@ -980,6 +1324,68 @@ export class GcsProvider implements StorageProvider {
     // consumer reads.
     return new ReadableStream<Uint8Array>(source, { highWaterMark: 0 });
   }
+}
+
+/** Reads a GCS size field (`size` is a string on the wire, a number in fakes). */
+function gcsSize(value: unknown): number {
+  const size = typeof value === 'string' ? Number(value) : typeof value === 'number' ? value : 0;
+  return Number.isFinite(size) && size >= 0 ? size : 0;
+}
+
+/** Reads a GCS `updated` field as a `Date`, or `undefined` when it is not a date. */
+function gcsUpdated(value: unknown): Date | undefined {
+  if (typeof value !== 'string') return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
+/** Lower-cases the names of a GCS `metadata` map, keeping string values only. */
+function gcsMetadata(value: unknown): Readonly<Record<string, string>> {
+  if (typeof value !== 'object' || value === null) return {};
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+      .map(([name, entryValue]) => [name.toLowerCase(), entryValue]),
+  );
+}
+
+/**
+ * Maps a `getMetadata()` answer to the shared details shape: `size` is a
+ * string on the wire, `updated` is an ISO string, and metadata names are
+ * lower-cased.
+ *
+ * @param path - Object key
+ * @param metadata - The `getMetadata()` resource
+ * @returns The object's details
+ */
+function gcsObjectDetails(path: string, metadata: Record<string, unknown>): StorageObjectDetails {
+  const lastModified = gcsUpdated(metadata['updated']);
+  return {
+    key: path,
+    size: gcsSize(metadata['size']),
+    ...(lastModified === undefined ? {} : { lastModified }),
+    ...(typeof metadata['contentType'] === 'string'
+      ? { contentType: metadata['contentType'] }
+      : {}),
+    metadata: gcsMetadata(metadata['metadata']),
+  };
+}
+
+/**
+ * Maps one `getFiles` entry to a summary: the key is the entry's `name`,
+ * and size and time come from its resource `metadata`.
+ *
+ * @param entry - One listed object
+ * @returns Its summary
+ */
+function gcsListEntry(entry: GcsListedFile): ListObjectsResult['objects'][number] {
+  const metadata = entry.metadata;
+  const lastModified = metadata === undefined ? undefined : gcsUpdated(metadata['updated']);
+  return {
+    key: entry.name,
+    size: metadata === undefined ? 0 : gcsSize(metadata['size']),
+    ...(lastModified === undefined ? {} : { lastModified }),
+  };
 }
 
 /**
@@ -1076,7 +1482,7 @@ function releaseWhenAttached(source: unknown): () => void {
  * @param operation - The call that failed
  * @returns The error to throw
  */
-function toGcsReadError(error: unknown, operation: 'get' | 'getStream'): Error {
+function toGcsReadError(error: unknown, operation: 'get' | 'getStream' | 'getRange'): Error {
   if ((error as { code?: unknown } | null | undefined)?.code === 'ERR_STREAM_PREMATURE_CLOSE') {
     return new BackendUnavailableError(`storage-plugin (gcs): ${operation}`, { cause: error });
   }

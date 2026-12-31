@@ -1,5 +1,5 @@
 import { DuplicateProcessorError } from '@setu-ts/common';
-import type { IJob } from '@setu-ts/common';
+import type { IJob, MailSendResult } from '@setu-ts/common';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeMailer } from '../../src/fakes/mailer.ts';
 import { fakeNotifier } from '../../src/fakes/notifier.ts';
@@ -13,7 +13,7 @@ describe('recorded entries are copies of what each call received', () => {
     message.to = 'b@example.com';
     await mail.send(message);
     const data: Record<string, unknown> = { n: 1 };
-    await mail.sendTemplate('welcome', { to: 'c@example.com', subject: 'W' }, data);
+    await mail.sendTemplate('welcome', { to: 'c@example.com' }, data);
     data['n'] = 2;
     expect(mail.sent.map((entry) => entry.message.to)).toEqual([
       'a@example.com',
@@ -93,6 +93,20 @@ describe('fakeMailer', () => {
     mail.clear();
     expect(mail.sent).toEqual([]);
     mail.assertNothingSent();
+  });
+
+  it('resolves every send with the precise empty-refusal result', async () => {
+    const mail = fakeMailer();
+    // Compile-time pin: the fake reports the PRECISE result — assignable to
+    // Promise<MailSendResult>, which IMailer's `| void` union would not be.
+    const send: Promise<MailSendResult> = mail.send({ to: 'a@example.com', subject: 's' });
+    const template: Promise<MailSendResult> = mail.sendTemplate(
+      't',
+      { to: 'a@example.com', subject: 's' },
+      {},
+    );
+    expect(await send).toEqual({ rejected: [] });
+    expect(await template).toEqual({ rejected: [] });
   });
 });
 

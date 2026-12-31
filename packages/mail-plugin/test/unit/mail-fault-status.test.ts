@@ -42,7 +42,7 @@ async function listen(server: Server): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-const statusOf = (sending: Promise<void>): Promise<number | undefined | 'sent'> =>
+const statusOf = (sending: Promise<unknown>): Promise<number | undefined | 'sent'> =>
   sending.then(
     () => 'sent' as const,
     (error: unknown) => httpStatusHintOf(error)?.status,
@@ -187,6 +187,19 @@ const ANSWERS: [number, number | undefined][] = [
 ];
 
 describe('SendGrid', () => {
+  it('a refused fetch to localhost, wrapped as an AggregateError cause: 503', async () => {
+    const closed = await listen(createServer());
+    await new Promise((resolve) => servers.pop()!.close(resolve));
+    const provider = new SendGridProvider({
+      apiKey: 'k',
+      endpoint: `http://localhost:${closed}/v3/mail/send`,
+      requestTimeoutMs: 2_000,
+    });
+    await provider.connect();
+    expect(await statusOf(provider.send(mail))).toBe(503);
+    await provider.disconnect();
+  });
+
   for (const [answered, status] of ANSWERS) {
     it(`HTTP ${answered}: ${status ?? 'masked 500'}`, async () => {
       const provider = new SendGridProvider({

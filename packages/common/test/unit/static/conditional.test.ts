@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   computeETag,
   formatHttpDate,
+  ifMatchFails,
   ifNoneMatchMatches,
+  ifUnmodifiedSinceFails,
   shouldReturn304,
 } from '../../../src/static/conditional.ts';
 
@@ -215,5 +217,62 @@ describe('ifNoneMatchMatches', () => {
     [',,', '"a"', false],
   ])('%s against %s: %s', (header, etag, expected) => {
     expect(ifNoneMatchMatches(header, etag)).toBe(expected);
+  });
+});
+
+describe('ifMatchFails (RFC 9110 §13.1.1 — strong comparison only)', () => {
+  it.each([
+    // `*` matches any existing representation, even a weak file tag.
+    ['*', '"b"', false],
+    ['*', 'W/"b"', false],
+    [' * ', '"b"', false],
+    // A listed strong tag equal to the file's strong tag satisfies it.
+    ['"b"', '"b"', false],
+    ['"a", "b"', '"b"', false],
+    [' "b" ', '"b"', false],
+    ['"b,c"', '"b,c"', false],
+    ['"x", "b,c"', '"b,c"', false],
+    // A weak tag in the header never matches, even against the same opaque tag.
+    ['W/"b"', '"b"', true],
+    ['"a", W/"b"', '"b"', true],
+    // No listed tag equals the file tag.
+    ['"a"', '"b"', true],
+    ['', '"b"', true],
+    [',,', '"b"', true],
+    // A weak FILE tag is never a strong validator, so any list fails.
+    ['"b"', 'W/"b"', true],
+    ['W/"b"', 'W/"b"', true],
+  ])('%s against %s fails: %s', (header, etag, expected) => {
+    expect(ifMatchFails(header, etag)).toBe(expected);
+  });
+});
+
+describe('ifUnmodifiedSinceFails (RFC 9110 §13.1.2)', () => {
+  const mtime = new Date('2024-01-01T00:00:00.000Z');
+
+  it('fails when the file is newer than the named date', () => {
+    expect(ifUnmodifiedSinceFails('Sun, 31 Dec 2023 23:59:59 GMT', mtime)).toBe(true);
+  });
+
+  it('passes when the file is the same age or older', () => {
+    expect(ifUnmodifiedSinceFails('Mon, 01 Jan 2024 00:00:00 GMT', mtime)).toBe(false);
+    expect(ifUnmodifiedSinceFails('Mon, 01 Jan 2024 00:00:01 GMT', mtime)).toBe(false);
+  });
+
+  it('compares at whole-second precision', () => {
+    const withMs = new Date('2024-01-01T00:00:00.999Z');
+    // The .999 truncates to the same second as the named date: not newer.
+    expect(ifUnmodifiedSinceFails('Mon, 01 Jan 2024 00:00:00 GMT', withMs)).toBe(false);
+    expect(ifUnmodifiedSinceFails('Sun, 31 Dec 2023 23:59:59 GMT', withMs)).toBe(true);
+  });
+
+  it('ignores a value that is not an HTTP-date', () => {
+    for (const value of ['2024-01-01T00:00:00Z', '2024-01-01', 'garbage', '']) {
+      expect(ifUnmodifiedSinceFails(value, mtime), value).toBe(false);
+    }
+  });
+
+  it('passes when the file reports no mtime', () => {
+    expect(ifUnmodifiedSinceFails('Sun, 31 Dec 2023 23:59:59 GMT', undefined)).toBe(false);
   });
 });

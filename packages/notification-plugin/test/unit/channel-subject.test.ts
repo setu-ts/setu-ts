@@ -22,7 +22,14 @@ type Make = (record: (message: unknown) => Promise<void>) => NotificationChannel
 
 const CHANNELS: Record<string, { make: Make; withSubject: object; without: object }> = {
   email: {
-    make: (send) => new EmailChannel('email', { send, sendTemplate: () => Promise.resolve() }),
+    make: (record) =>
+      new EmailChannel('email', {
+        send: async (message) => {
+          await record(message);
+          return { rejected: [] };
+        },
+        sendTemplate: () => Promise.resolve({ rejected: [] }),
+      }),
     withSubject: { to: 'a@x.com', subject: 'Title', text: 'Body' },
     without: { to: 'a@x.com', subject: '(no subject)', text: 'Body' },
   },

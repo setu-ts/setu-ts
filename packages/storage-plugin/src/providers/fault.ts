@@ -22,7 +22,18 @@ import {
 
 /** The provider calls a storage fault is classified for. */
 export type StorageOperation =
-  'put' | 'get' | 'delete' | 'exists' | 'getSignedUrl' | 'getStream' | 'probe';
+  | 'put'
+  | 'get'
+  | 'delete'
+  | 'exists'
+  | 'getSignedUrl'
+  | 'getStream'
+  | 'probe'
+  | 'stat'
+  | 'list'
+  | 'getRange'
+  | 'copy'
+  | 'move';
 
 /**
  * The bound one provider applies to each backend call.
@@ -39,7 +50,7 @@ export interface StorageDeadline {
 export const DEFAULT_STORAGE_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Calls that change the store: a fault after sending may have been applied. */
-const WRITES: ReadonlySet<StorageOperation> = new Set(['put', 'delete']);
+const WRITES: ReadonlySet<StorageOperation> = new Set(['put', 'delete', 'copy', 'move']);
 
 /** The longest cause message copied into a provider-named error. */
 const MAX_CAUSE_MESSAGE = 300;
@@ -209,6 +220,34 @@ export function toStorageError(
   return new Error(`${label} failed: ${printable(message, MAX_CAUSE_MESSAGE)}${detailOf(error)}`, {
     cause: error,
   });
+}
+
+/**
+ * The second half of a `move`: removes the source once the copy is stored.
+ * Nothing is removed when the call was already given up, since its caller may
+ * have stored a new object under the source's name since. An outage here is
+ * `BackendOutcomeUnknownError`, whatever the backend answered: the copy landed.
+ *
+ * @param signal - The call's own signal, aborted when its bound expired
+ * @param provider - The provider name (`s3`, `b2`, `gcs`, `azure`)
+ * @param remove - Deletes the source
+ * @throws {BackendOutcomeUnknownError} When the backend could not be reached or
+ *   did not answer
+ */
+export async function removeMovedSource(
+  signal: AbortSignal,
+  provider: string,
+  remove: () => Promise<unknown>,
+): Promise<void> {
+  signal.throwIfAborted();
+  try {
+    await remove();
+  } catch (error) {
+    const fault = toStorageError(error, provider, 'move');
+    throw fault instanceof BackendUnavailableError
+      ? new BackendOutcomeUnknownError(`storage-plugin (${provider}): move`, { cause: error })
+      : fault;
+  }
 }
 
 /**

@@ -440,7 +440,7 @@ describe('password reset', () => {
     const original = built.mailer.send.bind(built.mailer);
     built.mailer.send = async (message) => {
       await gate;
-      await original(message);
+      return original(message);
     };
     // Scheduled before the request, so a request that waited for delivery
     // would still be released rather than hang the test and its teardown.

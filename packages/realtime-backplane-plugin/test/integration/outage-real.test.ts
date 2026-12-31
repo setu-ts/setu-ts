@@ -304,7 +304,7 @@ describe.each(REDIS_CLIENTS)('%s', (redisVariant) => {
             );
             expect(performance.now() - started).toBeLessThan(1_000);
             expect(dropped).toBe(
-              'rejected: realtime-backplane-plugin: redis transport: the backend refused the request before it could be applied',
+              'rejected: realtime-backplane-plugin: redis transport: the backend was unavailable; the request was not applied',
             );
           } else {
             const dropped = await settleWithin(backplane.publish(frame), COMMAND_TIMEOUT_MS * 4);

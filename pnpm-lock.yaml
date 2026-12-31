@@ -3029,6 +3029,9 @@ importers:
         specifier: workspace:^
         version: link:../common
     devDependencies:
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../exceptions
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../kernel

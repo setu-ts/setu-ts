@@ -1,7 +1,7 @@
 /**
  * Upload middleware — reads `multipart/form-data` through the request's
- * `formData()` accessor (M94b) and exposes files via `ctx.state` plus a typed
- * `getUploadedFile()` helper.
+ * `formData()` accessor (M94b) and exposes files via `ctx.state` plus the
+ * typed `getUploadedFile()` / `getUploadedFiles()` helpers.
  *
  * @module
  */
@@ -32,6 +32,9 @@ const DEFAULT_MAX_SIZE = 10 * 1024 * 1024;
 
 /** Default field name. */
 const DEFAULT_FIELDNAME = 'file';
+
+/** What a browser writes for a double quote inside a file name. */
+const ENCODED_QUOTE = '%22';
 
 /**
  * Default ceiling on the body this middleware will parse (50 MB).
@@ -96,8 +99,11 @@ export function resolveMaxBodyBytes(maxSize: number, maxBodyBytes?: number): num
  * moved to `common`.
  *
  * A part carrying no `filename` under the field name is a plain form value in
- * the web standard's terms and is no longer reported as an upload — see the
- * CHANGELOG migration note.
+ * the web standard's terms and is not reported as an upload, and neither is a
+ * part whose `filename` is empty — which is what a browser sends for a file
+ * field left empty. A double quote in a file name, which a browser writes as
+ * `%22`, is put back in {@linkcode UploadedFile.filename}; nothing else in it
+ * is decoded.
  *
  * Refusals are answered `413` when something was too large — the request body
  * against {@linkcode resolveMaxBodyBytes}, or one file against `maxSize` — and
@@ -171,13 +177,15 @@ export function createUploadMiddleware(options?: UploadMiddlewareOptions): Middl
 
       // The field's FILE parts only. `typeof value !== 'string'` is exactly
       // the web standard's discriminator — a part is a file when it declared
-      // a `filename`, even an EMPTY one (an empty file input sends
-      // `filename=""`); a truthiness test on `filename` here would wrongly
-      // drop that case. A part with NO filename under the field name is a
-      // plain form value now and is no longer an upload (CHANGELOG).
+      // a `filename`. An EMPTY filename is what a browser sends for a file
+      // field left empty, whatever bytes travel with it, so such a part is
+      // left out here — before `maxFiles`, `maxSize` and `allowedMimeTypes`
+      // are checked, and before it could count against any of them. A part
+      // with NO filename under the field name is a plain form value and is
+      // not an upload either (CHANGELOG).
       const files = form
         .getAll(fieldname)
-        .filter((value): value is FormFile => typeof value !== 'string');
+        .filter((value): value is FormFile => typeof value !== 'string' && value.filename !== '');
 
       // Enforce maxFiles cap.
       if (maxFiles !== undefined && files.length > maxFiles) {
@@ -210,7 +218,11 @@ export function createUploadMiddleware(options?: UploadMiddlewareOptions): Middl
         }
         uploaded.push({
           name: fieldname,
-          filename: file.filename,
+          // A browser cannot put a raw double quote inside the quoted
+          // `filename="…"` parameter, so it percent-encodes it as `%22`;
+          // that one sequence is put back. Nothing else is decoded: `%0D`,
+          // `%0A` or `%41` stay exactly as the client sent them.
+          filename: file.filename.replaceAll(ENCODED_QUOTE, '"'),
           data: file.data,
           mimeType: file.mimeType,
           size: file.data.length,
@@ -286,19 +298,72 @@ function logMalformedBody(ctx: IRequestContext, error: unknown): void {
 }
 
 /**
- * Retrieves uploaded files for a given field name from `ctx.state`.
+ * Reads the parsed uploads this middleware stored in `ctx.state` for one
+ * field name. The one lookup both helpers share.
+ *
+ * @param ctx - The request context
+ * @param fieldname - The field name, or `undefined` for the default
+ * @returns The uploads of that field, in order
+ */
+function uploadsOf(
+  ctx: { state: Map<string, unknown> },
+  fieldname: string | undefined,
+): readonly UploadedFile[] {
+  const uploads = ctx.state.get(UPLOADS_STATE_KEY) as UploadedFile[] | undefined;
+  if (uploads === undefined || uploads.length === 0) return [];
+  const name = fieldname ?? DEFAULT_FIELDNAME;
+  return uploads.filter((file) => file.name === name);
+}
+
+/**
+ * Retrieves the first uploaded file for a field name from `ctx.state`.
  *
  * @param ctx - The request context
  * @param fieldname - The form field name (default `'file'`)
- * @returns The uploaded files, or `undefined` if none found
+ * @returns The uploaded file, or `undefined` if none found
  * @since 0.1.0
  */
 export function getUploadedFile(
   ctx: { state: Map<string, unknown> },
   fieldname?: string,
 ): UploadedFile | undefined {
-  const uploads = ctx.state.get(UPLOADS_STATE_KEY) as UploadedFile[] | undefined;
-  if (!uploads || uploads.length === 0) return undefined;
-  const fn = fieldname ?? DEFAULT_FIELDNAME;
-  return uploads.find((u) => u.name === fn);
+  return uploadsOf(ctx, fieldname)[0];
+}
+
+/**
+ * Retrieves every uploaded file for a field name from `ctx.state`, in the
+ * order the client sent them.
+ *
+ * A part with an empty `filename` — a file field the uploader left empty —
+ * is not an upload and never appears here, whatever bytes travelled with it;
+ * see {@linkcode createUploadMiddleware}.
+ *
+ * @param ctx - The request context
+ * @param fieldname - The form field name (default `'file'`)
+ * @returns The uploaded files of that field, in order; `[]` when there is
+ *   none
+ * @example
+ * ```typescript
+ * import { createUploadMiddleware, getUploadedFiles } from '@setu-ts/storage-plugin';
+ *
+ * // A multi-file input under the default 'file' field:
+ * app.router.post('/upload', {
+ *   middleware: [createUploadMiddleware()],
+ *   handler: async (ctx) => {
+ *     const files = getUploadedFiles(ctx);
+ *     for (const file of files) {
+ *       // Your own key: `file.filename` is whatever the client sent.
+ *       await storage.put(`uploads/${runtime.uuid()}`, file.data);
+ *     }
+ *     return ctx.response.json({ stored: files.length });
+ *   },
+ * });
+ * ```
+ * @since 0.15.0
+ */
+export function getUploadedFiles(
+  ctx: { state: Map<string, unknown> },
+  fieldname: string = DEFAULT_FIELDNAME,
+): readonly UploadedFile[] {
+  return uploadsOf(ctx, fieldname);
 }

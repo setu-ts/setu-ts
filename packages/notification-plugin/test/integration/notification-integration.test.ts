@@ -31,11 +31,11 @@ function MailStubPlugin(sent: MailMessage[]): IPlugin {
     provides: [CAPABILITIES.MAIL],
     register(ctx: IPluginContext): void {
       const mailer: IMailer = {
-        send(message: MailMessage): Promise<void> {
+        send(message: MailMessage) {
           sent.push(message);
-          return Promise.resolve();
+          return Promise.resolve({ rejected: [] });
         },
-        sendTemplate(): Promise<void> {
+        sendTemplate() {
           return Promise.reject(new Error('sendTemplate is not used by the email channel'));
         },
       };
@@ -226,7 +226,7 @@ describe('notification-plugin integration (through a real kernel app)', () => {
     let caught: unknown;
     try {
       await notifier.send({
-        channels: ['email', 'nonexistent', 'slack'],
+        channels: ['email', 'slack'],
         to: { email: 'user@example.com' },
         subject: 'Hi',
         body: 'body',
@@ -240,16 +240,47 @@ describe('notification-plugin integration (through a real kernel app)', () => {
     expect(agg.message).toBe('One or more notification channels failed');
     expect(agg.errors.every((e: unknown) => e instanceof Error)).toBe(true);
     // X8-12: each member names its channel; the original error rides on `cause`.
-    expect((agg.errors as Error[]).map((e) => e.message)).toEqual([
-      "channel 'nonexistent' failed",
-      "channel 'slack' failed",
-    ]);
+    expect((agg.errors as Error[]).map((e) => e.message)).toEqual(["channel 'slack' failed"]);
     expect((agg.errors as Error[]).map((e) => (e.cause as Error).message)).toEqual([
-      'Unknown notification channel: nonexistent',
       'Slack webhook error (400)',
     ]);
     // The healthy channel still delivered.
     expect(sent).toHaveLength(1);
+
+    await app.stop();
+  });
+
+  it('refuses an unknown channel before any channel is called', async () => {
+    const sent: MailMessage[] = [];
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MailStubPlugin(sent),
+        NotificationPlugin({
+          channels: {
+            email: { provider: 'mail' },
+            slack: {
+              provider: 'slack',
+              options: { webhookUrl: 'https://hooks/x' },
+            },
+          },
+        }),
+      ],
+    });
+    await app.start();
+
+    const notifier = app.services.get<INotifier>(CAPABILITIES.NOTIFICATION);
+    await expect(
+      notifier.send({
+        channels: ['email', 'nonexistent', 'slack'],
+        to: { email: 'user@example.com' },
+        subject: 'Hi',
+        body: 'body',
+      }),
+    ).rejects.toThrowError(
+      new Error('Unknown notification channel(s): nonexistent; configured: email, slack'),
+    );
+    expect(sent).toHaveLength(0);
 
     await app.stop();
   });

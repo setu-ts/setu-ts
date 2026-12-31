@@ -1508,7 +1508,7 @@ scripts from browser pages and exercise cache validation and partial downloads.
 
 `StaticPlugin` serving `./public` at the root with an SPA fallback, beside a `GET /health` route.
 The smoke check requests the cases that once failed: a `HEAD` that must not open a body, a hashed
-asset that keeps its `immutable` policy when the brotli copy is served, conditional requests, and a
+asset that keeps its cache policy when the brotli copy is served, conditional requests, and a
 resumed download through `Range` and `If-Range`.
 
 ```bash
@@ -1523,8 +1523,8 @@ The default port `8000` is also DynamoDB Local's default, so pass another port w
 - [`setu.config.ts`](../apps/static-site/setu.config.ts) — createApp mounts StaticPlugin at / with
   index.html as fallback and adds a concrete /health route.
 - [`smoke.ts`](../apps/static-site/smoke.ts) — The get helper drives checks that compare HEAD length
-  and body, revalidate to 304, resume with Range/If-Range, and retain the immutable policy on a
-  brotli sidecar.
+  and body, revalidate to 304, resume with Range/If-Range, and retain the cache policy on a brotli
+  sidecar.
 
 ## Smoke checks
 

@@ -25,7 +25,11 @@ export { AzureBlobProvider, canSign } from './providers/azure-provider.ts';
 
 // ── Middleware & helper ───────────────────────────────────────────────────
 
-export { createUploadMiddleware, getUploadedFile } from './middleware/upload-middleware.ts';
+export {
+  createUploadMiddleware,
+  getUploadedFile,
+  getUploadedFiles,
+} from './middleware/upload-middleware.ts';
 
 // ── Types (options, facades, uploaded file) ───────────────────────────────
 

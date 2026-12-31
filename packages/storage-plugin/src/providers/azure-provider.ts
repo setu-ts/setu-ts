@@ -6,10 +6,20 @@
  *
  * @module
  */
-import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
+import type {
+  ByteRange,
+  ListObjectsOptions,
+  ListObjectsResult,
+  PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
+  StorageObjectDetails,
+} from '@setu-ts/common';
 import type { IAzureBlobClient, StorageProvider } from '../interfaces/index.ts';
 import { createEagerIterableStream } from './provider-stream.ts';
 import {
+  httpStatusHintOf,
+  InvalidCursorError,
   OptionalDependencyUnavailableError,
   optionChecks,
   storageKeyRefusal,
@@ -20,12 +30,18 @@ import { hasMethods } from './shape.ts';
 import type { StorageDeadline, StorageOperation } from './fault.ts';
 import {
   answeredBelow500,
+  answeredStatus,
   destroyOnAbort,
   resolveRequestTimeout,
   runBounded,
+  removeMovedSource,
   toStorageError,
 } from './fault.ts';
+import { assertDownloadName, contentDispositionHeader } from '../services/download-name.ts';
+import { assertListPrefix, resolveListLimit } from '../services/storage-list.ts';
+import { assertByteRange, rangeNotSatisfiableError } from '../services/storage-range.ts';
 import {
+  assertStorableMetadata,
   assertStreamOptions,
   assertUploadSigningOptions,
   readSignedExpiry,
@@ -80,10 +96,36 @@ export interface AzureOperationOptions {
   abortSignal?: AbortSignal;
 }
 
+/** One listed blob, as `listBlobsFlat` hands it back. @since 0.15.0 */
+export interface AzureListedBlob {
+  /** The object's key. */
+  name: string;
+  /** The listed properties. */
+  properties: { contentLength?: number; lastModified?: Date };
+}
+
+/** One page of a `listBlobsFlat` listing. @since 0.15.0 */
+export interface AzureBlobListPage {
+  /** The page's blobs. */
+  segment: { blobItems: AzureListedBlob[] };
+  /** The next page's token; `''` (or absent) means the end. */
+  continuationToken?: string;
+}
+
+/** A `listBlobsFlat` pager. @since 0.15.0 */
+export interface AzureBlobListPager {
+  byPage(options?: {
+    maxPageSize?: number;
+    continuationToken?: string;
+  }): AsyncIterable<AzureBlobListPage>;
+}
+
 /** Shape of an Azure container handle. */
 export interface AzureContainer {
   getBlockBlobClient(blobName: string): AzureBlob;
   exists(options?: AzureOperationOptions): Promise<boolean>;
+  /** Lists blobs flat, one page at a time. @since 0.15.0 */
+  listBlobsFlat?(options?: { prefix?: string; abortSignal?: AbortSignal }): AzureBlobListPager;
 }
 
 /** Download result shape shared by the SDK and the facade blob. */
@@ -91,10 +133,37 @@ export interface AzureDownloadResult {
   /** Set only by an injected client that reports an absent blob this way. */
   deleted?: boolean;
   readableStreamBody?: NodeJS.ReadableStream;
+  /** The number of bytes the answer carries; `0` for an unsatisfiable range. @since 0.15.0 */
+  contentLength?: number;
+}
+
+/** The `getProperties` answer, flattened. @since 0.15.0 */
+export interface AzureBlobProperties {
+  /** Size in bytes. */
+  contentLength?: number;
+  /** Last modification time. */
+  lastModified?: Date;
+  /** Content type, when recorded. */
+  contentType?: string;
+  /** User metadata, when any. */
+  metadata?: Record<string, string>;
+}
+
+/** The result of waiting on a copy. @since 0.15.0 */
+export interface AzureCopyResult {
+  /** The copy's final status; `'success'` when it landed. */
+  copyStatus?: string;
+}
+
+/** A poller over a started copy. @since 0.15.0 */
+export interface AzureCopyPoller {
+  pollUntilDone(options?: AzureOperationOptions): Promise<AzureCopyResult>;
 }
 
 /** Shape of an Azure block blob handle. */
 export interface AzureBlob {
+  /** The blob's URL, as the SDK builds it (encoded). @since 0.15.0 */
+  readonly url?: string | undefined;
   uploadData(data: Uint8Array, options?: Record<string, unknown>): Promise<unknown>;
   download(
     offset?: number,
@@ -102,9 +171,15 @@ export interface AzureBlob {
     options?: AzureOperationOptions,
   ): Promise<AzureDownloadResult>;
   delete(options?: AzureOperationOptions): Promise<unknown>;
-  getProperties(options?: AzureOperationOptions): Promise<unknown>;
+  getProperties(options?: AzureOperationOptions): Promise<AzureBlobProperties>;
   exists(options?: AzureOperationOptions): Promise<boolean>;
-  generateSasUrl?(options: { permissions: string; expiresOn: Date }): Promise<string>;
+  generateSasUrl?(options: {
+    permissions: string;
+    expiresOn: Date;
+    contentDisposition?: string;
+  }): Promise<string>;
+  /** Starts a copy from a source URL and returns its poller. @since 0.15.0 */
+  beginCopyFromURL?(sourceUrl: string, options?: AzureOperationOptions): Promise<AzureCopyPoller>;
   /** Stages an uncommitted block. @since 0.14.0 */
   stageBlock?: BlockBlobClient['stageBlock'];
   /** Atomically publishes an ordered block list. @since 0.14.0 */
@@ -115,11 +190,13 @@ export interface AzureBlob {
  * Promise-style blob shape the provider operates against — the SDK's own
  * `BlockBlobClient` satisfies it, and so does the lazily adapted facade.
  */
-export type AzureFacadeBlob = Omit<AzureBlob, 'getProperties'>;
+export type AzureFacadeBlob = AzureBlob;
 
 /** Container handle the provider operates against. */
 export interface AzureFacadeContainer {
   getBlockBlobClient(blobName: string): AzureFacadeBlob;
+  /** Lists blobs flat, one page at a time. @since 0.15.0 */
+  listBlobsFlat?(options?: { prefix?: string; abortSignal?: AbortSignal }): AzureBlobListPager;
 }
 
 // ── Options ───────────────────────────────────────────────────────────────
@@ -153,7 +230,9 @@ export interface AzureBlobProviderOptions {
    * retries. A read that does not settle in time rejects with
    * `BackendUnavailableError` (`503`), a write with
    * `BackendOutcomeUnknownError` (`504`). `0` disables the bound; anything
-   * outside `0`–`2147483647` throws `RangeError` at construction.
+   * outside `0`–`2147483647` throws `RangeError` at construction. For
+   * `getStream`, it bounds each wait for the next chunk; the time the
+   * consumer takes between reads does not count.
    *
    * @default 30000
    * @since 0.14.0
@@ -214,15 +293,23 @@ export function validateAzureBlobClient(client: unknown): boolean {
 
 const HTTP_NOT_FOUND = 404;
 
-/** A blob miss, never a container or other explicitly named 404. */
+/**
+ * A blob miss, never a container or other explicitly named 404. A copy whose
+ * source is missing answers `CannotVerifyCopySource` and names the source's own
+ * code beside it.
+ */
 export function isAzureNotFound(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const record = error as {
     statusCode?: unknown;
-    details?: { errorCode?: unknown };
+    details?: { errorCode?: unknown; copySourceErrorCode?: unknown };
     code?: unknown;
   };
   const code = record.details?.errorCode ?? record.code;
+  if (code === 'CannotVerifyCopySource') {
+    const source = record.details?.copySourceErrorCode;
+    return source === undefined ? record.statusCode === HTTP_NOT_FOUND : source === 'BlobNotFound';
+  }
   return (
     record.statusCode === HTTP_NOT_FOUND && (typeof code !== 'string' || code === 'BlobNotFound')
   );
@@ -332,6 +419,7 @@ export function adaptAzureModule(
           const blob = container.getBlockBlobClient(blobName);
           const { stageBlock, commitBlockList } = blob;
           return {
+            url: blob.url,
             uploadData: (data, opts) =>
               call('put', opts?.['abortSignal'], (abortSignal) =>
                 blob.uploadData(data, { ...opts, abortSignal }),
@@ -342,6 +430,8 @@ export function adaptAzureModule(
               ),
             delete: (opts) =>
               call('delete', opts?.abortSignal, (abortSignal) => blob.delete({ abortSignal })),
+            getProperties: (opts) =>
+              call('stat', opts?.abortSignal, (abortSignal) => blob.getProperties({ abortSignal })),
             exists: (opts) =>
               call('exists', opts?.abortSignal, async (abortSignal) => {
                 try {
@@ -361,12 +451,50 @@ export function adaptAzureModule(
               }
               return bound('getSignedUrl', () => generate.call(blob, sasOptions));
             },
+            ...(typeof blob.beginCopyFromURL === 'function' && {
+              beginCopyFromURL: (sourceUrl: string, opts?: AzureOperationOptions) =>
+                call('copy', opts?.abortSignal, async (abortSignal) => {
+                  const poller = await blob.beginCopyFromURL!(sourceUrl, {
+                    ...opts,
+                    abortSignal,
+                  });
+                  return {
+                    pollUntilDone: (pollOpts?: AzureOperationOptions) =>
+                      call('copy', pollOpts?.abortSignal, (signal) =>
+                        poller.pollUntilDone({ abortSignal: signal }),
+                      ),
+                  };
+                }),
+            }),
             ...(typeof stageBlock === 'function' && { stageBlock: stageBlock.bind(blob) }),
             ...(typeof commitBlockList === 'function' && {
               commitBlockList: commitBlockList.bind(blob),
             }),
           };
         },
+        ...(typeof container.listBlobsFlat === 'function' && {
+          listBlobsFlat: (options?: {
+            prefix?: string;
+            abortSignal?: AbortSignal;
+          }): AzureBlobListPager => {
+            const pager = container.listBlobsFlat!({
+              ...(options?.prefix === undefined ? {} : { prefix: options.prefix }),
+              ...(options?.abortSignal === undefined ? {} : { abortSignal: options.abortSignal }),
+            });
+            return {
+              byPage: (pageOptions) => ({
+                async *[Symbol.asyncIterator]() {
+                  const iterator = pager.byPage(pageOptions)[Symbol.asyncIterator]();
+                  for (;;) {
+                    const result = await call('list', options?.abortSignal, () => iterator.next());
+                    if (result.done === true) return;
+                    yield result.value;
+                  }
+                },
+              }),
+            };
+          },
+        }),
       };
     },
     // Readiness: the container answered. A refused credential or a missing
@@ -523,11 +651,12 @@ export class AzureBlobProvider implements StorageProvider {
     }
   }
 
+  #getContainer(): AzureFacadeContainer {
+    return this.#client!.getContainerClient(this.#options.containerName) as AzureFacadeContainer;
+  }
+
   #getBlockBlob(path: string): AzureFacadeBlob {
-    const container = this.#client!.getContainerClient(
-      this.#options.containerName,
-    ) as AzureFacadeContainer;
-    return container.getBlockBlobClient(path);
+    return this.#getContainer().getBlockBlobClient(path);
   }
 
   /**
@@ -567,6 +696,14 @@ export class AzureBlobProvider implements StorageProvider {
     // the SDK resolves a '..' segment before it sends or signs.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) return Promise.reject(refusal);
+    // Azure's own name rule on top of the shared one: a blob's user metadata
+    // is a C# identifier map. A Promise-typed method rejects rather than
+    // throws synchronously, so a caller using `.catch()` reaches the refusal.
+    try {
+      assertStorableMetadata(options?.metadata, true);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const uploadOptions: Record<string, unknown> = {
       ...(options?.contentType === undefined
         ? {}
@@ -678,26 +815,33 @@ export class AzureBlobProvider implements StorageProvider {
    * facade's own `getSignedUrl` is used when it has one.
    *
    * @param path - Object key
-   * @param options - Expiry in seconds
+   * @param options - Expiry in seconds, and the download name when any
    * @returns The SAS URL
    * @throws {Error} (as a rejection) When the provider is not connected, has no
    *   clock for the SDK signing path (a client with its own `getSignedUrl` needs
-   *   none), or its client holds no account key to sign with
+   *   one only for a `downloadName`), or its client holds no account key to sign with
    * @throws {RangeError} (as a rejection) When `expiresIn` is not a whole number of at least 1
    */
-  async getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+  async getSignedUrl(
+    path: string,
+    options: { expiresIn: number; downloadName?: string },
+  ): Promise<string> {
     // Checked here too: the provider is exported and can be used directly, and
     // the SDK resolves a '..' segment before it sends or signs.
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
+    if (options.downloadName !== undefined) assertDownloadName(options.downloadName);
     const expiresIn = readSignedExpiry(options);
     if (this.#client === null) {
       throw new Error('AzureBlobProvider is not connected. Call connect() first.');
     }
     const now = this.#now;
     // A client with its own signer computes its own expiry, so only the SDK
-    // signing path needs the clock.
-    if (now === undefined && this.#client.getSignedUrl === undefined) {
+    // signing path needs the clock; a download name always takes that path.
+    if (
+      now === undefined &&
+      (this.#client.getSignedUrl === undefined || options.downloadName !== undefined)
+    ) {
       throw new Error(
         'AzureBlobProvider.getSignedUrl needs a clock: pass now to the constructor, or ' +
           'register the provider through StoragePlugin',
@@ -706,7 +850,9 @@ export class AzureBlobProvider implements StorageProvider {
     const expiresOn = now === undefined ? undefined : signedExpiryDate(now(), expiresIn);
     return await this.#call('getSignedUrl', async () => {
       const client = this.#client!;
-      if (client.getSignedUrl !== undefined) {
+      // A client's own signer takes no download name, so a name is only
+      // honoured on the SDK `generateSasUrl` path below.
+      if (client.getSignedUrl !== undefined && options.downloadName === undefined) {
         return client.getSignedUrl(path, expiresIn);
       }
       const blob = this.#getBlockBlob(path);
@@ -715,6 +861,9 @@ export class AzureBlobProvider implements StorageProvider {
         return await blob.generateSasUrl({
           permissions: 'r',
           expiresOn: expiresOn!,
+          ...(options.downloadName === undefined
+            ? {}
+            : { contentDisposition: contentDispositionHeader(options.downloadName) }),
         });
       } catch (error) {
         // The SDK refuses with a RangeError naming the shared key when the
@@ -730,7 +879,10 @@ export class AzureBlobProvider implements StorageProvider {
   /**
    * Native stream download — adapts Azure `readableStreamBody` (Node Readable)
    * into a web `ReadableStream` via async iteration. The bound covers obtaining
-   * the stream, not the transfer after it.
+   * the stream, and each wait for the next chunk after that: a chunk that does
+   * not arrive within `requestTimeoutMs` destroys the source, releasing its
+   * connection, and errors the stream as a `getStream` backend fault. The
+   * time the consumer takes between reads does not count.
    *
    * Cancellation-safe: the stream's `cancel` hook releases the iterator and
    * destroys the underlying request. Still an EAGER drain by documented
@@ -754,14 +906,296 @@ export class AzureBlobProvider implements StorageProvider {
         if (result.readableStreamBody === undefined || result.readableStreamBody === null)
           throw new Error('AzureBlobProvider: unsupported download result (no readableStreamBody)');
         const readable = result.readableStreamBody as unknown as AsyncIterable<Uint8Array>;
-        // Handed over: a failure from here on reaches the reader, not this call.
-        return createEagerIterableStream(readable, (error) => {
-          const lost = lostConnection(error, abortSignal);
-          return lost === error ? error : toStorageError(lost, 'azure', 'getStream');
-        });
+        // Handed over: a failure from here on reaches the reader, not this
+        // call. The provider's bound goes with it, so each wait for the next
+        // chunk is bounded as `get`'s whole read is.
+        return createEagerIterableStream(
+          readable,
+          (error) => {
+            const lost = lostConnection(error, abortSignal);
+            return lost === error ? error : toStorageError(lost, 'azure', 'getStream');
+          },
+          { deadline: this.#deadline, provider: 'azure' },
+        );
       },
       { value: null },
     );
+  }
+
+  /**
+   * Reports an object's details, or `null` when absent. An injected client
+   * without a `getProperties` member is refused before any call.
+   *
+   * @param path - Object key
+   * @returns The object's details, or `null`
+   * @since 0.15.0
+   */
+  async stat(path: string): Promise<StorageObjectDetails | null> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    this.#assertConnected();
+    const blob = this.#getBlockBlob(path);
+    if (typeof blob.getProperties !== 'function') {
+      throw new StorageOperationUnsupportedError('azure', 'stat');
+    }
+    return await this.#call(
+      'stat',
+      async (abortSignal) => {
+        const properties = await blob.getProperties({ abortSignal });
+        const metadata =
+          properties.metadata === undefined
+            ? {}
+            : Object.fromEntries(
+                Object.entries(properties.metadata).map(([name, value]) => [
+                  name.toLowerCase(),
+                  value,
+                ]),
+              );
+        return {
+          key: path,
+          size: typeof properties.contentLength === 'number' ? properties.contentLength : 0,
+          ...(properties.lastModified instanceof Date
+            ? { lastModified: properties.lastModified }
+            : {}),
+          ...(typeof properties.contentType === 'string'
+            ? { contentType: properties.contentType }
+            : {}),
+          metadata,
+        };
+      },
+      { value: null },
+    );
+  }
+
+  /**
+   * Lists one page of objects in key order. An injected client without a
+   * `listBlobsFlat` member is refused before any call.
+   *
+   * @param options - Prefix, page size and the backend's own cursor
+   * @returns One page, with the backend's own cursor when more follow
+   * @since 0.15.0
+   */
+  async list(options?: ListObjectsOptions): Promise<ListObjectsResult> {
+    assertListPrefix(options?.prefix);
+    const limit = resolveListLimit(options?.limit);
+    if (
+      options?.cursor !== undefined &&
+      (typeof options.cursor !== 'string' || options.cursor === '')
+    ) {
+      throw new InvalidCursorError('storage-plugin: the list cursor is not valid for this query');
+    }
+    this.#assertConnected();
+    const container = this.#getContainer();
+    if (typeof container.listBlobsFlat !== 'function') {
+      throw new StorageOperationUnsupportedError('azure', 'list');
+    }
+    try {
+      return await this.#call('list', async (abortSignal) => {
+        const pager = container.listBlobsFlat!({
+          ...(options?.prefix === undefined ? {} : { prefix: options.prefix }),
+          abortSignal,
+        });
+        const iterable = pager.byPage({
+          maxPageSize: limit,
+          ...(options?.cursor === undefined ? {} : { continuationToken: options.cursor }),
+        });
+        const iterator = iterable[Symbol.asyncIterator]();
+        try {
+          const first = await iterator.next();
+          if (first.done === true) return { objects: [] };
+          const page = first.value;
+          const objects = (page.segment?.blobItems ?? []).map((entry) => ({
+            key: entry.name,
+            size:
+              typeof entry.properties?.contentLength === 'number'
+                ? entry.properties.contentLength
+                : 0,
+            ...(entry.properties?.lastModified instanceof Date
+              ? { lastModified: entry.properties.lastModified }
+              : {}),
+          }));
+          if (typeof page.continuationToken === 'string' && page.continuationToken !== '') {
+            return { objects, cursor: page.continuationToken };
+          }
+          return { objects };
+        } finally {
+          await iterator.return?.();
+        }
+      });
+    } catch (error) {
+      // `#call` masks the backend's answer, so a 400 to a call carrying a
+      // cursor is read here from the cause: it refuses the cursor, not the
+      // query, and the caller gets the 400 cursor error (the service does
+      // the same for providers that surface the status).
+      if (
+        options?.cursor !== undefined &&
+        (answeredStatus(error) === 400 ||
+          (error instanceof Error && answeredStatus(error.cause) === 400))
+      ) {
+        throw new InvalidCursorError(
+          'storage-plugin: the list cursor is not valid for this query',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Streams only the given byte range. The server answers a `start` at or
+   * past the size with `contentLength` 0 (measured on Azurite, which does
+   * not throw 416), which becomes the shared 416 error. An injected client
+   * without a `download` member is refused before any call.
+   *
+   * @param path - Object key
+   * @param range - Inclusive byte range
+   * @returns A stream of the ranged bytes, or `null`
+   * @since 0.15.0
+   */
+  async getRange(path: string, range: ByteRange): Promise<ReadableStream<Uint8Array> | null> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertByteRange(range);
+    this.#assertConnected();
+    const blob = this.#getBlockBlob(path);
+    if (typeof blob.download !== 'function') {
+      throw new StorageOperationUnsupportedError('azure', 'getRange');
+    }
+    try {
+      return await this.#call<ReadableStream<Uint8Array> | null>(
+        'getRange',
+        async (abortSignal) => {
+          const result = await blob.download(
+            range.start,
+            range.end === undefined ? undefined : range.end - range.start + 1,
+            { abortSignal },
+          );
+          if (result.deleted === true) return null;
+          if (result.contentLength === 0) throw rangeNotSatisfiableError();
+          if (result.readableStreamBody === undefined || result.readableStreamBody === null)
+            throw new Error(
+              'AzureBlobProvider: unsupported download result (no readableStreamBody)',
+            );
+          const readable = result.readableStreamBody as unknown as AsyncIterable<Uint8Array>;
+          return createEagerIterableStream(
+            readable,
+            (error) => {
+              const lost = lostConnection(error, abortSignal);
+              return lost === error ? error : toStorageError(lost, 'azure', 'getRange');
+            },
+            { deadline: this.#deadline, provider: 'azure' },
+          );
+        },
+        { value: null },
+      );
+    } catch (error) {
+      // `#call` masks the backend's answer, so a `416` the backend raised
+      // (a `start` at or past the size) is unwrapped from the cause: it is
+      // the range that is unsatisfiable, not a backend fault.
+      if (
+        error instanceof Error &&
+        (httpStatusHintOf(error.cause)?.status === 416 || answeredStatus(error.cause) === 416)
+      ) {
+        throw httpStatusHintOf(error.cause) !== undefined
+          ? error.cause
+          : rangeNotSatisfiableError();
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Copies an object, keeping content type and metadata and replacing the
+   * target. Copying onto itself checks that the object exists and changes
+   * nothing. An injected client
+   * without a `url` on the source or a `beginCopyFromURL` on the target is
+   * refused before any call.
+   *
+   * @param from - Source object key
+   * @param to - Target object key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  async copy(from: string, to: string): Promise<boolean> {
+    const fromRefusal = storageKeyRefusal(from);
+    if (fromRefusal !== undefined) throw fromRefusal;
+    const toRefusal = storageKeyRefusal(to);
+    if (toRefusal !== undefined) throw toRefusal;
+    this.#assertConnected();
+    const source = this.#getBlockBlob(from);
+    const target = this.#getBlockBlob(to);
+    if (
+      typeof source.url !== 'string' ||
+      source.url === '' ||
+      typeof target.beginCopyFromURL !== 'function'
+    ) {
+      throw new StorageOperationUnsupportedError('azure', 'copy');
+    }
+    if (from === to) return await this.exists(from);
+    return await this.#call(
+      'copy',
+      async (abortSignal) => {
+        const poller = await target.beginCopyFromURL!(source.url!, { abortSignal });
+        const result = await poller.pollUntilDone({ abortSignal });
+        if (result.copyStatus !== 'success') {
+          throw new Error(
+            `AzureBlobProvider: copy of '${from}' ended with status ${result.copyStatus ?? 'unknown'}`,
+          );
+        }
+        return true;
+      },
+      { value: false },
+    );
+  }
+
+  /**
+   * Moves an object: copies it, then deletes the source, under one bound.
+   * Moving onto itself checks that the object exists and never deletes it. If the delete fails, this
+   * rejects and both objects exist: with that error, or with
+   * `BackendOutcomeUnknownError` for an outage. An injected client
+   * without a `url` on the source, a `beginCopyFromURL` on the target or a
+   * `delete` on the source is refused before any call.
+   *
+   * @param from - Source object key
+   * @param to - Target object key
+   * @returns `false` when the source is absent
+   * @since 0.15.0
+   */
+  async move(from: string, to: string): Promise<boolean> {
+    const fromRefusal = storageKeyRefusal(from);
+    if (fromRefusal !== undefined) throw fromRefusal;
+    const toRefusal = storageKeyRefusal(to);
+    if (toRefusal !== undefined) throw toRefusal;
+    this.#assertConnected();
+    const source = this.#getBlockBlob(from);
+    const target = this.#getBlockBlob(to);
+    if (
+      typeof source.url !== 'string' ||
+      source.url === '' ||
+      typeof target.beginCopyFromURL !== 'function' ||
+      typeof source.delete !== 'function'
+    ) {
+      throw new StorageOperationUnsupportedError('azure', 'move');
+    }
+    if (from === to) return await this.exists(from);
+    return await this.#call('move', async (abortSignal) => {
+      try {
+        const poller = await target.beginCopyFromURL!(source.url!, { abortSignal });
+        const result = await poller.pollUntilDone({ abortSignal });
+        if (result.copyStatus !== 'success') {
+          throw new Error(
+            `AzureBlobProvider: copy of '${from}' ended with status ${result.copyStatus ?? 'unknown'}`,
+          );
+        }
+      } catch (error) {
+        // Only the copy's own not-found stands for a missing source; a
+        // delete failure below must reject with its error instead.
+        if (isAzureNotFound(error)) return false;
+        throw error;
+      }
+      await removeMovedSource(abortSignal, 'azure', () => source.delete({ abortSignal }));
+      return true;
+    });
   }
 
   /** Creates a create-and-write SAS upload. @since 0.14.0 */
@@ -830,6 +1264,7 @@ export class AzureBlobProvider implements StorageProvider {
     const refusal = storageKeyRefusal(path);
     if (refusal !== undefined) throw refusal;
     assertStreamOptions(options);
+    assertStorableMetadata(options?.metadata, true);
     this.#assertConnected();
     const blob = this.#uploadBlob(path, 'putStream');
     const { stageBlock, commitBlockList } = blob;

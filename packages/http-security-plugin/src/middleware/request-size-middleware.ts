@@ -6,6 +6,10 @@
  * the limit, and with 400 when the header is present but not a plain
  * decimal byte count.
  *
+ * The matched route's `IRequest.routeMaxBodyBytes`, when the kernel has set
+ * it, replaces `maxBodySize` for that route (up or down); the refusal names
+ * the limit actually used.
+ *
  * A request with no `Content-Length` (a chunked body) passes through: this
  * middleware cannot measure a body it has not read. Bound that read with
  * `RuntimePlugin({ maxBodyBytes })` from `@setu-ts/runtime`, set to the same
@@ -70,13 +74,16 @@ export function requestSizeMiddleware(options: RequestSizeOptions = {}): Middlew
       return;
     }
     const size = Number(declared);
+    // The matched route's limit replaces this middleware's for that route, up
+    // or down; the kernel sets it before global middleware runs.
+    const limit = ctx.request.routeMaxBodyBytes ?? maxBodySize;
 
-    if (size > maxBodySize) {
+    if (size > limit) {
       // Short-circuit with 413 — do not call next()
       respondWithError(ctx, {
         status: 413,
         title: 'Payload Too Large',
-        detail: `Request body size (${size} bytes) exceeds the maximum allowed size (${maxBodySize} bytes)`,
+        detail: `Request body size (${size} bytes) exceeds the maximum allowed size (${limit} bytes)`,
       });
       return;
     }

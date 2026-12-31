@@ -81,7 +81,9 @@ describe('the status of a failed NotificationService.send', () => {
     const error: unknown = await service
       .send({ ...notification, channels: ['c0', 'missing'] })
       .catch((reason: unknown) => reason);
-    expect(error).toBeInstanceOf(AggregateError);
+    // Names are checked before anything is sent, so no channel failure is in it.
+    expect(error).not.toBeInstanceOf(AggregateError);
+    expect(String(error)).toContain('missing');
     expect(httpStatusHintOf(error)).toBeUndefined();
   });
 

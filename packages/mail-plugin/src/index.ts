@@ -81,8 +81,15 @@ export type { SendGridProviderOptions } from './providers/sendgrid-provider.ts';
 
 // ── Public types ────────────────────────────────────────────────────────────
 
-/** Options for the MailPlugin factory. */
-export type { MailPluginOptions } from './interfaces/index.ts';
+/** Options for the MailPlugin factory, and its per-provider arms. */
+export type {
+  LogMailOptions,
+  MailPluginOptions,
+  MailPluginSharedOptions,
+  SendGridMailOptions,
+  SesMailOptions,
+  SmtpMailOptions,
+} from './interfaces/index.ts';
 
 /** Limits of the mail event delivery. */
 export type { MailEventOptions } from './interfaces/index.ts';
@@ -90,8 +97,19 @@ export type { MailEventOptions } from './interfaces/index.ts';
 /** Supported provider backend types. */
 export type { MailProviderType } from './interfaces/index.ts';
 
-/** Provider-specific options. */
-export type { MailProviderOptions } from './interfaces/index.ts';
+/** Provider-specific options, and the four option objects it is a union of. */
+export type {
+  LogMailProviderOptions,
+  MailProviderOptions,
+  SendGridMailProviderOptions,
+  SesMailProviderOptions,
+  SmtpHostOptions,
+  SmtpMailProviderOptions,
+  SmtpTransportOptions,
+} from './interfaces/index.ts';
+
+/** TLS options for an SMTP transport the provider builds itself. */
+export type { SmtpTlsOptions } from './interfaces/index.ts';
 
 /** A named body template, and its two arms (M102). */
 export type {

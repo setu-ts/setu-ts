@@ -6,6 +6,7 @@
  *
  * @module
  */
+import type { MailSendResult } from '@setu-ts/common';
 import type { MailProvider, OutgoingMail } from '../../src/interfaces/index.ts';
 
 /** What a {@linkcode RecordingMailProvider} should do, beyond recording. */
@@ -44,7 +45,7 @@ export class RecordingMailProvider implements MailProvider {
   isReady(): boolean {
     return true;
   }
-  send(message: OutgoingMail): Promise<void> {
+  send(message: OutgoingMail): Promise<MailSendResult> {
     if (this.#failWith !== undefined) {
       return Promise.reject(this.#failWith);
     }
@@ -52,6 +53,6 @@ export class RecordingMailProvider implements MailProvider {
       this.#timeline.push(this.#timelineMarker);
     }
     this.sent.push(message);
-    return Promise.resolve();
+    return Promise.resolve({ rejected: [] });
   }
 }

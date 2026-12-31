@@ -1,8 +1,34 @@
-import { deadlineRangeError, describeValueKind, optionChecks } from '@setu-ts/common';
+import {
+  deadlineRangeError,
+  describeValueKind,
+  optionChecks,
+  parseMailAddress,
+} from '@setu-ts/common';
 import type { MailTemplate } from './interfaces/index.ts';
 
 /** Reads this package's option values. @since 0.15.0 */
 export const checks: ReturnType<typeof optionChecks> = optionChecks('mail-plugin');
+
+/**
+ * Checks a default sender and returns it trimmed. `MailPlugin` (`defaults.from`)
+ * and a directly built `MailService` (`defaultFrom`) refuse through this one
+ * helper, so the two entry points cannot disagree about what one address is.
+ * The refusal does not offer a list: a message has one sender.
+ *
+ * @param value - The raw option value
+ * @returns The trimmed sender, or `undefined` when absent
+ * @throws {TypeError} When the value is present and is not one address
+ * @since 0.15.0
+ */
+export function readDefaultFrom(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || parseMailAddress(value) === undefined) {
+    throw new TypeError(
+      'defaults.from must be one address, such as a@example.com or "Name" <a@example.com>',
+    );
+  }
+  return value.trim();
+}
 
 /** Input shape for {@linkcode readSmtpOptions}, before checking. @since 0.15.0 */
 interface SmtpOptionInput {
@@ -11,6 +37,8 @@ interface SmtpOptionInput {
   readonly secure?: unknown;
   readonly auth?: unknown;
   readonly transport?: unknown;
+  readonly requireTls?: unknown;
+  readonly tls?: unknown;
   readonly connectionTimeoutMs?: unknown;
   readonly greetingTimeoutMs?: unknown;
   readonly socketTimeoutMs?: unknown;
@@ -57,6 +85,49 @@ function checkRequestTimeoutMs(value: unknown): void {
   if (refusal !== null) throw refusal;
 }
 
+function checkTlsBytes(name: string, value: unknown): void {
+  if (value !== undefined && typeof value !== 'string' && !(value instanceof Uint8Array)) {
+    throw new TypeError(
+      `mail-plugin: '${name}' must be a string or Uint8Array; received ${describeValueKind(value)}.`,
+    );
+  }
+}
+
+function checkTlsBytesOrList(name: string, value: unknown): void {
+  if (value === undefined) return;
+  if (typeof value === 'string' || value instanceof Uint8Array) return;
+  if (Array.isArray(value)) {
+    for (const [index, entry] of value.entries()) {
+      if (typeof entry !== 'string' && !(entry instanceof Uint8Array)) {
+        throw new TypeError(
+          `mail-plugin: '${name}[${index}]' must be a string or Uint8Array; received ${describeValueKind(entry)}.`,
+        );
+      }
+    }
+    return;
+  }
+  throw new TypeError(
+    `mail-plugin: '${name}' must be a string, Uint8Array or a list of those; received ${describeValueKind(value)}.`,
+  );
+}
+
+/**
+ * Checks SMTP `tls` options. Only checks; the provider keeps reading the object it was given.
+ *
+ * @param value - The raw `tls` value
+ * @throws {TypeError} If a member is malformed
+ */
+function checkSmtpTls(value: unknown): void {
+  const tls = checks.object('tls', value as Record<string, unknown> | null | undefined);
+  if (tls === undefined) return;
+  checkTlsBytesOrList('tls.ca', tls.ca);
+  checkTlsBytes('tls.cert', tls.cert);
+  checkTlsBytes('tls.key', tls.key);
+  checks.text('tls.servername', tls.servername);
+  checks.boolean('tls.rejectUnauthorized', tls.rejectUnauthorized);
+  checks.oneOf('tls.minVersion', tls.minVersion, ['TLSv1.2', 'TLSv1.3'] as const);
+}
+
 /**
  * Checks SMTP options. Only checks; the provider keeps reading the object it was given.
  *
@@ -69,6 +140,16 @@ export function readSmtpOptions(options: SmtpOptionInput): void {
   checks.text('host', checked.host);
   checks.number('port', checked.port, { min: 1, max: 65535, integer: true });
   checks.boolean('secure', checked.secure);
+  checks.boolean('requireTls', checked.requireTls);
+  checkSmtpTls(checked.tls);
+  if (
+    checked.transport !== undefined &&
+    (checked.requireTls !== undefined || checked.tls !== undefined)
+  ) {
+    throw new Error(
+      "mail-plugin: 'requireTls' and 'tls' cannot be set with an injected 'transport': the transport decides encryption itself.",
+    );
+  }
   const auth = checks.object('auth', checked.auth as Record<string, unknown> | null | undefined);
   if (auth !== undefined) {
     checkCredential('auth.user', auth.user);
@@ -96,6 +177,46 @@ export function readSmtpOptions(options: SmtpOptionInput): void {
   if (ttl !== undefined && (typeof ttl !== 'number' || !Number.isFinite(ttl) || ttl < 0)) {
     throw new RangeError('SmtpProvider options.dnsTtlMs must be a finite number >= 0');
   }
+}
+
+/**
+ * Refuses SMTP plugin options that name neither a host nor an injected
+ * transport. Only {@linkcode MailPlugin} calls this — a directly built
+ * {@linkcode SmtpProvider} still refuses in `connect()` — and only after
+ * {@linkcode readSmtpOptions} has refused an empty or non-string host.
+ *
+ * @param options - The raw `options` value, or `undefined` when missing
+ * @throws {TypeError} When neither `host` nor `transport` is present
+ * @since 0.15.0
+ */
+export function requireSmtpTarget(options: unknown): void {
+  const target =
+    typeof options === 'object' && options !== null
+      ? (options as { readonly host?: unknown; readonly transport?: unknown })
+      : undefined;
+  if (target?.host === undefined && target?.transport === undefined) {
+    throw new TypeError(
+      "mail-plugin: 'options.host' must be a non-empty string, or 'options.transport' must be an injected transport; received neither.",
+    );
+  }
+}
+
+/**
+ * Refuses SendGrid plugin options with no non-empty `apiKey`. Only
+ * {@linkcode MailPlugin} calls this — a directly built
+ * {@linkcode SendGridProvider} still refuses in `connect()` — and only after
+ * {@linkcode readSendGridOptions} has refused an empty or non-string one.
+ *
+ * @param options - The raw `options` value, or `undefined` when missing
+ * @throws {TypeError} When `apiKey` is not a non-empty string
+ * @since 0.15.0
+ */
+export function requireSendGridApiKey(options: unknown): void {
+  const apiKey =
+    typeof options === 'object' && options !== null
+      ? (options as { readonly apiKey?: unknown }).apiKey
+      : undefined;
+  checks.required.text('apiKey', apiKey);
 }
 
 /**
@@ -129,7 +250,11 @@ export function readSesOptions(options: SesOptionInput): void {
  */
 export function readSendGridOptions(options: SendGridOptionInput): void {
   const checked = checks.required.object('options', options);
-  checks.text('apiKey', checked.apiKey);
+  const apiKey = checks.text('apiKey', checked.apiKey);
+  // The message does not repeat the value.
+  if (apiKey !== undefined && /[^\x20-\x7E]/.test(apiKey)) {
+    throw new TypeError("mail-plugin: 'apiKey' must be printable ASCII characters on one line.");
+  }
   checks.text('endpoint', checked.endpoint);
   checks.func('http', checked.http as ((...args: never[]) => unknown) | null | undefined);
   checkRequestTimeoutMs(checked.requestTimeoutMs);
@@ -177,14 +302,15 @@ export function readTemplates(
       throw new TypeError(`mail-plugin: template '${name}' needs 'view', 'html' or 'text'.`);
     }
     // Read by name, so that a template given as a class instance keeps its getters.
-    const { html, text, view } = template as Record<string, unknown>;
-    const fields = { html, text, view };
+    const { html, text, view, subject } = template as Record<string, unknown>;
+    const fields = { html, text, view, subject };
     const hasView = fields.view !== undefined;
     const hasHtml = fields.html !== undefined;
     const hasText = fields.text !== undefined;
     if (!hasView && !hasHtml && !hasText) {
       throw new TypeError(`mail-plugin: template '${name}' needs 'view', 'html' or 'text'.`);
     }
+    if (fields.subject !== undefined) checkTemplateString(`${prefix}.subject`, fields.subject);
     if (hasView) {
       checks.required.func(`${prefix}.view`, fields.view as (...args: never[]) => unknown);
       if (hasHtml) {

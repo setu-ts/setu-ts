@@ -29,10 +29,11 @@
  * fallback ({@linkcode createEagerEventStream}):
  *
  * - {@linkcode createBoundedNodeStream} — pull-driven over a node Readable
- *   (S3). The web stream's own high-water mark bounds read-ahead: this is the
- *   "pull()-driven adapter" shape `test/integration/stream-backpressure-real.test.ts`
- *   measured at ~3.2 MiB against the ~3.1 MiB the adapter produced, i.e. no
- *   regression of the demand-driven property that suite pins.
+ *   (S3). With a per-chunk bound it is demand-driven (`highWaterMark: 0`, as
+ *   GCS): a chunk is read only when the consumer asks, so a stalled consumer
+ *   reads nothing ahead and the wire goes quiet — the property
+ *   `test/integration/stream-backpressure-real.test.ts` pins. Without a bound
+ *   the web stream's own high-water mark bounds read-ahead instead.
  * - {@linkcode createEagerIterableStream} — eager drain with a cancellation
  *   guard (Azure). Deliberately PRESERVES that provider's documented
  *   eager behavior (the storage README's per-provider table) and adds only
@@ -40,8 +41,98 @@
  *   iterator, destroys the upstream, and makes a late chunk a deliberate
  *   drop instead of an uncaught throw.
  *
+ * Both adapters also take their provider's `requestTimeoutMs` as a per-chunk
+ * bound ({@linkcode StreamChunkBound}): a wait for the next chunk longer than
+ * the bound errors the stream with the provider-classified deadline error and
+ * destroys the source, so its connection is released, exactly as GCS bounds
+ * its own pull stream. A timer is armed only while a chunk is being waited
+ * for, so the time a consumer takes between reads never counts, and no timer
+ * stays armed after the stream ends, errors or is cancelled.
+ *
  * @module
  */
+
+import type { DeadlineOptions } from '@setu-ts/common';
+import type { StorageDeadline } from './fault.ts';
+import { storageDeadlineError, toStorageError } from './fault.ts';
+
+/**
+ * The per-chunk bound one download adapter enforces for its provider: a wait
+ * for the next chunk longer than `deadline.timeoutMs` errors the stream with
+ * `toStorageError(storageDeadlineError(…, provider, 'getStream'), provider,
+ * 'getStream')` and releases the source, `0` disables the bound, and
+ * `timing` is the runtime's timer surface so a test needs no real waiting.
+ *
+ * @since 0.15.0
+ */
+export interface StreamChunkBound {
+  /** The provider's `requestTimeoutMs` and timer surface. */
+  readonly deadline: StorageDeadline;
+  /** The provider name the expiry error names (`'s3'`, `'b2'`, `'azure'`). */
+  readonly provider: string;
+}
+
+/**
+ * The wait one adapter races against {@linkcode StreamChunkBound}. `arm`
+ * starts the provider's timer for ONE chunk wait and says what to do when it
+ * fires; `disarm` cancels a timer still armed, which is what every settle
+ * path — a chunk delivered, the source ended or errored, the stream
+ * cancelled — calls, so no timer outlives the wait it bounded. Adapters arm
+ * one wait at a time.
+ *
+ * @param bound - The provider's bound and name
+ * @returns The wait
+ */
+function chunkWait(bound: StreamChunkBound): {
+  arm(onExpire: (error: Error) => void): void;
+  disarm(): void;
+} {
+  const { deadline, provider } = bound;
+  const setTimer: NonNullable<DeadlineOptions['timing']>['setTimer'] =
+    deadline.timing?.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  const clearTimer =
+    deadline.timing?.clearTimer ??
+    ((handle: unknown) => {
+      clearTimeout(handle as ReturnType<typeof setTimeout>);
+    });
+  let timer: unknown;
+  let armed = false;
+  return {
+    arm(onExpire: (error: Error) => void): void {
+      if (armed) return;
+      armed = true;
+      timer = setTimer(() => {
+        armed = false;
+        onExpire(
+          toStorageError(
+            storageDeadlineError(deadline, provider, 'getStream'),
+            provider,
+            'getStream',
+          ),
+        );
+      }, deadline.timeoutMs);
+    },
+    disarm(): void {
+      if (!armed) return;
+      armed = false;
+      clearTimer(timer);
+    },
+  };
+}
+
+/**
+ * Calls a source's `destroy`, when it has one, contained: a teardown that
+ * throws must not replace the failure being reported.
+ *
+ * @param source - The node-shaped body whose connection is released
+ */
+function destroyQuietly(source: { destroy?: (error?: Error) => void }): void {
+  try {
+    source.destroy?.();
+  } catch {
+    // Already destroyed — destroying twice is a no-op on node streams.
+  }
+}
 
 /**
  * Structural shape of the node.js Readable this module can drive safely.
@@ -113,9 +204,11 @@ export function looksLikeNodeReadable(value: unknown): value is NodeSdkReadable 
  * Wraps a node Readable in a demand-driven, cancellation-safe web stream.
  *
  * `pull` reads ONE chunk per call in paused mode (`'readable'` + `read()`),
- * so the web stream's high-water mark — not an eager pump — bounds how far
- * the provider reads ahead of a slow consumer. `cancel()` sets the closed
- * flag and destroys the underlying stream BEFORE returning, which both
+ * never an eager pump. With a {@linkcode StreamChunkBound} the queue is
+ * demand-driven (`highWaterMark: 0`), so the provider reads ahead of a slow
+ * consumer not at all; without one the web stream's high-water mark bounds
+ * read-ahead. `cancel()` sets the closed flag and destroys the underlying
+ * stream BEFORE returning, which both
  * aborts the upstream HTTP request and stops the flow machinery that would
  * otherwise emit a late `'data'`. Because a chunk can already be inside the
  * event machinery when cancel runs, every controller touch is guarded by the
@@ -125,80 +218,135 @@ export function looksLikeNodeReadable(value: unknown): value is NodeSdkReadable 
  * still wants — errors and completion are suppressed only once the consumer
  * has cancelled.
  *
+ * With a {@linkcode StreamChunkBound}, each pull's wait for the source is
+ * bounded: a source that delivers nothing within `deadline.timeoutMs` has its
+ * connection released and the stream errors with the provider-classified
+ * deadline error (`BackendUnavailableError` for `getStream`). The timer is
+ * armed only when a pull finds no chunk buffered, and disarmed when it
+ * settles, so the time a consumer takes between reads never counts, and no
+ * timer stays armed after the stream ends, errors or is cancelled. A source
+ * failure reaches the reader through `toStorageError(…, provider,
+ * 'getStream')` when a bound is given; without one the raw error passes
+ * through, as before.
+ *
  * @param readable - The node Readable to wrap (an S3 SDK body)
+ * @param bound - The provider's per-chunk bound, or nothing for an unbounded
+ *   stream (`timeoutMs` `0` reads as nothing)
  * @returns A bounded, cancellation-safe stream of the object's chunks
- * @since 0.8.0
+ * @since 0.8.0 (the `bound` argument since 0.15.0)
  */
-export function createBoundedNodeStream(readable: NodeSdkReadable): ReadableStream<Uint8Array> {
+export function createBoundedNodeStream(
+  readable: NodeSdkReadable,
+  bound?: StreamChunkBound,
+): ReadableStream<Uint8Array> {
   let closed = false;
   let recorded: Error | null = null;
+  // The per-chunk bound: armed while this pull waits for the source, disarmed
+  // the moment the pull settles, so the time a consumer takes between pulls
+  // never counts and no timer outlives the stream. Absent, or `timeoutMs` 0,
+  // nothing is armed — the stream is then unbounded, as before.
+  const wait = bound === undefined || bound.deadline.timeoutMs === 0 ? undefined : chunkWait(bound);
+  // A source failure is named for the provider that handed the body over
+  // whenever a bound was given (the S3 facade always gives one, even with
+  // `timeoutMs` 0); an unbounded wrapper keeps the raw error.
+  const classify = (error: unknown): Error => {
+    const raw = error instanceof Error ? error : new Error(String(error));
+    return bound === undefined ? raw : toStorageError(raw, bound.provider, 'getStream');
+  };
   // Node throws an UNHANDLED 'error' when a stream emits one with no listener
   // attached, and `pull` only holds a listener while a read is outstanding —
-  // so between pulls, which is exactly where a slow consumer sits once the
-  // web queue is full, a mid-download origin failure would escape as an
-  // uncaught, process-killing error. This listener lives for the whole stream
-  // and records the failure for the next pull to surface to the consumer.
+  // so between pulls, which is where a slow consumer sits, a mid-download
+  // origin failure would escape as an uncaught, process-killing error. This
+  // listener lives for the whole stream and records the failure for the next
+  // pull to surface to the consumer.
   const retain = (error: unknown): void => {
     recorded ??= error instanceof Error ? error : new Error(String(error));
   };
   readable.on('error', retain);
-  return new ReadableStream<Uint8Array>({
-    pull(controller) {
-      return new Promise<void>((resolve) => {
-        // (pull is never called once the stream is cancelled — the spec
-        // forbids it in the closed state — so no closed guard is needed
-        // here; every controller touch below is guarded instead.)
-        const detach = (): void => {
-          readable.off('readable', onReadable);
-          readable.off('end', onEnd);
-          readable.off('error', onError);
-        };
-        const settle = (deliver: (() => void) | null): void => {
-          detach();
-          try {
-            if (!closed && deliver !== null) deliver();
-          } finally {
-            resolve();
-          }
-        };
-        const onReadable = (): void => {
-          if (closed) {
-            settle(null);
+  return new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        return new Promise<void>((resolve) => {
+          // (pull is never called once the stream is cancelled — the spec
+          // forbids it in the closed state — so no closed guard is needed
+          // here; every controller touch below is guarded instead.)
+          let settled = false;
+          const detach = (): void => {
+            readable.off('readable', onReadable);
+            readable.off('end', onEnd);
+            readable.off('error', onError);
+          };
+          const settle = (deliver: (() => void) | null): void => {
+            settled = true;
+            detach();
+            wait?.disarm();
+            try {
+              if (!closed && deliver !== null) deliver();
+            } finally {
+              resolve();
+            }
+          };
+          const onReadable = (): void => {
+            if (closed) {
+              settle(null);
+              return;
+            }
+            const chunk = readable.read();
+            if (chunk === null) return; // nothing buffered yet — keep waiting
+            settle(() => controller.enqueue(chunk));
+          };
+          const onEnd = (): void => settle(() => controller.close());
+          const onError = (error: unknown): void => settle(() => controller.error(classify(error)));
+          readable.on('readable', onReadable);
+          readable.once('end', onEnd);
+          readable.once('error', onError);
+          // The stream may have ended or errored before this first pull ran
+          // (an empty object errors/ends during SDK response assembly), and
+          // node will not re-emit either event retroactively.
+          if (readable.readableEnded === true) {
+            settle(() => controller.close());
             return;
           }
-          const chunk = readable.read();
-          if (chunk === null) return; // nothing buffered yet — keep waiting
-          settle(() => controller.enqueue(chunk));
-        };
-        const onEnd = (): void => settle(() => controller.close());
-        const onError = (error: unknown): void =>
-          settle(() => controller.error(error instanceof Error ? error : new Error(String(error))));
-        readable.on('readable', onReadable);
-        readable.once('end', onEnd);
-        readable.once('error', onError);
-        // The stream may have ended or errored before this first pull ran
-        // (an empty object errors/ends during SDK response assembly), and
-        // node will not re-emit either event retroactively.
-        if (readable.readableEnded === true) {
-          settle(() => controller.close());
-          return;
-        }
-        const pending = recorded ?? readable.errored;
-        if (pending != null) {
-          settle(() => controller.error(pending));
-          return;
-        }
-        onReadable(); // a chunk may already be buffered
-      });
+          const pending = recorded ?? readable.errored;
+          if (pending != null) {
+            settle(() => controller.error(classify(pending)));
+            return;
+          }
+          onReadable(); // a chunk may already be buffered
+          if (settled) return;
+          // Nothing buffered: THIS wait is what the bound covers. Arming only
+          // here keeps a buffered chunk's delivery free of any timer.
+          wait?.arm((expired) => {
+            // The source stopped answering within the provider's bound:
+            // release its connection, then fail this pull. `closed` makes
+            // every later settle a no-op — the same rule a cancel follows —
+            // so a chunk the source flushes on destroy cannot reach the
+            // errored controller.
+            settled = true;
+            closed = true;
+            destroyQuietly(readable);
+            detach();
+            controller.error(expired);
+            resolve();
+          });
+        });
+      },
+      cancel(): void {
+        closed = true;
+        wait?.disarm();
+        // `retain` stays attached deliberately: `destroy()` tears the stream
+        // down asynchronously and may still emit 'error', which with no
+        // listener would be the very uncaught throw this guard exists to stop.
+        destroyQuietly(readable);
+      },
+      // A bounded download is demand-driven, exactly as GCS bounds its own pull
+      // stream: with no read-ahead a chunk is asked for, and its wait armed,
+      // only when the consumer reads, so the time the consumer takes between
+      // reads arms nothing and cannot count against the bound. An unbounded
+      // wrapper keeps the web queue's default read-ahead.
     },
-    cancel(): void {
-      closed = true;
-      // `retain` stays attached deliberately: `destroy()` tears the stream
-      // down asynchronously and may still emit 'error', which with no
-      // listener would be the very uncaught throw this guard exists to stop.
-      readable.destroy();
-    },
-  });
+    wait === undefined ? undefined : { highWaterMark: 0 },
+  );
 }
 
 /**
@@ -228,25 +376,68 @@ export type EagerIterableSource = AsyncIterable<Uint8Array> & {
  * connection — and turns a chunk already in flight at cancel time into a
  * deliberate drop rather than an enqueue into a closed controller.
  *
+ * With a {@linkcode StreamChunkBound}, each `iterator.next()` the pump
+ * awaits is bounded: a source that produces nothing within
+ * `deadline.timeoutMs` is destroyed, releasing its connection, and the
+ * stream errors with the provider-classified deadline error
+ * (`BackendUnavailableError` for `getStream`). The timer is armed for one
+ * wait at a time and disarmed as soon as it settles, so no timer stays
+ * armed after the stream ends, errors or is cancelled.
+ *
  * @param source - The SDK's iterable body (Azure `readableStreamBody`);
  *                 `destroy` is optional and used when present
  * @param toError - Names a failure of the source before the reader sees it
+ * @param bound - The provider's per-chunk bound, or nothing for an unbounded
+ *   stream (`timeoutMs` `0` reads as nothing)
  * @returns An eager, cancellation-safe stream of the object's chunks
- * @since 0.8.0
+ * @since 0.8.0 (the `bound` argument since 0.15.0)
  */
 export function createEagerIterableStream(
   source: EagerIterableSource,
   toError: (error: unknown) => unknown = (error) => error,
+  bound?: StreamChunkBound,
 ): ReadableStream<Uint8Array> {
   let closed = false;
   let iterator: AsyncIterator<Uint8Array> | null = null;
+  const wait = bound === undefined || bound.deadline.timeoutMs === 0 ? undefined : chunkWait(bound);
   return new ReadableStream<Uint8Array>({
     start(controller) {
       iterator = source[Symbol.asyncIterator]();
       void (async () => {
         try {
           for (;;) {
-            const { done, value } = await iterator.next();
+            const { done, value } = await (wait === undefined
+              ? iterator.next()
+              : // One wait, one timer: armed before the read, disarmed the
+                // moment it settles. On expiry the source is released first,
+                // so its connection does not outlive the failed stream.
+                new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
+                  let settled = false;
+                  wait.arm((expired) => {
+                    if (settled) return;
+                    settled = true;
+                    destroyQuietly(source);
+                    reject(expired);
+                  });
+                  // Assigned by `start` just above, which no cancel can race
+                  // while this read is outstanding (cancel only disarms).
+                  // `Promise.resolve` because an iterator's `next()` may answer
+                  // with a plain result synchronously, not only a promise.
+                  Promise.resolve(iterator!.next()).then(
+                    (result) => {
+                      if (settled) return;
+                      settled = true;
+                      wait.disarm();
+                      resolve(result);
+                    },
+                    (error: unknown) => {
+                      if (settled) return;
+                      settled = true;
+                      wait.disarm();
+                      reject(error);
+                    },
+                  );
+                }));
             if (closed) return; // consumer cancelled — remaining bytes are garbage by contract
             if (done) {
               controller.close();
@@ -264,16 +455,13 @@ export function createEagerIterableStream(
     },
     cancel(): void {
       closed = true;
+      wait?.disarm();
       const pending = iterator;
       void pending?.return?.()?.catch(() => {
         // The iterator's own teardown failed after we are already closing;
         // nothing further can be reported to a cancelled consumer.
       });
-      try {
-        source.destroy?.();
-      } catch {
-        // Already destroyed — destroying twice is a no-op on node streams.
-      }
+      destroyQuietly(source);
     },
   });
 }

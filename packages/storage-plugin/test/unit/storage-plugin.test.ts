@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createProvider, StoragePlugin } from '../../src/plugin/storage-plugin.ts';
 import { MemoryProvider } from '../../src/providers/memory-provider.ts';
 import type { StoragePluginOptions } from '../../src/interfaces/index.ts';
@@ -111,6 +111,22 @@ describe('StoragePlugin', () => {
     const indicator = healthIndicators.get(CAPABILITIES.STORAGE);
     const status = await indicator!();
     expect(status.status).toBe('up');
+  });
+
+  it('declares storage outside readiness while preserving its indicator', async () => {
+    // A shared storage outage must not withdraw every serving replica from
+    // rotation; the indicator stays registered for /health, but readiness
+    // excludes it unless an application opts back in.
+    const fake = createFakeContext();
+    const register = vi.spyOn(fake.ctx.health, 'register');
+    await StoragePlugin().register!(fake.ctx);
+    expect(register).toHaveBeenCalledWith(CAPABILITIES.STORAGE, expect.any(Function), {
+      readiness: false,
+    });
+    // The indicator itself still reports up.
+    const indicator = fake.healthIndicators.get(CAPABILITIES.STORAGE);
+    expect((await indicator!()).status).toBe('up');
+    await Promise.all(fake.onCloseHandlers.map((hook) => hook()));
   });
 
   it('onClose disconnect is registered', async () => {

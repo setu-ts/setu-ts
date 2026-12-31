@@ -127,6 +127,12 @@ const smtpTable: Record<keyof Required<SmtpProviderOptions>, Case> = {
     accept: [...objectAccept],
     control: { sendMail: () => Promise.resolve({}) },
   },
+  requireTls: booleanCase,
+  tls: {
+    kind: 'object',
+    accept: [...objectAccept],
+    control: { minVersion: 'TLSv1.2' },
+  },
   connectionTimeoutMs: timerNoZero,
   greetingTimeoutMs: timerNoZero,
   socketTimeoutMs: timerNoZero,
@@ -267,7 +273,8 @@ cases<MailEventOptions>(
 describe('smtp auth credentials', () => {
   const builds = [
     (auth: unknown) => new SmtpProvider({ auth } as unknown as SmtpProviderOptions),
-    (auth: unknown) => MailPlugin({ provider: 'smtp', options: { auth } as never }),
+    (auth: unknown) =>
+      MailPlugin({ provider: 'smtp', options: { host: 'smtp.example.com', auth } as never }),
   ];
   for (const [index, build] of builds.entries()) {
     it(`accepts a password with spaces at the edges (${index})`, () => {
@@ -331,6 +338,20 @@ describe('template shape', () => {
       html: '<p>Ada</p>',
     });
     await expect(engine.render('__proto__', {})).resolves.toEqual({ text: 'plain' });
+  });
+  it('accepts a string or component subject, and refuses a non-string one', () => {
+    expect(() =>
+      MailPlugin({ templates: { welcome: { text: 'x', subject: 'Hi {{ name }}' } } }),
+    ).not.toThrow();
+    expect(() =>
+      MailPlugin({ templates: { welcome: { view: View, subject: 'Hi' } } }),
+    ).not.toThrow();
+    expect(() =>
+      MailPlugin({ templates: { welcome: { text: 'x', subject: 42 } as never } }),
+    ).toThrow('templates.welcome.subject');
+    expect(() => new TemplateEngine({ welcome: { text: 'x', subject: 42 } as never })).toThrow(
+      'templates.welcome.subject',
+    );
   });
   it('accepts an empty text template', () => {
     expect(() => MailPlugin({ templates: { welcome: { text: '' } } })).not.toThrow();
@@ -445,8 +466,8 @@ class AnswerProvider implements MailProvider {
   isReady(): boolean {
     return true;
   }
-  send(): Promise<void> {
-    return Promise.resolve();
+  send(): Promise<{ rejected: string[] }> {
+    return Promise.resolve({ rejected: [] });
   }
 }
 
@@ -484,5 +505,19 @@ describe('MailService.isHealthy answers', () => {
       },
     });
     expect(await cached.isHealthy()).toBeUndefined();
+  });
+});
+
+describe('the SendGrid API key', () => {
+  it('refuses a line break inside it without repeating the key', () => {
+    const build = (apiKey: string): unknown => new SendGridProvider({ apiKey });
+    let message = '';
+    try {
+      build('SG.first\nsecond');
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("'apiKey'");
+    expect(message).not.toContain('first');
   });
 });

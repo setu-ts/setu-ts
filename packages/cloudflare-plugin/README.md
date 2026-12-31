@@ -729,6 +729,11 @@ app.router.get('/invoices/:id', {
 - **`clear()` needs a prefix and costs one delete per key.** The binding has no bulk delete, so the
   sweep pages `list` (1000 keys at a time) and deletes each one. Without a prefix it would delete
   keys the store does not own, so it throws instead.
+- **R2 storage lists, reads parts, copies and moves.** `stat`, `list`, `getRange`, `copy` and `move`
+  work as on every other backend (see the
+  [storage README](https://github.com/setu-ts/setu-ts/blob/main/packages/storage-plugin/README.md#lists-details-parts-copies-and-moves)),
+  inside `storage.prefix`. The binding has no copy operation, so a copy streams the object through
+  the Worker and handles at most 5 GiB.
 - **R2 cannot presign.** `getSignedUrl` and `getSignedUploadUrl` reject. Serve the object through a
   route (`getStream` gives you a zero-copy download) or put a custom domain in front of the bucket.
   `putStream` works — through the binding's stream `put` — but the binding rejects a stream of

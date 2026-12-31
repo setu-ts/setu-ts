@@ -937,7 +937,7 @@ describe('createStaticHandler', () => {
     expect(received).toEqual(['/index.html', '/index.html']);
   });
 
-  it('should give hashed assets immutable Cache-Control by default', async () => {
+  it('should give a content-hashed name the same must-revalidate default as any file', async () => {
     const content = new TextEncoder().encode('console.log(1)');
     await fs.writeFile('/root/entry.client-A9acsx54.js', content);
 
@@ -948,12 +948,14 @@ describe('createStaticHandler', () => {
       index: 'index.html',
     }) as RouteHandler;
 
-    // Measured real Vite hash from apps/full-stack/build/client/assets/.
+    // Measured real Vite hash from apps/full-stack/build/client/assets/. The
+    // default no longer reads the name: a long-lived policy is the caller's to
+    // give through `cacheControl`, never guessed from a hash-shaped suffix.
     ctx.request.path = '/entry.client-A9acsx54.js';
     await handler(ctx as never);
 
     expect(ctx.response._status).toBe(200);
-    expect(ctx.response._headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
+    expect(ctx.response._headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
   });
 
   it('should include Vary: Accept-Encoding on all 200 responses', async () => {

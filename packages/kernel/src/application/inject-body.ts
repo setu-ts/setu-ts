@@ -16,8 +16,14 @@
  * @module
  */
 import type { FormBody, HttpMethod, IPrincipal, IRequest, ITenant } from '@setu-ts/common';
-import { installRequestIdentityGuard, parseFormBody, parseJsonBody } from '@setu-ts/common';
+import {
+  installRequestIdentityGuard,
+  parseFormBody,
+  parseJsonBody,
+  RequestBodyTooLargeError,
+} from '@setu-ts/common';
 import { bodyTakenError, boundedBodyStream } from '@setu-ts/common/body-stream';
+import { lowerBound, ROUTE_LIMIT_NAME } from './body-bound.ts';
 
 import type { InjectRequest } from './application.ts';
 
@@ -79,9 +85,9 @@ export async function coerceInjectBody(body: InjectBody | undefined): Promise<Co
     // handler, so aliasing would let a handler that mutates the body it read
     // corrupt the fixture the test passed in — and a fixture reused across two
     // injected requests would carry the first request's mutation into the
-    // second. `slice()` also guarantees a plain ArrayBuffer-backed view, which
-    // `BodyInit` requires and a SharedArrayBuffer-backed argument would not be.
-    return { bytes: body.slice(), defaultContentType: undefined };
+    // second. `new Uint8Array(body)` always copies into a plain ArrayBuffer,
+    // which `BodyInit` requires; `slice()` on a Node `Buffer` shares its memory.
+    return { bytes: new Uint8Array(body), defaultContentType: undefined };
   }
   if (body instanceof ArrayBuffer) {
     // `new Uint8Array(buffer)` is a VIEW over the caller's buffer, not a copy —
@@ -162,9 +168,15 @@ export class InjectedRequest implements IRequest {
   // injected body trigger one parse, and a body that is not a form keeps
   // rejecting identically on a retry.
   #form: Promise<FormBody> | undefined;
+  // The first buffered read, kept as a served request keeps the body it read.
+  #taken: Promise<Uint8Array | undefined> | undefined;
   // A stream takes the body, as it does on a served request.
-  #read = false;
   #streamed = false;
+  // The route's body limit, as the kernel assigned it. An injected request has
+  // no server bound, so the effective bound is the route's alone; a later
+  // assignment can only lower it.
+  #routeLimit: number | undefined;
+  #effective: number | undefined;
 
   /**
    * @param method - The request method
@@ -201,6 +213,21 @@ export class InjectedRequest implements IRequest {
     return new URL(this.url).pathname;
   }
 
+  /** The matched route's body limit, or `undefined` when none was assigned. */
+  get routeMaxBodyBytes(): number | undefined {
+    return this.#routeLimit;
+  }
+
+  /**
+   * Records the route's body limit. The first assignment sets the bound; a
+   * later one can only lower it, so a version change mid-request never widens
+   * what the body may be.
+   */
+  set routeMaxBodyBytes(value: number | undefined) {
+    this.#effective = lowerBound(this.#effective, value);
+    this.#routeLimit = value;
+  }
+
   json<T>(): Promise<T> {
     // The shared parse (X37-1): a malformed body rejects with the
     // `400`-branded MalformedRequestBodyError, so `inject()` observes the
@@ -223,21 +250,40 @@ export class InjectedRequest implements IRequest {
     return this.#take().then((bodyBytes) => bodyBytes ?? new Uint8Array(0));
   }
 
-  /** The body as a stream (see `IRequest.bodyStream`); no bound without `maxBytes`. */
+  /**
+   * The body as a stream (see `IRequest.bodyStream`); the route's bound applies
+   * without `maxBytes`, and an injected request has no server bound.
+   */
   bodyStream(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array> {
     if (this.#streamed) throw bodyTakenError();
-    const stream = boundedBodyStream(
-      Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)),
-      options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes, limitName: 'maxBytes' },
-    );
-    this.#streamed = !this.#read;
+    const bound =
+      options?.maxBytes !== undefined
+        ? { maxBytes: options.maxBytes, limitName: 'maxBytes' }
+        : this.#effective === undefined
+          ? {}
+          : { maxBytes: this.#effective, limitName: ROUTE_LIMIT_NAME };
+    const stream = boundedBodyStream(Promise.resolve(this.#bodyBytes ?? new Uint8Array(0)), bound);
+    this.#streamed = this.#taken === undefined;
     return stream;
   }
 
   /** The body for a buffered read, refused once a stream has taken it. */
   #take(): Promise<Uint8Array | undefined> {
     if (this.#streamed) return Promise.reject(bodyTakenError());
-    this.#read = true;
+    this.#taken ??= this.#checked();
+    return this.#taken;
+  }
+
+  /** The body under the bound in force at the first read, as when a socket is read. */
+  #checked(): Promise<Uint8Array | undefined> {
+    const bound = this.#effective;
+    if (
+      bound !== undefined &&
+      this.#bodyBytes !== undefined &&
+      this.#bodyBytes.byteLength > bound
+    ) {
+      return Promise.reject(new RequestBodyTooLargeError(bound, ROUTE_LIMIT_NAME));
+    }
     return Promise.resolve(this.#bodyBytes);
   }
 

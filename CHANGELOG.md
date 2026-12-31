@@ -114,6 +114,40 @@ All notable changes to this project are documented here. The format follows
   and a list gets every value when it is repeated; it got the last one. In `validateBody`, an
   optional schema, or one with a default, accepts a request without a body
   ([upgrade step](docs/upgrading.md#handle-lists-and-empty-requests-in-validatequery-and-validatebody)).
+- **BREAKING — mail-plugin** (PR pending) — `MailPluginOptions` checks `options` against the chosen
+  provider. SMTP without `host` or `transport`, and SendGrid without `apiKey`, are refused when the
+  plugin is created ([upgrade step](docs/upgrading.md#give-mailplugin-the-options-of-its-provider)).
+- **BREAKING — mail-plugin, common** (PR pending) — `from`, `to`, `cc`, `bcc` and `replyTo` take one
+  address each, with an optional name; several people go in a list. Anything else is refused with a
+  `TypeError` ([upgrade step](docs/upgrading.md#give-to-cc-and-bcc-one-address-per-list-entry)).
+- **BREAKING — mail-plugin** (PR pending) — With `auth`, SMTP needs an encrypted connection unless
+  the host is `localhost`, `127.0.0.1` or `::1`. `requireTls` decides otherwise, and port 465 is
+  encrypted from the start
+  ([upgrade step](docs/upgrading.md#encrypt-smtp-logins-or-turn-requiretls-off)).
+- **BREAKING — mail-plugin** (PR pending) — SMTP waits 15 seconds for a connection, a greeting and
+  each answer (`socketTimeoutMs`); the connection wait was two minutes and the answer wait ten
+  ([upgrade step](docs/upgrading.md#raise-sockettimeoutms-for-a-slow-smtp-server)).
+- **BREAKING — storage-plugin** (PR pending) — The local provider refuses a key with an empty part,
+  such as `a//b` or `a/`, with a 400
+  ([upgrade step](docs/upgrading.md#write-local-storage-keys-such-as-ab-without-the-empty-part)).
+- **BREAKING — storage-plugin** (PR pending) — Every provider refuses `metadata` that cannot travel
+  in a header, with a 400 that names the rule
+  ([upgrade step](docs/upgrading.md#use-plain-ascii-in-storage-metadata)).
+- **BREAKING — notification-plugin** (PR pending) — `send()` with a channel name that is not
+  configured rejects before any channel is called
+  ([upgrade step](docs/upgrading.md#name-only-configured-channels-in-send)).
+- **BREAKING — storage-plugin** (PR pending) — A file field left empty is no upload:
+  `getUploadedFile` returns `undefined`
+  ([upgrade step](docs/upgrading.md#handle-undefined-from-getuploadedfile)).
+- **BREAKING — storage-plugin** (PR pending) — A storage outage no longer turns `/ready` to 503;
+  `/health` still shows it
+  ([upgrade step](docs/upgrading.md#keep-ready-watching-storage-if-you-rely-on-it)).
+- **BREAKING — static-plugin** (PR pending) — Every file is sent with
+  `public, max-age=0, must-revalidate`. File names no longer decide; `cacheControl` opts into a long
+  cache ([upgrade step](docs/upgrading.md#set-cachecontrol-for-hashed-files)).
+- **BREAKING — static-plugin** (PR pending) — A folder asked for without its closing slash, such as
+  `/docs`, redirects to `/docs/`
+  ([upgrade step](docs/upgrading.md#ask-for-docs-not-docs-or-follow-the-redirect)).
 - **BREAKING — cache-plugin, decorator-plugin** (#673) — `getOrSet`, `@Cacheable` and
   `cacheMiddleware` run the loader or handler during a cache outage, sending that load to the
   source. Set `whenUnavailable: 'refuse'` to keep the 503
@@ -588,6 +622,30 @@ All notable changes to this project are documented here. The format follows
   query name; `ctx.query` still holds the last.
 - **validation-plugin** (#674) — `maxErrors`, and a third argument for a custom formatter,
   `ValidationErrorInfo`, with the part of the request and the number of errors left out.
+- **mail-plugin, common** (PR pending) — A mail template may have its own `subject`, used when
+  `sendTemplate` gets none, and placeholders read nested data such as `{{ user.name }}`.
+- **mail-plugin** (PR pending) — Option types: `LogMailOptions`, `SmtpMailOptions`,
+  `SesMailOptions`, `SendGridMailOptions` and `MailPluginSharedOptions`; for `options` alone,
+  `LogMailProviderOptions`, `SmtpMailProviderOptions` (`SmtpHostOptions` or `SmtpTransportOptions`),
+  `SesMailProviderOptions` and `SendGridMailProviderOptions`.
+- **kernel, decorator-plugin, runtime, http-security-plugin, common** (PR pending) — `maxBodyBytes`
+  on a route, or `@MaxBodyBytes` on a controller method, sets the body limit of that route in place
+  of the application's limits. Middleware reads it as `ctx.request.routeMaxBodyBytes`.
+- **mail-plugin, common, testing** (PR pending) — `send()` reports the refused recipients and the
+  message id as a `MailSendResult`. When only some recipients are refused it resolves and logs a
+  warning; when all are, it rejects.
+- **mail-plugin, common** (PR pending) — Messages take `replyTo` and `headers`, and
+  `parseMailAddress` returns a `ParsedMailAddress`. Attachment types accept a charset, and
+  `text/calendar` a `method`.
+- **mail-plugin** (PR pending) — `tls` (`SmtpTlsOptions`) sets the certificates, server name and
+  lowest TLS version of an SMTP connection.
+- **storage-plugin, common, cloudflare-plugin** (PR pending) — Storage gains `stat`, `list`,
+  `getRange`, `copy` and `move`, and signed links take a `downloadName`. New types:
+  `StorageObjectSummary`, `StorageObjectDetails`, `ListObjectsOptions`, `ListObjectsResult`,
+  `ByteRange`.
+- **storage-plugin** (PR pending) — `getUploadedFiles` returns every upload of a field.
+- **static-plugin** (PR pending) — `contentTypes` adds or replaces types by file extension, and
+  about 30 more extensions have one.
 - **common** (#673) — Types for code that forwards paths and names: `PathParams`, `RouteParams`,
   `JoinPath`, `UrlParams`, `UrlArguments`, `RouteName`, `KnownRouteName` and `AppRoutes`.
 - **cli, common** (#673) — `setu types` generates your route names, so `urlFor` and `methodFor`
@@ -792,6 +850,8 @@ All notable changes to this project are documented here. The format follows
   half, and a server's `retry:` below 100 ms counts as 100 ms.
 - **openapi-plugin** (#674) — `ProblemDetails` documents `errors` and `omittedErrors`, and a schema
   from `z.email()` carries no `pattern` unless you give one.
+- **mail-plugin** (PR pending) — SMTP connections are reused: up to five at a time, and up to 100
+  mails on each. A `transport` you pass in is used as it is.
 - **cache-plugin, queue-plugin** (#673) — One warning at start names the options that the selected
   cache store or queue adapter ignores.
 - **auth-plugin** (#673) — One warning at start names the roles of static grants that give no access
@@ -946,6 +1006,21 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#674) — A generated module documents its `404`, and the form of a generated page cannot
   be edited while it is being sent.
 - **validation-plugin, exceptions, openapi-plugin** (#674) — The READMEs name the install command.
+- **static-plugin, react-router-plugin, common** (PR pending) — `Accept-Encoding` weights decide
+  between Brotli, gzip and the plain file, and a failed `If-Match` or `If-Unmodified-Since`
+  answers 412.
+- **storage-plugin** (PR pending) — A folder in local storage answers as a missing file, and local
+  downloads are streamed.
+- **storage-plugin** (PR pending) — A download that stops arriving ends with an error after
+  `requestTimeoutMs`, on S3, B2 and Azure as on GCS.
+- **storage-plugin** (PR pending) — The memory provider stores and returns copies, and `%22` in an
+  upload's file name is a double quote again.
+- **mail-plugin** (PR pending) — `html` and `text` that are not strings are refused, and so is a
+  template variable whose value is a function.
+- **common, static-plugin, react-router-plugin** (PR pending) — A 412 or 416 for a file is sent with
+  `Cache-Control: no-store`.
+- **mail-plugin** (PR pending) — A mail server that refuses the connection on every address
+  answers 503.
 - **messaging-plugin** (#673) — `JetStreamUnavailableError` no longer blames a missing JetStream
   when the NATS connection is reconnecting, draining or closed.
 - **auth-plugin** (#673) — `verify()` rejects a token that is not text as malformed, and `decode()`

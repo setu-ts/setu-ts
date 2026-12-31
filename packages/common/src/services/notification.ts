@@ -192,7 +192,12 @@ export interface INotifier {
   /**
    * Dispatches a notification on every requested channel.
    *
+   * Every requested channel name is checked against the configured channels
+   * before any channel is called: an unknown name rejects with an `Error`
+   * naming the unknown and configured channels, and nothing is sent.
+   *
    * @param notification - The notification to send
+   * @throws {Error} If a requested channel is not configured
    * @throws {AggregateError} If one or more channels fail. The plugin's
    *   notifier lets an uncaught one answer `503` when every channel failed with
    *   `BackendUnavailableError`, `504` when only outages failed but the
@@ -203,12 +208,11 @@ export interface INotifier {
    * Dispatches a notification on every requested channel and reports the
    * settled outcome of each, without throwing.
    *
-   * Unlike {@linkcode INotifier.send}, this never rejects: a failed channel is
-   * reported as `{ channel, ok: false, error }` rather than raised, so a caller
-   * (typically one behind a retrying queue) can retry the failing channel alone
-   * instead of re-sending the whole notification. An unknown channel name is
-   * reported as `ok: false`, matching `send`'s existing treatment of it as a
-   * failure.
+   * Unlike {@linkcode INotifier.send} — which refuses an unknown channel
+   * before sending anything — this reports an unknown channel name as
+   * `ok: false` and sends on the known ones, so a caller (typically one
+   * behind a retrying queue) can retry the failing channel alone instead of
+   * re-sending the whole notification.
    *
    * Optional on the contract so existing implementors are not broken; resolve
    * it with `?.` and fall back to {@linkcode INotifier.send} when absent.

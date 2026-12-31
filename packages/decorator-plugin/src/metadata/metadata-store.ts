@@ -415,6 +415,8 @@ export interface RouteMetadata {
   readonly httpCode?: number;
   /** Stable route name declared by `@RouteName(name)`. */
   readonly name?: string;
+  /** Body-size limit declared by `@MaxBodyBytes(bytes)`. */
+  readonly maxBodyBytes?: number;
   /** Redirect declared by `@Redirect(url, status?)`. */
   readonly redirect?: RedirectMetadata;
   /** Response headers declared by `@ResponseHeader(name, value)`. */
@@ -527,6 +529,11 @@ export interface MethodMeta {
    * its routes. Applied twice, the decorator above wins.
    */
   name?: string;
+  /**
+   * Body-size limit declared by `@MaxBodyBytes(bytes)` (mutable twin). Absent,
+   * never `undefined`, when the method carries no such decorator.
+   */
+  maxBodyBytes?: number;
   /** Redirect declared by `@Redirect(url, status?)` (mutable twin). */
   redirect?: RedirectMetadata;
   /**
@@ -1287,6 +1294,7 @@ export class MetadataStore implements IMetadataStore {
       ...(meta.view !== undefined ? { view: meta.view } : {}),
       ...(meta.httpCode !== undefined ? { httpCode: meta.httpCode } : {}),
       ...(meta.name !== undefined ? { name: meta.name } : {}),
+      ...(meta.maxBodyBytes !== undefined ? { maxBodyBytes: meta.maxBodyBytes } : {}),
       ...(meta.idempotent !== undefined ? { idempotent: meta.idempotent } : {}),
       ...(meta.mcpTool !== undefined ? { mcpTool: meta.mcpTool } : {}),
       ...(meta.redirect !== undefined ? { redirect: meta.redirect } : {}),

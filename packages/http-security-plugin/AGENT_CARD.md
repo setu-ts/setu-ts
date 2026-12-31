@@ -17,15 +17,14 @@ export const security = HttpSecurityPlugin({
 });
 ```
 
-## Limit a route's declared request size
+## Give one route its own body limit
 
 ```ts
 import type { IRouterApi } from '@setu-ts/common';
-import { requestSizeMiddleware } from '@setu-ts/http-security-plugin';
 
 export function registerImportRoutes(router: IRouterApi): void {
   router.post('/imports', {
-    middleware: [requestSizeMiddleware({ maxBodySize: 1_048_576 })],
+    maxBodyBytes: 20 * 1024 * 1024,
     handler: (ctx) => ctx.response.json({ accepted: true }),
   });
 }
@@ -43,8 +42,11 @@ export function registerImportRoutes(router: IRouterApi): void {
 - CSRF checks unsafe methods against the request's own origin and `trustedOrigins`. `customHeader`
   requires a nonempty header. Use `csrf.exclude` for protocol endpoints and
   `acceptNullOriginSameOrigin: false` to refuse null origins.
-- The size limit is in bytes and defaults to 1048576. It checks the declared content length only:
-  absent, negative and non-numeric lengths pass through; oversized declarations return 413.
+- `requestSize.maxBodySize` is in bytes and defaults to 1048576. It checks the declared length only:
+  larger returns 413, not plain digits 400, absent passes through. Bound the read itself with
+  `RuntimePlugin({ maxBodyBytes })`.
+- A route's `maxBodyBytes` replaces both limits there, before sign-in is checked. Raise it only
+  where needed.
 
 ## Other options
 

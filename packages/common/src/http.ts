@@ -126,6 +126,19 @@ export interface IRequest {
    */
   readonly responseTrailers?: boolean;
   /**
+   * The matched route's body-size limit in bytes, set by the kernel before
+   * global middleware runs. Absent when the matched route sets no
+   * {@linkcode RouteDefinition.maxBodyBytes} (or no route
+   * matched, or the gRPC service answers the request).
+   *
+   * It REPLACES the application's limits for that route — the runtime's
+   * `maxBodyBytes` and http-security-plugin's `requestSize.maxBodySize` — up or
+   * down. A custom `IRequest` that bounds its reads should honour it.
+   *
+   * @since 0.15.0
+   */
+  readonly routeMaxBodyBytes?: number | undefined;
+  /**
    * Reads and parses the body as JSON.
    *
    * @typeParam T - The expected body shape (validate before trusting)
@@ -154,11 +167,12 @@ export interface IRequest {
    * go to storage without being held in memory. Nothing is read before the
    * consumer asks. A request without a body gives an empty stream.
    *
-   * `maxBytes` is the bound for this read, above or below the server's
-   * `RuntimePlugin({ maxBodyBytes })`; without it that server bound applies.
-   * `inject()` and `dispatch()` do not know the server's bound, so there a read
-   * without `maxBytes` is unbounded. On Bun the server's own
-   * `maxRequestBodySize` applies above any `maxBytes`.
+   * `maxBytes` is the bound for this read, above or below the route's
+   * {@linkcode IRequest.routeMaxBodyBytes} and the server's
+   * `RuntimePlugin({ maxBodyBytes })`; without it the route's bound applies,
+   * else the server's. `inject()` and `dispatch()` do not know the server's
+   * bound, so there a read without `maxBytes` is bounded only by the route. On
+   * Bun the server's own `maxRequestBodySize` applies above any `maxBytes`.
    *
    * An unread body can be taken as a stream once: a second call, and a buffered
    * read after it, fail. After a buffered read, every call gives the bytes it read.
@@ -1331,6 +1345,19 @@ export interface RouteDefinition<Params = Readonly<Record<string, string>>> {
    * @since 0.14.0
    */
   readonly version?: string;
+  /**
+   * The largest request body this route accepts, in bytes — a whole number
+   * from 1 (a safe integer). It REPLACES the application's limits for this
+   * route, up or down: the runtime's `maxBodyBytes` and http-security-plugin's
+   * `requestSize.maxBodySize`. Any other value is refused at registration.
+   *
+   * Anyone who can reach the route can send a body of this size before sign-in
+   * is checked, and middleware such as a CSRF check may read it. Set it no
+   * larger than the route genuinely needs.
+   *
+   * @since 0.15.0
+   */
+  readonly maxBodyBytes?: number;
 }
 
 /**

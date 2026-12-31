@@ -325,7 +325,7 @@ Hashed assets under `assetUrlPrefix` and public files at the client-build root a
 
 - `ETag` and `Last-Modified`, and a 304 to a matching `If-None-Match` or `If-Modified-Since`, so a
   revisit does not download a large model or WASM file again;
-- a single `Range` (206, or 416 when unsatisfiable) on `GET`;
+- a single `Range` (206, or 416 with `Cache-Control: no-store` when unsatisfiable) on `GET`;
 - a `.br` or `.gz` file beside the original, chosen from `Accept-Encoding`, with
   `Vary: Accept-Encoding`;
 - a stream instead of a buffer above 1 MiB, and no body for `HEAD`.

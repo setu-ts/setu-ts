@@ -167,11 +167,11 @@ fourth argument of `post`, and holds even when `http` ignores it.
 `sendSettled` reports these errors per channel. `send` throws an `AggregateError`; with
 `errorHandler` from `@setu-ts/exceptions`, a route that does not catch it answers:
 
-| Channels                                                                                                                                                   | Answer       |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
-| every one failed with `BackendUnavailableError`                                                                                                            | `503`        |
-| only outages failed, and one succeeded or failed with `BackendOutcomeUnknownError`                                                                         | `504`        |
-| any other failure, such as a missing address, an unknown channel name, an error answer from Twilio, FCM or Slack, or a database error in a `store` channel | masked `500` |
+| Channels                                                                                                                          | Answer       |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| every one failed with `BackendUnavailableError`                                                                                   | `503`        |
+| only outages failed, and one succeeded or failed with `BackendOutcomeUnknownError`                                                | `504`        |
+| any other failure, such as a missing address, an error answer from Twilio, FCM or Slack, or a database error in a `store` channel | masked `500` |
 
 A `503` means the notification was not sent; a `504` means it may have been, on some channels. The
 email channel follows the mail plugin's own table, where a temporary refusal by the provider (`429`,
@@ -180,6 +180,10 @@ answer differently, or to retry only the channels that failed, use `sendSettled`
 
 ## Semantics
 
+- **`send` checks the channel names first.** A name that is not configured rejects with an error
+  that lists the unknown and the configured names, and nothing is sent. `sendSettled` sends on the
+  others and reports the unknown one as failed.
+- `to.email` is one address, alone or as `"Name" <address>`.
 - **`send` fans out with `Promise.allSettled`** — one failing channel never aborts the others.
   Failures surface together as an `AggregateError` whose `errors` are coerced to `Error`.
 - `channels` is a list of strings. `sendSettled` rejects when `channels` is not a list of strings; a

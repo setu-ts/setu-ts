@@ -870,14 +870,39 @@ no errorHandler is installed.
 
 `IRequest.bodyStream?(options?: { maxBytes?: number }): ReadableStream<Uint8Array>` (since 0.15.0)
 gives the body as a stream under the same cap; `maxBytes` replaces the cap for that one read, above
-or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes`
-when that was the bound. A request without a body gives an empty stream. The body can be taken once:
-a later `bodyStream()` throws and the other readers reject. After a buffered reader has read the
-body, `bodyStream()` streams those bytes, as often as asked. A `maxBytes` that is not a non-negative
-safe integer throws a `RangeError` and leaves the body unread; a chunk that is not a `Uint8Array`,
-which only an in-process request can hold, errors the stream with `RequestBodyReadError`. It is
-optional for a custom `IRequest`; the framework's own requests, `app.inject()` and `MockRequest`
-provide it. Bun's own server refuses a body over 128 MiB, whatever `maxBytes` says.
+or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes` or
+the route's `maxBodyBytes` when that was the bound. A request without a body gives an empty stream.
+The body can be taken once: a later `bodyStream()` throws and the other readers reject. After a
+buffered reader has read the body, `bodyStream()` streams those bytes, as often as asked. A
+`maxBytes` that is not a non-negative safe integer throws a `RangeError` and leaves the body unread;
+a chunk that is not a `Uint8Array`, which only an in-process request can hold, errors the stream
+with `RequestBodyReadError`. It is optional for a custom `IRequest`; the framework's own requests,
+`app.inject()` and `MockRequest` provide it. Bun's own server refuses a body over 128 MiB, whatever
+`maxBytes` says.
+
+<!-- version:history -->
+
+**One route's own limit** (since 0.15.0). `maxBodyBytes` on a route, or `@MaxBodyBytes(bytes)` on a
+controller method, takes the place of both limits for that route, up or down: `RuntimePlugin`'s
+`maxBodyBytes` and `requestSize.maxBodySize`.
+
+```typescript
+app.router.post('/videos', {
+  maxBodyBytes: 200 * 1024 * 1024,
+  handler: (ctx) => ctx.response.status(201).send(),
+});
+```
+
+- It is a whole number from 1; anything else is refused when the route is registered.
+- Anybody who can reach the route can send a body of that size before sign-in is checked, and
+  middleware such as a CSRF check may read it. Set it no larger than the route needs.
+- `bodyStream({ maxBytes })` still sets the bound of its one read.
+- Bun's server limit of 128 MiB stays. For Node, Deno and Workers, check the limit of your host.
+- Middleware reads the limit as `ctx.request.routeMaxBodyBytes`, `undefined` for a route without one
+  and for a gRPC call. A custom `IRequest` that bounds its reads should honour it.
+- The limit applies when the body is read. If middleware reads the body and then changes the version
+  the request asks for, `bytes()`, `text()`, `json()` and `formData()` use the bytes already read,
+  without a second check; `bodyStream()` without `maxBytes` applies the lower limit to them.
 
 A component that wraps its own body read in a `try` must honour that hint rather than reporting its
 own status: the read can now REJECT, and a `catch` that assumes a parse failure reports the wrong
@@ -5839,7 +5864,8 @@ through unbounded). Absent `Content-Length` (a chunked body) → pass through: t
 measure a body it has not read, so bound the read with `RuntimePlugin({ maxBodyBytes })`, set to the
 same value (a higher one admits an undeclared body larger than this limit). `maxBodySize` must be a
 non-negative integer; `NaN`, `Infinity`, a negative or a fraction throws `RangeError` when the
-middleware is built (since 0.13.0). The three starters set both (see `RestStarterOptions.runtime`).
+middleware is built (since 0.13.0). A route's own `maxBodyBytes` takes the place of `maxBodySize`
+(since 0.15.0). The three starters set both (see `RestStarterOptions.runtime`).
 
 #### IP Security (`ipSecurityMiddleware`)
 
@@ -6393,7 +6419,7 @@ app.register({
       await mailer.send({
         to: event.data.email,
         subject: 'Welcome!',
-        body: 'Thank you for joining.',
+        text: 'Thank you for joining.',
       });
     });
   },
@@ -11174,7 +11200,7 @@ app.register({
         await sendEmail({
           to: job.data.email,
           subject: 'Welcome!',
-          body: 'Thank you for joining.',
+          text: 'Thank you for joining.',
         });
       },
       { concurrency: 3 },
@@ -12035,7 +12061,8 @@ app.register(
 
 The upload surface is a **free exported middleware factory** (`createUploadMiddleware`), NOT a
 method on `IStorage`. Parsed files are exposed through the committed per-request `ctx.state` bag
-plus a typed `getUploadedFile()` helper.
+plus typed `getUploadedFile()` and, since 0.15.0, `getUploadedFiles()` helpers; a field left empty
+is no upload.
 
 ```typescript
 const uploadMw = createUploadMiddleware({
@@ -12054,8 +12081,9 @@ app.router.post('/upload', {
     if (!file) return ctx.response.status(400).json({ error: 'No file' });
 
     const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
-    // `file.name` is the form field name; `file.filename` is the client's original file name.
-    const key = `uploads/${file.filename}`;
+    // `file.name` is the form field name; `file.filename` and `file.mimeType` are what the
+    // client sent, so choose your own key.
+    const key = `uploads/${crypto.randomUUID()}`;
     // Without `contentType` the object is stored as `application/octet-stream`
     // and the signed URL below downloads it instead of rendering it.
     await storage.put(key, file.data, { contentType: file.mimeType });
@@ -12136,10 +12164,11 @@ so an absent object is `null` and a refused credential or an outage found by tha
 before a response begins (a failure after the first chunk arrives mid-response and cannot), then
 reads the SDK stream on demand (not measured), each wait for a chunk bounded by `requestTimeoutMs`,
 while its `get()` buffers the whole object into one `Uint8Array`, so use `getStream` for a large GCS
-download; and `MemoryProvider` and `LocalStorageProvider` have no native `getStream` at all and take
-`StorageService`'s buffered fallback. The storage-plugin README carries the per-provider table. Note
-also that process RSS does not measure any of this — a large download raises the allocator
-high-water mark while retaining nothing, and importing the AWS SDK costs ~29 MiB by itself.
+download; `MemoryProvider` has no native `getStream` and takes `StorageService`'s buffered fallback;
+and `LocalStorageProvider` streams from disk (since 0.15.0, not measured). The storage-plugin README
+carries the per-provider table. Note also that process RSS does not measure any of this — a large
+download raises the allocator high-water mark while retaining nothing, and importing the AWS SDK
+costs ~29 MiB by itself.
 
 ### Providers
 
@@ -12159,13 +12188,15 @@ there.
 <!-- version:history -->
 
 Since 0.14.0 every cloud provider bounds each call with `requestTimeoutMs` (default `30000`; `0`
-disables; the SDK's own retries included; `getStream` up to the first chunk, and since 0.15.0 on
-`gcs` each later wait for a chunk too). A read that fails on the network, expires, or gets a
-`500`/`502`/`503`/`504` rejects with `BackendUnavailableError` (`503`); a `put` or `delete` rejects
-with `BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
+disables; the SDK's own retries included; `getStream` up to the first chunk, and since 0.15.0 each
+later wait for a chunk too, though an injected S3 or B2 `client` bounds its own streams). A read
+that fails on the network, expires, or gets a `500`/`502`/`503`/`504` rejects with
+`BackendUnavailableError` (`503`); a `put`, `delete`, `copy` or `move` rejects with
+`BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
 attempt, and with `BackendOutcomeUnknownError` (`504`) when it may have been applied, including HTTP
 `500`/`502`/`504` and any refusal after the SDK retried, or from an injected client, whose attempts
-are unknown. Any other failure is an `Error` whose message starts
+are unknown. Once a `move` has copied the object, an outage while it removes the source is always
+`504`. Any other failure is an `Error` whose message starts
 `storage-plugin (<provider>): <call> failed:` and ends with the backend's status and code when it
 gave them. `exists` is `false` only when the object was absent, and `delete` is `false` only when
 the provider knows no object was there — on every provider; S3/B2 check with a `HEAD` first, since
@@ -12177,9 +12208,10 @@ generic `HEAD` `404` is absence, as above (`false`); a named error such as `NoSu
 even with status `404`, and so does every other `HEAD` failure but the `403` above. A missing object
 read by `get`/`getStream` throws `StorageObjectNotFoundError` (`404`, `@setu-ts/common`). A directly
 constructed `GcsProvider` or `AzureBlobProvider` takes `now` as its second argument; without one
-`getSignedUrl` rejects (an Azure client with its own `getSignedUrl` needs none). The GCS and Azure
-readiness probes (`bucket.exists()`, the container's `exists()`) read reachable when the backend
-answers below `500`; the storage indicator caches its probe for 5 s and bounds it at 2 s.
+`getSignedUrl` rejects (an Azure client with its own `getSignedUrl` needs one only for a
+`downloadName`). The GCS and Azure readiness probes (`bucket.exists()`, the container's `exists()`)
+read reachable when the backend answers below `500`; the storage indicator caches its probe for 5 s
+and bounds it at 2 s.
 
 A connection lost while an object is read is `BackendUnavailableError` (`503`) on GCS and Azure,
 also in a stream already handed over; that stream then errors.
@@ -12221,14 +12253,19 @@ compiling; new code should use `IS3Backend`.
 
 | Method                                                                              | Description                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `put(path, data, options?: PutObjectOptions): Promise<void>`                        | Stores an object. `options` carries `contentType` and `metadata`; S3, GCS, Azure and Cloudflare R2 record them on the object, while the memory and local providers accept and do not persist them.                                                                                                                                                                                                                                  |
+| `put(path, data, options?: PutObjectOptions): Promise<void>`                        | Stores an object. `options` carries `contentType` and `metadata`; S3, GCS, Azure, Cloudflare R2 and the memory provider record them on the object; the local provider accepts and does not persist them. Metadata that cannot travel in a header is refused with a `400` hint by every `StoragePlugin` provider (since 0.15.0).                                                                                                     |
 | `get(path: string): Promise<Uint8Array>`                                            | Retrieves an object. **Throws** if absent.                                                                                                                                                                                                                                                                                                                                                                                          |
 | `delete(path: string): Promise<boolean>`                                            | Deletes an object. Returns `true` if present.                                                                                                                                                                                                                                                                                                                                                                                       |
 | `exists(path: string): Promise<boolean>`                                            | Checks existence.                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `getSignedUrl(path: string, options: SignedUrlOptions): Promise<string>`            | Creates a time-limited URL; `expiresIn` is a whole number of seconds, at least 1 and on S3 and B2 at most 604800; anything else rejects with `RangeError`. Per-provider semantics: Memory → synthetic `memory://…?expires=…`; LocalStorage → rejects; S3 → presigned GET; GCS → signed URL; Azure → SAS (requires `accountKey`).                                                                                                    |
-| `getStream?(path: string): Promise<ReadableStream<Uint8Array>>`                     | **Optional.** Streams an object for zero-copy downloads. Native on S3/GCS/Azure; Memory/Local fall back to wrapping `get(path)` in a one-chunk stream. Absent objects throw.                                                                                                                                                                                                                                                        |
+| `getSignedUrl(path: string, options: SignedUrlOptions): Promise<string>`            | Creates a time-limited URL; `downloadName` (since 0.15.0) names the saved file; `expiresIn` is a whole number of seconds, at least 1 and on S3 and B2 at most 604800; anything else rejects with `RangeError`. Per-provider semantics: Memory → synthetic `memory://…?expires=…`; LocalStorage → rejects; S3 → presigned GET; GCS → signed URL; Azure → SAS (requires `accountKey`).                                                |
+| `getStream?(path: string): Promise<ReadableStream<Uint8Array>>`                     | **Optional.** Streams an object for zero-copy downloads. Native on S3/GCS/Azure/R2 and, since 0.15.0, on local storage; Memory falls back to wrapping `get(path)` in a one-chunk stream. Absent objects throw.                                                                                                                                                                                                                      |
 | `getSignedUploadUrl?(path, options: SignedUploadUrlOptions): Promise<SignedUpload>` | **Optional (since 0.14.0).** A time-limited browser upload sent straight to the backend. `options` carries `expiresIn` (seconds), an optional `contentType` (the only type the upload may carry) and an optional `maxBytes` (size bound). Returns `{ url, method, headers, fields? }`. `StorageService` always implements it and refuses per provider/option with `StorageOperationUnsupportedError`. Per-provider semantics below. |
 | `putStream?(path, body: ReadableStream<Uint8Array>, options?): Promise<void>`       | **Optional (since 0.14.0).** Stores an object from a stream without buffering it whole. `options` carries `contentType` and `metadata`, as for `put`. `StorageService` always implements it and refuses with `StorageOperationUnsupportedError` when the provider cannot stream. Per-provider semantics below.                                                                                                                      |
+| `stat?(path): Promise<StorageObjectDetails>`                                        | **Optional (since 0.15.0).** Key, size, `lastModified`, `contentType` and `metadata` (names in lower case). On local storage the type is a guess from the name and the metadata is empty. Absent objects throw.                                                                                                                                                                                                                     |
+| `list?(options?: ListObjectsOptions): Promise<ListObjectsResult>`                   | **Optional (since 0.15.0).** One page of `StorageObjectSummary` in byte order of key: `prefix`, `limit` (1–1000, default 1000) and `cursor`. A changed cursor, or one of another prefix, rejects with a `400` hint.                                                                                                                                                                                                                 |
+| `getRange?(path, range: ByteRange): Promise<ReadableStream<Uint8Array>>`            | **Optional (since 0.15.0).** Streams `start` to `end`, both included; `end` past the object is cut, `start` at or past its size rejects with a `416` hint.                                                                                                                                                                                                                                                                          |
+| `copy?(from, to): Promise<void>`                                                    | **Optional (since 0.15.0).** Copies the object with its type and metadata and replaces the target. At most 5 GB on S3 and B2, 5 GiB on R2.                                                                                                                                                                                                                                                                                          |
+| `move?(from, to): Promise<void>`                                                    | **Optional (since 0.15.0).** Copies, then removes the source (a rename on local storage). When only the removal fails it rejects and both objects exist.                                                                                                                                                                                                                                                                            |
 
 ### Per-provider `getSignedUrl` behavior
 
@@ -12370,8 +12407,8 @@ app.router.post('/users', async (ctx) => {
     text: 'Welcome! Thank you for joining.',
   });
 
-  // Using templates — `subject` is required on the envelope (the committed
-  // IMailer.sendTemplate signature keeps it); the template supplies html/text.
+  // Using templates — the template supplies html/text, and the subject when the
+  // message gives none.
   await mailer.sendTemplate(
     'welcome',
     {
@@ -12395,11 +12432,12 @@ app.router.post('/users', async (ctx) => {
 | ----------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                                                              | —                 | `'log'` (default), `'smtp'`, `'ses'`, `'sendgrid'`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `defaults.from`                                                         | all               | Sender applied when a message omits `from`; else `send` throws.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `templates`                                                             | all               | Named body templates for `sendTemplate`: `{ html?, text? }` strings, or `{ view, text? }` view components rendered through `CAPABILITIES.VIEW`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `options.host` / `port` / `secure` / `auth`                             | `smtp`            | nodemailer transport config (ignored when `transport` injected).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `templates`                                                             | all               | Named templates for `sendTemplate`: `{ html?, text?, subject? }` strings, or `{ view, text?, subject? }` view components rendered through `CAPABILITIES.VIEW`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `options.host` / `port` / `secure` / `auth`                             | `smtp`            | nodemailer transport config. `host` is required unless `transport` is given; TypeScript refuses both together. With `auth`, encryption is required except on `localhost`, `127.0.0.1` and `::1`.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `options.transport`                                                     | `smtp`            | Injected `ISmtpTransport` facade (bypasses the lazy import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `options.connectionTimeoutMs` / `greetingTimeoutMs` / `socketTimeoutMs` | `smtp`            | Since 0.14.0. nodemailer `connectionTimeout` / `greetingTimeout` / `socketTimeout`, passed only when set; a whole number of ms in `1`–`2147483647`, else `RangeError` at construction.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `options.dnsTtlMs`                                                      | `smtp`            | Since 0.14.0. Re-resolve the host through `runtime.dns` at most this often and connect to one of the addresses found (failing over to the next when a connection fails before any command), verifying the host as the TLS server name. Absent: nodemailer's own 5-minute DNS cache. A non-finite or negative value throws `RangeError`; refused (`Error`) without `host`, with an injected `transport` or on a runtime without DNS. An IP-literal `host` is connected to as given.                                                                                                                                                  |
+| `options.connectionTimeoutMs` / `greetingTimeoutMs` / `socketTimeoutMs` | `smtp`            | Since 0.14.0. nodemailer `connectionTimeout` / `greetingTimeout` / `socketTimeout`, default `15000` each since 0.15.0; a whole number of ms in `1`–`2147483647`, else `RangeError` at construction.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `options.requireTls` / `tls`                                            | `smtp`            | Since 0.15.0. `requireTls` forces the encryption rule on or off; `tls` takes `ca`, `cert`, `key`, `servername`, `rejectUnauthorized` and `minVersion`. Refused with an injected `transport`.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `options.dnsTtlMs`                                                      | `smtp`            | Since 0.14.0. Re-resolve the host through `runtime.dns` at most this often and connect to one of the addresses found (failing over to the next when a connection fails before any command), verifying the host as the TLS server name. Absent: nodemailer's own 5-minute DNS cache. A non-finite or negative value throws `RangeError`; refused (`Error`) without `host`, with an injected `transport` or on a runtime without DNS. An IP-literal `host` and `localhost` are not looked up this way.                                                                                                                                |
 | `options.region` / `accessKeyId` / `secretAccessKey`                    | `ses`             | AWS client config (ignored when `client` injected). `accessKeyId` and `secretAccessKey` are given together.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `options.client`                                                        | `ses`             | Injected `ISesClient` facade (bypasses the lazy SDK import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `options.endpoint`                                                      | `ses`             | Since 0.14.0. SES v2 endpoint for the lazy client (default AWS).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -12411,7 +12449,7 @@ app.router.post('/users', async (ctx) => {
 
 SMTP DNS refreshes share one lookup per generation, honour the TTL after failed/empty attempts, and
 keep the last good transport; with no transport yet, a failed or timed-out lookup lets nodemailer
-resolve the host itself. `connectionTimeoutMs` also bounds DNS refreshes (default 120000 ms).
+resolve the host itself. `connectionTimeoutMs` also bounds DNS refreshes (default 15000 ms).
 Disconnect wins an in-flight connect; replaced transports close after active sends. SES injected
 health probes retain boolean results and return false on deadline or rejection.
 
@@ -12456,9 +12494,10 @@ health probes retain boolean results and return false on deadline or rejection.
 `@setu-ts/common`) takes `{ filename, content: Uint8Array | string, contentType?, contentId? }`;
 string content is UTF-8 text and a `contentId` makes the attachment inline. `MailService` validates
 every attachment for `send` and `sendTemplate` alike and refuses with a `TypeError` naming the index
-and field: `filename` 1–255 characters with no C0 control or DEL, `contentType` a parameter-free
-`type/subtype`, `contentId` 1–255 header-safe characters with no angle brackets. Providers then
-receive `OutgoingMail.attachments` with `content` as `Uint8Array`. SMTP sends base64 with
+and field: `filename` 1–255 characters with no C0 control or DEL, `contentType` a `type/subtype`
+(since 0.15.0 with `charset` on `text/*`, and `method` on `text/calendar`, which SendGrid refuses),
+`contentId` 1–255 header-safe characters with no angle brackets. Providers then receive
+`OutgoingMail.attachments` with `content` as `Uint8Array`. SMTP sends base64 with
 `encoding: 'base64'`, SES `Content.Simple.Attachments`, SendGrid `attachments`; `LogProvider` logs
 filename, type and byte count only.
 
@@ -12478,29 +12517,47 @@ filename, type and byte count only.
   past it to the provider, so the capability and the indicator cannot disagree. It exists on
   `IMailer` so a HOLDER of the capability can ask — `notification-plugin`'s email channel does, and
   AI_GUIDELINES §2.2 forbids it importing `mail-plugin` to find a probe.
-- `sendTemplate`'s envelope is `Omit<MailMessage, 'html' | 'text'>` — `subject` stays REQUIRED; the
-  template provides the `html`/`text` bodies only, never the subject.
+- `send` and `sendTemplate` resolve with a `MailSendResult` (since 0.15.0): `messageId`, when the
+  provider gives one, and `rejected`, the addresses the server refused while it took the message for
+  the others. Refused recipients are also logged as a warning, without the addresses, and listed on
+  the `sent` event. When the server refuses all of them, the send rejects. `IMailer` allows a mailer
+  that returns nothing: no result then means no information.
+- One address value is one address, alone or as `"Name" <address>` (since 0.15.0): in `to`, `cc`,
+  `bcc`, `from`, `replyTo` and `defaults.from`. Several people are a list. `parseMailAddress(value)`
+  in `@setu-ts/common` returns a `ParsedMailAddress`, or `undefined` for anything else.
+- `MailMessage.replyTo` and `MailMessage.headers` (since 0.15.0) set the reply address and extra
+  headers. The headers the message sets itself, and every `content-*`, are refused.
+- `MailPluginOptions` is a union over `provider` (since 0.15.0): `LogMailOptions`,
+  `SmtpMailOptions`, `SesMailOptions` and `SendGridMailOptions`, sharing `MailPluginSharedOptions`.
+  `MailPlugin(...)` throws for `smtp` without `host` or `transport` and for `sendgrid` without
+  `apiKey`.
+- SMTP connections the provider opens are reused (since 0.15.0): at most five at a time, up to 100
+  mails on each. An injected `transport` is used as it is.
+- `sendTemplate`'s envelope is a `MailMessage` without `html` and `text`, and with an optional
+  `subject` (since 0.15.0). The message's own subject wins and is never filled in; otherwise the
+  template's `subject` is, without HTML escaping. Neither present rejects. A template subject the
+  message replaces is not filled in, so `data` need not hold its values.
 - `MailTemplate` is a union of two arms that never mix in one template (a template carrying both
   `view` and `html` is a compile error). **String arm** (`MailStringTemplate`): in an HTML template,
   interpolated `data` values are HTML-escaped (`& < > " '`); text templates substitute raw. A
-  placeholder whose key is absent from `data`, or whose value is `undefined` or `null`, or an
-  unknown template name, rejects. **Component arm** (`MailComponentTemplate`, since 0.9.0): `view`
-  and the optional `text` are `Component`s rendered through the `IViewEngine` registered under
-  `CAPABILITIES.VIEW`, with `data` passed verbatim as each component's props — `view` into `html`,
-  `text` into `text` (verbatim; write it as a plain `(props) => string` function, since one written
-  with the `html` tag or JSX is HTML-escaped by its runtime and puts entities such as `&amp;` into a
-  plain-text body). Escaping is the rendering runtime's (an `html` tagged template and a JSX
-  component escape; a hand-written template literal does not). There is NO missing-key check on this
-  arm: an absent key renders as `undefined` rather than throwing, because the committed
-  `sendTemplate` types `data` as `Record<string, unknown>`; the compile-time route is
-  `engine.render(Component, props)` by hand, then `mailer.send`. `MailPlugin` declares
-  `CAPABILITIES.VIEW` in `optionalDependencies` and resolves the engine ONCE at `register()`; a
-  component template configured with no provider **fails at `register()`** naming both remedies
-  (register `ViewPlugin` or any other provider of the token, or remove the component templates) —
-  never on the first `sendTemplate`. Only the registry is consulted: a container-supplied engine
-  registered by `DecoratorPlugin` lands after this plugin has run. A rendering failure
-  (`ViewRenderError`, `UnresolvedSuspenseError`) propagates unwrapped and the provider is never
-  reached.
+  placeholder whose key is absent from `data`, or whose value is `undefined`, `null` or a function,
+  or an unknown template name, rejects. `{{ user.name }}` reads nested data (since 0.15.0).
+  **Component arm** (`MailComponentTemplate`, since 0.9.0): `view` and the optional `text` are
+  `Component`s rendered through the `IViewEngine` registered under `CAPABILITIES.VIEW`, with `data`
+  passed verbatim as each component's props — `view` into `html`, `text` into `text` (verbatim;
+  write it as a plain `(props) => string` function, since one written with the `html` tag or JSX is
+  HTML-escaped by its runtime and puts entities such as `&amp;` into a plain-text body). Escaping is
+  the rendering runtime's (an `html` tagged template and a JSX component escape; a hand-written
+  template literal does not). There is NO missing-key check on this arm: an absent key renders as
+  `undefined` rather than throwing, because the committed `sendTemplate` types `data` as
+  `Record<string, unknown>`; the compile-time route is `engine.render(Component, props)` by hand,
+  then `mailer.send`. `MailPlugin` declares `CAPABILITIES.VIEW` in `optionalDependencies` and
+  resolves the engine ONCE at `register()`; a component template configured with no provider **fails
+  at `register()`** naming both remedies (register `ViewPlugin` or any other provider of the token,
+  or remove the component templates) — never on the first `sendTemplate`. Only the registry is
+  consulted: a container-supplied engine registered by `DecoratorPlugin` lands after this plugin has
+  run. A rendering failure (`ViewRenderError`, `UnresolvedSuspenseError`) propagates unwrapped and
+  the provider is never reached.
 - `TemplateEngine.render(name, data)` returns `Promise<RenderedTemplate>` (asynchronous since 0.9.0,
   because `IViewEngine.render` may answer a promise); every refusal is a rejection.
 - `LogProvider` never sends real email — `.messages` retains the most recent 1,000 messages in send
@@ -12526,27 +12583,27 @@ filename, type and byte count only.
   `TypeError: Mail <field> entries must be strings; received <kind>`, a `from` that is not a string
   once the default is applied with `TypeError: Mail from must be a string; received <kind>`, and a
   present `subject` that is not a string with
-  `TypeError: Mail subject must be a string; received <kind>`; no refusal echoes the value. Each
-  list is copied once after the interceptors run, each attachment's fields are read once and the
-  checked `from` is the one sent; the provider message is built from those reads, and the `sending`,
-  `sent` and provider `failed` envelopes describe that message, one envelope shared by all three.
-  Attachment bytes (`Uint8Array` content) are passed through, not copied, so the envelope's `size`
-  is their length when the message is sent. `subscribe(listener)` returns the unsubscribe function.
-  A throwing listener is logged at `warn` and never changes a send's outcome. Since 0.15.0 each
-  listener has its own queue and gets one event at a time, in emission order; a listener subscribed
-  twice shares one queue. `MailPluginOptions.events?: MailEventOptions` sets `maxPending` (default
-  10,000 events waiting per listener; a whole number from 1), `listenerTimeoutMs` and
-  `drainTimeoutMs` (default 5000 ms each; whole numbers from 1 to 2147483647), else `RangeError`
-  when `MailPlugin(...)` is called. A call still running at `listenerTimeoutMs` is reported and only
-  its own listener's events wait for it. An event arriving at a full queue is dropped for that
-  listener. Both warnings repeat at most once a minute per listener, with a count. Where the runtime
-  has `waitUntil` (Workers), an event is given up 25 s after it was emitted: a waiting one is
-  dropped, a running call gives up its turn. Stop drains the source on `onStopping` and again on
-  `onShutdown`, after the kernel's request drain, each for at most `drainTimeoutMs`; what the second
-  leaves is discarded with one `warn` giving the count. `MailPluginOptions.interceptors` (the table
-  above) is the one hook that CAN change or stop a message: it runs after template rendering and
-  before defaults and attachment validation, in array order, and a cancelled send resolves without
-  sending.
+  `TypeError: Mail subject must be a string; received <kind>` (`html` and `text` likewise); no
+  refusal echoes the value. Each list is copied once after the interceptors run, each attachment's
+  fields are read once and the checked `from` is the one sent; the provider message is built from
+  those reads, and the `sending`, `sent` and provider `failed` envelopes describe that message, one
+  envelope shared by all three. Attachment bytes (`Uint8Array` content) are passed through, not
+  copied, so the envelope's `size` is their length when the message is sent. `subscribe(listener)`
+  returns the unsubscribe function. A throwing listener is logged at `warn` and never changes a
+  send's outcome. Since 0.15.0 each listener has its own queue and gets one event at a time, in
+  emission order; a listener subscribed twice shares one queue.
+  `MailPluginOptions.events?: MailEventOptions` sets `maxPending` (default 10,000 events waiting per
+  listener; a whole number from 1), `listenerTimeoutMs` and `drainTimeoutMs` (default 5000 ms each;
+  whole numbers from 1 to 2147483647), else `RangeError` when `MailPlugin(...)` is called. A call
+  still running at `listenerTimeoutMs` is reported and only its own listener's events wait for it.
+  An event arriving at a full queue is dropped for that listener. Both warnings repeat at most once
+  a minute per listener, with a count. Where the runtime has `waitUntil` (Workers), an event is
+  given up 25 s after it was emitted: a waiting one is dropped, a running call gives up its turn.
+  Stop drains the source on `onStopping` and again on `onShutdown`, after the kernel's request
+  drain, each for at most `drainTimeoutMs`; what the second leaves is discarded with one `warn`
+  giving the count. `MailPluginOptions.interceptors` (the table above) is the one hook that CAN
+  change or stop a message: it runs after template rendering and before defaults and attachment
+  validation, in array order, and a cancelled send resolves without sending.
 
 ---
 
@@ -12702,11 +12759,11 @@ The `mail` arm takes no `options`: email transport is configured on MailPlugin a
   others. `channels` is a list of strings. `sendSettled` rejects when `channels` is not a list of
   strings; a failed channel is reported in its result. When any fail, `send` throws an
   `AggregateError` (message `'One or more notification channels failed'`) whose `errors` are always
-  `Error` instances, one per failed channel, including unknown channel names. Uncaught in a route,
-  it answers `503` when every channel failed with `BackendUnavailableError`, `504` when only outages
-  failed but a channel succeeded or failed with `BackendOutcomeUnknownError`, and otherwise a masked
-  `500`, a database error in a `store` channel included. An empty `channels` array resolves without
-  dispatching.
+  `Error` instances, one per failed channel. A channel name that is not configured rejects before
+  any channel is called (since 0.15.0). Uncaught in a route, it answers `503` when every channel
+  failed with `BackendUnavailableError`, `504` when only outages failed but a channel succeeded or
+  failed with `BackendOutcomeUnknownError`, and otherwise a masked `500`, a database error in a
+  `store` channel included. An empty `channels` array resolves without dispatching.
 - Each channel reads its own address key out of `to` and throws when it is absent: `to.email`
   (email), `to.phone` (sms), `to.token` (push). Slack's `to.channel` is optional — omitted, the
   webhook's default channel applies. `subject` becomes the mail subject (defaulting to
@@ -17986,7 +18043,7 @@ empty string is allowed.
 | `cspNonceOf(ctx)`                                      | function  | (0.14.0) The request's CSP nonce, or `undefined` when none is published. Reading it calls `markPerVisitorResponse`, so a body that embeds a nonce is never cached; React Router's `cspNonceContext`, Swagger UI, GraphiQL and generated views read it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `isHiddenPath(relativePath)`                           | function  | (0.15.0) Whether a decoded path, relative to the served folder, has a segment starting with a dot. `.well-known` as the first segment does not count. The `dotfiles` option of `static-plugin` and `react-router-plugin` turns this check off                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `sendStaticFile(ctx, options)`                         | function  | (0.14.0) The static-file responder `static-plugin` and `react-router-plugin` share: sidecar selection from `Accept-Encoding` (a sidecar must pass `options.contains` when one is given; without it every sidecar is accepted), `ETag`/`Last-Modified` and 304 on the selected representation, a single `Range` (206/416) on `GET` only, `Vary: Accept-Encoding`, a stream above `maxBufferBytes` when `fs.readStream` exists, no stream for `HEAD`, and `text/*`, JavaScript and `application/json` types sent with `charset=utf-8`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `SendStaticFileOptions`                                | interface | `{ fs, path, stat, requestPath, cacheControl?, etag?, ranges?, compressed?, maxBufferBytes?, contains? }` (0.14.0): `cacheControl` is a value, a per-path callback, or absent (`immutable` for a content-hashed name, else `public, max-age=0, must-revalidate`); defaults `true`, `true`, `true`, 1 MiB                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `SendStaticFileOptions`                                | interface | `{ fs, path, stat, requestPath, cacheControl?, etag?, ranges?, compressed?, maxBufferBytes?, contains?, contentTypes? }` (0.14.0; `contentTypes` 0.15.0): `cacheControl` is a value, a per-path callback, or absent (`public, max-age=0, must-revalidate`); defaults `true`, `true`, `true`, 1 MiB                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `createStaticFileRoute(options)`                       | function  | Builds a route handler from `StaticFileRouteOptions<R>`: `(ctx: IRequestContext) => Promise<R \| HandlerResult>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `StaticFileRouteOptions`                               | interface | `{ fs: IFileSystem, logger?, create, missing, notFound, malformed }`: `create(fs, respond, contains)` returns a handler for a decoded path; `missing` answers a path that is missing or cannot be reached, `notFound` a path with control characters, `malformed` malformed URL encoding; a filesystem failure that is not a missing path answers 500 and writes a log line                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `assertStorageKey(path: string)`                       | function  | Throws an `Error` with a `400` status hint when a key is empty, only `/` or not a string, or has a `.` or `..` path segment                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -19565,13 +19622,14 @@ Contract notes:
 `IngressMetadata` includes `websocket-event`, `grpc-service`, and `grpc-method` entries for these
 bindings.
 
-| Export                                    | Behavior                                                                                                                                                                                                       |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `RouteName(name)`                         | Names a single HTTP binding. Multiple bindings on the method repeat the name and refuse registration. If two decorators name the same method, the upper decorator wins.                                        |
-| `Version(version)`                        | Associates an API version with a controller. The kernel's strategy determines whether it becomes a path prefix.                                                                                                |
-| `OnMessage`, `OnMessage(event)`           | Registers one fallback and up to one handler per event name on a gateway. Duplicate names or fallbacks refuse startup.                                                                                         |
-| `GrpcService(definition)`, `GrpcMethod()` | Bind a class and method to gRPC registration. Pass the service descriptor to `GrpcService`; `GrpcMethod()` uses the method name unless a local (camelCase) method name is supplied.                            |
-| `Retryable(policy?)`                      | Wraps an async method with the resilience provider. An omitted argument selects `defaultRetry`. A partial policy is passed through for the provider to resolve. The decorator supplies no cancellation signal. |
+| Export                                    | Behavior                                                                                                                                                                                                                                             |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RouteName(name)`                         | Names a single HTTP binding. Multiple bindings on the method repeat the name and refuse registration. If two decorators name the same method, the upper decorator wins.                                                                              |
+| `Version(version)`                        | Associates an API version with a controller. The kernel's strategy determines whether it becomes a path prefix.                                                                                                                                      |
+| `MaxBodyBytes(bytes)`                     | (0.15.0) Sets the method's largest request body, in place of the application's limits; see `maxBodyBytes` on a route. A subclass that overrides the method keeps the limit unless it sets its own. A value that is not a whole number from 1 throws. |
+| `OnMessage`, `OnMessage(event)`           | Registers one fallback and up to one handler per event name on a gateway. Duplicate names or fallbacks refuse startup.                                                                                                                               |
+| `GrpcService(definition)`, `GrpcMethod()` | Bind a class and method to gRPC registration. Pass the service descriptor to `GrpcService`; `GrpcMethod()` uses the method name unless a local (camelCase) method name is supplied.                                                                  |
+| `Retryable(policy?)`                      | Wraps an async method with the resilience provider. An omitted argument selects `defaultRetry`. A partial policy is passed through for the provider to resolve. The decorator supplies no cancellation signal.                                       |
 
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
@@ -21608,6 +21666,9 @@ validates its binding too, where the adapter is built.
   `CloudflareObjectNotFoundError` is removed.
 - **`R2Storage.getSignedUrl` rejects.** The R2 Workers binding exposes no presign operation at all.
   `getStream` is implemented, so serving through a route is a zero-copy alternative.
+- **`R2Storage` has `stat`, `list`, `getRange`, `copy` and `move` (0.15.0).** Keys in and out leave
+  `storage.prefix` off. The binding has no copy operation, so `copy` and `move` stream the object
+  through the Worker, at most 5 GiB each.
 - **`R2Storage.delete` heads first.** R2's `delete` returns void and reports nothing, so the
   committed `Promise<boolean>` costs one extra round trip rather than a constant `true`.
 - **`KvSessionStore` is constructed by the application**, not registered by the plugin:
@@ -22194,7 +22255,8 @@ app.register(
 | `urlPrefix`      | `string`                                                 | `'/'`                                  | URL prefix for static routes                                                                                                                                                                                           |
 | `index`          | `string`                                                 | `'index.html'`                         | Index file for directories                                                                                                                                                                                             |
 | `fallback`       | `string`                                                 | `undefined`                            | SPA fallback file                                                                                                                                                                                                      |
-| `cacheControl`   | `string \| ((requestPath) => string \| Promise<string>)` | Hashed→immutable, else must-revalidate | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** — for a directory `root`, never `'/'` (a directory delivers its resolved index path) — and may be asynchronous |
+| `cacheControl`   | `string \| ((requestPath) => string \| Promise<string>)` | `'public, max-age=0, must-revalidate'` | Cache-Control header. A callback receives the full **leading-slash request path including `urlPrefix`** — for a directory `root`, never `'/'` (a directory delivers its resolved index path) — and may be asynchronous |
+| `contentTypes`   | `Record<string, string>`                                 | `undefined`                            | Types by file extension, such as `{ md: 'text/markdown; charset=utf-8' }`. They come before the built-in table. Only the part after a name's last dot counts; a wrong key or value throws at start (0.15.0)            |
 | `etag`           | `boolean`                                                | `true`                                 | Enable ETag generation                                                                                                                                                                                                 |
 | `ranges`         | `boolean`                                                | `true`                                 | Enable Range requests                                                                                                                                                                                                  |
 | `compressed`     | `boolean`                                                | `true`                                 | Negotiate .br/.gz sidecars                                                                                                                                                                                             |
@@ -22230,8 +22292,12 @@ serve(ctx: IRequestContext): Promise<HandlerResult>;
   (`Route 'GET /*' is already registered by plugin 'react-router'.`). An application serving SSR at
   the root therefore cannot also mount static files there: give the static files their own prefix
   (`urlPrefix: '/assets'`), which is the arrangement content-hashed assets want anyway
-- Conditional requests: `ETag`, `If-None-Match`, `If-Modified-Since` → `304`
-- Range requests: `206` with `Content-Range`, `416` for unsatisfiable
+- Conditional requests: `ETag`, `If-None-Match`, `If-Modified-Since` → `304`; a failed `If-Match`
+  (strong comparison) or `If-Unmodified-Since` → `412` before them (0.15.0)
+- (0.15.0) A folder requested without its closing slash redirects to the slash, the query string
+  kept
+- Range requests: `206` with `Content-Range`, `416` for unsatisfiable. A `412` or `416` is sent with
+  `Cache-Control: no-store`
 - The `ETag` is **strong** (`"<size>-<mtimeMs>"`) when the runtime reports an `mtime`; without one
   (0.14.0) no `ETag` or `Last-Modified` is sent and only `If-None-Match: *` is answered `304`.
   `size`+`mtime` is what nginx and Apache emit as strong for static files
@@ -22240,7 +22306,8 @@ serve(ctx: IRequestContext): Promise<HandlerResult>;
   keeps it; otherwise the full file is sent. A Range on `HEAD` is ignored (RFC 9110 §14.2)
 - (0.14.0) `If-None-Match: *` on an existing file is answered `304` with or without an `mtime`,
   while `etag` is on
-- Precompressed sidecars: `.br` preferred over `.gz`, sent as `Content-Encoding: br` and
+- Precompressed sidecars: chosen by the `Accept-Encoding` weights, `.br` before `.gz` on equal ones,
+  the plain file when `identity` ranks above both; sent as `Content-Encoding: br` and
   `Content-Encoding: gzip` respectively; ETag and conditional evaluation use the selected sidecar
   stat rather than the uncompressed source representation
 - `Cache-Control` is resolved from the **full leading-slash request path, INCLUDING `urlPrefix`** —
@@ -22248,11 +22315,10 @@ serve(ctx: IRequestContext): Promise<HandlerResult>;
   request against it, and `/index.html` under a root mount; for a `root` that is a directory — what
   `root` documents — the callback never receives the literal `'/'` (a directory is served by
   resolving its index), never the prefix-stripped server path, never the absolute filesystem path,
-  and never the `.br`/`.gz` sidecar path — so a content-hashed asset keeps its `immutable` policy
-  whichever encoding is negotiated. The leading slash is guaranteed for both a file and a resolved
-  index. The prefix inclusion is deliberate: a cache policy is about the URL the client caches
-  under, so the served path is the input, and stripping it would silently change what every existing
-  callback matches.
+  and never the `.br`/`.gz` sidecar path — so a file keeps its policy whichever encoding is
+  negotiated. The leading slash is guaranteed for both a file and a resolved index. The prefix
+  inclusion is deliberate: a cache policy is about the URL the client caches under, so the served
+  path is the input, and stripping it would silently change what every existing callback matches.
 - A `HEAD` opens no body stream, so it cannot leak a file descriptor on a file above
   `maxBufferBytes`
 - An explicit `Accept-Encoding` entry overrides the wildcard, so `br;q=0, *` refuses brotli

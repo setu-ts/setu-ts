@@ -93,6 +93,7 @@ const EXPECTED_VALUES = [
   'Optional',
   'HttpCode',
   'Idempotent',
+  'MaxBodyBytes',
   'McpTool',
   'Permissions',
   'Public',

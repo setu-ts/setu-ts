@@ -28,11 +28,11 @@ function FailingMailerPlugin(sent: MailMessage[]): IPlugin {
     provides: [CAPABILITIES.MAIL],
     register(ctx: IPluginContext): void {
       const mailer: IMailer = {
-        send(message: MailMessage): Promise<void> {
+        send(message: MailMessage) {
           sent.push(message);
           return Promise.reject(new Error('smtp connection refused'));
         },
-        sendTemplate(): Promise<void> {
+        sendTemplate() {
           return Promise.reject(new Error('sendTemplate is not used by the email channel'));
         },
         isHealthy(): Promise<boolean> {

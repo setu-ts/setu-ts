@@ -18,7 +18,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IPlugin, IMailer, MailMessage } from '@setu-ts/common';
+import type { IPlugin, IMailer, MailMessage, MailSendResult } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { SessionPlugin } from '@setu-ts/session-plugin';
@@ -50,18 +50,18 @@ class HoldingMailer implements IMailer {
     this.#gate.resolve();
   }
   /** @inheritdoc */
-  send(message: MailMessage): Promise<void> {
+  send(message: MailMessage): Promise<MailSendResult> {
     this.sent.push(message);
-    return this.#gate.promise;
+    return this.#gate.promise.then(() => ({ rejected: [] }));
   }
   /** @inheritdoc */
   sendTemplate(
     template: string,
     _envelope: Omit<MailMessage, 'html' | 'text'>,
     _data: Readonly<Record<string, unknown>>,
-  ): Promise<void> {
+  ): Promise<MailSendResult> {
     this.templates.push(template);
-    return this.#gate.promise;
+    return this.#gate.promise.then(() => ({ rejected: [] }));
   }
 }
 

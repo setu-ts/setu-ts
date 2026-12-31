@@ -189,12 +189,10 @@ describe('exists() and delete() conformance (V13-245)', () => {
 
 describe('local provider: only an absent file is "not there" (V13-245)', () => {
   it('maps ENOENT and NotFound to false and rejects a permission error', async () => {
-    const { LocalStorageProvider, isFsNotFound } =
-      await import('../../src/providers/local-provider.ts');
-    expect(isFsNotFound({ code: 'ENOENT' })).toBe(true);
-    expect(isFsNotFound({ name: 'NotFound' })).toBe(true);
-    expect(isFsNotFound({ code: 'EACCES' })).toBe(false);
-    expect(isFsNotFound(null)).toBe(false);
+    // Changed: the local `isFsNotFound` helper was replaced by common's
+    // `isMissingFileError`, which the operations call directly, so the
+    // assertions below are behavioural only.
+    const { LocalStorageProvider } = await import('../../src/providers/local-provider.ts');
     let fault: Error = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
     const fs = {
       stat: (path: string) => {
