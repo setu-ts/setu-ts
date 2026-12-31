@@ -78,9 +78,12 @@ function retryTimersOf(clock: CacheClock): ((fn: () => void, ms: number) => unkn
  * meets that refusal waits out the window and tries once more; a newer
  * `write` or a `destroy` of the same id through this store cancels the
  * waiting retry. A write already sent to KV cannot be called back, so it can
- * land after a `destroy`; `SessionPlugin` checks its sign-out marker after
- * every write and deletes such a row. A retry refused again throws
- * `BackendUnavailableError` (503).
+ * land after a `destroy`. `SessionPlugin` looks for its sign-out marker after
+ * a successful write to a restored session and removes the row when it sees
+ * one. The marker is a KV write too and may not be visible yet, so a
+ * signed-out session can come back. Use `DurableObjectSessionStore` where a
+ * sign-out must hold. A retry refused again throws `BackendUnavailableError`
+ * (503).
  *
  * @example
  * ```typescript
