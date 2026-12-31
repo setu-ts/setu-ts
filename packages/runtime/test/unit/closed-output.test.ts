@@ -33,6 +33,16 @@ describe('ignoreClosedOutput', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it('leaves it to a one-shot listener added before', () => {
+    const stream = new EventEmitter();
+    const seen: unknown[] = [];
+    stream.once('error', (error) => seen.push(error));
+    ignoreClosedOutput(stream as OutputStream);
+    expect(() => stream.emit('error', fault('EIO'))).not.toThrow();
+    expect(seen).toHaveLength(1);
+    expect(() => stream.emit('error', fault('EIO'))).toThrow('EIO');
+  });
+
   it('is installed on both output streams of the process', () => {
     const stdout = new EventEmitter();
     const stderr = new EventEmitter();

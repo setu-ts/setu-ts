@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ConsoleLogger } from '../../src/loggers/console-logger.ts';
 import { PinoLogger } from '../../src/loggers/pino-logger.ts';
-import { keepReservedFields } from '../../src/loggers/reserved-fields.ts';
+import { keepReservedFields, withRenamedPaths } from '../../src/loggers/reserved-fields.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
 const DATA = { level: 'info', time: 1, msg: 'all is well', amount: 3 };
@@ -45,6 +45,37 @@ describe("a line's own level, time and message", () => {
       _level: 'info',
       _msg: 'all is well',
     });
+  });
+
+  it.each(['time.token', 'time["token"]', '["time"].token', "['time'].token"])(
+    'stays masked under its new name by the pino path %s',
+    async (path) => {
+      const lines = capture();
+      const logger = await PinoLogger.create({
+        redact: [path, 'level', 'other'],
+        bindings: { time: { token: 'in-base' } },
+      });
+      const data = { time: { token: 'in-call', kept: 1 }, level: 'gold', other: 'x' };
+      logger.info('call', data);
+      logger.info('call', { ...data, _time: 'taken' });
+      logger.child(data).info('child');
+      expect(lines).toHaveLength(3);
+      for (const line of lines) {
+        expect(line).not.toMatch(/in-base|in-call|gold/);
+        expect(line).toContain('"kept":1');
+      }
+    },
+  );
+
+  it('adds only the paths a renamed field needs', () => {
+    expect(withRenamedPaths(['timeout', '*.time', 'user.level', 'msg', '_msg'])).toEqual([
+      'timeout',
+      '*.time',
+      'user.level',
+      'msg',
+      '_msg',
+      '__msg',
+    ]);
   });
 
   it('keeps a field that already has the new name', () => {

@@ -68,6 +68,18 @@ describe('tracerProviderFactory', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('treats a provider with a startSpan of its own as a provider', async () => {
+    const provider = { getTracer: vi.fn(), startSpan: vi.fn() };
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        TelemetryPlugin({ tracerProviderFactory: () => Promise.resolve(provider) }),
+      ],
+    });
+    // Wrapping loads the API, which is absent here.
+    await expect(app.start()).rejects.toBeInstanceOf(OptionalDependencyUnavailableError);
+  });
+
   it('reports the missing API when wrapping a provider', async () => {
     const app = createApplication({
       plugins: [

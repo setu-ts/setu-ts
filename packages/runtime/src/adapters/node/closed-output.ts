@@ -6,7 +6,7 @@
 
 /** The part of `process.stdout` this needs. */
 export interface OutputStream {
-  on(event: 'error', listener: (error: unknown) => void): unknown;
+  prependListener(event: 'error', listener: (error: unknown) => void): unknown;
   listenerCount(event: 'error'): number;
 }
 
@@ -24,7 +24,8 @@ const guarded = new WeakSet<OutputStream>();
 export function ignoreClosedOutput(stream: OutputStream): void {
   if (guarded.has(stream)) return;
   guarded.add(stream);
-  stream.on('error', (error) => {
+  // First in line, so that a listener added with `once` is still counted.
+  stream.prependListener('error', (error) => {
     const code = (error as { readonly code?: unknown } | null)?.code;
     if (code === 'EPIPE' || stream.listenerCount('error') > 1) return;
     throw error;

@@ -33,3 +33,27 @@ export function keepReservedFields(
   }
   return out ?? data;
 }
+
+/** A redaction path that starts with a reserved name: `time.x`, `time[0]` or `["time"].x`. */
+const RESERVED_PATH = new RegExp(
+  `^(?:(${RESERVED.join('|')})(?=$|[.[])|\\[(["'\`])(${RESERVED.join('|')})\\2\\])`,
+);
+
+/**
+ * Adds the renamed form of each redaction path that starts with a reserved
+ * name, so that a masked field stays masked under its new name. The second form
+ * is for data that already has a field with the first new name.
+ *
+ * @param paths - The configured redaction paths
+ * @returns The paths, each once
+ */
+export function withRenamedPaths(paths: readonly string[]): string[] {
+  const all = new Set(paths);
+  for (const path of paths) {
+    const match = RESERVED_PATH.exec(path);
+    if (match === null) continue;
+    const renamed = `_${match[1] ?? match[3]}${path.slice(match[0].length)}`;
+    all.add(renamed).add(`_${renamed}`);
+  }
+  return [...all];
+}

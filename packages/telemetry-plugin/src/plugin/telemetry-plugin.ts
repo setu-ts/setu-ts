@@ -36,6 +36,7 @@ import type {
   SamplingConfig,
   BaggageConfig,
   TelemetryPluginOptions,
+  OtelTracerProvider,
   TracerHost,
 } from '../interfaces/index.ts';
 import { UNKNOWN_SERVICE_NAME } from '../interfaces/index.ts';
@@ -411,11 +412,21 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
             provider != null &&
             (typeof provider === 'object' || typeof provider === 'function')
           ) {
-            if ('startSpan' in provider && typeof provider.startSpan === 'function') {
-              tracerHost = provider;
-            } else if ('getTracer' in provider && typeof provider.getTracer === 'function') {
+            const has = (method: string): boolean =>
+              typeof (provider as unknown as Record<string, unknown>)[method] === 'function';
+            // A provider may have a `startSpan` of its own; only a host also
+            // reads the context of a request.
+            const isProvider = has('getTracer') && !(has('startSpan') && has('extractContext'));
+            if (isProvider) {
               const active = await loadOtelContext(checked, createActivationReporter(ctx));
-              tracerHost = wrapOtelProvider(provider, resolvedName, serviceVersion, active);
+              tracerHost = wrapOtelProvider(
+                provider as OtelTracerProvider,
+                resolvedName,
+                serviceVersion,
+                active,
+              );
+            } else if (has('startSpan')) {
+              tracerHost = provider as TracerHost;
             }
           }
           if (tracerHost === undefined) {

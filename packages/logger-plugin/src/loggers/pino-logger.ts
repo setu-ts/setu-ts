@@ -13,7 +13,7 @@ import type { ILogger, IRedactionService, LogLevel, LogMetadata } from '@setu-ts
 
 import { LOG_LEVELS } from './levels.ts';
 import { normalizeMetadata, UNSERIALIZABLE_METADATA } from './normalize-metadata.ts';
-import { keepReservedFields } from './reserved-fields.ts';
+import { keepReservedFields, withRenamedPaths } from './reserved-fields.ts';
 
 const checks = optionChecks('logger-plugin');
 
@@ -255,7 +255,7 @@ export class PinoLogger implements ILogger {
       base?: Record<string, unknown>;
     } = { level };
     if (redact !== undefined) {
-      pinoOptions.redact = redact;
+      pinoOptions.redact = withRenamedPaths(redact);
     }
     if (bindings !== undefined) {
       // Normalize the base bindings too, so an Error supplied as a base binding

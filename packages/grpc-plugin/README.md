@@ -235,8 +235,9 @@ const billing = grpcClient(app.services, BillingService, 'billing');
   of your caller, the client's own applies.
 - **Silent connections.** When a call ends without an answer, the client sends one HTTP/2 PING on
   that connection. If no reply comes within 3 s, the connection is closed and the next call opens a
-  new one. A connection with only quiet streams on it has no such call: set `pingIntervalMs` (1000
-  or more) to send a PING at that interval.
+  new one. The next PING waits until a call has been answered, because servers close a connection
+  that is pinged often. A connection with only quiet streams on it has no such call: set
+  `pingIntervalMs` (1000 or more) to send a PING at that interval.
 - **TLS.** An `https://` target is checked against the authorities the runtime trusts. For your own
   authority, a client certificate, or a server reached by its address, set `tls`: `ca`, `cert` and
   `key` (PEM text or bytes) and `serverName` (the name in the server's certificate). A service name
