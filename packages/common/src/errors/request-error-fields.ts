@@ -55,7 +55,7 @@ export function requestErrorFields(
   return {
     requestId: ctx.id,
     method: ctx.request.method,
-    path: ctx.request.path,
+    ...URL_USERINFO_MASK.redactRecord({ path: ctx.request.path }),
     status,
     ...requestTraceFields(ctx),
     error: describeError(error),

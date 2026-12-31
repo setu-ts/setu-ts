@@ -100,7 +100,9 @@ const instance = await discovery.pick('billing');
 if (instance === null) throw new Error('no billing instance');
 
 try {
-  const response = await fetch(`http://${instance.host}:${instance.port}/invoices`);
+  // An IPv6 address needs brackets in a URL.
+  const host = instance.host.includes(':') ? `[${instance.host}]` : instance.host;
+  const response = await fetch(`http://${host}:${instance.port}/invoices`);
   discovery.report(instance, response.status < 500 ? 'success' : 'failure');
 } catch (error) {
   discovery.report(instance, 'failure');

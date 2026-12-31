@@ -454,6 +454,29 @@ describe('stop flush', () => {
     expect([first.closeCount, second.closeCount]).toEqual([1, 1]);
   });
 
+  it('ignores an update from the client a stop still flushes', async () => {
+    const first = new LocalLaunchDarklyClient();
+    first.flushGate = createDeferred<unknown>();
+    const second = new LocalLaunchDarklyClient();
+    second.values = { __anonymous__: { beta: true } };
+    const clients = [first, second];
+    const provider = new LaunchDarklyProvider({
+      sdkKey: 'test-key-1',
+      module: { init: () => clients.shift() },
+    });
+    await provider.start();
+    const stopping = provider.stop();
+    await provider.start();
+    expect(provider.isEnabled('beta')).toBe(true);
+    first.emitUpdate({ key: 'beta' });
+    expect(provider.isEnabled('beta')).toBe(true);
+    first.emitUpdate();
+    expect(provider.isEnabled('beta')).toBe(true);
+    first.flushGate.resolve(undefined);
+    await stopping;
+    await provider.stop();
+  });
+
   it('keeps an injected client open that a restart uses again', async () => {
     const client = new LocalLaunchDarklyClient();
     const provider = new LaunchDarklyProvider({ client });

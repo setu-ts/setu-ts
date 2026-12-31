@@ -50,6 +50,18 @@ describe('requestErrorFields', () => {
     expect(JSON.stringify(fields)).not.toContain('hunter2');
   });
 
+  it('masks the credentials of an address inside the path', () => {
+    const ctx = context();
+    const path = '/proxy/https://app:hunter2@example.com/x';
+    const fields = requestErrorFields(
+      { ...ctx, request: { ...ctx.request, path } } as IRequestContext,
+      new Error('no answer'),
+      502,
+    );
+    expect(fields.path).toContain('example.com/x');
+    expect(fields.path).not.toContain('hunter2');
+  });
+
   it("leaves the stacks out for a client's mistake, at every depth", () => {
     const error = new Error('bad input', { cause: new Error('inner') });
     const fields = requestErrorFields(context(), error, 400);

@@ -15,7 +15,7 @@ import { checks } from '../providers/options.ts';
 import type { ISecretManager } from '@setu-ts/common';
 import { printableSecretName } from './secret-name.ts';
 import type { SecretProvider } from '../interfaces/index.ts';
-import { SecretProviderUnavailableError } from '../errors.ts';
+import { isProviderOutage } from '../errors.ts';
 
 /** Default read-cache TTL in seconds. */
 const DEFAULT_CACHE_TTL_SECONDS = 300;
@@ -399,11 +399,7 @@ export class SecretsService implements ISecretManager {
           this.#dropIfCurrent(name, captured);
           return null;
         }
-        if (
-          error instanceof SecretProviderUnavailableError &&
-          this.#staleOnOutage &&
-          this.#cacheTtlMs !== 0
-        ) {
+        if (isProviderOutage(error) && this.#staleOnOutage && this.#cacheTtlMs !== 0) {
           const current = this.#cache.get(name);
           if (current !== undefined) {
             if (current === captured) {

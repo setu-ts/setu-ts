@@ -443,7 +443,8 @@ export class LaunchDarklyProvider implements FlagProvider {
    * @param flag - Flag name
    * @param context - Targeting context
    * @returns The evaluated value, or the configured `fallbackValue` when the
-   * client is unavailable
+   * client is unavailable. Once the client is connected, a flag it does not
+   * know or cannot evaluate is `false`
    */
   async isEnabledAsync(flag: string, context?: FlagContext): Promise<boolean> {
     const built = buildContext(context);
@@ -512,8 +513,10 @@ export class LaunchDarklyProvider implements FlagProvider {
     // reads of that flag fall back and refill, reads of other flags stay
     // on their snapshot. A keyless update cannot be attributed to a flag,
     // so every snapshot goes, and the epoch bump keeps a refill still in
-    // flight from overwriting the cleared map.
-    this.#client.on('update', (update) => {
+    // flight from overwriting the cleared map. A client that `stop()` still
+    // flushes no longer answers here, so its updates change nothing.
+    client.on('update', (update) => {
+      if (this.#client !== client) return;
       const key = typeof update?.key === 'string' && update.key !== '' ? update.key : undefined;
       if (key === undefined) {
         this.#snapshots.clear();

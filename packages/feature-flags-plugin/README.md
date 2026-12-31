@@ -111,16 +111,17 @@ declare function fetchFlagRows(): Promise<FlagRow[]>; // your query
 const store: IFlagStore = {
   async loadFlags(): Promise<Readonly<Record<string, FlagDefinition>>> {
     const rows = await fetchFlagRows();
-    const flags: Record<string, FlagDefinition> = {};
-    for (const row of rows) {
-      flags[row.name] = {
-        enabled: row.enabled,
-        ...(row.percentage !== null ? { percentage: row.percentage } : {}),
-        ...(row.users !== null && row.users.length > 0 ? { users: row.users } : {}),
-        ...(row.tenants !== null && row.tenants.length > 0 ? { tenants: row.tenants } : {}),
-      };
-    }
-    return flags;
+    return Object.fromEntries(
+      rows.map((row) => [
+        row.name,
+        {
+          enabled: row.enabled,
+          ...(row.percentage !== null ? { percentage: row.percentage } : {}),
+          ...(row.users !== null && row.users.length > 0 ? { users: row.users } : {}),
+          ...(row.tenants !== null && row.tenants.length > 0 ? { tenants: row.tenants } : {}),
+        },
+      ]),
+    );
   },
 };
 ```

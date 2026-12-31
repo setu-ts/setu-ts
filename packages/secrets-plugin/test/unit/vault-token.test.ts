@@ -486,6 +486,40 @@ describe('Vault token as a function: concurrent 403s', () => {
     await expect(second).resolves.toBe('two');
   });
 
+  it('starts no wait when the refused retry carried an older token', async () => {
+    const { calls, pending, http } = deferredHttp();
+    const token = sequenceToken(['test-token-1', 'test-token-2', 'test-token-3', 'test-token-4']);
+    const provider = new HashiCorpVaultProvider({
+      address: 'https://vault.example.com',
+      token: token.fn,
+      http,
+    });
+    const answer = async (index: number, response: Response): Promise<void> => {
+      pending[index]?.resolve(response);
+      await flush();
+    };
+    const forbidden = (): Response => new Response(null, { status: 403 });
+    await provider.connect();
+    const slow = captureRejection(provider.get('a'));
+    await flush();
+    await answer(0, forbidden()); // retried as call 1, with token 2
+    const second = provider.get('b');
+    await flush();
+    await answer(2, forbidden()); // token 2 is refused: retried as call 3, with token 3
+    await answer(3, valueResponse('two'));
+    await expect(second).resolves.toBe('two');
+    await answer(1, forbidden());
+    await slow;
+
+    const third = provider.get('c');
+    await flush();
+    await answer(4, forbidden());
+    expect(token.calls()).toBe(4);
+    await answer(5, valueResponse('three'));
+    await expect(third).resolves.toBe('three');
+    expect(headersOf(calls[5] ?? { url: '' })['X-Vault-Token']).toBe('test-token-4');
+  });
+
   it('rejects both waiting reads as plain errors when the shared call rejects', async () => {
     const { pending, http } = deferredHttp();
     const refresh = new Deferred<string>();

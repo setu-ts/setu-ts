@@ -97,6 +97,9 @@ describe('createTestClock', () => {
       await first;
       await clock.advance(10);
       expect(clock.now() - from).toBe(1010);
+      // Past the numbers a timer can still count with.
+      await expect(clock.advance(Number.MAX_SAFE_INTEGER)).rejects.toThrow('cannot go that far');
+      expect(clock.now() - from).toBe(1010);
     } finally {
       await app.stop();
     }

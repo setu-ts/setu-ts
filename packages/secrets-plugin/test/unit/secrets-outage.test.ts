@@ -309,6 +309,17 @@ describe('stale serving on outage', () => {
     expect(harness.stale).toEqual(['k']);
   });
 
+  it('serves the expired value for an outage error of another copy of the package', async () => {
+    const h = gatedHarness();
+    await primeGated(h);
+    h.setNow(61_000);
+    const read = h.service.get('k');
+    const foreign = new Error('unreachable');
+    foreign.name = 'SecretProviderUnavailableError';
+    h.provider.getCalls.at(-1)?.deferred.reject(foreign);
+    expect(await read).toBe('old');
+  });
+
   it('a non-outage failure deletes the entry and is reported as today', async () => {
     const harness = switchableHarness();
     await primeSwitchable(harness);

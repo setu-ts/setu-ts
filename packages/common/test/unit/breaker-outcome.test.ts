@@ -275,6 +275,14 @@ describe('breakerOutcomeOf', () => {
       expect(warnings[0]).toContain("'isFailure' callback must return a boolean");
     });
 
+    it.each([true, false])('takes no decision from a thrown %s', (thrown) => {
+      const isFailure = (): boolean => {
+        throw thrown;
+      };
+      expect(breakerOutcomeOf(httpError(503), { isFailure })).toBe('failure');
+      expect(breakerOutcomeOf(httpError(404), { isFailure })).toBe('success');
+    });
+
     it('needs no answer reader', () => {
       const isFailure = (() => 'yes') as unknown as (error: unknown) => boolean;
       expect(breakerOutcomeOf(httpError(404), { isFailure })).toBe('success');

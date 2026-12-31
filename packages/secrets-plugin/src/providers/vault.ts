@@ -782,7 +782,11 @@ export class HashiCorpVaultProvider implements SecretProvider {
     const token = await this.#refreshToken(used, generation);
     if (token === null) return res;
     const retry = await this.#request(url, buildInit(token), readBody, false, token);
-    if (retry.status === HTTP_FORBIDDEN && generation === this.#generation) {
+    if (
+      retry.status === HTTP_FORBIDDEN &&
+      generation === this.#generation &&
+      token === this.#currentToken
+    ) {
       // The newest token was refused as well: wait before asking again.
       this.#refusedAt = this.#clock();
     }

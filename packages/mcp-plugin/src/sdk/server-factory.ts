@@ -2,7 +2,6 @@
 import type {
   CallToolResult,
   McpHttpHandler,
-  SdkLogger,
   StandardSchemaWithJSON,
 } from '@modelcontextprotocol/server';
 import type { ILogger, IPluginContext, IRequestContext, TimerHandle } from '@setu-ts/common';
@@ -28,6 +27,15 @@ export const SDK_RESPONSE_MODE_JSON_WARNING: string =
   'before a result are dropped.';
 
 /**
+ * What the SDK handler logs through. Declared here because the oldest accepted
+ * SDK has neither the option nor its type; that version ignores it.
+ */
+export interface SdkDiagnostics {
+  debug(...args: unknown[]): void;
+  warn(...args: unknown[]): void;
+}
+
+/**
  * Adapts the application logger for the SDK handler.
  *
  * The `responseMode: 'json'` start line is dropped; every other diagnostic is
@@ -38,7 +46,7 @@ export const SDK_RESPONSE_MODE_JSON_WARNING: string =
  * @returns The SDK logger, or `undefined` without an application logger
  * @since 0.15.0
  */
-export function createSdkLogger(logger: ILogger | undefined): SdkLogger | undefined {
+export function createSdkLogger(logger: ILogger | undefined): SdkDiagnostics | undefined {
   if (logger === undefined) return undefined;
   const deliver = (level: 'debug' | 'warn', args: readonly unknown[]): void => {
     const message = args[0];

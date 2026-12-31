@@ -95,7 +95,8 @@ export type ServiceOutcome = 'success' | 'failure';
  *
  * try {
  *   const scheme = instance.secure === true ? 'https' : 'http';
- *   const response = await fetch(`${scheme}://${instance.host}:${instance.port}/invoices`);
+ *   const host = instance.host.includes(':') ? `[${instance.host}]` : instance.host;
+ *   const response = await fetch(`${scheme}://${host}:${instance.port}/invoices`);
  *   discovery.report(instance, response.status < 500 ? 'success' : 'failure');
  * } catch (error) {
  *   discovery.report(instance, 'failure');

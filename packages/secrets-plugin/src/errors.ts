@@ -122,6 +122,11 @@ export class SecretProviderUnavailableError extends Error {
   }
 }
 
+/** Whether a failure says that the provider is unreachable, across copies of the package. */
+export function isProviderOutage(error: unknown): boolean {
+  return error instanceof Error && error.name === 'SecretProviderUnavailableError';
+}
+
 /** Renders a cause for the diagnostic message without trusting its shape. */
 function describe(cause: unknown): string {
   if (cause instanceof Error) return cause.message;
