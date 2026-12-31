@@ -23,9 +23,78 @@
  * @since 0.6.0
  */
 import type { Component } from '@setu-ts/common';
+import { html } from 'hono/html';
 import type { HtmlEscapedString } from 'hono/utils/html';
 
 import { UnresolvedSuspenseError, ViewRenderError } from '../errors.ts';
+
+/**
+ * Renders one value that is neither `undefined`, `null` nor a boolean.
+ *
+ * A list renders its items in order with nothing between them, and an item's
+ * text is escaped exactly as it is inside a fragment. A value the rendering
+ * runtime already marked as markup (a JSX node, an `html` template result,
+ * `raw()`) is never escaped a second time.
+ *
+ * @param value - The awaited value to render
+ * @param component - The component being rendered, for error naming
+ * @param inList - Whether the value is a list item, whose text is escaped
+ * @returns The rendered HTML as a primitive string
+ */
+async function renderValue(
+  value: unknown,
+  component: Component<never>,
+  inList: boolean,
+): Promise<string> {
+  if (Array.isArray(value)) {
+    // Every item is awaited together: awaiting one at a time would leave the
+    // rejection of a later item unhandled while an earlier one is pending.
+    const parts = await Promise.all(
+      value.map(async (item: unknown) => {
+        const awaited: unknown = await item;
+        return awaited === undefined || rendersNothing(awaited)
+          ? ''
+          : await renderValue(awaited, component, true);
+      }),
+    );
+    return parts.join('');
+  }
+  if (!hasText(value)) {
+    throw new ViewRenderError(
+      component,
+      `returned ${typeof value === 'function' ? 'a function' : 'an object'} that has no text of its own. Return markup, text, a list of ` +
+        'them, or null to render nothing.',
+    );
+  }
+  const text: unknown = await value.toString();
+  // The refusal signal is typed and exact (M92 §1): a sync tree carries no
+  // `callbacks` at all, an async tree without `Suspense` carries an empty
+  // array, and `html` with an async interpolation carries none — so `length
+  // > 0` discriminates a pending `<Suspense>` boundary with no false
+  // positive, which is what makes refusing safe.
+  const callbacks = (text as HtmlEscapedString).callbacks;
+  if (callbacks !== undefined && callbacks.length > 0) {
+    throw new UnresolvedSuspenseError(component);
+  }
+  const isMarkup = (value as { readonly isEscaped?: unknown }).isEscaped === true;
+  return inList && !isMarkup ? String(html`${String(text)}`) : String(text);
+}
+
+/** The rendering runtime's own "render nothing" values, besides `undefined`. */
+function rendersNothing(value: unknown): boolean {
+  return value === null || typeof value === 'boolean';
+}
+
+/**
+ * Whether a value has a text worth sending. A function answers its source and
+ * an object without its own `toString()` answers `[object Object]`; neither is
+ * ever what a page meant to show.
+ */
+function hasText(value: unknown): value is { toString(): unknown } {
+  if (typeof value === 'function') return false;
+  const toString = (value as { readonly toString?: unknown }).toString;
+  return typeof toString === 'function' && toString !== Object.prototype.toString;
+}
 
 /**
  * Converts a component's rendered value into a primitive HTML string.
@@ -34,17 +103,18 @@ import { UnresolvedSuspenseError, ViewRenderError } from '../errors.ts';
  * a promise), answers `''` for the rendering runtime's own "render nothing"
  * values so `cond && <X/>` behaves at the top level exactly as it does nested,
  * awaits the node's `toString()` (a Promise whenever the tree holds an async
- * component), refuses a tree holding a pending `<Suspense>` boundary by name
+ * component), renders a list item by item with its text escaped, refuses a
+ * tree holding a pending `<Suspense>` boundary by name
  * (§3.3 — buffered rendering would serve only the fallback), and returns
  * `String(...)` of the result so the answer is always a **primitive** string.
  *
  * @param value - The component's return: a JSX node, an `html` tagged
- *        template result, a string, or a promise of any of these
+ *        template result, a string, a list of these, or a promise of any
  * @param component - The component being rendered, for error naming
  * @returns The rendered HTML as a primitive string
  * @throws {ViewRenderError} When the value is `undefined` — a component that
  *         renders nothing returns `null` or `false`, both of which yield an
- *         empty string here
+ *         empty string here — or a function or an object without a text
  * @throws {UnresolvedSuspenseError} When the rendered tree holds a pending
  *         `<Suspense>` boundary
  * @since 0.6.0
@@ -68,20 +138,10 @@ export async function normalizeRendered(
   // undefined / '' all render as nothing while 0 and NaN render their text.
   // Without this, `(p) => p.show && <Banner/>` served the four-character body
   // `false` under a 200 — the whole page being the word "false".
-  if (awaited === null || awaited === false || awaited === true) {
+  if (rendersNothing(awaited)) {
     return '';
   }
-  const text: unknown = await (awaited as { toString(): unknown }).toString();
-  // The refusal signal is typed and exact (M92 §1): a sync tree carries no
-  // `callbacks` at all, an async tree without `Suspense` carries an empty
-  // array, and `html` with an async interpolation carries none — so `length
-  // > 0` discriminates a pending `<Suspense>` boundary with no false
-  // positive, which is what makes refusing safe.
-  const callbacks = (text as HtmlEscapedString).callbacks;
-  if (callbacks !== undefined && callbacks.length > 0) {
-    throw new UnresolvedSuspenseError(component);
-  }
-  return String(text);
+  return await renderValue(awaited, component, false);
 }
 
 /**

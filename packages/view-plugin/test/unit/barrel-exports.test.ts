@@ -27,6 +27,7 @@ const EXPECTED_VALUES = [
   'ViewRenderError',
   'raw',
   'renderView',
+  'scriptData',
   'ViewPlugin',
 ] as const;
 

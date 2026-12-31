@@ -363,6 +363,19 @@ export const Page = () =>
 The JSX arm has the identical trap in its own spelling — `<script>{CLIENT}</script>` escapes the
 same way and needs the same `raw(CLIENT)`.
 
+`raw()` is for script text you wrote yourself. To give the script **data**, use `scriptData()`:
+
+```typescript
+import { html } from 'hono/html';
+import { scriptData } from '@setu-ts/view-plugin';
+
+export const Cart = (props: { readonly items: readonly string[] }) =>
+  html`<script>const items = ${scriptData(props.items)};</script>`;
+```
+
+It writes JSON whose characters cannot end the script element. Do not use
+`raw(JSON.stringify(data))` for this.
+
 Take the CSP this section implies deliberately, and separately from the URL hazard above. An inline
 `<script>` needs `script-src 'unsafe-inline'` — and `'unsafe-inline'` is exactly the CSP that does
 NOT block a `javascript:` URL. An application that followed both pieces of advice casually would

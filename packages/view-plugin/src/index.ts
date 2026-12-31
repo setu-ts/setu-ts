@@ -15,13 +15,13 @@
  * (AI_GUIDELINES §10).
  */
 import { UnresolvedSuspenseError, ViewRenderError } from './errors.ts';
-import { raw } from './html.ts';
+import { raw, scriptData } from './html.ts';
 import type { ViewPluginOptions } from './plugin/options.ts';
 import { ViewPlugin } from './plugin/view-plugin.ts';
 import { renderView } from './render/render-view.ts';
 
 export { UnresolvedSuspenseError, ViewRenderError };
-export { raw };
+export { raw, scriptData };
 export { renderView };
 export { ViewPlugin };
 export type { ViewPluginOptions };
