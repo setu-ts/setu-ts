@@ -31,7 +31,7 @@ import { GENERATED_LINE_WIDTH as LINE_WIDTH } from '../templates/root-settings.t
  * An inline code span is one word even when it contains spaces: `deno fmt`
  * never breaks inside backticks, so splitting one here produced a line it
  * immediately rejoined (a fresh `--broker nats` README failed its own
- * `deno fmt --check` at `topic: 'app.realtime'`).
+ * `deno fmt --check` at `topic: 'app.orders.realtime'`).
  *
  * @param text - The paragraph, with any existing line breaks
  * @param indent - Prefix for every line after the first, e.g. `'  '` for a

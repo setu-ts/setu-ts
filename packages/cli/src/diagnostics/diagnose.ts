@@ -64,6 +64,12 @@ import { memberTransportModule } from '../workspace/rewire.ts';
 import { TRANSPORT_MODULE } from '../workspace/transport-module.ts';
 import { findUnlistedRegistrars } from './unlisted-registrars.ts';
 import {
+  readProjectSources,
+  registeredInAnotherFile,
+  unlistedGateways,
+} from './project-sources.ts';
+import { workersPluginFindings } from './workers-plugins.ts';
+import {
   composedElsewhere,
   duplicatePluginFindings,
   installedProviderPackages,
@@ -86,6 +92,19 @@ export type Finding =
       readonly starterArm?: { readonly arm: string; readonly starter: string };
       /** Set when every call of this factory is provably discarded. */
       readonly line?: number;
+    }
+  | {
+      readonly kind: 'plugin-unsupported';
+      readonly symbol: string;
+      readonly line: number;
+      readonly reason: string;
+      readonly instead: string;
+    }
+  | {
+      readonly kind: 'gateway-unlisted';
+      readonly path: string;
+      readonly symbol: string;
+      readonly line: number;
     }
   | {
       readonly kind: 'plugin-registered-twice';
@@ -872,7 +891,19 @@ export async function diagnoseProject(
   const elsewhere = composedElsewhere(configAst);
   if (configRead.kind === 'source') {
     for (const finding of duplicatePluginFindings(configAst)) findings.push(finding);
-    for (const finding of unregisteredPluginFindings(configAst, installed)) findings.push(finding);
+    for (const finding of workersPluginFindings(configAst)) findings.push(finding);
+    const unregistered = unregisteredPluginFindings(configAst, installed);
+    // Reading every source file is only worth it when one of these checks needs them.
+    if (unregistered.length > 0 || mode === 'class-based') {
+      const sources = await readProjectSources(fs, dir);
+      for (const finding of unregistered)
+        if (!registeredInAnotherFile(finding, sources)) findings.push(finding);
+      if (mode === 'class-based')
+        for (const finding of await unlistedGateways(sources, config, parseBudget).catch(
+          recordTimeout,
+        ))
+          findings.push(finding);
+    }
   }
   const starter = configTimeout === undefined ? composingStarter(config) : undefined;
   if (elsewhere !== undefined) {

@@ -10,6 +10,8 @@
  * @module
  */
 
+import { LOCAL_POSTGRES_URL } from './add-database.ts';
+import { loadsEnvValue } from '../utils/env-planning.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { rewriteLegacyPins } from '../workspace/legacy-pins.ts';
@@ -62,7 +64,11 @@ import {
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { detectPluginsWith } from '../utils/plugin-detector.ts';
 import { parseJsonc } from '../utils/manifest-reader.ts';
-import { COMPOSE_FILE, logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
+import {
+  COMPOSE_FILE,
+  logContainerOutcomes,
+  workspaceContainerFiles,
+} from '../workspace/compose.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
 import {
   DISCOVERY_MODULE,
@@ -97,7 +103,7 @@ import {
   isWorkspaceRuntime,
   workspaceProfile,
 } from '../workspace/runtime-profile.ts';
-import { brokerSpec } from '../workspace/transport.ts';
+import { brokerSpec, memberServiceClash } from '../workspace/transport.ts';
 import { planAdoptedBus, readDevEntryPort } from '../workspace/adopt-config.ts';
 import { composeFileName, composeHostPorts } from '../workspace/compose-name.ts';
 import { loadConfigParser } from '../diagnostics/config-ast.ts';
@@ -112,6 +118,17 @@ import {
   fullStackDevEntryVariants,
 } from '../templates/full-stack-build-files.ts';
 import { planInspectorRewrite } from '../workspace/development-ports.ts';
+import {
+  ADOPT_RECORD,
+  type AdoptRecord,
+  changedSinceCutOff,
+  dropAdoptRecord,
+  readAdoptRecord,
+  undoCutOffAdoption,
+  writeAdoptRecord,
+  recordWrites,
+} from '../workspace/adopt-record.ts';
+import { splitRootOnlyFields } from '../workspace/root-only-fields.ts';
 import { missingModuleCalls, memberTransportModule } from '../workspace/rewire.ts';
 
 /**
@@ -487,6 +504,25 @@ function workspaceSettingsGap(install: Readonly<Record<string, unknown>>): strin
   }.`;
 }
 
+/** The files a conversion rewrites after it moved them, or replaces where they are. */
+const REWRITTEN_FILES: readonly string[] = [
+  'main.ts',
+  'dev.ts',
+  DEVTOOL_ENTRY_MODULE,
+  'package.json',
+  'deno.json',
+  'deno.jsonc',
+  BUNFIG_FILE,
+];
+
+/** Says which `package.json` fields go to the workspace root, and why. */
+function rootFieldsLine(fields: readonly string[], verb: 'moved' | 'would move'): string {
+  return (
+    `${verb} ${fields.join(' and ')} to the root package.json: ` +
+    `the package manager reads ${fields.length === 1 ? 'it' : 'them'} only there`
+  );
+}
+
 /**
  * Runs `setu adopt`.
  *
@@ -527,12 +563,43 @@ async function adoptProject(
     return EXIT_ERROR;
   }
   if (existing.ok) {
+    if (args.flags['dry-run'] !== true) await dropAdoptRecord(deps.fs, project);
     deps.error(
       `${escapeName(joinPath(project, WORKSPACE_MANIFEST))} already exists: this IS a workspace.`,
     );
     deps.error(
       `Add a service to it with \`${cliInvocation(existing.manifest.runtime)} generate ${APP_VERB} <name>\`.`,
     );
+    return EXIT_ERROR;
+  }
+
+  // No workspace, and the record of a conversion: that one was killed. It is undone, so this run
+  // plans from the project as it was.
+  try {
+    const cutOff = await readAdoptRecord(deps.fs, project);
+    if (cutOff !== undefined) {
+      if (args.flags['dry-run'] === true) {
+        deps.error(
+          `An earlier setu adopt was stopped before it finished (${ADOPT_RECORD}). ` +
+            'Run it without --dry-run: it puts the project back, then converts it.',
+        );
+        return EXIT_ERROR;
+      }
+      const changed = await changedSinceCutOff(deps.fs, project, cutOff);
+      if (changed !== undefined) {
+        deps.error(
+          `An earlier setu adopt was stopped, and ${escapeName(changed)} changed after that, so nothing was put back. ` +
+            `If the project's files are at the root again, delete ${ADOPT_RECORD} and the copy under ${MEMBERS_DIR}/, then run setu adopt again. ` +
+            'Otherwise save your change outside the project and delete that file. If you had it before setu adopt, ' +
+            'restore it from Git at its old path. Then run setu adopt again.',
+        );
+        return EXIT_ERROR;
+      }
+      await undoCutOffAdoption(deps.fs, project, cutOff);
+      deps.log('Put back the files of an earlier setu adopt that was stopped. Starting again.');
+    }
+  } catch (cause) {
+    deps.error(`Cannot continue an earlier setu adopt: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 
@@ -549,7 +616,8 @@ async function adoptProject(
       `Cannot use "${escapeName(rawName)}" as a member name: ${IDENTIFIER_NAME_RULE} ` +
         `${MEMBER_NAME_RULE}${asciiNameHint(rawName, (n) => isMemberName(n.kebab))} Pass --name <member>.`,
     );
-    return EXIT_USAGE;
+    // Without the flag the name is the project's own, so the project refuses.
+    return args.flags['name'] === undefined ? EXIT_ERROR : EXIT_USAGE;
   }
 
   const port = readPortFlag(args.flags);
@@ -626,7 +694,10 @@ async function adoptProject(
   let devEntry: string | undefined;
   let projectCompose: string | undefined;
   let workspaceName: string;
+  const dotenvs: (string | undefined)[] = [];
   try {
+    for (const path of plan.envPaths)
+      dotenvs.push(await readExistingText(deps.fs, joinPath(project, path)));
     devEntry = moves.some((file) => file.from === DEVTOOL_ENTRY_MODULE)
       ? await readExistingText(deps.fs, joinPath(project, DEVTOOL_ENTRY_MODULE))
       : undefined;
@@ -670,6 +741,8 @@ async function adoptProject(
     return EXIT_ERROR;
   }
 
+  const localPostgres = loadsEnvValue(dotenvs, 'DATABASE_URL', LOCAL_POSTGRES_URL);
+
   let manifest: WorkspaceManifest = {
     version: WORKSPACE_VERSION,
     // The root this project becomes, not the --name member: the Compose project
@@ -691,6 +764,8 @@ async function adoptProject(
         name: names.kebab,
         port: basePort,
         ...support,
+        // At this address the member's container would look for a database in itself.
+        ...(localPostgres ? { postgres: true } : {}),
         ...(plan.envFilePath === undefined ? {} : { envFilePaths: [plan.envFilePath] }),
         ...(plan.dockerignore.length === 0 ? {} : { deploy: { dockerignore: plan.dockerignore } }),
       },
@@ -737,6 +812,11 @@ async function adoptProject(
     };
   }
   const transport = brokerSpec(bus.broker, bus.redisClient);
+  const clash = memberServiceClash(names.kebab, transport);
+  if (clash !== undefined) {
+    deps.error(`${clash} Pass --name <member>. Nothing was changed.`);
+    return EXIT_ERROR;
+  }
 
   // The root's own files, minus the one the project keeps at this level.
   // `.gitignore` is NOT adopted, so a project that has one keeps it exactly where
@@ -765,6 +845,20 @@ async function adoptProject(
     }
   }
 
+  const ownManifest =
+    profile.manifestKind === 'npm'
+      ? await inspectManifest(deps.fs, joinPath(project, 'package.json'))
+      : undefined;
+  if (ownManifest?.ok === false) {
+    deps.error(ownManifest.message);
+    return EXIT_ERROR;
+  }
+  const rootOnly =
+    ownManifest?.value === undefined
+      ? undefined
+      : splitRootOnlyFields(ownManifest.value, profile.runtime);
+  const rootFieldNames = Object.keys(rootOnly?.fields ?? {});
+
   const created: GeneratedFile[] = workspaceRootFiles(
     names.kebab,
     basePort,
@@ -779,19 +873,24 @@ async function adoptProject(
     .map((file) =>
       file.path === WORKSPACE_MANIFEST
         ? { ...file, contents: renderWorkspaceManifest(manifest) }
-        : file.path === BUNFIG_FILE
+        : file.path === 'package.json' && rootFieldNames.length > 0
           ? {
               ...file,
-              // The BYTES decide below whether this write happens at all: the
-              // scaffold's own bunfig.toml is replaced by the workspace's, a
-              // file that already carries the workspace settings is kept and
-              // leaves the plan, and anything else is refused before the first
-              // move. `managed` only keeps the collision probe above from
-              // pre-refusing the generated file — it never reaches a write with
-              // user TOML underneath it.
-              managed: true,
+              contents: `${JSON.stringify({ ...JSON.parse(file.contents), ...rootOnly?.fields }, null, 2)}\n`,
             }
-          : file,
+          : file.path === BUNFIG_FILE
+            ? {
+                ...file,
+                // The BYTES decide below whether this write happens at all: the
+                // scaffold's own bunfig.toml is replaced by the workspace's, a
+                // file that already carries the workspace settings is kept and
+                // leaves the plan, and anything else is refused before the first
+                // move. `managed` only keeps the collision probe above from
+                // pre-refusing the generated file — it never reaches a write with
+                // user TOML underneath it.
+                managed: true,
+              }
+            : file,
     );
 
   // Files the conversion writes beside the moves — currently the member's own
@@ -823,7 +922,10 @@ async function adoptProject(
     const helper = nodeRedisModuleFile();
     created.push({ ...helper, path: joinPath(memberRoot, helper.path), createOnly: true });
   }
-  for (const file of workspaceContainerFiles(manifest, transport, profile)) created.push(file);
+  // The project's own ignore rules are recorded on the member and its Dockerfile has moved,
+  // so the root's copies are written whatever is at those paths now.
+  for (const file of workspaceContainerFiles(manifest, transport, profile))
+    created.push(file.keepEdited === true ? { ...file, keepEdited: false } : file);
   for (const file of workspaceK8sFiles(manifest, transport)) created.push(file);
 
   // The root `bunfig.toml` a Bun workspace root carries. Three cases, decided
@@ -1068,18 +1170,44 @@ async function adoptProject(
       if (movedDestinations.has(file.path)) continue;
       deps.log(formatDryRunOutcome(outcomes[index]!));
     }
+    if (rootFieldNames.length > 0) deps.log(rootFieldsLine(rootFieldNames, 'would move'));
     if (left.length > 0) deps.log(`would leave at the root: ${left.map(escapeName).join(', ')}`);
     return EXIT_OK;
   }
 
   const originalDeps = deps;
+  // The workspace manifest is written last: until it is there, a run that was killed is undone.
+  const workspaceManifestPath = joinPath(project, WORKSPACE_MANIFEST);
+  let record: AdoptRecord;
+  try {
+    const originals: Record<string, string> = {};
+    for (const path of REWRITTEN_FILES) {
+      const text = await readExistingText(deps.fs, joinPath(project, path));
+      if (text !== undefined) originals[path] = text;
+    }
+    const creates: string[] = [];
+    for (const file of planned) {
+      const path = file.path.slice(project.length + 1);
+      if (movedDestinations.has(file.path)) continue;
+      if (
+        vacated.has(file.path) ||
+        (await findExisting(deps.fs, [{ path: file.path, contents: '' }])).length === 0
+      )
+        creates.push(path);
+    }
+    record = { moves, creates, originals, written: {} };
+  } catch (cause) {
+    deps.error(inspectionFailureMessage(inspectionPath(cause, project), cause));
+    return EXIT_ERROR;
+  }
   // The whole conversion — moves, rewrites and the manifest edits — runs under
   // the command-level claim (src/cli.ts) and the transaction's write-phase
   // claim: a signal aborts it (and the moves roll back) instead of ending the
   // process with the project half-moved, and one Ctrl-C arriving twice does
   // nothing while a move or a formatter load is in flight.
   const perform = async (fs: ICliFileSystem): Promise<number> => {
-    const deps = { ...originalDeps, fs };
+    await writeAdoptRecord(fs, project, record);
+    const deps = { ...originalDeps, fs: recordWrites(fs, project, record) };
     // Moves first, so the root's `deno.json` is written into a directory the
     // project's own has already left.
     for (const file of moves) {
@@ -1119,7 +1247,7 @@ async function adoptProject(
         await awaitInterruptibly(
           () =>
             formatForTarget(
-              planned,
+              planned.filter((file) => file.path !== workspaceManifestPath),
               profile.runtime,
               project,
               deps.error,
@@ -1143,7 +1271,7 @@ async function adoptProject(
       if (outcome.outcome !== 'created') continue;
       deps.log(`created ${escapeName(outcome.path)}`);
     }
-    logPreloadCreated(deps.log, outcomes, project);
+    logContainerOutcomes(deps.log, outcomes, project);
 
     // The entry has to bind the allocated port rather than the literal it carried as
     // a standalone project, or the member answers nothing at the address its
@@ -1340,14 +1468,22 @@ async function adoptProject(
         'Rewrite any jsr:@setu-ts/* or npm:@jsr/setu-ts__* pins to the npm packages by hand.',
       );
     }
-    if (pins.contents !== undefined) {
-      const contents: string = pins.contents;
+    let contents = pins.contents;
+    if (rootOnly !== undefined && rootFieldNames.length > 0 && pinSource !== undefined) {
+      const { member } = splitRootOnlyFields(
+        parseJsonc((contents ?? pinSource).replace(/^\uFEFF/, '')) as Record<string, unknown>,
+        profile.runtime,
+      );
+      contents = `${JSON.stringify(member, null, 2)}\n`;
+    }
+    if (contents !== undefined) {
+      const text = contents;
       await writeFiles(
         deps.fs,
         await awaitInterruptibly(
           () =>
             formatForTarget(
-              [{ path: manifestPath, contents, managed: true }],
+              [{ path: manifestPath, contents: text, managed: true }],
               profile.runtime,
               project,
               deps.error,
@@ -1367,11 +1503,31 @@ async function adoptProject(
       }
     }
 
+    const [written] = await writeFiles(
+      deps.fs,
+      await awaitInterruptibly(
+        () =>
+          formatForTarget(
+            planned.filter((file) => file.path === workspaceManifestPath),
+            profile.runtime,
+            project,
+            deps.error,
+            deps.loadPrettier ?? loadPrettier,
+            deps,
+          ),
+        deps.interrupt,
+      ),
+      deps.interrupt === undefined ? { root: project } : { root: project, signal: deps.interrupt },
+    );
+    deps.log(`created ${escapeName(written!.path)}`);
+    await fs.rm(joinPath(project, ADOPT_RECORD));
+
     deps.log('');
     deps.log(`Converted into a workspace with ${names.kebab} on port ${basePort}.`);
     // Printed only after the conversion succeeded: a "move it by hand" note
     // beside a conversion that was refused or rolled back would describe work
     // the developer never has to do.
+    if (rootFieldNames.length > 0) deps.log(rootFieldsLine(rootFieldNames, 'moved'));
     for (const note of plan.notes ?? []) deps.log(note);
     for (const note of bus.notes) deps.log(note);
     if (projectCompose !== undefined) {

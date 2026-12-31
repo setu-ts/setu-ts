@@ -48,6 +48,38 @@ export function routeRegistrarSymbol(names: DerivedNames): string {
   return `register${names.pascal}Routes`;
 }
 
+/** The usual name of that list. */
+export const REGISTRAR_LIST = 'GENERATED_ROUTE_REGISTRARS';
+
+/**
+ * The list a generated barrel registers from.
+ *
+ * Its type takes a registrar with one parameter as well as one with two, so a
+ * hand-written `register<Pascal>Routes(router)` compiles in a file its author may not edit.
+ *
+ * @param symbols - The registrars, in barrel order; at least one
+ * @param list - The list's name, when the file imports something under the usual one
+ * @returns The type and the list
+ */
+export function renderRegistrarList(
+  symbols: readonly string[],
+  list: string = REGISTRAR_LIST,
+): string {
+  return (
+    `/** A generated registrar may predate the service-registry parameter. */\n` +
+    `type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;\n\n` +
+    `const ${list}: readonly GeneratedRouteRegistrar[] = [\n` +
+    `${symbols.map((symbol) => `  ${symbol},`).join('\n')}\n];`
+  );
+}
+
+/** The statement that calls every entry of {@linkcode renderRegistrarList}. */
+export function registrarListCalls(list: string = REGISTRAR_LIST): string {
+  return `  for (const register of ${list}) {
+    register(router, services);
+  }`;
+}
+
 /** Function-controller paths within the single controller family. */
 export const FUNCTION_CONTROLLER_ARTIFACTS: string = 'controller-functions';
 
@@ -136,21 +168,11 @@ function renderHttpBarrel(mode: GeneratorMode): (artifacts: SeamArtifacts) => st
           // fails `noUnusedParameters` — which the drift gate applies, since it
           // merges this workspace's compiler options into every project it checks.
           '  void router;\n  void services;'
-        : `  for (const register of GENERATED_ROUTE_REGISTRARS) {\n` +
-          `    register(router, services);\n` +
-          `  }`;
+        : registrarListCalls();
 
     const declarations = [
       ...(registrars.length > 0
-        ? [
-            `/** A generated registrar may predate the service-registry parameter. */\n` +
-              `type GeneratedRouteRegistrar = (router: IRouterApi, services?: IServiceRegistry) => void;\n\n` +
-              `const GENERATED_ROUTE_REGISTRARS: readonly GeneratedRouteRegistrar[] = [\n` +
-              registrars
-                .map((name) => `  ${routeRegistrarSymbol(artifactNames(name))},`)
-                .join('\n') +
-              `\n];`,
-          ]
+        ? [renderRegistrarList(registrars.map((name) => routeRegistrarSymbol(artifactNames(name))))]
         : []),
       ...(classBased
         ? [

@@ -126,10 +126,10 @@ describe('setu add choice prompts', () => {
       },
     ]);
     expect(fs.read('/work/svc/setu.config.ts')).toContain(
-      "RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' })",
+      "RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.svc.realtime' })",
     );
     expect(messagingRun.out.join('\n')).toContain(
-      "setu.config.ts now registers RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.realtime' }).",
+      "setu.config.ts now registers RealtimeBackplanePlugin({ transport: 'messaging', topic: 'app.svc.realtime' }).",
     );
   });
 
@@ -145,7 +145,7 @@ describe('setu add choice prompts', () => {
     };
     expect(await note('--backplane', 'messaging')).toBe(false);
     const path = '/work/svc/setu.config.ts';
-    const without = fs.read(path).replace(", topic: 'app.realtime'", '');
+    const without = fs.read(path).replace(", topic: 'app.svc.realtime'", '');
     await fs.writeFile(path, new TextEncoder().encode(without));
     expect(await note()).toBe(true);
     expect(await note('--backplane', 'messaging')).toBe(true);
@@ -450,6 +450,26 @@ describe('setu add choice prompts', () => {
       values: ['drizzle', 'prisma'],
     });
     expect(reads).toBeLessThan(200);
+  });
+
+  it('asks once for a provider when mail and storage are added together', async () => {
+    const prompt = recorder(() => ({ kind: 'answer', value: 'smtp' }));
+    const fs = createFakeFs({ '/app/package.json': '{}' });
+    const run = deps(fs, prompt.ask);
+    expect(await runCli(['add', 'mail', 'storage'], run.deps), run.err.join('\n')).toBe(0);
+    expect(prompt.asked.map(({ question }) => question)).toEqual([
+      'Choose the provider for mail-plugin',
+    ]);
+    expect(run.out.join('\n')).toContain("StoragePlugin({ provider: 'memory' })");
+  });
+
+  it.each([
+    ['local', 0],
+    ['nosuch', 2],
+  ])('gives --provider %s to the package that has it', async (provider, code) => {
+    const run = deps(createFakeFs({ '/app/package.json': '{}' }));
+    expect(await runCli(['add', 'mail', 'storage', '--provider', provider], run.deps)).toBe(code);
+    if (code === 0) expect(run.out.join('\n')).toContain('rootDir');
   });
 
   it('never offers the messaging backplane without a broker, however wide the batch', async () => {

@@ -99,9 +99,11 @@ export default defineConfig(
  * @returns The files to add to the project
  */
 export function npmToolingFiles(generatedOutputDirs: readonly string[]): readonly GeneratedFile[] {
+  // Prettier reads this file as Git reads `.gitignore`, so the build folders are anchored:
+  // a feature module named `dist` or `build` is source.
   const ignored = [
-    ...IGNORED_OUTPUT,
-    ...generatedOutputDirs.map((path) => `${path}/`),
+    ...IGNORED_OUTPUT.map((path) => (path === 'dist/' ? '/dist/' : path)),
+    ...generatedOutputDirs.map((path) => `/${path}/`),
     'package-lock.json',
     'bun.lock',
   ];

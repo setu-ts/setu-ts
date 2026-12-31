@@ -227,7 +227,7 @@ export function renderWorkersTestServerWithoutSecrets(): string {
 
 /** Renders the workerd-backed test server, with or without the `.env.test` read. */
 function renderWorkersTestServer(secrets: boolean): string {
-  return `${secrets ? "import { readFileSync } from 'node:fs';\nimport { fileURLToPath } from 'node:url';\nimport { parseEnv } from 'node:util';\n" : ''}import { createTestHarness } from 'wrangler';
+  return `${secrets ? "import { existsSync, readdirSync, readFileSync } from 'node:fs';\nimport { fileURLToPath } from 'node:url';\nimport { parseEnv } from 'node:util';\n" : ''}import { createTestHarness } from 'wrangler';
 ${
   secrets
     ? `
@@ -245,6 +245,38 @@ function testSecrets(): Record<string, string> {
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return {};
     throw error;
+  }
+}
+
+/** A file or folder of this project. */
+const projectPath = (path: string): string =>
+  fileURLToPath(new URL(\`../../\${path}\`, import.meta.url).href);
+
+/**
+ * Applies the SQL files of the D1 database \`wrangler.toml\` declares: every test
+ * server starts with an empty one. With several databases, apply each one's
+ * files here yourself.
+ */
+async function applyMigrations(readEnv: () => Promise<Record<string, unknown>>): Promise<void> {
+  const toml = readFileSync(projectPath('wrangler.toml'), 'utf8');
+  const [table, ...others] = toml
+    .split(/^(?=\\[)/m)
+    .filter((text) => text.startsWith('[[d1_databases]]'));
+  if (table === undefined || others.length > 0) return;
+  const setting = (name: string): string | undefined =>
+    new RegExp(\`^\${name}\\\\s*=\\\\s*["']([^"']+)\`, 'm').exec(table)?.[1];
+  const binding = setting('binding');
+  const folder = projectPath(setting('migrations_dir') ?? 'migrations');
+  if (binding === undefined || !existsSync(folder)) return;
+  const database = (await readEnv())[binding] as {
+    prepare(sql: string): { run(): Promise<unknown> };
+  };
+  const files = readdirSync(folder).filter((file) => file.endsWith('.sql'));
+  for (const file of files.sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))) {
+    // D1 refuses text that ends in a comment, so a statement always comes last.
+    await database
+      .prepare(\`\${readFileSync(\`\${folder}/\${file}\`, 'utf8')}\\nSELECT 1;\`)
+      .run();
   }
 }
 `
@@ -273,7 +305,17 @@ export async function startTestServer(): Promise<
         : "{ configPath: new URL('../../wrangler.toml', import.meta.url) }"
     }],
   });
-  const { url } = await harness.listen();
+  const { url } = await harness.listen();${
+    secrets
+      ? `
+  try {
+    await applyMigrations(() => harness.getWorker().getEnv());
+  } catch (error) {
+    await harness.close();
+    throw error;
+  }`
+      : ''
+  }
   return {
     baseUrl: url.origin,
     stop: async () => {
@@ -491,12 +533,12 @@ export function renderModuleTest(
 import { startTestServer } from '../../../test/support/server.ts';
 
 describe('${names.kebab} module', () => {
-  it('lists records and reads a created record back', async () => {
+  it('lists, creates, reads and deletes a record', async () => {
     const server = await startTestServer();
     try {
       const list = await fetch(server.baseUrl + '/${names.kebab}');
       ${eq('list.status', '200')}
-      const listed: { items: unknown[] } = await list.json();
+      const listed: { items: unknown[]; total: number } = await list.json();
       ${eq('Array.isArray(listed.items)', 'true')}
       const created = await fetch(server.baseUrl + '/${names.kebab}', {
         method: 'POST',
@@ -509,6 +551,13 @@ describe('${names.kebab} module', () => {
       const read = await fetch(server.baseUrl + '/${names.kebab}/' + record.id);
       ${eq('read.status', '200')}
       ${eq('await read.json()', 'record')}
+      const removed = await fetch(server.baseUrl + '/${names.kebab}/' + record.id, {
+        method: 'DELETE',
+      });
+      ${eq('removed.status', '204')}
+      const gone = await fetch(server.baseUrl + '/${names.kebab}/' + record.id);
+      ${eq('gone.status', '404')}
+      await gone.text();
     } finally {
       await server.stop();
     }
@@ -546,12 +595,13 @@ ${clearCase}});
 import { createTestApplication } from '../../../test/support/app.ts';
 
 describe('${names.kebab} module', () => {
-  it('lists records and reads a created record back', async () => {
+  it('lists, creates, reads and deletes a record', async () => {
     const app = await createTestApplication();
     try {
       const list = await app.inject({ method: 'GET', url: '/${names.kebab}' });
       ${eq('list.statusCode', '200')}
-      ${eq('Array.isArray(list.json<{ items: unknown[] }>().items)', 'true')}
+      const before = list.json<{ items: unknown[]; total: number }>();
+      ${eq('Array.isArray(before.items)', 'true')}
       const created = await app.inject({
         method: 'POST',
         url: '/${names.kebab}',
@@ -563,6 +613,12 @@ describe('${names.kebab} module', () => {
       const read = await app.inject({ method: 'GET', url: \`/${names.kebab}/\${record.id}\` });
       ${eq('read.statusCode', '200')}
       ${eq('read.json()', 'record')}
+      const after = await app.inject({ method: 'GET', url: '/${names.kebab}' });
+      ${eq('after.json<{ total: number }>().total', 'before.total + 1')}
+      const removed = await app.inject({ method: 'DELETE', url: \`/${names.kebab}/\${record.id}\` });
+      ${eq('removed.statusCode', '204')}
+      const gone = await app.inject({ method: 'GET', url: \`/${names.kebab}/\${record.id}\` });
+      ${eq('gone.statusCode', '404')}
     } finally {
       await app.stop();
     }

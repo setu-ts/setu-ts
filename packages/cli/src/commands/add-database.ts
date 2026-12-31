@@ -518,6 +518,9 @@ export function withDatabaseScripts(
 /** The application-owned script `db:migrate:test` runs. */
 export const MIGRATE_TEST_PATH = 'test/support/migrate.ts';
 
+/** The local PostgreSQL address this CLI writes to the dotenv file. */
+export const LOCAL_POSTGRES_URL = 'postgresql://postgres:postgres@127.0.0.1:5432/app';
+
 /**
  * The address of the database the tests use, beside the local one the config names.
  *
@@ -659,10 +662,7 @@ for (const file of ${JSON.stringify(envFiles)}) {
     return {
       path: 'drizzle.config.ts',
       schema: 'src/database/schema.ts',
-      localUrl:
-        dialect === 'sqlite'
-          ? 'file:./local.db'
-          : 'postgresql://postgres:postgres@127.0.0.1:5432/app',
+      localUrl: dialect === 'sqlite' ? 'file:./local.db' : LOCAL_POSTGRES_URL,
       contents: `${runtime === 'deno' ? '' : "import { defineConfig } from 'drizzle-kit';\n"}${loadEnv}
 export default ${runtime === 'deno' ? '{' : 'defineConfig({'}
   dialect: '${dialect}',
@@ -683,7 +683,7 @@ ${runtime === 'deno' ? '};' : '});'}
     return {
       path: 'prisma.config.ts',
       schema: 'prisma/schema.prisma',
-      localUrl: 'postgresql://postgres:postgres@127.0.0.1:5432/app',
+      localUrl: LOCAL_POSTGRES_URL,
       contents: `${loadEnv}
 // Unset in a fresh checkout${local === undefined ? '' : `: ${example ? `copy ${local}.example to ${local}` : `set it in ${local}`}`}. Prisma itself refuses a command that
 // connects (\`migrate deploy\`, \`db push\`, \`generate --sql\`) when the URL is missing.

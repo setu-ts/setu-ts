@@ -143,6 +143,40 @@ function registrarDeclaration(statement: AstNode): AstNode | undefined {
   return undefined;
 }
 
+/** A `const NAME = [a, b]` statement, exported or not, whose every element is a plain node. */
+function listDeclaration(
+  statement: AstNode,
+): { readonly name: string; readonly elements: readonly AstNode[] } | undefined {
+  const declaration =
+    statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+  if (!isNode(declaration) || declaration.type !== 'VariableDeclaration') return undefined;
+  const declarators = nodeList(declaration.declarations);
+  const init = declarators[0]?.init;
+  const name = identifierName(declarators[0]?.id);
+  if (declarators.length !== 1 || name === undefined) return undefined;
+  if (!isNode(init) || init.type !== 'ArrayExpression') return undefined;
+  const elements = nodeList(init.elements);
+  // A hole (`[, a]`) is no node: such a list is compared whole.
+  return elements.length === (init.elements as readonly unknown[]).length
+    ? { name, elements }
+    : undefined;
+}
+
+/** The statement with a list's own elements left out. */
+function withoutElements(value: unknown, elements: ReadonlySet<unknown>): unknown {
+  if (Array.isArray(value))
+    return value
+      .filter((entry) => !elements.has(entry))
+      .map((entry) => withoutElements(entry, elements));
+  if (!isNode(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [
+      key,
+      OMITTED.has(key) ? entry : withoutElements(entry, elements),
+    ]),
+  );
+}
+
 function compareProgram(program: AstNode, source: string): ComparedProgram {
   const lines = lineTable(source);
   const imports = new Map<string, StatementUnit>();
@@ -173,7 +207,16 @@ function compareProgram(program: AstNode, source: string): ComparedProgram {
         ordered.push(unit(lines, directive, scope));
       for (const bodyStatement of nodeList(field(declaration.body, 'body')))
         ordered.push(unit(lines, bodyStatement, scope));
-    } else ordered.push(unit(lines, statement, 'module'));
+      continue;
+    }
+    // Entry by entry, so adding one to a generated list does not read as the list being removed.
+    const list = listDeclaration(statement);
+    if (list === undefined) ordered.push(unit(lines, statement, 'module'));
+    else {
+      const elements = new Set(list.elements);
+      ordered.push(unit(lines, statement, 'module', withoutElements(statement, elements)));
+      for (const element of list.elements) ordered.push(unit(lines, element, `list:${list.name}`));
+    }
   }
   return { imports, importList, ordered };
 }
@@ -256,6 +299,8 @@ export async function compareManagedFiles(
   budget: ConfigParseBudget,
   pathOnTimeout?: string,
 ): Promise<ManagedFileComparison> {
+  // Windows line ends in a checkout are not an edit.
+  actual = actual.replaceAll('\r\n', '\n');
   // Both inputs are charged together, or neither: a refusal leaves the budget as it was.
   if (!reserveConfigParseBytes(budget, `${actual}${expected}`))
     return { kind: 'unparsable', reason: 'too-large' };

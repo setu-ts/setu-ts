@@ -127,8 +127,9 @@ npm run db:generate
 npm run db:migrate
 ```
 
-Replace the generated service with this file. Each call now reads or writes SQLite. The database
-update needs at least one field. An empty PATCH returns the current record unchanged.
+Replace the generated service with this file. Each call now reads or writes SQLite. The functions
+take `services`, because that is where the database plugin's repositories are. The database update
+needs at least one field. An empty PATCH returns the current record unchanged.
 
 ```typescript
 // src/modules/bookmarks/bookmarks.service.ts
@@ -136,31 +137,33 @@ import type { IDatabaseService, IRepository } from '@setu-ts/database-plugin';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IServiceRegistry } from '@setu-ts/common';
 import type {
-  BookmarksResponse,
-  CreateBookmarksBody,
+  BookmarkResponse,
+  CreateBookmarkBody,
   ListBookmarksQuery,
-  UpdateBookmarksBody,
+  UpdateBookmarkBody,
 } from './bookmarks.schemas.ts';
 
-function repository(services: IServiceRegistry): IRepository<BookmarksResponse, string> {
+function repository(services: IServiceRegistry): IRepository<BookmarkResponse, string> {
   return services
     .get<IDatabaseService>(CAPABILITIES.DATABASE)
-    .getRepository<BookmarksResponse, string>('Bookmark');
+    .getRepository<BookmarkResponse, string>('Bookmark');
 }
 
-export function listBookmarks(services: IServiceRegistry, query: ListBookmarksQuery) {
-  return repository(services).findAll({ ...query, orderBy: { title: 'asc', id: 'asc' } });
+export async function listBookmarks(services: IServiceRegistry, query: ListBookmarksQuery) {
+  const bookmarks = repository(services);
+  const items = await bookmarks.findAll({ ...query, orderBy: { title: 'asc', id: 'asc' } });
+  return { items, total: await bookmarks.count() };
 }
-export function getBookmarks(services: IServiceRegistry, id: string) {
+export function getBookmark(services: IServiceRegistry, id: string) {
   return repository(services).findById(id);
 }
-export function createBookmarks(services: IServiceRegistry, body: CreateBookmarksBody) {
+export function createBookmark(services: IServiceRegistry, body: CreateBookmarkBody) {
   return repository(services).create({ ...body, id: crypto.randomUUID() });
 }
-export async function updateBookmarks(
+export async function updateBookmark(
   services: IServiceRegistry,
   id: string,
-  body: UpdateBookmarksBody,
+  body: UpdateBookmarkBody,
 ) {
   const bookmarks = repository(services);
   const current = await bookmarks.findById(id);
@@ -168,10 +171,13 @@ export async function updateBookmarks(
   if (current === null || Object.keys(body).length === 0) return current;
   return await bookmarks.update(id, body);
 }
+export function deleteBookmark(services: IServiceRegistry, id: string) {
+  return repository(services).delete(id);
+}
 ```
 
-Replace the generated controller. Its handlers now use `async` and wait for the database calls
-before sending a response.
+Replace the generated controller. The routes are the generated ones; each now passes `ctx.services`
+to the service, and a missing record is `null`.
 
 ```typescript
 // src/modules/bookmarks/bookmarks.controller.ts
@@ -179,25 +185,26 @@ import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';
 import { notFound } from '@setu-ts/exceptions';
 import { validateBody, validateParams, validateQuery } from '@setu-ts/validation-plugin';
 import {
-  BookmarksListResponse,
-  BookmarksParams,
-  BookmarksResponse,
-  CreateBookmarksBody,
+  BookmarkListResponse,
+  BookmarkParams,
+  BookmarkResponse,
+  CreateBookmarkBody,
   ListBookmarksQuery,
-  UpdateBookmarksBody,
+  UpdateBookmarkBody,
 } from './bookmarks.schemas.ts';
 
 import {
-  createBookmarks,
-  getBookmarks,
+  createBookmark,
+  deleteBookmark,
+  getBookmark,
   listBookmarks,
-  updateBookmarks,
+  updateBookmark,
 } from './bookmarks.service.ts';
 
-const createBody = validateBody(CreateBookmarksBody);
-const updateBody = validateBody(UpdateBookmarksBody);
+const createBody = validateBody(CreateBookmarkBody);
+const updateBody = validateBody(UpdateBookmarkBody);
 const listQuery = validateQuery(ListBookmarksQuery);
-const params = validateParams(BookmarksParams);
+const params = validateParams(BookmarkParams);
 
 /** Registers the bookmarks feature routes. */
 export function registerBookmarksRoutes(router: IRouterApi, services?: IServiceRegistry): void {
@@ -205,34 +212,64 @@ export function registerBookmarksRoutes(router: IRouterApi, services?: IServiceR
   router.group('/bookmarks', (routes) => {
     routes.get('/', {
       middleware: [listQuery],
-      schema: { response: { 200: BookmarksListResponse } },
-      handler: async (ctx) =>
-        ctx.response.json({ items: await listBookmarks(ctx.services, listQuery.value(ctx)) }),
+      schema: { response: { 200: BookmarkListResponse } },
+      handler: async (ctx) => {
+        const page = await listBookmarks(ctx.services, listQuery.value(ctx));
+        return ctx.response.json(page);
+      },
     });
     routes.get('/:id', {
       middleware: [params],
-      schema: { response: { 200: BookmarksResponse } },
+      schema: {
+        response: {
+          200: BookmarkResponse,
+          404: { description: 'Bookmark not found.' },
+        },
+      },
       handler: async (ctx) => {
         const id = params.value(ctx).id;
-        const record = await getBookmarks(ctx.services, id);
+        const record = await getBookmark(ctx.services, id);
         if (record === null) throw notFound('Bookmark not found.');
         return ctx.response.json(record);
       },
     });
     routes.post('/', {
       middleware: [createBody],
-      schema: { response: { 201: BookmarksResponse } },
-      handler: async (ctx) =>
-        ctx.response.status(201).json(await createBookmarks(ctx.services, createBody.value(ctx))),
+      schema: { response: { 201: BookmarkResponse } },
+      handler: async (ctx) => {
+        const body = createBody.value(ctx);
+        return ctx.response.status(201).json(await createBookmark(ctx.services, body));
+      },
     });
     routes.patch('/:id', {
       middleware: [params, updateBody],
-      schema: { response: { 200: BookmarksResponse } },
+      schema: {
+        response: {
+          200: BookmarkResponse,
+          404: { description: 'Bookmark not found.' },
+        },
+      },
       handler: async (ctx) => {
         const id = params.value(ctx).id;
-        const record = await updateBookmarks(ctx.services, id, updateBody.value(ctx));
+        const body = updateBody.value(ctx);
+        const record = await updateBookmark(ctx.services, id, body);
         if (record === null) throw notFound('Bookmark not found.');
         return ctx.response.json(record);
+      },
+    });
+    routes.delete('/:id', {
+      middleware: [params],
+      schema: {
+        response: {
+          204: { description: 'Bookmark deleted.' },
+          404: { description: 'Bookmark not found.' },
+        },
+      },
+      handler: async (ctx) => {
+        const id = params.value(ctx).id;
+        const deleted = await deleteBookmark(ctx.services, id);
+        if (!deleted) throw notFound('Bookmark not found.');
+        return ctx.response.status(204).send();
       },
     });
   });
@@ -243,8 +280,8 @@ In the schema, check that a bookmark URL uses HTTP or HTTPS.
 
 ```text
 // src/modules/bookmarks/bookmarks.schemas.ts
-// replace:   url: z.string().min(1).max(200),
-  url: z.url({ protocol: /^https?$/ }).max(200),
+// replace:     url: z.string().min(1).max(200),
+    url: z.url({ protocol: /^https?$/ }).max(200),
 ```
 
 ## Add sign-in
@@ -393,7 +430,7 @@ import { requireAuth } from '@setu-ts/auth-plugin';
 
 ```text
 // src/modules/bookmarks/bookmarks.controller.ts
-// replace:       middleware: [params],
+// replace in both places:       middleware: [params],
       middleware: [requireAuth(), params],
 ```
 

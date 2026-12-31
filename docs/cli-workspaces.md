@@ -176,6 +176,13 @@ setu workspace deploy --context <name> --namespace <name> --registry <prefix> \
 
 ### Member names and the workspace name
 
+- `cliVersion` names the CLI that last wrote the manifest. A CLI newer than the workspace's packages
+  stops `generate app`, `workspace broker`, `workspace rpc` and `add`, and prints the command that
+  runs the matching version.
+- `postgres: true` on a member gives it a `<member>-postgres` service in the root Compose file.
+  `setu add database` and `setu adopt` set it when the member uses the local PostgreSQL address the
+  CLI wrote.
+- Two members with one port are allowed, but `check`, `sync` and `generate app` warn about them.
 - `WorkspaceManifest.name` records the Compose project name. A legacy manifest without it derives
   the name from the root directory's basename, and the next write records it. Slugging lower-cases
   the basename, drops characters outside lower-case ASCII letters, digits, `_` and `-`, drops
@@ -286,10 +293,20 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 - `--transport` and `--transport-url`, the 0.11.0 flags, no longer exist; both are refused with a
   pointer to these flags.
 
+### Your own Dockerfile
+
+The root `docker/Dockerfile` and `.dockerignore` start with a `setu:generated` line. After you edit
+one, `setu sync` and `setu workspace broker` leave it as it is and print the lines it lacks. A
+command that writes a secret to a custom dotenv file, such as `setu add auth`, stops until an edited
+`.dockerignore` lists that file, and names the line to add.
+
 ### Adopting
 
 A real run prints the notes below. `--dry-run` lists only the files, and what stays at the root.
 
+- A run that is killed is undone by the next `setu adopt`, which then converts the project. After
+  Ctrl+C at the very end the exit code is `130`, but the conversion is complete: run `setu check`.
+  If you restored or edited files after the kill, `adopt` stops, names the file and says what to do.
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
   `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`

@@ -208,7 +208,7 @@ describe('setu agents', () => {
   });
   it('refuses outside a project, bad manifests and unreadable runtime markers without writes', async () => {
     const none = harness({});
-    expect(await none.run(['agents'])).toBe(2);
+    expect(await none.run(['agents'])).toBe(1);
     for (const text of ['broken', 'null']) {
       const h = harness({ '/work/package.json': text });
       expect(await h.run(['agents'])).toBe(1);

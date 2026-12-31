@@ -180,7 +180,7 @@ describe('starter arms in setu check', () => {
     );
     expect(printed).toEqual([
       'warning setu.W006: Installed @setu-ts/static-plugin is not composed: createFullStackAppFromConfig registers StaticPlugin only when its `static` option is set, and setu.config.ts does not set it.',
-      "  Set `static` in the starter's options. If registered in another module, silence setu.W006 in .setu-ts/check.json.",
+      "  Set `static` in the starter's options. If a package outside src/ registers it, silence setu.W006 in .setu-ts/check.json.",
     ]);
   });
 

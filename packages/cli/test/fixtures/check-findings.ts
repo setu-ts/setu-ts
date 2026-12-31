@@ -125,4 +125,17 @@ export const CHECK_FINDINGS: readonly Finding[] = [
     lines: ['...transportPlugins(),  // in the plugins array'],
   },
   { kind: 'route-file-unlisted', path: 'app/routes/orphan.tsx' },
+  {
+    kind: 'plugin-unsupported',
+    symbol: 'SchedulerPlugin',
+    line: 12,
+    reason: 'a Worker has no long-lived timer',
+    instead: 'WorkersCron',
+  },
+  {
+    kind: 'gateway-unlisted',
+    path: 'src/gateways/feed.gateway.ts',
+    symbol: 'FeedGateway',
+    line: 4,
+  },
 ];

@@ -168,12 +168,12 @@ setu db:migrate -- --verbose --dry
 ### `setu build`
 
 - It also emits `dist/src/migrations/run.js` when the source runner exists. A workspace root refuses
-  with exit 2: use `--dir apps/orders`. The command never boots the application, and does not
+  with exit 1: use `--dir apps/orders`. The command never boots the application, and does not
   type-check: use the project's build script for that.
 - `SETU_SOURCE_MAPS` applies to every `setu build` and to the generated full-stack `vite.config.ts`.
   Unset or empty writes maps that name files and lines but hold no source text; `off` writes none
-  and removes the maps an earlier build left in `dist/` and `build/server/`. Any other value is a
-  usage error naming the variable and the one accepted value.
+  and removes the maps an earlier build left in `dist/` and `build/server/`. Any other value stops
+  the build, naming the variable and the one accepted value.
 - Worker-pool tasks use a literal `new URL('./src/tasks/hash.task.ts', import.meta.url)`. The build
   emits `dist/src/tasks/hash.task.js` and rewrites the URL relative to each bundle, including the
   migration runner. A literal reference to a missing file, or a non-literal reference naming
@@ -193,7 +193,7 @@ setu db:migrate -- --verbose --dry
   rebuilding restores it. A symlinked `dist` directory is refused.
 - Every CLI command refuses a manifest that is itself a symbolic link. That relies on `O_NOFOLLOW`,
   so on Windows a linked manifest is followed.
-- Build failures exit 1; an unsupported scope or runtime exits 2. Native `bun build` and
+- A failed build exits 1; an unsupported scope or runtime does too. Native `bun build` and
   `deno compile` are optional custom packaging choices.
 - Workspace images use the root context and `--build-arg MEMBER=orders`. Node installs production
   dependencies in a separate runtime stage; Bun uses `--production` and a hoisted-linker
@@ -217,8 +217,9 @@ setu db:migrate -- --verbose --dry
   HTTP(S) URLs fetched with `accept: application/json`, a 30-second timeout, and no credentials or
   extra headers. Both are bounded at 16 MiB. The document must be an object with an `openapi` string
   starting `3.` and an object `paths`. YAML and other URL schemes are refused. Save a protected
-  document to a file. Use `--input` for Workers bindings or a boot that needs live services; it also
-  captures the deployed routes when the local boot differs.
+  document to a file. The start gets the bindings and variables that `wrangler.toml` and `.dev.vars`
+  declare, but a binding does no work. Use `--input` when the start calls one or needs live
+  services; it also captures the deployed routes when the local boot differs.
 - To generate from a named document of a local application, configure it in `OpenApiPlugin` and use
   its `apiVersion` filter when several versions share a method and path.
 - The first line identifies a CLI-owned file:

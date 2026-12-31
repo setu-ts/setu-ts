@@ -9,18 +9,14 @@
 //
 //   DecoratorPlugin({ modules: [...MODULES] })
 //   registerModules(app.router, app.services);
-//
-// The deprecated controller/service arrays below keep older configs working
-// while their modules migrate. New configs must use MODULES; do not add those
-// deprecated arrays to a new config.
 
 import type { Constructor, IRouterApi, IServiceRegistry } from '@setu-ts/common';
 
 import { AccountsModule } from './accounts/accounts.module.ts';
-import { AuditModule } from './audit/audit.module.ts';
-import { FilesModule } from './files/files.module.ts';
 import { registerAccountsModule } from './accounts/index.ts';
+import { AuditModule } from './audit/audit.module.ts';
 import { registerAuditModule } from './audit/index.ts';
+import { FilesModule } from './files/files.module.ts';
 import { registerFilesModule } from './files/index.ts';
 
 /** Every generated module class, for `DecoratorPlugin({ modules })`. */
@@ -32,9 +28,3 @@ export function registerModules(router: IRouterApi, services?: IServiceRegistry)
   registerAuditModule(router, services);
   registerFilesModule(router, services);
 }
-
-/** @deprecated Compatibility for configs generated before module declarations. */
-export const MODULE_CONTROLLERS: readonly Constructor[] = [];
-
-/** @deprecated Compatibility for configs generated before module declarations. */
-export const MODULE_SERVICES: readonly Constructor[] = [];

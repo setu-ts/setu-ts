@@ -269,11 +269,53 @@ export function brokerEnvVariables(spec: BrokerSpec): readonly EnvVariable[] {
 }
 
 /**
+ * The text of a Compose file's `services:` section.
+ *
+ * The section runs to the next top-level key; a column-0 comment does not end it.
+ *
+ * @param text - The Compose file, with `\n` line ends
+ * @returns Where the section's body starts and ends, or undefined when the file
+ *   has no block-style `services:` key
+ */
+function servicesSection(text: string): { start: number; end: number } | undefined {
+  const section = /^services:[ \t]*(?:#.*)?$/m.exec(text);
+  if (section === null) return undefined;
+  const start = section.index + section[0].length;
+  const tail = text.slice(start);
+  return { start, end: start + (/^[^\s#]/m.exec(tail)?.index ?? tail.length) };
+}
+
+/**
+ * An existing Compose file with the services a transport needs added at the end
+ * of its `services:` section; every other line stays as it is.
+ *
+ * @param existing - The current Compose file
+ * @param spec - The selected transport
+ * @returns The extended file, or undefined when it lacks nothing or has no
+ *   block-style `services:` section to extend
+ * @since 0.15.0
+ */
+export function withComposeServices(
+  existing: string,
+  spec: Pick<BrokerSpec, 'compose'>,
+): string | undefined {
+  const missing = missingComposeServices(existing, spec);
+  const text = existing.replace(/\r\n?/g, '\n');
+  const section = servicesSection(text);
+  if (missing === undefined || section === undefined) return undefined;
+  // Blank lines and column-0 comments at the end belong to what follows.
+  const body = text.slice(section.start, section.end).replace(/(?:\n(?:[ \t]*|#.*))*$/, '');
+  const at = section.start + body.length;
+  const rest = text.slice(at);
+  const extended = `${text.slice(0, at)}\n${missing}${rest === '' ? '\n' : rest}`;
+  return existing.includes('\r\n') ? extended.replaceAll('\n', '\r\n') : extended;
+}
+
+/**
  * The Compose service block an existing file lacks for a transport, if any.
  *
- * `setu add --broker/--queue` never rewrites a developer's `docker/compose.yaml`; when the
- * file exists without the selected arm's services, the caller prints this block instead of
- * staying silent (PR #519 review). Services are matched by their top-level key
+ * The caller adds it with {@linkcode withComposeServices}, or prints it for a file
+ * that has no `services:` section to extend. Services are matched by their top-level key
  * (`  rabbitmq:`), and only the services the file lacks are returned.
  *
  * @param existing - The current Compose file
@@ -293,12 +335,10 @@ export function missingComposeServices(
     .split(/^(?= {2}[\w-]+:)/m)
     .map((entry) => ({ name: /^ {2}([\w-]+):/.exec(entry)?.[1], text: entry.replace(/\n$/, '') }));
   // Only the `services:` section counts: a same-named `volumes:` entry is not a service.
-  // The section runs to the next top-level key; a column-0 comment does not end it. CRLF
-  // files, trailing comments, anchors (`redis: &redis`) and inline values are accepted.
+  // CRLF files, trailing comments, anchors (`redis: &redis`) and inline values are accepted.
   const text = existing.replace(/\r\n?/g, '\n');
-  const section = /^services:[ \t]*(?:#.*)?$/m.exec(text);
-  const tail = section === null ? '' : text.slice(section.index + section[0].length);
-  const services = tail.slice(0, /^[^\s#]/m.exec(tail)?.index ?? tail.length);
+  const section = servicesSection(text);
+  const services = section === undefined ? '' : text.slice(section.start, section.end);
   // A service is a key at the section's shallowest key indentation, whatever it is.
   // Quoted keys (`"redis":`, `'redis':`) name the same service as bare ones.
   const keys = [

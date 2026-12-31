@@ -118,4 +118,11 @@ describe('renderModuleBarrel', () => {
     expect(source).not.toContain('OrdersService');
     expect(source).not.toContain('./orders/orders.controller.ts');
   });
+
+  it('drops the legacy exports once every module has a declaration', () => {
+    const source = renderModuleBarrel(['orders'], []);
+    expect(source).not.toContain(LEGACY_CONTROLLERS_EXPORT);
+    expect(source).not.toContain(LEGACY_SERVICES_EXPORT);
+    expect(source).toContain('OrdersModule');
+  });
 });

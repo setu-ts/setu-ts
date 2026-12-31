@@ -27,6 +27,7 @@ import {
   findPluginIndicatorClaim,
   findPluginNameClaim,
   findPluginPageClaim,
+  findPluginRouteClaim,
 } from './plugin-claims.ts';
 
 /** One reason two artifacts cannot share a name, and the artifacts that share it. */
@@ -159,6 +160,21 @@ export function findNameConflict(
         claimedBy: claim.claimedBy,
         resource: `the page path /${kebab}`,
         consequence: 'the plugin would answer that path and the page would never open',
+        remedy: claim.remedy,
+      };
+  }
+
+  // A full-stack module mounts its routes under /api, away from the plugins' own paths.
+  if (
+    requested === 'controller' ||
+    (schematic === 'module' && !plugins.has('react-router-plugin'))
+  ) {
+    const claim = findPluginRouteClaim(kebab, plugins);
+    if (claim !== undefined)
+      return {
+        claimedBy: claim.claimedBy,
+        resource: `the HTTP path /${kebab}`,
+        consequence: 'the application would type-check and then refuse to start',
         remedy: claim.remedy,
       };
   }

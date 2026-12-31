@@ -262,7 +262,7 @@ export function planViewSetup(input: IViewSetupInput): IViewSetupPlan {
       else
         configEdits.push({
           path: '.gitignore',
-          contents: ignore + (ignore.endsWith('\n') ? '' : '\n') + 'build/\n',
+          contents: ignore + (ignore.endsWith('\n') ? '' : '\n') + '/build/\n',
         });
     }
   } else notes.push('CSS on Workers is served through Wrangler static assets; see docs/mvc.md.');

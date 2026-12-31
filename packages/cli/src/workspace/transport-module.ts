@@ -425,7 +425,9 @@ export function ${TRANSPORT_EXPORTS.runtime}(): RuntimeOptions {
           optionFunction(
             TRANSPORT_EXPORTS.queue,
             input.broker.queueArgs === undefined
-              ? `The \`QueuePlugin\` options: in memory, since the queue has no ${input.broker.name} arm.`
+              ? input.broker.name === 'memory'
+                ? 'The `QueuePlugin` options: in memory.'
+                : `The \`QueuePlugin\` options: in memory, since the queue has no ${input.broker.name} arm.`
               : `The ${input.broker.name} broker's \`QueuePlugin\` options.`,
             factory ? 'StarterQueueOptions' : 'QueuePluginOptions',
             queue,

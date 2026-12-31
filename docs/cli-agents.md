@@ -103,7 +103,7 @@ setu agents --dir ./services/orders
   the invoking user cannot write refuses the whole run with
   `WOULD REFUSE: <path> is not writable by you` (dry run) or
   `<path>: not writable by you; nothing was written`, exits `1`, and writes nothing.
-- The command takes no positionals; an extra one exits `2`. Outside a Setu-TS project it exits `2`
+- The command takes no positionals; an extra one exits `2`. Outside a Setu-TS project it exits `1`
   with `<dir> holds no Setu-TS project manifest; run inside a project or pass --dir.`. An unreadable
   manifest, or a runtime marker whose metadata it cannot inspect, exits `1` naming the file, because
   a brief built on a guessed runtime would name the wrong commands.

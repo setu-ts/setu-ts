@@ -1806,7 +1806,7 @@ export function createApp(_env?: unknown, devtool?: { plugins?: readonly IPlugin
   });
   // PR #519 review: an existing Compose file is never rewritten, and a selected service it
   // lacks is printed rather than silently skipped.
-  it('prints the service an existing Compose file lacks, and nothing when it has it', async () => {
+  it('adds the service an existing Compose file lacks, and nothing when it has it', async () => {
     const h = harness();
     expect(
       await runNewCommand(parseArgs(['shop', '--template', 'rest', '--runtime', 'node']), {
@@ -1824,15 +1824,17 @@ export function createApp(_env?: unknown, devtool?: { plugins?: readonly IPlugin
 
     h.out.length = 0;
     expect(await h.run(['queue', '--queue', 'rabbitmq', '--dir', '/app/shop'])).toBe(0);
-    expect(h.read('/app/shop/docker/compose.yaml')).toBe(compose);
-    const out = h.out.join('\n');
-    expect(out).toContain('docker/compose.yaml exists and has no rabbitmq service');
-    // Printed at the file's own two-space service depth, so it pastes as a sibling.
-    expect(h.out).toContain('  rabbitmq:');
+    const extended = h.read('/app/shop/docker/compose.yaml');
+    for (const line of compose.split('\n').filter((line) => line !== '')) {
+      expect(extended).toContain(line);
+    }
+    expect(extended).toContain('\n  rabbitmq:\n');
+    expect(h.out.join('\n')).toContain('docker/compose.yaml gains the rabbitmq service');
 
     h.out.length = 0;
     expect(await h.run(['queue', '--queue', 'redis', '--dir', '/app/shop'])).toBe(0);
-    expect(h.out.join('\n')).not.toContain('has no redis service');
+    expect(h.read('/app/shop/docker/compose.yaml')).toBe(extended);
+    expect(h.out.join('\n')).not.toContain('redis service');
   });
   // PR #519 review: guidance must not ask for the option this run just wrote, and must
   // still name the value when an existing one was preserved.
@@ -3024,7 +3026,6 @@ describe('resolveAddablePackage', () => {
   const inserted = [
     ['worker-pool', 'WorkerPoolPlugin'],
     ['secrets', 'SecretsPlugin'],
-    ['storage', 'StoragePlugin'],
     ['audit', 'AuditPlugin'],
     ['resilience', 'ResiliencePlugin'],
     ['view', 'ViewPlugin'],
@@ -3043,6 +3044,17 @@ describe('resolveAddablePackage', () => {
       expect(h.read('/app/setu.config.ts')).toBe(config);
     });
   }
+  it('inserts StoragePlugin with its provider once and a second add is idempotent', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['storage'])).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config.split("StoragePlugin({ provider: 'memory' })").length - 1).toBe(1);
+    expect(await h.run(['storage'])).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
   it('inserts MailPlugin with a sender once and a second add is idempotent', async () => {
     const h = harness({
       '/app/deno.json': DENO_MANIFEST,
@@ -4205,11 +4217,11 @@ describe('setu add — permission notes (X8-9)', () => {
     // this is the earlier of the two signals.
     const h = harness({ '/app/deno.json': DENO_MANIFEST });
 
-    expect(await h.run(['storage'])).toBe(0);
+    expect(await h.run(['storage', '--provider', 'local'])).toBe(0);
 
     const output = h.out.join('\n');
     expect(output).toContain('--allow-write');
-    expect(output).toContain("'local' provider");
+    expect(output).toContain('./uploads');
   });
 
   it('should tell a Deno health installer that the self check needs --allow-sys', async () => {
@@ -5316,6 +5328,7 @@ describe('starter handler-arm wiring', () => {
       "{ provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
     'di-plugin': '{}',
     'feature-flags-plugin': "{ provider: 'memory' }",
+    'storage-plugin': "{ provider: 'memory' }",
   };
   const rules = Array.from(arms, ([bare, arm]) => {
     const seam = addSeam(bare, new Set([bare]));
@@ -6046,7 +6059,7 @@ describe('the complete registrations are written', () => {
       '  setu.config.ts now registers WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 }).',
     );
     expect(h.out.join('\n')).toContain(
-      "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
+      '  The idle timeout closes a connection that is gone; a connected browser answers the check by itself.',
     );
   });
 
@@ -6889,14 +6902,12 @@ describe('the complete registrations are written', () => {
   // shorter than the 32 bytes AuthPlugin's validateJwtSecret and SessionPlugin's
   // minimum refuse is not a usable secret, so the call is printed, not written.
   it.each([
-    ['an empty assignment', 'JWT_SECRET=\n', 'the file declares it with no value'],
     [
       'a commented-out value',
       `# JWT_SECRET=${'a'.repeat(40)}\n`,
       'Set JWT_SECRET in .env: no uncommented line assigns it.',
     ],
     ['an inline-commented value', 'JWT_SECRET= # set me\n', 'the file declares it with no value'],
-    ['empty quotes', 'JWT_SECRET=""\n', 'the file declares it with no value'],
     ['a short value', 'JWT_SECRET=abc\n', 'to at least 32 characters'],
     [
       'a ${…} reference',
@@ -6926,6 +6937,21 @@ describe('the complete registrations are written', () => {
       'Register AuthPlugin({ jwt: {}, rbac: { roles: {} } }) in setu.config.ts.',
     );
     expect(out).toContain(line);
+  });
+
+  it.each([
+    ['an empty assignment', 'JWT_SECRET=\n'],
+    ['empty quotes', 'JWT_SECRET=""\n'],
+  ])('fills in the secret for %s and writes AuthPlugin', async (_label, env) => {
+    const h = harness({
+      '/app/package.json': '{}',
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+      '/app/.env': env,
+    });
+    expect(await h.run(['auth']), h.err.join('\n')).toBe(0);
+    expect(h.read('/app/.env')).toMatch(/^JWT_SECRET=[0-9a-f]{64}/m);
+    expect(h.read('/app/.env').match(/JWT_SECRET=/g)).toHaveLength(1);
+    expect(h.read('/app/setu.config.ts')).toContain('AuthPlugin');
   });
 
   it.each([

@@ -12,8 +12,8 @@ describe('migration schematic', () => {
       ...options(),
       runtime: 'node',
     }).find((file) => file.path.endsWith('/run.ts'))!.contents;
-    expect(runner).toContain('node dist/src/migrations/run.js');
-    expect(runner).toContain('npx tsx src/migrations/run.ts');
+    expect(runner).toContain('node --env-file-if-exists=.env dist/src/migrations/run.js');
+    expect(runner).toContain('npx tsx --env-file-if-exists=.env src/migrations/run.ts');
   });
   const files = generateMigration(deriveNames('add-orders'), options());
   const [file] = files;
@@ -128,7 +128,7 @@ describe('the migration runner, per target', () => {
   it('runs as a Deno main module on Deno', () => {
     const runner = runnerFor('deno');
     expect(runner).toContain(
-      '//   deno run --allow-net --allow-env --allow-read --allow-sys src/migrations/run.ts          # apply',
+      '//   deno run --allow-net --allow-env --allow-read --allow-sys --env-file=.env src/migrations/run.ts          # apply',
     );
     expect(runner).not.toContain('deno run -A');
     expect(runner).toContain('Grant the same permission flags as your `start` task');
@@ -142,7 +142,7 @@ describe('the migration runner, per target', () => {
   // target compares its own URL with the script it was asked to run. A Deno
   // global there would not even type-check.
   for (const [runtime, command] of [
-    ['node', 'npx tsx src/migrations/run.ts'],
+    ['node', 'npx tsx --env-file-if-exists=.env src/migrations/run.ts'],
     ['bun', 'bun run src/migrations/run.ts'],
   ] as const) {
     it(`runs as the entry script on ${runtime}`, () => {

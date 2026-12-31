@@ -182,7 +182,7 @@ describe("the project's own deployment files", () => {
       });
       if (done <= at) {
         expect(code, `${done} moved: ${err.text()}`).toBe(0);
-        for (const path of whole.fs.projectWrites)
+        for (const path of whole.fs.projectWrites.filter((name) => whole.fs.has(name)))
           expect(fs.read(path), `${done} moved: ${path}`).toBe(whole.fs.read(path));
       } else {
         // Nothing left at the root says what the project registered, so it stops.
@@ -456,6 +456,10 @@ describe('the project’s .dockerignore', () => {
 });
 
 describe('a rule for the libs/ folder that stays at the root', () => {
+  // What the CLI writes for every workspace.
+  const ROOT_LIBS_RULES = ['node_modules', 'coverage', 'dist', 'build'].map(
+    (folder) => `libs/*/${folder}`,
+  );
   const project = (rules: string): Record<string, string> => ({
     '/work/shop/.dockerignore': rules,
     '/work/shop/libs/secret.key': 'k\n',
@@ -466,7 +470,7 @@ describe('a rule for the libs/ folder that stays at the root', () => {
       .read('/work/shop/.dockerignore')
       .split('\n')
       // The one rule every workspace has.
-      .filter((line) => line.startsWith('libs/') && line !== 'libs/*/node_modules');
+      .filter((line) => line.startsWith('libs/') && !ROOT_LIBS_RULES.includes(line));
 
   it.each([
     ['libs/secret.key', ['libs/secret.key']],

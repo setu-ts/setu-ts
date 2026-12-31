@@ -368,7 +368,7 @@ describe('setu generate, with seams', () => {
       });
 
       // Once a project has modules, a top-level service cannot exist at all.
-      expect(await h.run(['service', 'widget'])).toBe(2);
+      expect(await h.run(['service', 'widget'])).toBe(1);
 
       expect(h.err.lines.join('\n')).toContain('This project uses modules; pass --module <name>');
       expect(h.fs.projectWrites).toEqual([]);

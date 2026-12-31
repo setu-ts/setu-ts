@@ -131,9 +131,9 @@ describe('runCommandsListing', () => {
     expect(h.out.text()).toContain('ctx.cli.register');
   });
 
-  it('exits 2 naming setu.config.ts when the project has none', async () => {
+  it('exits 1 naming setu.config.ts when the project has none', async () => {
     const h = harness(createFakeApp(), { withConfig: false });
-    expect(await h.list()).toBe(2);
+    expect(await h.list()).toBe(1);
     expect(h.err.text()).toContain('No setu.config.ts found at /app/setu.config.ts');
     expect(h.err.text()).toContain('setu new');
   });
@@ -148,6 +148,30 @@ describe('runCommandsListing', () => {
     const h = harness(createFakeApp([], { failStart: 'no runtime capability' }));
     expect(await h.list()).toBe(1);
     expect(h.err.text()).toContain('no runtime capability');
+  });
+});
+
+describe('an unknown name in a project that does not start', () => {
+  it('is reported beside the reason the application gives', async () => {
+    const h = harness(createFakeApp([], { failStart: 'no runtime capability' }));
+    expect(await h.dispatch('genrate')).toBe(1);
+    expect(h.err.text()).toContain('no runtime capability');
+    expect(h.err.text()).toContain(
+      'genrate is not a `setu` command, and the application that could provide it did not start.',
+    );
+  });
+
+  it('is not said of a command that fails after the start', async () => {
+    const failing = {
+      name: 'db',
+      description: 'd',
+      handler: () => {
+        throw new Error('broken');
+      },
+    };
+    const h = harness(createFakeApp([failing]));
+    expect(await h.dispatch('db')).toBe(1);
+    expect(h.err.text()).not.toContain('did not start');
   });
 });
 

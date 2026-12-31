@@ -2067,6 +2067,70 @@ RabbitMQ connection wrappers (`queue-plugin`, `common`).
 - A Workers project still gets `ws` 8.23.1 through `wrangler`, in its local development server only,
   until `wrangler` updates it.
 
+### Run `setu` in the version your project uses
+
+**Who:** projects on an older Setu-TS release where someone runs a newer `setu`.
+
+`setu add`, `setu generate app` and `setu workspace broker` or `rpc` write packages of the CLI's own
+release, so a newer CLI now stops and prints the command to use. Run that command, or upgrade the
+project's `@setu-ts` packages first.
+
+### Expect exit `1` when the project refuses a command
+
+**Who:** scripts that read the exit code of `setu`.
+
+Treat `1` as "this project refuses the command" and `2` as "the command is typed wrongly". A missing
+member, an unsupported runtime or template, and a file you own in the way now exit `1`.
+
+### Write `build` and `dist` with a leading slash in the ignore files
+
+**Who:** projects made with an earlier `setu new` that have, or may get, a source folder called
+`build` or `dist`.
+
+In `.gitignore`, `.dockerignore` and `.prettierignore`, write the generated entries with a leading
+slash, such as `/dist/` and `/build/`. Without it the entry also matches folders under `src/`, which
+are then missing from Git and from the image. `setu` does not edit these files for you.
+
+### Move a broker address out of `setu.workspace.json`
+
+**Who:** workspaces whose broker address has more than a scheme, host, port and path.
+
+Remove the address from `setu.workspace.json`, set the broker's variable, such as `REDIS_URL`, in
+each member's `.env` and in your secret store, then run `setu sync`.
+
+### Rewrite the module indexes with `setu sync`
+
+**Who:** functional and full-stack projects with modules.
+
+Run `setu sync`. It rewrites `src/modules/<name>/index.ts`; controllers and services do not change.
+In CI, `setu sync --check` fails when a file is out of date.
+
+A workspace root `Dockerfile` or `.dockerignore` without the CLI's marker line counts as yours.
+`setu sync` leaves it alone and prints what it lacks: add those lines, or delete the file and run
+`setu sync` to get a new one.
+
+### Remove `MODULE_CONTROLLERS` and `MODULE_SERVICES`
+
+**Who:** class-based projects that still list `MODULE_CONTROLLERS` or `MODULE_SERVICES`.
+
+Once every folder in `src/modules/` has a `<name>.module.ts`, change `setu.config.ts` before you run
+`setu sync`:
+
+```typescript
+import { MODULES } from './src/modules/index.ts';
+
+DecoratorPlugin({ modules: [...MODULES] });
+```
+
+### Repair what `setu.W011` and `setu.W012` name
+
+**Who:** Cloudflare Workers projects, and class-based projects with `@Gateway` classes.
+
+- `setu.W011`: replace the plugin with the `CloudflarePlugin` option or Worker export the finding
+  names. The plugin starts on Workers but loses its work.
+- `setu.W012`: move the gateway to an `.ingress.ts` file of its own, or add the class to
+  `DecoratorPlugin({ ingress: [...] })`.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

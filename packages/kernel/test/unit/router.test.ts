@@ -45,6 +45,15 @@ describe('Router', () => {
     expect(router.match('GET', '/users')?.definition?.handler).toBe(first);
   });
 
+  it('names one plugin once when it registers a route twice', () => {
+    const router = new Router(() => 'shop');
+    const handler = () => ({ __handlerResult: true }) as never;
+    router.get('/users', handler);
+    expect(() => router.get('/users', handler)).toThrow(
+      /^Route 'GET \/users' is already registered by plugin 'shop'\.$/,
+    );
+  });
+
   it('refuses a duplicate route registered through a group', () => {
     const router = new Router();
     const first = () => ({ __handlerResult: true }) as never;

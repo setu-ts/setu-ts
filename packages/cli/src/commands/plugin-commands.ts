@@ -11,6 +11,7 @@
  */
 
 import type { CliCommandHandler, IApplication, IFileSystem } from '@setu-ts/common';
+import { readWorkersEnv } from '../utils/workers-env.ts';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
@@ -138,8 +139,9 @@ export async function withStartedApp<T>(
   // the declared files or `.env`, not `.env.local`/`.env.<NODE_ENV>` or
   // `${VAR}` expansion. A shell value wins.
   await loadProjectDotenv(deps, dir, config);
+  const env = await readWorkersEnv(deps.fs, dir, deps.error);
   const app = await awaitInterruptibly(
-    () => loadApp(dir, config, deps.loadApp, purpose),
+    () => loadApp(dir, config, deps.loadApp, purpose, env),
     deps.interrupt,
   );
   try {
@@ -265,7 +267,7 @@ export async function runCommandsListing(
 
   if (!(await configModuleExists(deps.fs, dir, config))) {
     reportMissingConfig(dir, config, deps.error);
-    return EXIT_USAGE;
+    return EXIT_ERROR;
   }
 
   try {
@@ -363,8 +365,10 @@ export async function dispatchPluginCommand(
     return EXIT_USAGE;
   }
 
+  let started = false;
   try {
     return await withPluginCommands(deps, dir, config, async (commands) => {
+      started = true;
       const match = commands.find((command) => command.name === name);
       if (match === undefined) {
         deps.error(`Unknown command: ${escapeName(name)}.${didYouMean}`);
@@ -392,6 +396,12 @@ export async function dispatchPluginCommand(
       deps.error('Interrupted; plugin command stopped.');
       return EXIT_INTERRUPTED;
     }
+    // Only the started application knows its commands, so a mistyped name meets
+    // the application's own failure: say which of the two this line is about.
+    if (!started)
+      deps.error(
+        `${escapeName(name)} is not a \`${PROGRAM_NAME}\` command, and the application that could provide it did not start.${didYouMean}`,
+      );
     // Printed as written: CLI-built messages escape their own interpolations (and
     // keep their intended line breaks); anything else comes from the project's
     // own plugin code, which can already print whatever it likes.

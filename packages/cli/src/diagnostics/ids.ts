@@ -34,6 +34,8 @@ export const FINDING_IDS = {
   'module-registrar-missing': 'setu.E022',
   'member-unwired': 'setu.W009',
   'route-file-unlisted': 'setu.W010',
+  'plugin-unsupported': 'setu.W011',
+  'gateway-unlisted': 'setu.W012',
 } as const;
 
 /** Looks up an identity without parsing rendered prose. */

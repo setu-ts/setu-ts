@@ -216,6 +216,8 @@ export type AdoptPlan =
        * it, recorded on the member so the managed root `.dockerignore` lists it.
        */
       readonly envFilePath?: string;
+      /** The dotenv files the configuration loads, in order; `.env` when it names none. */
+      readonly envPaths: readonly string[];
       /** What the configuration registers, read before it moves. */
       readonly config: AdoptedConfig;
       /** Whether it still registers the microservice template's empty static map. */
@@ -515,7 +517,9 @@ export async function planAdoption(
     );
   // In an ignore file the last match decides: the conversion's own rules come last,
   // and of a repeated rule the last copy is the one kept.
-  const memberRules = [...new Set([...carried.lines, ...ignoreRules].reverse())].reverse();
+  const memberRules = [
+    ...new Set([...carried.folders, ...carried.lines, ...ignoreRules].reverse()),
+  ].reverse();
   if (memberRules.length > 0) {
     const gitignore = await memberGitignore(fs, project, memberRoot, memberRules);
     if (!gitignore.ok) return { ok: false, message: gitignore.message };
@@ -593,6 +597,7 @@ export async function planAdoption(
     emptyStaticDiscovery,
     dockerignore: ignored.lines,
     libsDockerignore,
+    envPaths: declaration.kind === 'paths' ? declaration.paths : ['.env'],
     ...(credentials.path?.includes('/') === true
       ? { credentialsFolder: credentials.path.slice(0, credentials.path.indexOf('/')) }
       : {}),
@@ -607,6 +612,8 @@ type IgnoreLines =
   | {
       readonly ok: true;
       readonly lines: readonly string[];
+      /** Rules like `/dist/`: a folder the member writes later, at its own top level. */
+      readonly folders: readonly string[];
       /** The root rule that ignores the member's folder, when one does. */
       readonly hidesMembers?: string;
     }
@@ -656,6 +663,7 @@ async function carriedIgnoreRules(
   return {
     ok: true,
     lines: reachesAMove ? lines : [],
+    folders: lines.filter((line) => /^\/[^/*?[\\]+\/$/.test(line.trimEnd())),
     ...(hides === undefined ? {} : { hidesMembers: hides }),
   };
 }
@@ -879,11 +887,13 @@ async function projectDockerignoreLines(
     return { ok: false, message: inspectionFailureMessage(path, cause) };
   }
   // Every release rendered these rules; only the comments between them changed.
-  const generated = new Set(
-    [renderDockerignore('standalone'), renderDockerignore('workspace')].flatMap((rendered) =>
-      rendered.split('\n'),
-    ),
-  );
+  const generated = new Set([
+    ...renderDockerignore('standalone').split('\n'),
+    ...renderDockerignore('workspace').split('\n'),
+    // Releases before 0.15.0 left these out at every depth.
+    '**/dist',
+    '**/build',
+  ]);
   const lines: string[] = [];
   let leavesOutExample = false;
   for (const raw of (text ?? '').replace(/^\uFEFF/, '').split('\n')) {

@@ -107,7 +107,7 @@ export const PLUGIN_PAGE_SEGMENTS: ReadonlyMap<string, readonly string[]> = new 
   ['react-router-plugin', ['assets', '__manifest', '__vite', 'api']],
 ]);
 
-/** Who already serves a first path segment a generated page would take. */
+/** Who already serves a first path segment a generated page or route would take. */
 interface PageNameClaim {
   /** The claimant, as the refusal names it. */
   readonly claimedBy: string;
@@ -145,6 +145,33 @@ export function findPluginPageClaim(
       };
   }
   return undefined;
+}
+
+/**
+ * Reports the package that already serves the path a generated kernel route would take.
+ *
+ * The kernel refuses the second route on one path, so such a project type-checks and
+ * then does not start.
+ *
+ * @param name - The route's first path segment (kebab-case)
+ * @param packages - The `@setu-ts` packages detected in the target project
+ * @returns The claim, or `undefined` when no plugin serves the segment
+ */
+export function findPluginRouteClaim(
+  name: string,
+  packages: ReadonlySet<string>,
+): PageNameClaim | undefined {
+  // The page router answers what no kernel route does, so it claims nothing here.
+  const claim = findPluginPageClaim(
+    name,
+    new Set([...packages].filter((pkg) => pkg !== 'react-router-plugin')),
+  );
+  return claim === undefined
+    ? undefined
+    : {
+        claimedBy: claim.claimedBy,
+        remedy: 'give the plugin another path and write the route by hand',
+      };
 }
 
 /** What one package puts into the kernel's plugin-name and capability indexes. */

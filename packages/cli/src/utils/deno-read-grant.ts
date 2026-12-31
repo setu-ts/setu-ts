@@ -76,6 +76,62 @@ interface ReadGrant {
   readonly byHand: readonly string[];
 }
 
+/** Whether a task may write a folder: everything, or a listed path that holds it. */
+function writes(task: string, folder: string): boolean {
+  return words(task).some((word) => {
+    if (['-A', '--allow-all', '--allow-write', '-W'].includes(word)) return true;
+    const scoped = /^(?:--allow-write|-W)=(.*)$/.exec(word)?.[1];
+    return (
+      scoped
+        ?.split(',')
+        .some(
+          (path) => ['.', './'].includes(path) || plain(path).replace(/\/$/, '') === plain(folder),
+        ) === true
+    );
+  });
+}
+
+/** The start tasks written as an object that cannot be shown to grant the write. */
+function objectTasks(source: string): readonly string[] {
+  return START_TASKS.filter((name) =>
+    new RegExp(`"${name}"\\s*:\\s*\\{(?![^}]*(?:-A\\b|--allow-all|--allow-write))`).test(source),
+  );
+}
+
+/**
+ * Adds `--allow-write=<folder>` to each start task that has no write permission, and
+ * `--allow-read` to one the CLI wrote without it: the app reads its files back.
+ *
+ * @param source - The `deno.json` or `deno.jsonc` text
+ * @param folder - The folder the app writes, relative to the project
+ * @returns The edited manifest and the tasks left for the developer
+ * @since 0.15.0
+ */
+export function withWriteGrant(source: string, folder: string): ReadGrant {
+  let contents = source;
+  const byHand: string[] = [];
+  const entries = sectionEntries(source, ['tasks'])
+    .filter((entry) => START_TASKS.includes(entry.name) && !writes(entry.value, folder))
+    .sort((left, right) => right.start - left.start);
+  // `sectionEntries` lists text values only; Deno also takes `{ "command": "…" }`.
+  const known = new Set(sectionEntries(source, ['tasks']).map((entry) => entry.name));
+  for (const name of objectTasks(source)) if (!known.has(name)) byHand.push(name);
+  for (const entry of entries) {
+    if (/(?:^|\s)(?:--allow-write|-W)=/.test(entry.value)) {
+      byHand.push(entry.name);
+      continue;
+    }
+    const granted = entry.value
+      .replace(GENERATED_START, '$1 --allow-read$2')
+      .replace(/ --allow-read(?=\s)/, (flag) => `${flag} --allow-write=${folder}`);
+    if (granted === entry.value) byHand.push(entry.name);
+    else
+      contents =
+        contents.slice(0, entry.start) + JSON.stringify(granted) + contents.slice(entry.end);
+  }
+  return { contents, byHand: START_TASKS.filter((name) => byHand.includes(name)) };
+}
+
 /**
  * Adds `--allow-read` to each start task the CLI wrote without it.
  *

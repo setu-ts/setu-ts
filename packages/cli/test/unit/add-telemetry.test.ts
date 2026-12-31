@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { FRAMEWORK_RANGE } from '../../src/templates/framework-specifier.ts';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { runCli } from '../../src/cli.ts';
@@ -35,7 +36,7 @@ it.each([
     await h.fs.writeFile('/work/ws/package.json', new TextEncoder().encode(source));
     const peers = [{ name: '@opentelemetry/resources', range: '^2.9.0' }];
     expect(() =>
-      withDependency(source, 'dependencies', '@setu-ts/telemetry-plugin', '^0.13.0'),
+      withDependency(source, 'dependencies', '@setu-ts/telemetry-plugin', FRAMEWORK_RANGE),
     ).toThrow();
     expect(() => withPeerDependencies(source, peers, 'dependencies')).toThrow();
     await expect(planWorkspacePeers(h.fs, '/work/ws', peers, () => {})).rejects.toThrow();
@@ -163,7 +164,7 @@ it.each(['node', 'bun', 'deno'] as const)(
       const source = JSON.parse(h.fs.read(path));
       const pins: Record<string, string> = source[runtime === 'deno' ? 'imports' : 'dependencies'];
       pins['@setu-ts/telemetry-plugin'] =
-        runtime === 'deno' ? 'npm:@setu-ts/telemetry-plugin@^0.13.0' : '^0.13.0';
+        runtime === 'deno' ? `npm:@setu-ts/telemetry-plugin@${FRAMEWORK_RANGE}` : FRAMEWORK_RANGE;
       for (const [name, range] of Object.entries(COMMON_PEERS).slice(0, count))
         pins[name] = runtime === 'deno' ? `npm:${name}@${range}` : range;
       await h.fs.writeFile(path, new TextEncoder().encode(JSON.stringify(source)));

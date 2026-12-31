@@ -101,7 +101,7 @@ describe('catch-all versus later-registering plugin routes', () => {
     });
 
     await expect(app.start()).rejects.toThrow(
-      "Route 'GET /*' is already registered by plugin 'ssr'.",
+      "Route 'GET /*' is already registered by plugin 'ssr'. Plugin 'static-files' cannot register it again.",
     );
   });
 });

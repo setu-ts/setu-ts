@@ -4,8 +4,8 @@
 .git
 .gitignore
 coverage
-**/dist
-**/build
+dist
+build
 main.dev.ts
 apps/*/main.dev.ts
 # Dotenv files whose names are .env or .env.*, except .env.example, which is
