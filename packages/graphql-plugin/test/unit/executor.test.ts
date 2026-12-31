@@ -544,10 +544,26 @@ describe('toInternalError', () => {
     expect(isExposable(err)).toBe(false);
   });
 
-  it('wraps a thrown value that cannot become text', () => {
-    const err = toInternalError(Object.create(null));
-    expect(err.originalError).toBeInstanceOf(Error);
-    expect(isExposable(err)).toBe(false);
+  it('wraps a thrown value that cannot become text or be inspected', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    for (const thrown of [Object.create(null), proxy]) {
+      const err = toInternalError(thrown);
+      expect(err.originalError).toBeInstanceOf(Error);
+      expect(isExposable(err)).toBe(false);
+    }
+  });
+
+  it('gives a general message when the message of an Error is no text or cannot be read', () => {
+    const noText = Object.assign(new Error('x'), { message: undefined });
+    const unreadable = Object.defineProperty(new Error('x'), 'message', {
+      get: () => {
+        throw new Error('no message');
+      },
+    });
+    for (const thrown of [noText, unreadable]) {
+      expect(toInternalError(thrown).message).toBe('Internal server error');
+    }
   });
 
   it('falls back to a generic message for an empty-message Error', () => {

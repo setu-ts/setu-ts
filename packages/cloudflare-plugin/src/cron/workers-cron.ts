@@ -203,9 +203,8 @@ export class WorkersCron {
 
 /** The thrown value as an `Error`. A value that cannot become text is described. */
 function toError(thrown: unknown): Error {
-  if (thrown instanceof Error) return thrown;
   try {
-    return new Error(String(thrown));
+    return thrown instanceof Error ? thrown : new Error(String(thrown));
   } catch {
     return new Error(describeError(thrown));
   }

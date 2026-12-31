@@ -77,8 +77,10 @@ function retryTimersOf(clock: CacheClock): ((fn: () => void, ms: number) => unkn
  * KV also refuses a second write to one key within a second. A `write` that
  * meets that refusal waits out the window and tries once more; a newer
  * `write` or a `destroy` of the same id through this store cancels the
- * waiting retry, so the older data never comes back. A retry refused again
- * throws `BackendUnavailableError` (503).
+ * waiting retry. A write already sent to KV cannot be called back, so it can
+ * land after a `destroy`; `SessionPlugin` checks its sign-out marker after
+ * every write and deletes such a row. A retry refused again throws
+ * `BackendUnavailableError` (503).
  *
  * @example
  * ```typescript
@@ -160,8 +162,7 @@ export class KvSessionStore implements ISessionStore {
   async destroy(id: string): Promise<boolean> {
     const key = this.#key(id);
     assertKvKeyBytes(key);
-    // A write of this id still under way must never resurrect the row a
-    // destroy is removing.
+    // Cancels the retry of a write of this id that is still waiting.
     this.#unfinished.delete(id);
     // One read, one delete: going through `read` would issue a second delete
     // for a row that had already expired.
@@ -175,9 +176,9 @@ export class KvSessionStore implements ISessionStore {
    *
    * A newer `write` or a `destroy` of the same id takes this write's entry out
    * of `#unfinished`, during its first attempt or during the wait; the check
-   * after each is what cancels it, so the older data never comes back. Each call owns its
-   * own wait — no promise is shared between calls, because on Workers one
-   * request must never await another request's work.
+   * after each is what cancels it. Nothing cancels the second attempt once it
+   * is sent. Each call owns its own wait — no promise is shared between calls,
+   * because on Workers one request must never await another request's work.
    *
    * Without a timer on the clock there is nothing to wait with, and the
    * refusal propagates unchanged.

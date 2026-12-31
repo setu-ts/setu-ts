@@ -141,10 +141,20 @@ describe('WorkersCron.dispatch', () => {
     expect(messages.sort()).toEqual(['first', 'second']);
   });
 
-  it('reports every failure when one cannot become text', async () => {
+  it.each([
+    ['cannot become text', (): unknown => Object.create(null)],
+    [
+      'cannot be inspected',
+      (): unknown => {
+        const { proxy, revoke } = Proxy.revocable({}, {});
+        revoke();
+        return proxy;
+      },
+    ],
+  ])('reports every failure when one %s', async (_name, thrown) => {
     const logger = new RecordingLogger();
     const cron = new WorkersCron({ logger });
-    cron.on('0 * * * *', () => Promise.reject(Object.create(null)));
+    cron.on('0 * * * *', () => Promise.reject(thrown()));
     cron.on('0 * * * *', () => Promise.reject(new Error('second')));
 
     const failure = await cron.dispatch(firing('0 * * * *')).then(

@@ -418,7 +418,14 @@ export function prepareDocument(
  */
 export function toInternalError(thrown: unknown): GraphqlGraphQLErrorLike {
   const original = toError(thrown);
-  const message = original.message.length > 0 ? original.message : 'Internal server error';
+  let message = 'Internal server error';
+  try {
+    if (typeof original.message === 'string' && original.message.length > 0) {
+      message = original.message;
+    }
+  } catch {
+    // An error whose message cannot be read keeps the general text.
+  }
   return {
     message,
     originalError: original,
@@ -489,9 +496,8 @@ export async function executeGraphql(
 
 /** The thrown value as an `Error`. A value that cannot become text is described. */
 function toError(thrown: unknown): Error {
-  if (thrown instanceof Error) return thrown;
   try {
-    return new Error(String(thrown));
+    return thrown instanceof Error ? thrown : new Error(String(thrown));
   } catch {
     return new Error(describeError(thrown));
   }
